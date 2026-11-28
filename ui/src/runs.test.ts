@@ -133,12 +133,14 @@ describe("wording", () => {
   });
 
   it("formats the round with its quality round", () => {
-    expect(formatRound(record({ turns: [turn("spec")] }))).toBe("round 1");
-    expect(formatRound(record({ quality_round: 2, turns: [turn("spec")] }))).toBe("round 1 q2");
+    expect(formatRound(record())).toBe("round 1");
+    expect(formatRound(record({ quality_round: 2 }))).toBe("round 1 q2");
   });
 
-  it("gives no round to a run that has had no turn", () => {
+  it("gives no round at round 0, whether or not a turn is under way, and one to a run saved before turn records", () => {
+    expect(formatRound(record({ round: 0, turns: [turn("spec")] }))).toBe("");
     expect(formatRound(record({ round: 0 }))).toBe("");
+    expect(formatRound(record({ round: 3, turns: [] }))).toBe("round 3");
   });
 
   it("tags a run with its short id and start, and an id of another form with itself", () => {
@@ -159,6 +161,8 @@ describe("wording", () => {
     expect(outcomeLine(failed, 0)).toBe("error: uncommitted changes: …; closed: workspace closed");
     expect(outcome(failed, 0)).toBe("error: uncommitted changes:\n M a.rs\n M b.rs; closed: workspace closed");
     expect(outcomeLine(record({ error: "boom" }), 0)).toBe("error: boom");
+    expect(outcomeLine(record({ error: "\ngit fetch failed\n" }), 0)).toBe("error: git fetch failed");
+    expect(outcomeLine(record({ error: "fetch failed:\r\ntimed out" }), 0)).toBe("error: fetch failed: …");
     expect(outcomeLine(record(), 12)).toBe("running, beat 12s ago");
   });
 

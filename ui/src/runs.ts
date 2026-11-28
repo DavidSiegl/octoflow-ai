@@ -106,10 +106,10 @@ export function prLabel(url: string): string {
   return number ? `#${number}` : url;
 }
 
-/** The round as `list` words it (run_round): "round 2", with " q1" in a quality round; "" for a run that has had no
- * turn, which `list` words "round 0". */
+/** The round as `list` words it (run_round): "round 2", with " q1" in a quality round; "" at round 0, before the
+ * workflow's first editing step, which `list` words "round 0". */
 export function formatRound(record: RunRecord): string {
-  if (record.turns.length === 0) {
+  if (record.round === 0) {
     return "";
   }
   return record.quality_round ? `round ${record.round} q${record.quality_round}` : `round ${record.round}`;
@@ -221,10 +221,12 @@ export function outcome(record: RunRecord, age: number): string {
   return outcomeWith(record, age, record.error);
 }
 
-/** outcome on one line, for the overview's cell: an error of several lines cut to its first, with " …" after it. */
+/** outcome on one line, for the overview's cell: an error of several lines cut to its first, with " …" after it.
+ * Blank lines around the error and a CRLF's carriage return don't count as lines. */
 export function outcomeLine(record: RunRecord, age: number): string {
-  const [first, ...more] = (record.error ?? "").split("\n");
-  return outcomeWith(record, age, more.length > 0 ? `${first} …` : record.error);
+  const lines = record.error?.trim().split(/\r?\n/);
+  const error = lines && (lines.length > 1 ? `${lines[0]} …` : lines.join(""));
+  return outcomeWith(record, age, error ?? null);
 }
 
 /** outcome, with error in the place of the record's. */

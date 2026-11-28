@@ -19,11 +19,15 @@ type Sweep = { runs: ForgottenRun[] } | { error: string } | null;
 /** The outcomes listed run by run; a run waiting for prune is only counted, and an open one left out. */
 type Listed = Exclude<ForgottenRun["outcome"], "not closed" | "waiting for prune">;
 
-/** How a listed run's outcome is worded before deleting (a dry run's) and after, and its state for `.checks`' colours. */
-const WORDS: Record<Listed, { before: string; after: string; state: string }> = {
-  forgotten: { before: "delete", after: "deleted", state: "danger" },
-  skipped: { before: "skip", after: "skipped", state: "warn" },
-  failed: { before: "failed", after: "failed", state: "missing" },
+/** A listed run's outcome as one stage of the dialog shows it: its word, and its state for `.checks`' colours. */
+type Wording = { word: string; state: string };
+
+/** How a listed run's outcome is worded before deleting (a dry run's) and after. Delete is the danger before, and done
+ * after: a deleted run must not read like a failed one. */
+const WORDS: Record<Listed, { before: Wording; after: Wording }> = {
+  forgotten: { before: { word: "delete", state: "danger" }, after: { word: "deleted", state: "ok" } },
+  skipped: { before: { word: "skip", state: "warn" }, after: { word: "skipped", state: "warn" } },
+  failed: { before: { word: "failed", state: "missing" }, after: { word: "failed", state: "missing" } },
 };
 
 /** Delete the project's closed runs as `forget --all` does: first which runs that would delete, as a dry run says,
@@ -108,10 +112,10 @@ function SweepList({ sweep, tasks, previewing, waiting }: { sweep: Sweep; tasks:
     <>
       <ul className="checks">
         {listed.map((r) => {
-          const words = WORDS[r.outcome];
+          const { word, state } = WORDS[r.outcome][previewing ? "before" : "after"];
           return (
-            <li key={r.run} data-run={r.run} data-state={words.state}>
-              <span className="word">{previewing ? words.before : words.after}</span>{" "}
+            <li key={r.run} data-run={r.run} data-state={state}>
+              <span className="word">{word}</span>{" "}
               <RunName id={r.run} task={tasks.get(r.run)} />
               {r.detail && `: ${r.detail}`}
             </li>

@@ -114,7 +114,7 @@ describe("the run detail", () => {
     expect(renders).toEqual(before);
   });
 
-  it("shows a run's whole error in its status, in the error colour, and no round for a run with no turn", () => {
+  it("shows a run's whole error in its status, in the error colour, and no round at round 0", () => {
     const api = {
       fileText: async () => "",
       agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
@@ -128,7 +128,7 @@ describe("the run detail", () => {
     expect(container.querySelector(".status .error")).toHaveTextContent("error: uncommitted changes:");
     unmount();
 
-    const { container: fresh } = shown({ ...record(), role: null, turns: [] });
+    const { container: fresh } = shown({ ...record(), role: null, round: 0 });
     expect(fresh.querySelector(".status")?.textContent).toMatch(/^running/);
     expect(fresh.querySelector(".status .error")).toBeNull();
   });

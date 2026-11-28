@@ -76,7 +76,7 @@ describe("the runs overview", () => {
     expect(stages(row(RUN))).toEqual([["spec", "current"], ["build", "todo"], ["review", "todo"], ["publish", "todo"]]);
     expect(within(within(row(RUN)).getByRole("list", { name: "progress" })).getAllByRole("listitem").map((li) => li.textContent))
       .toEqual(["spec, working", "build, to do", "review, to do", "publish, to do"]);
-    expect(within(row(RUN)).getByText("round 0")).toBeInTheDocument();
+    expect(within(row(RUN)).queryByText(/round/)).not.toBeInTheDocument();
     expect(within(row(RUN)).getByText(/^running, beat \d+s ago$/)).toBeInTheDocument();
     // Newest first.
     expect([...document.querySelectorAll("tbody tr")].map((tr) => tr.getAttribute("data-run"))).toEqual([RUN, DONE]);
@@ -1607,6 +1607,7 @@ describe("deleting closed runs", () => {
     release();
     await waitFor(() => expect(within(dialog).queryByText("Deleting…")).not.toBeInTheDocument());
     expect(forget.requests?.map((r) => r.body)).toEqual([{ dry_run: true }, { forget: [DONE, OLD] }]);
+    expect(line(dialog, DONE)).toHaveAttribute("data-state", "ok");
     expect(line(dialog, DONE).textContent).toBe("deleted add a token-bucket rate limiter to the API client (beef00, started 2026-10-24 09:00)");
     expect(line(dialog, OLD)).toHaveAttribute("data-state", "missing");
     expect(line(dialog, OLD).textContent).toBe(`failed retry failed uploads (${OLD}): remove /proj/.octoflow-ai/runs/x: permission denied`);
