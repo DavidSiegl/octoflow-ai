@@ -42,6 +42,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **Check again leaves the focus on nothing.** Review 374 (F2): `checkAgain` in
+  `ui/src/components/WorkflowEditor.tsx` clears the check, so the Check again button pressed unmounts (in the form,
+  with the problem line around it) and the focus falls to body; Dialog restores focus only when a dialog closes. What
+  would close it: move the focus to a control that stays (the question's Cancel, the form's first field) or keep the
+  button mounted, disabled, while the check runs.
 - **A handoff file's headings sit above the run detail's own in the heading outline.** Review 373 (pre-existing):
   `ui/src/components/RunFileView.tsx` renders a file's `# Title` as an `<h1>` inside the run detail, whose heading
   is the run id's `<h2>`, so a screen reader's heading list puts the file above the run it belongs to, though the
