@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Api, type Connection, type Project } from "./api";
 import { About } from "./components/About";
 import { CleanUpDialog } from "./components/CleanUpDialog";
@@ -11,7 +12,7 @@ import { RunsOverview } from "./components/RunsOverview";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { SetupDialog } from "./components/SetupDialog";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
-import { focusOnShow, useRunStream } from "./hooks";
+import { focusOnShow, focusRunButton, useRunStream } from "./hooks";
 import { runsNewestFirst } from "./runs";
 import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
 
@@ -205,8 +206,6 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
   // Whether the overview lists closed runs. Kept here, not in the overview, so that it lasts while a run is shown in
   // detail; it starts false each time a project opens, as ProjectRuns is keyed by the project.
   const [showClosed, setShowClosed] = useState(false);
-  // The id of the run last shown in detail; null before one is.
-  const [lastShown, setLastShown] = useState<string | null>(null);
   // The id of the run last started from the form; null before one is.
   const [started, setStarted] = useState<string | null>(null);
   const state = useRunStream(api, project);
@@ -215,6 +214,13 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
     setFormOpen(false);
     setStarted(run);
     setSelected(run);
+  };
+  // Back to the overview, with the keyboard where it left: on the run's button while the table lists it, else on New
+  // run…, which takes the focus as the overview shows. Only here, not as the table shows: it also shows again as Show
+  // closed runs lists runs anew, and as a shown run is deleted, when the focus is elsewhere or the run is gone.
+  const closeDetail = (run: string) => {
+    flushSync(() => setSelected(null));
+    focusRunButton(run);
   };
   return (
     <>
@@ -228,16 +234,12 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
           api={api}
           project={project}
           entry={entry}
-          onClose={() => {
-            setLastShown(entry.record.id);
-            setSelected(null);
-          }}
+          onClose={() => closeDetail(entry.record.id)}
         />
       ) : (
         <>
           <div className="runs-actions">
-            {/* Focused as the overview shows, the first control in it, unless the table takes the focus to the run
-                just closed (RunsOverview's returnTo). */}
+            {/* Focused as the overview shows, the first control in it; closeDetail may move it on. */}
             <button type="button" disabled={state.problem !== null} onClick={() => setFormOpen(true)} ref={focusOnShow}>
               New run…
             </button>
@@ -258,7 +260,6 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
           </div>
           <RunsOverview
             runs={runsNewestFirst(state)}
-            returnTo={lastShown}
             onSelect={setSelected}
             showClosed={showClosed}
             onShowClosed={setShowClosed}

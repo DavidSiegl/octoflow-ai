@@ -31,6 +31,18 @@ function row(run: string): HTMLElement {
   return element;
 }
 
+/** run's record as the recorded stream has it once the batch after `through` is sent. */
+function recordThrough(run: string, through: string): Record<string, unknown> {
+  const last = RECORDED.findIndex((b) => b.after === through);
+  const batches = RECORDED.slice(0, last + 1);
+  const records = batches.flatMap((b) => b.events).filter((e) => e.kind === "record" && e.run === run);
+  const found = records.at(-1)?.record;
+  if (!found) {
+    throw new Error(`no record of ${run}`);
+  }
+  return found as Record<string, unknown>;
+}
+
 function stages(container: HTMLElement): [string | null, string | null][] {
   return [...container.querySelectorAll("li.stage")].map((li) => [li.textContent, li.getAttribute("data-state")]);
 }
@@ -302,18 +314,50 @@ describe("the runs overview", () => {
 });
 
 describe("the run detail", () => {
+  // The recorded batch after which both runs are listed, RUN building.
+  const BUILDING = "the spec was written and the build started";
+
   it("opens from its run's button, takes the focus to its first control, and gives it back to that button", async () => {
     const { source } = await openApp();
     act(() => source.replay("the spec was written and the build started"));
     expect(screen.getByRole("button", { name: "New run…" })).toHaveFocus();
-    // A button is in the Tab order, and Enter on it clicks it; jsdom simulates neither.
+    // A native button with no tabindex of its own is in the Tab order, and Enter on it clicks it; jsdom simulates
+    // neither, so the test checks what they rest on.
     const open = within(row(RUN)).getByRole("button", { name: "c0ffee" });
-    expect(open).toHaveAttribute("title", RUN);
+    expect([open.tagName, open.tabIndex, open.getAttribute("title")]).toEqual(["BUTTON", 0, RUN]);
     fireEvent.click(open);
     const back = screen.getByRole("button", { name: "‹ Runs" });
     expect(back).toHaveFocus();
     fireEvent.click(back);
     expect(within(row(RUN)).getByRole("button", { name: "c0ffee" })).toHaveFocus();
+  });
+
+  it("gives the focus back to its run's button only as it closes, not when the table shows again later", async () => {
+    const { source } = await openApp();
+    act(() => source.replay(BUILDING));
+    // Every run closed, so that unticking Show closed runs takes the table away.
+    const ids = [...document.querySelectorAll<HTMLElement>("tr[data-run]")].map((tr) => tr.dataset.run ?? "");
+    act(() => ids.forEach((id) => source.emit("record", { run: id, record: { ...recordThrough(id, BUILDING), closed: "workspace closed" } })));
+    fireEvent.click(screen.getByRole("checkbox", { name: /^Show closed runs/ }));
+    fireEvent.click(within(row(RUN)).getByRole("button", { name: "c0ffee" }));
+    fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
+    expect(within(row(RUN)).getByRole("button", { name: "c0ffee" })).toHaveFocus();
+    const show = screen.getByRole("checkbox", { name: /^Show closed runs/ });
+    act(() => show.focus());
+    fireEvent.click(show);
+    expect(document.querySelector("table.runs")).toBeNull();
+    fireEvent.click(show);
+    expect(show).toHaveFocus();
+  });
+
+  it("leaves the focus on New run… as it closes when the overview does not list its run", async () => {
+    const { source } = await openApp();
+    act(() => source.replay(BUILDING));
+    fireEvent.click(within(row(RUN)).getByRole("button", { name: "c0ffee" }));
+    act(() => source.emit("record", { run: RUN, record: { ...recordThrough(RUN, BUILDING), closed: "workspace closed" } }));
+    fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
+    expect(document.querySelector(`tr[data-run="${RUN}"]`)).toBeNull();
+    expect(screen.getByRole("button", { name: "New run…" })).toHaveFocus();
   });
 
   it("renders the newest handoff file as Markdown, without its raw HTML", async () => {

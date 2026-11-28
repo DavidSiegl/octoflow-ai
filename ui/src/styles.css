@@ -862,7 +862,7 @@ ul.checks {
   padding-left: 1.2em;
 }
 
-/* OutsideLink's buttons, drawn as links, hovered too: the hover rule above outranks button.link alone. */
+/* Buttons drawn as links (OutsideLink's, a run's in the runs table), hovered too: the hover rule above outranks button.link alone. */
 button.link,
 button.link:hover:not(:disabled) {
   padding: 0;
