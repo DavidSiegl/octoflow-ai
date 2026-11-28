@@ -19,11 +19,12 @@ export interface AppWindow {
 export const CLOSE_CHECK_WAIT = 5000;
 
 /** Where the close dialog is: asking whether to drop the unsaved work (UnsavedWork.list) there was when the window
- * was asked to close, then going on to next, or closing when next is null; asking about the runs running then;
- * stopping them; or failed, with the runs that did not stop, or a sentence saying why nothing could be stopped or the
- * window closed. */
+ * was asked to close; checking, with nothing drawn, which runs are running once that work is dropped or there was
+ * none; asking about the runs running then; stopping them; or failed, with the runs that did not stop, or a sentence
+ * saying why nothing could be stopped or the window closed. */
 type Closing =
-  | { step: "unsaved"; unsaved: string[]; next: Closing | null }
+  | { step: "unsaved"; unsaved: string[] }
+  | { step: "checking" }
   | { step: "ask"; running: StoppedRun[] }
   | { step: "stopping"; running: StoppedRun[] }
   | { step: "failed"; failed: StoppedRun[] | string };
@@ -47,56 +48,74 @@ export function CloseGuard({
   unsaved: UnsavedWork;
 }) {
   const [closing, setClosing] = useState<Closing | null>(null);
-  // closing, for the close handler, which outlives the render it was made in.
+  // closing, and the props, for the close handler and the runs check, which outlive the render they were made in: a
+  // close asked for in one project's time is answered for the project open when the answer comes.
   const closingNow = useRef<Closing | null>(null);
+  const props = useRef({ api, project, unsaved });
   useEffect(() => {
     closingNow.current = closing;
-  }, [closing]);
+    props.current = { api, project, unsaved };
+  });
 
-  useEffect(() => {
-    let current = true;
-    const listening = appWindow.onCloseRequested(async (event) => {
-      if (closingNow.current) {
-        event.preventDefault();
-        return;
-      }
-      const check = async (): Promise<Closing | null> => {
-        const choice = await api.closeChoice();
-        if (choice === "keep") {
-          return null;
-        }
-        const running = await api.previewStop(project);
-        return running.length === 0 ? null : { step: choice === "stop" ? "stopping" : "ask", running };
-      };
-      let forRuns: Closing | null = null;
+  // The question about the runs the open project has running now, or null to close without one; asked again of a
+  // project opened while the server was asked about the one before.
+  const runsQuestion = useCallback(async (): Promise<Closing | null> => {
+    for (;;) {
+      const { api, project } = props.current;
+      let question: Closing | null = null;
       if (project.cwd) {
-        try {
-          forRuns = await withDeadline(check(), CLOSE_CHECK_WAIT);
-        } catch {
-          forRuns = null;
-        }
+        const check = async (): Promise<Closing | null> => {
+          const choice = await api.closeChoice();
+          if (choice === "keep") {
+            return null;
+          }
+          const running = await api.previewStop(project);
+          return running.length === 0 ? null : { step: choice === "stop" ? "stopping" : "ask", running };
+        };
+        question = await withDeadline(check(), CLOSE_CHECK_WAIT).catch(() => null);
       }
-      const held = unsaved.list();
-      const first: Closing | null = held.length > 0 ? { step: "unsaved", unsaved: held, next: forRuns } : forRuns;
-      if (!first) {
-        return;
+      if (props.current.project === project) {
+        return question;
       }
-      event.preventDefault();
-      if (current) {
-        setClosing(first);
-      }
-    });
-    return () => {
-      current = false;
-      void listening.then((stop) => stop());
-    };
-  }, [api, project, appWindow, unsaved]);
+    }
+  }, []);
 
   const close = useCallback(() => {
     appWindow.destroy().catch((error: Error) => {
       setClosing({ step: "failed", failed: `Could not close the window: ${error.message}` });
     });
   }, [appWindow]);
+
+  // Unsaved work is asked about at once, as no server is needed for it; the runs only once it is dropped.
+  const discard = useCallback(() => {
+    setClosing({ step: "checking" });
+    void runsQuestion().then((question) => (question ? setClosing(question) : close()));
+  }, [runsQuestion, close]);
+
+  useEffect(() => {
+    let mounted = true;
+    const listening = appWindow.onCloseRequested(async (event) => {
+      if (closingNow.current) {
+        event.preventDefault();
+        return;
+      }
+      const held = props.current.unsaved.list();
+      if (held.length > 0) {
+        event.preventDefault();
+        setClosing({ step: "unsaved", unsaved: held });
+        return;
+      }
+      const question = await runsQuestion();
+      if (question && mounted) {
+        event.preventDefault();
+        setClosing(question);
+      }
+    });
+    return () => {
+      mounted = false;
+      void listening.then((stop) => stop());
+    };
+  }, [appWindow, runsQuestion]);
 
   // A saved "stop" goes straight to stopping, as does Stop all.
   const stopping = closing?.step === "stopping";
@@ -129,8 +148,10 @@ export function CloseGuard({
     return null;
   }
   if (closing.step === "unsaved") {
-    const next = closing.next;
-    return <UnsavedDialog unsaved={closing.unsaved} onStay={stay} onDiscard={() => (next ? setClosing(next) : close())} />;
+    return <UnsavedDialog unsaved={closing.unsaved} onStay={stay} onDiscard={discard} />;
+  }
+  if (closing.step === "checking") {
+    return null;
   }
   if (closing.step === "ask") {
     return (

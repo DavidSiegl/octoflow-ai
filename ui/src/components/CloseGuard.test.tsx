@@ -64,6 +64,17 @@ describe("closing the app", () => {
     expect(stop.choice).toBeUndefined();
   });
 
+  it("leaves a dialog behind the close dialog open on Escape", async () => {
+    const win = await openApp({ running: [{ run: RUN, error: null }] });
+    fireEvent.click(screen.getByRole("button", { name: "Settings…" }));
+    await screen.findByRole("dialog", { name: "settings" });
+    await close(win);
+    expect(screen.getByRole("dialog", { name: "close the app" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "settings" })).toBeInTheDocument();
+  });
+
   it("asks before dropping a workflow's unsaved changes, and keeps them on Stay open", async () => {
     const win = await openApp({});
     fireEvent.click(screen.getByRole("button", { name: "Workflows…" }));
@@ -99,8 +110,24 @@ describe("closing the app", () => {
     await close(win);
     fireEvent.click(screen.getByRole("button", { name: "Discard and close" }));
     expect(win.destroyed).toBe(false);
-    fireEvent.click(within(screen.getByRole("dialog", { name: "close the app" })).getByRole("button", { name: "Keep running" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "close the app" })).getByRole("button", { name: "Keep running" }));
     await waitFor(() => expect(win.destroyed).toBe(true));
+  });
+
+  it("asks about unsaved work before the server answers, and about the runs running once it is discarded", async () => {
+    let answer = () => {};
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], previewHeld: new Promise<void>((resolve) => (answer = resolve)) };
+    const win = await openApp(stop);
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    fireEvent.change(within(await screen.findByRole("dialog", { name: "new run" })).getByLabelText("Task"), { target: { value: "a task" } });
+    // The server holds its answer about the runs: a close that waited on it would not settle.
+    await close(win);
+    expect(screen.getByRole("dialog", { name: "unsaved work" })).toBeInTheDocument();
+    stop.running = [];
+    answer();
+    fireEvent.click(screen.getByRole("button", { name: "Discard and close" }));
+    await waitFor(() => expect(win.destroyed).toBe(true));
+    expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
   });
 
   it("does not ask about a task left empty", async () => {

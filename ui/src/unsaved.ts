@@ -16,7 +16,7 @@ export class UnsavedWork {
     };
   }
 
-  /** What is unsaved now, oldest hold first. */
+  /** What is unsaved now, a phrase per hold. */
   list(): string[] {
     return [...this.held.values()];
   }
