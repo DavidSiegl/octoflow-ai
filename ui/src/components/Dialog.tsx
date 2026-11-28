@@ -49,9 +49,10 @@ export function Dialog({ label, title, project, className, onEscape, children }:
     if (!onEscape) {
       return;
     }
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && open.at(-1) === host && onEscape();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    escapes.set(host, onEscape);
+    return () => {
+      escapes.delete(host);
+    };
   }, [host, onEscape]);
   if (!attached) {
     return null;
@@ -74,6 +75,16 @@ export function Dialog({ label, title, project, className, onEscape, children }:
 
 // The open dialogs' hosts, in the order they opened: the last is in front.
 const open: HTMLElement[] = [];
+// What Escape does, by the host of each open dialog that has onEscape.
+const escapes = new Map<HTMLElement, () => void>();
+// One listener for every dialog, which reads the front one once per key: with a listener each, a dialog behind could
+// find itself in front after an earlier listener closed the front one, as React may commit between listeners.
+window.addEventListener("keydown", (event) => {
+  const front = open.at(-1);
+  if (event.key === "Escape" && front) {
+    escapes.get(front)?.();
+  }
+});
 // The children of document.body that are inert because a dialog is in front of them, not because anything else made
 // them so.
 const madeInert = new Set<Element>();

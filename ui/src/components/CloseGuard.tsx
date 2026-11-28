@@ -13,14 +13,16 @@ export interface AppWindow {
   destroy(): Promise<void>;
 }
 
-/** How long, in milliseconds, a close waits to learn whether runs are running before it closes anyway, as it does
- * when the server cannot be asked, and how long the close dialog waits for its choice to be saved before acting on
+/** How long, in milliseconds, a close waits to learn whether the open project's runs are running before it closes
+ * anyway, as it does when the server cannot be asked (waiting that long again for a project opened meanwhile), and how long the close dialog waits for its choice to be saved before acting on
  * it: the window cannot close while it waits. */
 export const CLOSE_CHECK_WAIT = 5000;
 
+const CHECKING: Closing = { step: "checking" };
+
 /** Where the close dialog is: asking whether to drop the unsaved work (UnsavedWork.list) there was when the window
- * was asked to close; checking, with nothing drawn, which runs are running once that work is dropped or there was
- * none; asking about the runs running then; stopping them; or failed, with the runs that did not stop, or a sentence
+ * was asked to close; checking which runs are running, once that work is dropped or when there was none, the window
+ * inert meanwhile; asking about the runs running then; stopping them; or failed, with the runs that did not stop, or a sentence
  * saying why nothing could be stopped or the window closed. */
 type Closing =
   | { step: "unsaved"; unsaved: string[] }
@@ -34,7 +36,7 @@ type Closing =
  * them, unless a choice was saved with "Don't ask again" (Api.closeChoice), and then closes the window. Either
  * question can be left with Stay open or Escape, which keeps the window, its work and its runs as they were. It asks
  * nothing about runs when the choice is to keep them running, when no run is running, and when the server cannot say
- * within CLOSE_CHECK_WAIT, since it could not stop a run either. Asked to close again while it asks or stops, it
+ * within CLOSE_CHECK_WAIT (of each project opened while it asks), since it could not stop a run either. Asked to close again while it asks or stops, it
  * carries on with that. A run keeps running whether or not the app does. */
 export function CloseGuard({
   api,
@@ -88,7 +90,8 @@ export function CloseGuard({
 
   // Unsaved work is asked about at once, as no server is needed for it; the runs only once it is dropped.
   const discard = useCallback(() => {
-    setClosing({ step: "checking" });
+    closingNow.current = CHECKING;
+    setClosing(CHECKING);
     void runsQuestion().then((question) => (question ? setClosing(question) : close()));
   }, [runsQuestion, close]);
 
@@ -105,11 +108,19 @@ export function CloseGuard({
         setClosing({ step: "unsaved", unsaved: held });
         return;
       }
+      // Set at once, not by the next render: a second close asked meanwhile is to wait for this one.
+      closingNow.current = CHECKING;
+      setClosing(CHECKING);
       const question = await runsQuestion();
-      if (question && mounted) {
-        event.preventDefault();
-        setClosing(question);
+      if (!mounted) {
+        return;
       }
+      if (question) {
+        event.preventDefault();
+      }
+      // Without a question, the window closes as the handler returns.
+      closingNow.current = question;
+      setClosing(question);
     });
     return () => {
       mounted = false;
@@ -151,7 +162,11 @@ export function CloseGuard({
     return <UnsavedDialog unsaved={closing.unsaved} onStay={stay} onDiscard={discard} />;
   }
   if (closing.step === "checking") {
-    return null;
+    return (
+      <Dialog label="closing" title="Close the app?" project={project} className="close-app">
+        <p className="loading">Looking for runs still running…</p>
+      </Dialog>
+    );
   }
   if (closing.step === "ask") {
     return (

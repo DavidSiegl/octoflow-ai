@@ -114,7 +114,7 @@ describe("closing the app", () => {
     await waitFor(() => expect(win.destroyed).toBe(true));
   });
 
-  it("asks about unsaved work before the server answers, and about the runs running once it is discarded", async () => {
+  it("asks about unsaved work before the server answers, and about the runs as they are once it is discarded", async () => {
     let answer = () => {};
     const stop: FakeStop = { running: [{ run: RUN, error: null }], previewHeld: new Promise<void>((resolve) => (answer = resolve)) };
     const win = await openApp(stop);
