@@ -114,10 +114,13 @@ const escapes = new Map<HTMLElement, () => void>();
 // One listener for every dialog, which reads the front one once per key: with a listener each, a dialog behind could
 // find itself in front after an earlier listener closed the front one, as React may commit between listeners. A held
 // Escape's repeats are not presses: each would close the next dialog to come to the front. An Escape during an input
-// method's composition, as in typing Japanese, is the composition's: it drops the candidate being picked.
+// method's composition, as in typing Japanese, is the composition's: it drops the candidate being picked. WebKit, the
+// web view on Linux and macOS, sends the key that ends a composition after compositionend, with isComposing false and
+// keyCode 229 (https://bugs.webkit.org/show_bug.cgi?id=165004).
 window.addEventListener("keydown", (event) => {
   const front = open.at(-1);
-  if (event.key === "Escape" && !event.repeat && !event.isComposing && front) {
+  const composing = event.isComposing || event.keyCode === 229;
+  if (event.key === "Escape" && !event.repeat && !composing && front) {
     escapes.get(front)?.();
   }
 });

@@ -1204,6 +1204,9 @@ describe("the run form", () => {
     // An Escape that ends an input method's composition is the composition's.
     fireEvent.keyDown(window, { key: "Escape", isComposing: true });
     expect(form).toBeInTheDocument();
+    // WebKit's (Dialog.tsx).
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    expect(form).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
