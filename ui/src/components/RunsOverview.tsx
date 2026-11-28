@@ -55,8 +55,8 @@ function RunsTable({ runs, onSelect }: TableProps) {
           <th>Run</th>
           <th>Task</th>
           <th>Progress</th>
-          <th>Round</th>
-          <th>Role</th>
+          <th className="round">Round</th>
+          <th className="role">Role</th>
           <th>Status</th>
           <th>Pull request</th>
         </tr>
@@ -79,10 +79,12 @@ function RunsTable({ runs, onSelect }: TableProps) {
               <td className="task" title={record.task}>
                 {record.task}
               </td>
-              <td>
+              <td className="progress-cell">
                 <StepProgress record={record} />
+                {/* Round and role again, for a window too narrow for their columns: styles.css shows one or the other. */}
+                <div className="where">{[formatRound(record), record.role].filter(Boolean).join(" · ")}</div>
               </td>
-              <td>{formatRound(record)}</td>
+              <td className="round">{formatRound(record)}</td>
               <td className="role">{record.role ?? ""}</td>
               <td className={`status ${record.error ? "failed" : (record.health ?? "finished")}`} title={line === whole ? undefined : whole}>
                 {line}

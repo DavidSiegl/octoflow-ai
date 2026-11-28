@@ -157,13 +157,16 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
             <span className="app-name">Octoflow AI</span>
           </button>
           <ProjectBar project={project} onOpen={open} onCheckSetup={() => setSettingUp(true)} />
-          {/* Beside the project bar, not in it: workflows are this computer's, not a project's. */}
-          <button type="button" className="workflows-button" onClick={() => setWorkflowsOpen(true)}>
-            Workflows…
-          </button>
-          <button type="button" className="settings-button" onClick={() => setSettingsOpen(true)}>
-            Settings…
-          </button>
+          {/* Beside the project bar, not in it: workflows and settings are this computer's, not a project's. One group,
+              so that a narrow window wraps them onto a row together. */}
+          <div className="app-actions">
+            <button type="button" className="workflows-button" onClick={() => setWorkflowsOpen(true)}>
+              Workflows…
+            </button>
+            <button type="button" className="settings-button" onClick={() => setSettingsOpen(true)}>
+              Settings…
+            </button>
+          </div>
         </header>
         {droppedMachine !== null && (
           <p className="notice">
