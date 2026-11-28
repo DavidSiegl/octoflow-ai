@@ -257,7 +257,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, checkKey, localProblem, rechecks]);
   // The draft while it holds changes that Close would ask about: of a workflow that is not built in, other than it
-  // was opened.
+  // was opened, or any draft once no file holds it (Opened.initial).
   const unsavedDraft =
     opened && draft && !opened.builtIn && (opened.initial === null || JSON.stringify(draft) !== JSON.stringify(opened.initial))
       ? draft

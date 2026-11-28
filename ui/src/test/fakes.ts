@@ -293,7 +293,8 @@ export function workflowAnswers(): Record<string, Answer> {
  * 404 for a name it lacks); POST /workflow/check with a 502 and `checkError` while it is set, else with `problem`'s
  * answer to its body (none unless given) and the placeholders `task`, `cwd` and `{id}_path` of each step; POST
  * /workflow/save with `save` (201 and /cfg/workflows/NAME.toml unless given) and POST /workflow/delete with `remove`
- * (200 and the file's path unless given), answered once `removeHeld`, if given, resolves. `posts` gets each POST's path and body, in order. */
+ * (200 and the file's path unless given), answered once `removeHeld`, if given, resolves. `posts` gets each POST's
+ * path and body, in order. */
 export interface FakeEdit {
   workflows?: Record<string, Answer>;
   problem?: (body: { name: string; definition: WorkflowDefinition }) => string | null;
