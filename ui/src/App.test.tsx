@@ -98,6 +98,17 @@ describe("the runs overview", () => {
     expect(row(RUN)).toBeInTheDocument();
   });
 
+  it("shows a run's error by its first line, the whole of it in the cell's tooltip", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the stream opened"));
+    const batch = RECORDED.find((b) => b.after === "the stream opened");
+    const done = batch?.events.find((e) => e.kind === "record" && e.run === DONE)?.record as Record<string, unknown>;
+    act(() => source.emit("record", { run: DONE, record: { ...done, error: "uncommitted changes:\n M a.rs\n M b.rs" } }));
+    const cell = row(DONE).querySelector("td.status");
+    expect(cell).toHaveTextContent(/^error: uncommitted changes: …$/);
+    expect(cell).toHaveAttribute("title", "error: uncommitted changes:\n M a.rs\n M b.rs");
+  });
+
   it("ages the heartbeat between events", async () => {
     // Frozen time, which moves only when advanced: findBy's polling would need it to move by itself.
     vi.useFakeTimers();
@@ -185,6 +196,8 @@ describe("the runs overview", () => {
 
     fireEvent.click(show);
     expect(within(row(DONE)).getByText("APPROVE; closed: workspace closed")).toBeInTheDocument();
+    expect(row(DONE)).toHaveClass("closed");
+    expect(row(RUN)).not.toHaveClass("closed");
     // A closed run's detail, and back: the closed runs are still shown.
     fireEvent.click(row(DONE));
     fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
@@ -1429,7 +1442,7 @@ describe("cleaning up runs", () => {
   it("lists what closing each run would do, by its task, and the changes that go with a worktree", async () => {
     const close: FakeClose = { preview: [...PREVIEW].map((r) => ({ ...r, discarded: [...r.discarded] })) };
     const dialog = await openCleanUp(close);
-    expect(line(dialog, DONE).textContent).toBe("close add a token-bucket rate limiter to the API client: close workspace w1");
+    expect(line(dialog, DONE).textContent).toBe("close add a token-bucket rate limiter to the API client (beef00, started 2026-10-24 09:00): close workspace w1");
     expect(line(dialog, LOST)).toHaveAttribute("data-state", "ok");
     expect(within(line(dialog, LOST)).getByText(LOST)).toBeInTheDocument();
     expect(within(line(dialog, LOST)).getByText("Uncommitted changes that go with the worktree:")).toBeInTheDocument();
@@ -1561,8 +1574,9 @@ describe("deleting closed runs", () => {
     const forget: FakeForget = { preview: [...PREVIEW, { run: "20261021-060000-bad000", outcome: "skipped", detail: "state.json: unexpected end of file" }] };
     await openClosedRuns(forget);
     const dialog = await openDialog();
-    expect(line(dialog, DONE).textContent).toBe("delete add a token-bucket rate limiter to the API client");
-    expect(line(dialog, OLD).textContent).toBe("delete retry failed uploads");
+    expect(line(dialog, DONE).textContent).toBe("delete add a token-bucket rate limiter to the API client (beef00, started 2026-10-24 09:00)");
+    expect(line(dialog, DONE)).toHaveAttribute("data-state", "danger");
+    expect(line(dialog, OLD).textContent).toBe(`delete retry failed uploads (${OLD})`);
     expect(line(dialog, "20261021-060000-bad000")).toHaveAttribute("data-state", "warn");
     expect(line(dialog, "20261021-060000-bad000").textContent).toBe("skip 20261021-060000-bad000: state.json: unexpected end of file");
     expect(dialog.querySelector(`li[data-run="${RUN}"]`)).toBeNull();
@@ -1593,9 +1607,9 @@ describe("deleting closed runs", () => {
     release();
     await waitFor(() => expect(within(dialog).queryByText("Deleting…")).not.toBeInTheDocument());
     expect(forget.requests?.map((r) => r.body)).toEqual([{ dry_run: true }, { forget: [DONE, OLD] }]);
-    expect(line(dialog, DONE).textContent).toBe("deleted add a token-bucket rate limiter to the API client");
+    expect(line(dialog, DONE).textContent).toBe("deleted add a token-bucket rate limiter to the API client (beef00, started 2026-10-24 09:00)");
     expect(line(dialog, OLD)).toHaveAttribute("data-state", "missing");
-    expect(line(dialog, OLD).textContent).toBe("failed retry failed uploads: remove /proj/.octoflow-ai/runs/x: permission denied");
+    expect(line(dialog, OLD).textContent).toBe(`failed retry failed uploads (${OLD}): remove /proj/.octoflow-ai/runs/x: permission denied`);
     fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 

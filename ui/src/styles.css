@@ -125,6 +125,11 @@ a {
   color: var(--coral);
 }
 
+/* A run's error in its detail, with the line breaks it has (a `git status` list, a fetch's causes). */
+.status .error {
+  white-space: pre-wrap;
+}
+
 /* Read by a screen reader, not drawn: a live region's words that the page shows otherwise. */
 .visually-hidden {
   position: absolute;
@@ -164,6 +169,11 @@ table.runs {
 
 .runs tbody tr {
   cursor: pointer;
+}
+
+/* A closed run, shown with "Show closed runs": its status says closed, and the row is dimmed. */
+.runs tr.closed {
+  opacity: 0.6;
 }
 
 .runs tbody tr:hover {
@@ -845,6 +855,14 @@ ul.checks {
 
 .checks [data-state="missing"] .word {
   color: var(--coral);
+}
+
+.checks [data-state="danger"] .word {
+  color: var(--coral);
+}
+
+.checks .run-tag {
+  color: var(--muted-mint);
 }
 
 .checks [data-state="warn"] .word {

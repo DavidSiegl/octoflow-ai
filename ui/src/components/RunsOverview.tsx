@@ -1,6 +1,6 @@
 import { useNow } from "../hooks";
 import type { RunEntry } from "../runs";
-import { blockedLine, formatRound, heartbeatAge, outcome, prLabel } from "../runs";
+import { blockedLine, formatRound, heartbeatAge, outcome, outcomeLine, prLabel } from "../runs";
 import { OutsideLink } from "./OutsideLink";
 import { StepProgress } from "./StepProgress";
 
@@ -64,10 +64,13 @@ function RunsTable({ runs, onSelect }: TableProps) {
       <tbody>
         {runs.map((entry) => {
           const { record } = entry;
+          const age = heartbeatAge(entry, now);
+          const line = outcomeLine(record, age);
+          const whole = outcome(record, age);
           return (
             // The whole row takes a click, its run's button's too, which bubbles to it; the button is the way to the
             // run from the keyboard.
-            <tr key={record.id} data-run={record.id} onClick={() => onSelect(record.id)}>
+            <tr key={record.id} data-run={record.id} className={record.closed ? "closed" : undefined} onClick={() => onSelect(record.id)}>
               <td className="key">
                 <button type="button" className="link" title={record.id} data-opens-run={record.id}>
                   {record.key}
@@ -81,8 +84,8 @@ function RunsTable({ runs, onSelect }: TableProps) {
               </td>
               <td>{formatRound(record)}</td>
               <td className="role">{record.role ?? ""}</td>
-              <td className={`status ${record.error ? "failed" : (record.health ?? "finished")}`}>
-                {outcome(record, heartbeatAge(entry, now))}
+              <td className={`status ${record.error ? "failed" : (record.health ?? "finished")}`} title={line === whole ? undefined : whole}>
+                {line}
                 {record.waiting?.reason === "blocked" && <div className="blocked">{blockedLine(record.waiting.detail)}</div>}
               </td>
               <td>

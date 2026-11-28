@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Api, ClosedRun, Project } from "../api";
 import type { RunEntry } from "../runs";
 import { Dialog } from "./Dialog";
+import { RunName } from "./RunName";
 
 interface Props {
   api: Api;
@@ -119,7 +120,7 @@ function SweepList({ sweep, runs, previewing, waiting }: { sweep: Sweep; runs: R
           return (
             <li key={r.run} data-run={r.run} data-state={words.state}>
               <span className="word">{previewing ? words.before : words.after}</span>{" "}
-              <span className="name">{runs[r.run]?.record.task ?? r.run}</span>: {r.detail}
+              <RunName id={r.run} task={runs[r.run]?.record.task} />: {r.detail}
               {r.discarded.length > 0 && (
                 <>
                   <p className="fix">

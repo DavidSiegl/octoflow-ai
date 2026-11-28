@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Api, ForgottenRun, Project } from "../api";
 import type { RunEntry } from "../runs";
 import { Dialog } from "./Dialog";
+import { RunName } from "./RunName";
 
 interface Props {
   api: Api;
@@ -20,7 +21,7 @@ type Listed = Exclude<ForgottenRun["outcome"], "not closed" | "waiting for prune
 
 /** How a listed run's outcome is worded before deleting (a dry run's) and after, and its state for `.checks`' colours. */
 const WORDS: Record<Listed, { before: string; after: string; state: string }> = {
-  forgotten: { before: "delete", after: "deleted", state: "ok" },
+  forgotten: { before: "delete", after: "deleted", state: "danger" },
   skipped: { before: "skip", after: "skipped", state: "warn" },
   failed: { before: "failed", after: "failed", state: "missing" },
 };
@@ -111,7 +112,7 @@ function SweepList({ sweep, tasks, previewing, waiting }: { sweep: Sweep; tasks:
           return (
             <li key={r.run} data-run={r.run} data-state={words.state}>
               <span className="word">{previewing ? words.before : words.after}</span>{" "}
-              <span className="name">{tasks.get(r.run) ?? r.run}</span>
+              <RunName id={r.run} task={tasks.get(r.run)} />
               {r.detail && `: ${r.detail}`}
             </li>
           );
