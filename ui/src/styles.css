@@ -100,7 +100,8 @@ a {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  align-items: end;
+  /* The name, the project field's text and the buttons' share a baseline, on which the logo stands. */
+  align-items: last baseline;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--navy-raised);
   margin-bottom: 12px;
@@ -110,7 +111,7 @@ a {
 .app-badge {
   display: flex;
   gap: 12px;
-  align-items: end;
+  align-items: last baseline;
   padding: 0;
   background: none;
   border: none;
@@ -128,8 +129,6 @@ a {
 .app-name {
   font-size: 22px;
   font-weight: 600;
-  /* On the inputs' baseline rather than their labels'. */
-  line-height: 32px;
 }
 
 /* Its fields keep their minimum widths, so a window too narrow for it pushes its last button past the edge; the main
@@ -140,7 +139,7 @@ a {
   display: flex;
   flex: 1 1 480px;
   gap: 12px;
-  align-items: end;
+  align-items: last baseline;
 }
 
 /* The top bar's Workflows… and Settings…, at the end of the bar. */
@@ -928,13 +927,19 @@ ul.checks {
   padding: 0;
 }
 
+/* The word, then the line's text in a column of its own, so that a wrapped line, and the lines under it (.fix,
+ * .discarded), hang under the text rather than under the word. */
 .checks li {
+  display: grid;
+  grid-template-columns: 5em 1fr;
   margin-bottom: 6px;
 }
 
+.checks li > :not(.word) {
+  grid-column: 2;
+}
+
 .checks .word {
-  display: inline-block;
-  width: 5em;
   font-weight: bold;
 }
 
@@ -959,14 +964,14 @@ ul.checks {
 }
 
 .checks .fix {
-  margin: 2px 0 0 5em;
+  margin: 2px 0 0;
   font-family: ui-monospace, monospace;
   color: var(--muted-mint);
 }
 
 /* The uncommitted changes that go with a run's worktree, in the dialog that cleans up runs. */
 .checks pre.discarded {
-  margin: 2px 0 0 5em;
+  margin: 2px 0 0;
   padding: 4px 8px;
   white-space: pre-wrap;
   font-family: ui-monospace, monospace;
@@ -1006,12 +1011,45 @@ button.link:hover:not(:disabled) {
   white-space: normal;
 }
 
-/* Wraps, so that a dialog with several action buttons, as the setup dialog, still fits its width. */
+/* Wraps, so that a dialog with several action buttons, as the setup dialog, still fits its width. Stays in view at
+ * the dialog's bottom edge while the content above it scrolls. It reaches into the dialog's bottom padding (16px,
+ * `.dialog`), which the negative margin gives back, so that content scrolls out of sight under it rather than under
+ * the padding; `bottom` is then that padding too, as sticking is measured inside it. */
 .dialog footer {
+  position: sticky;
+  bottom: -16px;
   display: flex;
   flex-wrap: wrap;
   justify-content: end;
   gap: 8px;
+  padding: 8px 0 16px;
+  margin-bottom: -16px;
+  background: var(--navy-light);
+}
+
+/* A checkbox or radio before its text, in any dialog: outranks the column layout of a form's other labels. */
+.dialog label.check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  color: var(--pale-mint);
+}
+
+/* Settings' options, one per line, framed as one group under the question they answer. */
+.settings fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 12px;
+  margin: 0 0 8px;
+  border: 1px solid var(--navy-hover);
+  border-radius: 6px;
+}
+
+.settings legend {
+  padding: 0 4px;
+  color: var(--muted-mint);
 }
 
 .runs-actions {
@@ -1055,21 +1093,22 @@ button.link:hover:not(:disabled) {
   color: var(--muted-mint);
 }
 
-.run-form .row {
-  display: flex;
-  gap: 12px;
+/* The Agent and Model row, then a row per role: its label, agent and model, in the columns of Agent and Model. */
+.run-form .role-agents {
+  display: grid;
+  grid-template-columns: max-content 1fr 1fr;
+  gap: 8px 12px;
 }
 
-.run-form .row label {
-  flex: 1;
-}
-
-.run-form .role {
+.run-form .role-agents .row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
 }
 
-.run-form .role > * {
-  flex: 1;
+.run-form .role-agents .row:first-child label:first-child {
+  grid-column: 2;
 }
 
 .run-form .role-label {
@@ -1083,13 +1122,6 @@ button.link:hover:not(:disabled) {
 
 /* Some webviews give a select's options its colour: only the fallback shown is muted, not the harnesses listed. */
 .run-form select.unset option {
-  color: var(--pale-mint);
-}
-
-.run-form label.check {
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
   color: var(--pale-mint);
 }
 
@@ -1229,13 +1261,6 @@ ul.workflow-list {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-}
-
-.workflow-editor label.check {
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-  color: var(--pale-mint);
 }
 
 .workflow-editor pre {

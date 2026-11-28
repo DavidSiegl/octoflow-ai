@@ -120,7 +120,9 @@ function SweepList({ sweep, runs, previewing, waiting }: { sweep: Sweep; runs: R
           return (
             <li key={r.run} data-run={r.run} data-state={words.state}>
               <span className="word">{previewing ? words.before : words.after}</span>{" "}
-              <RunName id={r.run} task={runs[r.run]?.record.task} />: {r.detail}
+              <span>
+                <RunName id={r.run} task={runs[r.run]?.record.task} />: {r.detail}
+              </span>
               {r.discarded.length > 0 && (
                 <>
                   <p className="fix">

@@ -209,7 +209,10 @@ function CheckGroup({ heading, checks }: { heading: string; checks: SetupCheck[]
           const word = c.ok ? "ok" : c.level === "optional" ? "warn" : "missing";
           return (
             <li key={c.name} data-state={word}>
-              <span className="word">{word}</span> <span className="name">{c.name}</span>: {c.detail}
+              <span className="word">{word}</span>{" "}
+              <span>
+                <span className="name">{c.name}</span>: {c.detail}
+              </span>
               {c.fix && <p className="fix">fix: {c.fix}</p>}
             </li>
           );
@@ -232,8 +235,11 @@ function GateSetup({ outcome }: { outcome: GateOutcome }) {
           <ul className="checks">
             {outcome.files.map((f) => (
               <li key={f.path} data-state={f.written ? "ok" : "warn"}>
-                <span className="word">{f.written ? "wrote" : "kept"}</span> <span className="name">{f.path}</span>
-                {!f.written && ": already there"}
+                <span className="word">{f.written ? "wrote" : "kept"}</span>{" "}
+                <span>
+                  <span className="name">{f.path}</span>
+                  {!f.written && ": already there"}
+                </span>
               </li>
             ))}
           </ul>

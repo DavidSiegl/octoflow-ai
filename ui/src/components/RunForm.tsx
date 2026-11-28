@@ -215,42 +215,45 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
               </p>
             )}
             {chosen && "description" in chosen && chosen.description && <p className="description">{chosen.description}</p>}
-            <div className="row">
-              <label>
-                Agent
-                <select value={agent} onChange={(e) => setAgent(e.target.value)}>
-                  <option value="">the workflow&apos;s</option>
-                  {kinds}
-                </select>
-              </label>
-              <label>
-                Model
-                <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="the workflow's" />
-              </label>
-            </div>
-            {roles.map((r) => {
-              const choice = choices.get(r.role);
-              return (
-                <div key={r.role} role="group" aria-label={`role ${r.label}`} className="row role">
-                  <span className="role-label">{r.label}</span>
-                  <select
-                    aria-label={`${r.label} agent`}
-                    className={choice?.agent ? undefined : "unset"}
-                    value={choice?.agent ?? ""}
-                    onChange={(e) => choose(r.role, { agent: e.target.value })}
-                  >
-                    <option value="">{agentFallback(r)}</option>
+            {/* One grid, so that each role's agent and model sit under the Agent and Model fields. */}
+            <div className="role-agents">
+              <div className="row">
+                <label>
+                  Agent
+                  <select value={agent} onChange={(e) => setAgent(e.target.value)}>
+                    <option value="">the workflow&apos;s</option>
                     {kinds}
                   </select>
-                  <input
-                    aria-label={`${r.label} model`}
-                    value={choice?.model ?? ""}
-                    onChange={(e) => choose(r.role, { model: e.target.value })}
-                    placeholder={modelFallback(r)}
-                  />
-                </div>
-              );
-            })}
+                </label>
+                <label>
+                  Model
+                  <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="the workflow's" />
+                </label>
+              </div>
+              {roles.map((r) => {
+                const choice = choices.get(r.role);
+                return (
+                  <div key={r.role} role="group" aria-label={`role ${r.label}`} className="row">
+                    <span className="role-label">{r.label}</span>
+                    <select
+                      aria-label={`${r.label} agent`}
+                      className={choice?.agent ? undefined : "unset"}
+                      value={choice?.agent ?? ""}
+                      onChange={(e) => choose(r.role, { agent: e.target.value })}
+                    >
+                      <option value="">{agentFallback(r)}</option>
+                      {kinds}
+                    </select>
+                    <input
+                      aria-label={`${r.label} model`}
+                      value={choice?.model ?? ""}
+                      onChange={(e) => choose(r.role, { model: e.target.value })}
+                      placeholder={modelFallback(r)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
             <label>
               Permission mode
               <select value={permissionMode} onChange={(e) => setPermissionMode(e.target.value)}>
