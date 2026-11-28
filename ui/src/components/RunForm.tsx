@@ -293,7 +293,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
             <button type="button" onClick={() => setDiscarding(false)} autoFocus>
               Keep editing
             </button>
-<button type="button" className="danger" onClick={onClose}>
+            <button type="button" className="danger" onClick={onClose}>
               Discard
             </button>
           </footer>

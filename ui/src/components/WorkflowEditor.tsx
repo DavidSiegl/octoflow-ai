@@ -549,7 +549,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
             Close
           </button>
           {readOnly ? (
-            <button type="button" onClick={duplicate}>
+            <button type="button" className="primary" onClick={duplicate}>
               Duplicate…
             </button>
           ) : (

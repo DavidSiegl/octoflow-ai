@@ -549,6 +549,7 @@ describe("resuming a run", () => {
     let release = () => {};
     const resume: FakeResume = { held: new Promise((resolve) => (release = resolve)) };
     const source = await openResumable(resume);
+    expect(screen.getByRole("button", { name: "Resume" })).toHaveClass("primary");
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     const busy = screen.getByRole("button", { name: "Resuming…" });
     expect(busy).toBeDisabled();
@@ -1311,6 +1312,7 @@ describe("the run form", () => {
     expect(screen.queryByRole("dialog", { name: "discard task" })).not.toBeInTheDocument();
     expect(within(form).getByLabelText("Task")).toHaveValue("Add a rate limiter");
     fireEvent.keyDown(window, { key: "Escape" });
+    expect(within(screen.getByRole("dialog", { name: "discard task" })).getByRole("button", { name: "Discard" })).toHaveClass("danger");
     fireEvent.click(within(screen.getByRole("dialog", { name: "discard task" })).getByRole("button", { name: "Discard" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(start.requests).toBeUndefined();

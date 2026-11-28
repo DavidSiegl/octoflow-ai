@@ -240,10 +240,11 @@ describe("the workflows dialog", { timeout: EDITOR_TIMEOUT_MS }, () => {
     expect(within(form).getByRole("heading", { level: 2 })).toHaveTextContent("default (built in, read-only)");
     expect(within(form).getByLabelText("Description")).toBeDisabled();
     expect(within(form).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Duplicate…" })).toHaveClass("primary");
     fireEvent.click(within(form).getByRole("button", { name: "Duplicate…" }));
     expect(within(form).getByLabelText("Name")).toBeEnabled();
     expect(within(form).getByLabelText("Description")).toBeEnabled();
-    expect(within(form).getByRole("button", { name: "Save" })).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Save" })).toHaveClass("primary");
   });
 
   it("shows a failed write, and stays open with the edits", async () => {
@@ -387,6 +388,7 @@ describe("the workflows dialog", { timeout: EDITOR_TIMEOUT_MS }, () => {
     const ask = screen.getByRole("dialog", { name: "reload workflow" });
     expect(ask).toHaveTextContent("Reading /cfg/workflows/tdd.toml again discards the changes made here.");
     expect(within(ask).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(within(ask).getByRole("button", { name: "Reload" })).toHaveClass("danger");
     fireEvent.click(within(ask).getByRole("button", { name: "Reload" }));
     await waitFor(() => expect(within(form).getByLabelText("Description")).toHaveValue("Tests first, then the code."));
     expect(within(form).queryByText(/changed since/)).not.toBeInTheDocument();
@@ -598,6 +600,7 @@ describe("the run form's Edit… and New…", { timeout: EDITOR_TIMEOUT_MS }, ()
     const form = await openForm(start);
     expect(within(form).getByRole("button", { name: "Edit…" })).toBeEnabled();
     fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "a task" } });
+    expect(within(form).getByRole("button", { name: "Start" })).toHaveClass("primary");
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
     await waitFor(() => expect(within(form).getByRole("button", { name: "Edit…" })).toBeDisabled());
     expect(within(form).getByRole("button", { name: "New…" })).toBeDisabled();

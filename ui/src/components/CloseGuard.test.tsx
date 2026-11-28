@@ -219,6 +219,7 @@ describe("closing the app", () => {
     await close(win);
     const stopAll = screen.getByRole("button", { name: "Stop all" });
     const keep = screen.getByRole("button", { name: "Keep running" });
+    expect(stopAll).toHaveClass("danger");
     fireEvent.click(stopAll);
     fireEvent.click(keep);
     await waitFor(() => expect(win.destroyed).toBe(true));
