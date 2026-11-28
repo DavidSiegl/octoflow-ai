@@ -7,7 +7,6 @@ import { StepProgress } from "./StepProgress";
 interface TableProps {
   /** The runs to list, in the order the table lists them. */
   runs: RunEntry[];
-  selected: string | null;
   onSelect: (run: string) => void;
 }
 
@@ -21,10 +20,10 @@ interface Props extends TableProps {
   onForget: () => void;
 }
 
-/** A table of the project's runs, one row per run; a click on a row selects its run. Closed runs are listed only
- * with showClosed; the checkbox that sets it, and the button that deletes them, are there only while some run is
- * closed. */
-export function RunsOverview({ runs, selected, onSelect, showClosed, onShowClosed, onForget }: Props) {
+/** A table of the project's runs, one row per run; a click on a row, or on its run's button, selects its run. The
+ * button is marked data-opens-run, which focusRunButton (hooks.ts) finds it by. Closed runs are listed only with
+ * showClosed; the checkbox that sets it, and the button that deletes them, are there only while some run is closed. */
+export function RunsOverview({ runs, onSelect, showClosed, onShowClosed, onForget }: Props) {
   const closedCount = runs.filter((entry) => entry.record.closed).length;
   const shown = showClosed ? runs : runs.filter((entry) => !entry.record.closed);
   return (
@@ -41,13 +40,13 @@ export function RunsOverview({ runs, selected, onSelect, showClosed, onShowClose
           </button>
         </div>
       )}
-      {shown.length > 0 && <RunsTable runs={shown} selected={selected} onSelect={onSelect} />}
+      {shown.length > 0 && <RunsTable runs={shown} onSelect={onSelect} />}
     </>
   );
 }
 
 /** The table of runs, its heartbeats aged to the clock, which re-renders it every tick. */
-function RunsTable({ runs, selected, onSelect }: TableProps) {
+function RunsTable({ runs, onSelect }: TableProps) {
   const now = useNow();
   return (
     <table className="runs">
@@ -66,14 +65,13 @@ function RunsTable({ runs, selected, onSelect }: TableProps) {
         {runs.map((entry) => {
           const { record } = entry;
           return (
-            <tr
-              key={record.id}
-              data-run={record.id}
-              className={record.id === selected ? "selected" : undefined}
-              onClick={() => onSelect(record.id)}
-            >
-              <td className="key" title={record.id}>
-                {record.key}
+            // The whole row takes a click, its run's button's too, which bubbles to it; the button is the way to the
+            // run from the keyboard.
+            <tr key={record.id} data-run={record.id} onClick={() => onSelect(record.id)}>
+              <td className="key">
+                <button type="button" className="link" title={record.id} data-opens-run={record.id}>
+                  {record.key}
+                </button>
               </td>
               <td className="task" title={record.task}>
                 {record.task}
