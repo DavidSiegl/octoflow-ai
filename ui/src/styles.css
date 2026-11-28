@@ -125,6 +125,16 @@ a {
   color: var(--coral);
 }
 
+/* Read by a screen reader, not drawn: a live region's words that the page shows otherwise. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .notice {
   color: var(--muted-mint);
 }
@@ -625,7 +635,7 @@ ul.files button {
   background: var(--navy-light);
 }
 
-ul.files button.selected {
+ul.files button[aria-current="true"] {
   border-color: var(--mint);
 }
 

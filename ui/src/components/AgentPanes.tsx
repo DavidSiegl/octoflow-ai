@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { type AgentInput, type AgentRef, type Api, HttpError, type Project, type RunRecord } from "../api";
 import { useHeldWhileScrolledUp } from "../hooks";
 import { readsAgain } from "../runs";
@@ -25,13 +25,17 @@ interface Props {
   record: RunRecord;
 }
 
-/** The run's agents, a tab each: for a run in herdr, what the chosen one's pane shows, read again as readsAgain says
+/** The run's agents, a tab each, as the WAI-ARIA tabs pattern has them (https://www.w3.org/WAI/ARIA/apg/patterns/tabs/):
+ * the chosen tab alone in the Tab order, the arrow keys, Home and End choosing another. Its panel holds, for a run in herdr, what the chosen one's pane shows, read again as readsAgain says
  * while it is shown, and a box and keys to type into it, as into its herdr pane, while it has not exited; for a run
  * over ACP, its conversation (Conversation). The current role's agent is chosen until another is. */
 export function AgentPanes({ api, project, record }: Props) {
   const agents = record.agents ?? [];
   const [chosen, setChosen] = useState<string | null>(null);
   const shown = agents.find((a) => a.role === chosen) ?? agents.find((a) => a.role === record.role) ?? agents[0];
+  const id = useId();
+  // The tabs' buttons, by agent role, for the arrow keys to focus the one they choose.
+  const tabs = useRef(new Map<string, HTMLButtonElement>());
   if (!shown) {
     return (
       <section className="agents" aria-label="agents">
@@ -39,15 +43,36 @@ export function AgentPanes({ api, project, record }: Props) {
       </section>
     );
   }
+  const tabId = (role: string) => `${id}-tab-${role}`;
+  const panelId = `${id}-panel`;
+  const onKeyDown = (event: KeyboardEvent) => {
+    const at = agents.indexOf(shown);
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: agents.length - 1 }[event.key];
+    if (to === undefined) {
+      return;
+    }
+    event.preventDefault();
+    const next = agents[(to + agents.length) % agents.length] ?? shown;
+    setChosen(next.role);
+    tabs.current.get(next.role)?.focus();
+  };
   return (
+    // The section names the agents; the tablist inside it, named again, would be heard twice.
     <section className="agents" aria-label="agents">
-      <div role="tablist" aria-label="agents">
+      <div role="tablist" onKeyDown={onKeyDown}>
         {agents.map((a) => (
           <button
             key={a.role}
+            ref={(button) => {
+              if (button) tabs.current.set(a.role, button);
+              else tabs.current.delete(a.role);
+            }}
+            id={tabId(a.role)}
             type="button"
             role="tab"
             aria-selected={a.role === shown.role}
+            aria-controls={a.role === shown.role ? panelId : undefined}
+            tabIndex={a.role === shown.role ? 0 : -1}
             title={`${a.name} (${a.kind})`}
             onClick={() => setChosen(a.role)}
           >
@@ -55,12 +80,15 @@ export function AgentPanes({ api, project, record }: Props) {
           </button>
         ))}
       </div>
-      {/* Keyed by the agent, so another one starts from nothing read and nothing typed. */}
-      {record.backend === "acp" ? (
-        <Conversation key={shown.name} api={api} project={project} record={record} role={shown.role} />
-      ) : (
-        <AgentPane key={shown.name} api={api} project={project} record={record} agent={shown} />
-      )}
+      {/* One panel, the chosen agent's: the others' are not drawn, so only the chosen tab controls it. */}
+      <div role="tabpanel" id={panelId} aria-labelledby={tabId(shown.role)}>
+        {/* Keyed by the agent, so another one starts from nothing read and nothing typed. */}
+        {record.backend === "acp" ? (
+          <Conversation key={shown.name} api={api} project={project} record={record} role={shown.role} />
+        ) : (
+          <AgentPane key={shown.name} api={api} project={project} record={record} agent={shown} />
+        )}
+      </div>
     </section>
   );
 }
@@ -104,7 +132,7 @@ function AgentPane({ api, project, record, agent }: { api: Api; project: Project
   };
 
   return (
-    <div className="agent" role="tabpanel" aria-label={`${agent.role} agent`}>
+    <div className="agent">
       {problem && <p className="problem">{problem}</p>}
       <pre ref={screen} aria-label={`what the ${agent.role} agent shows`}>
         {screenText ?? (exited ? "No output to show." : "Reading…")}

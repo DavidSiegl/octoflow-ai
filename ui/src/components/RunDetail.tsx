@@ -27,7 +27,12 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
     <ul className="files" aria-label={label}>
       {shown.map((f) => (
         <li key={f.name}>
-          <button type="button" className={f.name === file?.name ? "selected" : undefined} onClick={() => setChosen(f.name)}>
+          <button
+            type="button"
+            aria-label={`${f.name}, changed ${new Date(f.mtime * 1000).toLocaleString()}`}
+            aria-current={f.name === file?.name ? "true" : undefined}
+            onClick={() => setChosen(f.name)}
+          >
             {f.name}
             <time dateTime={new Date(f.mtime * 1000).toISOString()}>{new Date(f.mtime * 1000).toLocaleTimeString()}</time>
           </button>

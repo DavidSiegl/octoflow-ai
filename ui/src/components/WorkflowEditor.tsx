@@ -402,7 +402,11 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
                     />
                   </td>
                   <td>
-                    <button type="button" onClick={() => edit({ roles: draft.roles.filter((_, j) => j !== i) })}>
+                    <button
+                      type="button"
+                      aria-label={`Remove role ${r.key || i + 1}`}
+                      onClick={() => edit({ roles: draft.roles.filter((_, j) => j !== i) })}
+                    >
                       Remove
                     </button>
                   </td>
