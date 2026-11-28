@@ -157,7 +157,7 @@ export function SetupDialog({ api, project, onClose }: Props) {
   };
   const busy = (a: AdapterInstall) => a.installing || starting.includes(a.agent);
   return (
-    <Dialog label="setup" title="Setup" project={project} className="setup">
+    <Dialog label="setup" title="Setup" project={project} className="setup" onEscape={marking ? undefined : close}>
       {outcome === null && <p className="loading">Checking…</p>}
       {outcome && "error" in outcome && <p className="problem">{outcome.error}</p>}
       {outcome &&
@@ -184,7 +184,7 @@ export function SetupDialog({ api, project, onClose }: Props) {
               Install {a.agent}'s ACP adapter (about {a.megabytes} MB)
             </button>
           ))}
-        <button type="button" onClick={close} disabled={marking}>
+        <button type="button" onClick={close} disabled={marking} autoFocus>
           Close
         </button>
       </footer>

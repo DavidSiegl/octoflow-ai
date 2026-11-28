@@ -225,7 +225,8 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
       ) : (
         <>
           <div className="runs-actions">
-            <button type="button" disabled={state.problem !== null} onClick={() => setFormOpen(true)}>
+            {/* Focused as the overview shows, at start and on coming back from a run, the first control in it. */}
+            <button type="button" disabled={state.problem !== null} onClick={() => setFormOpen(true)} autoFocus>
               New run…
             </button>
             <button type="button" disabled={state.problem !== null} onClick={() => setCleaningUp(true)}>

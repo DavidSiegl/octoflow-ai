@@ -388,13 +388,51 @@ describe("the workflows dialog", { timeout: EDITOR_TIMEOUT_MS }, () => {
     await waitFor(() => expect(posts(edit, "/workflow/save").at(-1)).toMatchObject({ base: "new text" }));
   });
 
+  it("opens focused on Close, and closes on Escape", async () => {
+    const dialog = await openWorkflows();
+    expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "workflows" })).not.toBeInTheDocument();
+  });
+
+  it("opens the editor on its first field: the name of a new workflow, the description of a saved one, else Close", async () => {
+    await newMine();
+    expect(within(await editor()).getByLabelText("Name")).toHaveFocus();
+    fireEvent.click(within(await editor()).getByRole("button", { name: "Close" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "unsaved changes" })).getByRole("button", { name: "Discard" }));
+    const dialog = screen.getByRole("dialog", { name: "workflows" });
+    fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Edit…" }));
+    expect(within(await editor()).getByLabelText("Description")).toHaveFocus();
+    fireEvent.click(within(await editor()).getByRole("button", { name: "Close" }));
+    fireEvent.click(within(entry(dialog, "default")).getByRole("button", { name: "View…" }));
+    expect(within(await editor()).getByRole("button", { name: "Close" })).toHaveFocus();
+  });
+
+  it("asks on Escape in the editor with changes, and Escape then leaves only the question", async () => {
+    const dialog = await openWorkflows();
+    fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Edit…" }));
+    const form = await editor();
+    type(form, "Description", "Changed.");
+    fireEvent.keyDown(window, { key: "Escape" });
+    const ask = screen.getByRole("dialog", { name: "unsaved changes" });
+    expect(within(ask).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "unsaved changes" })).not.toBeInTheDocument();
+    expect(within(form).getByLabelText("Description")).toHaveValue("Changed.");
+    expect(screen.getByRole("dialog", { name: "workflows" })).toBeInTheDocument();
+  });
+
   it("deletes a workflow's file after a confirmation naming it, and reads the list again", async () => {
     const edit: FakeEdit = {};
     const dialog = await openWorkflows(edit);
     fireEvent.click(within(entry(dialog, "broken")).getByRole("button", { name: "Delete…" }));
     const ask = screen.getByRole("dialog", { name: "delete workflow" });
     expect(ask).toHaveTextContent("This removes /cfg/workflows/broken.toml.");
-    fireEvent.click(within(ask).getByRole("button", { name: "Delete" }));
+    expect(within(ask).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "delete workflow" })).not.toBeInTheDocument();
+    fireEvent.click(within(entry(dialog, "broken")).getByRole("button", { name: "Delete…" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(posts(edit, "/workflow/delete")).toEqual([{ name: "broken", base: "broken's text" }]));
     expect(screen.queryByRole("dialog", { name: "delete workflow" })).not.toBeInTheDocument();
   });
@@ -507,6 +545,8 @@ describe("the run form's Edit… and New…", { timeout: EDITOR_TIMEOUT_MS }, ()
     await waitFor(() => expect(save).toBeEnabled());
     fireEvent.click(save);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "workflow" })).not.toBeInTheDocument());
+    // Edit…, which opened the editor, is disabled while the workflows are read again: the task takes the focus.
+    await waitFor(() => expect(within(form).getByLabelText("Task")).toHaveFocus());
     await waitFor(() => expect(within(form).getByLabelText("Tester agent")).toBeInTheDocument());
     expect(within(form).getByLabelText("Workflow")).toHaveValue("tdd");
     expect(within(form).getByLabelText("Builder model")).toHaveValue("g2");

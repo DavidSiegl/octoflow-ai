@@ -38,7 +38,8 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
   return (
     <section className="detail" aria-label={`run ${record.key}`}>
       <header>
-        <button type="button" onClick={onClose}>
+        {/* Focused as the view opens, the first control in it. */}
+        <button type="button" onClick={onClose} autoFocus>
           ‹ Runs
         </button>
         <h2 title={record.id}>{record.key}</h2>

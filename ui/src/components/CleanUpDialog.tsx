@@ -56,7 +56,13 @@ export function CleanUpDialog({ api, project, runs, onClose }: Props) {
   const toClose = previewed?.filter((r) => r.outcome === "closed").length ?? 0;
   const unread = previewed?.filter((r) => r.outcome === "failed").length ?? 0;
   return (
-    <Dialog label="clean up runs" title="Clean up runs" project={project} className="clean-up">
+    <Dialog
+      label="clean up runs"
+      title="Clean up runs"
+      project={project}
+      className="clean-up"
+      onEscape={closed === null ? undefined : onClose}
+    >
       {closed === undefined ? (
         <SweepList sweep={preview} runs={runs} previewing={true} waiting="Looking at the runs…" />
       ) : (
@@ -74,7 +80,7 @@ export function CleanUpDialog({ api, project, runs, onClose }: Props) {
       <footer>
         {closed === undefined ? (
           <>
-            <button type="button" onClick={onClose}>
+            <button type="button" onClick={onClose} autoFocus>
               Cancel
             </button>
             {toClose > 0 && (

@@ -257,10 +257,15 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
 
   if (unloaded !== null || !opened || !draft || !definition) {
     return (
-      <Dialog label="workflow" title={"edit" in opening ? opening.edit : `Copy of ${opening.copy}`} className="workflow-editor">
+      <Dialog
+        label="workflow"
+        title={"edit" in opening ? opening.edit : `Copy of ${opening.copy}`}
+        className="workflow-editor"
+        onEscape={onClose}
+      >
         {unloaded === null ? <p className="loading">Reading the workflow…</p> : <p className="problem">{unloaded}</p>}
         <footer>
-          <button type="button" onClick={onClose}>
+          <button type="button" onClick={onClose} autoFocus>
             Close
           </button>
         </footer>
@@ -338,18 +343,24 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
         label="workflow"
         title={readOnly ? `${draft.name} (built in, read-only)` : draft.name || "New workflow"}
         className="workflow-editor"
+        onEscape={saving ? undefined : close}
       >
         {opened.file && <p className="where">{opened.file.path}</p>}
         <fieldset disabled={readOnly || saving}>
           {!nameFixed && (
             <label>
               Name
-              <input value={draft.name} onChange={(e) => edit({ name: e.target.value })} placeholder="letters, digits, - and _" />
+              <input
+                value={draft.name}
+                onChange={(e) => edit({ name: e.target.value })}
+                placeholder="letters, digits, - and _"
+                autoFocus
+              />
             </label>
           )}
           <label>
             Description
-            <input value={draft.description} onChange={(e) => edit({ description: e.target.value })} />
+            <input value={draft.description} onChange={(e) => edit({ description: e.target.value })} autoFocus={nameFixed && !readOnly} />
           </label>
 
           <h3>Roles</h3>
@@ -529,7 +540,8 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
           </div>
         )}
         <footer>
-          <button type="button" onClick={close} disabled={saving}>
+          {/* Focused when no field can be: the workflow is built in. */}
+          <button type="button" onClick={close} disabled={saving} autoFocus={readOnly}>
             Close
           </button>
           {readOnly ? (
@@ -544,13 +556,13 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
         </footer>
       </Dialog>
       {asking === "hand-written" && opened.file && (
-        <Dialog label="rewrite hand-written file" title="Rewrite a hand-written file?" className="confirm">
+        <Dialog label="rewrite hand-written file" title="Rewrite a hand-written file?" className="confirm" onEscape={() => setAsking(null)}>
           <p>
             {opened.file.path} was written by hand; saving rewrites it without its comments, and its <code>use</code> lines
             become the steps they name, with the built-in prompts&apos; text.
           </p>
           <footer>
-            <button type="button" onClick={() => setAsking(null)}>
+            <button type="button" onClick={() => setAsking(null)} autoFocus>
               Cancel
             </button>
             <button type="button" onClick={() => save(true)}>
@@ -560,10 +572,10 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
         </Dialog>
       )}
       {asking === "close" && (
-        <Dialog label="unsaved changes" title="Unsaved changes" className="confirm">
+        <Dialog label="unsaved changes" title="Unsaved changes" className="confirm" onEscape={() => setAsking(null)}>
           <p>{draft.name || "The new workflow"} has changes that are not saved.</p>
           <footer>
-            <button type="button" onClick={() => setAsking(null)}>
+            <button type="button" onClick={() => setAsking(null)} autoFocus>
               Cancel
             </button>
             <button type="button" onClick={onClose}>
@@ -576,10 +588,10 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
         </Dialog>
       )}
       {asking === "reload" && opened.file && (
-        <Dialog label="reload workflow" title="Reload the workflow?" className="confirm">
+        <Dialog label="reload workflow" title="Reload the workflow?" className="confirm" onEscape={() => setAsking(null)}>
           <p>Reading {opened.file.path} again discards the changes made here.</p>
           <footer>
-            <button type="button" onClick={() => setAsking(null)}>
+            <button type="button" onClick={() => setAsking(null)} autoFocus>
               Cancel
             </button>
             <button type="button" onClick={reload}>

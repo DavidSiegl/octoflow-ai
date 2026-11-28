@@ -56,7 +56,13 @@ export function ForgetDialog({ api, project, runs, onClose }: Props) {
   };
   const toDelete = previewed?.filter((r) => r.outcome === "forgotten").length ?? 0;
   return (
-    <Dialog label="delete closed runs" title="Delete closed runs" project={project} className="forget">
+    <Dialog
+      label="delete closed runs"
+      title="Delete closed runs"
+      project={project}
+      className="forget"
+      onEscape={forgotten === null ? undefined : onClose}
+    >
       {forgotten === undefined ? (
         <SweepList sweep={preview} tasks={tasks} previewing={true} waiting="Looking at the runs…" />
       ) : (
@@ -66,7 +72,7 @@ export function ForgetDialog({ api, project, runs, onClose }: Props) {
       <footer>
         {forgotten === undefined ? (
           <>
-            <button type="button" onClick={onClose}>
+            <button type="button" onClick={onClose} autoFocus>
               Cancel
             </button>
             {toDelete > 0 && (

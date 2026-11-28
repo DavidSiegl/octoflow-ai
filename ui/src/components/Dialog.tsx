@@ -20,7 +20,8 @@ interface Props {
  * open, everything else in the window is inert, unreachable by Tab, clicks and keys, so that nothing behind it, such
  * as the project bar, can change what it is about. A dialog opened later is in front of one opened earlier, which is
  * inert until the later one closes. A child with `autoFocus` takes the focus when the dialog opens; when it closes,
- * the focus goes back to whatever had it when the dialog opened, if that is still in the window. */
+ * the focus goes back to whatever had it when the dialog opened, if that is still in the window, or, when that is
+ * disabled, to the nearest enabled control around it. */
 export function Dialog({ label, title, project, className, onEscape, children }: Props) {
   // The child of document.body the dialog is rendered into, outside the app's root, so that the root can be inert.
   const [host] = useState(() => document.createElement("div"));
@@ -42,7 +43,7 @@ export function Dialog({ label, title, project, className, onEscape, children }:
       settleInert();
       // Only now: the webviews do not focus an element under `inert`, which settleInert has just lifted.
       if (opener instanceof HTMLElement && opener.isConnected) {
-        opener.focus();
+        giveBackFocus(opener);
       }
     };
   }, [host]);
@@ -72,6 +73,34 @@ export function Dialog({ label, title, project, className, onEscape, children }:
     </div>,
     host,
   );
+}
+
+// The controls that can take the focus, as far as a selector can tell: disabled ones are weeded out by trying.
+const FOCUSABLE = "button, input, select, textarea, a[href], [tabindex]:not([tabindex='-1'])";
+
+// Focuses opener, or when it does not take the focus, as a disabled one does not, the first control that does in its
+// nearest ancestor holding one.
+function giveBackFocus(opener: HTMLElement) {
+  opener.focus();
+  if (document.activeElement === opener) {
+    return;
+  }
+  // Later: the render that closed the dialog may enable the controls around opener, and React can run this cleanup
+  // before it applies that. Only if nothing took the focus meanwhile, such as a dialog opened in the same render.
+  queueMicrotask(() => {
+    if (!opener.isConnected || (document.activeElement !== null && document.activeElement !== document.body)) {
+      return;
+    }
+    for (let around: HTMLElement | null = opener; around; around = around.parentElement) {
+      const candidates = around === opener ? [opener] : around.querySelectorAll<HTMLElement>(FOCUSABLE);
+      for (const control of candidates) {
+        control.focus();
+        if (document.activeElement === control) {
+          return;
+        }
+      }
+    }
+  });
 }
 
 // The open dialogs' hosts, in the order they opened: the last is in front.
