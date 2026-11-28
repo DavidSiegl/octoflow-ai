@@ -42,6 +42,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A handoff file's headings sit above the run detail's own in the heading outline.** Review 373 (pre-existing):
+  `ui/src/components/RunFileView.tsx` renders a file's `# Title` as an `<h1>` inside the run detail, whose heading
+  is the run id's `<h2>`, so a screen reader's heading list puts the file above the run it belongs to, though the
+  sizes on screen now descend. What would close it: shift the file's headings below h2 through react-markdown's
+  `components` (h1 drawn as h3, and so on, capped at h6).
 - **The overview's narrow layout is measured only in headless Chromium.** Review 370 (N2): the comment above
   `.project-bar` in `ui/src/styles.css` gives the narrowest the overview fits as 585 px in headless Chromium, with no
   scrollbar, and says the web view's fonts and a scrollbar take more without saying how much; the 660 px minimum
