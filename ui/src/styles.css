@@ -903,10 +903,13 @@ ul.files time {
   background: rgb(19 27 37 / 80%);
 }
 
+/* scroll-padding-bottom: a control Tab reaches below the visible part is scrolled into view above the sticky footer
+ * (`.dialog footer`), not under it; a footer of one row of buttons is about 3.5em tall. */
 .dialog {
   width: min(44em, 90vw);
   max-height: 85vh;
   overflow-y: auto;
+  scroll-padding-bottom: 4em;
   padding: 16px 20px;
   background: var(--navy-light);
   border: 1px solid var(--navy-hover);
@@ -927,16 +930,22 @@ ul.checks {
   padding: 0;
 }
 
-/* The word, then the line's text in a column of its own, so that a wrapped line, and the lines under it (.fix,
- * .discarded), hang under the text rather than under the word. */
 .checks li {
-  display: grid;
-  grid-template-columns: 5em 1fr;
   margin-bottom: 6px;
 }
 
-.checks li > :not(.word) {
+/* A line with a word: the word, then the line's text in a column of its own, so that a wrapped line, and the lines
+ * under it (.fix, .discarded), hang under the text rather than under the word. A line without one (the close
+ * dialog's stop failures) flows as text, as bare text in a grid would be put in the word's column. minmax(0, …) and
+ * overflow-wrap: a long path or command breaks rather than widening the dialog. */
+.checks li:has(> .word) {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr);
+}
+
+.checks li:has(> .word) > :not(.word) {
   grid-column: 2;
+  overflow-wrap: anywhere;
 }
 
 .checks .word {
@@ -1093,11 +1102,17 @@ button.link:hover:not(:disabled) {
   color: var(--muted-mint);
 }
 
-/* The Agent and Model row, then a row per role: its label, agent and model, in the columns of Agent and Model. */
+/* The Agent and Model row, then a row per role: its label, agent and model, in the columns of Agent and Model. With
+ * no role rows (the workflows still being read, or a workflow without roles) there is no label column, whose gap
+ * would push Agent off the left edge the other fields start at. */
 .run-form .role-agents {
   display: grid;
   grid-template-columns: max-content 1fr 1fr;
   gap: 8px 12px;
+}
+
+.run-form .role-agents:not(:has(> .row + .row)) {
+  grid-template-columns: 1fr 1fr;
 }
 
 .run-form .role-agents .row {
@@ -1107,7 +1122,7 @@ button.link:hover:not(:disabled) {
   align-items: center;
 }
 
-.run-form .role-agents .row:first-child label:first-child {
+.run-form .role-agents:has(> .row + .row) .row:first-child label:first-child {
   grid-column: 2;
 }
 

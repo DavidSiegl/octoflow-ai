@@ -215,7 +215,6 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
               </p>
             )}
             {chosen && "description" in chosen && chosen.description && <p className="description">{chosen.description}</p>}
-            {/* One grid, so that each role's agent and model sit under the Agent and Model fields. */}
             <div className="role-agents">
               <div className="row">
                 <label>
