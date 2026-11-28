@@ -372,8 +372,8 @@ const STATE_WORDS: Record<StageState, string> = {
 
 /** The station at the tip at of a stage's arm: the stage's name and state, its texts cut to room viewBox units (the
  * station's accessible label has them whole), a rounds badge for a step that ran in several rounds, and a verdict
- * step's last verdict, named in the label always but drawn only while it is not an earlier round's than the run's
- * when the step is the one the run is at (current or failed), as it would read as this round's. */
+ * step's last verdict, always named in the label, but drawn on the step the run is at (current or failed) only when it
+ * is of the run's round: an earlier round's would read as this one's. */
 function Station({ stage, record, texts: { holder, harness, reason }, waiting, at, room }: {
   stage: Stage; record: RunRecord; texts: StationTexts; waiting: boolean; at: { x: number; y: number }; room: number;
 }) {

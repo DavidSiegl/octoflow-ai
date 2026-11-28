@@ -220,7 +220,7 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
     let blocked = s.blocked.as_ref().filter(|b| !b.is_empty());
     let waiting = if running && blocked.is_some() {
         // The Workflow saves the question as a string. Anything else, which only a hand-edited state.json holds, reads
-        // as none: `list` shows "blocked: " for it, where it showed the value as JSON before 0.104.11.
+        // as none: `list` shows "blocked" alone for it, where it showed the value as JSON before 0.104.11.
         let question = blocked.and_then(|b| b.get("question")).and_then(Value::as_str).map(String::from);
         Some(Waiting { reason: WaitReason::Blocked, detail: question })
     } else if running && step.is_some_and(|st| st.human_paced) && last_turn.is_some_and(TurnRecord::under_way) {
