@@ -179,7 +179,7 @@ interface Props {
   opening: Opening;
   /** Gets the workflow's name once it is saved; the editor is done then. */
   onSaved: (name: string) => void;
-  /** Called when the editor closes without saving: on Close with no unsaved changes, or on Discard. */
+  /** Called when the editor closes without saving: on Close or Escape with no unsaved changes, or on Discard. */
   onClose: () => void;
 }
 

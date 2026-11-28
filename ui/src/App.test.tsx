@@ -1145,8 +1145,12 @@ describe("the run form", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
     const hint = await screen.findByText(new RegExp(`^Run ${RUN} has started but is not listed yet`));
     expect(hint).toHaveTextContent(`If it never is, its log, .octoflow-ai/runs/${RUN}/run.log in the project, shows why.`);
+    // The user is in the project bar meanwhile: the detail opening does not take the focus from there.
+    const folder = screen.getByLabelText("Project folder");
+    act(() => folder.focus());
     act(() => source.replay("a run started its interview"));
     expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();
+    expect(folder).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
     expect(screen.queryByText(/is not listed yet/)).not.toBeInTheDocument();
   });
@@ -1197,6 +1201,9 @@ describe("the run form", () => {
   it("opens focused on the task, and closes on Escape while it is empty", async () => {
     const { form } = await openForm();
     expect(within(form).getByLabelText("Task")).toHaveFocus();
+    // An Escape that ends an input method's composition is the composition's.
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    expect(form).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });

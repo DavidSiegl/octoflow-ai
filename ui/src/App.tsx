@@ -11,7 +11,7 @@ import { RunsOverview } from "./components/RunsOverview";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { SetupDialog } from "./components/SetupDialog";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
-import { useRunStream } from "./hooks";
+import { focusOnShow, useRunStream } from "./hooks";
 import { runsNewestFirst } from "./runs";
 import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
 
@@ -226,7 +226,7 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
         <>
           <div className="runs-actions">
             {/* Focused as the overview shows, at start and on coming back from a run, the first control in it. */}
-            <button type="button" disabled={state.problem !== null} onClick={() => setFormOpen(true)} autoFocus>
+            <button type="button" disabled={state.problem !== null} onClick={() => setFormOpen(true)} ref={focusOnShow}>
               New run…
             </button>
             <button type="button" disabled={state.problem !== null} onClick={() => setCleaningUp(true)}>

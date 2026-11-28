@@ -308,7 +308,7 @@ describe("closing the app", () => {
     fireEvent.click(screen.getByRole("button", { name: "Keep running" }));
     const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
     expect(within(dialog).getByText("Could not close the window: the window is gone")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Stay open" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Stay open" })).toHaveFocus();
   });
 
   it("shows a run that did not stop, and stays open or closes anyway as asked", async () => {

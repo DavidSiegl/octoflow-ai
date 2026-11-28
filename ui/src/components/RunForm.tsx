@@ -73,7 +73,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   // True from Start until the server answers: the form can then be neither changed, sent again nor closed.
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  // True while Cancel asks whether to discard the task typed.
+  // True while the question whether to discard the task typed, which Cancel and Escape ask, is open.
   const [discarding, setDiscarding] = useState(false);
   // Pick workflow name among workflows, keeping the rows of the roles it shares with the one picked before.
   function pickAmong(workflows: OfferedWorkflow[] | undefined, name: string) {
