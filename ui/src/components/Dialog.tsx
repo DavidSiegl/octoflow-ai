@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Project } from "../api";
 
@@ -10,6 +10,8 @@ interface Props {
   project?: Project;
   /** A class for the box besides `dialog`, for what its content needs. */
   className: string;
+  /** What Escape does while this dialog is in front of any other; without it, Escape does nothing to it. */
+  onEscape?: () => void;
   children: ReactNode;
 }
 
@@ -18,7 +20,7 @@ interface Props {
  * as the project bar, can change what it is about. A dialog opened later is in front of one opened earlier, which is
  * inert until the later one closes. A child with `autoFocus` takes the focus when the dialog opens; when it closes,
  * the focus goes back to whatever had it when the dialog opened, if that is still in the window. */
-export function Dialog({ label, title, project, className, children }: Props) {
+export function Dialog({ label, title, project, className, onEscape, children }: Props) {
   // The child of document.body the dialog is rendered into, outside the app's root, so that the root can be inert.
   const [host] = useState(() => document.createElement("div"));
   // True once host is in the document. The children render only then: React focuses an `autoFocus` child as it
@@ -43,6 +45,14 @@ export function Dialog({ label, title, project, className, children }: Props) {
       }
     };
   }, [host]);
+  useEffect(() => {
+    if (!onEscape) {
+      return;
+    }
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && open.at(-1) === host && onEscape();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [host, onEscape]);
   if (!attached) {
     return null;
   }

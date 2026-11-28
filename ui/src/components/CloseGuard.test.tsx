@@ -49,6 +49,68 @@ describe("closing the app", () => {
     expect(stop.choice).toBeUndefined();
   });
 
+  it("stays open on Stay open, and on Escape, keeping the runs running and asking again at the next close", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }] };
+    const win = await openApp(stop);
+    await close(win);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Don't ask again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stay open" }));
+    expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
+    await close(win);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
+    expect(win.destroyed).toBe(false);
+    expect(stop.stops).toBeUndefined();
+    expect(stop.choice).toBeUndefined();
+  });
+
+  it("asks before dropping a workflow's unsaved changes, and keeps them on Stay open", async () => {
+    const win = await openApp({});
+    fireEvent.click(screen.getByRole("button", { name: "Workflows…" }));
+    const list = screen.getByRole("dialog", { name: "workflows" });
+    fireEvent.click(within(await within(list).findByRole("listitem", { name: "workflow tdd" })).getByRole("button", { name: "Edit…" }));
+    const editor = await screen.findByRole("dialog", { name: "workflow" });
+    fireEvent.change(await within(editor).findByLabelText("Description"), { target: { value: "Changed." } });
+    await close(win);
+    const ask = screen.getByRole("dialog", { name: "unsaved work" });
+    expect(ask).toHaveTextContent("the changes to tdd");
+    const stay = within(ask).getByRole("button", { name: "Stay open" });
+    expect(stay).toHaveFocus();
+    fireEvent.click(stay);
+    expect(win.destroyed).toBe(false);
+    expect(within(editor).getByLabelText("Description")).toHaveValue("Changed.");
+    await close(win);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "unsaved work" })).getByRole("button", { name: "Discard and close" }));
+    await waitFor(() => expect(win.destroyed).toBe(true));
+  });
+
+  it("asks about a task typed into New run, then about the runs running", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }] };
+    const win = await openApp(stop);
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    const form = await screen.findByRole("dialog", { name: "new run" });
+    fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "a task" } });
+    await close(win);
+    const ask = screen.getByRole("dialog", { name: "unsaved work" });
+    expect(ask).toHaveTextContent("the task typed into New run");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "unsaved work" })).not.toBeInTheDocument();
+    expect(within(form).getByLabelText("Task")).toHaveValue("a task");
+    await close(win);
+    fireEvent.click(screen.getByRole("button", { name: "Discard and close" }));
+    expect(win.destroyed).toBe(false);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "close the app" })).getByRole("button", { name: "Keep running" }));
+    await waitFor(() => expect(win.destroyed).toBe(true));
+  });
+
+  it("does not ask about a task left empty", async () => {
+    const win = await openApp({});
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    fireEvent.change(within(await screen.findByRole("dialog", { name: "new run" })).getByLabelText("Task"), { target: { value: "  " } });
+    await close(win);
+    expect(win.destroyed).toBe(true);
+  });
+
   it("stops the runs on Stop all, then closes", async () => {
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));

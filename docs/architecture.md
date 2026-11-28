@@ -388,7 +388,7 @@ browser, at a far smaller download.
   `RunForm` (a new run, selected once `POST /run` answers; its Edit… and New… open `WorkflowEditor`), `SetupDialog`, `About` (the logo's button opens it),
   `CleanUpDialog`, `ForgetDialog` (the overview's "Delete closed runs…"), `SettingsDialog` (the top bar's "Settings…",
   where the close choice is set), and `WorkflowsDialog` (the top bar's "Workflows…", which reaches no project) with its
-  `WorkflowEditor`, each a `Dialog`, `CloseGuard` (asks, when the window is closed with ACP runs running, whether to keep them running or stop them; Tauri's `onCloseRequested` in the webview, no close handler in Rust), `RunDetail`,
+  `WorkflowEditor`, each a `Dialog`, `CloseGuard` (asks, when the window is closed with typed work unsaved, which the editor and the run form hold in `UnsavedWork` (`ui/src/unsaved.ts`), whether to drop it, and with ACP runs running, whether to keep them running or stop them; Tauri's `onCloseRequested` in the webview, no close handler in Rust), `RunDetail`,
   `AgentPanes`, `StepProgress`, `RunMap` (the run as an octopus, hand-written SVG: `runMap.ts` places the arms and
   shapes them, and a `requestAnimationFrame` loop sways them unless the viewer prefers reduced motion), `Conversation` (an
   ACP run's agent tab: its journal as text, collapsed thoughts, tool calls and permission buttons, and a message box

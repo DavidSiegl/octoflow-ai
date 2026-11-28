@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { type Api, DEFAULT_PERMISSION_MODE, DEFAULT_WORKFLOW, type OfferedRole, type OfferedWorkflow, type Project, type RunOptions } from "../api";
+import { useUnsaved } from "../unsaved";
 import { Dialog } from "./Dialog";
 import { type Opening, WorkflowEditor } from "./WorkflowEditor";
 
@@ -54,6 +55,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   // What /workflows gave, the error that kept it from giving it, or null until it answers.
   const [offered, setOffered] = useState<{ options: RunOptions } | { error: string } | null>(null);
   const [task, setTask] = useState("");
+  useUnsaved(task.trim() === "" ? null : "the task typed into New run");
   // The workflow picked; null until one is.
   const [picked, setPicked] = useState<string | null>(null);
   // An agent and a model for the run's roles that their rows leave empty; empty for each role's default.

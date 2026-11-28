@@ -13,6 +13,7 @@ import { SetupDialog } from "./components/SetupDialog";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
 import { useRunStream } from "./hooks";
 import { runsNewestFirst } from "./runs";
+import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
 
 // The project last opened, kept per viewer across starts.
 const PROJECT_KEY = "orchestrator.project";
@@ -75,7 +76,7 @@ function saveProject(project: Project): void {
 
 /** The app: the top bar (logo and name, which open About, the project bar, Workflows… and Settings…), and the project's runs or one run in detail. connect resolves to the sidecar's server, or rejects
  * with why it could not be started; appWindow is the window the app is in, whose close it guards while runs are
- * running (CloseGuard). */
+ * running or typed work is unsaved (CloseGuard). */
 export function App({ connect, appWindow }: { connect: () => Promise<Connection>; appWindow: AppWindow }) {
   const [connection, setConnection] = useState<Connection | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -94,6 +95,7 @@ export function App({ connect, appWindow }: { connect: () => Promise<Connection>
 
 function Connected({ connection, appWindow }: { connection: Connection; appWindow: AppWindow }) {
   const api = useMemo(() => new Api(connection), [connection]);
+  const [unsaved] = useState(() => new UnsavedWork());
   const [saved] = useState(() => savedProject(connection.project));
   const [project, setProject] = useState(saved.project);
   // The machine the project was saved with, while the note that the app runs no project on one is shown: until it is
@@ -140,52 +142,54 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
     setDroppedMachine(null);
   };
   return (
-    <main>
-      <header className="top-bar">
-        <button
-          type="button"
-          className="app-badge"
-          aria-label="About Octoflow AI"
-          onClick={() => setAboutOpen(true)}
-        >
-          {/* public/logo.svg is docs/logo.svg, held equal by logo.test.tsx; alt is that file's <title>. */}
-          <img src="/logo.svg" alt="An octopus holding a terminal, a robot and a chat bubble" />
-          <span className="app-name">Octoflow AI</span>
-        </button>
-        <ProjectBar project={project} onOpen={open} onCheckSetup={() => setSettingUp(true)} />
-        {/* Beside the project bar, not in it: workflows are this computer's, not a project's. */}
-        <button type="button" className="workflows-button" onClick={() => setWorkflowsOpen(true)}>
-          Workflows…
-        </button>
-        <button type="button" className="settings-button" onClick={() => setSettingsOpen(true)}>
-          Settings…
-        </button>
-      </header>
-      {droppedMachine !== null && (
-        <p className="notice">
-          This project was opened on the machine {droppedMachine}; the app now runs projects on this computer only, and
-          opens {saved.project.cwd} here. Remote machines are a feature of octoflow's command line:{" "}
-          <code>octoflow run --machine {droppedMachine}</code>.{" "}
-          <button type="button" onClick={() => setDroppedMachine(null)}>
-            Dismiss
+    <UnsavedWorkContext value={unsaved}>
+      <main>
+        <header className="top-bar">
+          <button
+            type="button"
+            className="app-badge"
+            aria-label="About Octoflow AI"
+            onClick={() => setAboutOpen(true)}
+          >
+            {/* public/logo.svg is docs/logo.svg, held equal by logo.test.tsx; alt is that file's <title>. */}
+            <img src="/logo.svg" alt="An octopus holding a terminal, a robot and a chat bubble" />
+            <span className="app-name">Octoflow AI</span>
           </button>
-        </p>
-      )}
-      {project.cwd ? (
-        // Keyed by the project, so opening another one starts from its overview.
-        <ProjectRuns key={project.cwd} api={api} project={project} />
-      ) : (
-        <p className="empty">Open a project folder to see its runs.</p>
-      )}
-      {settingUp && project.cwd && (
-        // Keyed by the project, so that a dialog left open across a change of project checks the new one.
-        <SetupDialog key={`setup:${project.cwd}`} api={api} project={project} onClose={() => setSettingUp(false)} />
-      )}
-      {workflowsOpen && <WorkflowsDialog api={api} onClose={() => setWorkflowsOpen(false)} />}
-      {aboutOpen && <About version={connection.version} onClose={() => setAboutOpen(false)} />}
-      {settingsOpen && <SettingsDialog api={api} onClose={() => setSettingsOpen(false)} />}
-      <CloseGuard api={api} project={project} appWindow={appWindow} />
-    </main>
+          <ProjectBar project={project} onOpen={open} onCheckSetup={() => setSettingUp(true)} />
+          {/* Beside the project bar, not in it: workflows are this computer's, not a project's. */}
+          <button type="button" className="workflows-button" onClick={() => setWorkflowsOpen(true)}>
+            Workflows…
+          </button>
+          <button type="button" className="settings-button" onClick={() => setSettingsOpen(true)}>
+            Settings…
+          </button>
+        </header>
+        {droppedMachine !== null && (
+          <p className="notice">
+            This project was opened on the machine {droppedMachine}; the app now runs projects on this computer only, and
+            opens {saved.project.cwd} here. Remote machines are a feature of octoflow's command line:{" "}
+            <code>octoflow run --machine {droppedMachine}</code>.{" "}
+            <button type="button" onClick={() => setDroppedMachine(null)}>
+              Dismiss
+            </button>
+          </p>
+        )}
+        {project.cwd ? (
+          // Keyed by the project, so opening another one starts from its overview.
+          <ProjectRuns key={project.cwd} api={api} project={project} />
+        ) : (
+          <p className="empty">Open a project folder to see its runs.</p>
+        )}
+        {settingUp && project.cwd && (
+          // Keyed by the project, so that a dialog left open across a change of project checks the new one.
+          <SetupDialog key={`setup:${project.cwd}`} api={api} project={project} onClose={() => setSettingUp(false)} />
+        )}
+        {workflowsOpen && <WorkflowsDialog api={api} onClose={() => setWorkflowsOpen(false)} />}
+        {aboutOpen && <About version={connection.version} onClose={() => setAboutOpen(false)} />}
+        {settingsOpen && <SettingsDialog api={api} onClose={() => setSettingsOpen(false)} />}
+        <CloseGuard api={api} project={project} appWindow={appWindow} unsaved={unsaved} />
+      </main>
+    </UnsavedWorkContext>
   );
 }
 
