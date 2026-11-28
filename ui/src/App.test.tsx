@@ -348,6 +348,43 @@ describe("the run detail", () => {
     expect(await within(detail).findByRole("heading", { name: "Build 1" })).toBeInTheDocument();
   });
 
+  it("opens on the newest handoff file, the orchestrator's files listed apart and shown as plain text", async () => {
+    const files = { "spec.md": SPEC, "build.events.jsonl": '{"seq":1}\n{"seq":2}\n', "run.log": "started\nresumed\n" };
+    const { source } = await openApp(files);
+    act(() => source.replay("the spec was written and the build started"));
+    const at = (minute: number) => 1_792_850_400 + 60 * minute;
+    act(() =>
+      source.emit("files", {
+        run: RUN,
+        files: [
+          { name: "spec.md", mtime: at(0), size: 7 },
+          { name: "run.log", mtime: at(1), size: 15 },
+          { name: "build.events.jsonl", mtime: at(2), size: 20 },
+        ],
+      }),
+    );
+    fireEvent.click(row(RUN));
+    const detail = screen.getByRole("region", { name: "run c0ffee" });
+    expect(await within(detail).findByRole("heading", { name: "Add a token-bucket rate limiter" })).toBeInTheDocument();
+    const names = (label: string) => within(within(detail).getByRole("list", { name: label })).getAllByRole("button").map((b) => b.firstChild?.textContent);
+    expect(names("files")).toEqual(["spec.md"]);
+    expect(names("the orchestrator's files")).toEqual(["run.log", "build.events.jsonl"]);
+
+    fireEvent.click(within(detail).getByText("The orchestrator's files (2)"));
+    fireEvent.click(within(detail).getByRole("button", { name: /run\.log/ }));
+    const log = await within(detail).findByText(/started/);
+    expect(log.tagName).toBe("PRE");
+    expect(log.textContent).toBe("started\nresumed\n");
+  });
+
+  it("opens on no file while the run has no handoff file", async () => {
+    const { source } = await openApp({});
+    act(() => source.replay("the spec was written and the build started"));
+    act(() => source.emit("files", { run: RUN, files: [{ name: "spec.events.jsonl", mtime: 1_792_850_400, size: 9 }] }));
+    fireEvent.click(row(RUN));
+    expect(screen.getByText("No handoff file yet.")).toBeInTheDocument();
+  });
+
   it("says when a file cannot be read", async () => {
     const { source } = await openApp({});
     act(() => source.replay("the spec was written and the build started"));

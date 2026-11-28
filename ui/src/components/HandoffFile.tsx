@@ -2,6 +2,7 @@ import { useEffect, useState, type ComponentProps } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Api, Project, RunFile } from "../api";
+import { isHandoffFile } from "../runs";
 import { OutsideLink } from "./OutsideLink";
 
 interface Props {
@@ -43,9 +44,10 @@ function isHttps(href: string) {
 
 const COMPONENTS: Components = { a: HandoffLink };
 
-/** The file rendered as Markdown, raw HTML in it dropped and its links never followed in the window (HandoffLink);
- * fetched again whenever its mtime or its size changes: the mtime is in whole seconds, so a write within the second of
- * the one read, which can have caught the first partway, changes only the size. A newer version keeps the older text
+/** The file rendered: a handoff file (isHandoffFile) as Markdown, raw HTML in it dropped and its links never
+ * followed in the window (HandoffLink), any other as plain text; fetched again whenever its mtime or its size
+ * changes: the mtime is in whole seconds, so a write within the second of the one read, which can have caught the
+ * first partway, changes only the size. A newer version keeps the older text
  * on show until it arrives; another file shows as loading until it arrives. */
 export function HandoffFile({ api, project, run, file }: Props) {
   // What was last fetched, keyed by the file it is of but not the version: a newer version of the file on show
@@ -70,6 +72,9 @@ export function HandoffFile({ api, project, run, file }: Props) {
   }
   if ("error" in content) {
     return <p className="problem">{content.error}</p>;
+  }
+  if (!isHandoffFile(file.name)) {
+    return <pre className="run-file">{content.text}</pre>;
   }
   return (
     <article className="markdown">

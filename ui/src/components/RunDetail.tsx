@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
-import type { Api, Project, RunRecord } from "../api";
+import type { Api, Project, RunFile, RunRecord } from "../api";
 import { useNow } from "../hooks";
 import type { RunEntry } from "../runs";
-import { formatRound, heartbeatAge, outcome } from "../runs";
+import { formatRound, heartbeatAge, isHandoffFile, outcome } from "../runs";
 import { AgentPanes } from "./AgentPanes";
 import { HandoffFile } from "./HandoffFile";
 import { OutsideLink } from "./OutsideLink";
@@ -15,12 +15,26 @@ interface Props {
   onClose: () => void;
 }
 
-/** One run: its map, its files, and the selected one rendered, the newest file until one is chosen; and its
- * agents. */
+/** One run: its map, its handoff files (isHandoffFile), with its other files folded away below them, and the selected
+ * one rendered, the newest handoff file until one is chosen; and its agents. */
 export function RunDetail({ api, project, entry, onClose }: Props) {
   const { record, files } = entry;
   const [chosen, setChosen] = useState<string | null>(null);
-  const file = files?.find((f) => f.name === chosen) ?? files?.at(-1);
+  const handoffs = files?.filter((f) => isHandoffFile(f.name)) ?? [];
+  const others = files?.filter((f) => !isHandoffFile(f.name)) ?? [];
+  const file = files?.find((f) => f.name === chosen) ?? handoffs.at(-1);
+  const list = (label: string, shown: RunFile[]) => (
+    <ul className="files" aria-label={label}>
+      {shown.map((f) => (
+        <li key={f.name}>
+          <button type="button" className={f.name === file?.name ? "selected" : undefined} onClick={() => setChosen(f.name)}>
+            {f.name}
+            <time dateTime={new Date(f.mtime * 1000).toISOString()}>{new Date(f.mtime * 1000).toLocaleTimeString()}</time>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <section className="detail" aria-label={`run ${record.key}`}>
       <header>
@@ -42,26 +56,19 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
       </header>
       <RunMap record={record} />
       <div className="files-and-file">
-        <ul className="files" aria-label="files">
-          {(files ?? []).map((f) => (
-            <li key={f.name}>
-              <button
-                type="button"
-                className={f.name === file?.name ? "selected" : undefined}
-                onClick={() => setChosen(f.name)}
-              >
-                {f.name}
-                <time dateTime={new Date(f.mtime * 1000).toISOString()}>
-                  {new Date(f.mtime * 1000).toLocaleTimeString()}
-                </time>
-              </button>
-            </li>
-          ))}
-        </ul>
+        <div className="file-lists">
+          {list("files", handoffs)}
+          {others.length > 0 && (
+            <details className="run-files">
+              <summary>The orchestrator's files ({others.length})</summary>
+              {list("the orchestrator's files", others)}
+            </details>
+          )}
+        </div>
         {file ? (
           <HandoffFile api={api} project={project} run={record.id} file={file} />
         ) : (
-          <p className="empty">{files ? "No files yet." : "Loading…"}</p>
+          <p className="empty">{files ? "No handoff file yet." : "Loading…"}</p>
         )}
       </div>
       <AgentPanes api={api} project={project} record={record} />

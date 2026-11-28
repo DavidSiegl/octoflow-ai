@@ -65,6 +65,13 @@ export function applyEvent(state: RunsState, event: RunEvent, at: number): RunsS
   }
 }
 
+/** Whether the run file of this name is a handoff file, Markdown its steps and the run write for the human to read
+ * (spec.md, build-1.md, summary.md, …), rather than one the orchestrator keeps for itself: an agent's journal
+ * (`<role>.events.jsonl`) or group, run.log, metrics.json, the leak scan's JSON. */
+export function isHandoffFile(name: string): boolean {
+  return name.endsWith(".md");
+}
+
 /** The runs, newest first: run ids start with their start time. */
 export function runsNewestFirst(state: RunsState): RunEntry[] {
   return Object.values(state.runs).sort((a, b) => b.record.id.localeCompare(a.record.id));
