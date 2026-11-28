@@ -44,7 +44,7 @@ function recordThrough(run: string, through: string): Record<string, unknown> {
 }
 
 function stages(container: HTMLElement): [string | null, string | null][] {
-  return [...container.querySelectorAll("li.stage")].map((li) => [li.textContent, li.getAttribute("data-state")]);
+  return [...container.querySelectorAll("li.stage")].map((li) => [li.firstChild?.textContent ?? null, li.getAttribute("data-state")]);
 }
 
 /** The run map's stations in the run detail, each as [stage name, state]. */
@@ -74,7 +74,7 @@ describe("the runs overview", () => {
 
     act(() => source.replayOne("a run started its interview"));
     expect(stages(row(RUN))).toEqual([["spec", "current"], ["build", "todo"], ["review", "todo"], ["publish", "todo"]]);
-    expect(within(within(row(RUN)).getByRole("list", { name: "progress" })).getAllByRole("listitem").map((li) => li.getAttribute("aria-label")))
+    expect(within(within(row(RUN)).getByRole("list", { name: "progress" })).getAllByRole("listitem").map((li) => li.textContent))
       .toEqual(["spec, working", "build, to do", "review, to do", "publish, to do"]);
     expect(within(row(RUN)).getByText("round 0")).toBeInTheDocument();
     expect(within(row(RUN)).getByText(/^running, beat \d+s ago$/)).toBeInTheDocument();
@@ -622,7 +622,7 @@ describe("the agents", () => {
     expect(await within(agents).findByText("> spec written")).toBeInTheDocument();
   });
 
-  it("has its tabs as the tabs pattern has them: one in the Tab order, the arrow keys choosing, the panel named by its tab", async () => {
+  it("has its tabs as the tabs pattern has them: one in the Tab order, the arrow keys, Home and End choosing, the panel named by its tab", async () => {
     const { agents } = await openAgents({ build: "> building the limiter\n", spec: "> spec written\n" });
     const [spec, build] = within(agents).getAllByRole("tab");
     expect([spec?.tabIndex, build?.tabIndex]).toEqual([-1, 0]);
@@ -637,6 +637,11 @@ describe("the agents", () => {
     expect(await within(within(agents).getByRole("tabpanel", { name: "spec" })).findByText("> spec written")).toBeInTheDocument();
     fireEvent.keyDown(spec as HTMLElement, { key: "End" });
     expect(build).toHaveFocus();
+    fireEvent.keyDown(build as HTMLElement, { key: "Home" });
+    expect(spec).toHaveFocus();
+    fireEvent.keyDown(spec as HTMLElement, { key: "ArrowLeft" });
+    expect(build).toHaveFocus();
+    expect(build).toHaveAttribute("aria-selected", "true");
   });
 
   it("reads the shown agent again while it is shown", async () => {

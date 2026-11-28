@@ -193,8 +193,8 @@ describe("the workflows dialog", { timeout: EDITOR_TIMEOUT_MS }, () => {
 
   it("names a step whose role was removed, until another role is picked", async () => {
     const form = await newMine();
-    const removes = within(form).getAllByRole("button", { name: /^Remove role / });
-    expect(removes.map((b) => b.getAttribute("aria-label"))).toEqual(["Remove role build", "Remove role review"]);
+    expect(within(form).getByRole("button", { name: "Remove role build" })).toBeInTheDocument();
+    expect(within(form).getAllByRole("button", { name: /^Remove role / })).toHaveLength(2);
     fireEvent.click(within(form).getByRole("button", { name: "Remove role review" }));
     expect(within(form).getByText(/has no role: pick one/)).toBeInTheDocument();
     fireEvent.click(within(form).getByRole("button", { name: "review" }));
