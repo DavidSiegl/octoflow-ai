@@ -189,7 +189,7 @@ function ItemView({
       );
     }
     case "turn_end":
-      return <p className="turn-end">{item.stopReason === "end_turn" ? "Done" : `Stopped: ${item.stopReason}`}</p>;
+      return <p className="turn-end">{item.stopReason === "end_turn" ? "Done" : item.stopReason ? `Stopped: ${item.stopReason}` : "Stopped"}</p>;
     case "exited":
       return <p className="exited problem">{item.error ? `The agent failed: ${item.error}` : "The agent exited"}</p>;
   }

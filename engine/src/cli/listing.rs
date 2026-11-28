@@ -220,7 +220,7 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
     let blocked = s.blocked.as_ref().filter(|b| !b.is_empty());
     let waiting = if running && blocked.is_some() {
         // The Workflow saves the question as a string. Anything else, which only a hand-edited state.json holds, reads
-        // as none: `list` shows "blocked: " for it, where it showed the value as JSON before 0.104.11.
+        // as none: `list` shows "blocked" alone for it, where it showed the value as JSON before 0.104.11.
         let question = blocked.and_then(|b| b.get("question")).and_then(Value::as_str).map(String::from);
         Some(Waiting { reason: WaitReason::Blocked, detail: question })
     } else if running && step.is_some_and(|st| st.human_paced) && last_turn.is_some_and(TurnRecord::under_way) {
@@ -350,11 +350,14 @@ fn set(text: &Option<String>) -> Option<String> {
     text.clone().filter(|t| !t.is_empty())
 }
 
-/// The outcome of a record whose run has health, and is not closed: the question it is blocked on and its pane when
-/// known, else its health and why, with the command that resumes it when it has one.
+/// The outcome of a record whose run has health, and is not closed: "blocked", with the question it is blocked on and
+/// its pane when known, else its health and why, with the command that resumes it when it has one.
 fn driven_outcome(record: &RunRecord, health: &Health) -> String {
     if let Some(Waiting { reason: WaitReason::Blocked, detail }) = &record.waiting {
-        let mut blocked = format!("{}: {}", WaitReason::Blocked.name(), detail.as_deref().unwrap_or_default());
+        let mut blocked = WaitReason::Blocked.name().to_string();
+        if let Some(question) = set(detail) {
+            blocked += &format!(": {question}");
+        }
         if let Some(pane) = set(&record.pane) {
             blocked += &format!(" (pane {pane})");
         }

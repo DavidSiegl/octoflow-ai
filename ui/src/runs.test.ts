@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunRecord, Step, Turn } from "./api";
-import { applyEvent, formatAge, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, prLabel, progress } from "./runs";
+import { applyEvent, blockedLine, formatAge, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, prLabel, progress } from "./runs";
 
 /** The default workflow's steps as a server since 0.71.0 gives them for a run with the quality gate. */
 const STEPS: Step[] = [
@@ -137,6 +137,12 @@ describe("wording", () => {
   it("shortens a GitHub pull request to its number", () => {
     expect(prLabel("https://github.com/o/r/pull/53")).toBe("#53");
     expect(prLabel("https://gitlab.example/o/r/-/merge_requests/7")).toBe("https://gitlab.example/o/r/-/merge_requests/7");
+  });
+
+  it("words a blocked run's line with its detail, and alone without one", () => {
+    expect(blockedLine("Which limit?")).toBe("blocked: Which limit?");
+    expect(blockedLine(null)).toBe("blocked");
+    expect(blockedLine("")).toBe("blocked");
   });
 
   it("words the outcome", () => {

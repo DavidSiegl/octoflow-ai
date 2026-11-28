@@ -86,6 +86,16 @@ describe("the conversation of an agent over ACP", () => {
     expect(screen.queryByLabelText("Message to the spec agent")).not.toBeInTheDocument();
   });
 
+  it("says a turn stopped, without a reason when the agent gave none", async () => {
+    const ended = (stopReason: string | null) => [event(1, { kind: "turn_end", stopReason })];
+    const { api } = fakeApi([{ session_start: 1, events: [...ended("max_tokens"), ...ended(null).map((e) => ({ ...e, seq: 2 }))], answerable: false }]);
+    const list = show(api);
+
+    expect(await within(list).findByText("Stopped: max_tokens")).toBeInTheDocument();
+    expect(within(list).getByText("Stopped")).toBeInTheDocument();
+    expect(within(list).queryByText(/null/)).not.toBeInTheDocument();
+  });
+
   it("answers a permission by its option, and shows the answer the journal then holds", async () => {
     const answered = [...session(null), event(11, { kind: "answered", request: 1, option: "deny", by: "human" })];
     const { api, settle } = fakeApi([

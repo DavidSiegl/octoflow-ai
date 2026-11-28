@@ -25,12 +25,12 @@ const WORDS: Record<Listed, { before: string; after: string; state: string }> = 
 };
 
 /** Clean up the project's runs as `close --all` does: first what closing each would do, as a dry run says, then,
- * on Close, what closing the runs it showed did (Api.closeRuns). A run closed before is only counted. With nothing
- * to close it offers no Close, and says why: nothing is left, or runs could not be looked at. The overview follows
+ * on Clean up, what closing the runs it showed did (Api.closeRuns). A run closed before is only counted. With nothing
+ * to close it offers no Clean up, and says why: nothing is left, or runs could not be looked at. The overview follows
  * the closed runs through its own event stream. */
 export function CleanUpDialog({ api, project, runs, onClose }: Props) {
   const [preview, setPreview] = useState<Sweep>(null);
-  // The real sweep: undefined until Close is clicked, then as Sweep says.
+  // The real sweep: undefined until Clean up is clicked, then as Sweep says.
   const [closed, setClosed] = useState<Sweep | undefined>(undefined);
   useEffect(() => {
     let current = true;
@@ -79,7 +79,7 @@ export function CleanUpDialog({ api, project, runs, onClose }: Props) {
             </button>
             {toClose > 0 && (
               <button type="button" onClick={close}>
-                Close {toClose === 1 ? "1 run" : `${toClose} runs`}
+                Clean up {toClose === 1 ? "1 run" : `${toClose} runs`}
               </button>
             )}
           </>

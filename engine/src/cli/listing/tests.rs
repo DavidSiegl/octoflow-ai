@@ -427,7 +427,13 @@ fn blocked_waits_for_the_answer() {
 fn a_blocked_question_that_is_no_string_reads_as_none() {
     let state = with(mine(), &[("blocked", json(r#"{"file": "build-1.md", "question": 42, "k": 1}"#))]);
     assert_eq!(key(&record(&state, 40, true, &[]), "waiting"), json(r#"{"reason": "blocked", "detail": null}"#));
-    assert_eq!(listed(&[(40, state)], &[]), ["20260930-070000-c0ffee  build    round 1  blocked: "]);
+    assert_eq!(listed(&[(40, state)], &[]), ["20260930-070000-c0ffee  build    round 1  blocked"]);
+}
+
+#[test]
+fn an_empty_blocked_question_lists_as_blocked_alone() {
+    let state = with(mine(), &[("blocked", json(r#"{"file": "build-1.md", "question": "", "k": 1}"#))]);
+    assert_eq!(listed(&[(40, state)], &[]), ["20260930-070000-c0ffee  build    round 1  blocked"]);
 }
 
 #[test]

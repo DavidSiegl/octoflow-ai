@@ -1,6 +1,6 @@
 import { useNow } from "../hooks";
 import type { RunEntry } from "../runs";
-import { formatRound, heartbeatAge, outcome, prLabel } from "../runs";
+import { blockedLine, formatRound, heartbeatAge, outcome, prLabel } from "../runs";
 import { OutsideLink } from "./OutsideLink";
 import { StepProgress } from "./StepProgress";
 
@@ -85,7 +85,7 @@ function RunsTable({ runs, selected, onSelect }: TableProps) {
               <td className="role">{record.role ?? ""}</td>
               <td className={`status ${record.error ? "failed" : (record.health ?? "finished")}`}>
                 {outcome(record, heartbeatAge(entry, now))}
-                {record.waiting?.reason === "blocked" && <div className="blocked">blocked: {record.waiting.detail}</div>}
+                {record.waiting?.reason === "blocked" && <div className="blocked">{blockedLine(record.waiting.detail)}</div>}
               </td>
               <td>
                 {record.pr && (
