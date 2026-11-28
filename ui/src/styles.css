@@ -156,8 +156,7 @@ table.runs {
   cursor: pointer;
 }
 
-.runs tbody tr:hover,
-.runs tr.selected {
+.runs tbody tr:hover {
   background: var(--navy-light);
 }
 

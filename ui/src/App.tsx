@@ -205,6 +205,8 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
   // Whether the overview lists closed runs. Kept here, not in the overview, so that it lasts while a run is shown in
   // detail; it starts false each time a project opens, as ProjectRuns is keyed by the project.
   const [showClosed, setShowClosed] = useState(false);
+  // The id of the run last shown in detail; null before one is.
+  const [lastShown, setLastShown] = useState<string | null>(null);
   // The id of the run last started from the form; null before one is.
   const [started, setStarted] = useState<string | null>(null);
   const state = useRunStream(api, project);
@@ -221,11 +223,21 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
       {cleaningUp && <CleanUpDialog api={api} project={project} runs={state.runs} onClose={() => setCleaningUp(false)} />}
       {forgetting && <ForgetDialog api={api} project={project} runs={state.runs} onClose={() => setForgetting(false)} />}
       {entry ? (
-        <RunDetail key={entry.record.id} api={api} project={project} entry={entry} onClose={() => setSelected(null)} />
+        <RunDetail
+          key={entry.record.id}
+          api={api}
+          project={project}
+          entry={entry}
+          onClose={() => {
+            setLastShown(entry.record.id);
+            setSelected(null);
+          }}
+        />
       ) : (
         <>
           <div className="runs-actions">
-            {/* Focused as the overview shows, at start and on coming back from a run, the first control in it. */}
+            {/* Focused as the overview shows, the first control in it, unless the table takes the focus to the run
+                just closed (RunsOverview's returnTo). */}
             <button type="button" disabled={state.problem !== null} onClick={() => setFormOpen(true)} ref={focusOnShow}>
               New run…
             </button>
@@ -246,7 +258,7 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
           </div>
           <RunsOverview
             runs={runsNewestFirst(state)}
-            selected={selected}
+            returnTo={lastShown}
             onSelect={setSelected}
             showClosed={showClosed}
             onShowClosed={setShowClosed}

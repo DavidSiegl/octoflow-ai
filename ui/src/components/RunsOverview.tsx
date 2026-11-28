@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useNow } from "../hooks";
 import type { RunEntry } from "../runs";
 import { blockedLine, formatRound, heartbeatAge, outcome, prLabel } from "../runs";
@@ -7,7 +8,9 @@ import { StepProgress } from "./StepProgress";
 interface TableProps {
   /** The runs to list, in the order the table lists them. */
   runs: RunEntry[];
-  selected: string | null;
+  /** The run whose button takes the focus as the table shows, from New run… (App.tsx): the run last shown in detail,
+   * so that the keyboard comes back where it left. null, or a run the table does not list, leaves the focus be. */
+  returnTo: string | null;
   onSelect: (run: string) => void;
 }
 
@@ -21,10 +24,10 @@ interface Props extends TableProps {
   onForget: () => void;
 }
 
-/** A table of the project's runs, one row per run; a click on a row selects its run. Closed runs are listed only
+/** A table of the project's runs, one row per run; a click on a row, or on its run's button, selects its run. Closed runs are listed only
  * with showClosed; the checkbox that sets it, and the button that deletes them, are there only while some run is
  * closed. */
-export function RunsOverview({ runs, selected, onSelect, showClosed, onShowClosed, onForget }: Props) {
+export function RunsOverview({ runs, returnTo, onSelect, showClosed, onShowClosed, onForget }: Props) {
   const closedCount = runs.filter((entry) => entry.record.closed).length;
   const shown = showClosed ? runs : runs.filter((entry) => !entry.record.closed);
   return (
@@ -41,14 +44,20 @@ export function RunsOverview({ runs, selected, onSelect, showClosed, onShowClose
           </button>
         </div>
       )}
-      {shown.length > 0 && <RunsTable runs={shown} selected={selected} onSelect={onSelect} />}
+      {shown.length > 0 && <RunsTable runs={shown} returnTo={returnTo} onSelect={onSelect} />}
     </>
   );
 }
 
 /** The table of runs, its heartbeats aged to the clock, which re-renders it every tick. */
-function RunsTable({ runs, selected, onSelect }: TableProps) {
+function RunsTable({ runs, returnTo, onSelect }: TableProps) {
   const now = useNow();
+  // The button of returnTo's run, while the table lists it.
+  const returnButton = useRef<HTMLButtonElement>(null);
+  // Only as the table shows: it is not drawn while a run is in detail, so it shows anew each time one closes.
+  useEffect(() => {
+    returnButton.current?.focus();
+  }, []);
   return (
     <table className="runs">
       <thead>
@@ -66,14 +75,18 @@ function RunsTable({ runs, selected, onSelect }: TableProps) {
         {runs.map((entry) => {
           const { record } = entry;
           return (
-            <tr
-              key={record.id}
-              data-run={record.id}
-              className={record.id === selected ? "selected" : undefined}
-              onClick={() => onSelect(record.id)}
-            >
-              <td className="key" title={record.id}>
-                {record.key}
+            // The whole row takes a click; its run's button is the way to it from the keyboard.
+            <tr key={record.id} data-run={record.id} onClick={() => onSelect(record.id)}>
+              <td className="key">
+                <button
+                  type="button"
+                  className="link"
+                  title={record.id}
+                  ref={record.id === returnTo ? returnButton : undefined}
+                  onClick={() => onSelect(record.id)}
+                >
+                  {record.key}
+                </button>
               </td>
               <td className="task" title={record.task}>
                 {record.task}

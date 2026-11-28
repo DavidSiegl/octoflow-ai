@@ -302,14 +302,18 @@ describe("the runs overview", () => {
 });
 
 describe("the run detail", () => {
-  it("takes the focus to its first control as it opens, and to the overview's as it closes", async () => {
+  it("opens from its run's button, takes the focus to its first control, and gives it back to that button", async () => {
     const { source } = await openApp();
     act(() => source.replay("the spec was written and the build started"));
-    fireEvent.click(row(RUN));
+    expect(screen.getByRole("button", { name: "New run…" })).toHaveFocus();
+    // A button is in the Tab order, and Enter on it clicks it; jsdom simulates neither.
+    const open = within(row(RUN)).getByRole("button", { name: "c0ffee" });
+    expect(open).toHaveAttribute("title", RUN);
+    fireEvent.click(open);
     const back = screen.getByRole("button", { name: "‹ Runs" });
     expect(back).toHaveFocus();
     fireEvent.click(back);
-    expect(screen.getByRole("button", { name: "New run…" })).toHaveFocus();
+    expect(within(row(RUN)).getByRole("button", { name: "c0ffee" })).toHaveFocus();
   });
 
   it("renders the newest handoff file as Markdown, without its raw HTML", async () => {
