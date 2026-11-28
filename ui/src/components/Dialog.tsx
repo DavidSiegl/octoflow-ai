@@ -78,10 +78,11 @@ const open: HTMLElement[] = [];
 // What Escape does, by the host of each open dialog that has onEscape.
 const escapes = new Map<HTMLElement, () => void>();
 // One listener for every dialog, which reads the front one once per key: with a listener each, a dialog behind could
-// find itself in front after an earlier listener closed the front one, as React may commit between listeners.
+// find itself in front after an earlier listener closed the front one, as React may commit between listeners. A held
+// Escape's repeats are not presses: each would close the next dialog to come to the front.
 window.addEventListener("keydown", (event) => {
   const front = open.at(-1);
-  if (event.key === "Escape" && front) {
+  if (event.key === "Escape" && !event.repeat && front) {
     escapes.get(front)?.();
   }
 });

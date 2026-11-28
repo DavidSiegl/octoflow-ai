@@ -75,6 +75,38 @@ describe("closing the app", () => {
     expect(screen.getByRole("dialog", { name: "settings" })).toBeInTheDocument();
   });
 
+  it("closes the front dialog only, on an Escape held down", async () => {
+    const win = await openApp({ running: [{ run: RUN, error: null }] });
+    fireEvent.click(screen.getByRole("button", { name: "Settings…" }));
+    await screen.findByRole("dialog", { name: "settings" });
+    await close(win);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "Escape", repeat: true });
+    expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "settings" })).toBeInTheDocument();
+  });
+
+  it("shows that it is looking for runs running while the server is asked, and waits there on a second close", async () => {
+    let answer = () => {};
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], previewHeld: new Promise<void>((resolve) => (answer = resolve)) };
+    const win = await openApp(stop);
+    // Two closes in one tick, before React renders the first one's check.
+    let first: Promise<void> = Promise.resolve();
+    let second: Promise<void> = Promise.resolve();
+    act(() => {
+      first = win.requestClose();
+      second = win.requestClose();
+    });
+    expect(screen.getByRole("dialog", { name: "closing" })).toHaveTextContent("Looking for runs still running…");
+    await act(() => second);
+    expect(win.destroyed).toBe(false);
+    answer();
+    await act(() => first);
+    expect(screen.queryByRole("dialog", { name: "closing" })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "close the app" })).toBeInTheDocument();
+    expect(win.destroyed).toBe(false);
+  });
+
   it("asks before dropping a workflow's unsaved changes, and keeps them on Stay open", async () => {
     const win = await openApp({});
     fireEvent.click(screen.getByRole("button", { name: "Workflows…" }));
