@@ -31,13 +31,15 @@ const LOOK_TRIES = 5;
  * and which it kept; and, for each ACP adapter the report offers and has not installed, a button that starts an
  * install of it on the server. An install the server runs, started here or before the dialog opened, shows as
  * installing, followed every INSTALL_POLL_MS until it ends; then the checks run again if it installed the adapter,
- * and the error it failed with, or what it left in the installs' directory, shows. Closing it records that setup was
- * checked when every required check passed, which keeps the app from opening it by itself as Api.setupChecked says;
- * a failure to record that is shown, and closing once more closes without it. */
+ * and the error it failed with, or what it left in the installs' directory, shows. Setting up the gate waits for a
+ * round to finish. Closing it records that setup was checked when every required check of the last round to finish
+ * passed, which keeps the app from opening it by itself as Api.setupChecked says; a failure to record that is shown,
+ * and closing once more closes without it. */
 export function SetupDialog({ api, project, onClose }: Props) {
   // Which round of checks is shown: "Check again" starts the next.
   const [round, setRound] = useState(0);
-  // What the latest round's checks gave, with the round they answer, so a round in progress shows as checking.
+  // What the latest finished round's checks gave, with the round they answer: one before round while round runs, which
+  // shows as checking.
   const [answered, setAnswered] = useState<{ round: number; outcome: Outcome }>({ round: -1, outcome: null });
   // True while Close waits for the marker to be written, so a second click sends no second write.
   const [marking, setMarking] = useState(false);
@@ -121,8 +123,10 @@ export function SetupDialog({ api, project, onClose }: Props) {
     };
   }, [api, followed]);
   const outcome = answered.round === round ? answered.outcome : null;
+  // By the last round that finished, so that Close during Check again still records a pass.
   const close = () => {
-    if (markError !== null || !(outcome && "report" in outcome && outcome.report.passed)) {
+    const finished = answered.outcome;
+    if (markError !== null || !(finished && "report" in finished && finished.report.passed)) {
       onClose();
       return;
     }
@@ -174,7 +178,7 @@ export function SetupDialog({ api, project, onClose }: Props) {
         <button type="button" onClick={() => setRound((r) => r + 1)} disabled={outcome === null || marking}>
           Check again
         </button>
-        <button type="button" onClick={setUpGate} disabled={gate === null || marking}>
+        <button type="button" onClick={setUpGate} disabled={gate === null || outcome === null || marking}>
           Set up the quality gate
         </button>
         {adapters
