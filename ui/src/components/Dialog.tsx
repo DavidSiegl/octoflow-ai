@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Project } from "../api";
 
@@ -6,10 +6,13 @@ interface Props {
   /** The dialog's accessible name. */
   label: string;
   title: string;
-  /** The project the dialog is about, shown under the title; none for a dialog about no project. */
+  /** The project the dialog is about, shown under the title; none, or one with no folder (cwd ""), for a dialog about
+   * no project. */
   project?: Project;
   /** A class for the box besides `dialog`, for what its content needs. */
   className: string;
+  /** What Escape does while this dialog is in front of any other; without it, Escape does nothing to it. */
+  onEscape?: () => void;
   children: ReactNode;
 }
 
@@ -18,7 +21,7 @@ interface Props {
  * as the project bar, can change what it is about. A dialog opened later is in front of one opened earlier, which is
  * inert until the later one closes. A child with `autoFocus` takes the focus when the dialog opens; when it closes,
  * the focus goes back to whatever had it when the dialog opened, if that is still in the window. */
-export function Dialog({ label, title, project, className, children }: Props) {
+export function Dialog({ label, title, project, className, onEscape, children }: Props) {
   // The child of document.body the dialog is rendered into, outside the app's root, so that the root can be inert.
   const [host] = useState(() => document.createElement("div"));
   // True once host is in the document. The children render only then: React focuses an `autoFocus` child as it
@@ -43,6 +46,15 @@ export function Dialog({ label, title, project, className, children }: Props) {
       }
     };
   }, [host]);
+  useEffect(() => {
+    if (!onEscape) {
+      return;
+    }
+    escapes.set(host, onEscape);
+    return () => {
+      escapes.delete(host);
+    };
+  }, [host, onEscape]);
   if (!attached) {
     return null;
   }
@@ -50,7 +62,7 @@ export function Dialog({ label, title, project, className, children }: Props) {
     <div className="dialog-backdrop">
       <section className={`dialog ${className}`} role="dialog" aria-modal="true" aria-label={label}>
         <h2>{title}</h2>
-        {project && (
+        {project?.cwd && (
           <p className="where">
             {project.cwd} on this computer
           </p>
@@ -64,6 +76,17 @@ export function Dialog({ label, title, project, className, children }: Props) {
 
 // The open dialogs' hosts, in the order they opened: the last is in front.
 const open: HTMLElement[] = [];
+// What Escape does, by the host of each open dialog that has onEscape.
+const escapes = new Map<HTMLElement, () => void>();
+// One listener for every dialog, which reads the front one once per key: with a listener each, a dialog behind could
+// find itself in front after an earlier listener closed the front one, as React may commit between listeners. A held
+// Escape's repeats are not presses: each would close the next dialog to come to the front.
+window.addEventListener("keydown", (event) => {
+  const front = open.at(-1);
+  if (event.key === "Escape" && !event.repeat && front) {
+    escapes.get(front)?.();
+  }
+});
 // The children of document.body that are inert because a dialog is in front of them, not because anything else made
 // them so.
 const madeInert = new Set<Element>();

@@ -28,11 +28,6 @@ export function SettingsDialog({ api, onClose }: { api: Api; onClose: () => void
       current = false;
     };
   }, [api]);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && !saving && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, saving]);
   const pick = (next: CloseChoice) => {
     if (saving) {
       return;
@@ -50,7 +45,7 @@ export function SettingsDialog({ api, onClose }: { api: Api; onClose: () => void
       .finally(() => setSaving(false));
   };
   return (
-    <Dialog label="settings" title="Settings" className="settings">
+    <Dialog label="settings" title="Settings" className="settings" onEscape={saving ? undefined : onClose}>
       <fieldset disabled={choice === null && problem === null} aria-busy={saving}>
         <legend>When the app closes with the open project's runs running</legend>
         {CHOICES.map(({ choice: value, label }) => (

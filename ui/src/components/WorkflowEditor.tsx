@@ -9,6 +9,7 @@ import {
   type WorkflowDefinition,
   type WorkflowFile,
 } from "../api";
+import { useUnsaved } from "../unsaved";
 import { Dialog } from "./Dialog";
 
 /** How long after the last change the editor asks the server to check the definition, in milliseconds. */
@@ -248,6 +249,11 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
     // checkKey stands for draft.name and definition.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, checkKey, localProblem]);
+  // The draft while it holds changes that Close would ask about: of a workflow that is not built in, other than it
+  // was opened.
+  const unsavedDraft =
+    opened && draft && !opened.builtIn && JSON.stringify(draft) !== JSON.stringify(opened.initial) ? draft : null;
+  useUnsaved(unsavedDraft && `the changes to ${unsavedDraft.name || "the new workflow"}`);
 
   if (unloaded !== null || !opened || !draft || !definition) {
     return (
@@ -266,7 +272,6 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   const checked = check?.key === checkKey ? check : null;
   const problem = localProblem ?? checked?.problem ?? null;
   const canSave = !readOnly && !saving && localProblem === null && checked !== null && checked.problem === null;
-  const changed = JSON.stringify(draft) !== JSON.stringify(opened.initial);
 
   const edit = (change: Partial<Draft>) => setDraft({ ...draft, ...change });
   const editRole = (i: number, change: Partial<DraftRole>) =>
@@ -314,7 +319,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
       },
     );
   };
-  const close = () => (changed && !readOnly ? setAsking("close") : onClose());
+  const close = () => (unsavedDraft ? setAsking("close") : onClose());
   const duplicate = () => {
     setOpened({ file: null, builtIn: false, initial: { ...draft, name: "" } });
     setDraft({ ...draft, name: "" });

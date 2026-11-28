@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { Dialog } from "./Dialog";
 import { OutsideLink, type Outside } from "./OutsideLink";
 
@@ -18,13 +17,8 @@ const LICENSE_FILES: { label: string; target: Outside }[] = [
  * it says so in their place. version is the release version (`Connection.version`); onClose is called on Close or
  * Escape. */
 export function About({ version, onClose }: { version: string; onClose: () => void }) {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
   return (
-    <Dialog label="about" title="Octoflow AI" className="about">
+    <Dialog label="about" title="Octoflow AI" className="about" onEscape={onClose}>
       <p>Version {version}</p>
       <p>© 2026 David Siegl</p>
       <p>Licensed under MIT OR Apache-2.0.</p>
