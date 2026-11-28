@@ -2,10 +2,10 @@ import { useRef, useState } from "react";
 import type { Api, Project, RunFile, RunRecord } from "../api";
 import { useNow } from "../hooks";
 import type { RunEntry } from "../runs";
-import { formatRound, heartbeatAge, isHandoffFile, outcome } from "../runs";
+import { formatRound, heartbeatAge, isOrchestratorFile, outcome } from "../runs";
 import { AgentPanes } from "./AgentPanes";
-import { HandoffFile } from "./HandoffFile";
 import { OutsideLink } from "./OutsideLink";
+import { RunFileView } from "./RunFileView";
 import { RunMap } from "./RunMap";
 
 interface Props {
@@ -15,13 +15,13 @@ interface Props {
   onClose: () => void;
 }
 
-/** One run: its map, its handoff files (isHandoffFile), with its other files folded away below them, and the selected
- * one rendered, the newest handoff file until one is chosen; and its agents. */
+/** One run: its map, its files for the human, with the orchestrator's own (isOrchestratorFile) folded away below
+ * them, and the selected one rendered, the newest file for the human until one is chosen; and its agents. */
 export function RunDetail({ api, project, entry, onClose }: Props) {
   const { record, files } = entry;
   const [chosen, setChosen] = useState<string | null>(null);
-  const handoffs = files?.filter((f) => isHandoffFile(f.name)) ?? [];
-  const others = files?.filter((f) => !isHandoffFile(f.name)) ?? [];
+  const handoffs = files?.filter((f) => !isOrchestratorFile(f.name)) ?? [];
+  const others = files?.filter((f) => isOrchestratorFile(f.name)) ?? [];
   const file = files?.find((f) => f.name === chosen) ?? handoffs.at(-1);
   const list = (label: string, shown: RunFile[]) => (
     <ul className="files" aria-label={label}>
@@ -57,7 +57,7 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
       <RunMap record={record} />
       <div className="files-and-file">
         <div className="file-lists">
-          {list("files", handoffs)}
+          {handoffs.length > 0 && list("handoff files", handoffs)}
           {others.length > 0 && (
             <details className="run-files">
               <summary>The orchestrator's files ({others.length})</summary>
@@ -66,7 +66,7 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
           )}
         </div>
         {file ? (
-          <HandoffFile api={api} project={project} run={record.id} file={file} />
+          <RunFileView api={api} project={project} run={record.id} file={file} />
         ) : (
           <p className="empty">{files ? "No handoff file yet." : "Loading…"}</p>
         )}

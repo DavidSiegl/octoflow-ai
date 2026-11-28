@@ -184,8 +184,9 @@ first time when a browser downloaded it, as it does the binary.
   who holds it, the harness and model of its last turn, its rounds and a verdict step's last verdict. The working
   arm is amber, and arrows show where a verdict step loops back to. A bubble on the head asks for your answer when
   the run waits on you. Below the map are what runs now and the run's turns, newest first. Under it, the files in
-  the run's directory, the newest or the one you pick rendered as Markdown, updated as they are written. A run that
-  stopped, failed or lost its orchestrator has a Resume button, which continues each agent's saved session.
+  the run's directory written for you, the newest or the one you pick shown, Markdown rendered, updated as they are
+  written; the orchestrator's own files (journals, run.log and the like) are listed apart, folded, as plain text. A
+  run that stopped, failed or lost its orchestrator has a Resume button, which continues each agent's saved session.
 - **Agents:** a tab for each role the run has started, showing its agent's conversation: what it says, its thoughts
   (collapsed), its tool calls, and its permission requests, each answered with a button. While the run waits on you
   (the interview, a blocked report's question) the tab has a box for your message. A run the app started in herdr

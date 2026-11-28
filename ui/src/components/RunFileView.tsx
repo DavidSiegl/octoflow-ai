@@ -2,7 +2,6 @@ import { useEffect, useState, type ComponentProps } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Api, Project, RunFile } from "../api";
-import { isHandoffFile } from "../runs";
 import { OutsideLink } from "./OutsideLink";
 
 interface Props {
@@ -44,12 +43,12 @@ function isHttps(href: string) {
 
 const COMPONENTS: Components = { a: HandoffLink };
 
-/** The file rendered: a handoff file (isHandoffFile) as Markdown, raw HTML in it dropped and its links never
- * followed in the window (HandoffLink), any other as plain text; fetched again whenever its mtime or its size
- * changes: the mtime is in whole seconds, so a write within the second of the one read, which can have caught the
- * first partway, changes only the size. A newer version keeps the older text
- * on show until it arrives; another file shows as loading until it arrives. */
-export function HandoffFile({ api, project, run, file }: Props) {
+/** A run's file rendered: a Markdown one (`.md`) as Markdown, raw HTML in it dropped and its links never followed in
+ * the window (HandoffLink), any other as plain text; fetched again whenever its mtime or its size changes: the mtime
+ * is in whole seconds, so a write within the second of the one read, which can have caught the first partway,
+ * changes only the size. A newer version keeps the older text on show until it arrives; another file shows as
+ * loading until it arrives. */
+export function RunFileView({ api, project, run, file }: Props) {
   // What was last fetched, keyed by the file it is of but not the version: a newer version of the file on show
   // replaces the text only once it arrives, so the panel neither flashes nor changes height, while another file
   // selected since shows as loading, never as the last one.
@@ -73,7 +72,7 @@ export function HandoffFile({ api, project, run, file }: Props) {
   if ("error" in content) {
     return <p className="problem">{content.error}</p>;
   }
-  if (!isHandoffFile(file.name)) {
+  if (!file.name.endsWith(".md")) {
     return <pre className="run-file">{content.text}</pre>;
   }
   return (

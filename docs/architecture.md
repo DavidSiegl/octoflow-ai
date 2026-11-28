@@ -393,8 +393,8 @@ browser, at a far smaller download.
   shapes them, and a `requestAnimationFrame` loop sways them unless the viewer prefers reduced motion), `Conversation` (an
   ACP run's agent tab: its journal as text, collapsed thoughts, tool calls and permission buttons, and a message box
   while the run waits on the human) and
-  `HandoffFile`, which renders a file with `react-markdown` and `remark-gfm`, raw
-  HTML skipped, and fetches it again whenever its mtime or its size changes.
+  `RunFileView`, which renders a `.md` file with `react-markdown` and `remark-gfm`, raw HTML skipped, any other as
+  plain text, and fetches it again whenever its mtime or its size changes.
 - **Tests.** Vitest with React Testing Library in jsdom: `App.test.tsx` replays `test/recorded-stream.json`
   through `test/fakes.ts`'s `FakeEventSource`, with `fetch` stubbed. The recording is the events a real
   `serve` sent over a scripted run: the e2e test `app_event_stream` (below) fails when serve no longer sends them,
