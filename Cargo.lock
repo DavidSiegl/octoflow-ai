@@ -2207,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "octoflow-engine"
-version = "0.105.5"
+version = "0.105.6"
 dependencies = [
  "clap",
  "clap_complete",

@@ -425,7 +425,8 @@ function Station({ stage, record, texts: { holder, harness, reason }, waiting, a
           </text>
         </g>
       )}
-      {verdict && (
+      {/* While the step runs again, its last verdict is an earlier round's, which would read as this one's. */}
+      {verdict && stage.state !== "current" && (
         <g className={`verdict ${verdict === "APPROVE" ? "approve" : "changes"}`}>
           <rect x={-27} y={-radius - 20} width={54} height={15} rx={7.5} />
           <text y={-radius - 9} textAnchor="middle">
@@ -483,7 +484,7 @@ function nowLine(record: RunRecord, now: number): string {
     return `failed at ${record.phase}`;
   }
   if (record.phase === "done") {
-    return ["done", record.verdict, record.pr && "pull request open"].filter(Boolean).join(" · ");
+    return ["done", record.verdict, record.pr && "pull request opened"].filter(Boolean).join(" · ");
   }
   const running = [...record.turns].reverse().find((turn) => turn.ended_at === null);
   if (!running) {

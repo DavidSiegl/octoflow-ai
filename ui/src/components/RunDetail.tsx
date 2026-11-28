@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import type { Api, Project, RunFile, RunRecord } from "../api";
 import { useNow } from "../hooks";
 import type { RunEntry } from "../runs";
-import { formatRound, heartbeatAge, isOrchestratorFile, outcome } from "../runs";
+import { blockedLine, formatRound, heartbeatAge, isOrchestratorFile, outcome } from "../runs";
 import { AgentPanes } from "./AgentPanes";
 import { OutsideLink } from "./OutsideLink";
 import { RunFileView } from "./RunFileView";
@@ -44,7 +44,7 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
         <h2 title={record.id}>{record.key}</h2>
         <p className="task">{record.task}</p>
         <Status entry={entry} />
-        {record.waiting?.reason === "blocked" && <p className="blocked">blocked: {record.waiting.detail}</p>}
+        {record.waiting?.reason === "blocked" && <p className="blocked">{blockedLine(record.waiting.detail)}</p>}
         {record.resumable && record.backend === "acp" && <ResumeButton api={api} project={project} record={record} />}
         {record.pr && (
           <OutsideLink target={{ page: record.pr.url }}>{record.pr.url}</OutsideLink>

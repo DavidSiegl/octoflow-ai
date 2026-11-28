@@ -73,6 +73,14 @@ describe("RunMap", () => {
     expect(spec && within(spec).queryByText(/×/)).not.toBeInTheDocument();
   });
 
+  it("shows no verdict on a verdict step while it runs again, as its last verdict is an earlier round's", () => {
+    const turns = [...record().turns.slice(0, 4), turn("build", 2, "build-2.md", 1140, 600), turn("review", 2, "review-2.md", 590, null)];
+    render(<RunMap record={record({ phase: "review", role: "review", turns })} />);
+    const review = stations()[3];
+    expect(review).toHaveAccessibleName(/working.*last verdict CHANGES_REQUESTED/);
+    expect(review && within(review).queryByText("changes")).not.toBeInTheDocument();
+  });
+
   it("cuts a harness too wide for the room between neighbouring stations, and names it whole", () => {
     const steps: Step[] = ["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => ({
       id, role: id, role_label: id.toUpperCase(), loop_to: null, quality_gated: false,
@@ -111,7 +119,7 @@ describe("RunMap", () => {
     const pr = { url: "https://github.com/o/r/pull/408", state: "OPEN", error: null };
     render(<RunMap record={record({ phase: "done", health: null, verdict: "APPROVE", pr })} />);
     expect(stations().at(-1)).toHaveAccessibleName("publish, #408, done");
-    expect(screen.getByText("done · APPROVE · pull request open")).toBeInTheDocument();
+    expect(screen.getByText("done · APPROVE · pull request opened")).toBeInTheDocument();
   });
 
   it("says at publish that a run with nothing to publish had nothing to publish", () => {

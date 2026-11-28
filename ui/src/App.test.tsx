@@ -1328,13 +1328,13 @@ describe("cleaning up runs", () => {
     ] as FakeClose["closed"];
     const close: FakeClose = { preview: [...PREVIEW].map((r) => ({ ...r, discarded: [...r.discarded] })), closed, held };
     const dialog = await openCleanUp(close);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Close 2 runs" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clean up 2 runs" }));
     expect(within(dialog).getByText("Closing…")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Done" })).toBeDisabled();
-    expect(within(dialog).queryByRole("button", { name: /^Close/ })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /^Clean up \d/ })).not.toBeInTheDocument();
     release();
     await waitFor(() => expect(within(dialog).queryByText("Closing…")).not.toBeInTheDocument());
-    // Close sends the runs the preview would close, as it showed them, so that the server closes no other.
+    // Clean up sends the runs the preview would close, as it showed them, so that the server closes no other.
     expect(close.requests?.map((r) => r.body)).toEqual([
       { dry_run: true },
       { close: [PREVIEW[0], PREVIEW[1]].map(({ run, detail, discarded }) => ({ run, detail, discarded: [...discarded] })) },
@@ -1358,7 +1358,7 @@ describe("cleaning up runs", () => {
     const close: FakeClose = { preview: [{ ...PREVIEW[2], discarded: [] }, { ...PREVIEW[3], discarded: [] }] };
     const dialog = await openCleanUp(close);
     expect(within(dialog).getByText("Nothing to close.")).toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: /^Close/ })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /^Clean up \d/ })).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(close.requests).toHaveLength(1);
@@ -1369,19 +1369,19 @@ describe("cleaning up runs", () => {
     const alone = await openCleanUp({ preview: [{ ...unread, discarded: [] }] });
     expect(within(alone).getByText("1 run could not be looked at, so it stays open.")).toHaveClass("problem");
     expect(within(alone).queryByText("Nothing to close.")).not.toBeInTheDocument();
-    expect(within(alone).queryByRole("button", { name: /^Close/ })).not.toBeInTheDocument();
+    expect(within(alone).queryByRole("button", { name: /^Clean up \d/ })).not.toBeInTheDocument();
     cleanup();
 
     const beside = await openCleanUp({ preview: [{ ...PREVIEW[0], discarded: [] }, { ...unread, discarded: [] }] });
     expect(within(beside).getByText("1 run could not be looked at, so it stays open.")).toBeInTheDocument();
-    expect(within(beside).getByRole("button", { name: "Close 1 run" })).toBeInTheDocument();
+    expect(within(beside).getByRole("button", { name: "Clean up 1 run" })).toBeInTheDocument();
   });
 
   it("shows why the runs could not be looked at", async () => {
     const dialog = await openCleanUp({ error: "ssh: connection refused" });
     expect(within(dialog).getByText("ssh: connection refused")).toHaveClass("problem");
     expect(within(dialog).queryByText("Nothing to close.")).not.toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: /^Close/ })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /^Clean up \d/ })).not.toBeInTheDocument();
   });
 });
 
