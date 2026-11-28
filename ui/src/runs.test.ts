@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { RunRecord, Step, Turn } from "./api";
-import { applyEvent, blockedLine, formatAge, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, prLabel, progress } from "./runs";
+import {
+  applyEvent, blockedLine, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, outcomeLine, prLabel,
+  progress, runTag,
+} from "./runs";
 
 /** The default workflow's steps as a server since 0.71.0 gives them for a run with the quality gate. */
 const STEPS: Step[] = [
@@ -132,6 +135,35 @@ describe("wording", () => {
   it("formats the round with its quality round", () => {
     expect(formatRound(record())).toBe("round 1");
     expect(formatRound(record({ quality_round: 2 }))).toBe("round 1 q2");
+  });
+
+  it("gives no round at round 0, whether or not a turn is under way, and one to a run saved before turn records", () => {
+    expect(formatRound(record({ round: 0, turns: [turn("spec")] }))).toBe("");
+    expect(formatRound(record({ round: 0 }))).toBe("");
+    expect(formatRound(record({ round: 3, turns: [] }))).toBe("round 3");
+  });
+
+  it("tags a run with its short id and start, and an id of another form with itself", () => {
+    expect(runTag("20261024-140512-c0ffee")).toBe("c0ffee, started 2026-10-24 14:05");
+    expect(runTag("20261023-080000-0ld000")).toBe("20261023-080000-0ld000");
+  });
+
+  it("dates a file's time only when it is not on today's date", () => {
+    const now = new Date(2026, 10, 28, 15, 0);
+    const today = new Date(2026, 10, 28, 9, 30).getTime() / 1000;
+    const before = new Date(2026, 10, 27, 23, 59).getTime() / 1000;
+    expect(formatFileTime(today, now)).toBe(new Date(today * 1000).toLocaleTimeString());
+    expect(formatFileTime(before, now)).toBe(new Date(before * 1000).toLocaleString());
+  });
+
+  it("cuts a run's outcome to its error's first line, and leaves one of one line whole", () => {
+    const failed = record({ error: "uncommitted changes:\n M a.rs\n M b.rs", closed: "workspace closed" });
+    expect(outcomeLine(failed, 0)).toBe("error: uncommitted changes: …; closed: workspace closed");
+    expect(outcome(failed, 0)).toBe("error: uncommitted changes:\n M a.rs\n M b.rs; closed: workspace closed");
+    expect(outcomeLine(record({ error: "boom" }), 0)).toBe("error: boom");
+    expect(outcomeLine(record({ error: "\ngit fetch failed\n" }), 0)).toBe("error: git fetch failed");
+    expect(outcomeLine(record({ error: "fetch failed:\r\ntimed out" }), 0)).toBe("error: fetch failed: …");
+    expect(outcomeLine(record(), 12)).toBe("running, beat 12s ago");
   });
 
   it("shortens a GitHub pull request to its number", () => {

@@ -114,6 +114,25 @@ describe("the run detail", () => {
     expect(renders).toEqual(before);
   });
 
+  it("shows a run's whole error in its status, in the error colour, and no round at round 0", () => {
+    const api = {
+      fileText: async () => "",
+      agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
+    } as unknown as Api;
+    const failed = { ...record(), health: null, error: "uncommitted changes:\n M a.rs\n M b.rs" };
+    const shown = (r: RunRecord) =>
+      render(<RunDetail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: r, receivedAt: NOW, files: [] }} onClose={() => {}} />);
+
+    const { container, unmount } = shown(failed);
+    expect(container.querySelector(".status")?.textContent).toBe("round 1 · build · error: uncommitted changes:\n M a.rs\n M b.rs");
+    expect(container.querySelector(".status .error")).toHaveTextContent("error: uncommitted changes:");
+    unmount();
+
+    const { container: fresh } = shown({ ...record(), role: null, round: 0 });
+    expect(fresh.querySelector(".status")?.textContent).toMatch(/^running/);
+    expect(fresh.querySelector(".status .error")).toBeNull();
+  });
+
   it("says a run with nothing to publish had nothing to publish, where its pull request would be", () => {
     const api = {
       fileText: async () => "",

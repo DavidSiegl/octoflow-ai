@@ -106,9 +106,28 @@ export function prLabel(url: string): string {
   return number ? `#${number}` : url;
 }
 
-/** The round as `list` words it (run_round): "round 2", with " q1" in a quality round. */
+/** The round as `list` words it (run_round): "round 2", with " q1" in a quality round; "" at round 0, before the
+ * workflow's first editing step, which `list` words "round 0". */
 export function formatRound(record: RunRecord): string {
+  if (record.round === 0) {
+    return "";
+  }
   return record.quality_round ? `round ${record.round} q${record.quality_round}` : `round ${record.round}`;
+}
+
+/** The run of id by its short id and when it started, as its id says them, the time in the machine's zone (new_run_id
+ * in the engine's cli/start.rs): "c0ffee, started 2026-10-24 14:00"; id itself for an id not of that form. Tells
+ * apart runs of one task. */
+export function runTag(id: string): string {
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})\d{2}-([0-9a-f]+)$/.exec(id);
+  return m ? `${m[6]}, started ${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}` : id;
+}
+
+/** A file's time, mtime in seconds since the epoch, in the local zone: its time of day when it is on now's local
+ * date, else its date and time. */
+export function formatFileTime(mtime: number, now: Date): string {
+  const at = new Date(mtime * 1000);
+  return at.toDateString() === now.toDateString() ? at.toLocaleTimeString() : at.toLocaleString();
 }
 
 /** A stage's place in the run: done; current, or failed when the run failed there; to do; or "again", a stage after
@@ -196,11 +215,24 @@ export function progress(record: RunRecord): Stage[] {
   });
 }
 
-/** How the run is doing, as the overview words it and as `list` does (engine/src/cli/listing.rs, run_outcome): its
- * error, verdict, or health with a ticking beat, then its closing once closed. */
+/** How the run is doing, as `list` words it (engine/src/cli/listing.rs, run_outcome): its whole error, verdict, or
+ * health with a ticking beat, then its closing once closed. age is the heartbeat's, in seconds (heartbeatAge). */
 export function outcome(record: RunRecord, age: number): string {
+  return outcomeWith(record, age, record.error);
+}
+
+/** outcome on one line, for the overview's cell: an error of several lines cut to its first, with " …" after it.
+ * Blank lines around the error and a CRLF's carriage return don't count as lines. */
+export function outcomeLine(record: RunRecord, age: number): string {
+  const lines = record.error?.trim().split(/\r?\n/);
+  const error = lines && (lines.length > 1 ? `${lines[0]} …` : lines.join(""));
+  return outcomeWith(record, age, error ?? null);
+}
+
+/** outcome, with error in the place of the record's. */
+function outcomeWith(record: RunRecord, age: number, error: string | null): string {
   const was =
-    record.error ? `error: ${record.error}`
+    error ? `error: ${error}`
     : record.health === null ? finishedVerdict(record)
     // Stale by its beat, but closed: resume refuses it, so its health is not worth showing.
     : record.closed ? ""

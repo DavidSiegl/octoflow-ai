@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import type { Api, Project, RunFile, RunRecord } from "../api";
 import { focusOnShow, useNow } from "../hooks";
 import type { RunEntry } from "../runs";
-import { blockedLine, formatRound, heartbeatAge, isOrchestratorFile, outcome } from "../runs";
+import { blockedLine, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, outcome } from "../runs";
 import { AgentPanes } from "./AgentPanes";
 import { OutsideLink } from "./OutsideLink";
 import { RunFileView } from "./RunFileView";
@@ -19,6 +19,8 @@ interface Props {
  * them, and the selected one rendered, the newest file for the human until one is chosen; and its agents. */
 export function RunDetail({ api, project, entry, onClose }: Props) {
   const { record, files } = entry;
+  // The file times' day: a time on another day shows its date too. Read as the detail renders, not ticking.
+  const now = new Date();
   const [chosen, setChosen] = useState<string | null>(null);
   const handoffs = files?.filter((f) => !isOrchestratorFile(f.name)) ?? [];
   const others = files?.filter((f) => isOrchestratorFile(f.name)) ?? [];
@@ -34,7 +36,7 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
             onClick={() => setChosen(f.name)}
           >
             {f.name}
-            <time dateTime={new Date(f.mtime * 1000).toISOString()}>{new Date(f.mtime * 1000).toLocaleTimeString()}</time>
+            <time dateTime={new Date(f.mtime * 1000).toISOString()}>{formatFileTime(f.mtime, now)}</time>
           </button>
         </li>
       ))}
@@ -82,15 +84,15 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
   );
 }
 
-/** The run's round, role and outcome, its heartbeat aged to the clock. The rest of the run detail changes only with
+/** The run's round, role and outcome, its heartbeat aged to the clock, an error with its line breaks. The rest of the run detail changes only with
  * the run, so the clock's tick re-renders this line alone, not the octopus, the handoff file or the agents. */
 function Status({ entry }: { entry: RunEntry }) {
   const now = useNow();
   const { record } = entry;
   return (
     <p className="status">
-      {formatRound(record)}
-      {record.role && ` · ${record.role}`} · {outcome(record, heartbeatAge(entry, now))}
+      {[formatRound(record), record.role].filter(Boolean).map((part) => `${part} · `)}
+      <span className={record.error ? "problem error" : undefined}>{outcome(record, heartbeatAge(entry, now))}</span>
     </p>
   );
 }

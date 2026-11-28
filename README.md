@@ -146,8 +146,9 @@ checkout. The macOS app is signed ad hoc only, not notarized, so macOS refuses t
 first time when a browser downloaded it, as it does the binary.
 
 - **Overview:** each run's task, its progress through the workflow, its round, the current role, whether it is
-  running or stale, the question it is blocked on, its verdict and its pull request, which a click opens in your
-  browser. Closed runs are left out until "Show closed runs" is checked.
+  running or stale, the question it is blocked on, its verdict or its error's first line (the whole error in the
+  tooltip and the run's detail) and its pull request, which a click opens in your browser. Closed runs are left out
+  until "Show closed runs" is checked, and then dimmed.
 - **New run:** "New run…" above the overview asks for the task, the workflow (`default` unless you pick another,
   with its description; "Edit…" under it opens the workflow editor, described under Workflows below, on it, and
   "New…" on a copy of `default`; the form waits while the editor is open, and then picks the workflow saved, if it
@@ -167,8 +168,8 @@ first time when a browser downloaded it, as it does the binary.
   go with a failed run's worktree, and why a run that is still running is skipped. "Clean up N runs" closes the
   runs it showed, skipping any that changed since, and shows how each went; the overview then leaves them out. With
   nothing to close it says so.
-- **Delete closed runs:** "Delete closed runs…", beside "Show closed runs" while some run is closed, lists by task
-  the closed runs `octoflow forget --all` would delete, and counts those waiting for `prune`. Delete deletes
+- **Delete closed runs:** "Delete closed runs…", beside "Show closed runs" while some run is closed, lists by task,
+  short id and start the closed runs `octoflow forget --all` would delete, and counts those waiting for `prune`. Delete deletes
   them, keeping their metrics, and shows how each went; the overview and the count then drop them.
 - **Workflows:** "Workflows…" in the top bar lists every workflow `octoflow workflows` lists, with its file and
   description, or the error of one that does not load, which you fix by hand or delete. New starts from a copy of
