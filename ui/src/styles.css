@@ -130,7 +130,7 @@ a {
   white-space: pre-wrap;
 }
 
-/* Read by a screen reader, not drawn: a live region's words that the page shows otherwise. */
+/* Read by a screen reader, not drawn: words for what the page shows some other way, by a colour or a change. */
 .visually-hidden {
   position: absolute;
   width: 1px;
