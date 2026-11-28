@@ -86,7 +86,7 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
   };
   return (
     <>
-      <Dialog label="workflows" title="Workflows" className="workflows">
+      <Dialog label="workflows" title="Workflows" className="workflows" onEscape={deleting.size > 0 ? undefined : onClose}>
         {offered === null && <p className="loading">Reading the workflows…</p>}
         {offered && "error" in offered && <p className="problem">{offered.error}</p>}
         {options && (
@@ -106,7 +106,7 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
         )}
         {failure !== null && <pre className="problem">{failure}</pre>}
         <footer>
-          <button type="button" onClick={onClose} disabled={deleting.size > 0}>
+          <button type="button" onClick={onClose} disabled={deleting.size > 0} autoFocus>
             Close
           </button>
           <button type="button" onClick={() => setEditing({ copy: DEFAULT_WORKFLOW })} disabled={!options}>
@@ -115,12 +115,12 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
         </footer>
       </Dialog>
       {confirming && (
-        <Dialog label="delete workflow" title={`Delete ${confirming.name}?`} className="confirm">
+        <Dialog label="delete workflow" title={`Delete ${confirming.name}?`} className="confirm" onEscape={() => setConfirming(null)}>
           <p>
             This removes {confirming.path}. Runs already started with it keep their own copy, and resume with it.
           </p>
           <footer>
-            <button type="button" onClick={() => setConfirming(null)}>
+            <button type="button" onClick={() => setConfirming(null)} autoFocus>
               Cancel
             </button>
             <button type="button" onClick={() => confirmDelete(confirming)}>

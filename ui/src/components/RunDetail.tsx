@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { Api, Project, RunFile, RunRecord } from "../api";
-import { useNow } from "../hooks";
+import { focusOnShow, useNow } from "../hooks";
 import type { RunEntry } from "../runs";
 import { blockedLine, formatRound, heartbeatAge, isOrchestratorFile, outcome } from "../runs";
 import { AgentPanes } from "./AgentPanes";
@@ -38,7 +38,8 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
   return (
     <section className="detail" aria-label={`run ${record.key}`}>
       <header>
-        <button type="button" onClick={onClose}>
+        {/* Focused as the view opens, the first control in it. */}
+        <button type="button" onClick={onClose} ref={focusOnShow}>
           ‹ Runs
         </button>
         <h2 title={record.id}>{record.key}</h2>

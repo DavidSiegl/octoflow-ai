@@ -302,6 +302,16 @@ describe("the runs overview", () => {
 });
 
 describe("the run detail", () => {
+  it("takes the focus to its first control as it opens, and to the overview's as it closes", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the spec was written and the build started"));
+    fireEvent.click(row(RUN));
+    const back = screen.getByRole("button", { name: "‹ Runs" });
+    expect(back).toHaveFocus();
+    fireEvent.click(back);
+    expect(screen.getByRole("button", { name: "New run…" })).toHaveFocus();
+  });
+
   it("renders the newest handoff file as Markdown, without its raw HTML", async () => {
     const { fetch, source } = await openApp({ "spec.md": SPEC });
     act(() => source.replay("the spec was written and the build started"));
@@ -739,6 +749,14 @@ describe("the setup dialog", () => {
     expect(url?.searchParams.get("cwd")).toBe("/home/me/proj");
   });
 
+  it("opens focused on Close, and closes on Escape", async () => {
+    await openWith({ checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
+    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument());
+  });
+
   it("does not open by itself with the marker", async () => {
     const fetch = await openWith({ checked: true });
     await waitFor(() => expect(fetch.mock.calls.some(([url]) => new URL(url as string).pathname === "/setup/checked")).toBe(true));
@@ -1127,8 +1145,12 @@ describe("the run form", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
     const hint = await screen.findByText(new RegExp(`^Run ${RUN} has started but is not listed yet`));
     expect(hint).toHaveTextContent(`If it never is, its log, .octoflow-ai/runs/${RUN}/run.log in the project, shows why.`);
+    // The user is in the project bar meanwhile: the detail opening does not take the focus from there.
+    const folder = screen.getByLabelText("Project folder");
+    act(() => folder.focus());
     act(() => source.replay("a run started its interview"));
     expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();
+    expect(folder).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
     expect(screen.queryByText(/is not listed yet/)).not.toBeInTheDocument();
   });
@@ -1176,11 +1198,31 @@ describe("the run form", () => {
     expect(within(form).getByRole("button", { name: "Start" })).toBeEnabled();
   });
 
-  it("closes on Cancel without starting a run", async () => {
+  it("opens focused on the task, and closes on Escape while it is empty", async () => {
+    const { form } = await openForm();
+    expect(within(form).getByLabelText("Task")).toHaveFocus();
+    // An Escape that ends an input method's composition is the composition's.
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    expect(form).toBeInTheDocument();
+    // WebKit's (Dialog.tsx).
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    expect(form).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("asks on Cancel or Escape before discarding a typed task, and closes without starting a run", async () => {
     const start: FakeStart = {};
     const { form } = await openForm(start);
     typeTask(form, "Add a rate limiter");
     fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    const ask = screen.getByRole("dialog", { name: "discard task" });
+    expect(within(ask).getByRole("button", { name: "Keep editing" })).toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "discard task" })).not.toBeInTheDocument();
+    expect(within(form).getByLabelText("Task")).toHaveValue("Add a rate limiter");
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(within(screen.getByRole("dialog", { name: "discard task" })).getByRole("button", { name: "Discard" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(start.requests).toBeUndefined();
   });
@@ -1302,6 +1344,13 @@ describe("cleaning up runs", () => {
     }
     return element;
   }
+
+  it("opens focused on Cancel, and closes on Escape", async () => {
+    const dialog = await openCleanUp({ preview: [...PREVIEW].map((r) => ({ ...r, discarded: [...r.discarded] })) });
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "clean up runs" })).not.toBeInTheDocument();
+  });
 
   it("lists what closing each run would do, by its task, and the changes that go with a worktree", async () => {
     const close: FakeClose = { preview: [...PREVIEW].map((r) => ({ ...r, discarded: [...r.discarded] })) };
@@ -1425,6 +1474,14 @@ describe("deleting closed runs", () => {
     }
     return element;
   }
+
+  it("opens focused on Cancel, and closes on Escape", async () => {
+    await openClosedRuns({ preview: [...PREVIEW] });
+    const dialog = await openDialog();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "delete closed runs" })).not.toBeInTheDocument();
+  });
 
   it("lists the closed runs it would delete by task, and counts those waiting for prune", async () => {
     const forget: FakeForget = { preview: [...PREVIEW, { run: "20261021-060000-bad000", outcome: "skipped", detail: "state.json: unexpected end of file" }] };

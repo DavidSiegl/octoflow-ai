@@ -9,7 +9,8 @@ interface Props {
   project: Project;
   /** Gets the run once the server has started it. */
   onStarted: (run: string) => void;
-  /** Called by Cancel, which is disabled while the run is being started and while the workflow editor is open. */
+  /** Called by Cancel or Escape, which are disabled while the run is being started and while the workflow editor is
+   * open, once a typed task, if any, is confirmed discarded. */
   onClose: () => void;
 }
 
@@ -72,6 +73,8 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   // True from Start until the server answers: the form can then be neither changed, sent again nor closed.
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // True while the question whether to discard the task typed, which Cancel and Escape ask, is open.
+  const [discarding, setDiscarding] = useState(false);
   // Pick workflow name among workflows, keeping the rows of the roles it shares with the one picked before.
   function pickAmong(workflows: OfferedWorkflow[] | undefined, name: string) {
     setPicked(name);
@@ -171,14 +174,15 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
       setProblem(error.message);
     });
   };
+  const cancel = () => (task.trim() === "" ? onClose() : setDiscarding(true));
   return (
     <>
-      <Dialog label="new run" title="New run" project={project} className="run-form">
+      <Dialog label="new run" title="New run" project={project} className="run-form" onEscape={starting ? undefined : cancel}>
         <form onSubmit={submit}>
           <fieldset disabled={starting || editing !== null}>
             <label>
               Task
-              <textarea value={task} onChange={(e) => setTask(e.target.value)} rows={4} />
+              <textarea value={task} onChange={(e) => setTask(e.target.value)} rows={4} autoFocus />
             </label>
             <label>
               Workflow
@@ -273,7 +277,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
           {starting && <p className="loading">Starting the run…</p>}
           {problem !== null && <pre className="problem">{problem}</pre>}
           <footer>
-            <button type="button" onClick={onClose} disabled={starting || editing !== null}>
+            <button type="button" onClick={cancel} disabled={starting || editing !== null}>
               Cancel
             </button>
             <button type="submit" disabled={!ready}>
@@ -282,6 +286,19 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
           </footer>
         </form>
       </Dialog>
+      {discarding && (
+        <Dialog label="discard task" title="Discard the task?" className="confirm" onEscape={() => setDiscarding(false)}>
+          <p>The task typed is not kept once the form closes.</p>
+          <footer>
+            <button type="button" onClick={() => setDiscarding(false)} autoFocus>
+              Keep editing
+            </button>
+            <button type="button" onClick={onClose}>
+              Discard
+            </button>
+          </footer>
+        </Dialog>
+      )}
       {editing && options && (
         // After the form, so that it is in front.
         <WorkflowEditor api={api} agents={options.agents} opening={editing} onSaved={onSaved} onClose={() => setEditing(null)} />

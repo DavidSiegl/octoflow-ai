@@ -64,15 +64,16 @@ describe("closing the app", () => {
     expect(stop.choice).toBeUndefined();
   });
 
-  it("leaves a dialog behind the close dialog open on Escape", async () => {
-    const win = await openApp({ running: [{ run: RUN, error: null }] });
+  it("closes only the close dialog on Escape, not a dialog behind it", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }] };
+    const win = await openApp(stop);
     fireEvent.click(screen.getByRole("button", { name: "Settings…" }));
-    await screen.findByRole("dialog", { name: "settings" });
     await close(win);
-    expect(screen.getByRole("dialog", { name: "close the app" })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "settings" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "settings" })).not.toBeInTheDocument());
   });
 
   it("closes the front dialog only, on an Escape held down", async () => {
@@ -307,7 +308,7 @@ describe("closing the app", () => {
     fireEvent.click(screen.getByRole("button", { name: "Keep running" }));
     const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
     expect(within(dialog).getByText("Could not close the window: the window is gone")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Stay open" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Stay open" })).toHaveFocus();
   });
 
   it("shows a run that did not stop, and stays open or closes anyway as asked", async () => {

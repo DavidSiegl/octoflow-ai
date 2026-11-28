@@ -187,7 +187,13 @@ export function CloseGuard({
     );
   }
   return (
-    <Dialog label="stopping runs" title="Stopping runs" project={project} className="close-app">
+    <Dialog
+      label="stopping runs"
+      title="Stopping runs"
+      project={project}
+      className="close-app"
+      onEscape={closing.step === "failed" ? stay : undefined}
+    >
       {closing.step === "stopping" ? (
         <p className="loading">Stopping {count(closing.running.length)}…</p>
       ) : typeof closing.failed === "string" ? (
@@ -203,7 +209,7 @@ export function CloseGuard({
       )}
       {closing.step === "failed" && (
         <footer>
-          <button type="button" onClick={stay}>
+          <button type="button" onClick={stay} autoFocus>
             Stay open
           </button>
           <button type="button" onClick={close}>
