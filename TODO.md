@@ -42,6 +42,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **Closing a run's detail can leave the focus on nothing.** Review 367 (pre-existing): `closeDetail` in
+  `ui/src/App.tsx` focuses the run's button while the overview lists it, else leaves the focus with New run…, which
+  took it as the overview showed. While the server reports a problem with the project, New run… is disabled and takes
+  no focus, so closing the detail of a run the overview does not list (a closed one, with closed runs hidden) leaves
+  it on body. What would close it: fall back to the first enabled control of the overview.
 - **Stop all in the close dialog stops the project open now, not the one it listed.** Review 365 (round 5): the
   stopping effect in `ui/src/components/CloseGuard.tsx` stops the current render's `project` and runs again when it
   changes. A project committed while the ask dialog lists project A's runs (an open-folder pick already pending) makes
