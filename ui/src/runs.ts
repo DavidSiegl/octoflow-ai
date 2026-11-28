@@ -65,6 +65,20 @@ export function applyEvent(state: RunsState, event: RunEvent, at: number): RunsS
   }
 }
 
+/** Whether the run file of this name is one the orchestrator keeps for itself, rather than one written for the human
+ * to read: a handoff file of any name a workflow gives it (spec.md, build-1.md, summary.md, …), a role's report of
+ * what it waits on (`<role>.waiting`), the changes a lock restored (`locked-<file>.diff`). Its own are state.json,
+ * run.log (START_LOG, engine/src/cli/start.rs), metrics.json (METRICS_FILE, engine/src/constants.rs), a push's leak
+ * scan (`leaks-<n>.json`, engine/src/state.rs), and an ACP run's journals, agent logs and process groups, usage and
+ * socket record (the module doc of engine/src/acp.rs); a file the engine adds to them shows as the human's until it
+ * is named here. */
+export function isOrchestratorFile(name: string): boolean {
+  return ORCHESTRATOR_NAMES.has(name) || ORCHESTRATOR_PATTERNS.some((pattern) => pattern.test(name));
+}
+
+const ORCHESTRATOR_NAMES = new Set(["state.json", "run.log", "metrics.json", "acp-usage.jsonl", "socket"]);
+const ORCHESTRATOR_PATTERNS = [/^leaks-\d+\.json$/, /\.events\.jsonl$/, /\.acp\.log$/, /\.acp\.group$/];
+
 /** The runs, newest first: run ids start with their start time. */
 export function runsNewestFirst(state: RunsState): RunEntry[] {
   return Object.values(state.runs).sort((a, b) => b.record.id.localeCompare(a.record.id));

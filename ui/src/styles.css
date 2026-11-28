@@ -589,11 +589,31 @@ ol.progress {
   margin-top: 12px;
 }
 
+.file-lists {
+  min-width: 14em;
+}
+
 ul.files {
   list-style: none;
   margin: 0;
   padding: 0;
-  min-width: 14em;
+}
+
+.run-files summary {
+  margin: 8px 0 4px;
+  color: var(--muted-mint);
+  cursor: pointer;
+}
+
+pre.run-file {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 16px;
+  background: var(--navy-dark);
+  border-radius: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 ul.files button {

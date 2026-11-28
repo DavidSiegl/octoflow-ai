@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunRecord, Step, Turn } from "./api";
-import { applyEvent, formatAge, formatRound, heartbeatAge, NO_RUNS, outcome, prLabel, progress } from "./runs";
+import { applyEvent, formatAge, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, prLabel, progress } from "./runs";
 
 /** The default workflow's steps as a server since 0.71.0 gives them for a run with the quality gate. */
 const STEPS: Step[] = [
@@ -112,6 +112,15 @@ describe("progress", () => {
 
   it("shows only the phase of a workflow that could not be loaded", () => {
     expect(states(record({ steps: null, phase: "impl" }))).toEqual([["impl", "current"]]);
+  });
+});
+
+describe("isOrchestratorFile", () => {
+  it("tells the orchestrator's own files from those for the human", () => {
+    const own = ["state.json", "run.log", "metrics.json", "acp-usage.jsonl", "socket", "leaks-2.json", "build.events.jsonl", "build.acp.log", "build.acp.group"];
+    const human = ["spec.md", "build-1.md", "summary.md", "design.txt", "build.waiting", "locked-build-1.md.diff", "leaks.md"];
+    expect(own.filter((name) => !isOrchestratorFile(name))).toEqual([]);
+    expect(human.filter(isOrchestratorFile)).toEqual([]);
   });
 });
 

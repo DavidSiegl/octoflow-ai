@@ -326,7 +326,7 @@ describe("the run detail", () => {
     act(() => source.replay("the spec was written and the build started"));
     fireEvent.click(row(RUN));
     const detail = screen.getByRole("region", { name: "run c0ffee" });
-    const names = () => within(within(detail).getByRole("list", { name: "files" })).getAllByRole("button").map((b) => b.firstChild?.textContent);
+    const names = () => within(within(detail).getByRole("list", { name: "handoff files" })).getAllByRole("button").map((b) => b.firstChild?.textContent);
     expect(names()).toEqual(["spec.md"]);
     await within(detail).findByRole("heading", { name: "Add a token-bucket rate limiter" });
     fireEvent.click(within(detail).getByRole("button", { name: /spec\.md/ }));
@@ -346,6 +346,68 @@ describe("the run detail", () => {
 
     fireEvent.click(within(detail).getByRole("button", { name: /build-1\.md/ }));
     expect(await within(detail).findByRole("heading", { name: "Build 1" })).toBeInTheDocument();
+  });
+
+  it("opens on the newest file for the human, the orchestrator's files listed apart and shown as plain text", async () => {
+    const files = {
+      "spec.md": SPEC,
+      "build-1.md": "# Build 1\n",
+      "build.events.jsonl": '{"seq":1}\n{"seq":2}\n',
+      "run.log": "started\nresumed\n",
+    };
+    const { source } = await openApp(files);
+    act(() => source.replay("the spec was written and the build started"));
+    const at = (minute: number) => 1_792_850_400 + 60 * minute;
+    act(() =>
+      source.emit("files", {
+        run: RUN,
+        files: [
+          { name: "design.txt", mtime: at(0), size: 5 },
+          { name: "spec.md", mtime: at(1), size: 7 },
+          { name: "build-1.md", mtime: at(2), size: 10 },
+          { name: "run.log", mtime: at(3), size: 15 },
+          { name: "leaks-1.json", mtime: at(3), size: 2 },
+          { name: "build.events.jsonl", mtime: at(4), size: 20 },
+          { name: "build.acp.group", mtime: at(4), size: 4 },
+        ],
+      }),
+    );
+    fireEvent.click(row(RUN));
+    const detail = screen.getByRole("region", { name: "run c0ffee" });
+    expect(await within(detail).findByRole("heading", { name: "Build 1" })).toBeInTheDocument();
+    const names = (label: string) => within(within(detail).getByRole("list", { name: label })).getAllByRole("button").map((b) => b.firstChild?.textContent);
+    // A handoff file a workflow names other than *.md is the human's too.
+    expect(names("handoff files")).toEqual(["design.txt", "spec.md", "build-1.md"]);
+    expect(names("the orchestrator's files")).toEqual(["run.log", "leaks-1.json", "build.events.jsonl", "build.acp.group"]);
+
+    fireEvent.click(within(detail).getByText("The orchestrator's files (4)"));
+    fireEvent.click(within(detail).getByRole("button", { name: /run\.log/ }));
+    const log = await within(detail).findByText(/started/);
+    expect(log.tagName).toBe("PRE");
+    expect(log.textContent).toBe("started\nresumed\n");
+  });
+
+  it("opens on no file while the run has no handoff file", async () => {
+    const { source } = await openApp({});
+    act(() => source.replay("the spec was written and the build started"));
+    act(() => source.emit("files", { run: RUN, files: [{ name: "spec.events.jsonl", mtime: 1_792_850_400, size: 9 }] }));
+    fireEvent.click(row(RUN));
+    expect(screen.getByText("No handoff file yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "handoff files" })).not.toBeInTheDocument();
+  });
+
+  it("opens on a role's report of what it waits on, written after its handoff files", async () => {
+    const { source } = await openApp({ "spec.md": SPEC, "spec.waiting": "Which limit, per client or per key?\n" });
+    act(() => source.replay("the spec was written and the build started"));
+    const files = [
+      { name: "spec.md", mtime: 1_792_850_400, size: 7 },
+      { name: "spec.waiting", mtime: 1_792_850_460, size: 36 },
+      { name: "spec.events.jsonl", mtime: 1_792_850_470, size: 9 },
+    ];
+    act(() => source.emit("files", { run: RUN, files }));
+    fireEvent.click(row(RUN));
+    const report = await screen.findByText(/Which limit/);
+    expect(report.tagName).toBe("PRE");
   });
 
   it("says when a file cannot be read", async () => {
