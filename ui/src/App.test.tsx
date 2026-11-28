@@ -525,7 +525,10 @@ describe("the run detail", () => {
     expect(screen.queryByRole("region", { name: "run beef00" })).not.toBeInTheDocument();
     fireEvent.click(row(DONE));
     const detail = screen.getByRole("region", { name: "run beef00" });
-    fireEvent.click(within(detail).getByRole("button", { name: target.page }));
+    const link = within(detail).getByRole("button", { name: "#1" });
+    expect(link).toHaveAttribute("title", target.page);
+    expect(link.closest("p")).toHaveTextContent(/^Pull request #1$/);
+    fireEvent.click(link);
     expect(invoke).toHaveBeenCalledTimes(3);
     expect(invoke).toHaveBeenLastCalledWith("open_outside", { target });
   });

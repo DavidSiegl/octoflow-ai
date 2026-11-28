@@ -633,6 +633,21 @@ ol.progress {
   fill: none;
 }
 
+/* With room for both, the map's 760 px and a feed of about 300, the now line and the feed stand beside the map
+ * rather than under it. */
+@media (min-width: 1100px) {
+  .run-map {
+    grid-template-columns: minmax(340px, 760px) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    column-gap: 16px;
+    align-items: start;
+  }
+
+  .run-map svg {
+    grid-row: 1 / span 2;
+  }
+}
+
 .run-map .now {
   margin: 0;
   font-family: "Roboto Mono", ui-monospace, monospace;
@@ -684,7 +699,8 @@ ol.progress {
   margin-bottom: 8px;
 }
 
-.detail h2 {
+/* The run's id, beside ‹ Runs; not the headings of a handoff file shown below. */
+.detail header h2 {
   display: inline;
   margin-left: 12px;
   font-family: ui-monospace, monospace;
@@ -768,14 +784,21 @@ ul.files time {
   padding: 0;
 }
 
+/* Rules between rows only, the header's a shade stronger, as the run table draws them. */
 .markdown table {
   border-collapse: collapse;
+  margin: 8px 0;
 }
 
 .markdown th,
 .markdown td {
-  border: 1px solid var(--navy-raised);
-  padding: 2px 6px;
+  padding: 4px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--navy-raised);
+}
+
+.markdown th {
+  border-bottom-color: var(--navy-hover);
 }
 
 /* The Agents section: a tab per agent, what its pane shows, and the input to it. */

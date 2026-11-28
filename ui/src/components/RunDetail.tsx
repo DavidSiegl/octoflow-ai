@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import type { Api, Project, RunFile, RunRecord } from "../api";
 import { focusOnShow, useNow } from "../hooks";
 import type { RunEntry } from "../runs";
-import { blockedLine, formatFileTime, heartbeatAge, isOrchestratorFile, outcome, roundAndRole } from "../runs";
+import { blockedLine, formatFileTime, heartbeatAge, isOrchestratorFile, outcome, prLabel, roundAndRole } from "../runs";
 import { AgentPanes } from "./AgentPanes";
 import { OutsideLink } from "./OutsideLink";
 import { RunFileView } from "./RunFileView";
@@ -55,7 +55,12 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
         {record.waiting?.reason === "blocked" && <p className="blocked">{blockedLine(record.waiting.detail)}</p>}
         {record.resumable && record.backend === "acp" && <ResumeButton api={api} project={project} record={record} />}
         {record.pr && (
-          <OutsideLink target={{ page: record.pr.url }}>{record.pr.url}</OutsideLink>
+          <p className="pr">
+            Pull request{" "}
+            <OutsideLink target={{ page: record.pr.url }} title={record.pr.url}>
+              {prLabel(record.pr.url)}
+            </OutsideLink>
+          </p>
         )}
         {/* Worded as the engine's summary.md and show word it (NOTHING_TO_PUBLISH in engine/src/state.rs). */}
         {!record.pr && record.nothing_to_publish && (
