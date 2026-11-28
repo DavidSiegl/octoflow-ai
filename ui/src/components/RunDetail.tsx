@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import type { Api, Project, RunFile, RunRecord } from "../api";
 import { focusOnShow, useNow } from "../hooks";
 import type { RunEntry } from "../runs";
-import { blockedLine, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, outcome } from "../runs";
+import { blockedLine, formatFileTime, heartbeatAge, isOrchestratorFile, outcome, roundAndRole } from "../runs";
 import { AgentPanes } from "./AgentPanes";
 import { OutsideLink } from "./OutsideLink";
 import { RunFileView } from "./RunFileView";
@@ -91,7 +91,7 @@ function Status({ entry }: { entry: RunEntry }) {
   const { record } = entry;
   return (
     <p className="status">
-      {[formatRound(record), record.role].filter(Boolean).map((part) => `${part} · `)}
+      {roundAndRole(record).map((part) => `${part} · `)}
       <span className={record.error ? "problem error" : undefined}>{outcome(record, heartbeatAge(entry, now))}</span>
     </p>
   );

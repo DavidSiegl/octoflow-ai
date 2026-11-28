@@ -1,6 +1,6 @@
 import { useNow } from "../hooks";
 import type { RunEntry } from "../runs";
-import { blockedLine, formatRound, heartbeatAge, outcome, outcomeLine, prLabel } from "../runs";
+import { blockedLine, formatRound, heartbeatAge, outcome, outcomeLine, prLabel, roundAndRole } from "../runs";
 import { OutsideLink } from "./OutsideLink";
 import { StepProgress } from "./StepProgress";
 
@@ -66,6 +66,7 @@ function RunsTable({ runs, onSelect }: TableProps) {
           const { record } = entry;
           const age = heartbeatAge(entry, now);
           const line = outcomeLine(record, age);
+          const roundRole = roundAndRole(record);
           const whole = outcome(record, age);
           return (
             // The whole row takes a click, its run's button's too, which bubbles to it; the button is the way to the
@@ -82,7 +83,7 @@ function RunsTable({ runs, onSelect }: TableProps) {
               <td className="progress-cell">
                 <StepProgress record={record} />
                 {/* Round and role again, for a window too narrow for their columns: styles.css shows one or the other. */}
-                <div className="where">{[formatRound(record), record.role].filter(Boolean).join(" · ")}</div>
+                {roundRole.length > 0 && <div className="round-role">{roundRole.join(" · ")}</div>}
               </td>
               <td className="round">{formatRound(record)}</td>
               <td className="role">{record.role ?? ""}</td>

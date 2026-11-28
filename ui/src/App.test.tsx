@@ -86,7 +86,7 @@ describe("the runs overview", () => {
     expect(within(row(RUN)).getByText("round 1")).toBeInTheDocument();
     expect(row(RUN).querySelector(".role")).toHaveTextContent(/^build$/);
     // Again in the progress cell, which a window too narrow for the Round and Role columns shows instead.
-    expect(row(RUN).querySelector(".progress-cell .where")).toHaveTextContent(/^round 1 · build$/);
+    expect(row(RUN).querySelector(".progress-cell .round-role")).toHaveTextContent(/^round 1 · build$/);
 
     act(() => source.replayOne("the Builder blocked"));
     expect(within(row(RUN)).getByText("blocked: should the limit be per client or global?")).toBeInTheDocument();
