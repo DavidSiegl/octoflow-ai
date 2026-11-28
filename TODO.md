@@ -42,6 +42,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A failed run's closing note is drawn in the error colour.** Review 369 (N1): Status in
+  `ui/src/components/RunDetail.tsx` wraps all of `outcome()` in the `problem error` span, so a failed run that was
+  closed shows its "; closed: …" in coral, as if part of the error. What would close it: render the error and the
+  closing as separate parts, which needs `outcome` in `ui/src/runs.ts` to hand them back apart.
+- **A run detail's file times don't move to a date at midnight.** Review 369 (N3): RunDetail reads `now` once per
+  render and only Status ticks, so a finished run's detail left open past midnight still shows yesterday's files as a
+  bare time of day. What would close it: have the files list read a clock that ticks once a day.
 - **Closing a run's detail can leave the focus on nothing.** Review 367 (pre-existing): `closeDetail` in
   `ui/src/App.tsx` focuses the run's button while the overview lists it, else leaves the focus with New run…, which
   took it as the overview showed. While the server reports a problem with the project, New run… is disabled and takes
