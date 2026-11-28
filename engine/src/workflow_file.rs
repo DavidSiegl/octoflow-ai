@@ -612,7 +612,8 @@ pub fn check_workflow(name: &str, definition: &Value) -> WorkflowCheck {
 /// directory if need be, and return the file's path. base is the file's text the caller started from, as
 /// read_workflow gave it, or None for a workflow that must have no file yet. The file is written aside and renamed
 /// into place (replace_local_file). Errors, with nothing written: Invalid for what check_workflow finds; Changed
-/// when the file is not base, or Removed when base names a file that is gone; Failed when it cannot be read or written, the old file left as it was.
+/// when the file is not base, or Removed when base names a file that is gone; Failed when it cannot be read or
+/// written, the old file left as it was.
 pub fn save_workflow(
     config: &ConfigDir,
     name: &str,
@@ -684,9 +685,8 @@ fn lock_edits() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// Refuse when the file at path is not base, None for no file: as Removed when base names a file that is gone, else as
-/// Changed. A file that is not UTF-8 is compared
-/// with each sequence that is not UTF-8 replaced by U+FFFD, as read_workflow's Invalid gives its text. Errors: Failed when
-/// the file cannot be read.
+/// Changed. A file that is not UTF-8 is compared with each sequence that is not UTF-8 replaced by U+FFFD, as
+/// read_workflow's Invalid gives its text. Errors: Failed when the file cannot be read.
 fn expect_base(path: &str, base: Option<&str>) -> Result<(), WorkflowEditError> {
     let current = match std::fs::read(path) {
         Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),

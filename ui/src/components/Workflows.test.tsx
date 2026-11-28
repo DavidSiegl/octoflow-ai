@@ -528,7 +528,8 @@ describe("the workflows dialog", { timeout: EDITOR_TIMEOUT_MS }, () => {
     await within(form).findByText("the description is bad");
     fireEvent.click(within(form).getByRole("button", { name: "Close" }));
     const ask = screen.getByRole("dialog", { name: "unsaved changes" });
-    expect(ask).toHaveTextContent("It cannot be saved: the description is bad");
+    expect(within(ask).getByText("It cannot be saved:")).toBeInTheDocument();
+    expect(within(ask).getByText("the description is bad").tagName).toBe("PRE");
     expect(within(ask).getByRole("button", { name: "Save" })).toBeDisabled();
     expect(within(ask).queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
   });
@@ -542,7 +543,8 @@ describe("the workflows dialog", { timeout: EDITOR_TIMEOUT_MS }, () => {
     await within(form).findByText("could not check the workflow: the server did not answer");
     fireEvent.click(within(form).getByRole("button", { name: "Close" }));
     const ask = screen.getByRole("dialog", { name: "unsaved changes" });
-    expect(ask).toHaveTextContent("It cannot be saved: could not check the workflow: the server did not answer");
+    expect(within(ask).getByText("It cannot be saved:")).toBeInTheDocument();
+    expect(within(ask).getByText("could not check the workflow: the server did not answer").tagName).toBe("PRE");
     edit.checkError = undefined;
     fireEvent.click(within(ask).getByRole("button", { name: "Check again" }));
     expect(ask).toHaveTextContent("It cannot be saved until the server has checked it.");
@@ -571,6 +573,18 @@ describe("the workflows dialog", { timeout: EDITOR_TIMEOUT_MS }, () => {
     fireEvent.click(await saveable(form));
     await waitFor(() => expect(posts(edit, "/workflow/save").at(-1)).toMatchObject({ name: "tdd2", base: null }));
     expect(lastSent(edit).description).toBe("Changed.");
+  });
+
+  it("asks before Close drops an unedited draft whose file was removed and that is to be saved as a new one", async () => {
+    const workflows = workflowAnswers();
+    const edit: FakeEdit = { workflows, save: { status: 410, body: { error: "/cfg/workflows/tdd.toml was removed since it was opened" } } };
+    const dialog = await openWorkflows(edit);
+    fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Edit…" }));
+    const form = await editor();
+    fireEvent.click(await saveable(form));
+    fireEvent.click(await within(form).findByRole("button", { name: "Save as a new file" }));
+    fireEvent.click(within(form).getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("dialog", { name: "unsaved changes" })).toBeInTheDocument();
   });
 
   it("closes without asking when nothing changed", async () => {

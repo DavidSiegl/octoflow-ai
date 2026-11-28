@@ -589,8 +589,7 @@ export class Api {
   /** Remove workflow name's file, base being its text as it was read (WorkflowFile.text, or that of a file that does
    * not load), and resolve to its path. Runs already started with it keep their own copy. Rejects with the server's
    * error message, nothing removed: status 400 for a built-in workflow, 404 for none of that name, 409 when the file
-   * is no longer base, 410 when it was removed after the server
-   * found it. */
+   * is no longer base, 410 when it was removed after the server found it. */
   async deleteWorkflow(name: string, base: string): Promise<string> {
     return this.path(await this.post("/workflow/delete", { name, base }));
   }
