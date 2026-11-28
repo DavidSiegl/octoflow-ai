@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { CONNECTION, FakeWindow, stubServer } from "./test/fakes";
-import { savedTheme, showSavedTheme } from "./theme";
+import { showSavedTheme } from "./theme";
 
 const root = document.documentElement;
 
@@ -14,15 +14,19 @@ async function openSettings(): Promise<HTMLElement> {
   return screen.getByRole("dialog", { name: "settings" });
 }
 
+// The theme the window shows: what styles.css's :root[data-theme] rules read, "system" for none.
+const shown = () => root.dataset.theme ?? "system";
+
 afterEach(() => {
-  root.style.colorScheme = "";
+  delete root.dataset.theme;
+  localStorage.clear();
   vi.restoreAllMocks();
 });
 
 describe("the theme", () => {
-  it("follows the system until one is picked, and leaves the stylesheet's color-scheme be", async () => {
+  it("follows the system until one is picked", async () => {
     showSavedTheme();
-    expect(root.style.colorScheme).toBe("");
+    expect(shown()).toBe("system");
     const dialog = await openSettings();
     expect(within(dialog).getByRole("radio", { name: "Follow the system" })).toBeChecked();
   });
@@ -30,21 +34,25 @@ describe("the theme", () => {
   it("shows the window in the theme picked in Settings, and again on the next start", async () => {
     const dialog = await openSettings();
     fireEvent.click(within(dialog).getByRole("radio", { name: "Always light" }));
-    expect(root.style.colorScheme).toBe("light");
+    expect(shown()).toBe("light");
     expect(within(dialog).getByRole("radio", { name: "Always light" })).toBeChecked();
-    root.style.colorScheme = "";
+    delete root.dataset.theme;
     showSavedTheme();
-    expect([savedTheme(), root.style.colorScheme]).toEqual(["light", "light"]);
+    expect(shown()).toBe("light");
     fireEvent.click(within(dialog).getByRole("radio", { name: "Always dark" }));
-    expect(root.style.colorScheme).toBe("dark");
+    expect(shown()).toBe("dark");
     fireEvent.click(within(dialog).getByRole("radio", { name: "Follow the system" }));
-    expect([savedTheme(), root.style.colorScheme]).toEqual(["system", ""]);
+    expect(shown()).toBe("system");
+    root.dataset.theme = "dark";
+    showSavedTheme();
+    expect(shown()).toBe("system");
   });
 
   it("takes a saved value it does not know as following the system", () => {
     localStorage.setItem("orchestrator.theme", JSON.stringify("sepia"));
+    root.dataset.theme = "dark";
     showSavedTheme();
-    expect([savedTheme(), root.style.colorScheme]).toEqual(["system", ""]);
+    expect(shown()).toBe("system");
   });
 
   it("shows a theme it cannot save, and says it was not saved", async () => {
@@ -53,8 +61,12 @@ describe("the theme", () => {
       throw new Error("the quota is exceeded");
     });
     fireEvent.click(within(dialog).getByRole("radio", { name: "Always dark" }));
-    expect(root.style.colorScheme).toBe("dark");
+    expect(shown()).toBe("dark");
     expect(within(dialog).getByRole("radio", { name: "Always dark" })).toBeChecked();
     await waitFor(() => expect(dialog).toHaveTextContent("The theme is not saved for the next start: the quota is exceeded"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings…" }));
+    const again = screen.getByRole("dialog", { name: "settings" });
+    expect(within(again).getByRole("radio", { name: "Always dark" })).toBeChecked();
   });
 });

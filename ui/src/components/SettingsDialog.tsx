@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Api, CloseChoice } from "../api";
-import { chooseTheme, savedTheme, type Theme } from "../theme";
+import { chooseTheme, shownTheme, type Theme } from "../theme";
 import { Dialog } from "./Dialog";
 
 const CHOICES: { choice: CloseChoice; label: string }[] = [
@@ -75,9 +75,9 @@ export function SettingsDialog({ api, onClose }: { api: Api; onClose: () => void
   );
 }
 
-/** The theme's radios: the saved theme checked, a pick shown at once and saved. */
+/** The theme's radios: the theme shown checked, a pick shown at once and saved. */
 function ThemeChoice() {
-  const [theme, setTheme] = useState(savedTheme);
+  const [theme, setTheme] = useState(shownTheme);
   // Why the theme last picked is not saved for the next start; null when it is.
   const [problem, setProblem] = useState<string | null>(null);
   const pick = (next: Theme) => {
@@ -93,9 +93,9 @@ function ThemeChoice() {
     <>
       <fieldset>
         <legend>Theme</legend>
-        {THEMES.map(({ theme: value, label }) => (
-          <label key={value} className="check">
-            <input type="radio" name="theme" checked={theme === value} onChange={() => pick(value)} />
+        {THEMES.map(({ theme: offered, label }) => (
+          <label key={offered} className="check">
+            <input type="radio" name="theme" checked={theme === offered} onChange={() => pick(offered)} />
             {label}
           </label>
         ))}

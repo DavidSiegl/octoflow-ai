@@ -15,8 +15,9 @@
   --amber: #f2b33d;
 
   /* The roles, each light-dark(light value, dark value). Text in --text, --text-muted, --accent, --error and --warn
-   * meets WCAG AA (4.5:1) on --ground, --surface, --sunken and, but for --text-muted and --error in dark, --raised.
-   * The theme is the system's, unless Settings fixes one (theme.ts), which sets color-scheme on this element. */
+   * meets WCAG AA (4.5:1) on --ground, --surface, --sunken and --raised in both themes; so --accent, --warn and
+   * --error also draw what marks a state on those grounds (a focus ring, a run map stage's ring), where 3:1 is due.
+   * The theme is the system's, unless Settings fixes one: see :root[data-theme] below. */
   /* The window's background. */
   --ground: light-dark(#f4f8f7, var(--navy));
   /* A dialog, a hovered row, a code span: one step off the ground. */
@@ -29,11 +30,11 @@
   --edge: light-dark(#b3c7c4, var(--navy-hover));
   --text: light-dark(var(--navy-dark), var(--pale-mint));
   /* Labels, hints, times: text that steps back. */
-  --text-muted: light-dark(#4a5d60, var(--muted-mint));
+  --text-muted: light-dark(#4a5d60, #a8bdbf);
   /* Links, and what is running, chosen or fine. */
   --accent: light-dark(#16665d, var(--mint));
   /* Problems and failures, as text. Coral itself is short of 4.5:1 on --surface. */
-  --error: light-dark(#a6361b, #f59479);
+  --error: light-dark(#a6361b, #f7a089);
   /* Warnings and what waits, as text. */
   --warn: light-dark(#855300, var(--amber));
   /* What a dialog dims the window behind it with. */
@@ -43,6 +44,17 @@
   font-size: 14px;
   color: var(--text);
   background: var(--ground);
+}
+
+/* A theme fixed in Settings (theme.ts sets the attribute; none follows the system). It sets color-scheme in a rule
+ * rather than on the element's style because the build compiles light-dark() for web views without it into
+ * variables that only color-scheme in a rule of the stylesheet switches. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 body {
@@ -108,10 +120,10 @@ input:focus,
 select:focus,
 textarea:focus,
 button:focus-visible {
-  outline: 2px solid var(--teal);
+  outline: 2px solid var(--accent);
 }
 
-/* Off a filled button's own edge, where the teal ring would not show on teal and would show only weakly on coral. */
+/* Off a filled button's own edge, where the ring would not show on teal and would show only weakly on coral. */
 button.primary:focus-visible,
 button.danger:focus-visible {
   outline-offset: 2px;
@@ -542,19 +554,19 @@ ol.progress {
 }
 
 .run-map .station.done .ring {
-  stroke: var(--teal);
+  stroke: var(--accent);
 }
 
 .run-map .station.again .ring {
-  stroke: var(--teal);
+  stroke: var(--accent);
 }
 
 .run-map .station.current .ring {
-  stroke: var(--amber);
+  stroke: var(--warn);
 }
 
 .run-map .station.failed .ring {
-  stroke: var(--coral);
+  stroke: var(--error);
 }
 
 .run-map .station:is(.done, .current, .failed) .ring {
@@ -579,7 +591,7 @@ ol.progress {
 }
 
 .run-map .station.done .glyph {
-  fill: var(--teal);
+  fill: var(--accent);
 }
 
 .run-map .station.current .glyph {
@@ -604,7 +616,7 @@ ol.progress {
 
 .run-map .station .halo {
   fill: none;
-  stroke: var(--amber);
+  stroke: var(--warn);
   stroke-width: 2;
   opacity: 0.5;
   transform-box: fill-box;
@@ -651,8 +663,8 @@ ol.progress {
 }
 
 .run-map .pulses circle {
-  fill: var(--amber);
-  stroke: var(--amber);
+  fill: var(--warn);
+  stroke: var(--warn);
   stroke-width: 2;
 }
 

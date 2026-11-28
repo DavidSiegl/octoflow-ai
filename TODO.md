@@ -42,6 +42,16 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A theme fixed in Settings does not reach the window's own title bar.** Review 375 (F7): `ui/src/theme.ts` sets
+  the page's theme only; the Tauri window's decorations keep the system's, as `Window.setTheme` is never called
+  (it would need `core:window:allow-set-theme` in the shell's capabilities). Unverified in the packaged app. What
+  would close it: call `setTheme` (null for the system's) where theme.ts shows a theme, and check the title bar by
+  hand on Linux and macOS.
+- **A fixed theme can paint in the system's for a frame at start.** Review 375 (F6): `showSavedTheme` runs in
+  main.tsx's module script, after the stylesheet's `<link>`, so the web view may paint once in the system's theme
+  first. The CSP (`script-src` from `default-src 'self'`) rules out an inline head script. Unverified in the
+  packaged app. What would close it: a small classic script file in `ui/public/` loaded in the head, reading the
+  same key, or the shell passing the theme in.
 - **Check again leaves the focus on nothing.** Review 374 (F2): `checkAgain` in
   `ui/src/components/WorkflowEditor.tsx` clears the check, so the Check again button pressed unmounts (in the form,
   with the problem line around it) and the focus falls to body; Dialog restores focus only when a dialog closes. What
