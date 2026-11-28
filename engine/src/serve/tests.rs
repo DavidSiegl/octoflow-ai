@@ -1964,6 +1964,11 @@ fn a_save_writes_the_file_once_it_is_still_what_the_editor_opened() {
     let reply = served.post("/workflow/save", &save(Value::from("# another text\n")));
     assert_eq!((reply.status, reply.error()), (Some(409), format!("{path} changed since it was opened")));
     assert_eq!(served.post("/workflow/save", &save(Value::from(saved.as_str()))).status, Some(201));
+    // A base whose file was removed since.
+    std::fs::remove_file(&path).unwrap();
+    let reply = served.post("/workflow/save", &save(Value::from(saved.as_str())));
+    assert_eq!((reply.status, reply.error()), (Some(410), format!("{path} was removed since it was opened")));
+    assert_eq!(served.post("/workflow/save", &save(Value::Null)).status, Some(201));
     // A problem, and bodies of another shape: base missing or not a string.
     let invalid = serde_json::json!({"name": "mine", "definition": {"steps": []}, "base": saved}).to_string();
     let reply = served.post("/workflow/save", &invalid);

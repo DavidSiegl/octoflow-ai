@@ -187,7 +187,8 @@ interface Props {
  * agent and model; and its steps, each with every field. The diff budget and proof command it does not show, and a save
  * keeps them as the file set them. The server checks the definition a moment after each change, and Save is enabled
  * only while its last check of what the form holds found no problem. A save names the file's text the editor opened, so
- * that the server refuses it when the file changed since; a hand-written file is rewritten only after a confirmation. A
+ * that the server refuses it when the file changed since, which Reload answers, or was removed, which Save as a new
+ * file answers; a hand-written file is rewritten only after a confirmation. A
  * built-in workflow opens read-only, with Duplicate… in place of Save. Every confirmation is a dialog of its own, in
  * front. */
 export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props) {
@@ -197,12 +198,16 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   const [draft, setDraft] = useState<Draft | null>(null);
   // The step whose fields show, by index into draft.steps.
   const [current, setCurrent] = useState(0);
-  // The server's last check, with the key (checkKey) of the draft it checked.
-  const [check, setCheck] = useState<(WorkflowCheck & { key: string }) | null>(null);
+  // The server's last check, with the key (checkKey) of the draft it checked; failed when no answer came that says
+  // what it found, its problem then saying why, which Check again may get past.
+  const [check, setCheck] = useState<(WorkflowCheck & { key: string; failed: boolean }) | null>(null);
+  // How many times Check again was pressed: the check runs anew on each, for a draft that did not change.
+  const [rechecks, setRechecks] = useState(0);
   const [asking, setAsking] = useState<Asking>(null);
   const [saving, setSaving] = useState(false);
-  // Why the last save failed, and whether because the file changed (409), which Reload answers; null when it did not.
-  const [failure, setFailure] = useState<{ message: string; conflict: boolean } | null>(null);
+  // Why the last save failed, and whether because the file changed since it was opened (409), which Reload answers,
+  // or was removed since (410), which Save as a new file answers; null when it did not fail.
+  const [failure, setFailure] = useState<{ message: string; file: "changed" | "removed" | null } | null>(null);
 
   const load = useCallback(
     (from: Opening) => {
@@ -238,8 +243,9 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
     let live = true;
     const timer = setTimeout(() => {
       api.checkWorkflow(draft.name, definition).then(
-        (found) => live && setCheck({ ...found, key: checkKey }),
-        (error: Error) => live && setCheck({ problem: `could not check the workflow: ${error.message}`, placeholders: [], key: checkKey }),
+        (found) => live && setCheck({ ...found, key: checkKey, failed: false }),
+        (error: Error) =>
+          live && setCheck({ problem: `could not check the workflow: ${error.message}`, placeholders: [], key: checkKey, failed: true }),
       );
     }, CHECK_DELAY_MS);
     return () => {
@@ -248,7 +254,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
     };
     // checkKey stands for draft.name and definition.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, checkKey, localProblem]);
+  }, [api, checkKey, localProblem, rechecks]);
   // The draft while it holds changes that Close would ask about: of a workflow that is not built in, other than it
   // was opened.
   const unsavedDraft =
@@ -320,7 +326,8 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
       () => onSaved(draft.name),
       (error: Error) => {
         setSaving(false);
-        setFailure({ message: error.message, conflict: error instanceof HttpError && error.status === 409 });
+        const status = error instanceof HttpError ? error.status : null;
+        setFailure({ message: error.message, file: status === 409 ? "changed" : status === 410 ? "removed" : null });
       },
     );
   };
@@ -333,6 +340,20 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
     setAsking(null);
     load(opening);
   };
+  // The draft becomes a new workflow's, its name shown to edit; still unsaved, as it was opened from the file.
+  const saveAsNew = () => {
+    setOpened({ ...opened, file: null });
+    setFailure(null);
+  };
+  const checkAgain = () => {
+    setCheck(null);
+    setRechecks((n) => n + 1);
+  };
+  const checkAgainButton = !readOnly && checked?.failed && (
+    <button type="button" onClick={checkAgain}>
+      Check again
+    </button>
+  );
 
   const step = draft.steps[current];
   const placeholders = (checked ?? check)?.placeholders ?? [];
@@ -531,14 +552,24 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
             </div>
           )}
         </fieldset>
-        {!readOnly && problem !== null && <pre className="problem">{problem}</pre>}
+        {!readOnly && problem !== null && (
+          <div className="problem">
+            <pre>{problem}</pre>
+            {checkAgainButton}
+          </div>
+        )}
         {saving && <p className="loading">Saving…</p>}
         {failure && (
           <div className="problem">
             <pre>{failure.message}</pre>
-            {failure.conflict && opened.file && (
+            {failure.file === "changed" && opened.file && (
               <button type="button" onClick={() => setAsking("reload")}>
                 Reload
+              </button>
+            )}
+            {failure.file === "removed" && opened.file && (
+              <button type="button" onClick={saveAsNew}>
+                Save as a new file
               </button>
             )}
           </div>
@@ -578,6 +609,12 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
       {asking === "close" && (
         <Dialog label="unsaved changes" title="Unsaved changes" className="confirm" onEscape={() => setAsking(null)}>
           <p>{draft.name || "The new workflow"} has changes that are not saved.</p>
+          {!canSave && (
+            <div className="problem">
+              <p>{problem === null ? "It cannot be saved until the server has checked it." : `It cannot be saved: ${problem}`}</p>
+              {checkAgainButton}
+            </div>
+          )}
           <footer>
             <button type="button" onClick={() => setAsking(null)} autoFocus>
               Cancel

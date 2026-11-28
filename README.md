@@ -179,7 +179,8 @@ first time when a browser downloaded it, as it does the binary.
   and the diff budget, which you set in the file and a save keeps: the roles as a table, the steps as a list you add
   to, remove from and reorder, and each step's prompts beside the placeholders they may use. A moment after each
   change the orchestrator checks the workflow as `run` would, and Save stays off while it names a problem. Saving a
-  file someone changed since you opened it is refused, and Reload reads it again. Delete asks first and names the
+  file someone changed since you opened it is refused, and Reload reads it again; one removed since can be saved as
+  a new file. If the check cannot reach the orchestrator, Check again retries it. Delete asks first and names the
   file. A run already started keeps its own copy of the workflow.
 - **Run detail:** the run as an octopus map: the head is the run, with its round, and each stage of its workflow
   (its steps, the quality gate after each gated step, and the pull request) is an arm ending in a station that shows
