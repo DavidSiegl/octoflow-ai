@@ -47,10 +47,10 @@ button:hover:not(:disabled) {
   background: var(--navy-hover);
 }
 
-/* The main action of the overview, the New run form, the workflow editor and a run's detail (New run…, Start, Save or,
- * read-only, Duplicate…, Resume) and of a confirm dialog that saves (Save), and a confirm that destroys or drops something
- * (Delete, Stop all, Clean up, Discard, Reload). Navy-dark text keeps WCAG AA: 5.2:1 on teal, 6.3:1 on coral; the
- * pale text of other buttons would not (2.9:1, 2.4:1). */
+/* The main action of the overview, the New run form, the workflow editor and a run's detail (New run…, Start, Save
+ * or, read-only, Duplicate…, Resume) and of a confirm dialog that saves (Save), and a confirm that destroys or drops
+ * something (Delete, Stop all, Clean up, Discard, Reload). Navy-dark text keeps WCAG AA: 5.2:1 on teal, 6.3:1 on
+ * coral; the pale text of other buttons would not (2.9:1, 2.4:1). */
 button.primary:not(:disabled) {
   color: var(--navy-dark);
   background: var(--teal);
