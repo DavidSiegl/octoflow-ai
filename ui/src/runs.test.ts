@@ -142,6 +142,7 @@ describe("wording", () => {
   it("words a blocked run's line with its detail, and alone without one", () => {
     expect(blockedLine("Which limit?")).toBe("blocked: Which limit?");
     expect(blockedLine(null)).toBe("blocked");
+    expect(blockedLine("")).toBe("blocked");
   });
 
   it("words the outcome", () => {

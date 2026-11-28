@@ -372,13 +372,17 @@ const STATE_WORDS: Record<StageState, string> = {
 
 /** The station at the tip at of a stage's arm: the stage's name and state, its texts cut to room viewBox units (the
  * station's accessible label has them whole), a rounds badge for a step that ran in several rounds, and a verdict
- * step's last verdict. */
+ * step's last verdict, named in the label always but drawn only while it is not an earlier round's than the run's
+ * when the step is the one the run is at (current or failed), as it would read as this round's. */
 function Station({ stage, record, texts: { holder, harness, reason }, waiting, at, room }: {
   stage: Stage; record: RunRecord; texts: StationTexts; waiting: boolean; at: { x: number; y: number }; room: number;
 }) {
   const radius = 27;
   const rounds = stage.kind === "step" ? new Set(stage.turns.map((turn) => turn.round)).size : 0;
-  const verdict = (record.verdicts ?? []).filter((v) => v.step === stage.step && stage.kind === "step").at(-1)?.verdict;
+  const last = (record.verdicts ?? []).filter((v) => v.step === stage.step && stage.kind === "step").at(-1);
+  const verdict = last?.verdict;
+  const atRun = stage.state === "current" || stage.state === "failed";
+  const drawn = last && (!atRun || last.round === record.round) ? last.verdict : undefined;
   const glyph =
     stage.state === "done" ? "✓"
     : stage.state === "failed" ? "✕"
@@ -425,12 +429,11 @@ function Station({ stage, record, texts: { holder, harness, reason }, waiting, a
           </text>
         </g>
       )}
-      {/* While the step runs again, its last verdict is an earlier round's, which would read as this one's. */}
-      {verdict && stage.state !== "current" && (
-        <g className={`verdict ${verdict === "APPROVE" ? "approve" : "changes"}`}>
+      {drawn && (
+        <g className={`verdict ${drawn === "APPROVE" ? "approve" : "changes"}`}>
           <rect x={-27} y={-radius - 20} width={54} height={15} rx={7.5} />
           <text y={-radius - 9} textAnchor="middle">
-            {verdict === "APPROVE" ? "approve" : "changes"}
+            {drawn === "APPROVE" ? "approve" : "changes"}
           </text>
         </g>
       )}

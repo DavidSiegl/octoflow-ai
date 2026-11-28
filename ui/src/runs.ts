@@ -202,10 +202,10 @@ export function outcome(record: RunRecord, age: number): string {
   return was ? `${was}; closed: ${record.closed}` : `closed: ${record.closed}`;
 }
 
-/** The line telling that a blocked run waits on its human: "blocked: <detail>", or "blocked" alone when the run
- * gave no detail (detail null). */
+/** The line telling that a blocked run waits on its human, as list words it (driven_outcome in the engine's
+ * cli/listing.rs): "blocked: <detail>", or "blocked" alone when the run gave no detail (null or ""). */
 export function blockedLine(detail: string | null): string {
-  return detail === null ? "blocked" : `blocked: ${detail}`;
+  return detail ? `blocked: ${detail}` : "blocked";
 }
 
 /**

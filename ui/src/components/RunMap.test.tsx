@@ -81,6 +81,23 @@ describe("RunMap", () => {
     expect(review && within(review).queryByText("changes")).not.toBeInTheDocument();
   });
 
+  it("shows no earlier round's verdict on a verdict step the run failed at", () => {
+    const turns = [...record().turns.slice(0, 4), turn("build", 2, "build-2.md", 1140, 600), turn("review", 2, "review-2.md", 590, 500)];
+    render(<RunMap record={record({ phase: "review", role: "review", health: null, error: "review: agent exited", turns })} />);
+    const review = stations()[3];
+    expect(review).toHaveAttribute("data-state", "failed");
+    expect(review && within(review).queryByText("changes")).not.toBeInTheDocument();
+  });
+
+  it("shows the verdict a verdict step gave in the run's round while the run is still at it", () => {
+    const turns = [...record().turns.slice(0, 4), turn("build", 2, "build-2.md", 1140, 600), turn("review", 2, "review-2.md", 590, 500)];
+    const verdicts = [...(record().verdicts ?? []), { round: 2, step: "review", verdict: "APPROVE" }];
+    render(<RunMap record={record({ phase: "review", role: "review", turns, verdicts })} />);
+    const review = stations()[3];
+    expect(review).toHaveAttribute("data-state", "current");
+    expect(review && within(review).getByText("approve")).toBeInTheDocument();
+  });
+
   it("cuts a harness too wide for the room between neighbouring stations, and names it whole", () => {
     const steps: Step[] = ["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => ({
       id, role: id, role_label: id.toUpperCase(), loop_to: null, quality_gated: false,

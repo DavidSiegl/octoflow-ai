@@ -164,9 +164,9 @@ first time when a browser downloaded it, as it does the binary.
   yet, and refuses opencode under `default` and `acceptEdits`, where it would not ask before it runs a command.
 - **Clean up runs:** "Clean up runs…" above the overview shows what `octoflow close --all` would do to each
   run: the workspace, refs, worktree and branch it would close, delete or keep, the uncommitted changes that would
-  go with a failed run's worktree, and why a run that is still running is skipped. Close closes the runs it showed,
-  skipping any that changed since, and shows how each went; the overview then leaves them out. With nothing to
-  close it says so.
+  go with a failed run's worktree, and why a run that is still running is skipped. "Clean up N runs" closes the
+  runs it showed, skipping any that changed since, and shows how each went; the overview then leaves them out. With
+  nothing to close it says so.
 - **Delete closed runs:** "Delete closed runs…", beside "Show closed runs" while some run is closed, lists by task
   the closed runs `octoflow forget --all` would delete, and counts those waiting for `prune`. Delete deletes
   them, keeping their metrics, and shows how each went; the overview and the count then drop them.
