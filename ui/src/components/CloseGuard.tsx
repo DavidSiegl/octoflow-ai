@@ -18,7 +18,6 @@ export interface AppWindow {
  * before acting on it: the window cannot close while it waits. */
 export const CLOSE_CHECK_WAIT = 5000;
 
-
 /** Where the close dialog is: asking whether to drop the unsaved work (UnsavedWork.list) there was when the window
  * was asked to close; checking which runs are running, once that work is dropped or when there was none, the window
  * inert meanwhile; asking about the runs running then; stopping them; or failed, with the runs that did not stop, or
@@ -50,15 +49,14 @@ export function CloseGuard({
   unsaved: UnsavedWork;
 }) {
   const [closing, setClosing] = useState<Closing | null>(null);
-  // The step the close is at as last decided, which the close handler reads: ahead of closing by a render when a close
-  // decides it (moveTo), so that a second close asked before that render waits for this one; null with no close under
-  // way.
+  // The step the close is at as last decided, null with no close under way, which the close handler reads: closing as
+  // it will be once the render it asked for is done, so that a second close asked before then waits for this one.
+  // Every step is entered through moveTo, which sets both.
   const closingNow = useRef<Closing | null>(null);
   // The props of the latest render, for the close handler and the runs check, which outlive the render they were made
   // in: a close asked for in one project's time is answered for the project open when the answer comes.
   const props = useRef({ api, project, unsaved });
   useEffect(() => {
-    closingNow.current = closing;
     props.current = { api, project, unsaved };
   });
   const moveTo = useCallback((next: Closing | null) => {
@@ -73,7 +71,7 @@ export function CloseGuard({
       const { api, project } = props.current;
       let question: Closing | null = null;
       if (project.cwd) {
-        const check = async (): Promise<Closing | null> => {
+        const query = async (): Promise<Closing | null> => {
           const choice = await api.closeChoice();
           if (choice === "keep") {
             return null;
@@ -81,7 +79,7 @@ export function CloseGuard({
           const running = await api.previewStop(project);
           return running.length === 0 ? null : { step: choice === "stop" ? "stopping" : "ask", running };
         };
-        question = await withDeadline(check(), CLOSE_CHECK_WAIT).catch(() => null);
+        question = await withDeadline(query(), CLOSE_CHECK_WAIT).catch(() => null);
       }
       if (props.current.project === project) {
         return question;
@@ -91,9 +89,9 @@ export function CloseGuard({
 
   const close = useCallback(() => {
     appWindow.destroy().catch((error: Error) => {
-      setClosing({ step: "failed", failed: `Could not close the window: ${error.message}` });
+      moveTo({ step: "failed", failed: `Could not close the window: ${error.message}` });
     });
-  }, [appWindow]);
+  }, [appWindow, moveTo]);
 
   // Checks which runs are running, the window inert meanwhile, and resolves to the question to ask about them, or null
   // to close without one.
@@ -117,7 +115,7 @@ export function CloseGuard({
       const held = props.current.unsaved.list();
       if (held.length > 0) {
         event.preventDefault();
-        setClosing({ step: "unsaved", unsaved: held });
+        moveTo({ step: "unsaved", unsaved: held });
         return;
       }
       const question = await check();
@@ -152,17 +150,17 @@ export function CloseGuard({
         if (failed.length === 0) {
           close();
         } else {
-          setClosing({ step: "failed", failed });
+          moveTo({ step: "failed", failed });
         }
       },
-      (error: Error) => current && setClosing({ step: "failed", failed: `Could not stop the runs: ${error.message}` }),
+      (error: Error) => current && moveTo({ step: "failed", failed: `Could not stop the runs: ${error.message}` }),
     );
     return () => {
       current = false;
     };
-  }, [stopping, api, project, close]);
+  }, [stopping, api, project, close, moveTo]);
 
-  const stay = useCallback(() => setClosing(null), []);
+  const stay = useCallback(() => moveTo(null), [moveTo]);
   if (!closing) {
     return null;
   }
@@ -171,8 +169,7 @@ export function CloseGuard({
   }
   if (closing.step === "checking") {
     return (
-      // Without a project the check settles at once; no "on this computer" line for that instant.
-      <Dialog label="closing" title="Close the app?" project={project.cwd ? project : undefined} className="close-app">
+      <Dialog label="closing" title="Close the app?" project={project} className="close-app">
         <p className="loading">Looking for runs still running…</p>
       </Dialog>
     );
@@ -185,7 +182,7 @@ export function CloseGuard({
         running={closing.running}
         onStay={stay}
         onKeep={close}
-        onStop={() => setClosing({ step: "stopping", running: closing.running })}
+        onStop={() => moveTo({ step: "stopping", running: closing.running })}
       />
     );
   }
@@ -206,7 +203,7 @@ export function CloseGuard({
       )}
       {closing.step === "failed" && (
         <footer>
-          <button type="button" onClick={() => setClosing(null)}>
+          <button type="button" onClick={stay}>
             Stay open
           </button>
           <button type="button" onClick={close}>

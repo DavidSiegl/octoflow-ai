@@ -6,7 +6,8 @@ interface Props {
   /** The dialog's accessible name. */
   label: string;
   title: string;
-  /** The project the dialog is about, shown under the title; none for a dialog about no project. */
+  /** The project the dialog is about, shown under the title; none, or one with no folder (cwd ""), for a dialog about
+   * no project. */
   project?: Project;
   /** A class for the box besides `dialog`, for what its content needs. */
   className: string;
@@ -61,7 +62,7 @@ export function Dialog({ label, title, project, className, onEscape, children }:
     <div className="dialog-backdrop">
       <section className={`dialog ${className}`} role="dialog" aria-modal="true" aria-label={label}>
         <h2>{title}</h2>
-        {project && (
+        {project?.cwd && (
           <p className="where">
             {project.cwd} on this computer
           </p>
