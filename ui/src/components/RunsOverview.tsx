@@ -1,6 +1,6 @@
 import { useNow } from "../hooks";
 import type { RunEntry } from "../runs";
-import { blockedLine, formatRound, heartbeatAge, outcome, outcomeLine, prLabel } from "../runs";
+import { blockedLine, formatRound, heartbeatAge, outcome, outcomeLine, prLabel, roundAndRole } from "../runs";
 import { OutsideLink } from "./OutsideLink";
 import { StepProgress } from "./StepProgress";
 
@@ -55,8 +55,8 @@ function RunsTable({ runs, onSelect }: TableProps) {
           <th>Run</th>
           <th>Task</th>
           <th>Progress</th>
-          <th>Round</th>
-          <th>Role</th>
+          <th className="round">Round</th>
+          <th className="role">Role</th>
           <th>Status</th>
           <th>Pull request</th>
         </tr>
@@ -66,6 +66,7 @@ function RunsTable({ runs, onSelect }: TableProps) {
           const { record } = entry;
           const age = heartbeatAge(entry, now);
           const line = outcomeLine(record, age);
+          const roundRole = roundAndRole(record);
           const whole = outcome(record, age);
           return (
             // The whole row takes a click, its run's button's too, which bubbles to it; the button is the way to the
@@ -79,10 +80,12 @@ function RunsTable({ runs, onSelect }: TableProps) {
               <td className="task" title={record.task}>
                 {record.task}
               </td>
-              <td>
+              <td className="progress-cell">
                 <StepProgress record={record} />
+                {/* Round and role again, for a window too narrow for their columns: styles.css shows one or the other. */}
+                {roundRole.length > 0 && <div className="round-role">{roundRole.join(" · ")}</div>}
               </td>
-              <td>{formatRound(record)}</td>
+              <td className="round">{formatRound(record)}</td>
               <td className="role">{record.role ?? ""}</td>
               <td className={`status ${record.error ? "failed" : (record.health ?? "finished")}`} title={line === whole ? undefined : whole}>
                 {line}

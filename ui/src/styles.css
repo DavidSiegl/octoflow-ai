@@ -63,7 +63,8 @@ a {
   color: var(--mint);
 }
 
-/* The logo and name, then the project bar; the bar wraps below them when the window is too narrow for one row. */
+/* The logo and name, the project bar, then the app's actions; each wraps to a row of its own when the window is too
+ * narrow for one. */
 .top-bar {
   display: flex;
   flex-wrap: wrap;
@@ -101,13 +102,21 @@ a {
 }
 
 /* Its fields keep their minimum widths, so a window too narrow for it pushes its last button past the edge; the main
- * window's minWidth in src-tauri/tauri.conf.json keeps it wide enough. That width is this bar's, measured with a
- * vertical scrollbar showing (642 px in headless Chromium, 660 for the web view's fonts): re-measure when it changes. */
+ * window's minWidth in src-tauri/tauri.conf.json (660) keeps it wide enough. The run table, not this bar, sets that
+ * width now: 585 px in headless Chromium, which draws no scrollbar, with the overview's narrow layout (the max-width
+ * query below `.runs .round-role`); a scrollbar and the web view's fonts take more. Re-measure when either changes. */
 .project-bar {
   display: flex;
   flex: 1 1 480px;
   gap: 12px;
   align-items: end;
+}
+
+/* The top bar's Workflows… and Settings…, at the end of the bar. */
+.app-actions {
+  display: flex;
+  gap: 12px;
+  margin-left: auto;
 }
 
 .project-bar label {
@@ -192,9 +201,58 @@ table.runs {
   text-overflow: ellipsis;
 }
 
+/* overflow-wrap: an error's branch or path, one word to the browser, breaks rather than widening the column. */
 .runs .status {
   white-space: normal;
+  overflow-wrap: anywhere;
   min-width: 14em;
+}
+
+/* The progress cell's copy of the round and role, for a narrow window (below). */
+.runs .round-role {
+  display: none;
+  margin-top: 2px;
+  color: var(--muted-mint);
+}
+
+/* A window too narrow for every column at its width (660 px, the minimum, up to about 1000): Round and Role fold into
+ * the progress cell, the stages wrap, and Task keeps room for a few words. */
+@media (max-width: 1000px) {
+  .runs .round,
+  .runs .role {
+    display: none;
+  }
+
+  .runs .round-role {
+    display: block;
+  }
+
+  /* The stages wrap between pills, never inside one (a hyphenated step id). */
+  .runs .progress-cell {
+    min-width: 11em;
+    white-space: normal;
+  }
+
+  .runs .progress-cell .stage {
+    white-space: nowrap;
+  }
+
+  .runs .progress-cell ol.progress {
+    flex-wrap: wrap;
+  }
+
+  .runs .task {
+    min-width: 7em;
+  }
+
+  /* A share of the window, as Task takes whatever is left: an error stays readable as the window widens. */
+  .runs .status {
+    min-width: max(9em, 22vw);
+  }
+
+  .runs th {
+    white-space: normal;
+  }
 }
 
 .status.running {
@@ -1012,11 +1070,6 @@ button.link:hover:not(:disabled) {
 .run-form pre.problem {
   white-space: pre-wrap;
   font-family: ui-monospace, monospace;
-}
-
-/* The top bar's Workflows… button, at the end of the bar, before Settings…. */
-.workflows-button {
-  margin-left: auto;
 }
 
 /* The workflows dialog's list: each workflow's name, file, description or error, and its actions. */

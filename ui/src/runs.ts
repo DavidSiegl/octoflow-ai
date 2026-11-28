@@ -115,6 +115,12 @@ export function formatRound(record: RunRecord): string {
   return record.quality_round ? `round ${record.round} q${record.quality_round}` : `round ${record.round}`;
 }
 
+/** Where the run is, as the overview's narrow layout and the run detail's status line word it: its round
+ * (formatRound) and its role, each only when it has one. */
+export function roundAndRole(record: RunRecord): string[] {
+  return [formatRound(record), record.role ?? ""].filter(Boolean);
+}
+
 /** The run of id by its short id and when it started, as its id says them, the time in the machine's zone (new_run_id
  * in the engine's cli/start.rs): "c0ffee, started 2026-10-24 14:00"; id itself for an id not of that form. Tells
  * apart runs of one task. */

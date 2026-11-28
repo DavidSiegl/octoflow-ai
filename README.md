@@ -148,7 +148,8 @@ first time when a browser downloaded it, as it does the binary.
 - **Overview:** each run's task, its progress through the workflow, its round, the current role, whether it is
   running or stale, the question it is blocked on, its verdict or its error's first line (the whole error in the
   tooltip and the run's detail) and its pull request, which a click opens in your browser. Closed runs are left out
-  until "Show closed runs" is checked, and then dimmed.
+  until "Show closed runs" is checked, and then dimmed. In a window narrower than about 1000 px, the round and role
+  show under the progress rather than in columns of their own.
 - **New run:** "New run…" above the overview asks for the task, the workflow (`default` unless you pick another,
   with its description; "Edit…" under it opens the workflow editor, described under Workflows below, on it, and
   "New…" on a copy of `default`; the form waits while the editor is open, and then picks the workflow saved, if it

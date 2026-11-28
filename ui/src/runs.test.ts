@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunRecord, Step, Turn } from "./api";
 import {
-  applyEvent, blockedLine, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, outcomeLine, prLabel,
+  applyEvent, blockedLine, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, outcomeLine, prLabel, roundAndRole,
   progress, runTag,
 } from "./runs";
 
@@ -141,6 +141,11 @@ describe("wording", () => {
     expect(formatRound(record({ round: 0, turns: [turn("spec")] }))).toBe("");
     expect(formatRound(record({ round: 0 }))).toBe("");
     expect(formatRound(record({ round: 3, turns: [] }))).toBe("round 3");
+  });
+
+  it("gives a run's round and role, each only when it has one", () => {
+    expect(roundAndRole(record())).toEqual(["round 1", "build"]);
+    expect(roundAndRole(record({ round: 0, role: null }))).toEqual([]);
   });
 
   it("tags a run with its short id and start, and an id of another form with itself", () => {
