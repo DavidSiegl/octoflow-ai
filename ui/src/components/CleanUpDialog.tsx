@@ -85,7 +85,7 @@ export function CleanUpDialog({ api, project, runs, onClose }: Props) {
               Cancel
             </button>
             {toClose > 0 && (
-              <button type="button" onClick={close}>
+              <button type="button" className="danger" onClick={close}>
                 Clean up {toClose === 1 ? "1 run" : `${toClose} runs`}
               </button>
             )}

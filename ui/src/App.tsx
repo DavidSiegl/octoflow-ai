@@ -243,7 +243,13 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
         <>
           <div className="runs-actions">
             {/* Focused as the overview shows, the first control in it; closeDetail may move it on. */}
-            <button type="button" disabled={state.problem !== null} onClick={() => setFormOpen(true)} ref={focusOnShow}>
+            <button
+              type="button"
+              className="primary"
+              disabled={state.problem !== null}
+              onClick={() => setFormOpen(true)}
+              ref={focusOnShow}
+            >
               New run…
             </button>
             <button type="button" disabled={state.problem !== null} onClick={() => setCleaningUp(true)}>

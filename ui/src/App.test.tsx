@@ -1584,7 +1584,9 @@ describe("deleting closed runs", () => {
     expect(dialog.querySelector(`li[data-run="${RUN}"]`)).toBeNull();
     expect(dialog.querySelector(`li[data-run="${WAITING}"]`)).toBeNull();
     expect(within(dialog).getByText("1 run waits for prune to delete its branch first.")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Delete 2 runs" })).toBeInTheDocument();
+    // A destructive confirm, drawn as one; the overview's main action as such.
+    expect(within(dialog).getByRole("button", { name: "Delete 2 runs" })).toHaveClass("danger");
+    expect(screen.getByRole("button", { name: "New run…" })).toHaveClass("primary");
     expect(forget.requests).toEqual([{ cwd: "/home/me/proj", body: { dry_run: true } }]);
   });
 

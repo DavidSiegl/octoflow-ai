@@ -47,9 +47,33 @@ button:hover:not(:disabled) {
   background: var(--navy-hover);
 }
 
+/* A view's or dialog's main action (New run…, Start, Save, Resume), and a confirm that destroys or drops something
+ * (Delete, Stop all, Clean up, Discard, Reload). Navy-dark text keeps WCAG AA: 5.2:1 on teal, 6.3:1 on coral; the
+ * pale text of other buttons would not (2.9:1, 2.4:1). */
+button.primary:not(:disabled) {
+  color: var(--navy-dark);
+  background: var(--teal);
+  border-color: var(--teal);
+  font-weight: 600;
+}
+
+button.danger:not(:disabled) {
+  color: var(--navy-dark);
+  background: var(--coral);
+  border-color: var(--coral);
+  font-weight: 600;
+}
+
+button.primary:hover:not(:disabled),
+button.danger:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+/* Outline only, whatever the button's kind, and no pointer: a click does nothing. */
 button:disabled {
   color: var(--muted-mint);
-  background: var(--navy-light);
+  background: transparent;
+  cursor: default;
 }
 
 input:focus,
@@ -57,6 +81,11 @@ select:focus,
 textarea:focus,
 button:focus-visible {
   outline: 2px solid var(--teal);
+}
+
+/* Off the teal button's own edge, where the teal ring would not show. */
+button.primary:focus-visible {
+  outline-offset: 2px;
 }
 
 a {

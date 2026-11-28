@@ -233,7 +233,7 @@ function UnsavedDialog({ unsaved, onStay, onDiscard }: { unsaved: string[]; onSt
         ))}
       </ul>
       <footer>
-        <button type="button" onClick={onDiscard}>
+        <button type="button" className="danger" onClick={onDiscard}>
           Discard and close
         </button>
         <button type="button" onClick={onStay} autoFocus>
@@ -293,7 +293,7 @@ function AskDialog({
         <button type="button" disabled={chosen} onClick={onStay}>
           Stay open
         </button>
-        <button type="button" disabled={chosen} onClick={() => choose("stop", onStop)}>
+        <button type="button" className="danger" disabled={chosen} onClick={() => choose("stop", onStop)}>
           Stop all
         </button>
         <button type="button" disabled={chosen} onClick={() => choose("keep", onKeep)} autoFocus>
