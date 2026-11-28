@@ -633,8 +633,8 @@ ol.progress {
   fill: none;
 }
 
-/* With room for both, the map's 760 px and a feed of about 300, the now line and the feed stand beside the map
- * rather than under it. */
+/* With room for both, the now line and the feed stand beside the map rather than under it: 1100 px is the map's
+ * 760, the 16 px column gap, main's 2 × 16 px padding and a feed of about 290 (275 with a scrollbar). */
 @media (min-width: 1100px) {
   .run-map {
     grid-template-columns: minmax(340px, 760px) minmax(0, 1fr);
@@ -784,7 +784,7 @@ ul.files time {
   padding: 0;
 }
 
-/* Rules between rows only, the header's a shade stronger, as the run table draws them. */
+/* No cell borders, only a rule under each row, the header's a shade stronger (.markdown th). */
 .markdown table {
   border-collapse: collapse;
   margin: 8px 0;

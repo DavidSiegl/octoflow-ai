@@ -55,7 +55,7 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
         {record.waiting?.reason === "blocked" && <p className="blocked">{blockedLine(record.waiting.detail)}</p>}
         {record.resumable && record.backend === "acp" && <ResumeButton api={api} project={project} record={record} />}
         {record.pr && (
-          <p className="pr">
+          <p>
             Pull request{" "}
             <OutsideLink target={{ page: record.pr.url }} title={record.pr.url}>
               {prLabel(record.pr.url)}
