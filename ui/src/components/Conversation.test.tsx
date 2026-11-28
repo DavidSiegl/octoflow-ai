@@ -112,6 +112,20 @@ describe("the conversation of an agent over ACP", () => {
     expect(within(permission).queryByRole("button")).not.toBeInTheDocument();
   });
 
+  const answered = event(11, { kind: "answered", request: 1, option: "deny", by: "human" });
+  it.each([
+    ["a permission not answered", session(null), true, "The agent asks to run rm -rf target."],
+    ["the wait on a message, its permission answered", [...session(null), answered, event(12, { kind: "waiting", why: "blocked" })], true,
+      "The agent is blocked and waits for your answer to its question."],
+    ["nothing while the run is not running", session("interview"), false, ""],
+    ["the agent's exit", [...session(null), answered, event(12, { kind: "exited", error: "harness died" })], true, "The agent failed: harness died"],
+  ])("announces what it asks of the human: %s", async (_, events, answerable, announced) => {
+    const { api } = fakeApi([{ session_start: 1, events, answerable }]);
+    const list = show(api);
+    await within(list).findByText("Which limit?");
+    expect(screen.getByRole("status")).toHaveTextContent(announced === "" ? /^$/ : announced);
+  });
+
   it("sends one answer to a request clicked twice, or on two of its options", async () => {
     const { api, settle } = fakeApi([{ session_start: 1, events: session(null), answerable: true }]);
     const list = show(api);

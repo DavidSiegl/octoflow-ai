@@ -56,6 +56,7 @@ export function Conversation({ api, project, record, role }: Props) {
     }
   }
   const waiting = pendingWait(events);
+  const shown = items(events);
   const settle = (sent: Promise<void>) =>
     sent.then(
       () => {
@@ -83,13 +84,17 @@ export function Conversation({ api, project, record, role }: Props) {
   };
 
   return (
-    <div className="agent conversation" role="tabpanel" aria-label={`${role} agent`}>
+    <div className="agent conversation">
       {problem && <p className="problem">{problem}</p>}
       {!answerable && events.length > 0 && (
         <p className="note">The run is not running, so its agents cannot be answered here.</p>
       )}
+      {/* Mounted, empty, while the agent asks nothing, so that a screen reader announces what it asks as it comes. */}
+      <p className="visually-hidden" role="status">
+        {askedOfYou(shown, answers, waiting, answerable)}
+      </p>
       <ol ref={list} aria-label={`what the ${role} agent did`}>
-        {items(events).map((item) => (
+        {shown.map((item) => (
           <li key={item.key} className={`item ${item.kind}`}>
             <ItemView
               item={item}
@@ -191,8 +196,30 @@ function ItemView({
     case "turn_end":
       return <p className="turn-end">{item.stopReason === "end_turn" ? "Done" : item.stopReason ? `Stopped: ${item.stopReason}` : "Stopped"}</p>;
     case "exited":
-      return <p className="exited problem">{item.error ? `The agent failed: ${item.error}` : "The agent exited"}</p>;
+      return <p className="exited problem">{exitedLine(item.error)}</p>;
   }
+}
+
+/** The line telling that the agent's session ended: error is why it failed, null when it exited without one. */
+function exitedLine(error: string | null): string {
+  return error ? `The agent failed: ${error}` : "The agent exited";
+}
+
+/** What the conversation, its items shown and its permissions' answers by request, asks of the human now, for a
+ * screen reader: while answerable, the last permission request not answered, else what the message box says while the
+ * agent waits on a message (waiting, pendingWait's why); else the agent's exit, when that is the last item; else "". */
+function askedOfYou(shown: Item[], answers: Map<number, unknown>, waiting: string | null, answerable: boolean): string {
+  if (answerable) {
+    const asking = shown.filter((item) => item.kind === "permission" && !answers.has(item.request)).at(-1);
+    if (asking?.kind === "permission") {
+      return `The agent asks to run ${asking.call?.title ?? "a tool"}.`;
+    }
+    if (waiting) {
+      return WAITING_FOR[waiting] ?? WAITING_FOR.interview ?? "";
+    }
+  }
+  const last = shown.at(-1);
+  return last?.kind === "exited" ? exitedLine(last.error) : "";
 }
 
 /** A tool call's title and status. */

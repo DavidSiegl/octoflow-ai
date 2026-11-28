@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { RunRecord, Turn } from "../api";
 import { useNow } from "../hooks";
-import { formatAge, formatRound, prLabel, progress, type Stage, type StageState } from "../runs";
+import { formatAge, formatRound, prLabel, progress, STAGE_STATE_WORDS, type Stage, type StageState } from "../runs";
 import { along, armOutline, armSlots, armTip, HEAD, MAP_HEIGHT, MAP_WIDTH, spine, type ArmPose } from "../runMap";
 
 interface Props {
@@ -361,15 +361,6 @@ function Eye({ x, y, face, look }: { x: number; y: number; face: string; look: {
   );
 }
 
-/** What a reader hears for each state, after the stage's name. */
-const STATE_WORDS: Record<StageState, string> = {
-  done: "done",
-  current: "working",
-  failed: "failed",
-  todo: "to do",
-  again: "ran before, to do again",
-};
-
 /** The station at the tip at of a stage's arm: the stage's name and state, its texts cut to room viewBox units (the
  * station's accessible label has them whole), a rounds badge for a step that ran in several rounds, and a verdict
  * step's last verdict, always named in the label, but drawn on the step the run is at (current or failed) only when it
@@ -389,7 +380,7 @@ function Station({ stage, record, texts: { holder, harness, reason }, waiting, a
     : stage.state === "current" ? (waiting ? "?" : "●")
     : "";
   const said = [
-    stage.label, holder, harness, STATE_WORDS[stage.state], rounds > 1 && `${rounds} rounds`,
+    stage.label, holder, harness, STAGE_STATE_WORDS[stage.state], rounds > 1 && `${rounds} rounds`,
     verdict && `last verdict ${verdict}`, stage.loopTo && `loops to ${stage.loopTo}`,
   ];
   return (

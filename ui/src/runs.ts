@@ -116,6 +116,15 @@ export function formatRound(record: RunRecord): string {
  * to its step for a fix in the same round. */
 export type StageState = "done" | "current" | "todo" | "failed" | "again";
 
+/** What a screen reader hears for each state, after the stage's name, in the run map and the overview alike. */
+export const STAGE_STATE_WORDS: Record<StageState, string> = {
+  done: "done",
+  current: "working",
+  failed: "failed",
+  todo: "to do",
+  again: "ran before, to do again",
+};
+
 /** One stage of a run's progress, in the order progress gives them. */
 export interface Stage {
   /** "step", a step of the workflow; "quality", the quality loop after a quality-gated step; "publish", the pull

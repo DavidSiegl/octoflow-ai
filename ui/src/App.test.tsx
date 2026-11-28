@@ -44,7 +44,7 @@ function recordThrough(run: string, through: string): Record<string, unknown> {
 }
 
 function stages(container: HTMLElement): [string | null, string | null][] {
-  return [...container.querySelectorAll("li.stage")].map((li) => [li.textContent, li.getAttribute("data-state")]);
+  return [...container.querySelectorAll("li.stage")].map((li) => [li.firstChild?.textContent ?? null, li.getAttribute("data-state")]);
 }
 
 /** The run map's stations in the run detail, each as [stage name, state]. */
@@ -74,6 +74,8 @@ describe("the runs overview", () => {
 
     act(() => source.replayOne("a run started its interview"));
     expect(stages(row(RUN))).toEqual([["spec", "current"], ["build", "todo"], ["review", "todo"], ["publish", "todo"]]);
+    expect(within(within(row(RUN)).getByRole("list", { name: "progress" })).getAllByRole("listitem").map((li) => li.textContent))
+      .toEqual(["spec, working", "build, to do", "review, to do", "publish, to do"]);
     expect(within(row(RUN)).getByText("round 0")).toBeInTheDocument();
     expect(within(row(RUN)).getByText(/^running, beat \d+s ago$/)).toBeInTheDocument();
     // Newest first.
@@ -387,7 +389,9 @@ describe("the run detail", () => {
     const names = () => within(within(detail).getByRole("list", { name: "handoff files" })).getAllByRole("button").map((b) => b.firstChild?.textContent);
     expect(names()).toEqual(["spec.md"]);
     await within(detail).findByRole("heading", { name: "Add a token-bucket rate limiter" });
-    fireEvent.click(within(detail).getByRole("button", { name: /spec\.md/ }));
+    const spec = within(detail).getByRole("button", { name: /^spec\.md, changed / });
+    expect(spec).toHaveAttribute("aria-current", "true");
+    fireEvent.click(spec);
 
     act(() => source.replay("the build was reported and the review started"));
     expect(names()).toEqual(["spec.md", "build-1.blocked-1.md", "build-1.md"]);
@@ -616,6 +620,28 @@ describe("the agents", () => {
 
     fireEvent.click(within(agents).getByRole("tab", { name: "spec" }));
     expect(await within(agents).findByText("> spec written")).toBeInTheDocument();
+  });
+
+  it("has its tabs as the tabs pattern has them: one in the Tab order, the arrow keys, Home and End choosing, the panel named by its tab", async () => {
+    const { agents } = await openAgents({ build: "> building the limiter\n", spec: "> spec written\n" });
+    const [spec, build] = within(agents).getAllByRole("tab");
+    expect([spec?.tabIndex, build?.tabIndex]).toEqual([-1, 0]);
+    const panel = within(agents).getByRole("tabpanel", { name: "build" });
+    expect(build).toHaveAttribute("aria-controls", panel.id);
+    expect(within(agents).getByRole("tablist")).not.toHaveAccessibleName();
+
+    fireEvent.keyDown(build as HTMLElement, { key: "ArrowRight" });
+    expect(spec).toHaveFocus();
+    expect(spec).toHaveAttribute("aria-selected", "true");
+    expect([spec?.tabIndex, build?.tabIndex]).toEqual([0, -1]);
+    expect(await within(within(agents).getByRole("tabpanel", { name: "spec" })).findByText("> spec written")).toBeInTheDocument();
+    fireEvent.keyDown(spec as HTMLElement, { key: "End" });
+    expect(build).toHaveFocus();
+    fireEvent.keyDown(build as HTMLElement, { key: "Home" });
+    expect(spec).toHaveFocus();
+    fireEvent.keyDown(spec as HTMLElement, { key: "ArrowLeft" });
+    expect(build).toHaveFocus();
+    expect(build).toHaveAttribute("aria-selected", "true");
   });
 
   it("reads the shown agent again while it is shown", async () => {
