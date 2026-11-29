@@ -17,8 +17,8 @@ or of a format this engine does not read).
 _Avoid_: run state (for the file read back), raw state
 
 **Sweep**:
-A command acting on many of a project's runs in turn, each read again just before it is acted on; an Interrupt starts
-no further run. `close` and `forget` without a run named are sweeps; `prune` is not.
+A command acting on many of a project's runs in turn, each read again just before it is acted on (a dry run, which acts
+on none, takes them as listed); an Interrupt starts no further run. `close` and `forget` without a run named are sweeps; `prune` is not.
 _Avoid_: batch, bulk close
 
 **Health**:

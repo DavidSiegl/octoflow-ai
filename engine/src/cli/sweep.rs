@@ -1,6 +1,6 @@
 //! Sweeps (GLOSSARY.md): a command acting on many of a project's runs in turn, each read again just before it is
-//! acted on, as close and forget do without a run named; and Sweeper, what those commands talk to, for one run or a
-//! sweep.
+//! acted on (a dry run, which acts on none, takes them as listed), as close and forget do without a run named; and
+//! Sweeper, what those commands talk to, for one run or a sweep.
 
 use super::Connected;
 use crate::error::OrchestratorError;
@@ -66,14 +66,15 @@ pub trait Step {
         Ok(())
     }
 
-    /// Act on run as read at its turn, or with dry_run say what acting would do; given is its item of a
-    /// Sweep::Given, else None. A failure is an outcome: the sweep goes on.
+    /// Act on run as read at its turn, or with dry_run say what acting on run as listed would do (Sweep::DryRun);
+    /// given is its item of a Sweep::Given, else None. A failure is an outcome: the sweep goes on.
     fn act(&self, run: &SavedRun, given: Option<&Self::Given>, dry_run: bool) -> Self::Outcome;
 
     /// The outcome of the run run_id that is not there at its turn, or that the Sweeper's scope leaves out.
     fn gone(&self, run_id: &str) -> Self::Outcome;
 
-    /// The outcome of the run run_id whose state.json cannot be read at its turn, as error says.
+    /// The outcome of the run run_id whose state.json cannot be read at its turn, as error says; never for a DryRun,
+    /// which reads no run at its turn.
     fn unreadable(&self, run_id: &str, error: OrchestratorError) -> Self::Outcome;
 
     /// The line the sweep prints for the run run_id once it came to outcome, without its line end; None for none.
@@ -170,6 +171,7 @@ impl<'a> Sweeper<'a> {
 
 /// One run's turn in Sweeper::sweep.
 struct Turn<'g, G> {
+    /// The run's id, as the listing or the Sweep::Given item names it: what is read at its turn, and reported.
     run_id: String,
     /// The run as the sweep listed it, to act on as it is; None when it is to be read at its turn.
     listed: Option<SavedRun>,

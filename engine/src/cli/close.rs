@@ -352,9 +352,9 @@ fn gone(world: &Sweeper, cwd: &str, run_id: &str) -> Outcome {
 
 /// Close run, of the project at cwd, as close_all's sweep hands it (Sweeper::sweep), or with dry_run say what closing
 /// it would do. With previewed, the done and discarded a dry run gave, a run whose plan no longer has that same done
-/// and discarded is skipped. A close that fails is
-/// Outcome::Failed. Errors: its agents' backend or git cannot tell what is there; a run stopped to be closed cannot
-/// be stopped or read again (stop_then_sweep).
+/// and discarded is skipped (close_all says how closely they are compared). A close that fails is Outcome::Failed.
+/// Errors: its agents' backend or git cannot tell what is there; a run stopped to be closed cannot be stopped or read
+/// again (stop_then_sweep).
 fn sweep_run(
     world: &Sweeper,
     places: &dyn RunPlaces,

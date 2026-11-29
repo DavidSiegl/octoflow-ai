@@ -899,7 +899,8 @@ fn a_run_that_started_running_since_the_sweep_began_is_skipped() {
 
 #[test]
 fn ctrl_c_stops_the_sweep_between_runs_and_exits_interrupted() {
-    // Raised as the first run's workspace closes: that run is closed in full, the next is not touched.
+    // Raised at the sweep's first herdr call, which is the first run's: that run is closed in full, the next is not
+    // touched.
     let c = Close::project_of_five();
     let interrupt = c.cli.f.interrupt.clone();
     c.cli.f.herdr.state().before_call = Some(Box::new(move |_| interrupt.raise()));
