@@ -1,6 +1,10 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
+
+// waitFor's and findBy's wait, 1 s by default, made long enough for a loaded machine: see testTimeout in
+// vite.config.ts.
+configure({ asyncUtilTimeout: 5_000 });
 
 // Node 25 and later define a localStorage global of their own, undefined without --localstorage-file, and Vitest's
 // jsdom environment copies no jsdom global over one Node already has. So the app and the tests get jsdom's storage

@@ -77,6 +77,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   with the problem line around it) and the focus falls to body; Dialog restores focus only when a dialog closes. What
   would close it: move the focus to a control that stays (the question's Cancel, the form's first field) or keep the
   button mounted, disabled, while the check runs.
+- **A test that steps fake time with a run map on screen pays for every animation frame.** ui-test-timeout-flake/01:
+  `RunMap`'s `requestAnimationFrame` loop (`ui/src/components/RunMap.tsx`) draws about 60 frames per faked second, and
+  `vi.advanceTimersByTimeAsync` yields to the event loop at each, so App.test.tsx's "stops reading an agent that has
+  exited" (20 s of fake time, about 1250 frames) takes 0.45 s alone and up to 13 s on a loaded machine; the suite's
+  raised `testTimeout` (`ui/vite.config.ts`) covers it, the slowness stays. What would close it: tests that do not
+  look at the map stub out its animation (as reduced motion does) or fake only the timers they step (`toFake`).
 - **A wide Markdown table in a handoff file wraps word by word beside the runs list.** gui-split-view/03: in the
   split layout (1000 px and wider) the run pane is the window less about 390 px, and `.files-and-file` in
   `ui/src/styles.css` gives the file list its width first, so summary.md's Turns table, eight columns, breaks its
