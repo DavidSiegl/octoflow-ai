@@ -74,7 +74,7 @@ impl RunState {
     /// that acts on a run asks before touching it.
     ///
     /// age is the seconds since the state was written, which a live owner does every HEARTBEAT_SECONDS. The owner's
-    /// pid can be checked only on its own host, by machine (ThisMachine::has_exited). Host names can collide, so an
+    /// pid can be checked only on its own host, by machine (Owner::exited). Host names can collide, so an
     /// exited pid counts only once a beat is late too; a live pid proves nothing, since pids are reused, so the age
     /// still applies to it.
     pub fn health(&self, age: u64, machine: ThisMachine) -> Option<Health> {
@@ -83,9 +83,8 @@ impl RunState {
         if !driven {
             return None;
         }
-        let exited = owner.filter(|o| machine.has_exited(&o.host, i64::from(o.pid)));
-        if let Some(o) = exited.filter(|_| age > HEARTBEAT_SECONDS) {
-            return Some(Health::Stale(format!("orchestrator pid {} exited", o.pid)));
+        if let Some(why) = owner.and_then(|o| o.exited(machine)).filter(|_| age > HEARTBEAT_SECONDS) {
+            return Some(Health::Stale(why));
         }
         let beat = format_age(age as i64);
         if age > STALE_SECONDS {

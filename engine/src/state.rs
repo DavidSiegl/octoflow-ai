@@ -401,8 +401,9 @@ pub struct StandingWait {
     pub since: String,
 }
 
-/// The orchestrator process driving a run (RunState::owner). Saved as {"host", "pid", "started_at"}, then the fields
-/// this engine does not know. Displays as list, serve and a taken-over run's error name it: "pid 4242 on box".
+/// The orchestrator process driving a run (RunState::owner), its run owner (GLOSSARY.md). Saved as {"host", "pid",
+/// "started_at"}, then the fields this engine does not know. What is done with it, its wording included, is
+/// crate::workflow's owner module's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Owner {
     /// The name of the machine it runs on (ThisMachine::name); names can collide.
@@ -414,12 +415,6 @@ pub struct Owner {
     /// The fields of the record this engine does not know, as read, written after its own.
     #[serde(flatten)]
     pub unknown: Object,
-}
-
-impl std::fmt::Display for Owner {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "pid {} on {}", self.pid, self.host)
-    }
 }
 
 /// What failed one quality round (RunState::quality_rounds), as Workflow::quality records it once the round is
