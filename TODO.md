@@ -77,6 +77,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   with the problem line around it) and the focus falls to body; Dialog restores focus only when a dialog closes. What
   would close it: move the focus to a control that stays (the question's Cancel, the form's first field) or keep the
   button mounted, disabled, while the check runs.
+- **A wide Markdown table in a handoff file wraps word by word beside the runs list.** gui-split-view/03: in the
+  split layout (1000 px and wider) the run pane is the window less about 390 px, and `.files-and-file` in
+  `ui/src/styles.css` gives the file list its width first, so summary.md's Turns table, eight columns, breaks its
+  headers and cells mid-word in a 1280 px window (as it already did, full width, near 900 px). What would close it:
+  let `.markdown table` scroll sideways in its own box, or put the file list above the file when the pane is narrow.
 - **A handoff file's headings sit above the run detail's own in the heading outline.** Review 373 (pre-existing):
   `ui/src/components/RunFileView.tsx` renders a file's `# Title` as an `<h1>` inside the run detail, whose heading
   is the run id's `<h2>`, so a screen reader's heading list puts the file above the run it belongs to, though the

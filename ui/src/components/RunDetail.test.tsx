@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { Api, RunRecord } from "../api";
@@ -87,7 +87,7 @@ function record(): RunRecord {
 }
 
 describe("the run detail", () => {
-  it("ages its heartbeat and running turn every second without rendering the file, the agent or the octopus again", async () => {
+  it("ages its heartbeat and running turn every second without rendering the file, the agent or the octopus again, on either tab", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     const api = {
@@ -106,12 +106,50 @@ describe("the run detail", () => {
     const before = { ...renders };
 
     // One tick, shorter than the conversation's AGENT_POLL_MS, so only the clock has run.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
-    });
+    const tick = async () => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+    };
+    await tick();
     expect(screen.getByText(/beat 2s ago/)).toBeInTheDocument();
     expect(nowLine()).toBe("build · claude · running 31s");
     expect(renders).toEqual(before);
+
+    // Both tabs' panels are mounted, the conversation too; with the Agents tab chosen it is the one shown.
+    expect(renders.conversation).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("tab", { name: "Agents · 1" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const onAgents = { ...renders };
+    await tick();
+    expect(screen.getByText(/beat 3s ago/)).toBeInTheDocument();
+    expect(nowLine()).toBe("build · claude · running 32s");
+    expect(renders).toEqual(onAgents);
+  });
+
+  it("shows the handoff files first, and switches between its tabs with the arrow keys", () => {
+    const api = {
+      fileText: async () => "",
+      agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
+    } as unknown as Api;
+    const entry = { record: record(), receivedAt: NOW, files: [{ name: "spec.md", mtime: 1, size: 10 }] };
+    render(<RunDetail api={api} project={{ cwd: "/home/me/proj" }} entry={entry} />);
+    const files = screen.getByRole("tab", { name: "Handoff files · 1" });
+    const agents = screen.getByRole("tab", { name: "Agents · 1" });
+    expect(files).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel", { name: "Handoff files · 1" })).toContainElement(screen.getByRole("list", { name: "handoff files" }));
+    expect(screen.queryByRole("button", { name: "‹ Runs" })).not.toBeInTheDocument();
+
+    fireEvent.keyDown(files, { key: "ArrowRight" });
+    expect(agents).toHaveAttribute("aria-selected", "true");
+    expect(agents).toHaveFocus();
+    expect(screen.getByRole("tabpanel", { name: "Agents · 1" })).toContainElement(screen.getByRole("region", { name: "agents" }));
+
+    fireEvent.keyDown(agents, { key: "ArrowLeft" });
+    expect(files).toHaveAttribute("aria-selected", "true");
+    expect(files).toHaveFocus();
   });
 
   it("shows a run's whole error in its status, in the error colour, and no round at round 0", () => {

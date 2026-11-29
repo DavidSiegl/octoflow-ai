@@ -7,21 +7,26 @@ import { AgentPanes } from "./AgentPanes";
 import { OutsideLink } from "./OutsideLink";
 import { RunFileView } from "./RunFileView";
 import { RunMap } from "./RunMap";
+import { Tabs } from "./Tabs";
 
 interface Props {
   api: Api;
   project: Project;
   entry: RunEntry;
-  onClose: () => void;
+  /** Called on ‹ Runs, which takes the focus as the detail opens. Without it, as beside the runs list, the detail has
+   * no ‹ Runs and leaves the focus be. */
+  onClose?: () => void;
 }
 
-/** One run: its map, its files for the human, with the orchestrator's own (isOrchestratorFile) folded away below
- * them, and the selected one rendered, the newest file for the human until one is chosen; and its agents. */
+/** One run: its header and map, then two tabs, Handoff files, chosen as the detail opens, and Agents. The first holds
+ * the run's files for the human, with the orchestrator's own (isOrchestratorFile) folded away below them, and the
+ * selected one rendered, the newest file for the human until one is chosen; the second its agents (AgentPanes). */
 export function RunDetail({ api, project, entry, onClose }: Props) {
   const { record, files } = entry;
   // The file times' day: a time on another day shows its date too. Read as the detail renders, not ticking.
   const now = new Date();
   const [chosen, setChosen] = useState<string | null>(null);
+  const [tab, setTab] = useState<"files" | "agents">("files");
   const handoffs = files?.filter((f) => !isOrchestratorFile(f.name)) ?? [];
   const others = files?.filter((f) => isOrchestratorFile(f.name)) ?? [];
   const file = files?.find((f) => f.name === chosen) ?? handoffs.at(-1);
@@ -45,10 +50,12 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
   return (
     <section className="detail" aria-label={`run ${record.key}`}>
       <header>
-        {/* Focused as the view opens, the first control in it. */}
-        <button type="button" onClick={onClose} ref={focusOnShow}>
-          ‹ Runs
-        </button>
+        {onClose && (
+          // Focused as the view opens, the first control in it.
+          <button type="button" onClick={onClose} ref={focusOnShow}>
+            ‹ Runs
+          </button>
+        )}
         <h2 title={record.id}>{record.key}</h2>
         <p className="task">{record.task}</p>
         <Status entry={entry} />
@@ -68,23 +75,37 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
         )}
       </header>
       <RunMap record={record} />
-      <div className="files-and-file">
-        <div className="file-lists">
-          {handoffs.length > 0 && list("handoff files", handoffs)}
-          {others.length > 0 && (
-            <details className="run-files">
-              <summary>The orchestrator's files ({others.length})</summary>
-              {list("the orchestrator's files", others)}
-            </details>
-          )}
-        </div>
-        {file ? (
-          <RunFileView api={api} project={project} run={record.id} file={file} />
-        ) : (
-          <p className="empty">{files ? "No handoff file yet." : "Loading…"}</p>
-        )}
-      </div>
-      <AgentPanes api={api} project={project} record={record} />
+      {/* Both tabs' panels stay mounted, so going to the files and back keeps the agent chosen and a reply typed. */}
+      <Tabs
+        tabs={[
+          { key: "files", label: `Handoff files · ${handoffs.length}` },
+          { key: "agents", label: `Agents · ${record.agents?.length ?? 0}` },
+        ]}
+        chosen={tab}
+        onChoose={setTab}
+        panel={(key) =>
+          key === "agents" ? (
+            <AgentPanes api={api} project={project} record={record} />
+          ) : (
+            <div className="files-and-file">
+              <div className="file-lists">
+                {handoffs.length > 0 && list("handoff files", handoffs)}
+                {others.length > 0 && (
+                  <details className="run-files">
+                    <summary>The orchestrator's files ({others.length})</summary>
+                    {list("the orchestrator's files", others)}
+                  </details>
+                )}
+              </div>
+              {file ? (
+                <RunFileView api={api} project={project} run={record.id} file={file} />
+              ) : (
+                <p className="empty">{files ? "No handoff file yet." : "Loading…"}</p>
+              )}
+            </div>
+          )
+        }
+      />
     </section>
   );
 }

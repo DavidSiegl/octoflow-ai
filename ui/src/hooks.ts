@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { EVENT_KINDS, type Api, type Project, type RunEvent } from "./api";
 import { applyEvent, NO_RUNS, relisting, type RunsState } from "./runs";
 
@@ -152,6 +152,24 @@ export function useHeldWhileScrolledUp<T extends HTMLElement, C>(
   return { ref, shown, held: shown !== latest, toEnd };
 }
 
+/** Whether the window matches the CSS media query, as it does now and as it changes. False where the web view cannot
+ * tell (no window.matchMedia, as in jsdom). */
+export function useMediaQuery(query: string): boolean {
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      const list = mediaQuery(query);
+      list?.addEventListener("change", changed);
+      return () => list?.removeEventListener("change", changed);
+    },
+    [query],
+  );
+  return useSyncExternalStore(subscribe, () => mediaQuery(query)?.matches ?? false);
+}
+
+function mediaQuery(query: string): MediaQueryList | null {
+  return typeof window.matchMedia === "function" ? window.matchMedia(query) : null;
+}
+
 /** A ref callback for the control a view focuses as it shows, given to that control as `ref`. As the element mounts it
  * takes the focus if nothing in the window has it, as when the control acted on to show the view went with the view
  * before it; unlike `autoFocus`, if the user is in another control by then, as on the project switcher while a run just
@@ -162,11 +180,17 @@ export function focusOnShow(element: HTMLElement | null): void {
   }
 }
 
-/** Focus the button that opens run in the overview's list (RunsOverview's, marked data-opens-run), while the list is
- * drawn and shows the run; else leave the focus be. */
+/** Focus the button that opens run in the overview's list, while the list is drawn and shows the run; else leave the
+ * focus be. */
 export function focusRunButton(run: string): void {
+  runButton(run)?.focus();
+}
+
+/** The button that opens run in the overview's list (RunsOverview's, marked data-opens-run); null while the list is
+ * not drawn or does not show the run. */
+export function runButton(run: string): HTMLButtonElement | null {
   const buttons = document.querySelectorAll<HTMLButtonElement>("button[data-opens-run]");
-  [...buttons].find((b) => b.dataset.opensRun === run)?.focus();
+  return [...buttons].find((b) => b.dataset.opensRun === run) ?? null;
 }
 
 /** What a sweep of the project's runs gave: each run it looked at, the error that kept the server from sweeping, or

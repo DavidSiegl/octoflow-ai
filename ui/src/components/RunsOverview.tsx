@@ -9,6 +9,8 @@ interface Props {
   /** Every run, closed ones included, in the order each group lists them. */
   runs: RunEntry[];
   onSelect: (run: string) => void;
+  /** The id of the run shown beside the list, whose button is marked aria-current; null while none is. */
+  current: string | null;
   /** Whether the closed runs are listed in place of the open ones: the Open / Closed toggle, which onShowClosed
    * reports changes of. */
   showClosed: boolean;
@@ -20,7 +22,7 @@ interface Props {
 /** The project's runs, open or closed as showClosed says, under the headings runGroups gives them; a click on a run's
  * row selects its run. Each row holds the run's button, marked data-opens-run, which focusRunButton (hooks.ts) finds
  * it by. With the closed runs listed, a button deletes them. */
-export function RunsOverview({ runs, onSelect, showClosed, onShowClosed, onForget }: Props) {
+export function RunsOverview({ runs, onSelect, current, showClosed, onShowClosed, onForget }: Props) {
   const closedCount = runs.filter((entry) => entry.record.closed).length;
   const groups = runGroups(runs, showClosed);
   const empty = showClosed ? "No closed runs." : closedCount > 0 ? "No open runs." : "No runs.";
@@ -41,13 +43,13 @@ export function RunsOverview({ runs, onSelect, showClosed, onShowClosed, onForge
           </button>
         )}
       </div>
-      {groups.length === 0 ? <p className="empty">{empty}</p> : <RunList groups={groups} onSelect={onSelect} />}
+      {groups.length === 0 ? <p className="empty">{empty}</p> : <RunList groups={groups} onSelect={onSelect} current={current} />}
     </>
   );
 }
 
 /** The groups of runs under their headings, the heartbeats aged to the clock, which re-renders them every tick. */
-function RunList({ groups, onSelect }: { groups: RunGroup[]; onSelect: (run: string) => void }) {
+function RunList({ groups, onSelect, current }: Pick<Props, "onSelect" | "current"> & { groups: RunGroup[] }) {
   const now = useNow();
   return (
     <div className="run-list">
@@ -58,7 +60,13 @@ function RunList({ groups, onSelect }: { groups: RunGroup[]; onSelect: (run: str
           </h2>
           <ul>
             {group.runs.map((entry) => (
-              <RunRow key={entry.record.id} entry={entry} now={now} onSelect={onSelect} />
+              <RunRow
+                key={entry.record.id}
+                entry={entry}
+                now={now}
+                onSelect={onSelect}
+                current={entry.record.id === current}
+              />
             ))}
           </ul>
         </section>
@@ -75,11 +83,20 @@ const GROUP_CLASSES: Record<RunGroupName, string> = {
   Closed: "closed",
 };
 
+interface RunRowProps {
+  entry: RunEntry;
+  /** The clock, in milliseconds since the epoch. */
+  now: number;
+  onSelect: (run: string) => void;
+  /** Whether the run is the one shown beside the list. */
+  current: boolean;
+}
+
 /** One run: its state's dot, key and heartbeat age; its task; its progress and where it is: the question a blocked
  * run waits on, else its outcome. The dot, key, age and task are the run's button, named by the key and task alone,
  * as the age ticks; its pull request's link sits beside it, as a link cannot be inside a button, and a click on the
- * link does not select the run (OutsideLink). now is the clock, in milliseconds since the epoch. */
-function RunRow({ entry, now, onSelect }: { entry: RunEntry; now: number; onSelect: (run: string) => void }) {
+ * link does not select the run (OutsideLink). */
+function RunRow({ entry, now, onSelect, current }: RunRowProps) {
   const { record } = entry;
   const age = heartbeatAge(entry, now);
   const blocked = record.waiting?.reason === "blocked";
@@ -88,7 +105,13 @@ function RunRow({ entry, now, onSelect }: { entry: RunEntry; now: number; onSele
     // The whole row takes a click, its button's too, which bubbles to it; the button is the way to the run from the
     // keyboard.
     <li className="run-row" data-run={record.id} onClick={() => onSelect(record.id)}>
-      <button type="button" data-opens-run={record.id} title={record.id} aria-label={`${record.key} ${record.task}`}>
+      <button
+        type="button"
+        data-opens-run={record.id}
+        title={record.id}
+        aria-label={`${record.key} ${record.task}`}
+        aria-current={current ? "true" : undefined}
+      >
         <span className="run-head">
           <span className={`dot ${dotState(record)}`} aria-hidden="true" />
           <span className="key">{record.key}</span>
