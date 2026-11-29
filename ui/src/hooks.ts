@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { EVENT_KINDS, type Api, type Project, type RunEvent } from "./api";
 import { applyEvent, NO_RUNS, relisting, type RunsState } from "./runs";
 
@@ -150,6 +150,24 @@ export function useHeldWhileScrolledUp<T extends HTMLElement, C>(
     setShown(latestNow.current);
   };
   return { ref, shown, held: shown !== latest, toEnd };
+}
+
+/** Whether the window matches the CSS media query, as it does now and as it changes. False where the web view cannot
+ * tell (no window.matchMedia, as in jsdom). */
+export function useMediaQuery(query: string): boolean {
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      const list = mediaQuery(query);
+      list?.addEventListener("change", changed);
+      return () => list?.removeEventListener("change", changed);
+    },
+    [query],
+  );
+  return useSyncExternalStore(subscribe, () => mediaQuery(query)?.matches ?? false);
+}
+
+function mediaQuery(query: string): MediaQueryList | null {
+  return typeof window.matchMedia === "function" ? window.matchMedia(query) : null;
 }
 
 /** A ref callback for the control a view focuses as it shows, given to that control as `ref`. As the element mounts it

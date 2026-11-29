@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { RunRecord, Turn } from "../api";
-import { useNow } from "../hooks";
+import { useMediaQuery, useNow } from "../hooks";
 import { formatAge, formatRound, prLabel, progress, STAGE_STATE_WORDS, type Stage, type StageState } from "../runs";
 import { along, armOutline, armSlots, armTip, HEAD, MAP_HEIGHT, MAP_WIDTH, spine, type ArmPose } from "../runMap";
 
@@ -14,7 +14,7 @@ interface Props {
 export function RunMap({ record }: Props) {
   const stages = progress(record);
   const svg = useRef<SVGSVGElement>(null);
-  const reduced = useReducedMotion();
+  const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const stale = record.health === "stale";
   const waiting = record.waiting && record.waiting.reason !== "stale" ? record.waiting.reason : null;
   const arms = armSlots(stages.length).map((slot) => {
@@ -263,26 +263,6 @@ function armShape(angle: number, motion: ArmMotion, time: number) {
     return { x: p.x + ((q.y - p.y) / d) * w, y: p.y - ((q.x - p.x) / d) * w };
   });
   return { outline, suckers };
-}
-
-/** Whether the viewer asks for less motion, kept current as they change the setting; false where the browser cannot
- * say (as in jsdom). */
-function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(() => reducedMotionQuery()?.matches ?? false);
-  useEffect(() => {
-    const query = reducedMotionQuery();
-    if (!query) {
-      return;
-    }
-    const changed = () => setReduced(query.matches);
-    query.addEventListener("change", changed);
-    return () => query.removeEventListener("change", changed);
-  }, []);
-  return reduced;
-}
-
-function reducedMotionQuery(): MediaQueryList | null {
-  return typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
 }
 
 /** The width, in viewBox units, the texts centred under the station at tips[i] may take without reaching a

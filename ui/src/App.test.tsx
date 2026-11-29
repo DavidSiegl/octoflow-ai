@@ -1,13 +1,26 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import type { ComponentProps } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { AGENT_POLL_MS } from "./components/AgentPanes";
 import { INSTALL_POLL_MS } from "./components/SetupDialog";
 import type { AdapterInstall } from "./api";
-import { CONNECTION, FakeWindow, FakeEventSource, OPTIONS, RECORDED, stubServer, type FakeClose, type FakeForget, type FakeResume, type FakeSetup, type FakeStart } from "./test/fakes";
+import { CONNECTION, fakeMediaQuery, FakeWindow, FakeEventSource, OPTIONS, RECORDED, stubServer, type FakeClose, type FakeForget, type FakeResume, type FakeSetup, type FakeStart } from "./test/fakes";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
+// How many times the octopus rendered: it animates, and a render would restart it.
+const mapRenders = vi.hoisted(() => ({ count: 0 }));
+vi.mock("./components/RunMap", async (importOriginal) => {
+  const { RunMap } = await importOriginal<typeof import("./components/RunMap")>();
+  return {
+    RunMap: (props: ComponentProps<typeof RunMap>) => {
+      mapRenders.count += 1;
+      return <RunMap {...props} />;
+    },
+  };
+});
 
 const RUN = "20261024-140000-c0ffee";
 const DONE = "20261024-090000-beef00";
@@ -55,6 +68,11 @@ function runButton(run: string): HTMLElement {
     throw new Error(`no button for ${run}`);
   }
   return button;
+}
+
+/** Choose the open run's Agents tab, where its agents are, and only there read. */
+function showAgents() {
+  fireEvent.click(screen.getByRole("tab", { name: /^Agents · / }));
 }
 
 /** The Open / Closed toggle's button for the closed runs, its count in its name. */
@@ -170,6 +188,7 @@ describe("the runs overview", () => {
     act(() => source.replay("a run started its interview"));
     fireEvent.click(row(RUN));
     const back = screen.getByRole("button", { name: "‹ Runs" });
+    showAgents();
     const box = (await screen.findAllByRole("textbox"))[0] as HTMLElement;
     fireEvent.change(box, { target: { value: "per cli" } });
 
@@ -604,6 +623,76 @@ describe("the run detail", () => {
   });
 });
 
+// jsdom has no window.matchMedia, so useMediaQuery answers false and every other test sees the narrow layout, the list
+// and the detail in turn.
+describe("the runs and the chosen run side by side", () => {
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", (query: string) => fakeMediaQuery(query === "(min-width: 1000px)"));
+  });
+
+  /** The detail pane's run, by the key its heading shows; null while the pane is empty. */
+  const shownKey = () => document.querySelector(".run-pane .detail h2")?.textContent ?? null;
+
+  it("shows, with no run chosen, the logo and New run… beside the list", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the spec was written and the build started"));
+    const pane = document.querySelector<HTMLElement>(".run-pane");
+    expect(pane).not.toBeNull();
+    const empty = within(pane as HTMLElement);
+    expect(empty.getByText("Pick a run on the left, or start one.")).toBeInTheDocument();
+    expect(pane?.querySelector('img[src="/logo.svg"]')).toHaveAttribute("alt", "");
+    fireEvent.click(empty.getByRole("button", { name: "New run…" }));
+    expect(screen.getByRole("dialog", { name: "new run" })).toBeInTheDocument();
+  });
+
+  it("swaps the detail as another run is chosen, keeping the list, marking the chosen run and offering no ‹ Runs", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the spec was written and the build started"));
+    fireEvent.click(runButton(RUN));
+    expect(shownKey()).toBe("c0ffee");
+    expect(runButton(RUN)).toHaveAttribute("aria-current", "true");
+
+    fireEvent.click(runButton(DONE));
+    expect(shownKey()).toBe("beef00");
+    expect(runButton(DONE)).toHaveAttribute("aria-current", "true");
+    expect(runButton(RUN)).not.toHaveAttribute("aria-current");
+    expect(row(RUN)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "‹ Runs" })).not.toBeInTheDocument();
+  });
+
+  it("empties the pane when the stream drops the chosen run, and gives the focus it had to the list's New run…", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("a run started its interview"));
+    fireEvent.click(runButton(RUN));
+    screen.getByRole("tab", { name: /^Handoff files/ }).focus();
+
+    act(() => source.emit("open"));
+    act(() => source.replayOne("the stream opened"));
+    expect(shownKey()).toBeNull();
+    expect(screen.getByText("Pick a run on the left, or start one.")).toBeInTheDocument();
+    const runsActions = document.querySelector<HTMLElement>(".run-column .runs-actions");
+    expect(within(runsActions as HTMLElement).getByRole("button", { name: "New run…" })).toHaveFocus();
+  });
+
+  it("does not render the octopus again as the list ticks", async () => {
+    vi.useFakeTimers();
+    stubServer({});
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await act(async () => {});
+    act(() => FakeEventSource.last.replay("a run started its interview"));
+    const unopened = mapRenders.count;
+    fireEvent.click(runButton(RUN));
+    expect(mapRenders.count).toBeGreaterThan(unopened);
+    const age = () => within(row(RUN)).getByText(/^running, beat/).textContent;
+    const before = { age: age(), renders: mapRenders.count };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(age()).not.toBe(before.age);
+    expect(mapRenders.count).toBe(before.renders);
+  });
+});
+
 describe("resuming a run", () => {
   /** The app on a server that answers POST /resume as resume says, its stream showing the finished run DONE as a
    * desktop app's run with resumable and the detail of DONE open. */
@@ -688,6 +777,7 @@ describe("the agents", () => {
     const record = batch?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
     act(() => opened.source.emit("record", { run: RUN, record: { ...record, agents: AGENTS } }));
     fireEvent.click(row(RUN));
+    showAgents();
     return { ...opened, agents: screen.getByRole("region", { name: "agents" }) };
   }
 
@@ -744,6 +834,7 @@ describe("the agents", () => {
     const record = batch?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
     act(() => source.emit("record", { run: RUN, record: { ...record, agents: AGENTS } }));
     fireEvent.click(row(RUN));
+    showAgents();
     await act(async () => {});
     const reads = () => agentCalls(fetch).length;
     expect(reads()).toBe(1);
@@ -817,6 +908,7 @@ describe("the agents", () => {
     const record = batch?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
     act(() => source.emit("record", { run: RUN, record: { ...record, agents: AGENTS } }));
     fireEvent.click(row(RUN));
+    showAgents();
     await act(async () => {});
     const reads = () => agentCalls(fetch).filter(([url]) => url.pathname === "/agent").length;
     expect(screen.getByText("the build agent has exited")).toBeInTheDocument();
@@ -841,6 +933,7 @@ describe("the agents", () => {
       act(() => source.emit("record", { run: DONE, record }));
       fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
       fireEvent.click(row(DONE));
+      showAgents();
       expect(within(screen.getByRole("region", { name: "agents" })).getByText("No agent has started yet.")).toBeInTheDocument();
     }
   });

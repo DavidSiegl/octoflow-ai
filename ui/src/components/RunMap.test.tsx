@@ -1,6 +1,7 @@
 import { act, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunRecord, Step, Turn } from "../api";
+import { fakeMediaQuery } from "../test/fakes";
 import { RunMap } from "./RunMap";
 
 const NOW = Date.parse("2026-11-13T14:30:00Z");
@@ -268,7 +269,7 @@ describe("RunMap", () => {
     expect(cancel).toHaveBeenCalledWith(7);
 
     request.mockClear();
-    const reduce = mediaQuery(true);
+    const reduce = fakeMediaQuery(true);
     vi.stubGlobal("matchMedia", () => reduce);
     const { container } = render(<RunMap record={record()} />);
     expect(request).not.toHaveBeenCalled();
@@ -280,7 +281,7 @@ describe("RunMap", () => {
     const cancel = vi.fn();
     vi.stubGlobal("requestAnimationFrame", vi.fn(() => 9));
     vi.stubGlobal("cancelAnimationFrame", cancel);
-    const reduce = mediaQuery(false);
+    const reduce = fakeMediaQuery(false);
     vi.stubGlobal("matchMedia", () => reduce);
     const { container } = render(<RunMap record={record()} />);
     expect(container.querySelector("[data-pulse]")).not.toBeNull();
@@ -289,20 +290,3 @@ describe("RunMap", () => {
     expect(container.querySelector("[data-pulse]")).toBeNull();
   });
 });
-
-/** A stand-in for the reduced-motion MediaQueryList, matching as matches says until set changes it and tells its
- * listeners. */
-function mediaQuery(matches: boolean) {
-  const listeners = new Set<() => void>();
-  return {
-    get matches() {
-      return matches;
-    },
-    addEventListener: (_: string, listener: () => void) => listeners.add(listener),
-    removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
-    set(now: boolean) {
-      matches = now;
-      listeners.forEach((listener) => listener());
-    },
-  };
-}

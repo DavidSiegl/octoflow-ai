@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Api, type Connection, type Project } from "./api";
 import { About } from "./components/About";
@@ -12,7 +12,7 @@ import { RunsOverview } from "./components/RunsOverview";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { SetupDialog } from "./components/SetupDialog";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
-import { focusOnShow, focusRunButton, useRunStream } from "./hooks";
+import { focusOnShow, focusRunButton, useMediaQuery, useRunStream } from "./hooks";
 import { runsNewestFirst } from "./runs";
 import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
 
@@ -197,10 +197,11 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
   );
 }
 
-/** One project's runs, live: the overview, with the form for a new run and the dialogs that clean up runs and delete
- * closed ones, or the run picked from it, or started, in detail. A selected run the stream has not listed shows as the
- * overview until it does, with a word on it when it is the run just started. While the server reports a problem with
- * the project, New run… and Clean up runs… are disabled. */
+/** One project's runs, live: the list of them, with the form for a new run and the dialogs that clean up runs and
+ * delete closed ones, and the run picked from it, or started, in detail. In a window 1000 px wide or more the two sit
+ * side by side, the detail pane empty until a run is chosen; in a narrower one the detail takes the list's place until
+ * ‹ Runs. A selected run the stream has not listed shows as no run until it does, with a word on it when it is the run
+ * just started. While the server reports a problem with the project, New run… and Clean up runs… are disabled. */
 function ProjectRuns({ api, project }: { api: Api; project: Project }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -211,6 +212,8 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
   const [showClosed, setShowClosed] = useState(false);
   // The id of the run last started from the form; null before one is.
   const [started, setStarted] = useState<string | null>(null);
+  // About where the top bar drops its name too (styles.css, .app-name).
+  const split = useMediaQuery("(min-width: 1000px)");
   const state = useRunStream(api, project);
   const entry = selected ? state.runs[selected] : undefined;
   const openStarted = (run: string) => {
@@ -225,13 +228,74 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
     flushSync(() => setSelected(null));
     focusRunButton(run);
   };
+  const newRun = useRef<HTMLButtonElement | null>(null);
+  const newRunRef = useCallback((button: HTMLButtonElement | null) => {
+    newRun.current = button;
+    focusOnShow(button);
+  }, []);
+  // Beside the list, a run the stream drops (deleted) leaves the pane empty, and the focus, if it went with the
+  // detail, goes to the list's New run….
+  const shownRun = entry?.record.id;
+  const lastShown = useRef(shownRun);
+  useEffect(() => {
+    if (split && lastShown.current !== undefined && shownRun === undefined) {
+      setSelected(null);
+      focusOnShow(newRun.current);
+    }
+    lastShown.current = shownRun;
+  }, [split, shownRun]);
+  const disabled = state.problem !== null;
+  const waiting = selected !== null && selected === started && !entry && (
+    <>
+      <p className="loading">
+        Run {selected} has started but is not listed yet; it opens once it is. If it never is, its log,{" "}
+        <code>.octoflow-ai/runs/{selected}/run.log</code> in the project, shows why.
+      </p>
+      <button type="button" onClick={() => setSelected(null)}>
+        Stop waiting
+      </button>
+    </>
+  );
+  const list = (
+    <>
+      <div className="runs-actions">
+        {/* Focused as the list shows, the first control in it; closeDetail may move it on. */}
+        <button type="button" className="primary" disabled={disabled} onClick={() => setFormOpen(true)} ref={newRunRef}>
+          New run…
+        </button>
+        <button type="button" disabled={disabled} onClick={() => setCleaningUp(true)}>
+          Clean up runs…
+        </button>
+        {!split && waiting}
+      </div>
+      <RunsOverview
+        runs={runsNewestFirst(state)}
+        onSelect={setSelected}
+        current={split ? (shownRun ?? null) : null}
+        showClosed={showClosed}
+        onShowClosed={setShowClosed}
+        onForget={() => setForgetting(true)}
+      />
+    </>
+  );
   return (
     <>
       {state.problem && <p className="problem">{state.problem}</p>}
       {formOpen && <RunForm api={api} project={project} onStarted={openStarted} onClose={() => setFormOpen(false)} />}
       {cleaningUp && <CleanUpDialog api={api} project={project} runs={state.runs} onClose={() => setCleaningUp(false)} />}
       {forgetting && <ForgetDialog api={api} project={project} runs={state.runs} onClose={() => setForgetting(false)} />}
-      {entry ? (
+      {split ? (
+        <div className="split">
+          <div className="run-column">{list}</div>
+          <div className="run-pane">
+            {entry ? (
+              <RunDetail key={entry.record.id} api={api} project={project} entry={entry} />
+            ) : (
+              <NoRunChosen disabled={disabled} onNewRun={() => setFormOpen(true)} waiting={waiting} />
+            )}
+          </div>
+        </div>
+      ) : entry ? (
         <RunDetail
           key={entry.record.id}
           api={api}
@@ -240,42 +304,24 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
           onClose={() => closeDetail(entry.record.id)}
         />
       ) : (
-        <>
-          <div className="runs-actions">
-            {/* Focused as the overview shows, the first control in it; closeDetail may move it on. */}
-            <button
-              type="button"
-              className="primary"
-              disabled={state.problem !== null}
-              onClick={() => setFormOpen(true)}
-              ref={focusOnShow}
-            >
-              New run…
-            </button>
-            <button type="button" disabled={state.problem !== null} onClick={() => setCleaningUp(true)}>
-              Clean up runs…
-            </button>
-            {selected !== null && selected === started && (
-              <>
-                <p className="loading">
-                  Run {selected} has started but is not listed yet; it opens once it is. If it never is, its log,{" "}
-                  <code>.octoflow-ai/runs/{selected}/run.log</code> in the project, shows why.
-                </p>
-                <button type="button" onClick={() => setSelected(null)}>
-                  Stop waiting
-                </button>
-              </>
-            )}
-          </div>
-          <RunsOverview
-            runs={runsNewestFirst(state)}
-            onSelect={setSelected}
-            showClosed={showClosed}
-            onShowClosed={setShowClosed}
-            onForget={() => setForgetting(true)}
-          />
-        </>
+        list
       )}
     </>
+  );
+}
+
+/** The detail pane beside the runs list while no run is chosen: the logo, large and faded, a word on what to do, and
+ * New run…, disabled when disabled says; then waiting, the word on a run started but not listed yet, if any. */
+function NoRunChosen({ disabled, onNewRun, waiting }: { disabled: boolean; onNewRun: () => void; waiting: ReactNode }) {
+  return (
+    <div className="no-run">
+      {/* Decoration: the top bar's logo names the app. */}
+      <img src="/logo.svg" alt="" />
+      <p>Pick a run on the left, or start one.</p>
+      <button type="button" className="primary" disabled={disabled} onClick={onNewRun}>
+        New run…
+      </button>
+      {waiting}
+    </div>
   );
 }

@@ -461,3 +461,20 @@ export function stubServer(
   vi.stubGlobal("fetch", fetch);
   return fetch;
 }
+
+/** A stand-in for a MediaQueryList, for a stubbed window.matchMedia: it matches as matches says until set changes that
+ * and tells its "change" listeners. */
+export function fakeMediaQuery(matches: boolean) {
+  const listeners = new Set<() => void>();
+  return {
+    get matches() {
+      return matches;
+    },
+    addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+    set(now: boolean) {
+      matches = now;
+      listeners.forEach((listener) => listener());
+    },
+  };
+}
