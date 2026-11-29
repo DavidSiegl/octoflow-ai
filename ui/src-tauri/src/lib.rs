@@ -78,6 +78,7 @@ const APPIMAGE_ONLY: &[&str] = &["GTK_THEME", "PYTHONDONTWRITEBYTECODE", "APPDIR
 
 /// An AppImage's bundle, the directory its start-up names as `$APPDIR`: the mount the runtime made for it, or the
 /// directory it was extracted to.
+#[derive(Debug, PartialEq)]
 struct Bundle {
     /// `$APPDIR` resolved (`dir`), and as named, which differ when `TMPDIR` is a link; everything under either is in
     /// the bundle.
@@ -105,30 +106,119 @@ impl Bundle {
     }
 }
 
+/// How this process was started, as far as an AppImage goes, read once from its environment (`Launch::of`). The three
+/// things an AppImage changes follow from it: the user's shell (`UserShell::of`), the program `serve` starts its runs
+/// by (`Launch::run_program`), and the runtime whose death stops the CLI (`Launch::runtime`).
+#[derive(Debug, PartialEq)]
+enum Launch {
+    /// No AppImage's start-up: the .deb, macOS, a dev build, an `$APPDIR` that names no bundle (`Bundle::of`), or one
+    /// a user exported, with no `$APPIMAGE` and no `AppRun` beside the program. Its shell is the app's own, its runs
+    /// start by serve's own program, and its CLI stops with no parent. An `$APPIMAGE` without a bundle is ignored: no
+    /// AppImage runtime starts a program so.
+    Plain,
+    /// The AppImage's runtime mounted it and started the program on the mount: `$APPIMAGE` set, and the program in
+    /// the bundle, whose directory is a FUSE mount's root. Its runs start by appimage (`run_program`). The runtime
+    /// has execed the program, so it is no parent to stop with, but the CLI still asks, as for `ExtractedAtStart`.
+    Mounted {
+        /// `$APPIMAGE`: the AppImage file, as the runtime names it; possibly empty or not UTF-8.
+        appimage: OsString,
+        bundle: Bundle,
+    },
+    /// The user extracted it and started its `squashfs-root/AppRun`: no `$APPIMAGE`, the program in the bundle, and
+    /// the bundle's `AppRun` there. Its runs start by serve's own program, whose files stay readable.
+    ExtractedByHand { bundle: Bundle },
+    /// The runtime extracted it at start-up (`APPIMAGE_EXTRACT_AND_RUN`, as on a machine without FUSE) and stays the
+    /// program's parent, passing on no signal: `$APPIMAGE` set, not `Mounted`. Its CLI stops with the runtime
+    /// (`runtime`); its runs start by serve's own program. Also an `$APPIMAGE` and `$APPDIR` another AppImage passed
+    /// on to a program outside its bundle, as on a FUSE home (sshfs, gocryptfs), whose runs must not start by that
+    /// other program, and whose shell drops that bundle's entries as the user's shell would not have had them.
+    ExtractedAtStart {
+        /// `$APPIMAGE`, as for `Mounted`.
+        appimage: OsString,
+        bundle: Bundle,
+    },
+}
+
+impl Launch {
+    /// This process's launch, its directories told apart by `fuse_mount_root`.
+    fn current() -> Launch {
+        let exe = std::env::current_exe().ok();
+        Launch::of(std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR").as_deref(), exe.as_deref(), fuse_mount_root)
+    }
+
+    /// The launch of a program exe (None when it cannot be told) started with `$APPIMAGE` appimage and `$APPDIR`
+    /// appdir (None when unset), mount_root telling whether a directory is a FUSE mount's root (`fuse_mount_root`).
+    /// Reads whether the bundle holds an `AppRun`.
+    fn of(
+        appimage: Option<OsString>,
+        appdir: Option<&OsStr>,
+        exe: Option<&Path>,
+        mount_root: impl Fn(&Path) -> bool,
+    ) -> Launch {
+        let Some(bundle) = Bundle::of(appdir) else { return Launch::Plain };
+        let in_bundle = exe.is_some_and(|exe| bundle.contains(exe));
+        match appimage {
+            Some(appimage) if in_bundle && mount_root(bundle.dir()) => Launch::Mounted { appimage, bundle },
+            Some(appimage) => Launch::ExtractedAtStart { appimage, bundle },
+            None if in_bundle && appdir_marker(bundle.dir()) => Launch::ExtractedByHand { bundle },
+            None => Launch::Plain,
+        }
+    }
+
+    /// The AppImage's bundle; None for Plain.
+    fn bundle(&self) -> Option<&Bundle> {
+        match self {
+            Launch::Plain => None,
+            Launch::Mounted { bundle, .. }
+            | Launch::ExtractedByHand { bundle }
+            | Launch::ExtractedAtStart { bundle, .. } => Some(bundle),
+        }
+    }
+
+    /// The program `serve` starts its runs and resumes by: under `Mounted`, the AppImage file. The mount ends with the
+    /// process the runtime started, the app's window or a `serve` started from a terminal, and a run still to page in
+    /// some of its program would then die by SIGBUS; the AppImage file starts the same program in a mount of the
+    /// run's own. None, for serve's own program, otherwise, and for an `$APPIMAGE` that is empty or not UTF-8, which
+    /// serve, whose paths are strings, would refuse along with the whole sidecar.
+    #[cfg(any(test, unix))]
+    fn run_program(&self) -> Option<PathBuf> {
+        match self {
+            Launch::Mounted { appimage, .. } if !appimage.is_empty() && appimage.to_str().is_some() => {
+                Some(PathBuf::from(appimage))
+            }
+            _ => None,
+        }
+    }
+
+    /// The file `$APPIMAGE` names, under `Mounted` and `ExtractedAtStart`: the CLI stops when its parent is that file
+    /// and dies (`stop_with_appimage_runtime`). None otherwise.
+    #[cfg(any(test, target_os = "linux"))]
+    fn runtime(&self) -> Option<&Path> {
+        match self {
+            Launch::Mounted { appimage, .. } | Launch::ExtractedAtStart { appimage, .. } => Some(Path::new(appimage)),
+            Launch::Plain | Launch::ExtractedByHand { .. } => None,
+        }
+    }
+}
+
 impl UserShell {
     /// The shell that started this process.
     fn current() -> UserShell {
-        UserShell::from_vars(std::env::vars_os(), std::env::current_exe().ok().as_deref())
+        UserShell::of(std::env::vars_os(), &Launch::current())
     }
 
-    /// The user's shell, recovered from the app's environment vars, given the app's executable exe, None when it is
-    /// unknown. Under an AppImage (`APPDIR` an absolute path below `/`, with `APPIMAGE` set, or with exe in the
-    /// bundle and the bundle's `AppRun` there, as when the user runs an extracted one): each path list in
-    /// APPIMAGE_PATH_LISTS keeps only the user's value (`users_path_list`) and is unset when that is empty; each of
-    /// APPIMAGE_PATHS is unset when it is in the bundle; each of APPIMAGE_ONLY is unset; and the directory is `OWD`,
-    /// else `PWD`, else the app's own. The bundle is `$APPDIR` and what it resolves to, and everything under
-    /// either. Otherwise vars and the app's directory as they are.
-    fn from_vars(vars: impl IntoIterator<Item = (OsString, OsString)>, exe: Option<&Path>) -> UserShell {
+    /// The user's shell, recovered from the app's environment vars, the app started as launch says. Under an
+    /// AppImage (any launch but Plain): each path list in APPIMAGE_PATH_LISTS keeps only the user's value
+    /// (`users_path_list`) and is unset when that is empty; each of APPIMAGE_PATHS is unset when it is in the bundle;
+    /// each of APPIMAGE_ONLY is unset; and the directory is `OWD`, else `PWD`, else the app's own. Otherwise vars and
+    /// the app's directory as they are.
+    fn of(vars: impl IntoIterator<Item = (OsString, OsString)>, launch: &Launch) -> UserShell {
         let vars: Vec<(OsString, OsString)> = vars.into_iter().collect();
-        let get = |name: &str| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
-        let Some(bundle) = Bundle::of(get("APPDIR").as_deref()) else {
+        let Some(bundle) = launch.bundle() else {
             return UserShell { vars, dir: None };
         };
         let in_bundle = |path: &Path| bundle.contains(path);
-        let extracted = exe.is_some_and(in_bundle) && appdir_marker(bundle.dir());
-        if get("APPIMAGE").is_none() && !extracted {
-            return UserShell { vars, dir: None };
-        }
+        let get = |name: &str| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
         let dir = get("OWD").or_else(|| get("PWD")).map(PathBuf::from);
         let vars = vars
             .into_iter()
@@ -257,25 +347,26 @@ impl Cli {
     /// before the process starts another thread.
     #[cfg(unix)]
     fn enter(self, mount_root: impl Fn(&Path) -> bool) -> Result<Vec<OsString>, String> {
-        // Read before the user's shell is entered, which has neither.
-        let appimage = std::env::var_os("APPIMAGE");
-        let appdir = std::env::var_os("APPDIR");
-        // A CLI that outlives the runtime is still better than none: say so and run it.
-        #[cfg(target_os = "linux")]
-        if let Err(e) = stop_with_appimage_runtime(appimage.as_deref().map(Path::new)) {
-            eprintln!("octoflow: the CLI will not stop when the AppImage that started it does: {e}");
-        }
+        let exe = std::env::current_exe();
         // An app that cannot tell its own program leaves serve to start its runs by its own: say so, as those runs may
         // die with the AppImage's mount.
-        let runs_by = match std::env::current_exe() {
-            Ok(exe) => run_program(appimage, Bundle::of(appdir.as_deref()), &exe, mount_root),
-            Err(e) => {
-                eprintln!("octoflow: cannot tell the app's own program, so runs start by serve's: {e}");
-                None
-            }
-        };
-        let argv = with_run_program(self.argv, runs_by);
-        UserShell::current().enter()?;
+        if let Err(e) = &exe {
+            eprintln!("octoflow: cannot tell the app's own program, so runs start by serve's: {e}");
+        }
+        // Read before the user's shell is entered, which has neither variable.
+        let launch = Launch::of(
+            std::env::var_os("APPIMAGE"),
+            std::env::var_os("APPDIR").as_deref(),
+            exe.ok().as_deref(),
+            mount_root,
+        );
+        // A CLI that outlives the runtime is still better than none: say so and run it.
+        #[cfg(target_os = "linux")]
+        if let Err(e) = stop_with_appimage_runtime(launch.runtime()) {
+            eprintln!("octoflow: the CLI will not stop when the AppImage that started it does: {e}");
+        }
+        let argv = with_run_program(self.argv, launch.run_program());
+        UserShell::of(std::env::vars_os(), &launch).enter()?;
         Ok(argv)
     }
 }
@@ -294,8 +385,8 @@ fn with_run_program(argv: Vec<OsString>, runs_by: Option<PathBuf>) -> Vec<OsStri
     argv
 }
 
-/// When this process's parent is the AppImage's runtime that started it, appimage being the file `$APPIMAGE` names
-/// (None when it is unset), ask the kernel to send this process SIGTERM when that parent dies; when the parent died
+/// When this process's parent is the AppImage's runtime that started it, appimage being that runtime's file
+/// (`Launch::runtime`; None for a launch with none), ask the kernel to send this process SIGTERM when that parent dies; when the parent died
 /// before the request, end this process now by SIGTERM, as the request would have. Elsewhere, nothing. The runtime
 /// stays the parent under `APPIMAGE_EXTRACT_AND_RUN` (a machine without FUSE): it forks, runs the app in the child,
 /// waits, and passes on no signal sent to it. A mounted AppImage's runtime execs the app instead, so the app's parent
@@ -447,34 +538,10 @@ fn spawn(program: &Path, origin: &str) -> Result<(Child, Served), String> {
     }
 }
 
-/// The program `serve` starts its runs and resumes by, the app's being exe: the AppImage file, appimage
-/// (`$APPIMAGE`, None or empty when unset), while exe is on the mount the AppImage's runtime made: in bundle
-/// (`$APPDIR`, None when unset or not one, `Bundle::of`), whose directory is a mount's root by mount_root
-/// (`fuse_mount_root`). That mount ends with the process the runtime started, the app's window or a `serve` started
-/// from a terminal, and a run still to page in some of its program would then die by SIGBUS; the AppImage file starts
-/// the same program in a mount of the run's own. None, for serve's own program, otherwise: the .deb, macOS, and an
-/// AppImage extracted, by the user or by its runtime (`APPIMAGE_EXTRACT_AND_RUN`), whose files stay readable to the
-/// processes that run them, also on a FUSE home (sshfs, gocryptfs), where an `APPIMAGE` another AppImage passed on
-/// names some other program; and an AppImage whose path is not UTF-8, which serve, whose paths are strings, would
-/// refuse along with the whole sidecar.
-#[cfg(any(test, unix))]
-fn run_program(
-    appimage: Option<OsString>,
-    bundle: Option<Bundle>,
-    exe: &Path,
-    mount_root: impl Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    appimage
-        .filter(|path| !path.is_empty() && path.to_str().is_some())
-        .filter(|_| bundle.is_some_and(|bundle| bundle.contains(exe) && mount_root(bundle.dir())))
-        .map(PathBuf::from)
-}
-
 /// Whether dir is the root of a FUSE mount, as a mounted AppImage's `$APPDIR` is (`/tmp/.mount_<name><random>`):
 /// on FUSE, and on another device than its parent. A directory below a mount's root, as an extracted AppImage on an
 /// sshfs home is, is not one. False when that cannot be told, as for a directory that is not there, and off Linux,
 /// where there are no AppImages.
-#[cfg(any(test, unix))]
 fn fuse_mount_root(dir: &Path) -> bool {
     #[cfg(target_os = "linux")]
     {
