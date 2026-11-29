@@ -235,17 +235,20 @@ Builder ⇄ Reviewer, and an Implementer ⇄ Reviewer whose gated step writes `i
 ## serve
 
 `serve_command` (`engine/src/serve.rs`) starts a `RunServer` on tiny_http, on a free port of `127.0.0.1`, which hands
-each request to a thread of its own; prints `{"url", "token"}` as one line; and serves until SIGINT or SIGTERM, then
-returns 0. `crate::cli::main` runs it before it starts the other commands' signal handling, and `serve_command` blocks
-SIGINT and SIGTERM and waits for them itself, so that SIGHUP keeps its default. Stopping the `RunServer` (dropping it)
-ends every event stream and raises the `Interrupt` its projects' `ProcessHost`s run their commands by, so a poll an SSH
-round trip holds up ends too. Like `doctor`, it needs no herdr pane. It reads the projects' files and writes none but
-the local quality gate's, by `POST /setup/gate` (`local_gate::set_up`); it installs the ACP adapters in the
-orchestrator's data directory, by `POST /setup/adapter` (`acp_adapter`); it changes otherwise only what a run's agent is
-given to read, by `/agent/input`, as the human would type it into the agent's pane; the desktop app's setup marker,
-`setup-checked-acp` in its configuration directory (`ConfigDir`), by `POST /setup/checked`, and its close choice, `close-choice` there, by `POST /close-choice`; the runs `POST /stop` stops, as a Ctrl-C would; the workflow files in that
-directory's `workflows`, by `POST /workflow/save` and `/workflow/delete`; and, by `POST /run` and `POST /resume`, which runs
-started, as the human would start one from a terminal.
+each request to a thread of its own (`respond`: the Security checks below, a CORS preflight, and the reply sent; an
+admitted request's `Route`, parsed once from its method and path, is answered by `Endpoints::answer`, which knows no
+HTTP and gives JSON or the event stream to send); prints `{"url", "token"}` as one line; and serves until SIGINT or
+SIGTERM, then returns 0. `crate::cli::main` runs it before it starts the other commands' signal handling, and
+`serve_command` blocks SIGINT and SIGTERM and waits for them itself, so that SIGHUP keeps its default. Stopping the
+`RunServer` (dropping it) ends every event stream and raises the `Interrupt` its projects' `ProcessHost`s run their
+commands by, so a poll an SSH round trip holds up ends too. Like `doctor`, it needs no herdr pane. It reads the
+projects' files and writes none but the local quality gate's, by `POST /setup/gate` (`local_gate::set_up`); it installs
+the ACP adapters in the orchestrator's data directory, by `POST /setup/adapter` (`acp_adapter`); it changes otherwise
+only what a run's agent is given to read, by `/agent/input`, as the human would type it into the agent's pane; the
+desktop app's setup marker, `setup-checked-acp` in its configuration directory (`ConfigDir`), by `POST /setup/checked`,
+and its close choice, `close-choice` there, by `POST /close-choice`; the runs `POST /stop` stops, as a Ctrl-C would; the
+workflow files in that directory's `workflows`, by `POST /workflow/save` and `/workflow/delete`; and, by `POST /run` and
+`POST /resume`, which runs started, as the human would start one from a terminal.
 
 - **Projects.** Each request names its project by `cwd`, a directory on this machine: the app runs no project on
   another machine, which is the CLI's `--machine`. The server connects each once through `project_host`: the

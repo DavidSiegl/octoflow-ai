@@ -1,6 +1,8 @@
-//! serve's endpoints, security checks and events, and serve_command's in-process cases: a
-//! RunServer on a free port of 127.0.0.1, asked over a TCP connection of the test's own, so that each header
-//! and byte on the wire is the test's. The process cases are engine/tests/program.rs'.
+//! serve's endpoints, security checks and events, and serve_command's in-process cases. An endpoint's answer is
+//! asked of its Endpoints in the test's own thread (Answering), as a request that passed RunServer's checks; the
+//! checks, headers and event streams are asked of a RunServer on a free port of 127.0.0.1 over a TCP connection of
+//! the test's own (Served), so that each header and byte on the wire is the test's. The process cases are
+//! engine/tests/program.rs'.
 
 use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
@@ -98,16 +100,8 @@ impl Served {
 
     /// A server whose every project is host's /proj, started with options.
     fn fake_with(host: &Arc<ServeHost>, origins: &[&str], options: Options) -> Served {
-        let host = Arc::clone(host);
-        let connects = Arc::new(Mutex::new(vec![]));
-        let seen = Arc::clone(&connects);
-        let console = Arc::new(FakeConsole::default());
-        let herdr = Arc::clone(&console);
-        let connect = move |cwd: &str, _: &Interrupt| {
-            seen.lock().unwrap().push(cwd.to_string());
-            Ok(reached(&host, &herdr))
-        };
-        Served { console, ..Served::start(Box::new(connect), origins, connects, options) }
+        let (connect, connects, console) = fake_connect(host);
+        Served { console, ..Served::start(connect, origins, connects, options) }
     }
 
     /// A server whose projects are the real directories here.
@@ -166,12 +160,90 @@ impl Served {
         raw.extend_from_slice(body.as_bytes());
         exchange(self.port, &raw)
     }
+}
 
-    /// endpoint with cwd=~/proj and params as its query.
-    fn query(endpoint: &str, params: &[(&str, &str)]) -> String {
-        let mut all = vec![("cwd", "~/proj")];
-        all.extend_from_slice(params);
-        format!("{endpoint}?{}", urlencode(&all))
+/// endpoint with cwd=~/proj, the fake hosts' project, and params as its query.
+fn at_proj(endpoint: &str, params: &[(&str, &str)]) -> String {
+    let mut all = vec![("cwd", "~/proj")];
+    all.extend_from_slice(params);
+    format!("{endpoint}?{}", urlencode(&all))
+}
+
+/// A Connect whose every project is host's /proj, with every herdr the console it gives, and the cwds it is asked
+/// for, in order.
+fn fake_connect(host: &Arc<ServeHost>) -> (Box<Connect>, Arc<Mutex<Vec<String>>>, Arc<FakeConsole>) {
+    let host = Arc::clone(host);
+    let connects = Arc::new(Mutex::new(vec![]));
+    let seen = Arc::clone(&connects);
+    let console = Arc::new(FakeConsole::default());
+    let herdr = Arc::clone(&console);
+    let connect = move |cwd: &str, _: &Interrupt| {
+        seen.lock().unwrap().push(cwd.to_string());
+        Ok(reached(&host, &herdr))
+    };
+    (Box::new(connect), connects, console)
+}
+
+/// serve's endpoints for a test, asked in the test's thread (Endpoints::answer) with no socket, each request as one
+/// that passed RunServer's checks; its projects connected, by cwd, and the herdr of every project, as Served's.
+struct Answering {
+    endpoints: Endpoints,
+    connects: Arc<Mutex<Vec<String>>>,
+    console: Arc<FakeConsole>,
+}
+
+impl Answering {
+    /// Endpoints whose every project is host's /proj.
+    fn fake(host: &Arc<ServeHost>) -> Answering {
+        Answering::fake_with(host, Options::default())
+    }
+
+    /// Endpoints whose every project is host's /proj, made with options (its poll unused: no stream is asked here).
+    fn fake_with(host: &Arc<ServeHost>, options: Options) -> Answering {
+        let (connect, connects, console) = fake_connect(host);
+        let mut answering = Answering::start(connect, connects, options);
+        answering.console = console;
+        answering
+    }
+
+    /// Endpoints whose projects are the real directories here.
+    fn real() -> Answering {
+        Answering::start(Box::new(project_host), Arc::default(), Options::default())
+    }
+
+    fn start(connect: Box<Connect>, connects: Arc<Mutex<Vec<String>>>, options: Options) -> Answering {
+        let Options { poll: _, setup, config, wait, run_program } = options;
+        let endpoints = Endpoints::new(connect, setup, config, wait, run_program);
+        Answering { endpoints, connects, console: Arc::default() }
+    }
+
+    /// The answer to a GET of target.
+    fn get(&self, target: &str) -> Reply {
+        self.ask("GET", target, Ok(vec![]))
+    }
+
+    /// The answer to a POST of target with body, bounded as read_body bounds a body read off the wire.
+    fn post(&self, target: &str, body: &str) -> Reply {
+        self.ask("POST", target, within_bounds(body.as_bytes().to_vec()))
+    }
+
+    /// The answer to method of target, its body as read_body gave it, as a Reply with no headers. Panics for a
+    /// method and path that are no endpoint, and for /events, which only Served can stream.
+    fn ask(&self, method: &str, target: &str, body: Result<Vec<u8>, Answer>) -> Reply {
+        let (path, query) = super::target(target);
+        let route = Route::of(method, &path).unwrap_or_else(|| panic!("no endpoint {method} {path}"));
+        match self.endpoints.answer(route, &query, body) {
+            Answered::Json((code, body)) => Reply { status: Some(code), headers: vec![], body: body.to_string() },
+            Answered::Events(_) => panic!("{target} is a stream, which Served asks for"),
+        }
+    }
+}
+
+/// Dropping Answering stops its endpoints, as dropping a RunServer does, so that work a test started (an install,
+/// a run's start wait) ends with the test.
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.endpoints.stopping.raise();
     }
 }
 
@@ -179,7 +251,8 @@ fn port_of(url: &str) -> u16 {
     url.strip_prefix("http://127.0.0.1:").and_then(|p| p.parse().ok()).expect("a url of 127.0.0.1 with a port")
 }
 
-/// A reply as the client read it: its status (None when the connection closed unanswered), headers and body.
+/// A reply as the client read it: its status (None when the connection closed unanswered), headers and body; or
+/// an answer Answering gave, with no headers, which send_json would send as JSON.
 #[derive(Debug)]
 struct Reply {
     status: Option<u16>,
@@ -192,8 +265,11 @@ impl Reply {
         self.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 
+    /// Its body as JSON; a reply read off the wire must say it is.
     fn json(&self) -> Value {
-        assert_eq!(self.header("Content-Type"), Some("application/json"), "{self:?}");
+        if !self.headers.is_empty() {
+            assert_eq!(self.header("Content-Type"), Some("application/json"), "{self:?}");
+        }
         serde_json::from_str::<Value>(&self.body).expect("a JSON body")
     }
 
@@ -291,8 +367,8 @@ fn runs_are_list_json_records_locally() {
     let d = Project::new();
     d.save(SERVE_ID, &[]);
     d.save("x-beef00", &[("phase", Value::from("done")), ("verdict", Value::from(APPROVE))]);
-    let served = Served::real();
-    let reply = served.get(&d.query("/runs"), &[]);
+    let answering = Answering::real();
+    let reply = answering.get(&d.query("/runs"));
     assert_eq!(reply.status, Some(200));
     let target = ["--cwd".to_string(), d.root()];
     // A second may pass between the two reads; everything else is the same.
@@ -321,10 +397,10 @@ fn runs_are_list_json_records_locally() {
 
 #[test]
 fn a_project_is_connected_once() {
-    let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
-    served.get(&Served::query("/runs", &[]), &[]);
-    served.get(&Served::query("/runs", &[]), &[]);
-    assert_eq!(*served.connects.lock().unwrap(), ["~/proj"]);
+    let answering = Answering::fake(&Arc::new(ServeHost::default()));
+    answering.get(&at_proj("/runs", &[]));
+    answering.get(&at_proj("/runs", &[]));
+    assert_eq!(*answering.connects.lock().unwrap(), ["~/proj"]);
 }
 
 #[test]
@@ -337,8 +413,8 @@ fn files_with_their_mtimes_and_sizes() {
         s.mtimes.insert(format!("{}/spec.md", run_dir()), 100);
         s.mtimes.insert(format!("{}/build-1.md", run_dir()), 200);
     }
-    let served = Served::fake(&host, &[]);
-    let reply = served.get(&Served::query("/files", &[("run", SERVE_ID)]), &[]);
+    let answering = Answering::fake(&host);
+    let reply = answering.get(&at_proj("/files", &[("run", SERVE_ID)]));
     assert_eq!(reply.status, Some(200));
     assert_eq!(
         reply.body,
@@ -352,16 +428,16 @@ fn files_with_their_mtimes_and_sizes() {
 fn file() {
     let host = Arc::new(ServeHost::default());
     host.state().files.insert(format!("{}/spec.md", run_dir()), "# Spec\n".to_string());
-    let served = Served::fake(&host, &[]);
-    let reply = served.get(&Served::query("/file", &[("run", SERVE_ID), ("name", "spec.md")]), &[]);
+    let answering = Answering::fake(&host);
+    let reply = answering.get(&at_proj("/file", &[("run", SERVE_ID), ("name", "spec.md")]));
     assert_eq!(reply.status, Some(200));
     assert_eq!(reply.body, format!(r##"{{"run":"{SERVE_ID}","name":"spec.md","text":"# Spec\n"}}"##));
 }
 
 #[test]
 fn missing_file() {
-    let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
-    let reply = served.get(&Served::query("/file", &[("run", SERVE_ID), ("name", "review-1.md")]), &[]);
+    let answering = Answering::fake(&Arc::new(ServeHost::default()));
+    let reply = answering.get(&at_proj("/file", &[("run", SERVE_ID), ("name", "review-1.md")]));
     assert_eq!(reply.status, Some(404));
     assert_eq!(reply.error(), format!("no file review-1.md in run {SERVE_ID}"));
 }
@@ -370,7 +446,7 @@ fn missing_file() {
 fn paths_outside_the_run_directory_are_refused_unread() {
     let host = host_with_run();
     host.state().files.insert("/proj/secret".to_string(), "secret".to_string());
-    let served = Served::fake(&host, &[]);
+    let answering = Answering::fake(&host);
     let run_dot_dot = format!("{SERVE_ID}/..");
     let cases: [(&str, &str); 11] = [
         (SERVE_ID, "../../../secret"),
@@ -386,7 +462,7 @@ fn paths_outside_the_run_directory_are_refused_unread() {
         ("/proj", "secret"),
     ];
     for (run, name) in cases {
-        let reply = served.get(&Served::query("/file", &[("run", run), ("name", name)]), &[]);
+        let reply = answering.get(&at_proj("/file", &[("run", run), ("name", name)]));
         assert_eq!(reply.status, Some(403), "{run:?} {name:?}");
         assert_eq!(reply.json().get("text"), None);
         let why = if name == "state.json" {
@@ -401,9 +477,9 @@ fn paths_outside_the_run_directory_are_refused_unread() {
 
 #[test]
 fn files_of_a_run_outside_the_runs_directory_are_refused() {
-    let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
+    let answering = Answering::fake(&Arc::new(ServeHost::default()));
     for run in ["../..", "..", "/proj", ""] {
-        assert_eq!(served.get(&Served::query("/files", &[("run", run)]), &[]).status, Some(403), "{run:?}");
+        assert_eq!(answering.get(&at_proj("/files", &[("run", run)])).status, Some(403), "{run:?}");
     }
 }
 
@@ -422,12 +498,12 @@ fn a_link_that_leads_out_of_the_run_directory_is_refused() {
     link("spec.md", &format!("{runs}/{SERVE_ID}/in.md"));
     link(&d.root(), &format!("{runs}/elsewhere"));
     link(SERVE_ID, &format!("{runs}/alias"));
-    let served = Served::real();
+    let answering = Answering::real();
     let file = |run: &str, name: &str| {
-        served.get(&format!("/file?{}", urlencode(&[("cwd", &d.root()), ("run", run), ("name", name)])), &[])
+        answering.get(&format!("/file?{}", urlencode(&[("cwd", &d.root()), ("run", run), ("name", name)])))
     };
     let names = |run: &str| {
-        let reply = served.get(&format!("/files?{}", urlencode(&[("cwd", &d.root()), ("run", run)])), &[]);
+        let reply = answering.get(&format!("/files?{}", urlencode(&[("cwd", &d.root()), ("run", run)])));
         assert_eq!(reply.status, Some(200), "{reply:?}");
         let mut names: Vec<String> = reply
             .json()
@@ -507,27 +583,27 @@ fn a_run_whose_state_json_leads_out_of_its_run_directory_is_no_run() {
 
 #[test]
 fn missing_parameter() {
-    let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
+    let answering = Answering::fake(&Arc::new(ServeHost::default()));
     for (path, missing) in [
         ("/runs".to_string(), "cwd"),
-        (Served::query("/file", &[("run", SERVE_ID)]), "name"),
-        (Served::query("/files", &[]), "run"),
+        (at_proj("/file", &[("run", SERVE_ID)]), "name"),
+        (at_proj("/files", &[]), "run"),
         ("/file".to_string(), "cwd, run, name"),
         ("/events?run=x".to_string(), "cwd"),
     ] {
-        let reply = served.get(&path, &[]);
+        let reply = answering.get(&path);
         assert_eq!(reply.status, Some(400), "{path}");
         assert_eq!(reply.error(), format!("missing parameter {missing}"));
     }
-    assert_eq!(*served.connects.lock().unwrap(), Vec::<String>::new());
+    assert_eq!(*answering.connects.lock().unwrap(), Vec::<String>::new());
 }
 
 /// Each cwd a project's setup was checked for, in order.
 type Asked = Arc<Mutex<Vec<String>>>;
 
-/// A server for the setup tests, its marker at marker, its every project checked as checks, each check's cwd recorded
-/// in the Asked it returns.
-fn setup_served(marker: &str, checks: Vec<Check>) -> (Served, Asked) {
+/// Endpoints for the setup tests, their marker at marker, their every project checked as checks, each check's cwd
+/// recorded in the Asked it returns.
+fn setup_answering(marker: &str, checks: Vec<Check>) -> (Answering, Asked) {
     let asked = Arc::new(Mutex::new(vec![]));
     let seen = Arc::clone(&asked);
     let check = move |cwd: &str, _: &Interrupt| {
@@ -535,7 +611,7 @@ fn setup_served(marker: &str, checks: Vec<Check>) -> (Served, Asked) {
         checks.clone()
     };
     let setup = Setup::new(Box::new(check), vec![], marker.to_string());
-    (Served::fake_with(&Arc::new(ServeHost::default()), &[], Options { setup, ..Options::default() }), asked)
+    (Answering::fake_with(&Arc::new(ServeHost::default()), Options { setup, ..Options::default() }), asked)
 }
 
 fn a_check(name: &str, level: Level, ok: bool) -> Check {
@@ -546,8 +622,8 @@ fn a_check(name: &str, level: Level, ok: bool) -> Check {
 #[test]
 fn setup_checks_the_project_without_reaching_it() {
     let checks = vec![a_check("herdr", Level::Required, true), a_check("gh", Level::NeededForPr, false)];
-    let (served, asked) = setup_served("/nowhere/setup-checked", checks);
-    let reply = served.get(&Served::query("/setup", &[]), &[]);
+    let (answering, asked) = setup_answering("/nowhere/setup-checked", checks);
+    let reply = answering.get(&at_proj("/setup", &[]));
     assert_eq!(reply.status, Some(200));
     assert_eq!(
         reply.body,
@@ -556,24 +632,24 @@ fn setup_checks_the_project_without_reaching_it() {
             + r#""adapters":[]}"#
     );
     assert_eq!(*asked.lock().unwrap(), ["~/proj"]);
-    assert_eq!(*served.connects.lock().unwrap(), Vec::<String>::new(), "a project was reached");
+    assert_eq!(*answering.connects.lock().unwrap(), Vec::<String>::new(), "a project was reached");
 }
 
 #[test]
 fn setup_has_not_passed_with_a_required_check_failed() {
     let checks = vec![a_check("herdr", Level::Required, false), a_check("codex CLI", Level::Optional, false)];
-    let (served, _) = setup_served("/nowhere/setup-checked", checks);
-    let reply = served.get(&Served::query("/setup", &[]), &[]);
+    let (answering, _) = setup_answering("/nowhere/setup-checked", checks);
+    let reply = answering.get(&at_proj("/setup", &[]));
     assert_eq!(reply.json().get("passed"), Some(&Value::from(false)));
 }
 
 #[test]
 fn setup_needs_the_project() {
-    let (served, asked) = setup_served("/nowhere/setup-checked", vec![]);
-    let reply = served.get("/setup", &[]);
+    let (answering, asked) = setup_answering("/nowhere/setup-checked", vec![]);
+    let reply = answering.get("/setup");
     assert_eq!((reply.status, reply.error()), (Some(400), "missing parameter cwd".to_string()));
     // An empty cwd would check the sidecar's own directory, a project nobody named.
-    let reply = served.get("/setup?cwd=", &[]);
+    let reply = answering.get("/setup?cwd=");
     assert_eq!((reply.status, reply.error()), (Some(400), "parameter cwd is empty".to_string()));
     assert!(asked.lock().unwrap().is_empty());
 }
@@ -582,15 +658,15 @@ fn setup_needs_the_project() {
 fn the_setup_marker_is_written_and_read() {
     let d = Project::new();
     let marker = format!("{}/config/setup-checked", d.root());
-    let (served, asked) = setup_served(&marker, vec![]);
-    let checked = |served: &Served| served.get("/setup/checked", &[]).json().get("checked").cloned();
-    assert_eq!(checked(&served), Some(Value::from(false)));
-    let reply = served.post("/setup/checked", "");
+    let (answering, asked) = setup_answering(&marker, vec![]);
+    let checked = |answering: &Answering| answering.get("/setup/checked").json().get("checked").cloned();
+    assert_eq!(checked(&answering), Some(Value::from(false)));
+    let reply = answering.post("/setup/checked", "");
     assert_eq!((reply.status, reply.body.as_str()), (Some(200), r#"{"checked":true}"#));
     assert_eq!(std::fs::read(&marker).expect("the marker is written"), b"");
-    assert_eq!(checked(&served), Some(Value::from(true)));
+    assert_eq!(checked(&answering), Some(Value::from(true)));
     // Writing it again leaves it.
-    assert_eq!(served.post("/setup/checked", "").status, Some(200));
+    assert_eq!(answering.post("/setup/checked", "").status, Some(200));
     assert!(asked.lock().unwrap().is_empty(), "the marker needs no check");
 }
 
@@ -621,26 +697,26 @@ fn a_setup_marker_that_cannot_be_written_or_looked_for_is_500() {
     let d = Project::new();
     d.write("config", "a file where the directory should be");
     let marker = format!("{}/config/setup-checked", d.root());
-    let (served, _) = setup_served(&marker, vec![]);
-    let reply = served.post("/setup/checked", "");
+    let (answering, _) = setup_answering(&marker, vec![]);
+    let reply = answering.post("/setup/checked", "");
     assert_eq!(reply.status, Some(500));
     assert!(reply.error().starts_with(&format!("cannot create the directory of {marker}: ")), "{}", reply.error());
-    let reply = served.get("/setup/checked", &[]);
+    let reply = answering.get("/setup/checked");
     assert_eq!(reply.status, Some(500));
     assert!(reply.error().starts_with(&format!("cannot look for {marker}: ")), "{}", reply.error());
 }
 
-/// A server whose Setup checks nothing and installs the adapters of installs.
-fn adapters_served(installs: Vec<Installs>) -> Served {
+/// Endpoints whose Setup checks nothing and installs the adapters of installs.
+fn adapters_answering(installs: Vec<Installs>) -> Answering {
     let setup = Setup::new(Box::new(|_: &str, _: &Interrupt| vec![]), installs, "/nowhere/setup-checked".into());
-    Served::fake_with(&Arc::new(ServeHost::default()), &[], Options { setup, ..Options::default() })
+    Answering::fake_with(&Arc::new(ServeHost::default()), Options { setup, ..Options::default() })
 }
 
 /// The entry of agent in /setup/adapters once its install no longer runs, waiting up to 10 seconds for it to end.
-fn settled(served: &Served, agent: &str) -> Value {
+fn settled(answering: &Answering, agent: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let reply = served.get("/setup/adapters", &[]);
+        let reply = answering.get("/setup/adapters");
         assert_eq!(reply.status, Some(200), "{}", reply.body);
         let adapters = reply.json()["adapters"].as_array().cloned().unwrap_or_default();
         let entry = adapters.into_iter().find(|a| a["agent"] == agent).expect("agent is offered");
@@ -656,8 +732,8 @@ fn settled(served: &Served, agent: &str) -> Value {
 fn setup_offers_each_adapter_and_installs_the_one_named() {
     let data_home = Project::new();
     adapter_installs(&data_home)[1].install_fake("");
-    let served = adapters_served(adapter_installs(&data_home));
-    let reply = served.get(&Served::query("/setup", &[]), &[]);
+    let answering = adapters_answering(adapter_installs(&data_home));
+    let reply = answering.get(&at_proj("/setup", &[]));
     let none = Value::Null;
     let offered = serde_json::json!([
         {"agent": "claude", "installed": false, "megabytes": Adapter::Claude.megabytes(),
@@ -666,11 +742,11 @@ fn setup_offers_each_adapter_and_installs_the_one_named() {
          "installing": false, "error": none, "warning": none},
     ]);
     assert_eq!(reply.json()["adapters"], offered);
-    assert_eq!(served.get("/setup/adapters", &[]).json()["adapters"], offered);
+    assert_eq!(answering.get("/setup/adapters").json()["adapters"], offered);
     // Installed already, the install has nothing to download.
-    let reply = served.post("/setup/adapter?agent=codex", "");
+    let reply = answering.post("/setup/adapter?agent=codex", "");
     assert_eq!((reply.status, reply.body.as_str()), (Some(202), r#"{"installing":true}"#));
-    assert_eq!(settled(&served, "codex"), offered[1]);
+    assert_eq!(settled(&answering, "codex"), offered[1]);
 }
 
 /// POST /setup/adapter answers before the install ends, which /setup/adapters then reports as running; a POST while it
@@ -681,18 +757,18 @@ fn an_install_runs_in_the_background() {
     adapter_installs(&data_home)[1].install_fake("");
     let lock = std::fs::File::create(format!("{}/octoflow-ai/codex-acp/.lock", data_home.root())).unwrap();
     lock.lock().unwrap();
-    let served = adapters_served(adapter_installs(&data_home));
+    let answering = adapters_answering(adapter_installs(&data_home));
 
     for _ in 0..2 {
-        let reply = served.post("/setup/adapter?agent=codex", "");
+        let reply = answering.post("/setup/adapter?agent=codex", "");
         assert_eq!(reply.status, Some(202), "{}", reply.body);
-        let adapters = served.get("/setup/adapters", &[]).json()["adapters"].clone();
+        let adapters = answering.get("/setup/adapters").json()["adapters"].clone();
         assert_eq!(adapters[1]["installing"], true, "{adapters}");
         assert_eq!(adapters[0]["installing"], false, "{adapters}");
     }
     drop(lock);
 
-    assert_eq!(settled(&served, "codex")["error"], Value::Null);
+    assert_eq!(settled(&answering, "codex")["error"], Value::Null);
 }
 
 #[test]
@@ -701,10 +777,10 @@ fn an_install_that_fails_is_reported() {
     std::fs::create_dir_all(format!("{}/octoflow-ai", data_home.root())).unwrap();
     let root = format!("{}/octoflow-ai/codex-acp", data_home.root());
     std::fs::write(&root, "a file where the installs' directory should be").unwrap();
-    let served = adapters_served(adapter_installs(&data_home));
+    let answering = adapters_answering(adapter_installs(&data_home));
 
-    assert_eq!(served.post("/setup/adapter?agent=codex", "").status, Some(202));
-    let entry = settled(&served, "codex");
+    assert_eq!(answering.post("/setup/adapter?agent=codex", "").status, Some(202));
+    let entry = settled(&answering, "codex");
 
     let error = entry["error"].as_str().unwrap_or_default();
     assert!(error.starts_with(&format!("cannot create {root}: ")), "{entry}");
@@ -721,10 +797,10 @@ fn an_install_whose_old_installs_cannot_be_removed_succeeds_with_a_warning() {
     std::fs::create_dir_all(&stuck).unwrap();
     std::fs::write(format!("{stuck}/file"), "").unwrap();
     std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let served = adapters_served(adapter_installs(&data_home));
+    let answering = adapters_answering(adapter_installs(&data_home));
 
-    assert_eq!(served.post("/setup/adapter?agent=codex", "").status, Some(202));
-    let entry = settled(&served, "codex");
+    assert_eq!(answering.post("/setup/adapter?agent=codex", "").status, Some(202));
+    let entry = settled(&answering, "codex");
     std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let warning = entry["warning"].as_str().unwrap_or_default();
@@ -735,9 +811,9 @@ fn an_install_whose_old_installs_cannot_be_removed_succeeds_with_a_warning() {
 #[test]
 fn an_agent_without_an_adapter_is_400() {
     let data_home = Project::new();
-    let served = adapters_served(adapter_installs(&data_home));
+    let answering = adapters_answering(adapter_installs(&data_home));
     for path in ["/setup/adapter?agent=agy", "/setup/adapter"] {
-        let reply = served.post(path, "");
+        let reply = answering.post(path, "");
         assert_eq!(reply.status, Some(400), "{path}");
         assert!(reply.error().contains("has no ACP adapter the app installs"), "{}", reply.error());
     }
@@ -745,7 +821,7 @@ fn an_agent_without_an_adapter_is_400() {
 
 #[test]
 fn the_setup_marker_needs_the_token() {
-    let (served, _) = setup_served("/nowhere/setup-checked", vec![]);
+    let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
     let port = served.port;
     let raw = format!(
         "POST /setup/checked HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -756,39 +832,39 @@ fn the_setup_marker_needs_the_token() {
 #[test]
 fn setup_gate_names_each_file_and_pins_no_release() {
     let repo = crate::host::tests::Repo::new(&[]);
-    let served = Served::real();
+    let answering = Answering::real();
     let path = format!("/setup/gate?{}", urlencode(&[("cwd", &repo.path)]));
-    let reply = served.post(&path, "");
+    let reply = answering.post(&path, "");
     assert_eq!(reply.status, Some(200), "{reply:?}");
     assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": true}]}));
     assert!(!std::path::Path::new(&format!("{}/ci/gate.pin", repo.path)).exists(), "the project follows the built-in");
-    let reply = served.post(&path, "");
+    let reply = answering.post(&path, "");
     assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": false}]}));
 }
 
 #[test]
 fn setup_gate_needs_a_checkout_and_a_cwd() {
     let repo = crate::host::tests::Repo::new(&[]);
-    let served = Served::real();
-    let reply = served.post(&format!("/setup/gate?{}", urlencode(&[("cwd", &repo.outside)])), "");
+    let answering = Answering::real();
+    let reply = answering.post(&format!("/setup/gate?{}", urlencode(&[("cwd", &repo.outside)])), "");
     assert_eq!(reply.status, Some(502), "{reply:?}");
     assert!(reply.error().contains("not a git repository"), "{reply:?}");
-    let reply = served.post("/setup/gate", "");
+    let reply = answering.post("/setup/gate", "");
     assert_eq!((reply.status, reply.error()), (Some(400), "missing parameter cwd".to_string()));
 }
 
 #[test]
 fn unknown_endpoint() {
     let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
-    let reply = served.get(&Served::query("/state", &[]), &[]);
+    let reply = served.get(&at_proj("/state", &[]), &[]);
     assert_eq!((reply.status, reply.error()), (Some(404), "no endpoint /state".to_string()));
 }
 
 #[test]
 fn an_unreadable_project_is_a_bad_gateway() {
     let connect = |_: &str, _: &Interrupt| Err(OrchestratorError::new("cannot enter ~/proj"));
-    let served = Served::start(Box::new(connect), &[], Arc::default(), Options::default());
-    let reply = served.get(&Served::query("/runs", &[]), &[]);
+    let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
+    let reply = answering.get(&at_proj("/runs", &[]));
     assert_eq!(reply.status, Some(502));
     assert_eq!(reply.body, r#"{"error":"cannot enter ~/proj"}"#);
 }
@@ -797,14 +873,15 @@ fn an_unreadable_project_is_a_bad_gateway() {
 fn runs_that_cannot_be_read_are_a_bad_gateway() {
     let host = Arc::new(ServeHost::default());
     host.state().run_states_inside_error = Some("ssh: connection refused".to_string());
-    let served = Served::fake(&host, &[]);
-    let reply = served.get(&Served::query("/runs", &[]), &[]);
+    let answering = Answering::fake(&host);
+    let reply = answering.get(&at_proj("/runs", &[]));
     assert_eq!((reply.status, reply.error()), (Some(502), "ssh: connection refused".to_string()));
 }
 
 #[test]
 fn a_target_read_as_http_server_reads_it() {
-    // A path that starts with //, a fragment, an absolute URL, and a parameter given twice, the last one counting.
+    // A path that starts with //, a fragment, an absolute URL, and a parameter given twice, the last one counting; on
+    // the wire, as tiny_http hands each target over.
     let host = Arc::new(ServeHost::default());
     host.state().files.insert(format!("{}/spec.md", run_dir()), "x".to_string());
     let served = Served::fake(&host, &[]);
@@ -826,10 +903,14 @@ fn a_target_read_as_http_server_reads_it() {
 #[test]
 fn no_token() {
     let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
-    let reply = served.ask("GET", &Served::query("/runs", &[]), &[]);
+    let reply = served.ask("GET", &at_proj("/runs", &[]), &[]);
     assert_eq!(reply.status, Some(401));
     assert_eq!(reply.header("WWW-Authenticate"), Some("Bearer"));
     assert_eq!(reply.error(), "the token is missing or wrong");
+    // The endpoints that reach no project need it too.
+    for target in ["/setup/adapters", "/setup/checked", "/workflows", "/workflow?name=default", "/close-choice"] {
+        assert_eq!(served.ask("GET", target, &[]).status, Some(401), "{target}");
+    }
     assert_eq!(*served.connects.lock().unwrap(), Vec::<String>::new());
 }
 
@@ -843,11 +924,11 @@ fn wrong_token() {
     let other_last = format!("Bearer {}{last}", &token[..token.len() - 1]);
     let lower = format!("bearer {token}");
     for header in ["Bearer nope", &token, &longer, &shorter, &other_last, &lower, "Bearer"] {
-        let reply = served.ask("GET", &Served::query("/runs", &[]), &[("Authorization", header)]);
+        let reply = served.ask("GET", &at_proj("/runs", &[]), &[("Authorization", header)]);
         assert_eq!(reply.status, Some(401), "{header:?}");
     }
     for query_token in ["nope", "", &token[1..], &format!("{token}x"), &format!("Bearer {token}")] {
-        let reply = served.ask("GET", &Served::query("/runs", &[("token", query_token)]), &[]);
+        let reply = served.ask("GET", &at_proj("/runs", &[("token", query_token)]), &[]);
         assert_eq!(reply.status, Some(401), "{query_token:?}");
     }
 }
@@ -858,12 +939,12 @@ fn non_ascii_tokens() {
     // é's UTF-8 bytes on the wire, each sent as a Latin-1 character. tiny_http closes the connection of a request with
     // a header beyond ASCII unanswered (TODO.md, "serve answers some malformed requests abruptly or silently").
     for header in ["Bearer \u{c3}\u{a9}".to_string(), format!("Bearer {}\u{c3}\u{a9}", served.token())] {
-        let reply = served.ask("GET", &Served::query("/runs", &[]), &[("Authorization", &header)]);
+        let reply = served.ask("GET", &at_proj("/runs", &[]), &[("Authorization", &header)]);
         assert_eq!(reply.status, None, "{header:?}");
     }
     // é, an encoded lone surrogate, and a byte that is not UTF-8.
     for token in ["%C3%A9", "%ED%B2%80", "%FF"] {
-        let reply = served.ask("GET", &format!("{}&token={token}", Served::query("/runs", &[])), &[]);
+        let reply = served.ask("GET", &format!("{}&token={token}", at_proj("/runs", &[])), &[]);
         assert_eq!(reply.status, Some(401), "{token}");
     }
 }
@@ -872,11 +953,11 @@ fn non_ascii_tokens() {
 fn token_in_the_query() {
     let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
     let token = served.token();
-    assert_eq!(served.ask("GET", &Served::query("/runs", &[("token", &token)]), &[]).status, Some(200));
+    assert_eq!(served.ask("GET", &at_proj("/runs", &[("token", &token)]), &[]).status, Some(200));
     // Either place is enough: a wrong token in the other does not undo it.
-    let reply = served.ask("GET", &Served::query("/runs", &[("token", &token)]), &[("Authorization", "Bearer x")]);
+    let reply = served.ask("GET", &at_proj("/runs", &[("token", &token)]), &[("Authorization", "Bearer x")]);
     assert_eq!(reply.status, Some(200));
-    assert_eq!(served.get(&Served::query("/runs", &[("token", "x")]), &[]).status, Some(200));
+    assert_eq!(served.get(&at_proj("/runs", &[("token", "x")]), &[]).status, Some(200));
 }
 
 #[test]
@@ -941,7 +1022,7 @@ fn foreign_host_header() {
         format!("[::1]:{port}"),
         String::new(),
     ] {
-        let reply = served.get(&Served::query("/runs", &[]), &[("Host", &host)]);
+        let reply = served.get(&at_proj("/runs", &[]), &[("Host", &host)]);
         assert_eq!(reply.status, Some(403), "{host:?}");
         assert_eq!(reply.error(), "the Host or Origin header is not this server's");
     }
@@ -951,8 +1032,7 @@ fn foreign_host_header() {
 #[test]
 fn a_request_without_a_host_header_is_refused() {
     let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
-    let raw =
-        format!("GET {} HTTP/1.0\r\nAuthorization: Bearer {}\r\n\r\n", Served::query("/runs", &[]), served.token());
+    let raw = format!("GET {} HTTP/1.0\r\nAuthorization: Bearer {}\r\n\r\n", at_proj("/runs", &[]), served.token());
     assert_eq!(exchange(served.port, raw.as_bytes()).status, Some(403));
 }
 
@@ -960,7 +1040,7 @@ fn a_request_without_a_host_header_is_refused() {
 fn own_host_headers() {
     let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
     for host in [format!("127.0.0.1:{}", served.port), format!("localhost:{}", served.port)] {
-        assert_eq!(served.get(&Served::query("/runs", &[]), &[("Host", &host)]).status, Some(200), "{host}");
+        assert_eq!(served.get(&at_proj("/runs", &[]), &[("Host", &host)]).status, Some(200), "{host}");
     }
 }
 
@@ -968,7 +1048,7 @@ fn own_host_headers() {
 fn foreign_origin() {
     let served = Served::fake(&Arc::new(ServeHost::default()), &[TAURI_ORIGIN]);
     for origin in ["http://evil.example", "null", "http://localhost:1420", "", "TAURI://localhost"] {
-        let reply = served.get(&Served::query("/runs", &[]), &[("Origin", origin)]);
+        let reply = served.get(&at_proj("/runs", &[]), &[("Origin", origin)]);
         assert_eq!(reply.status, Some(403), "{origin:?}");
         assert_eq!(reply.header("Access-Control-Allow-Origin"), None);
     }
@@ -977,30 +1057,30 @@ fn foreign_origin() {
 #[test]
 fn foreign_origin_even_without_a_token() {
     let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
-    let reply = served.ask("GET", &Served::query("/runs", &[]), &[("Origin", "http://evil.example")]);
+    let reply = served.ask("GET", &at_proj("/runs", &[]), &[("Origin", "http://evil.example")]);
     assert_eq!(reply.status, Some(403));
 }
 
 #[test]
 fn the_webview_origin_is_allowed_by_cors() {
     let served = Served::fake(&Arc::new(ServeHost::default()), &[TAURI_ORIGIN]);
-    let reply = served.get(&Served::query("/runs", &[]), &[("Origin", TAURI_ORIGIN)]);
+    let reply = served.get(&at_proj("/runs", &[]), &[("Origin", TAURI_ORIGIN)]);
     assert_eq!(reply.status, Some(200));
     assert_eq!(reply.header("Access-Control-Allow-Origin"), Some(TAURI_ORIGIN));
     assert_eq!(reply.header("Vary"), Some("Origin"));
     // A refusal after the Origin check allows it too, so the webview can read why.
-    let reply = served.ask("GET", &Served::query("/runs", &[]), &[("Origin", TAURI_ORIGIN)]);
+    let reply = served.ask("GET", &at_proj("/runs", &[]), &[("Origin", TAURI_ORIGIN)]);
     assert_eq!((reply.status, reply.header("Access-Control-Allow-Origin")), (Some(401), Some(TAURI_ORIGIN)));
 }
 
 #[test]
 fn own_origin_and_none() {
     let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
-    let reply = served.get(&Served::query("/runs", &[]), &[]);
+    let reply = served.get(&at_proj("/runs", &[]), &[]);
     assert_eq!(reply.status, Some(200));
     assert_eq!(reply.header("Access-Control-Allow-Origin"), None);
     for origin in [format!("http://localhost:{}", served.port), format!("http://127.0.0.1:{}", served.port)] {
-        assert_eq!(served.get(&Served::query("/runs", &[]), &[("Origin", &origin)]).status, Some(200), "{origin}");
+        assert_eq!(served.get(&at_proj("/runs", &[]), &[("Origin", &origin)]).status, Some(200), "{origin}");
     }
 }
 
@@ -1029,101 +1109,107 @@ fn preflight_of_a_foreign_origin() {
 fn writes_are_not_served() {
     let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
     for method in ["POST", "PUT", "DELETE", "PATCH", "HEAD", "get"] {
-        let reply = served.get(&Served::query("/runs", &[]), &[]);
+        let reply = served.get(&at_proj("/runs", &[]), &[]);
         assert_eq!(reply.status, Some(200));
         let bearer = format!("Bearer {}", served.token());
-        let reply = served.ask(method, &Served::query("/runs", &[]), &[("Authorization", &bearer)]);
+        let reply = served.ask(method, &at_proj("/runs", &[]), &[("Authorization", &bearer)]);
         assert_eq!(reply.status, Some(501), "{method}");
         assert_eq!(reply.header("Content-Type"), Some("application/json"));
         if method != "HEAD" {
             assert_eq!(reply.body, format!(r#"{{"error":"unsupported method \"{method}\""}}"#), "{method}");
         }
+        // Before any check: without a token, and from a foreign Host, it is still 501 (RunServer's doc).
+        let foreign = served.ask(method, &at_proj("/runs", &[]), &[("Host", "evil.example")]);
+        assert_eq!(foreign.status, Some(501), "{method}");
     }
+    // A POST of a path that is no endpoint is 501 as well, and a GET of one 404.
+    assert_eq!(served.ask("POST", "/nope", &[]).status, Some(501));
+    assert_eq!(served.get("/nope", &[]).status, Some(404));
     assert_eq!(*served.connects.lock().unwrap(), ["~/proj"]);
 }
 
 // -- The agents' endpoints ------------------------------------------------------------------------------------------
 
-/// A server whose project holds the run with a build agent named build-5e7e00, which shows "> ready".
-fn served_with_agent() -> Served {
+/// Endpoints whose project holds the run with a build agent named build-5e7e00, which shows "> ready".
+fn answering_with_agent() -> Answering {
     let host = Arc::new(ServeHost::default());
     let agents = r#"{"spec": {"name": "", "pane": "", "kind": "claude"}, "build": {"name": "build-5e7e00", "pane": "w1:p2", "kind": "claude"}}"#;
     let state = serve_state(SERVE_ID, &[("agents", serde_json::from_str::<Value>(agents).unwrap())]);
     host.state().files.insert(format!("{}/state.json", run_dir()), state);
-    let served = Served::fake(&host, &[]);
-    served.console.state().screens.insert("build-5e7e00".to_string(), "> ready\n".to_string());
-    served
+    let answering = Answering::fake(&host);
+    answering.console.state().screens.insert("build-5e7e00".to_string(), "> ready\n".to_string());
+    answering
 }
 
 #[test]
 fn an_agent_s_text_is_read_through_herdr_by_run_and_role() {
-    let served = served_with_agent();
-    let reply = served.get(&Served::query("/agent", &[("run", SERVE_ID), ("role", "build")]), &[]);
+    let answering = answering_with_agent();
+    let reply = answering.get(&at_proj("/agent", &[("run", SERVE_ID), ("role", "build")]));
     assert_eq!(reply.status, Some(200));
     assert_eq!(
         reply.json(),
         object([("run", Value::from(SERVE_ID)), ("role", Value::from("build")), ("text", Value::from("> ready\n"))])
     );
-    let reply = served.get(&Served::query("/agent", &[("run", SERVE_ID), ("role", "build"), ("lines", "50")]), &[]);
+    let reply = answering.get(&at_proj("/agent", &[("run", SERVE_ID), ("role", "build"), ("lines", "50")]));
     assert_eq!(reply.status, Some(200));
-    assert_eq!(served.console.state().typed, ["read build-5e7e00 200", "read build-5e7e00 50"]);
+    assert_eq!(answering.console.state().typed, ["read build-5e7e00 200", "read build-5e7e00 50"]);
     let wrong = "lines must be a whole number from 1 to 2000".to_string();
     for lines in ["0", "2001", "x", "-1"] {
-        let query = Served::query("/agent", &[("run", SERVE_ID), ("role", "build"), ("lines", lines)]);
-        let reply = served.get(&query, &[]);
+        let query = at_proj("/agent", &[("run", SERVE_ID), ("role", "build"), ("lines", lines)]);
+        let reply = answering.get(&query);
         assert_eq!((reply.status, reply.error()), (Some(400), wrong.clone()), "{lines}");
     }
 }
 
 #[test]
 fn an_agent_that_is_not_there_is_not_found() {
-    let served = served_with_agent();
+    let answering = answering_with_agent();
     let ask = |run: &str, role: &str| {
-        let reply = served.get(&Served::query("/agent", &[("run", run), ("role", role)]), &[]);
+        let reply = answering.get(&at_proj("/agent", &[("run", run), ("role", role)]));
         (reply.status, reply.error())
     };
     assert_eq!(ask(SERVE_ID, "review"), (Some(404), format!("run {SERVE_ID} has no review agent")));
     assert_eq!(ask(SERVE_ID, "spec"), (Some(404), format!("run {SERVE_ID} has no spec agent")));
     assert_eq!(ask("nosuch", "build"), (Some(404), "no run nosuch".to_string()));
     assert_eq!(ask("../x", "build"), (Some(403), "\"../x\" is not a name in the run directory".to_string()));
-    served.console.state().screens.clear();
+    answering.console.state().screens.clear();
     assert_eq!(ask(SERVE_ID, "build"), (Some(404), "the build agent has exited".to_string()));
     // A run in herdr, read where herdr is not installed: the app no longer needs it, so the CLI is where to go.
-    served.console.state().down = true;
+    answering.console.state().down = true;
     let cli = "cannot reach herdr, which this run's build agent runs in: herdr is not on PATH; follow the run and \
                resume it from octoflow's command line";
     assert_eq!(ask(SERVE_ID, "build"), (Some(502), cli.to_string()));
-    let reply = served.get(&Served::query("/agent", &[("run", SERVE_ID)]), &[]);
+    let reply = answering.get(&at_proj("/agent", &[("run", SERVE_ID)]));
     assert_eq!((reply.status, reply.error()), (Some(400), "missing parameter role".to_string()));
 }
 
 #[test]
 fn input_is_typed_into_the_agent_as_a_prompt_or_keys() {
-    let served = served_with_agent();
-    let target = Served::query("/agent/input", &[("run", SERVE_ID), ("role", "build")]);
-    let reply = served.post(&target, r#"{"text": "per client, please"}"#);
+    let answering = answering_with_agent();
+    let target = at_proj("/agent/input", &[("run", SERVE_ID), ("role", "build")]);
+    let reply = answering.post(&target, r#"{"text": "per client, please"}"#);
     assert_eq!(reply.status, Some(200));
     assert_eq!(reply.json(), object([("run", Value::from(SERVE_ID)), ("role", Value::from("build"))]));
-    assert_eq!(served.post(&target, r#"{"keys": ["esc", "ctrl+c"]}"#).status, Some(200));
+    assert_eq!(answering.post(&target, r#"{"keys": ["esc", "ctrl+c"]}"#).status, Some(200));
     let typed = ["submit build-5e7e00 per client, please", "keys build-5e7e00 esc ctrl+c"];
-    assert_eq!(served.console.state().typed, typed);
+    assert_eq!(answering.console.state().typed, typed);
     let wrong = r#"the body must be {"text": "..."} or {"keys": ["...", ...]}"#;
     let bodies = ["", "x", "[]", "{}", r#"{"text": ""}"#, r#"{"keys": []}"#, r#"{"keys": ["esc", 1]}"#];
     for body in bodies.into_iter().chain([r#"{"text": "a", "keys": ["esc"]}"#]) {
-        let reply = served.post(&target, body);
+        let reply = answering.post(&target, body);
         assert_eq!((reply.status, reply.error()), (Some(400), wrong.to_string()), "{body}");
     }
     let long = format!(r#"{{"text": "{}"}}"#, "x".repeat(MAX_BODY_BYTES));
-    assert_eq!(served.post(&target, &long).status, Some(413));
-    assert_eq!(served.console.state().typed.len(), 2);
-    let other = Served::query("/agent/input", &[("run", SERVE_ID), ("role", "review")]);
-    assert_eq!(served.post(&other, r#"{"text": "hi"}"#).status, Some(404));
+    assert_eq!(answering.post(&target, &long).status, Some(413));
+    assert_eq!(answering.console.state().typed.len(), 2);
+    let other = at_proj("/agent/input", &[("run", SERVE_ID), ("role", "review")]);
+    assert_eq!(answering.post(&other, r#"{"text": "hi"}"#).status, Some(404));
 }
 
 #[test]
 fn input_needs_the_token_and_the_server_s_own_origin() {
-    let served = served_with_agent();
-    let target = Served::query("/agent/input", &[("run", SERVE_ID), ("role", "build")]);
+    let served = Served::fake(&host_with_run(), &[]);
+    let target = at_proj("/agent/input", &[("run", SERVE_ID), ("role", "build")]);
     let body = r#"{"text": "rm -rf /"}"#;
     let length = body.len().to_string();
     let reply = served.ask_with_body("POST", &target, &[("Content-Length", &length)], body);
@@ -1142,13 +1228,13 @@ fn a_bad_input_is_refused_before_the_project_is_reached() {
         seen.lock().unwrap().push(cwd.to_string());
         Err(OrchestratorError::new("ssh: connection refused"))
     };
-    let served = Served::start(Box::new(connect), &[], Arc::clone(&connects), Options::default());
-    let target = Served::query("/agent/input", &[("run", SERVE_ID), ("role", "build")]);
-    assert_eq!(served.post(&target, r#"{"keys": []}"#).status, Some(400));
+    let answering = Answering::start(Box::new(connect), Arc::clone(&connects), Options::default());
+    let target = at_proj("/agent/input", &[("run", SERVE_ID), ("role", "build")]);
+    assert_eq!(answering.post(&target, r#"{"keys": []}"#).status, Some(400));
     let long = format!(r#"{{"text": "{}"}}"#, "x".repeat(MAX_BODY_BYTES));
-    assert_eq!(served.post(&target, &long).status, Some(413));
+    assert_eq!(answering.post(&target, &long).status, Some(413));
     assert!(connects.lock().unwrap().is_empty(), "a bad body reached the project");
-    let reply = served.post(&target, r#"{"text": "go"}"#);
+    let reply = answering.post(&target, r#"{"text": "go"}"#);
     assert_eq!((reply.status, reply.error()), (Some(502), "ssh: connection refused".to_string()));
 }
 
@@ -1156,11 +1242,6 @@ fn a_bad_input_is_refused_before_the_project_is_reached() {
 
 /// A wait for a started run short enough for a test.
 const QUICK_WAIT: StartWait = StartWait { every: Duration::from_millis(10), limit: Duration::from_millis(300) };
-
-/// A server whose every project is host's /proj, waiting QUICK_WAIT for a run it starts.
-fn starting(host: &Arc<ServeHost>) -> Served {
-    Served::fake_with(host, &[], Options { wait: QUICK_WAIT, ..Options::default() })
-}
 
 #[test]
 fn a_replaced_program_is_started_as_the_one_now_at_its_path() {
@@ -1175,9 +1256,9 @@ fn a_run_that_exits_without_its_state_is_answered_with_its_log_s_last_lines() {
     // The run's program is serve's own, this test binary, which refuses `run`'s flags and saves no state.json.
     let d = Project::new();
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_secs(20) };
-    let served = Served::start(Box::new(project_host), &[], Arc::default(), Options { wait, ..Options::default() });
+    let answering = Answering::start(Box::new(project_host), Arc::default(), Options { wait, ..Options::default() });
 
-    let reply = served.post(&d.query("/run"), r#"{"task": "t"}"#);
+    let reply = answering.post(&d.query("/run"), r#"{"task": "t"}"#);
 
     assert_eq!(reply.status, Some(422), "{}", reply.body);
     let id = reply.json()["run"].as_str().expect("the run's id").to_string();
@@ -1192,9 +1273,9 @@ fn a_run_starts_by_the_program_serve_was_given() {
     let script = r#"id=${2#--run-id=}; echo "$0 $@"; mkdir -p "$4/.octoflow-ai/runs/$id" && echo '{}' > "$4/.octoflow-ai/runs/$id/state.json"; exec sleep 5"#;
     let program = run_program(&d.root(), script);
     let options = Options { wait: QUICK_WAIT, run_program: Some(program.clone()), ..Options::default() };
-    let served = Served::start(Box::new(project_host), &[], Arc::default(), options);
+    let answering = Answering::start(Box::new(project_host), Arc::default(), options);
 
-    let reply = served.post(&d.query("/run"), r#"{"task": "t"}"#);
+    let reply = answering.post(&d.query("/run"), r#"{"task": "t"}"#);
 
     assert_eq!(reply.status, Some(201), "{}", reply.body);
     let id = reply.json()["run"].as_str().expect("the run's id").to_string();
@@ -1208,9 +1289,9 @@ fn a_run_starts_by_serve_s_own_program_once_the_one_it_was_given_is_gone() {
     let d = Project::new();
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_secs(20) };
     let options = Options { wait, run_program: Some("/nonexistent/Octoflow.AppImage".into()), ..Options::default() };
-    let served = Served::start(Box::new(project_host), &[], Arc::default(), options);
+    let answering = Answering::start(Box::new(project_host), Arc::default(), options);
 
-    let reply = served.post(&d.query("/run"), r#"{"task": "t"}"#);
+    let reply = answering.post(&d.query("/run"), r#"{"task": "t"}"#);
 
     assert_eq!(reply.status, Some(422), "{}", reply.body);
     assert!(reply.error().contains("exited before it saved its state"), "{}", reply.body);
@@ -1224,24 +1305,24 @@ fn a_bad_run_body_is_refused_before_the_project_is_reached() {
         seen.lock().unwrap().push(cwd.to_string());
         Err(OrchestratorError::new("ssh: connection refused"))
     };
-    let served = Served::start(Box::new(connect), &[], Arc::clone(&connects), Options::default());
-    let target = Served::query("/run", &[]);
-    let reply = served.post(&target, r#"{"task": ""}"#);
+    let answering = Answering::start(Box::new(connect), Arc::clone(&connects), Options::default());
+    let target = at_proj("/run", &[]);
+    let reply = answering.post(&target, r#"{"task": ""}"#);
     assert_eq!((reply.status, reply.error()), (Some(400), "task must be a string that is not empty".to_string()));
     let long = format!(r#"{{"task": "{}"}}"#, "x".repeat(MAX_BODY_BYTES));
-    assert_eq!(served.post(&target, &long).status, Some(413));
+    assert_eq!(answering.post(&target, &long).status, Some(413));
     assert!(connects.lock().unwrap().is_empty(), "a bad body reached the project");
-    let reply = served.post(&target, r#"{"task": "go"}"#);
+    let reply = answering.post(&target, r#"{"task": "go"}"#);
     assert_eq!((reply.status, reply.error()), (Some(502), "ssh: connection refused".to_string()));
     // Without a cwd.
-    assert_eq!(served.post("/run", r#"{"task": "go"}"#).status, Some(400));
+    assert_eq!(answering.post("/run", r#"{"task": "go"}"#).status, Some(400));
 }
 
 #[test]
 fn a_run_needs_the_token_and_the_server_s_own_origin() {
     let host = Arc::new(ServeHost::default());
-    let served = starting(&host);
-    let (target, body) = (Served::query("/run", &[]), r#"{"task": "t"}"#);
+    let served = Served::fake(&host, &[]);
+    let (target, body) = (at_proj("/run", &[]), r#"{"task": "t"}"#);
     let length = body.len().to_string();
     assert_eq!(served.ask_with_body("POST", &target, &[("Content-Length", &length)], body).status, Some(401));
     let bearer = format!("Bearer {}", served.token());
@@ -1259,11 +1340,11 @@ const CLOSE_CLOSED: &str = "20261001-140000-ddddd4";
 /// CLOSE_FAILED's branch, which holds no commit beyond its base.
 const CLOSE_BRANCH: &str = "orchestrator/x-a1b2c3";
 
-/// A git repository with four runs, and a server whose every project is that repository, with the server's console
+/// A git repository with four runs, and endpoints whose every project is that repository, with their console
 /// as its herdr: CLOSE_FINISHED, finished in place in workspace w-fin, which herdr has open; CLOSE_FAILED, failed in a
 /// worktree (the second value) on CLOSE_BRANCH, its app.py changed; CLOSE_RUNNING, just saved by a live run; and
 /// CLOSE_CLOSED, closed.
-fn closing() -> (Repo, String, Served) {
+fn closing() -> (Repo, String, Answering) {
     let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
     let base = repo.base().to_string();
     let wt = format!("{}/{WORKTREES_DIR}/a1b2c3", repo.path);
@@ -1285,21 +1366,22 @@ fn closing() -> (Repo, String, Served) {
     });
     save(CLOSE_RUNNING, &|_| {});
     save(CLOSE_CLOSED, &|s| (s.error, s.closed) = (Some("interrupted".into()), Some("workspace closed".into())));
-    let served = served_in(&repo);
-    served.console.state().workspaces.insert("w-fin".to_string());
-    (repo, wt, served)
+    let answering = answering_in(&repo);
+    answering.console.state().workspaces.insert("w-fin".to_string());
+    (repo, wt, answering)
 }
 
-/// A server whose every project is repo's, on this machine, its herdr a FakeConsole.
-fn served_in(repo: &Repo) -> Served {
+/// Endpoints whose every project is repo's, on this machine, its herdr a FakeConsole.
+fn answering_in(repo: &Repo) -> Answering {
     let console = Arc::new(FakeConsole::default());
     let (herdr, dir) = (Arc::clone(&console), repo.path.clone());
     let connect = move |_: &str, stopping: &Interrupt| {
         let host = Arc::new(ProcessHost::local(stopping));
         Ok(Reached { host, dir: dir.clone(), console: herdr.clone(), places: herdr.clone() })
     };
-    let served = Served::start(Box::new(connect), &[], Arc::default(), Options::default());
-    Served { console, ..served }
+    let mut answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
+    answering.console = console;
+    answering
 }
 
 /// The runs of a 200 answer to POST /close, read back through their serde form.
@@ -1342,9 +1424,9 @@ fn saved_closed(repo: &Repo, run_id: &str) -> Option<String> {
 
 #[test]
 fn a_dry_run_says_what_closing_each_run_would_do_and_changes_nothing() {
-    let (repo, wt, served) = closing();
+    let (repo, wt, answering) = closing();
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
-    let mut runs = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
+    let mut runs = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
     let running = runs.remove(2);
     assert_eq!(
         runs,
@@ -1360,17 +1442,17 @@ fn a_dry_run_says_what_closing_each_run_would_do_and_changes_nothing() {
     assert_eq!(repo.host.branch_commit(&repo.path, CLOSE_BRANCH).unwrap(), repo.base.clone());
     assert_eq!(saved_closed(&repo, CLOSE_FINISHED), None);
     assert_eq!(saved_closed(&repo, CLOSE_FAILED), None);
-    let s = served.console.state();
+    let s = answering.console.state();
     assert_eq!(s.workspace_calls, [("exists w-fin".to_string(), None)]);
     assert!(s.workspaces.contains("w-fin"));
 }
 
 #[test]
 fn the_previewed_runs_are_closed_and_say_what_was_done_and_discarded() {
-    let (repo, wt, served) = closing();
+    let (repo, wt, answering) = closing();
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
-    let preview = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
-    let runs = closed_runs(&served.post(&target, &close_body(&preview)));
+    let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
+    let runs = closed_runs(&answering.post(&target, &close_body(&preview)));
     let failed = "workspace already gone; worktree deleted; branch deleted";
     assert_eq!(
         runs,
@@ -1380,9 +1462,9 @@ fn the_previewed_runs_are_closed_and_say_what_was_done_and_discarded() {
     assert_eq!(saved_closed(&repo, CLOSE_FAILED).as_deref(), Some(failed));
     assert_eq!(saved_closed(&repo, CLOSE_RUNNING), None);
     assert!(!std::path::Path::new(&wt).exists());
-    assert!(served.console.state().workspaces.is_empty());
+    assert!(answering.console.state().workspaces.is_empty());
     // A second dry run finds only the running run to close.
-    let again = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
+    let again = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
     let outcomes: Vec<_> = again.iter().map(|r| &r.outcome).collect();
     let already = |o: &Outcome| matches!(o, Outcome::AlreadyClosed(_));
     assert!(
@@ -1393,13 +1475,13 @@ fn the_previewed_runs_are_closed_and_say_what_was_done_and_discarded() {
 
 #[test]
 fn previewed_runs_sent_back_with_their_closed_outcome_are_closed_too() {
-    let (repo, _wt, served) = closing();
+    let (repo, _wt, answering) = closing();
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
-    let preview = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
+    let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
     let closing: Vec<&RunClosed> = preview.iter().filter(|r| matches!(r.outcome, Outcome::Closed { .. })).collect();
     let body = serde_json::json!({ "close": closing }).to_string();
     assert!(body.contains(r#""outcome":"closed""#), "{body}");
-    let runs = closed_runs(&served.post(&target, &body));
+    let runs = closed_runs(&answering.post(&target, &body));
     let failed = "workspace already gone; worktree deleted; branch deleted";
     assert_eq!(
         runs,
@@ -1411,18 +1493,18 @@ fn previewed_runs_sent_back_with_their_closed_outcome_are_closed_too() {
 fn a_run_that_changed_since_the_preview_is_skipped_and_one_not_previewed_is_not_looked_at() {
     // CLOSE_FAILED's worktree gains a change the preview did not list; the body leaves CLOSE_FINISHED out, as a client
     // whose preview found it running would.
-    let (repo, wt, served) = closing();
+    let (repo, wt, answering) = closing();
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
-    let preview = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
+    let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
     crate::host::tests::put(&format!("{wt}/new.py"), "new\n");
     let failed_only: Vec<_> = preview.into_iter().filter(|r| r.run_id == CLOSE_FAILED).collect();
-    let runs = closed_runs(&served.post(&target, &close_body(&failed_only)));
+    let runs = closed_runs(&answering.post(&target, &close_body(&failed_only)));
     let now = format!("delete worktree {wt}; delete branch {CLOSE_BRANCH}");
     let skipped = format!("run {CLOSE_FAILED} changed since the preview: closing it would now {now}");
     assert_eq!(runs, [swept(CLOSE_FAILED, Outcome::Skipped(skipped))]);
     assert!(std::path::Path::new(&wt).exists());
     assert_eq!((saved_closed(&repo, CLOSE_FAILED), saved_closed(&repo, CLOSE_FINISHED)), (None, None));
-    assert!(served.console.state().workspaces.contains("w-fin"));
+    assert!(answering.console.state().workspaces.contains("w-fin"));
 }
 
 const APP_RUNNING: &str = "20261001-150000-eeeee5";
@@ -1476,11 +1558,11 @@ fn a_desktop_app_s_run_is_closed_through_its_socket_while_running_and_from_state
     save(APP_STOPPED, Some("interrupted"));
     let sock_dir = TempDir::for_sockets();
     let commands = fake_orchestrator(running, &sock_dir.path(), || {});
-    let served = served_in(&repo);
+    let answering = answering_in(&repo);
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
 
-    let preview = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
-    let runs = closed_runs(&served.post(&target, &close_body(&preview)));
+    let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
+    let runs = closed_runs(&answering.post(&target, &close_body(&preview)));
 
     let nothing_left = "record it as closed; nothing else is left";
     let stop_it = format!("stop it; {nothing_left}");
@@ -1490,13 +1572,13 @@ fn a_desktop_app_s_run_is_closed_through_its_socket_while_running_and_from_state
     assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
     assert_eq!(saved_closed(&repo, APP_RUNNING).as_deref(), Some("no agent left"));
     assert_eq!(saved_closed(&repo, APP_STOPPED).as_deref(), Some("no agent left"));
-    let s = served.console.state();
+    let s = answering.console.state();
     assert!(s.workspace_calls.is_empty() && s.typed.is_empty(), "herdr was asked: {:?}", s.workspace_calls);
 }
 
 #[test]
 fn a_running_app_run_that_changes_while_it_stops_is_skipped_saying_it_was_stopped() {
-    let (repo, wt, served) = closing();
+    let (repo, wt, answering) = closing();
     let mut running = RunState::new(APP_RUNNING, "a task", &repo.path);
     (running.phase, running.round, running.backend) = ("build".into(), 1, Backend::Acp);
     (running.worktree, running.branch, running.base) =
@@ -1506,10 +1588,10 @@ fn a_running_app_run_that_changes_while_it_stops_is_skipped_saying_it_was_stoppe
     let new_file = format!("{wt}/new.py");
     let commands = fake_orchestrator(running, &sock_dir.path(), move || crate::host::tests::put(&new_file, "new\n"));
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
-    let preview = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
+    let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
     let app_only: Vec<_> = preview.into_iter().filter(|r| r.run_id == APP_RUNNING).collect();
 
-    let runs = closed_runs(&served.post(&target, &close_body(&app_only)));
+    let runs = closed_runs(&answering.post(&target, &close_body(&app_only)));
 
     assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
     let now = format!("delete worktree {wt}; delete branch {CLOSE_BRANCH}");
@@ -1541,16 +1623,16 @@ fn stop_all_stops_each_running_app_run_through_its_socket_and_leaves_herdr_s_and
     save(CLOSE_RUNNING, Backend::Herdr, None);
     let sock_dir = TempDir::for_sockets();
     let commands = fake_orchestrator(running, &sock_dir.path(), || {});
-    let served = served_in(&repo);
+    let answering = answering_in(&repo);
     let target = format!("/stop?{}", urlencode(&[("cwd", &repo.path)]));
     let stopped = |reply: &Reply| reply.json().get("runs").cloned();
 
-    let preview = served.post(&target, r#"{"dry_run": true}"#);
+    let preview = answering.post(&target, r#"{"dry_run": true}"#);
     assert_eq!(preview.status, Some(200), "{}", preview.body);
     assert_eq!(stopped(&preview), Some(json!([{"run": APP_RUNNING, "error": null}])));
     assert!(commands.try_recv().is_err(), "a dry run told the run to stop");
 
-    let reply = served.post(&target, r#"{"dry_run": false}"#);
+    let reply = answering.post(&target, r#"{"dry_run": false}"#);
     assert_eq!(stopped(&reply), Some(json!([{"run": APP_RUNNING, "error": null}])));
     assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
     let saved_error = |id: &str| {
@@ -1560,7 +1642,7 @@ fn stop_all_stops_each_running_app_run_through_its_socket_and_leaves_herdr_s_and
     assert_eq!(saved_error(APP_RUNNING).as_deref(), Some("interrupted"));
     assert_eq!(saved_error(CLOSE_RUNNING), None);
     // Released, it is not stopped again.
-    assert_eq!(stopped(&served.post(&target, r#"{"dry_run": false}"#)), Some(json!([])));
+    assert_eq!(stopped(&answering.post(&target, r#"{"dry_run": false}"#)), Some(json!([])));
 }
 
 #[test]
@@ -1569,9 +1651,9 @@ fn a_running_app_run_whose_socket_is_gone_is_a_failure_of_its_own() {
     let mut state = RunState::new(APP_RUNNING, "a task", &repo.path);
     (state.phase, state.round, state.backend) = ("build".into(), 1, Backend::Acp);
     repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
-    let served = served_in(&repo);
+    let answering = answering_in(&repo);
     let target = format!("/stop?{}", urlencode(&[("cwd", &repo.path)]));
-    let reply = served.post(&target, r#"{"dry_run": false}"#);
+    let reply = answering.post(&target, r#"{"dry_run": false}"#);
     assert_eq!(reply.status, Some(200), "{}", reply.body);
     let runs = reply.json().get("runs").cloned().unwrap();
     assert_eq!(runs[0]["run"], json!(APP_RUNNING));
@@ -1587,15 +1669,15 @@ fn a_bad_stop_body_is_refused_before_the_project_is_reached() {
         seen.lock().unwrap().push(cwd.to_string());
         Err(OrchestratorError::new("ssh: connection refused"))
     };
-    let served = Served::start(Box::new(connect), &[], Arc::clone(&connects), Options::default());
-    let target = Served::query("/stop", &[]);
+    let answering = Answering::start(Box::new(connect), Arc::clone(&connects), Options::default());
+    let target = at_proj("/stop", &[]);
     let wrong = r#"the body must be {"dry_run": true} or {"dry_run": false}"#;
     for body in ["", "{}", r#"{"dry_run": 1}"#, r#"{"dry_run": true, "x": 1}"#, r#"{"stop": true}"#] {
-        let reply = served.post(&target, body);
+        let reply = answering.post(&target, body);
         assert_eq!((reply.status, reply.error()), (Some(400), wrong.to_string()), "{body}");
     }
     assert!(connects.lock().unwrap().is_empty(), "a bad body reached the project");
-    let reply = served.post(&target, r#"{"dry_run": true}"#);
+    let reply = answering.post(&target, r#"{"dry_run": true}"#);
     assert_eq!((reply.status, reply.error()), (Some(502), "ssh: connection refused".to_string()));
 }
 
@@ -1604,22 +1686,22 @@ fn the_close_choice_is_saved_in_the_configuration_directory_and_read_back() {
     let d = Project::new();
     let config = ConfigDir::at(&format!("{}/config", d.root()));
     let options = Options { config: config.clone(), ..Options::default() };
-    let served = Served::start(Box::new(|_: &str, _: &Interrupt| unreachable!()), &[], Arc::default(), options);
-    let choice = |served: &Served| served.get("/close-choice", &[]).json().get("choice").cloned();
-    assert_eq!(choice(&served), Some(json!("ask")));
-    let reply = served.post("/close-choice", r#"{"choice": "keep"}"#);
+    let answering = Answering::start(Box::new(|_: &str, _: &Interrupt| unreachable!()), Arc::default(), options);
+    let choice = |answering: &Answering| answering.get("/close-choice").json().get("choice").cloned();
+    assert_eq!(choice(&answering), Some(json!("ask")));
+    let reply = answering.post("/close-choice", r#"{"choice": "keep"}"#);
     assert_eq!((reply.status, reply.body.as_str()), (Some(200), r#"{"choice":"keep"}"#));
     assert_eq!(std::fs::read_to_string(config.close_choice_path()).unwrap(), "keep\n");
-    assert_eq!(choice(&served), Some(json!("keep")));
-    assert_eq!(served.post("/close-choice", r#"{"choice": "ask"}"#).status, Some(200));
-    assert_eq!(choice(&served), Some(json!("ask")));
+    assert_eq!(choice(&answering), Some(json!("keep")));
+    assert_eq!(answering.post("/close-choice", r#"{"choice": "ask"}"#).status, Some(200));
+    assert_eq!(choice(&answering), Some(json!("ask")));
     let wrong = r#"the body must be {"choice": "ask" | "keep" | "stop"}"#;
     for body in ["", r#"{"choice": "never"}"#, r#"{"choice": "stop", "x": 1}"#] {
-        let reply = served.post("/close-choice", body);
+        let reply = answering.post("/close-choice", body);
         assert_eq!((reply.status, reply.error()), (Some(400), wrong.to_string()), "{body}");
     }
     std::fs::write(config.close_choice_path(), "maybe\n").unwrap();
-    assert_eq!(served.get("/close-choice", &[]).status, Some(500));
+    assert_eq!(answering.get("/close-choice").status, Some(500));
 }
 
 #[test]
@@ -1630,8 +1712,8 @@ fn a_bad_close_body_is_refused_before_the_project_is_reached() {
         seen.lock().unwrap().push(cwd.to_string());
         Err(OrchestratorError::new("ssh: connection refused"))
     };
-    let served = Served::start(Box::new(connect), &[], Arc::clone(&connects), Options::default());
-    let target = Served::query("/close", &[]);
+    let answering = Answering::start(Box::new(connect), Arc::clone(&connects), Options::default());
+    let target = at_proj("/close", &[]);
     let wrong = r#"the body must be {"dry_run": true} or {"close": [{"run": "...", "detail": "...", "discarded": ["...", ...]}, ...]}"#;
     let bad = [
         "",
@@ -1651,22 +1733,22 @@ fn a_bad_close_body_is_refused_before_the_project_is_reached() {
         r#"{"close": [{"run": "r1", "outcome": "skipped", "detail": "d", "discarded": []}]}"#,
     ];
     for body in bad {
-        let reply = served.post(&target, body);
+        let reply = answering.post(&target, body);
         assert_eq!((reply.status, reply.error()), (Some(400), wrong.to_string()), "{body}");
     }
     let long = format!(r#"{{"dry_run": true, "x": "{}"}}"#, "x".repeat(MAX_BODY_BYTES));
-    assert_eq!(served.post(&target, &long).status, Some(413));
+    assert_eq!(answering.post(&target, &long).status, Some(413));
     assert!(connects.lock().unwrap().is_empty(), "a bad body reached the project");
-    let reply = served.post(&target, r#"{"dry_run": true}"#);
+    let reply = answering.post(&target, r#"{"dry_run": true}"#);
     assert_eq!((reply.status, reply.error()), (Some(502), "ssh: connection refused".to_string()));
-    assert_eq!(served.post("/close", r#"{"dry_run": true}"#).status, Some(400));
+    assert_eq!(answering.post("/close", r#"{"dry_run": true}"#).status, Some(400));
 }
 
 #[test]
 fn a_close_skips_a_run_whose_state_json_is_not_json_saying_why() {
     let project = Project::new();
     project.write(&format!("{RUNS_DIR}/{SERVE_ID}/state.json"), "not JSON");
-    let reply = Served::real().post(&project.query("/close"), r#"{"dry_run": true}"#);
+    let reply = Answering::real().post(&project.query("/close"), r#"{"dry_run": true}"#);
     assert_eq!(reply.status, Some(200), "{reply:?}");
     let runs = reply.json().get("runs").and_then(Value::as_array).cloned().unwrap();
     let [run] = runs.as_slice() else { panic!("{runs:?}") };
@@ -1678,7 +1760,7 @@ fn a_close_skips_a_run_whose_state_json_is_not_json_saying_why() {
 fn a_close_needs_the_token_and_the_server_s_own_origin() {
     let host = Arc::new(ServeHost::default());
     let served = Served::fake(&host, &[]);
-    let (target, body) = (Served::query("/close", &[]), r#"{"dry_run": true}"#);
+    let (target, body) = (at_proj("/close", &[]), r#"{"dry_run": true}"#);
     let length = body.len().to_string();
     assert_eq!(served.ask_with_body("POST", &target, &[("Content-Length", &length)], body).status, Some(401));
     let bearer = format!("Bearer {}", served.token());
@@ -1715,23 +1797,26 @@ fn forgotten(runs: &[(&str, forget::Outcome)]) -> Value {
 
 #[test]
 fn a_forget_dry_run_names_the_closed_run_and_a_listed_forget_deletes_it_keeping_its_metrics() {
-    let (project, served) = (forgetting(), Served::real());
+    let (project, answering) = (forgetting(), Answering::real());
     let target = project.query("/forget");
     let closed_dir = project.0.join(&format!("{RUNS_DIR}/{FORGET_CLOSED}"));
-    let preview = forgotten_runs(&served.post(&target, r#"{"dry_run": true}"#));
+    let preview = forgotten_runs(&answering.post(&target, r#"{"dry_run": true}"#));
     let not_closed = forget::Outcome::Left(Left::NotClosed);
     assert_eq!(preview, forgotten(&[(FORGET_CLOSED, forget::Outcome::Forgotten), (FORGET_OPEN, not_closed)]));
     assert!(std::path::Path::new(&closed_dir).exists(), "a dry run deleted nothing");
 
     let body = serde_json::json!({ "forget": [FORGET_CLOSED] }).to_string();
-    assert_eq!(forgotten_runs(&served.post(&target, &body)), forgotten(&[(FORGET_CLOSED, forget::Outcome::Forgotten)]));
+    assert_eq!(
+        forgotten_runs(&answering.post(&target, &body)),
+        forgotten(&[(FORGET_CLOSED, forget::Outcome::Forgotten)])
+    );
     assert!(!std::path::Path::new(&closed_dir).exists());
     let archive = std::fs::read_to_string(project.0.join(".octoflow-ai/metrics-archive.jsonl")).unwrap();
     assert!(archive.contains(FORGET_CLOSED), "{archive}");
     assert!(std::path::Path::new(&project.0.join(&format!("{RUNS_DIR}/{FORGET_OPEN}"))).exists());
 
     // Forgotten since the dry run, as by a second client: skipped, and nothing else is looked at.
-    let again = forgotten_runs(&served.post(&target, &body));
+    let again = forgotten_runs(&answering.post(&target, &body));
     assert_eq!(again, forgotten(&[(FORGET_CLOSED, forget::Outcome::Gone)]));
 }
 
@@ -1780,13 +1865,13 @@ fn two_forgets_of_one_run_at_once_forget_it_once() {
         reached.host = Arc::new(ArchiveReadsMeet { host: reached.host, reads: Mutex::new(0), met: Default::default() });
         Ok(reached)
     };
-    let served = Served::start(Box::new(connect), &[], Arc::default(), Options::default());
+    let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
     // The project spelled two ways, as two clients may name it: both are one project to the lock.
     let spelled_with_slash = format!("/forget?{}", urlencode(&[("cwd", &format!("{}/", project.root()))]));
     let targets = [project.query("/forget"), spelled_with_slash];
     let body = serde_json::json!({ "forget": [FORGET_CLOSED] }).to_string();
     let outcomes: Vec<String> = std::thread::scope(|scope| {
-        let asks: Vec<_> = targets.iter().map(|t| scope.spawn(|| forgotten_runs(&served.post(t, &body)))).collect();
+        let asks: Vec<_> = targets.iter().map(|t| scope.spawn(|| forgotten_runs(&answering.post(t, &body)))).collect();
         asks.into_iter().map(|ask| ask.join().unwrap()[0]["outcome"].text()).collect()
     });
     let mut sorted = outcomes.clone();
@@ -1808,15 +1893,15 @@ fn the_sweeps_leave_out_a_run_the_overview_does_not_show() {
     let (outside, link) =
         (project.0.join(&format!("elsewhere/{OUTSIDE}")), project.0.join(&format!("{RUNS_DIR}/{OUTSIDE}")));
     std::os::unix::fs::symlink(&outside, &link).unwrap();
-    let served = Served::real();
+    let answering = Answering::real();
 
-    let closing = closed_runs(&served.post(&project.query("/close"), r#"{"dry_run": true}"#));
+    let closing = closed_runs(&answering.post(&project.query("/close"), r#"{"dry_run": true}"#));
     assert_eq!(closing.iter().map(|r| r.run_id.as_str()).collect::<Vec<_>>(), [FORGET_CLOSED]);
-    let forgetting = forgotten_runs(&served.post(&project.query("/forget"), r#"{"dry_run": true}"#));
+    let forgetting = forgotten_runs(&answering.post(&project.query("/forget"), r#"{"dry_run": true}"#));
     assert_eq!(forgetting, forgotten(&[(FORGET_CLOSED, forget::Outcome::Forgotten)]));
 
     let body = serde_json::json!({ "forget": [OUTSIDE] }).to_string();
-    let left_out = forgotten_runs(&served.post(&project.query("/forget"), &body));
+    let left_out = forgotten_runs(&answering.post(&project.query("/forget"), &body));
     assert_eq!(left_out, forgotten(&[(OUTSIDE, forget::Outcome::Gone)]));
     assert!(std::path::Path::new(&link).exists(), "the link is kept");
     assert!(
@@ -1833,8 +1918,8 @@ fn a_bad_forget_body_is_refused_before_the_project_is_reached() {
         seen.lock().unwrap().push(cwd.to_string());
         Err(OrchestratorError::new("ssh: connection refused"))
     };
-    let served = Served::start(Box::new(connect), &[], Arc::clone(&connects), Options::default());
-    let target = Served::query("/forget", &[]);
+    let answering = Answering::start(Box::new(connect), Arc::clone(&connects), Options::default());
+    let target = at_proj("/forget", &[]);
     let wrong = r#"the body must be {"dry_run": true} or {"forget": ["...", ...]}"#;
     let bad = [
         "",
@@ -1847,13 +1932,13 @@ fn a_bad_forget_body_is_refused_before_the_project_is_reached() {
         r#"{"forget": ["r1"], "x": 1}"#,
     ];
     for body in bad {
-        let reply = served.post(&target, body);
+        let reply = answering.post(&target, body);
         assert_eq!((reply.status, reply.error()), (Some(400), wrong.to_string()), "{body}");
     }
     let long = format!(r#"{{"dry_run": true, "x": "{}"}}"#, "x".repeat(MAX_BODY_BYTES));
-    assert_eq!(served.post(&target, &long).status, Some(413));
+    assert_eq!(answering.post(&target, &long).status, Some(413));
     assert!(connects.lock().unwrap().is_empty(), "a bad body reached the project");
-    let reply = served.post(&target, r#"{"dry_run": true}"#);
+    let reply = answering.post(&target, r#"{"dry_run": true}"#);
     assert_eq!((reply.status, reply.error()), (Some(502), "ssh: connection refused".to_string()));
 }
 
@@ -1867,12 +1952,11 @@ fn workflows_are_the_configuration_s_with_their_roles_and_the_harnesses() {
                 edits = true\n";
     std::fs::write(d.join("workflows/solo.toml"), solo).unwrap();
     std::fs::write(d.join("workflows/broken.toml"), "not toml [").unwrap();
-    let served = Served::fake_with(
+    let answering = Answering::fake_with(
         &Arc::new(ServeHost::default()),
-        &[],
         Options { config: ConfigDir::at(&d.path()), ..Options::default() },
     );
-    let reply = served.get("/workflows", &[]);
+    let reply = answering.get("/workflows");
     assert_eq!(reply.status, Some(200), "{}", reply.body);
     let answer = reply.json();
     assert_eq!(answer["agents"], serde_json::json!(crate::constants::HARNESS_NAMES));
@@ -1897,15 +1981,13 @@ fn workflows_are_the_configuration_s_with_their_roles_and_the_harnesses() {
     assert!(broken["error"].as_str().is_some_and(|e| e.starts_with(&format!("{broken_file}: "))), "{broken}");
     assert_eq!(broken.as_object().unwrap().len(), 2);
     // No project is reached, so none is named.
-    assert!(served.connects.lock().unwrap().is_empty());
-    assert_eq!(served.ask("GET", "/workflows", &[]).status, Some(401));
+    assert!(answering.connects.lock().unwrap().is_empty());
 }
 
-/// A server whose workflow files are in dir's workflows directory, and whose projects are none it should reach.
-fn editing(dir: &TempDir) -> Served {
-    Served::fake_with(
+/// Endpoints whose workflow files are in dir's workflows directory, and whose projects are none it should reach.
+fn editing(dir: &TempDir) -> Answering {
+    Answering::fake_with(
         &Arc::new(ServeHost::default()),
-        &[],
         Options { config: ConfigDir::at(&dir.path()), ..Options::default() },
     )
 }
@@ -1917,8 +1999,8 @@ fn a_workflow_reads_with_its_file_or_none_for_a_built_in_one() {
     let mine = "# default's steps, by name\n[[steps]]\nuse = \"spec\"\n\n[[steps]]\nuse = \"build\"\n";
     std::fs::write(d.join("workflows/mine.toml"), mine).unwrap();
     std::fs::write(d.join("workflows/broken.toml"), "not toml [").unwrap();
-    let served = editing(&d);
-    let reply = served.get("/workflow?name=default", &[]);
+    let answering = editing(&d);
+    let reply = answering.get("/workflow?name=default");
     assert_eq!(reply.status, Some(200), "{}", reply.body);
     let default = reply.json();
     assert_eq!((default["name"].clone(), default["built_in"].clone()), (Value::from("default"), Value::from(true)));
@@ -1926,7 +2008,7 @@ fn a_workflow_reads_with_its_file_or_none_for_a_built_in_one() {
     assert_eq!(default["hand_written"], false);
     let definition = crate::workflow_file::workflow_definition(&crate::pipeline::DEFAULT_WORKFLOW);
     assert_eq!(default["definition"], definition);
-    let reply = served.get("/workflow?name=mine", &[]);
+    let reply = answering.get("/workflow?name=mine");
     assert_eq!(reply.status, Some(200), "{}", reply.body);
     let read = reply.json();
     assert_eq!(read["built_in"], false);
@@ -1936,7 +2018,7 @@ fn a_workflow_reads_with_its_file_or_none_for_a_built_in_one() {
     );
     assert_eq!(read["hand_written"], true);
     assert_eq!(read["definition"]["steps"].as_array().map(Vec::len), Some(2), "{read}");
-    let reply = served.get("/workflow?name=broken", &[]);
+    let reply = answering.get("/workflow?name=broken");
     let broken = d.join("workflows/broken.toml");
     assert_eq!(reply.status, Some(422), "{}", reply.body);
     assert_eq!(
@@ -1944,26 +2026,25 @@ fn a_workflow_reads_with_its_file_or_none_for_a_built_in_one() {
         (Value::from(broken.as_str()), Value::from("not toml ["))
     );
     assert!(reply.error().starts_with(&format!("{broken}: ")), "{}", reply.body);
-    let reply = served.get("/workflow?name=nope", &[]);
+    let reply = answering.get("/workflow?name=nope");
     assert_eq!((reply.status, reply.error()), (Some(404), "no workflow nope".to_string()));
-    assert_eq!(served.get("/workflow", &[]).status, Some(400));
-    assert_eq!(served.ask("GET", "/workflow?name=default", &[]).status, Some(401));
-    assert!(served.connects.lock().unwrap().is_empty(), "a project was reached");
+    assert_eq!(answering.get("/workflow").status, Some(400));
+    assert!(answering.connects.lock().unwrap().is_empty(), "a project was reached");
 }
 
 #[test]
 fn a_check_answers_the_problem_and_the_placeholders() {
     let d = TempDir::new();
-    let served = editing(&d);
+    let answering = editing(&d);
     let definition = crate::workflow_file::workflow_definition(&crate::pipeline::DEFAULT_WORKFLOW);
     let body = serde_json::json!({"name": "mine", "definition": definition}).to_string();
-    let reply = served.post("/workflow/check", &body);
+    let reply = answering.post("/workflow/check", &body);
     assert_eq!(reply.status, Some(200), "{}", reply.body);
     let ids = crate::pipeline::DEFAULT_WORKFLOW.steps().iter().map(|st| st.id.as_str());
     let placeholders = Value::from(crate::pipeline::prompt_placeholders(ids));
     assert_eq!(reply.json(), serde_json::json!({"problem": null, "placeholders": placeholders}));
     let body = serde_json::json!({"name": "default", "definition": definition}).to_string();
-    let checked = served.post("/workflow/check", &body).json();
+    let checked = answering.post("/workflow/check", &body).json();
     assert_eq!(checked["problem"], "workflow default is built in, so no file may take its name");
     assert_eq!(checked["placeholders"], placeholders);
     for bad in [
@@ -1972,44 +2053,44 @@ fn a_check_answers_the_problem_and_the_placeholders() {
         serde_json::json!({"name": "mine", "definition": []}).to_string(),
         serde_json::json!({"name": "mine", "definition": definition, "base": null}).to_string(),
     ] {
-        let reply = served.post("/workflow/check", &bad);
+        let reply = answering.post("/workflow/check", &bad);
         assert_eq!(reply.status, Some(400), "{bad}: {}", reply.body);
         assert!(reply.error().starts_with("the body must be {"), "{}", reply.body);
     }
-    assert!(served.connects.lock().unwrap().is_empty(), "a project was reached");
+    assert!(answering.connects.lock().unwrap().is_empty(), "a project was reached");
 }
 
 #[test]
 fn a_save_writes_the_file_once_it_is_still_what_the_editor_opened() {
     let d = TempDir::new();
-    let served = editing(&d);
+    let answering = editing(&d);
     let definition = crate::workflow_file::workflow_definition(&crate::pipeline::DEFAULT_WORKFLOW);
     let save = |base: Value| serde_json::json!({"name": "mine", "definition": definition, "base": base}).to_string();
     let path = d.join("workflows/mine.toml");
-    let reply = served.post("/workflow/save", &save(Value::Null));
+    let reply = answering.post("/workflow/save", &save(Value::Null));
     assert_eq!((reply.status, reply.json()), (Some(201), serde_json::json!({"path": path})), "{}", reply.body);
     let saved = std::fs::read_to_string(&path).unwrap();
     // A new workflow under a name a file has, and a base that is not the file.
-    let reply = served.post("/workflow/save", &save(Value::Null));
+    let reply = answering.post("/workflow/save", &save(Value::Null));
     assert_eq!((reply.status, reply.error()), (Some(409), format!("{path} already exists")));
-    let reply = served.post("/workflow/save", &save(Value::from("# another text\n")));
+    let reply = answering.post("/workflow/save", &save(Value::from("# another text\n")));
     assert_eq!((reply.status, reply.error()), (Some(409), format!("{path} changed since it was opened")));
-    assert_eq!(served.post("/workflow/save", &save(Value::from(saved.as_str()))).status, Some(201));
+    assert_eq!(answering.post("/workflow/save", &save(Value::from(saved.as_str()))).status, Some(201));
     // A base whose file was removed since.
     std::fs::remove_file(&path).unwrap();
-    let reply = served.post("/workflow/save", &save(Value::from(saved.as_str())));
+    let reply = answering.post("/workflow/save", &save(Value::from(saved.as_str())));
     assert_eq!((reply.status, reply.error()), (Some(410), format!("{path} was removed since it was opened")));
-    assert_eq!(served.post("/workflow/save", &save(Value::Null)).status, Some(201));
+    assert_eq!(answering.post("/workflow/save", &save(Value::Null)).status, Some(201));
     // A problem, and bodies of another shape: base missing or not a string.
     let invalid = serde_json::json!({"name": "mine", "definition": {"steps": []}, "base": saved}).to_string();
-    let reply = served.post("/workflow/save", &invalid);
+    let reply = answering.post("/workflow/save", &invalid);
     assert_eq!(reply.status, Some(422), "{}", reply.body);
     assert_eq!(reply.json().as_object().map(|o| o.len()), Some(1), "{}", reply.body);
     let missing = serde_json::json!({"name": "mine", "definition": definition}).to_string();
-    assert_eq!(served.post("/workflow/save", &missing).status, Some(400));
-    assert_eq!(served.post("/workflow/save", &save(Value::from(1))).status, Some(400));
+    assert_eq!(answering.post("/workflow/save", &missing).status, Some(400));
+    assert_eq!(answering.post("/workflow/save", &save(Value::from(1))).status, Some(400));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
-    assert!(served.connects.lock().unwrap().is_empty(), "a project was reached");
+    assert!(answering.connects.lock().unwrap().is_empty(), "a project was reached");
 }
 
 #[test]
@@ -2019,24 +2100,25 @@ fn a_delete_removes_the_file_the_editor_opened() {
     let text = "[[steps]]\nuse = \"build\"\n";
     let path = d.join("workflows/mine.toml");
     std::fs::write(&path, text).unwrap();
-    let served = editing(&d);
+    let answering = editing(&d);
     let delete = |name: &str, base: &str| serde_json::json!({"name": name, "base": base}).to_string();
-    let reply = served.post("/workflow/delete", &delete("mine", "# another text\n"));
+    let reply = answering.post("/workflow/delete", &delete("mine", "# another text\n"));
     assert_eq!((reply.status, reply.error()), (Some(409), format!("{path} changed since it was opened")));
-    let reply = served.post("/workflow/delete", &delete("mine", text));
+    let reply = answering.post("/workflow/delete", &delete("mine", text));
     assert_eq!((reply.status, reply.json()), (Some(200), serde_json::json!({"path": path})), "{}", reply.body);
     assert!(!std::path::Path::new(&path).exists());
-    let reply = served.post("/workflow/delete", &delete("mine", text));
+    let reply = answering.post("/workflow/delete", &delete("mine", text));
     assert_eq!((reply.status, reply.error()), (Some(404), "no workflow file mine".to_string()));
-    assert_eq!(served.post("/workflow/delete", &delete("default", "")).status, Some(400));
-    assert_eq!(served.post("/workflow/delete", r#"{"name": "mine", "base": null}"#).status, Some(400));
-    assert!(served.connects.lock().unwrap().is_empty(), "a project was reached");
+    assert_eq!(answering.post("/workflow/delete", &delete("default", "")).status, Some(400));
+    assert_eq!(answering.post("/workflow/delete", r#"{"name": "mine", "base": null}"#).status, Some(400));
+    assert!(answering.connects.lock().unwrap().is_empty(), "a project was reached");
 }
 
 #[test]
 fn a_workflow_post_needs_the_token_and_a_body_within_bounds() {
     let d = TempDir::new();
-    let served = editing(&d);
+    let options = Options { config: ConfigDir::at(&d.path()), ..Options::default() };
+    let served = Served::fake_with(&Arc::new(ServeHost::default()), &[], options);
     let body = r#"{"name": "mine", "base": "x"}"#;
     let length = body.len().to_string();
     for target in ["/workflow/check", "/workflow/save", "/workflow/delete"] {
@@ -2225,7 +2307,7 @@ fn the_stream() {
 #[test]
 fn nothing_while_nothing_changes() {
     let served = Served::fake(&host_with_run(), &[]);
-    let stream = EventStream::open(&served, &Served::query("/events", &[]), "");
+    let stream = EventStream::open(&served, &at_proj("/events", &[]), "");
     assert_eq!(stream.kinds(3), ["record", "files", "listed"]);
     assert!(stream.events.recv_timeout(Duration::from_millis(2500)).is_err());
 }
@@ -2255,7 +2337,7 @@ fn a_state_json_that_is_not_json_is_the_record_of_an_unreadable_run() {
 #[test]
 fn the_stream_ends_when_the_server_stops() {
     let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
-    let stream = EventStream::open(&served, &Served::query("/events", &[]), "");
+    let stream = EventStream::open(&served, &at_proj("/events", &[]), "");
     drop(served);
     assert!(stream.ended.recv_timeout(Duration::from_secs(3)).is_ok());
 }
@@ -2265,7 +2347,7 @@ fn a_stream_to_an_http_1_0_client_ends_with_its_connection() {
     let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
     let raw = format!(
         "GET {}&token={} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\n\r\n",
-        Served::query("/events", &[]),
+        at_proj("/events", &[]),
         served.token(),
         served.port
     );
@@ -2284,7 +2366,7 @@ fn a_client_that_goes_ends_its_stream() {
     // The stream's thread finds the client gone at a write, and polls no more.
     let host = host_with_run();
     let served = Served::fake_polling(&host, &[], Duration::from_millis(20));
-    let stream = EventStream::open(&served, &Served::query("/events", &[]), "");
+    let stream = EventStream::open(&served, &at_proj("/events", &[]), "");
     stream.kinds(2);
     drop(stream);
     // A write or two may still succeed before the server sees the connection reset.
@@ -2297,7 +2379,7 @@ fn a_client_that_goes_ends_its_stream() {
 #[test]
 fn the_stream_allows_the_webview_origin() {
     let served = Served::fake(&host_with_run(), &[TAURI_ORIGIN]);
-    let stream = EventStream::open(&served, &Served::query("/events", &[]), &format!("Origin: {TAURI_ORIGIN}\r\n"));
+    let stream = EventStream::open(&served, &at_proj("/events", &[]), &format!("Origin: {TAURI_ORIGIN}\r\n"));
     assert!(
         stream.head.contains(&format!("\r\nAccess-Control-Allow-Origin: {TAURI_ORIGIN}\r\nVary: Origin\r\n")),
         "{}",
@@ -2309,7 +2391,7 @@ fn the_stream_allows_the_webview_origin() {
 #[test]
 fn a_stream_is_refused_as_any_request() {
     let served = Served::fake(&host_with_run(), &[TAURI_ORIGIN]);
-    let events = Served::query("/events", &[]);
+    let events = at_proj("/events", &[]);
     assert_eq!(served.ask("GET", &events, &[]).status, Some(401));
     assert_eq!(served.ask("GET", &format!("{events}&token=x"), &[]).status, Some(401));
     let with_token = format!("{events}&token={}", served.token());
@@ -2434,7 +2516,7 @@ fn a_server_that_stops_accepting_is_started_again_on_the_port() {
     // Not at once: a lasting accept error would make each new server stop at once, and the restarts spin.
     assert!(started.elapsed() >= Duration::from_millis(100), "started again after {:?}", started.elapsed());
     assert!(first.upgrade().is_none(), "the first server was not dropped before its successor started");
-    assert_eq!(served.get(&Served::query("/runs", &[]), &[]).status, Some(200));
+    assert_eq!(served.get(&at_proj("/runs", &[]), &[]).status, Some(200));
     let port = served.port;
     drop(served);
     assert_eq!(status_at(port), None, "the stopped server still answers");
@@ -2640,9 +2722,9 @@ fn a_resume_starts_by_the_program_serve_was_given() {
     };
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_secs(5) };
     let options = Options { wait, run_program: Some(program.clone()), ..Options::default() };
-    let served = Served::start(Box::new(connect), &[], Arc::default(), options);
+    let answering = Answering::start(Box::new(connect), Arc::default(), options);
 
-    let reply = served.post(&format!("/resume?{}", urlencode(&[("cwd", &dir), ("run", id)])), "");
+    let reply = answering.post(&format!("/resume?{}", urlencode(&[("cwd", &dir), ("run", id)])), "");
 
     assert_eq!(reply.status, Some(200), "{}", reply.body);
     let resumes = std::fs::read_to_string(format!("{dir}/resumes")).unwrap();
@@ -2658,10 +2740,10 @@ fn post_resume_names_the_run_and_answers_404_for_no_such_run() {
         let console = Arc::new(FakeConsole::default());
         Ok(Reached { host, dir: dir.clone(), console: console.clone(), places: console })
     };
-    let served = Served::start(Box::new(connect), &[], Arc::default(), Options::default());
+    let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
 
-    let unnamed = served.post(&format!("/resume?{}", urlencode(&[("cwd", &tmp.path())])), "");
-    let missing = served.post(&format!("/resume?{}", urlencode(&[("cwd", &tmp.path()), ("run", "nope")])), "");
+    let unnamed = answering.post(&format!("/resume?{}", urlencode(&[("cwd", &tmp.path())])), "");
+    let missing = answering.post(&format!("/resume?{}", urlencode(&[("cwd", &tmp.path()), ("run", "nope")])), "");
 
     assert_eq!((unnamed.status, unnamed.json()), (Some(400), json!({"error": "missing parameter run"})));
     assert_eq!((missing.status, missing.json()), (Some(404), json!({"error": "no run nope"})));
@@ -2682,11 +2764,11 @@ const JOURNAL: &str = r#"{"journal": 1}
 fn an_acp_agent_s_events_are_its_current_session_after_the_seq_asked_for() {
     let host = host_with_run();
     host.state().files.insert(format!("{}/build.events.jsonl", run_dir()), JOURNAL.to_string());
-    let served = Served::fake(&host, &[]);
+    let answering = Answering::fake(&host);
     let events = |after: &[(&str, &str)]| {
         let mut params = vec![("run", SERVE_ID), ("role", "build")];
         params.extend_from_slice(after);
-        served.get(&Served::query("/agent/events", &params), &[])
+        answering.get(&at_proj("/agent/events", &params))
     };
 
     let all = events(&[]).json();
@@ -2708,8 +2790,8 @@ fn an_acp_agent_s_events_are_its_current_session_after_the_seq_asked_for() {
 fn an_agent_without_a_journal_is_404_and_a_journal_of_another_version_409() {
     let host = host_with_run();
     host.state().files.insert(format!("{}/review.events.jsonl", run_dir()), "{\"journal\": 2}\n".to_string());
-    let served = Served::fake(&host, &[]);
-    let events = |role: &str| served.get(&Served::query("/agent/events", &[("run", SERVE_ID), ("role", role)]), &[]);
+    let answering = Answering::fake(&host);
+    let events = |role: &str| answering.get(&at_proj("/agent/events", &[("run", SERVE_ID), ("role", role)]));
 
     let (none, other) = (events("build"), events("review"));
 
@@ -2754,10 +2836,10 @@ fn an_answer_and_a_message_go_to_the_run_s_socket_and_its_refusals_come_back_by_
         Value::String(_) => json!({"error": {"code": "already_answered", "message": "request 1 was answered allow"}}),
         _ => json!({"error": {"code": "not_waiting", "message": "the build agent is not waiting"}}),
     });
-    let served = Served::real();
+    let answering = Answering::real();
     let to_agent = |endpoint: &str, body: &str| {
         let target = format!("{endpoint}?{}", urlencode(&[("cwd", &d.root()), ("run", SERVE_ID), ("role", "build")]));
-        served.post(&target, body)
+        answering.post(&target, body)
     };
 
     let answered = to_agent("/agent/answer", r#"{"request": 1, "option": "allow"}"#);
@@ -2783,10 +2865,10 @@ fn an_answer_and_a_message_go_to_the_run_s_socket_and_its_refusals_come_back_by_
 fn a_message_to_a_run_that_is_not_running_is_409() {
     let d = Project::new();
     d.save(SERVE_ID, &[]);
-    let served = Served::real();
+    let answering = Answering::real();
     let target = format!("/agent/message?{}", urlencode(&[("cwd", &d.root()), ("run", SERVE_ID), ("role", "build")]));
 
-    let reply = served.post(&target, r#"{"text": "use 10"}"#);
+    let reply = answering.post(&target, r#"{"text": "use 10"}"#);
 
     assert_eq!(reply.status, Some(409), "{reply:?}");
     assert!(reply.error().starts_with("the run is not running"), "{}", reply.error());

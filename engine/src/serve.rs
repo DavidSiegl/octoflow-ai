@@ -261,8 +261,8 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 /// `Authorization: Bearer` header or, for an EventSource, which cannot set one, as ?token=, compared in constant time;
 /// else 401. 404 is an unknown endpoint, 400 a missing or malformed parameter, 502 a project that could not be read
 /// or herdr failing, each with {"error"}; a POST of any other endpoint, and any other method, gets 501 with
-/// {"error"} too. A request with a byte beyond ASCII in its request line or a header is not
-/// answered: tiny_http closes its connection. Nothing is logged.
+/// {"error"} too, before any of these checks. A request with a byte beyond ASCII in its request line or a header is
+/// not answered: tiny_http closes its connection. Nothing is logged.
 pub struct RunServer {
     /// What its request threads share.
     shared: Arc<Shared>,
@@ -276,7 +276,7 @@ pub struct RunServer {
     dispatcher: Option<JoinHandle<()>>,
 }
 
-/// What a RunServer's threads share.
+/// What a RunServer's threads share: what HTTP needs, and the endpoints it answers by.
 struct Shared {
     /// `http://127.0.0.1:<port>`.
     url: String,
@@ -287,6 +287,15 @@ struct Shared {
     hosts: [String; 2],
     /// The Origin headers it answers and allows by CORS: its own, and the origins it was started with.
     origins: Vec<String>,
+    /// How often its event streams poll their projects.
+    poll: Duration,
+    /// What answers each request that passes the checks.
+    endpoints: Endpoints,
+}
+
+/// serve's endpoints apart from HTTP: the answer to each request RunServer admits (Endpoints::answer), from the
+/// projects it reaches, its setup and the configuration directory.
+struct Endpoints {
     /// Raised when the server stops, which ends every event stream and stops every command a project's Host runs.
     stopping: Interrupt,
     /// How a request's project is reached (Connect).
@@ -296,8 +305,6 @@ struct Shared {
     projects: Mutex<HashMap<String, Arc<ProjectRuns>>>,
     /// What /setup and /setup/checked answer from.
     setup: Setup,
-    /// How often its event streams poll their projects.
-    poll: Duration,
     /// Where /workflows finds the workflow files.
     config: ConfigDir,
     /// How POST /run waits for the run it starts.
@@ -345,14 +352,8 @@ impl RunServer {
             token,
             hosts: [format!("127.0.0.1:{port}"), format!("localhost:{port}")],
             origins: all_origins,
-            stopping: Interrupt::new(),
-            connect,
-            projects: Mutex::new(HashMap::new()),
-            setup,
             poll,
-            config,
-            start_wait,
-            run_program,
+            endpoints: Endpoints::new(connect, setup, config, start_wait, run_program),
         });
         let listening = Arc::new(Mutex::new(Some(Arc::new(on(&listener)?))));
         let (dispatched, to) = (Arc::clone(&listening), Arc::clone(&shared));
@@ -377,7 +378,7 @@ impl RunServer {
 /// more; a request being answered meanwhile may fail with 502.
 impl Drop for RunServer {
     fn drop(&mut self) {
-        self.shared.stopping.raise();
+        self.shared.endpoints.stopping.raise();
         // Under the lock dispatch starts a server by, so that it starts none after this.
         if let Some(http) = lock(&self.listening).take() {
             http.unblock();
@@ -396,9 +397,9 @@ fn on(listener: &std::net::TcpListener) -> io::Result<tiny_http::Server> {
 }
 
 /// Hand each request the server in listening takes a thread of its own, answering as the server shared says, until it
-/// stops (shared.stopping); when tiny_http's server stops accepting connections meanwhile, start another on listener,
-/// 100 ms after the last one stopped or failed to start: a lasting EMFILE fails each new server's first accept, which
-/// shows only as its recv failing at once, so without the pause the restarts would spin.
+/// stops (its endpoints' stopping); when tiny_http's server stops accepting connections meanwhile, start another on
+/// listener, 100 ms after the last one stopped or failed to start: a lasting EMFILE fails each new server's first
+/// accept, which shows only as its recv failing at once, so without the pause the restarts would spin.
 ///
 /// The old server is dropped (and listening emptied) before the pause, not after its successor starts. Dropping it
 /// queues a connection on listener to wake its accept thread, which is expected to take it during the pause and end;
@@ -415,19 +416,19 @@ fn dispatch(listener: &std::net::TcpListener, listening: &Mutex<Option<Arc<tiny_
             let shared = Arc::clone(shared);
             // A request that gets no thread is dropped, which tiny_http answers with 500.
             let _ =
-                std::thread::Builder::new().name("serve-request".to_string()).spawn(move || answer(&shared, request));
+                std::thread::Builder::new().name("serve-request".to_string()).spawn(move || respond(&shared, request));
         }
         // Before the pause and the successor: see the doc comment.
         drop(lock(listening).take());
         drop(http);
         loop {
             // Ends at once at the stop, which the check below then sees.
-            shared.stopping.sleep(Duration::from_millis(100));
+            shared.endpoints.stopping.sleep(Duration::from_millis(100));
             // Under the lock RunServer's drop takes the server by, so that no server is started after the stop, and a
-            // stop after this one finds the new server there to take. Relies on shared.stopping never being caught or
+            // stop after this one finds the new server there to take. Relies on that Interrupt never being caught or
             // finally-run (Interrupt::catch and finally clear is_raised), which nothing under serve does.
             let mut current = lock(listening);
-            if shared.stopping.is_raised() {
+            if shared.endpoints.stopping.is_raised() {
                 return;
             }
             if let Ok(http) = on(listener) {
@@ -446,6 +447,319 @@ fn lock(
 }
 
 impl Shared {
+    /// Whether request came through another name than the server's address, or from a foreign origin.
+    fn refused(&self, request: &Request) -> bool {
+        let host_ok = header(request, "Host").is_some_and(|host| self.hosts.iter().any(|h| h == host));
+        let origin_ok = header(request, "Origin").is_none_or(|origin| self.origins.iter().any(|o| o == origin));
+        !(host_ok && origin_ok)
+    }
+
+    /// Whether the request carries the token, as its Authorization header or as query_token, the ?token= it gave
+    /// (empty for none). Both are compared, each in constant time.
+    fn has_token(&self, request: &Request, query_token: &str) -> bool {
+        let authorization = header(request, "Authorization").unwrap_or("");
+        let by_header = same_bytes(authorization.as_bytes(), format!("Bearer {}", self.token).as_bytes());
+        let by_query = same_bytes(query_token.as_bytes(), self.token.as_bytes());
+        by_header | by_query
+    }
+}
+
+/// Every endpoint of a RunServer, as its doc comment lists them, each by its method and path (Route::of). A path
+/// that is both a GET and a POST is two routes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    Read(ProjectRead),
+    /// The GET of /events, the project's stream, which names it by ?cwd= as the reads do.
+    Events,
+    // The GETs that reach no project: the setup checks check what one needs, and the adapters, the workflows and the
+    // close choice are this machine's, where a run serve starts runs.
+    Setup,
+    SetupAdapters,
+    SetupChecked,
+    Workflows,
+    Workflow,
+    CloseChoice,
+    // The POSTs.
+    AgentInput,
+    AgentAnswer,
+    AgentMessage,
+    MarkSetupChecked,
+    SetupGate,
+    SetupAdapter,
+    Run,
+    Resume,
+    Close,
+    Forget,
+    Stop,
+    SaveCloseChoice,
+    WorkflowCheck,
+    WorkflowSave,
+    WorkflowDelete,
+}
+
+/// The GETs that read a project, each naming it by ?cwd= and answered by Endpoints::read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectRead {
+    Runs,
+    Files,
+    File,
+    Agent,
+    AgentEvents,
+}
+
+impl Route {
+    /// The endpoint a request of method at path asks for; None for any other method and path, as an unknown path or
+    /// a method other than GET and POST (the method as sent: `get` is none).
+    fn of(method: &str, path: &str) -> Option<Route> {
+        Some(match (method, path) {
+            ("GET", "/runs") => Route::Read(ProjectRead::Runs),
+            ("GET", "/files") => Route::Read(ProjectRead::Files),
+            ("GET", "/file") => Route::Read(ProjectRead::File),
+            ("GET", "/agent") => Route::Read(ProjectRead::Agent),
+            ("GET", "/agent/events") => Route::Read(ProjectRead::AgentEvents),
+            ("GET", "/events") => Route::Events,
+            ("GET", "/setup") => Route::Setup,
+            ("GET", "/setup/adapters") => Route::SetupAdapters,
+            ("GET", "/setup/checked") => Route::SetupChecked,
+            ("GET", "/workflows") => Route::Workflows,
+            ("GET", "/workflow") => Route::Workflow,
+            ("GET", "/close-choice") => Route::CloseChoice,
+            ("POST", "/agent/input") => Route::AgentInput,
+            ("POST", "/agent/answer") => Route::AgentAnswer,
+            ("POST", "/agent/message") => Route::AgentMessage,
+            ("POST", "/setup/checked") => Route::MarkSetupChecked,
+            ("POST", "/setup/gate") => Route::SetupGate,
+            ("POST", "/setup/adapter") => Route::SetupAdapter,
+            ("POST", "/run") => Route::Run,
+            ("POST", "/resume") => Route::Resume,
+            ("POST", "/close") => Route::Close,
+            ("POST", "/forget") => Route::Forget,
+            ("POST", "/stop") => Route::Stop,
+            ("POST", "/close-choice") => Route::SaveCloseChoice,
+            ("POST", "/workflow/check") => Route::WorkflowCheck,
+            ("POST", "/workflow/save") => Route::WorkflowSave,
+            ("POST", "/workflow/delete") => Route::WorkflowDelete,
+            _ => return None,
+        })
+    }
+}
+
+/// What a request answered with JSON gets: its status and body.
+type Answer = (u16, Value);
+
+/// What Endpoints::answer gives a request.
+enum Answered {
+    /// Its status and JSON body, as for every endpoint but /events.
+    Json(Answer),
+    /// A stream of the project's events, which only HTTP can send (events).
+    Events(Arc<ProjectRuns>),
+}
+
+/// Answer request, as RunServer's doc comment says: the checks of its Host, Origin and token and a CORS preflight
+/// here, the answer by shared's endpoints, which see only a request that passed the checks.
+fn respond(shared: &Shared, mut request: Request) {
+    let (path, query) = target(request.url());
+    let method = request.method().as_str().to_string();
+    if method == "OPTIONS" {
+        return preflight(shared, request);
+    }
+    let route = Route::of(&method, &path);
+    if route.is_none() && method != "GET" {
+        return send(request, unsupported(&method));
+    }
+    if let Some((code, body)) = refusal(shared, &request, &query) {
+        return send_json(request, code, &body);
+    }
+    let Some(route) = route else {
+        return send_json(request, 404, &error(&format!("no endpoint {path}")));
+    };
+    let body = if method == "POST" { read_body(&mut request) } else { Ok(vec![]) };
+    match shared.endpoints.answer(route, &query, body) {
+        Answered::Json((code, reply)) => send_json(request, code, &reply),
+        Answered::Events(project) => events(shared, request, &project),
+    }
+}
+
+/// The path of a request's target and its query's parameters, a parameter given twice taking its last value.
+fn target(target: &str) -> (String, HashMap<String, String>) {
+    // A target that starts with // is read with its leading slashes as one, never as a //host authority, so that
+    // no answer can redirect a client to another host.
+    let target =
+        if target.starts_with("//") { format!("/{}", target.trim_start_matches('/')) } else { target.to_string() };
+    let url = urlsplit(&target);
+    (url.path, parse_qsl(&url.query).into_iter().collect())
+}
+
+/// The refusal of a request that fails the Host, Origin or token checks, query being its parameters; None when it
+/// passes them.
+fn refusal(shared: &Shared, request: &Request, query: &HashMap<String, String>) -> Option<Answer> {
+    if shared.refused(request) {
+        return Some((403, error("the Host or Origin header is not this server's")));
+    }
+    if !shared.has_token(request, query.get("token").map_or("", String::as_str)) {
+        return Some((401, error("the token is missing or wrong")));
+    }
+    None
+}
+
+/// Answer a CORS preflight that passes the Host and Origin checks with 204, allowing GET and POST with an
+/// Authorization and a Content-Type header. A browser sends no Authorization header with a preflight, so there is
+/// no token to check.
+fn preflight(shared: &Shared, request: Request) {
+    if shared.refused(&request) {
+        return send_json(request, 403, &error("the Host or Origin header is not this server's"));
+    }
+    let mut response = Response::empty(204);
+    for (name, value) in allowed_origin(&request).into_iter().chain([
+        ("Access-Control-Allow-Methods".to_string(), "GET, POST".to_string()),
+        ("Access-Control-Allow-Headers".to_string(), "Authorization, Content-Type".to_string()),
+    ]) {
+        response = with_header(response, &name, &value);
+    }
+    send(request, response);
+}
+
+/// 400 naming the parameters of params that query lacks; None when it has them all.
+fn missing(query: &HashMap<String, String>, params: &[&str]) -> Option<Answer> {
+    let missing: Vec<&str> = params.iter().copied().filter(|p| !query.contains_key(*p)).collect();
+    (!missing.is_empty()).then(|| (400, error(&format!("missing parameter {}", missing.join(", ")))))
+}
+
+/// The answer to a read of a run that failed with e.
+fn read_failure(e: RunReadError) -> Answer {
+    match e {
+        RunReadError::Refused(why) => (403, error(&why)),
+        RunReadError::Missing(why) => (404, error(&why)),
+        RunReadError::Conflict(why) => (409, error(&why)),
+        RunReadError::Failed(e) => (502, error(&e.0)),
+    }
+}
+
+impl Endpoints {
+    /// Endpoints that reach each project by connect, check and mark the setup by setup, read the workflows from
+    /// config, and start runs by run_program as start_wait says (RunServer::start says what each is).
+    fn new(
+        connect: Box<Connect>,
+        setup: Setup,
+        config: ConfigDir,
+        start_wait: StartWait,
+        run_program: Option<String>,
+    ) -> Endpoints {
+        Endpoints {
+            stopping: Interrupt::new(),
+            connect,
+            projects: Mutex::new(HashMap::new()),
+            setup,
+            config,
+            start_wait,
+            run_program,
+        }
+    }
+
+    /// The answer to a request of route with the query's parameters, as RunServer's doc comment gives it, once the
+    /// request passed the Host, Origin and token checks. body is the request's body as read (read_body), or the 400
+    /// or 413 the read gave, which an endpoint that reads its body answers with; an empty one for a GET. An endpoint
+    /// that reads its body checks it before its project is reached, so that a bad one is told so without a connect
+    /// that may fail. Its side effects are the endpoint's: a project reached is kept for the next request.
+    fn answer(&self, route: Route, query: &HashMap<String, String>, body: Result<Vec<u8>, Answer>) -> Answered {
+        let param = |name: &str| query.get(name).map_or("", String::as_str);
+        let (run, role) = (param("run"), param("role"));
+        Answered::Json(match route {
+            Route::Read(read) => self.read(read, query),
+            Route::Events => match self.project_of(query, &["cwd"]) {
+                Ok(project) => return Answered::Events(project),
+                Err(answer) => answer,
+            },
+            Route::Setup => match query.get("cwd").map(String::as_str) {
+                None => (400, error("missing parameter cwd")),
+                Some("") => (400, error("parameter cwd is empty")),
+                Some(cwd) => (200, self.setup.checks(cwd, &self.stopping)),
+            },
+            Route::SetupAdapters => (200, object([("adapters", self.setup.adapters())])),
+            Route::SetupChecked => match self.setup.checked() {
+                Ok(checked) => (200, object([("checked", Value::from(checked))])),
+                Err(why) => (500, error(&why)),
+            },
+            Route::Workflows => match start::offered_workflows(&self.config) {
+                Ok(workflows) => (200, workflows),
+                Err(e) => (500, error(&e.0)),
+            },
+            Route::Workflow => workflows::read(&self.config, query),
+            Route::CloseChoice => match CloseChoice::read(&self.config) {
+                Ok(choice) => (200, object([("choice", Value::from(choice.name()))])),
+                Err(why) => (500, error(&why)),
+            },
+            Route::AgentInput => self.input(query, run, role, body),
+            Route::AgentAnswer | Route::AgentMessage => self.to_agent(route, query, run, role, body),
+            Route::MarkSetupChecked => self.mark_checked(),
+            Route::SetupGate => self.setup_gate(query),
+            Route::SetupAdapter => self.setup_adapter(query),
+            Route::Run => self.run(query, body),
+            Route::Resume => self.resume(query),
+            Route::Close => self.sweep(query, body, previewed_runs, |project, previewed, stopping| {
+                let sweep = previewed.as_deref().map_or(Sweep::DryRun, Sweep::Given);
+                project.close_all(sweep, stopping)
+            }),
+            Route::Forget => self.sweep(query, body, listed_runs, |project, listed, stopping| {
+                let sweep = listed.as_deref().map_or(Sweep::DryRun, Sweep::Given);
+                project.forget_all(sweep, stopping)
+            }),
+            Route::Stop => {
+                self.sweep(query, body, stop_dry_run, |project, dry_run, stopping| project.stop_all(dry_run, stopping))
+            }
+            Route::SaveCloseChoice => self.save_close_choice(body),
+            Route::WorkflowCheck => body.map_or_else(|answer| answer, |body| workflows::check(&body)),
+            Route::WorkflowSave => body.map_or_else(|answer| answer, |body| workflows::save(&self.config, &body)),
+            Route::WorkflowDelete => body.map_or_else(|answer| answer, |body| workflows::delete(&self.config, &body)),
+        })
+    }
+
+    /// The answer to the GET read of a project with the query's parameters, as RunServer's doc comment gives it, once
+    /// the request passed the Host, Origin and token checks; answered as reading says when a parameter is missing, the
+    /// project cannot be reached or the read fails. A project reached is kept for the next request.
+    fn read(&self, read: ProjectRead, query: &HashMap<String, String>) -> Answer {
+        let param = |name: &str| query.get(name).map_or("", String::as_str);
+        let (run, name, role) = (param("run"), param("name"), param("role"));
+        match read {
+            ProjectRead::Runs => self.reading(query, &["cwd"], |project| {
+                let records = project.records().map_err(RunReadError::from)?;
+                let runs = Value::Array(records.iter().map(RunRecord::to_json).collect());
+                Ok((200, object([("version", Value::from(RUN_RECORD_VERSION)), ("runs", runs)])))
+            }),
+            ProjectRead::Files => self.reading(query, &["cwd", "run"], |project| {
+                let files = project.files(run)?;
+                Ok((200, object([("run", Value::from(run)), ("files", files)])))
+            }),
+            ProjectRead::File => self.reading(query, &["cwd", "run", "name"], |project| {
+                Ok(match project.read(run, name)? {
+                    Some(text) => (
+                        200,
+                        object([("run", Value::from(run)), ("name", Value::from(name)), ("text", Value::from(text))]),
+                    ),
+                    None => (404, error(&format!("no file {name} in run {run}"))),
+                })
+            }),
+            ProjectRead::Agent => self.reading(query, &["cwd", "run", "role"], |project| {
+                let lines = match agent_lines(query.get("lines")) {
+                    Ok(lines) => lines,
+                    Err(answer) => return Ok(answer),
+                };
+                let text = project.agent_text(run, role, lines)?;
+                Ok((200, object([("run", Value::from(run)), ("role", Value::from(role)), ("text", Value::from(text))])))
+            }),
+            ProjectRead::AgentEvents => self.reading(query, &["cwd", "run", "role"], |project| {
+                let after = match query.get("after").map(|a| a.parse::<u64>()) {
+                    Some(Err(_)) => return Ok((400, error("after must be a whole number"))),
+                    after => after.and_then(Result::ok).unwrap_or(0),
+                };
+                let mut body = project.conversation(run, role, after)?;
+                body.insert("run".into(), run.into());
+                body.insert("role".into(), role.into());
+                Ok((200, Value::Object(body)))
+            }),
+        }
+    }
+
     /// The project in directory cwd, which may start with ~. Errors: it cannot be reached.
     fn project(&self, cwd: &str) -> Result<Arc<ProjectRuns>, OrchestratorError> {
         if let Some(project) = self.lock_projects().get(cwd) {
@@ -466,250 +780,223 @@ impl Shared {
         self.projects.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Whether request came through another name than the server's address, or from a foreign origin.
-    fn refused(&self, request: &Request) -> bool {
-        let host_ok = header(request, "Host").is_some_and(|host| self.hosts.iter().any(|h| h == host));
-        let origin_ok = header(request, "Origin").is_none_or(|origin| self.origins.iter().any(|o| o == origin));
-        !(host_ok && origin_ok)
+    /// The project query names, once query holds every one of params, cwd among them. Errors: 400 naming the missing
+    /// parameters, 502 for a project that cannot be reached.
+    fn project_of(&self, query: &HashMap<String, String>, params: &[&str]) -> Result<Arc<ProjectRuns>, Answer> {
+        if let Some(answer) = missing(query, params) {
+            return Err(answer);
+        }
+        self.project(query.get("cwd").map_or("", String::as_str)).map_err(|e| (502, error(&e.0)))
     }
 
-    /// Whether the request carries the token, as its Authorization header or as query_token, the ?token= it gave
-    /// (empty for none). Both are compared, each in constant time.
-    fn has_token(&self, request: &Request, query_token: &str) -> bool {
-        let authorization = header(request, "Authorization").unwrap_or("");
-        let by_header = same_bytes(authorization.as_bytes(), format!("Bearer {}", self.token).as_bytes());
-        let by_query = same_bytes(query_token.as_bytes(), self.token.as_bytes());
-        by_header | by_query
-    }
-}
-
-/// The GET endpoints of a RunServer, as its doc comment lists them.
-#[derive(Clone, Copy)]
-enum Endpoint {
-    Runs,
-    Files,
-    File,
-    Agent,
-    AgentEvents,
-    Events,
-}
-
-impl Endpoint {
-    /// The endpoint at path, and the parameters it needs; None for no endpoint.
-    fn at(path: &str) -> Option<(Endpoint, &'static [&'static str])> {
-        Some(match path {
-            "/runs" => (Endpoint::Runs, &["cwd"]),
-            "/files" => (Endpoint::Files, &["cwd", "run"]),
-            "/file" => (Endpoint::File, &["cwd", "run", "name"]),
-            "/agent" => (Endpoint::Agent, &["cwd", "run", "role"]),
-            "/agent/events" => (Endpoint::AgentEvents, &["cwd", "run", "role"]),
-            "/events" => (Endpoint::Events, &["cwd"]),
-            _ => return None,
-        })
-    }
-}
-
-/// The endpoints a POST may name.
-const AGENT_INPUT: &str = "/agent/input";
-const AGENT_ANSWER: &str = "/agent/answer";
-const AGENT_MESSAGE: &str = "/agent/message";
-const SETUP_CHECKED: &str = "/setup/checked";
-const SETUP_GATE: &str = "/setup/gate";
-const SETUP_ADAPTER: &str = "/setup/adapter";
-const RUN: &str = "/run";
-const RESUME: &str = "/resume";
-const CLOSE: &str = "/close";
-const FORGET: &str = "/forget";
-const STOP: &str = "/stop";
-/// Also a GET, which unreached_answer answers.
-const CLOSE_CHOICE: &str = "/close-choice";
-const WORKFLOW_CHECK: &str = "/workflow/check";
-const WORKFLOW_SAVE: &str = "/workflow/save";
-const WORKFLOW_DELETE: &str = "/workflow/delete";
-/// The GET endpoints outside Endpoint, which reach no project (unreached_answer): the setup dialog's checks and its
-/// adapters' installs, the workflows a run can be started with, and one workflow to edit; and /setup/checked and
-/// /close-choice, which are POSTs too.
-const SETUP: &str = "/setup";
-const SETUP_ADAPTERS: &str = "/setup/adapters";
-const WORKFLOWS: &str = "/workflows";
-const WORKFLOW: &str = "/workflow";
-
-/// What a request answered with JSON gets: its status and body.
-type Answer = (u16, Value);
-
-/// Answer request, as RunServer's doc comment says.
-fn answer(shared: &Shared, request: Request) {
-    let (path, query) = target(&request);
-    match request.method().as_str() {
-        "GET" => get(shared, request, &path, &query),
-        "POST" if path == AGENT_INPUT => post_input(shared, request, &query),
-        "POST" if path == AGENT_ANSWER || path == AGENT_MESSAGE => post_to_agent(shared, request, &path, &query),
-        "POST" if path == SETUP_CHECKED => post_checked(shared, request, &query),
-        "POST" if path == SETUP_GATE => post_setup_gate(shared, request, &query),
-        "POST" if path == SETUP_ADAPTER => post_setup_adapter(shared, request, &query),
-        "POST" if path == RUN => post_run(shared, request, &query),
-        "POST" if path == RESUME => post_resume(shared, request, &query),
-        "POST" if path == CLOSE => post_close(shared, request, &query),
-        "POST" if path == FORGET => post_forget(shared, request, &query),
-        "POST" if path == STOP => post_stop(shared, request, &query),
-        "POST" if path == CLOSE_CHOICE => post_close_choice(shared, request, &query),
-        "POST" if path == WORKFLOW_CHECK => post_workflow(shared, request, &query, |_, body| workflows::check(body)),
-        "POST" if path == WORKFLOW_SAVE => post_workflow(shared, request, &query, workflows::save),
-        "POST" if path == WORKFLOW_DELETE => post_workflow(shared, request, &query, workflows::delete),
-        "OPTIONS" => preflight(shared, request),
-        method => {
-            // Made before send takes request, which method borrows.
-            let response = unsupported(method);
-            send(request, response);
+    /// The answer read gives from the project query names, once query holds every one of params, cwd among them; a
+    /// failed read answered as read_failure says, and project_of's errors as answers.
+    fn reading(
+        &self,
+        query: &HashMap<String, String>,
+        params: &[&str],
+        read: impl FnOnce(&ProjectRuns) -> Result<Answer, RunReadError>,
+    ) -> Answer {
+        match self.project_of(query, params) {
+            Ok(project) => read(&project).unwrap_or_else(read_failure),
+            Err(answer) => answer,
         }
     }
-}
 
-/// The path of request's target and its query's parameters, a parameter given twice taking its last value.
-fn target(request: &Request) -> (String, HashMap<String, String>) {
-    // A target that starts with // is read with its leading slashes as one, never as a //host authority, so that
-    // no answer can redirect a client to another host.
-    let target = request.url();
-    let target =
-        if target.starts_with("//") { format!("/{}", target.trim_start_matches('/')) } else { target.to_string() };
-    let url = urlsplit(&target);
-    (url.path, parse_qsl(&url.query).into_iter().collect())
-}
-
-/// The refusal of a request that fails the Host, Origin or token checks, query being its parameters; None when it
-/// passes them.
-fn refusal(shared: &Shared, request: &Request, query: &HashMap<String, String>) -> Option<Answer> {
-    if shared.refused(request) {
-        return Some((403, error("the Host or Origin header is not this server's")));
+    /// The answer to a POST of /agent/input with the query's parameters, run and role among them, and body.
+    fn input(&self, query: &HashMap<String, String>, run: &str, role: &str, body: Result<Vec<u8>, Answer>) -> Answer {
+        let input = match body.and_then(|body| agent_input(&body)) {
+            Ok(input) => input,
+            Err(answer) => return answer,
+        };
+        self.reading(query, &["cwd", "run", "role"], |project| {
+            project.type_into(run, role, &input)?;
+            Ok((200, object([("run", Value::from(run)), ("role", Value::from(role))])))
+        })
     }
-    if !shared.has_token(request, query.get("token").map_or("", String::as_str)) {
-        return Some((401, error("the token is missing or wrong")));
-    }
-    None
-}
 
-/// 400 naming the parameters of params that query lacks; None when it has them all.
-fn missing(query: &HashMap<String, String>, params: &[&str]) -> Option<Answer> {
-    let missing: Vec<&str> = params.iter().copied().filter(|p| !query.contains_key(*p)).collect();
-    (!missing.is_empty()).then(|| (400, error(&format!("missing parameter {}", missing.join(", ")))))
-}
-
-/// The project query names, once query holds every one of params, cwd among them. Errors: 400 naming the missing
-/// parameters, 502 for a project that cannot be reached.
-fn project_of(shared: &Shared, query: &HashMap<String, String>, params: &[&str]) -> Result<Arc<ProjectRuns>, Answer> {
-    if let Some(answer) = missing(query, params) {
-        return Err(answer);
+    /// The answer to a POST of route, /agent/answer or /agent/message, with the query's parameters, run and role
+    /// among them, and body: the body's answer or message sent to the run's socket as its command for the role
+    /// (crate::acp::ask).
+    fn to_agent(
+        &self,
+        route: Route,
+        query: &HashMap<String, String>,
+        run: &str,
+        role: &str,
+        body: Result<Vec<u8>, Answer>,
+    ) -> Answer {
+        let command = match body.and_then(|body| agent_command(route, role, &body)) {
+            Ok(command) => command,
+            Err(answer) => return answer,
+        };
+        let dir = self
+            .project_of(query, &["cwd", "run", "role"])
+            .and_then(|project| project.acp_dir(run).map_err(read_failure));
+        match dir.map(|dir| acp::ask(&dir, &command)) {
+            Ok(Ok(_)) => (200, object([("run", Value::from(run)), ("role", Value::from(role))])),
+            Ok(Err(e)) => socket_failure(e),
+            Err(answer) => answer,
+        }
     }
-    shared.project(query.get("cwd").map_or("", String::as_str)).map_err(|e| (502, error(&e.0)))
-}
 
-/// The answer to a read of a run that failed with e.
-fn read_failure(e: RunReadError) -> Answer {
-    match e {
-        RunReadError::Refused(why) => (403, error(&why)),
-        RunReadError::Missing(why) => (404, error(&why)),
-        RunReadError::Conflict(why) => (409, error(&why)),
-        RunReadError::Failed(e) => (502, error(&e.0)),
-    }
-}
-
-/// Answer a CORS preflight that passes the Host and Origin checks with 204, allowing GET and POST with an
-/// Authorization and a Content-Type header. A browser sends no Authorization header with a preflight, so there is
-/// no token to check.
-fn preflight(shared: &Shared, request: Request) {
-    if shared.refused(&request) {
-        return send_json(request, 403, &error("the Host or Origin header is not this server's"));
-    }
-    let mut response = Response::empty(204);
-    for (name, value) in allowed_origin(&request).into_iter().chain([
-        ("Access-Control-Allow-Methods".to_string(), "GET, POST".to_string()),
-        ("Access-Control-Allow-Headers".to_string(), "Authorization, Content-Type".to_string()),
-    ]) {
-        response = with_header(response, &name, &value);
-    }
-    send(request, response);
-}
-
-/// Answer a GET of one of the endpoints, at path with the query's parameters, as target gives them.
-fn get(shared: &Shared, request: Request, path: &str, query: &HashMap<String, String>) {
-    if let Some((code, body)) = refusal(shared, &request, query) {
-        return send_json(request, code, &body);
-    }
-    let Some((endpoint, params)) = Endpoint::at(path) else {
-        let (code, body) =
-            unreached_answer(shared, path, query).unwrap_or_else(|| (404, error(&format!("no endpoint {path}"))));
-        return send_json(request, code, &body);
-    };
-    let (code, body) = match project_of(shared, query, params) {
-        Ok(project) if matches!(endpoint, Endpoint::Events) => return events(shared, request, &project),
-        Ok(project) => read_project(endpoint, &project, query),
-        Err(answer) => answer,
-    };
-    send_json(request, code, &body);
-}
-
-/// The answer to a GET of /setup, /setup/adapters, /setup/checked, /workflows, /workflow or /close-choice at path
-/// with the query's parameters, as RunServer's doc comment gives them; None for any other path. Unlike Endpoint's
-/// they reach no project: the setup checks check what one needs, and the adapters, the workflows and the close choice
-/// are this machine's, where a run serve starts runs.
-fn unreached_answer(shared: &Shared, path: &str, query: &HashMap<String, String>) -> Option<Answer> {
-    Some(match path {
-        SETUP => match query.get("cwd").map(String::as_str) {
-            None => (400, error("missing parameter cwd")),
-            Some("") => (400, error("parameter cwd is empty")),
-            Some(cwd) => (200, shared.setup.checks(cwd, &shared.stopping)),
-        },
-        SETUP_ADAPTERS => (200, object([("adapters", shared.setup.adapters())])),
-        SETUP_CHECKED => match shared.setup.checked() {
-            Ok(checked) => (200, object([("checked", Value::from(checked))])),
+    /// The answer to a POST of /setup/checked, which needs no parameter, by writing the setup marker. It trusts the
+    /// caller that every Required check passed rather than checking again, which would run the checks twice for one
+    /// Close: the marker only keeps the dialog from opening by itself (Setup::checked), and "Check setup…" opens it
+    /// whatever the marker says.
+    fn mark_checked(&self) -> Answer {
+        match self.setup.mark() {
+            Ok(()) => (200, object([("checked", Value::from(true))])),
             Err(why) => (500, error(&why)),
-        },
-        WORKFLOWS => match start::offered_workflows(&shared.config) {
-            Ok(workflows) => (200, workflows),
-            Err(e) => (500, error(&e.0)),
-        },
-        WORKFLOW => workflows::read(&shared.config, query),
-        CLOSE_CHOICE => match CloseChoice::read(&shared.config) {
-            Ok(choice) => (200, object([("choice", Value::from(choice.name()))])),
-            Err(why) => (500, error(&why)),
-        },
-        _ => return None,
-    })
-}
+        }
+    }
 
-/// The answer of endpoint, one that reads project and answers at once, with the query's parameters.
-fn read_project(endpoint: Endpoint, project: &ProjectRuns, query: &HashMap<String, String>) -> Answer {
-    let param = |name: &str| query.get(name).map_or("", String::as_str);
-    let (run, name, role) = (param("run"), param("name"), param("role"));
-    let answered = match endpoint {
-        Endpoint::Runs => project.records().map_err(RunReadError::from).map(|records| {
-            let runs = Value::Array(records.iter().map(RunRecord::to_json).collect());
-            (200, object([("version", Value::from(RUN_RECORD_VERSION)), ("runs", runs)]))
-        }),
-        Endpoint::Files => project.files(run).map(|files| (200, object([("run", Value::from(run)), ("files", files)]))),
-        Endpoint::File => project.read(run, name).map(|text| match text {
-            Some(text) => {
-                (200, object([("run", Value::from(run)), ("name", Value::from(name)), ("text", Value::from(text))]))
+    /// The answer to a POST of /setup/adapter with the query's parameters: an install of the adapter its agent names
+    /// started.
+    fn setup_adapter(&self, query: &HashMap<String, String>) -> Answer {
+        let agent = query.get("agent").map_or("", String::as_str);
+        match Adapter::named(agent) {
+            None => (400, error(&format!("agent {agent:?} has no ACP adapter the app installs"))),
+            Some(adapter) => match self.setup.install_adapter(adapter, &self.stopping) {
+                Ok(()) => (202, object([("installing", Value::from(true))])),
+                Err(why) => (500, error(&why)),
+            },
+        }
+    }
+
+    /// The answer to a POST of /setup/gate with the query's parameters: the project set up for the local quality
+    /// gate.
+    fn setup_gate(&self, query: &HashMap<String, String>) -> Answer {
+        let set_up =
+            self.project_of(query, &["cwd"]).and_then(|project| project.set_up_gate().map_err(|e| (502, error(&e.0))));
+        match set_up {
+            Ok(files) => {
+                let files = files
+                    .into_iter()
+                    .map(|f| object([("path", Value::from(f.path)), ("written", Value::from(f.written))]));
+                (200, object([("files", Value::Array(files.collect()))]))
             }
-            None => (404, error(&format!("no file {name} in run {run}"))),
-        }),
-        Endpoint::Agent => match agent_lines(query.get("lines")) {
-            Err(answer) => Ok(answer),
-            Ok(lines) => project.agent_text(run, role, lines).map(|text| {
-                (200, object([("run", Value::from(run)), ("role", Value::from(role)), ("text", Value::from(text))]))
-            }),
-        },
-        Endpoint::AgentEvents => match query.get("after").map(|a| a.parse::<u64>()) {
-            Some(Err(_)) => Ok((400, error("after must be a whole number"))),
-            after => project.conversation(run, role, after.and_then(Result::ok).unwrap_or(0)).map(|mut body| {
-                body.insert("run".into(), run.into());
-                body.insert("role".into(), role.into());
-                (200, Value::Object(body))
-            }),
-        },
-        Endpoint::Events => unreachable!("get answers it itself"),
-    };
-    answered.unwrap_or_else(read_failure)
+            Err(answer) => answer,
+        }
+    }
+
+    /// The answer to a POST of /run with the query's parameters and body: the run its body asks for started, as
+    /// RunServer's doc comment says.
+    fn run(&self, query: &HashMap<String, String>, body: Result<Vec<u8>, Answer>) -> Answer {
+        let parsed = body.and_then(|body| RunRequest::parse(&body).map_err(|why| (400, error(&why))));
+        let run = match parsed {
+            Ok(run) => run,
+            Err(answer) => return answer,
+        };
+        match self.project_of(query, &["cwd"]) {
+            Ok(project) => self.start_answer(&project, &run),
+            Err(answer) => answer,
+        }
+    }
+
+    /// The answer to a POST of one of the endpoints that sweep through the project's runs, /close, /forget and /stop,
+    /// with the query's parameters and body: the body checked by asked (a 400 Answer for a bad one) before the project
+    /// is reached, then {"runs": [...]}, each run as sweep gives it, or 502 with the error sweep gives, as when the
+    /// project's runs cannot be read. stopping, given to sweep, is raised when the server stops.
+    ///
+    /// serve sweeps in its own process, by the sweeps `close --all` and `forget --all` run (ProjectRuns), rather than
+    /// by starting its program as `close --all`, as POST /run starts `run`: the sweep's outcomes come back as values,
+    /// with no output format of the CLI's to keep for serve to parse, and a sweep needs no pane for a human to watch.
+    fn sweep<Asked, Run: Serialize>(
+        &self,
+        query: &HashMap<String, String>,
+        body: Result<Vec<u8>, Answer>,
+        asked: fn(&[u8]) -> Result<Asked, Answer>,
+        sweep: impl FnOnce(&ProjectRuns, Asked, &Interrupt) -> Result<Vec<Run>, OrchestratorError>,
+    ) -> Answer {
+        let asked = match body.and_then(|body| asked(&body)) {
+            Ok(asked) => asked,
+            Err(answer) => return answer,
+        };
+        let swept = self
+            .project_of(query, &["cwd"])
+            .and_then(|project| sweep(&project, asked, &self.stopping).map_err(|e| (502, error(&e.0))));
+        match swept {
+            Ok(runs) => (200, serde_json::json!({ "runs": runs })),
+            Err(answer) => answer,
+        }
+    }
+
+    /// The answer to a POST of /close-choice, which needs no parameter, with body: the choice it names saved.
+    fn save_close_choice(&self, body: Result<Vec<u8>, Answer>) -> Answer {
+        let choice = body.and_then(|body| {
+            sole_field(&body, "choice")
+                .and_then(|choice| choice.as_str().and_then(CloseChoice::named))
+                .ok_or_else(|| (400, error(r#"the body must be {"choice": "ask" | "keep" | "stop"}"#)))
+        });
+        match choice {
+            Ok(choice) => match choice.save(&self.config) {
+                Ok(()) => (200, object([("choice", Value::from(choice.name()))])),
+                Err(why) => (500, error(&why)),
+            },
+            Err(answer) => answer,
+        }
+    }
+
+    /// The answer to POST /run once its body is run and its project project: the run started, by run_program's
+    /// program, as a new run id, and waited for.
+    fn start_answer(&self, project: &ProjectRuns, run: &RunRequest) -> Answer {
+        let program = match self.run_program() {
+            Ok(path) => path,
+            Err(why) => return (500, error(&why)),
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        let run_id = match crate::cli::new_run_id(now, &crate::workflow::machine_zone()) {
+            Ok(id) => id,
+            Err(e) => return (500, error(&e.0)),
+        };
+        match project.start(run, &program, &run_id, self.start_wait, &self.stopping) {
+            Ok(Started::Listed) => (201, object([("run", Value::from(run_id))])),
+            Ok(Started::Unlisted) => (202, object([("run", Value::from(run_id)), ("listed", Value::from(false))])),
+            Ok(Started::Exited(shown)) => {
+                let why = format!("run {run_id} exited before it saved its state; {shown}");
+                (422, object([("error", Value::from(why)), ("run", Value::from(run_id))]))
+            }
+            Err(e) => read_failure(e),
+        }
+    }
+
+    /// The answer to a POST of /resume with the query's parameters: the run it names resumed, as RunServer's doc
+    /// comment says.
+    fn resume(&self, query: &HashMap<String, String>) -> Answer {
+        let project = match self.project_of(query, &["cwd", "run"]) {
+            Ok(project) => project,
+            Err(answer) => return answer,
+        };
+        let run_id = query.get("run").map_or("", String::as_str);
+        let program = match self.run_program() {
+            Ok(path) => path,
+            Err(why) => return (500, error(&why)),
+        };
+        let fields = |more: Option<(&str, Value)>| {
+            let mut fields = crate::json::object([("run", Value::from(run_id))]);
+            fields.extend(more.map(|(key, value)| (key.to_string(), value)));
+            Value::Object(fields)
+        };
+        match project.resume(&program, run_id, self.start_wait, &self.stopping) {
+            Ok(Started::Listed) => (200, fields(None)),
+            Ok(Started::Unlisted) => (202, fields(Some(("listed", Value::from(false))))),
+            Ok(Started::Exited(shown)) => {
+                let why = format!("the resume of run {run_id} exited before it took the run up; {shown}");
+                (422, fields(Some(("error", Value::from(why)))))
+            }
+            Err(e) => read_failure(e),
+        }
+    }
+
+    /// The program a run, or its resume, is started by: the one it was given (RunServer::start) while it is there,
+    /// else serve's own (serve_program). Errors: serve_program's.
+    fn run_program(&self) -> Result<String, String> {
+        // The app's AppImage file can be moved or deleted while the app runs, as an AppImage integrator moves it; the
+        // app's mount still holds serve's program then, which beats starting no run at all.
+        let given = self.run_program.as_ref().filter(|path| std::path::Path::new(path).exists());
+        given.cloned().map_or_else(serve_program, Ok)
+    }
 }
 
 /// The lines /agent gives for its ?lines=, given: AGENT_LINES's default without one. Errors: 400 for one that is not
@@ -724,59 +1011,13 @@ fn agent_lines(given: Option<&String>) -> Result<u32, Answer> {
         .ok_or_else(|| (400, error(&format!("lines must be a whole number from 1 to {most}"))))
 }
 
-/// Answer a POST of /agent/input with the query's parameters, as target gives them. The body is read and checked
-/// before the project is reached, so that a bad one is told so without a connect that may fail.
-fn post_input(shared: &Shared, mut request: Request, query: &HashMap<String, String>) {
-    if let Some((code, body)) = refusal(shared, &request, query) {
-        return send_json(request, code, &body);
-    }
-    let input = match agent_input(&mut request) {
-        Ok(input) => input,
-        Err((code, body)) => return send_json(request, code, &body),
-    };
-    let project = match project_of(shared, query, &["cwd", "run", "role"]) {
-        Ok(project) => project,
-        Err((code, body)) => return send_json(request, code, &body),
-    };
-    let param = |name: &str| query.get(name).map_or("", String::as_str);
-    let (run, role) = (param("run"), param("role"));
-    let (code, body) = match project.type_into(run, role, &input) {
-        Ok(()) => (200, object([("run", Value::from(run)), ("role", Value::from(role))])),
-        Err(e) => read_failure(e),
-    };
-    send_json(request, code, &body);
-}
-
-/// Answer a POST of /agent/answer or /agent/message, at path, with the query's parameters, as target gives them: the
-/// body's answer or message sent to the run's socket as its command for the role (crate::acp::ask). The body is read
-/// and checked before the project is reached, as for /agent/input.
-fn post_to_agent(shared: &Shared, mut request: Request, path: &str, query: &HashMap<String, String>) {
-    if let Some((code, body)) = refusal(shared, &request, query) {
-        return send_json(request, code, &body);
-    }
-    let param = |name: &str| query.get(name).map_or("", String::as_str);
-    let (run, role) = (param("run"), param("role"));
-    let command = match read_body(&mut request).and_then(|body| agent_command(path, role, &body)) {
-        Ok(command) => command,
-        Err((code, body)) => return send_json(request, code, &body),
-    };
-    let dir = project_of(shared, query, &["cwd", "run", "role"])
-        .and_then(|project| project.acp_dir(run).map_err(read_failure));
-    let (code, body) = match dir.map(|dir| acp::ask(&dir, &command)) {
-        Ok(Ok(_)) => (200, object([("run", Value::from(run)), ("role", Value::from(role))])),
-        Ok(Err(e)) => socket_failure(e),
-        Err(answer) => answer,
-    };
-    send_json(request, code, &body);
-}
-
-/// The run socket's command (crate::acp::ask) for a POST of path, /agent/answer or /agent/message, to the agent of
-/// role, from the request's body: {"request": N, "option": "..."} for an answer, {"text": "..."} for a message.
-/// Errors: 400 for a body of another shape.
-fn agent_command(path: &str, role: &str, body: &[u8]) -> Result<Value, Answer> {
+/// The run socket's command (crate::acp::ask) for a POST of route, Route::AgentAnswer or Route::AgentMessage, to the
+/// agent of role, from the request's body: {"request": N, "option": "..."} for an answer, {"text": "..."} for a
+/// message. Errors: 400 for a body of another shape.
+fn agent_command(route: Route, role: &str, body: &[u8]) -> Result<Value, Answer> {
     let fields = json_object(body);
     let field = |key: &str| fields.as_ref().and_then(|f| f.get(key)).cloned();
-    if path == AGENT_ANSWER {
+    if route == Route::AgentAnswer {
         let (Some(request), Some(option)) =
             (field("request").filter(Value::is_u64), field("option").filter(Value::is_string))
         else {
@@ -813,133 +1054,6 @@ fn socket_failure(e: acp::SocketError) -> Answer {
     }
 }
 
-/// Answer a POST of /setup/checked, which needs no parameter, by writing the setup marker. It trusts the caller that
-/// every Required check passed rather than checking again, which would run the checks twice for one Close: the marker
-/// only keeps the dialog from opening by itself (Setup::checked), and "Check setup…" opens it whatever the marker
-/// says.
-fn post_checked(shared: &Shared, request: Request, query: &HashMap<String, String>) {
-    if let Some((code, body)) = refusal(shared, &request, query) {
-        return send_json(request, code, &body);
-    }
-    let (code, body) = match shared.setup.mark() {
-        Ok(()) => (200, object([("checked", Value::from(true))])),
-        Err(why) => (500, error(&why)),
-    };
-    send_json(request, code, &body);
-}
-
-/// Answer a POST of /setup/adapter with the query's parameters, as target gives them, by starting an install of the
-/// adapter its agent names.
-fn post_setup_adapter(shared: &Shared, request: Request, query: &HashMap<String, String>) {
-    if let Some((code, body)) = refusal(shared, &request, query) {
-        return send_json(request, code, &body);
-    }
-    let agent = query.get("agent").map_or("", String::as_str);
-    let (code, body) = match Adapter::named(agent) {
-        None => (400, error(&format!("agent {agent:?} has no ACP adapter the app installs"))),
-        Some(adapter) => match shared.setup.install_adapter(adapter, &shared.stopping) {
-            Ok(()) => (202, object([("installing", Value::from(true))])),
-            Err(why) => (500, error(&why)),
-        },
-    };
-    send_json(request, code, &body);
-}
-
-/// Answer a POST of /setup/gate with the query's parameters, as target gives them, by setting the project up for the
-/// local quality gate.
-fn post_setup_gate(shared: &Shared, request: Request, query: &HashMap<String, String>) {
-    if let Some((code, body)) = refusal(shared, &request, query) {
-        return send_json(request, code, &body);
-    }
-    let set_up =
-        project_of(shared, query, &["cwd"]).and_then(|project| project.set_up_gate().map_err(|e| (502, error(&e.0))));
-    let (code, body) = match set_up {
-        Ok(files) => {
-            let files =
-                files.into_iter().map(|f| object([("path", Value::from(f.path)), ("written", Value::from(f.written))]));
-            (200, object([("files", Value::Array(files.collect()))]))
-        }
-        Err(answer) => answer,
-    };
-    send_json(request, code, &body);
-}
-
-/// Answer a POST of /run with the query's parameters, as target gives them: start the run its body asks for, as
-/// RunServer's doc comment says. The body is read and checked before the project is reached, as post_input's.
-fn post_run(shared: &Shared, mut request: Request, query: &HashMap<String, String>) {
-    if let Some((code, body)) = refusal(shared, &request, query) {
-        return send_json(request, code, &body);
-    }
-    let parsed = read_body(&mut request).and_then(|body| RunRequest::parse(&body).map_err(|why| (400, error(&why))));
-    let run = match parsed {
-        Ok(run) => run,
-        Err((code, body)) => return send_json(request, code, &body),
-    };
-    let (code, body) = match project_of(shared, query, &["cwd"]) {
-        Ok(project) => start_answer(shared, &project, &run),
-        Err(answer) => answer,
-    };
-    send_json(request, code, &body);
-}
-
-/// Answer a POST of /workflow/check, /workflow/save or /workflow/delete, once refusal passes it with the query's
-/// parameters, with what endpoint answers to its body for serve's configuration directory. These reach no project.
-fn post_workflow(
-    shared: &Shared,
-    mut request: Request,
-    query: &HashMap<String, String>,
-    endpoint: fn(&ConfigDir, &[u8]) -> Answer,
-) {
-    if let Some((code, body)) = refusal(shared, &request, query) {
-        return send_json(request, code, &body);
-    }
-    let (code, body) = match read_body(&mut request) {
-        Ok(body) => endpoint(&shared.config, &body),
-        Err(answer) => answer,
-    };
-    send_json(request, code, &body);
-}
-
-/// Answer a POST of /close with the query's parameters, as target gives them: say what closing the project's runs
-/// would do, or close the runs a dry run gave, as RunServer's doc comment says (post_sweep).
-fn post_close(shared: &Shared, request: Request, query: &HashMap<String, String>) {
-    post_sweep(shared, request, query, previewed_runs, |project, previewed, stopping| {
-        let sweep = previewed.as_deref().map_or(Sweep::DryRun, Sweep::Given);
-        project.close_all(sweep, stopping)
-    });
-}
-
-/// Answer a POST of one of the endpoints that sweep through the project's runs, /close, /forget and /stop, with the
-/// query's parameters: read the body and check it by asked (a 400 or 413 Answer for a bad one) before the project is
-/// reached, as post_input does, then answer {"runs": [...]}, each run as sweep gives it, or 502 with the error sweep
-/// gives, as when the project's runs cannot be read. stopping, given to sweep, is raised when the server stops.
-///
-/// serve sweeps in its own process, by the sweeps `close --all` and `forget --all` run (ProjectRuns), rather than by
-/// starting its program as `close --all`, as POST /run starts `run`: the sweep's outcomes come back as values, with no
-/// output format of the CLI's to keep for serve to parse, and a sweep needs no pane for a human to watch.
-fn post_sweep<Asked, Run: Serialize>(
-    shared: &Shared,
-    mut request: Request,
-    query: &HashMap<String, String>,
-    asked: fn(&[u8]) -> Result<Asked, Answer>,
-    sweep: impl FnOnce(&ProjectRuns, Asked, &Interrupt) -> Result<Vec<Run>, OrchestratorError>,
-) {
-    if let Some((code, body)) = refusal(shared, &request, query) {
-        return send_json(request, code, &body);
-    }
-    let asked = match read_body(&mut request).and_then(|body| asked(&body)) {
-        Ok(asked) => asked,
-        Err((code, body)) => return send_json(request, code, &body),
-    };
-    let swept = project_of(shared, query, &["cwd"])
-        .and_then(|project| sweep(&project, asked, &shared.stopping).map_err(|e| (502, error(&e.0))));
-    let (code, body) = match swept {
-        Ok(runs) => (200, serde_json::json!({ "runs": runs })),
-        Err(answer) => answer,
-    };
-    send_json(request, code, &body);
-}
-
 /// The runs a POST /close body asks to close, each as the dry run gave it (an Outcome::Closed); None for a dry run.
 /// The shapes are RunServer's doc comment's. Errors: 400 for a body of another shape, or a run that is not a plain
 /// name (runs::plain_name).
@@ -966,46 +1080,6 @@ fn previewed_runs(body: &[u8]) -> Result<Option<Vec<RunClosed>>, Answer> {
     }
 }
 
-/// Answer a POST of /forget with the query's parameters, as target gives them: say what forgetting the project's runs
-/// would do, or forget the runs a dry run gave, as RunServer's doc comment says (post_sweep).
-fn post_forget(shared: &Shared, request: Request, query: &HashMap<String, String>) {
-    post_sweep(shared, request, query, listed_runs, |project, listed, stopping| {
-        let sweep = listed.as_deref().map_or(Sweep::DryRun, Sweep::Given);
-        project.forget_all(sweep, stopping)
-    });
-}
-
-/// Answer a POST of /stop with the query's parameters, as target gives them: stop the project's running desktop app
-/// runs, or say which a stop would stop, as RunServer's doc comment says (post_sweep).
-fn post_stop(shared: &Shared, request: Request, query: &HashMap<String, String>) {
-    let dry_run = |body: &[u8]| {
-        sole_field(body, "dry_run")
-            .and_then(|dry_run| dry_run.as_bool())
-            .ok_or_else(|| (400, error(r#"the body must be {"dry_run": true} or {"dry_run": false}"#)))
-    };
-    post_sweep(shared, request, query, dry_run, |project, dry_run, stopping| project.stop_all(dry_run, stopping));
-}
-
-/// Answer a POST of /close-choice, which needs no parameter, by saving the choice its body names.
-fn post_close_choice(shared: &Shared, mut request: Request, query: &HashMap<String, String>) {
-    if let Some((code, body)) = refusal(shared, &request, query) {
-        return send_json(request, code, &body);
-    }
-    let choice = read_body(&mut request).and_then(|body| {
-        sole_field(&body, "choice")
-            .and_then(|choice| choice.as_str().and_then(CloseChoice::named))
-            .ok_or_else(|| (400, error(r#"the body must be {"choice": "ask" | "keep" | "stop"}"#)))
-    });
-    let (code, body) = match choice {
-        Ok(choice) => match choice.save(&shared.config) {
-            Ok(()) => (200, object([("choice", Value::from(choice.name()))])),
-            Err(why) => (500, error(&why)),
-        },
-        Err(answer) => answer,
-    };
-    send_json(request, code, &body);
-}
-
 /// The run ids a POST /forget body asks to forget; None for a dry run. The shapes are RunServer's doc comment's.
 /// Errors: 400 for a body of another shape, or a run id that is not a plain name (runs::plain_name).
 fn listed_runs(body: &[u8]) -> Result<Option<Vec<String>>, Answer> {
@@ -1022,6 +1096,13 @@ fn listed_runs(body: &[u8]) -> Result<Option<Vec<String>>, Answer> {
     }
 }
 
+/// Whether a POST /stop body asks for a dry run. Errors: 400 for a body of another shape.
+fn stop_dry_run(body: &[u8]) -> Result<bool, Answer> {
+    sole_field(body, "dry_run")
+        .and_then(|dry_run| dry_run.as_bool())
+        .ok_or_else(|| (400, error(r#"the body must be {"dry_run": true} or {"dry_run": false}"#)))
+}
+
 /// The value of key in body when body is a JSON object with that one key; None otherwise.
 fn sole_field(body: &[u8], key: &str) -> Option<Value> {
     json_object(body).filter(|fields| fields.len() == 1)?.remove(key)
@@ -1035,74 +1116,8 @@ fn json_object(body: &[u8]) -> Option<serde_json::Map<String, Value>> {
     }
 }
 
-/// The answer to POST /run once its body is run and its project project: the run started, by run_program's program, as
-/// a new run id, and waited for.
-fn start_answer(shared: &Shared, project: &ProjectRuns, run: &RunRequest) -> Answer {
-    let program = match run_program(shared) {
-        Ok(path) => path,
-        Err(why) => return (500, error(&why)),
-    };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-    let run_id = match crate::cli::new_run_id(now, &crate::workflow::machine_zone()) {
-        Ok(id) => id,
-        Err(e) => return (500, error(&e.0)),
-    };
-    match project.start(run, &program, &run_id, shared.start_wait, &shared.stopping) {
-        Ok(Started::Listed) => (201, object([("run", Value::from(run_id))])),
-        Ok(Started::Unlisted) => (202, object([("run", Value::from(run_id)), ("listed", Value::from(false))])),
-        Ok(Started::Exited(shown)) => {
-            let why = format!("run {run_id} exited before it saved its state; {shown}");
-            (422, object([("error", Value::from(why)), ("run", Value::from(run_id))]))
-        }
-        Err(e) => read_failure(e),
-    }
-}
-
-/// Answer a POST of /resume with the query's parameters: resume the run it names, as RunServer's doc comment says.
-fn post_resume(shared: &Shared, request: Request, query: &HashMap<String, String>) {
-    if let Some((code, body)) = refusal(shared, &request, query) {
-        return send_json(request, code, &body);
-    }
-    let (code, body) = match project_of(shared, query, &["cwd", "run"]) {
-        Ok(project) => resume_answer(shared, &project, query.get("run").map_or("", String::as_str)),
-        Err(answer) => answer,
-    };
-    send_json(request, code, &body);
-}
-
-/// POST /resume's answer, once its project is reached, for the run run_id.
-fn resume_answer(shared: &Shared, project: &ProjectRuns, run_id: &str) -> Answer {
-    let program = match run_program(shared) {
-        Ok(path) => path,
-        Err(why) => return (500, error(&why)),
-    };
-    let fields = |more: Option<(&str, Value)>| {
-        let mut fields = crate::json::object([("run", Value::from(run_id))]);
-        fields.extend(more.map(|(key, value)| (key.to_string(), value)));
-        Value::Object(fields)
-    };
-    match project.resume(&program, run_id, shared.start_wait, &shared.stopping) {
-        Ok(Started::Listed) => (200, fields(None)),
-        Ok(Started::Unlisted) => (202, fields(Some(("listed", Value::from(false))))),
-        Ok(Started::Exited(shown)) => {
-            let why = format!("the resume of run {run_id} exited before it took the run up; {shown}");
-            (422, fields(Some(("error", Value::from(why)))))
-        }
-        Err(e) => read_failure(e),
-    }
-}
-
-/// The program a run, or its resume, is started by: the one shared was given (RunServer::start) while it is there,
-/// else serve's own (serve_program). Errors: serve_program's.
-fn run_program(shared: &Shared) -> Result<String, String> {
-    // The app's AppImage file can be moved or deleted while the app runs, as an AppImage integrator moves it; the app's
-    // mount still holds serve's program then, which beats starting no run at all.
-    let given = shared.run_program.as_ref().filter(|path| std::path::Path::new(path).exists());
-    given.cloned().map_or_else(serve_program, Ok)
-}
-
 /// The path of serve's own program, which POST /run and POST /resume start their runs by unless serve was given
-/// another (run_program). Errors: it cannot be told, or is not UTF-8.
+/// another (Endpoints::run_program). Errors: it cannot be told, or is not UTF-8.
 fn serve_program() -> Result<String, String> {
     let path = std::env::current_exe().map_err(|e| format!("cannot tell serve's program: {}", os_error(&e, None)))?;
     let path = path.into_os_string().into_string().map_err(|p| format!("serve's program {p:?} is not UTF-8"))?;
@@ -1126,18 +1141,22 @@ fn read_body(request: &mut Request) -> Result<Vec<u8>, Answer> {
     if let Err(e) = request.as_reader().take(limit).read_to_end(&mut body) {
         return Err((400, error(&format!("cannot read the body: {}", os_error(&e, None)))));
     }
+    within_bounds(body)
+}
+
+/// body, as read_body passes it on. Errors: 413 for one over MAX_BODY_BYTES.
+fn within_bounds(body: Vec<u8>) -> Result<Vec<u8>, Answer> {
     if body.len() > MAX_BODY_BYTES {
         return Err((413, error(&format!("the body is over {MAX_BODY_BYTES} bytes"))));
     }
     Ok(body)
 }
 
-/// The input request's body asks /agent/input to type, as RunServer's doc comment gives its shapes. Errors: 413 for a
-/// body over MAX_BODY_BYTES, 400 for one that cannot be read or is of another shape.
-fn agent_input(request: &mut Request) -> Result<AgentInput, Answer> {
-    let body = read_body(request)?;
+/// The input a POST /agent/input body asks to type, as RunServer's doc comment gives its shapes. Errors: 400 for a
+/// body of another shape.
+fn agent_input(body: &[u8]) -> Result<AgentInput, Answer> {
     let shape = || (400, error(r#"the body must be {"text": "..."} or {"keys": ["...", ...]}"#));
-    let fields = json_object(&body).filter(|o| o.len() == 1).ok_or_else(shape)?;
+    let fields = json_object(body).filter(|o| o.len() == 1).ok_or_else(shape)?;
     if let Some(text) = fields.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) {
         return Ok(AgentInput::Text(text.to_string()));
     }
@@ -1157,10 +1176,10 @@ fn events(shared: &Shared, request: Request, project: &ProjectRuns) {
         return;
     }
     let mut watch = RunWatch::new(project);
-    while !shared.stopping.is_raised() {
+    while !shared.endpoints.stopping.is_raised() {
         let events = watch.poll();
         // A poll the stop cut short reports the commands it stopped, which is no problem of the project's.
-        if shared.stopping.is_raised() {
+        if shared.endpoints.stopping.is_raised() {
             break;
         }
         let text: String =
@@ -1169,7 +1188,7 @@ fn events(shared: &Shared, request: Request, project: &ProjectRuns) {
         if out.write_all(part.as_bytes()).and_then(|()| out.flush()).is_err() {
             return;
         }
-        shared.stopping.sleep(shared.poll);
+        shared.endpoints.stopping.sleep(shared.poll);
     }
     if chunked {
         // The client may have gone meanwhile; there is no one to tell.
