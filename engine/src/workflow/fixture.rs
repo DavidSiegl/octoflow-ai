@@ -231,7 +231,8 @@ impl Fixture {
 
     /// Have the role's harness session say of the model its agent is launched on what says gives for the launch's model
     /// (Started::model_said), in place of the herdr's Given; a launch naming no model stays Given, as every backend
-    /// has it. It replaces the fixture's Agents::start (FakeAgents::replace_start).
+    /// has it. It replaces the fixture's Agents::start (FakeAgents::replace_start), so a later call, for any role,
+    /// supersedes it: every other role's session says Given again.
     pub fn model_said(&self, role: &'static str, says: impl Fn(&str) -> LaunchedModel + 'static) {
         let herdr = Rc::clone(&self.herdr);
         self.agents.replace_start(move |run, r, launch| {

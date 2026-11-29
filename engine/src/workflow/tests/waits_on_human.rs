@@ -12,7 +12,7 @@ use crate::agents::Waiting;
 #[derive(Default)]
 struct Asked {
     /// Each await_human's role and why, in order.
-    human: RefCell<Vec<(String, Waiting)>>,
+    waits: RefCell<Vec<(String, Waiting)>>,
     /// The run as each settle found it, in order.
     settled: RefCell<Vec<Settle>>,
     /// The run as each cancel found it, in order.
@@ -43,7 +43,7 @@ fn asked_of(f: &Fixture) -> Rc<Asked> {
         }
     };
     let a = Rc::clone(&asked);
-    f.agents.replace_await_human(move |_, role, why| a.human.borrow_mut().push((role.to_string(), why)));
+    f.agents.replace_await_human(move |_, role, why| a.waits.borrow_mut().push((role.to_string(), why)));
     let (a, found_settled) = (Rc::clone(&asked), found.clone());
     f.agents.replace_settle(move |run| a.settled.borrow_mut().push(found_settled(run)));
     let a = Rc::clone(&asked);
@@ -78,7 +78,7 @@ fn an_idle_interview_and_a_stalled_agent_wait_on_the_human_and_a_working_one_doe
     let ran = f.workflow(no_pr()).run();
 
     assert_eq!(ran, verdict(APPROVE));
-    let mut waits = asked.human.take();
+    let mut waits = asked.waits.take();
     waits.dedup();
     assert_eq!(waits, [("spec".to_string(), Waiting::Interview), ("build".to_string(), Waiting::Idle)]);
 }
@@ -108,7 +108,7 @@ fn an_agent_that_reports_a_wait_waits_on_the_human_before_it_would_stall() {
     let ran = f.workflow(no_pr()).run();
 
     assert_eq!(ran, verdict(APPROVE));
-    assert!(asked.human.take().contains(&("build".to_string(), Waiting::Idle)));
+    assert!(asked.waits.take().contains(&("build".to_string(), Waiting::Idle)));
 }
 
 /// A run's agents settle once its turns are over, before its tokens are counted: an ACP agent records a turn's usage

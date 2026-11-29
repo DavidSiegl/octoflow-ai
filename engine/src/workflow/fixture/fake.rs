@@ -15,8 +15,8 @@ use crate::state::{AgentRecord, RunState};
 type Start = dyn Fn(&RunState, &str, &AgentLaunch) -> Result<Started, AgentError>;
 /// A replacement for Agents::await_human.
 type AwaitHuman = dyn Fn(&RunState, &str, Waiting);
-/// A replacement for Agents::settle or Agents::cancel.
-type Settle = dyn Fn(&RunState);
+/// A replacement for Agents::settle or Agents::cancel, the calls a run's end makes of its agents.
+type Ending = dyn Fn(&RunState);
 /// A replacement for Agents::waited_seconds.
 type WaitedSeconds = dyn Fn(&RunState, &str, i64, i64) -> Result<Option<i64>, OrchestratorError>;
 
@@ -25,11 +25,17 @@ type WaitedSeconds = dyn Fn(&RunState, &str, i64, i64) -> Result<Option<i64>, Or
 /// it, and one set again supersedes it. A replacement that wants the herdr's own answer asks the fixture's herdr.
 /// A replacement must not be set while the Workflow is in that very call.
 pub(crate) struct FakeAgents {
+    /// The fake that answers every call not replaced, and plays the roles' scripts.
     herdr: Rc<FakeHerdr>,
+    /// What answers Agents::start; None: the herdr.
     start: RefCell<Option<Box<Start>>>,
+    /// What answers Agents::await_human; None: the herdr.
     await_human: RefCell<Option<Box<AwaitHuman>>>,
-    settle: RefCell<Option<Box<Settle>>>,
-    cancel: RefCell<Option<Box<Settle>>>,
+    /// What answers Agents::settle; None: the herdr.
+    settle: RefCell<Option<Box<Ending>>>,
+    /// What answers Agents::cancel; None: the herdr.
+    cancel: RefCell<Option<Box<Ending>>>,
+    /// What answers Agents::waited_seconds; None: the herdr.
     waited_seconds: RefCell<Option<Box<WaitedSeconds>>>,
 }
 
