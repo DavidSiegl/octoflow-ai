@@ -280,7 +280,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
             <button type="button" onClick={cancel} disabled={starting || editing !== null}>
               Cancel
             </button>
-            <button type="submit" disabled={!ready}>
+            <button type="submit" className="primary" disabled={!ready}>
               Start
             </button>
           </footer>
@@ -293,7 +293,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
             <button type="button" onClick={() => setDiscarding(false)} autoFocus>
               Keep editing
             </button>
-            <button type="button" onClick={onClose}>
+            <button type="button" className="danger" onClick={onClose}>
               Discard
             </button>
           </footer>

@@ -81,7 +81,7 @@ export function ForgetDialog({ api, project, runs, onClose }: Props) {
               Cancel
             </button>
             {toDelete > 0 && (
-              <button type="button" onClick={forget}>
+              <button type="button" className="danger" onClick={forget}>
                 Delete {toDelete === 1 ? "1 run" : `${toDelete} runs`}
               </button>
             )}

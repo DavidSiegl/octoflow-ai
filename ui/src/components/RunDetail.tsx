@@ -129,7 +129,7 @@ function ResumeButton({ api, project, record }: { api: Api; project: Project; re
   };
   return (
     <p className="resume">
-      <button type="button" onClick={resume} disabled={resuming}>
+      <button type="button" className="primary" onClick={resume} disabled={resuming}>
         {resuming ? "Resuming…" : "Resume"}
       </button>
       {resuming && unlisted && (

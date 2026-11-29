@@ -549,11 +549,11 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
             Close
           </button>
           {readOnly ? (
-            <button type="button" onClick={duplicate}>
+            <button type="button" className="primary" onClick={duplicate}>
               Duplicate…
             </button>
           ) : (
-            <button type="button" onClick={() => save(false)} disabled={!canSave}>
+            <button type="button" className="primary" onClick={() => save(false)} disabled={!canSave}>
               Save
             </button>
           )}
@@ -569,7 +569,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
             <button type="button" onClick={() => setAsking(null)} autoFocus>
               Cancel
             </button>
-            <button type="button" onClick={() => save(true)}>
+            <button type="button" className="primary" onClick={() => save(true)}>
               Save
             </button>
           </footer>
@@ -582,10 +582,10 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
             <button type="button" onClick={() => setAsking(null)} autoFocus>
               Cancel
             </button>
-            <button type="button" onClick={onClose}>
+            <button type="button" className="danger" onClick={onClose}>
               Discard
             </button>
-            <button type="button" onClick={() => save(false)} disabled={!canSave}>
+            <button type="button" className="primary" onClick={() => save(false)} disabled={!canSave}>
               Save
             </button>
           </footer>
@@ -598,7 +598,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
             <button type="button" onClick={() => setAsking(null)} autoFocus>
               Cancel
             </button>
-            <button type="button" onClick={reload}>
+            <button type="button" className="danger" onClick={reload}>
               Reload
             </button>
           </footer>

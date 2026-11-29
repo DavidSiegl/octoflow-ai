@@ -123,7 +123,7 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
             <button type="button" onClick={() => setConfirming(null)} autoFocus>
               Cancel
             </button>
-            <button type="button" onClick={() => confirmDelete(confirming)}>
+            <button type="button" className="danger" onClick={() => confirmDelete(confirming)}>
               Delete
             </button>
           </footer>
