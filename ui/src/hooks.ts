@@ -154,7 +154,7 @@ export function useHeldWhileScrolledUp<T extends HTMLElement, C>(
 
 /** A ref callback for the control a view focuses as it shows, given to that control as `ref`. As the element mounts it
  * takes the focus if nothing in the window has it, as when the control acted on to show the view went with the view
- * before it; unlike `autoFocus`, if the user is in another control by then, as in the project bar while a run just
+ * before it; unlike `autoFocus`, if the user is in another control by then, as on the project switcher while a run just
  * started is not listed yet, the focus stays there. */
 export function focusOnShow(element: HTMLElement | null): void {
   if (element && (document.activeElement === null || document.activeElement === document.body)) {

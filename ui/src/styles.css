@@ -133,24 +133,23 @@ a {
   color: var(--accent);
 }
 
-/* The logo and name, the project bar, then the app's actions; each wraps to a row of its own when the window is too
- * narrow for one. */
+/* The project switcher, the logo and name, then the app's actions, in three columns: the outer two share what the logo
+ * leaves, so the logo stands at the window's centre however wide either side's content is. */
 .top-bar {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   gap: 12px;
-  /* The name, the project field's text and the buttons' share a baseline, on which the logo stands. */
-  align-items: last baseline;
+  align-items: center;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--raised);
   margin-bottom: 12px;
 }
 
-/* The logo and name as one button, which opens About. */
+/* The logo and name as one button, which opens About. The name hangs off the logo's right, out of the button's width,
+ * so that the grid centres the logo itself; the right column's actions sit at its far end, clear of it. */
 .app-badge {
+  position: relative;
   display: flex;
-  gap: 12px;
-  align-items: last baseline;
   padding: 0;
   background: none;
   border: none;
@@ -160,43 +159,87 @@ a {
   background: none;
 }
 
+/* The focus ring goes round the name too, which hangs outside the button's box. */
+.app-badge:focus-visible .app-name {
+  outline: 2px solid var(--accent);
+}
+
 .top-bar img {
-  width: 64px;
-  height: 64px;
+  width: 56px;
+  height: 56px;
 }
 
 .app-name {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 12px);
+  translate: 0 -50%;
+  white-space: nowrap;
   font-size: 22px;
   font-weight: 600;
 }
 
-/* Its fields keep their minimum widths, so a window too narrow for it pushes its last button past the edge; the main
- * window's minWidth in src-tauri/tauri.conf.json (660) keeps it wide enough. The run table, not this bar, sets that
- * width now: 585 px in headless Chromium, which draws no scrollbar, with the overview's narrow layout (the max-width
- * query below `.runs .round-role`); a scrollbar and the web view's fonts take more. Re-measure when either changes. */
-.project-bar {
+/* The open project, a button that opens its form (.project-bar): the folder's name over its path, each cut short with
+ * an ellipsis where the column is narrower, so that the logo keeps the centre. */
+.project-switcher {
   display: flex;
-  flex: 1 1 480px;
-  gap: 12px;
-  align-items: last baseline;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-self: start;
+  max-width: 100%;
+  text-align: left;
+}
+
+.project-switcher span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-name {
+  font-weight: 600;
+}
+
+.project-path {
+  color: var(--text-muted);
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
 }
 
 /* The top bar's Workflows… and Settings…, at the end of the bar. */
 .app-actions {
   display: flex;
   gap: 12px;
-  margin-left: auto;
+  justify-content: flex-end;
+}
+
+/* A window narrow enough for the run table's narrow layout (below `.runs .round-role`) has the logo without its name,
+ * which stays the About button's accessible name, so that the bar fits the main window's minWidth in
+ * src-tauri/tauri.conf.json (660). The run table, not this bar, sets that width: 585 px in headless Chromium, which
+ * draws no scrollbar, with the overview's narrow layout; a scrollbar and the web view's fonts take more. The bar needs
+ * about 490 px there: the logo and twice the 205 px of Workflows… and Settings…, as the outer columns are equal, with
+ * the switcher's text cut short. Re-measure when either changes. */
+@media (max-width: 1000px) {
+  .app-name {
+    display: none;
+  }
+}
+
+/* The project form, in its dialog: the folder field takes the row the buttons leave. */
+.project-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: last baseline;
 }
 
 .project-bar label {
   display: flex;
   flex-direction: column;
+  flex: 1 1 16em;
   gap: 2px;
   color: var(--text-muted);
-}
-
-.project-bar label:first-child {
-  flex: 1;
 }
 
 .problem {

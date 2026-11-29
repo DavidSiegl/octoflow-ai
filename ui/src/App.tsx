@@ -75,9 +75,10 @@ function saveProject(project: Project): void {
   }
 }
 
-/** The app: the top bar (logo and name, which open About, the project bar, Workflows… and Settings…), and the project's runs or one run in detail. connect resolves to the sidecar's server, or rejects
- * with why it could not be started; appWindow is the window the app is in, whose close it guards while runs are
- * running or typed work is unsaved (CloseGuard). */
+/** The app: the top bar (the project switcher, the logo and name, which open About, then Workflows… and Settings…),
+ * and the project's runs or one run in detail. connect resolves to the sidecar's server, or rejects with why it could
+ * not be started; appWindow is the window the app is in, whose close it guards while runs are running or typed work
+ * is unsaved (CloseGuard). */
 export function App({ connect, appWindow }: { connect: () => Promise<Connection>; appWindow: AppWindow }) {
   const [connection, setConnection] = useState<Connection | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -146,6 +147,7 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
     <UnsavedWorkContext value={unsaved}>
       <main>
         <header className="top-bar">
+          <ProjectBar project={project} onOpen={open} onCheckSetup={() => setSettingUp(true)} />
           <button
             type="button"
             className="app-badge"
@@ -156,9 +158,7 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
             <img src="/logo.svg" alt="An octopus holding a terminal, a robot and a chat bubble" />
             <span className="app-name">Octoflow AI</span>
           </button>
-          <ProjectBar project={project} onOpen={open} onCheckSetup={() => setSettingUp(true)} />
-          {/* Beside the project bar, not in it: workflows and settings are this computer's, not a project's. One group,
-              so that a narrow window wraps them onto a row together. */}
+          {/* Beside the project, not in its form: workflows and settings are this computer's, not a project's. */}
           <div className="app-actions">
             <button type="button" className="workflows-button" onClick={() => setWorkflowsOpen(true)}>
               Workflows…
