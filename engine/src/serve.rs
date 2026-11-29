@@ -569,7 +569,7 @@ fn respond(shared: &Shared, mut request: Request) {
     };
     let body = if method == "POST" { read_body(&mut request) } else { Ok(vec![]) };
     match shared.endpoints.answer(route, &query, body) {
-        Answered::Json((code, body)) => send_json(request, code, &body),
+        Answered::Json((code, reply)) => send_json(request, code, &reply),
         Answered::Events(project) => events(shared, request, &project),
     }
 }
@@ -718,8 +718,8 @@ impl Endpoints {
                 Ok(choice) => (200, object([("choice", Value::from(choice.name()))])),
                 Err(why) => (500, error(&why)),
             },
-            Route::AgentInput => self.input(query, body),
-            Route::AgentAnswer | Route::AgentMessage => self.to_agent(route, query, body),
+            Route::AgentInput => self.input(query, run, role, body),
+            Route::AgentAnswer | Route::AgentMessage => self.to_agent(route, query, run, role, body),
             Route::MarkSetupChecked => self.mark_checked(),
             Route::SetupGate => self.setup_gate(query),
             Route::SetupAdapter => self.setup_adapter(query),
@@ -786,25 +786,29 @@ impl Endpoints {
         }
     }
 
-    /// The answer to a POST of /agent/input with the query's parameters and body.
-    fn input(&self, query: &HashMap<String, String>, body: Result<Vec<u8>, Answer>) -> Answer {
+    /// The answer to a POST of /agent/input with the query's parameters, run and role among them, and body.
+    fn input(&self, query: &HashMap<String, String>, run: &str, role: &str, body: Result<Vec<u8>, Answer>) -> Answer {
         let input = match body.and_then(|body| agent_input(&body)) {
             Ok(input) => input,
             Err(answer) => return answer,
         };
-        let param = |name: &str| query.get(name).map_or("", String::as_str);
-        let (run, role) = (param("run"), param("role"));
         self.reading(query, &["cwd", "run", "role"], |project| {
             project.type_into(run, role, &input)?;
             Ok((200, object([("run", Value::from(run)), ("role", Value::from(role))])))
         })
     }
 
-    /// The answer to a POST of route, /agent/answer or /agent/message, with the query's parameters and body: the
-    /// body's answer or message sent to the run's socket as its command for the role (crate::acp::ask).
-    fn to_agent(&self, route: Route, query: &HashMap<String, String>, body: Result<Vec<u8>, Answer>) -> Answer {
-        let param = |name: &str| query.get(name).map_or("", String::as_str);
-        let (run, role) = (param("run"), param("role"));
+    /// The answer to a POST of route, /agent/answer or /agent/message, with the query's parameters, run and role
+    /// among them, and body: the body's answer or message sent to the run's socket as its command for the role
+    /// (crate::acp::ask).
+    fn to_agent(
+        &self,
+        route: Route,
+        query: &HashMap<String, String>,
+        run: &str,
+        role: &str,
+        body: Result<Vec<u8>, Answer>,
+    ) -> Answer {
         let command = match body.and_then(|body| agent_command(route, role, &body)) {
             Ok(command) => command,
             Err(answer) => return answer,

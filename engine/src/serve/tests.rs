@@ -201,7 +201,9 @@ impl Answering {
     /// Endpoints whose every project is host's /proj, made with options (its poll unused: no stream is asked here).
     fn fake_with(host: &Arc<ServeHost>, options: Options) -> Answering {
         let (connect, connects, console) = fake_connect(host);
-        Answering { console, ..Answering::start(connect, connects, options) }
+        let mut answering = Answering::start(connect, connects, options);
+        answering.console = console;
+        answering
     }
 
     /// Endpoints whose projects are the real directories here.
@@ -234,6 +236,14 @@ impl Answering {
             Answered::Json((code, body)) => Reply { status: Some(code), headers: vec![], body: body.to_string() },
             Answered::Events(_) => panic!("{target} is a stream, which Served asks for"),
         }
+    }
+}
+
+/// Dropping Answering stops its endpoints, as dropping a RunServer does, so that work a test started (an install,
+/// a run's start wait) ends with the test.
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.endpoints.stopping.raise();
     }
 }
 
@@ -870,17 +880,21 @@ fn runs_that_cannot_be_read_are_a_bad_gateway() {
 
 #[test]
 fn a_target_read_as_http_server_reads_it() {
-    // A path that starts with //, a fragment, an absolute URL, and a parameter given twice, the last one counting.
+    // A path that starts with //, a fragment, an absolute URL, and a parameter given twice, the last one counting; on
+    // the wire, as tiny_http hands each target over.
     let host = Arc::new(ServeHost::default());
     host.state().files.insert(format!("{}/spec.md", run_dir()), "x".to_string());
-    let answering = Answering::fake(&host);
+    let served = Served::fake(&host, &[]);
     let base = format!("cwd=%7E%2Fproj&run={SERVE_ID}&name=nope&name=spec.md");
-    for target in [format!("//file?{base}"), format!("/file?{base}#frag"), format!("http://127.0.0.1:8080/file?{base}")]
-    {
-        let reply = answering.get(&target);
+    for target in [
+        format!("//file?{base}"),
+        format!("/file?{base}#frag"),
+        format!("http://127.0.0.1:{}/file?{base}", served.port),
+    ] {
+        let reply = served.get(&target, &[]);
         assert_eq!((reply.status, reply.json().get("text")), (Some(200), Some(&Value::from("x"))), "{target}");
     }
-    let reply = answering.get(&format!("/file?{base}&name=..%2Fx"));
+    let reply = served.get(&format!("/file?{base}&name=..%2Fx"), &[]);
     assert_eq!((reply.status, reply.error()), (Some(403), "\"../x\" is not a name in the run directory".to_string()));
 }
 
@@ -893,6 +907,10 @@ fn no_token() {
     assert_eq!(reply.status, Some(401));
     assert_eq!(reply.header("WWW-Authenticate"), Some("Bearer"));
     assert_eq!(reply.error(), "the token is missing or wrong");
+    // The endpoints that reach no project need it too.
+    for target in ["/setup/adapters", "/setup/checked", "/workflows", "/workflow?name=default", "/close-choice"] {
+        assert_eq!(served.ask("GET", target, &[]).status, Some(401), "{target}");
+    }
     assert_eq!(*served.connects.lock().unwrap(), Vec::<String>::new());
 }
 
@@ -1100,7 +1118,13 @@ fn writes_are_not_served() {
         if method != "HEAD" {
             assert_eq!(reply.body, format!(r#"{{"error":"unsupported method \"{method}\""}}"#), "{method}");
         }
+        // Before any check: without a token, and from a foreign Host, it is still 501 (RunServer's doc).
+        let foreign = served.ask(method, &at_proj("/runs", &[]), &[("Host", "evil.example")]);
+        assert_eq!(foreign.status, Some(501), "{method}");
     }
+    // A POST of a path that is no endpoint is 501 as well, and a GET of one 404.
+    assert_eq!(served.ask("POST", "/nope", &[]).status, Some(501));
+    assert_eq!(served.get("/nope", &[]).status, Some(404));
     assert_eq!(*served.connects.lock().unwrap(), ["~/proj"]);
 }
 
@@ -1355,8 +1379,9 @@ fn answering_in(repo: &Repo) -> Answering {
         let host = Arc::new(ProcessHost::local(stopping));
         Ok(Reached { host, dir: dir.clone(), console: herdr.clone(), places: herdr.clone() })
     };
-    let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
-    Answering { console, ..answering }
+    let mut answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
+    answering.console = console;
+    answering
 }
 
 /// The runs of a 200 answer to POST /close, read back through their serde form.

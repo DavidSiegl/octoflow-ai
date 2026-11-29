@@ -132,8 +132,8 @@ impl Setup {
     }
 
     /// Write the marker, an empty file, creating its directory when missing; one already there stays. It does not
-    /// check that the dialog's checks passed: that is the caller's to know (serve's post_checked says why). Errors:
-    /// the directory or the file cannot be made.
+    /// check that the dialog's checks passed: that is the caller's to know (serve's Endpoints::mark_checked says
+    /// why). Errors: the directory or the file cannot be made.
     pub fn mark(&self) -> Result<(), String> {
         let path = std::path::Path::new(&self.marker);
         if let Some(dir) = path.parent() {
