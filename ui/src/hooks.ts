@@ -168,3 +168,61 @@ export function focusRunButton(run: string): void {
   const buttons = document.querySelectorAll<HTMLButtonElement>("button[data-opens-run]");
   [...buttons].find((b) => b.dataset.opensRun === run)?.focus();
 }
+
+/** What a sweep of the project's runs gave: each run it looked at, the error that kept the server from sweeping, or
+ * null while it runs. */
+export type Sweep<Run> = { runs: Run[] } | { error: string } | null;
+
+/** How to ask the server for one kind of sweep, `close --all`'s or `forget --all`'s. */
+export interface SweepCalls<Run> {
+  /** The dry run: what the sweep would do with each run, changing nothing. */
+  preview(api: Api, project: Project): Promise<Run[]>;
+  /** The real sweep, of the runs previewed lists as the dry run gave them. */
+  apply(api: Api, project: Project, previewed: Run[]): Promise<Run[]>;
+}
+
+/** A sweep that is previewed, then applied on the user's word, as the clean-up and delete dialogs do. */
+export interface PreviewedSweep<Run> {
+  /** The dry run's sweep. */
+  preview: Sweep<Run>;
+  /** The real sweep: undefined until apply is called, then as Sweep says. */
+  applied: Sweep<Run> | undefined;
+  /** The runs of preview once it gave them; null before, and when it failed. */
+  previewed: Run[] | null;
+  /** Start the real sweep of previewed. Does nothing while previewed is null, or once the sweep started. */
+  apply(): void;
+}
+
+/** A sweep of project's runs by calls, previewed from the time the component mounts and applied on apply. The
+ * preview starts again when api, project or calls change, and the answer of one superseded or unmounted is dropped;
+ * calls should be a module constant, so that it does not change on each render. A failed call shows as its Sweep's
+ * error. */
+export function usePreviewedSweep<Run>(api: Api, project: Project, calls: SweepCalls<Run>): PreviewedSweep<Run> {
+  const [preview, setPreview] = useState<Sweep<Run>>(null);
+  const [applied, setApplied] = useState<Sweep<Run> | undefined>(undefined);
+  // True once apply started the real sweep; a ref, as a second click can come before the render that shows the first.
+  const started = useRef(false);
+  useEffect(() => {
+    let current = true;
+    calls.preview(api, project).then(
+      (swept) => current && setPreview({ runs: swept }),
+      (error: Error) => current && setPreview({ error: error.message }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [api, project, calls]);
+  const previewed = preview && "runs" in preview ? preview.runs : null;
+  const apply = () => {
+    if (previewed === null || started.current) {
+      return;
+    }
+    started.current = true;
+    setApplied(null);
+    calls.apply(api, project, previewed).then(
+      (swept) => setApplied({ runs: swept }),
+      (error: Error) => setApplied({ error: error.message }),
+    );
+  };
+  return { preview, applied, previewed, apply };
+}

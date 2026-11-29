@@ -7,6 +7,8 @@ use crate::constants::{EXIT_ERROR, HEARTBEAT_SECONDS};
 use crate::error::OrchestratorError;
 use crate::json::object;
 use crate::state::{run_dir, SavedRun};
+use serde::ser::SerializeStruct;
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 /// One run forget_all looked at, and what became of it.
@@ -25,6 +27,27 @@ pub enum Outcome {
     /// Its forget failed, and why; part of its directory may be gone. For a sweep but a dry run, also its state.json
     /// that could not be read at its turn, or is not a JSON object naming its run.
     Failed(String),
+}
+
+/// A RunForgotten as serve's POST /forget answers it (RunServer's doc comment): {"run", "outcome", "detail"}, outcome
+/// "forgotten", "not closed", "waiting for prune" (detail AWAITS_PRUNE), "skipped" (an unreadable run, the desktop
+/// app's, or one gone, detail why) or "failed" (detail the error); detail is empty for the others.
+impl Serialize for RunForgotten {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let (outcome, detail) = match &self.outcome {
+            Outcome::Forgotten => ("forgotten", ""),
+            Outcome::Left(Left::NotClosed) => ("not closed", ""),
+            Outcome::Left(Left::AwaitsPrune) => ("waiting for prune", AWAITS_PRUNE),
+            Outcome::Left(Left::Unreadable(why) | Left::AppRun(why)) => ("skipped", why.as_str()),
+            Outcome::Gone => ("skipped", "the overview shows no such run any more"),
+            Outcome::Failed(error) => ("failed", error.as_str()),
+        };
+        let mut run = to.serialize_struct("RunForgotten", 3)?;
+        run.serialize_field("run", &self.run_id)?;
+        run.serialize_field("outcome", outcome)?;
+        run.serialize_field("detail", detail)?;
+        run.end()
+    }
 }
 
 /// Why a closed run waits for prune, as forget and serve's POST /forget give it.

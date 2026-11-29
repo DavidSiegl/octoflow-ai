@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
 import type { Api, ClosedRun, Project } from "../api";
+import { type Sweep, type SweepCalls, usePreviewedSweep } from "../hooks";
 import type { RunEntry } from "../runs";
 import { Dialog } from "./Dialog";
 import { RunName } from "./RunName";
@@ -12,8 +12,11 @@ interface Props {
   onClose: () => void;
 }
 
-/** What a sweep gave: each run it looked at, the error that kept the server from sweeping, or null while it runs. */
-type Sweep = { runs: ClosedRun[] } | { error: string } | null;
+/** The dry run and the real sweep, through the server. */
+const CLOSE: SweepCalls<ClosedRun> = {
+  preview: (api, project) => api.previewClose(project),
+  apply: (api, project, previewed) => api.closeRuns(project, previewed),
+};
 
 /** The outcomes listed run by run; a run already closed is only counted. */
 type Listed = Exclude<ClosedRun["outcome"], "already closed">;
@@ -30,30 +33,7 @@ const WORDS: Record<Listed, { before: string; after: string; state: string }> = 
  * to close it offers no Clean up, and says why: nothing is left, or runs could not be looked at. The overview follows
  * the closed runs through its own event stream. */
 export function CleanUpDialog({ api, project, runs, onClose }: Props) {
-  const [preview, setPreview] = useState<Sweep>(null);
-  // The real sweep: undefined until Clean up is clicked, then as Sweep says.
-  const [closed, setClosed] = useState<Sweep | undefined>(undefined);
-  useEffect(() => {
-    let current = true;
-    api.previewClose(project).then(
-      (swept) => current && setPreview({ runs: swept }),
-      (error: Error) => current && setPreview({ error: error.message }),
-    );
-    return () => {
-      current = false;
-    };
-  }, [api, project]);
-  const previewed = preview && "runs" in preview ? preview.runs : null;
-  const close = () => {
-    if (previewed === null) {
-      return;
-    }
-    setClosed(null);
-    api.closeRuns(project, previewed).then(
-      (swept) => setClosed({ runs: swept }),
-      (error: Error) => setClosed({ error: error.message }),
-    );
-  };
+  const { preview, applied: closed, previewed, apply: close } = usePreviewedSweep(api, project, CLOSE);
   const toClose = previewed?.filter((r) => r.outcome === "closed").length ?? 0;
   const unread = previewed?.filter((r) => r.outcome === "failed").length ?? 0;
   return (
@@ -103,7 +83,7 @@ export function CleanUpDialog({ api, project, runs, onClose }: Props) {
 /** The runs of a sweep, each with its task, outcome as WORDS has it before closing (previewing, for a dry run) or
  * after, and detail, and the uncommitted changes that go with its worktree; the runs already closed as a count; the
  * sweep's error; or waiting while it runs. */
-function SweepList({ sweep, runs, previewing, waiting }: { sweep: Sweep; runs: Record<string, RunEntry>; previewing: boolean; waiting: string }) {
+function SweepList({ sweep, runs, previewing, waiting }: { sweep: Sweep<ClosedRun>; runs: Record<string, RunEntry>; previewing: boolean; waiting: string }) {
   if (sweep === null) {
     return <p className="loading">{waiting}</p>;
   }

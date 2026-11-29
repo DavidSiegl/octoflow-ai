@@ -4,6 +4,9 @@ use super::sweep::{Step, Sweep, Sweeper, Swept};
 use super::{record_in_state, refuse_app_run, Connected};
 use std::time::{Duration, Instant};
 
+use serde::de::Error as _;
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::json;
 
 use crate::agents::RunPlaces;
@@ -41,6 +44,51 @@ pub enum Outcome {
         /// empty when the worktree is still there, or the run had none to lose.
         discarded: Vec<String>,
     },
+}
+
+/// A RunClosed as serve's POST /close answers it (RunServer's doc comment): {"run", "outcome", "detail",
+/// "discarded"}, outcome "closed", "already closed", "skipped" or "failed", detail the Outcome's text, discarded empty
+/// for an outcome that has none.
+impl Serialize for RunClosed {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let (outcome, detail, discarded): (&str, &str, &[String]) = match &self.outcome {
+            Outcome::Closed { done, discarded } => ("closed", done, discarded),
+            Outcome::AlreadyClosed(closed) => ("already closed", closed, &[]),
+            Outcome::Skipped(why) => ("skipped", why, &[]),
+            Outcome::Failed { error, discarded } => ("failed", error, discarded),
+        };
+        let mut run = to.serialize_struct("RunClosed", 4)?;
+        run.serialize_field("run", &self.run_id)?;
+        run.serialize_field("outcome", outcome)?;
+        run.serialize_field("detail", detail)?;
+        run.serialize_field("discarded", discarded)?;
+        run.end()
+    }
+}
+
+/// A RunClosed read back from its serialized form, or from an item of a POST /close body, which gives a run of its
+/// dry run back without its outcome: a missing outcome is "closed". discarded must be there, and is dropped for an
+/// outcome that has none. Errors: a field is missing or not a string (discarded: a list of them), or outcome is none
+/// of the four.
+impl<'de> Deserialize<'de> for RunClosed {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            run: String,
+            outcome: Option<String>,
+            detail: String,
+            discarded: Vec<String>,
+        }
+        let Wire { run, outcome, detail, discarded } = Wire::deserialize(from)?;
+        let outcome = match outcome.as_deref().unwrap_or("closed") {
+            "closed" => Outcome::Closed { done: detail, discarded },
+            "already closed" => Outcome::AlreadyClosed(detail),
+            "skipped" => Outcome::Skipped(detail),
+            "failed" => Outcome::Failed { error: detail, discarded },
+            other => return Err(D::Error::custom(format!("no outcome {other:?}"))),
+        };
+        Ok(RunClosed { run_id: run, outcome })
+    }
 }
 
 /// What a dry run said closing a run would do and discard: its Plan::preview and Plan::discarded.
