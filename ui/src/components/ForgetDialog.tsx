@@ -116,8 +116,10 @@ function SweepList({ sweep, tasks, previewing, waiting }: { sweep: Sweep; tasks:
           return (
             <li key={r.run} data-run={r.run} data-state={state}>
               <span className="word">{word}</span>{" "}
-              <RunName id={r.run} task={tasks.get(r.run)} />
-              {r.detail && `: ${r.detail}`}
+              <span>
+                <RunName id={r.run} task={tasks.get(r.run)} />
+                {r.detail && `: ${r.detail}`}
+              </span>
             </li>
           );
         })}

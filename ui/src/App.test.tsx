@@ -874,6 +874,20 @@ describe("the setup dialog", () => {
     expect(setup.marked).toBe(1);
   });
 
+  it("writes the marker on Close during Check again when the round before passed, and has Set up wait for the checks", async () => {
+    const setup: FakeSetup = { checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } };
+    await openWith(setup);
+    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    await within(dialog).findByText("herdr 0.9.1", { exact: false });
+    setup.reportHeld = new Promise(() => {});
+    fireEvent.click(within(dialog).getByRole("button", { name: "Check again" }));
+    expect(within(dialog).getByText("Checking…")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Set up the quality gate" })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(setup.marked).toBe(1);
+  });
+
   it("writes the marker once for a double click on Close", async () => {
     const setup: FakeSetup = { checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } };
     await openWith(setup);
