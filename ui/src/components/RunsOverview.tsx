@@ -18,8 +18,8 @@ interface Props {
 }
 
 /** The project's runs, open or closed as showClosed says, under the headings runGroups gives them; a click on a run's
- * row selects its run. Each row is a button marked data-opens-run, which focusRunButton (hooks.ts) finds it by. With
- * the closed runs listed, a button deletes them. */
+ * row selects its run. Each row holds the run's button, marked data-opens-run, which focusRunButton (hooks.ts) finds
+ * it by. With the closed runs listed, a button deletes them. */
 export function RunsOverview({ runs, onSelect, showClosed, onShowClosed, onForget }: Props) {
   const closedCount = runs.filter((entry) => entry.record.closed).length;
   const groups = runGroups(runs, showClosed);
@@ -76,9 +76,9 @@ const GROUP_CLASSES: Record<RunGroupName, string> = {
 };
 
 /** One run: its state's dot, key and heartbeat age; its task; its progress and where it is: the question a blocked
- * run waits on, else its outcome. The key and task are the run's button, named by them alone, as the age ticks; its
- * pull request's link sits beside it, as a link cannot be inside a button, and a click on the link does not select
- * the run (OutsideLink). now is the clock, in milliseconds since the epoch. */
+ * run waits on, else its outcome. The dot, key, age and task are the run's button, named by the key and task alone,
+ * as the age ticks; its pull request's link sits beside it, as a link cannot be inside a button, and a click on the
+ * link does not select the run (OutsideLink). now is the clock, in milliseconds since the epoch. */
 function RunRow({ entry, now, onSelect }: { entry: RunEntry; now: number; onSelect: (run: string) => void }) {
   const { record } = entry;
   const age = heartbeatAge(entry, now);

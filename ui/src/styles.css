@@ -326,7 +326,7 @@ a {
   list-style: none;
 }
 
-/* A run: its button (key and task), where it is below that, and its pull request's link at the end of that line.
+/* A run: its button (dot, key, age and task), where it is below that, and its pull request's link at the end of that line.
  * minmax(0, …) lets the task's and the line's ellipses cut them rather than widen the row. */
 .run-row {
   display: grid;
