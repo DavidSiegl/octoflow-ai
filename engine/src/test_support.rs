@@ -423,7 +423,10 @@ pub fn helper_cases() -> Vec<HelperCase> {
             let (round, q) = b.split_once('-').unwrap();
             crate::pull_request::QualityFile { round: round.parse().unwrap(), quality_round: q.parse().unwrap(), text }
         });
-        let evidence = crate::pull_request::GateEvidence { last: quality, unjudged: state.quality_gate_disabled };
+        let evidence = crate::pull_request::GateEvidence {
+            last: quality,
+            unjudged: state.quality_gate == crate::state::QualityGate::TurnedOff,
+        };
         out.push(HelperCase { expected: case.clone(), state, spec, report, review, evidence, now });
     }
     out

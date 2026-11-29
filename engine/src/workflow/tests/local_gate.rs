@@ -8,6 +8,7 @@ use crate::host::{Exec, Scanned};
 use crate::local_gate;
 use crate::prompts::QUALITY_PASSED_NOTE;
 use crate::quality::{parse_gate, Leak, QUALITY_LEAK};
+use crate::state::QualityGate;
 
 /// Fixture::new with the local gate, playing runs.
 fn gated_locally(script: Script, runs: Vec<GateRun>) -> Fixture {
@@ -140,7 +141,7 @@ fn a_secret_in_the_snapshot_is_not_judged() {
 #[test]
 fn a_resume_in_a_round_without_its_quality_file_runs_the_gate_again() {
     let mut state = quality_state(1);
-    state.quality_job = Some("local".into());
+    state.quality_gate = QualityGate::local();
     let host = Rc::new(FakeHost::default());
     host.state().files.insert(state.build_path(1), "report 1".to_string());
     let f = Fixture::resume(host, state, vec![("review", vec![review_turn(1, APPROVE)])], &[], &[]).gated();

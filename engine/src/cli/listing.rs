@@ -9,12 +9,12 @@ use super::{resume_command, Connected};
 use crate::constants::APPROVE;
 use crate::error::OrchestratorError;
 use crate::handoff::parse_verdict;
-use crate::local_gate::LOCAL_GATE;
 use crate::pipeline::{workflow_shape, Pipeline, Step, QUALITY};
 use crate::runs::{Health, ThisMachine, STALE};
+use crate::state::LOCAL_GATE;
 use crate::state::{
-    find_run, judged_by_several, run_dir, AgentRecord, Backend, RunState, SavedRun, StepVerdict, TurnRecord, Turns,
-    NOTHING_TO_PUBLISH,
+    find_run, judged_by_several, run_dir, AgentRecord, Backend, QualityGate, RunState, SavedRun, StepVerdict,
+    TurnRecord, Turns, NOTHING_TO_PUBLISH,
 };
 use crate::summary::turn_lines;
 use serde::Serialize;
@@ -262,7 +262,7 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
 /// run_record's steps, of s's workflow p.
 fn step_refs(p: &Pipeline, s: &RunState) -> Vec<StepRef> {
     // A workflow has one gated step at most (Pipeline::uniqueness_problem), so any quality turn checked that step.
-    let gate_checks = s.has_quality_gate() || s.turns.iter().any(|t| t.step == QUALITY);
+    let gate_checks = s.quality_gate.is_on() || s.turns.iter().any(|t| t.step == QUALITY);
     let step = |st: &Step| StepRef {
         id: st.id.clone(),
         role: st.role.clone(),
@@ -407,20 +407,16 @@ pub fn print_runs(world: &Connected, runs: &[SavedRun], target: &[String]) {
 }
 
 /// The quality gate of the run s, as show prints it: its gate, the local one its resume gives a run a release before
-/// 0.72.0 started on a Jenkins job (cli::start::resumed_state), or that resume turned it off; None for a run that never
-/// had one.
+/// 0.72.0 started on a Jenkins job (cli::start::resumed_state), the Jenkins job a done one ran with, which keeps it, or
+/// that resume turned it off; None for a run that never had one.
 fn quality_gate_line(s: &RunState) -> Option<String> {
-    if s.quality_gate_disabled {
-        return Some("off (turned off by resume)".to_string());
+    match &s.quality_gate {
+        QualityGate::Never => None,
+        QualityGate::TurnedOff => Some("off (turned off by resume)".to_string()),
+        QualityGate::On(job) if job == LOCAL_GATE => Some(job.clone()),
+        QualityGate::On(job) if s.done() => Some(format!("Jenkins job {job} (removed in 0.72.0)")),
+        QualityGate::On(job) => Some(format!("{LOCAL_GATE} once resumed (Jenkins job {job}, removed in 0.72.0)")),
     }
-    if !s.has_quality_gate() {
-        return None;
-    }
-    let job = s.quality_job.as_deref()?;
-    if job == LOCAL_GATE {
-        return Some(job.to_string());
-    }
-    Some(format!("{LOCAL_GATE} once resumed (Jenkins job {job}, removed in 0.72.0)"))
 }
 
 /// Print one run of the project at cwd on world's standard output, by its id or its key run_ref: its list line and

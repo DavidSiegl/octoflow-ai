@@ -15,6 +15,7 @@ use crate::env::ConfigDir;
 use crate::paths::file_name;
 use crate::pipeline::Pipeline;
 use crate::prompts::load_prompts;
+use crate::state::QualityGate;
 use crate::test_support::{quick, TempDir};
 use crate::workflow::fixture::Outcome;
 use crate::workflow::step_prompt::RunView;
@@ -544,7 +545,7 @@ fn gate_runs_out_then_passes() {
 /// saved_run of the default workflow's three roles with the gate's job.
 fn gated_run(phase: &str, rnd: u32) -> RunState {
     let mut state = saved_run(phase, rnd, FULL);
-    state.quality_job = Some(crate::local_gate::LOCAL_GATE.to_string());
+    state.quality_gate = QualityGate::local();
     state
 }
 
@@ -557,7 +558,7 @@ fn a_human_paced_gated_step_hears_that_the_gate_follows_but_no_time_limit() {
     let roles = crate::test_support::roles(&[("impl", "Implementer"), ("review", "Reviewer")]);
     let pipeline = Pipeline::new("impl", roles, steps).unwrap();
     let mut state = new_run(&pipeline);
-    state.quality_job = Some(crate::local_gate::LOCAL_GATE.to_string());
+    state.quality_gate = QualityGate::local();
     let (prompt, _) = step_prompt_in(&pipeline, &state, &FakeHost::default(), "impl", 1);
     let report = format!("Implement {}; report to {D}/impl-1.md.", state.task);
     assert_eq!(prompt, format!("{report}\n\n{}", crate::prompts::QUALITY_FOLLOWS_NO_LIMIT_NOTE));

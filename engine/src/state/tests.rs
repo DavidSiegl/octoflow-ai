@@ -456,21 +456,48 @@ fn the_runs_paths() {
     assert_eq!(s.last_report_path(1), format!("{d}/build-1.md"));
     s.quality_round = 3;
     assert_eq!(s.last_report_path(1), format!("{d}/build-1-q2.md"));
-    assert!(!s.had_quality_gate());
-    s.quality_gate_disabled = true;
-    assert!(s.had_quality_gate());
-    s.quality_gate_disabled = false;
-    // An empty name is no gate, though its files may be there.
-    s.quality_job = Some(String::new());
-    assert!(!s.has_quality_gate() && s.had_quality_gate());
-    s.quality_job = Some("local".into());
-    assert!(s.has_quality_gate());
-    s.quality_job = None;
     s.worktree = Some("/proj/.octoflow-ai/worktrees/a1b2c3".into());
     assert_eq!(s.work_dir(), "/proj/.octoflow-ai/worktrees/a1b2c3");
     assert_eq!(s.prompts().unwrap(), Prompts::default());
     s.prompt_overrides.insert("LATER_NOTE".to_string(), "x".to_string());
     assert!(s.prompts().unwrap_err().0.contains("replaces prompt LATER_NOTE"));
+}
+
+#[test]
+fn each_saved_quality_gate_reads_as_its_value_and_writes_back_as_it_was() {
+    // (quality_job, quality_gate_disabled, the gate, is_on, ever_on), as releases since 0.72.0 write them
+    let cases = [
+        ("null", "false", QualityGate::Never, false, false),
+        ("\"local\"", "false", QualityGate::local(), true, true),
+        ("\"octoflow-quality\"", "false", QualityGate::On("octoflow-quality".into()), true, true),
+        ("null", "true", QualityGate::TurnedOff, false, true),
+    ];
+    for (job, disabled, gate, on, ever_on) in cases {
+        let text = saved_with(&[("quality_job", Some(job)), ("quality_gate_disabled", Some(disabled))]) + "\n";
+        let state = RunState::from_text(&text).unwrap();
+        assert_eq!(
+            (&state.quality_gate, state.quality_gate.is_on(), state.quality_gate.ever_on()),
+            (&gate, on, ever_on)
+        );
+        assert_eq!(state.to_text(), text, "{job} {disabled}");
+    }
+}
+
+#[test]
+fn a_hand_edited_quality_gate_reads_as_one_a_release_writes() {
+    let off = saved_with(&[("quality_gate_disabled", Some("true"))]) + "\n";
+    // (quality_job, quality_gate_disabled, the state.json it is written back as)
+    let cases = [
+        // A missing name is none, as for any Option.
+        (None, "false", saved_with(&[]) + "\n"),
+        // An empty name names no gate, though the run's quality files may be there, as for a gate turned off.
+        (Some("\"\""), "false", off.clone()),
+        (Some("\"local\""), "true", off),
+    ];
+    for (job, disabled, written) in cases {
+        let text = saved_with(&[("quality_job", job), ("quality_gate_disabled", Some(disabled))]);
+        assert_eq!(RunState::from_text(&text).unwrap().to_text(), written, "{job:?} {disabled}");
+    }
 }
 
 /// saved_with's state.json as the object it reads back as.

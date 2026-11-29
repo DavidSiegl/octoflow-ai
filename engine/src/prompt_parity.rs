@@ -84,7 +84,7 @@ fn made_of(text: &str, firsts: &[Vec<Piece>], others: &[Vec<Piece>]) -> bool {
 fn reports(s: &RunState, st: &Step, n: u32, files: &BTreeSet<String>) -> Vec<String> {
     let dir = s.dir();
     let mut out = vec![st.path(&dir, n, 0)];
-    while s.had_quality_gate() && st.quality_gated && files.contains(&st.path(&dir, n, out.len() as u32)) {
+    while s.quality_gate.ever_on() && st.quality_gated && files.contains(&st.path(&dir, n, out.len() as u32)) {
         out.push(st.path(&dir, n, out.len() as u32));
     }
     out

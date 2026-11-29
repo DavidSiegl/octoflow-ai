@@ -1135,6 +1135,11 @@ fn show_names_the_gate() {
             vec![("quality_job", Value::from(JOB))],
             Some(format!("quality    local once resumed (Jenkins job {JOB}, removed in 0.72.0)")),
         ),
+        // A done one, whose record keeps the gate it ran with, a resume only finishing its ending.
+        (
+            vec![("quality_job", Value::from(JOB)), ("phase", Value::from("done"))],
+            Some(format!("quality    Jenkins job {JOB} (removed in 0.72.0)")),
+        ),
         (vec![("quality_gate_disabled", Value::Bool(true))], Some("quality    off (turned off by resume)".to_string())),
         (vec![], None),
     ];

@@ -31,9 +31,9 @@ use crate::cli::{parse_args, resumed_state, run_workflow, Command, Connected, Ra
 use crate::constants::HEARTBEAT_SECONDS;
 use crate::env::ConfigDir;
 use crate::host::fake::FakeClock;
-use crate::local_gate::LOCAL_GATE;
 use crate::pipeline::{Pipeline, DONE};
 use crate::run_commands::RunCommands;
+use crate::state::QualityGate;
 use crate::workflow_file::find_workflow;
 
 /// The run's state.json, which every scenario's run writes.
@@ -111,7 +111,7 @@ impl World {
         };
         let mut state = new_run(&pipeline);
         state.pull_request = scenario.pull_request;
-        state.quality_job = scenario.gate.map(|_| LOCAL_GATE.to_string());
+        state.quality_gate = if scenario.gate.is_some() { QualityGate::local() } else { QualityGate::Never };
         let mut f = Fixture::on(Rc::new(FakeHost::default()), state, vec![]);
         if let Some(outcomes) = scenario.gate {
             f = f.gated();
