@@ -770,14 +770,8 @@ fn a_gated_run_of_two_rounds_records_its_turns_and_quality_rounds() {
 #[test]
 fn a_resumed_quality_round_is_recorded_once() {
     let mut state = quality_state(1);
-    let recorded: Object = object([
-        ("round", Value::from(1)),
-        ("quality_round", Value::from(1)),
-        ("gate", Value::from("OK")),
-        ("conditions", Value::Array(vec![])),
-        ("fingerprints_by_check", Value::Object(Object::new())),
-    ]);
-    state.quality_rounds = vec![recorded];
+    let recorded = r#"{"round": 1, "quality_round": 1, "gate": "OK", "conditions": [], "fingerprints_by_check": {}}"#;
+    state.quality_rounds = vec![crate::test_support::record(recorded)];
     let path = state.quality_path(1, 1);
     let f = Fixture::resume_gated(
         Rc::new(FakeHost::default()),

@@ -125,10 +125,9 @@ fn a_change_the_gate_was_turned_off_before_judging_is_said_to_be_unjudged() {
 #[test]
 fn a_quality_file_judged_again_replaces_its_round_s_record() {
     let mut state = quality_state(1);
-    let stale = serde_json::json!({
-        "round": 1, "quality_round": 1, "gate": "ERROR", "conditions": ["old"], "fingerprints_by_check": {}
-    });
-    state.quality_rounds.push(stale.as_object().cloned().unwrap());
+    let stale =
+        r#"{"round": 1, "quality_round": 1, "gate": "ERROR", "conditions": ["old"], "fingerprints_by_check": {}}"#;
+    state.quality_rounds.push(crate::test_support::record(stale));
     let f = resumed(state);
 
     assert_eq!(f.workflow(f.as_saved_gated()).run(), verdict(APPROVE));

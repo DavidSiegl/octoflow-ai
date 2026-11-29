@@ -3,10 +3,8 @@
 //! keeps the commands that act on a run off one that is driven.
 
 use crate::constants::{HEARTBEAT_SECONDS, STALE_SECONDS};
-use crate::json::ValueExt;
 use crate::state::{RunState, SavedRun};
 use crate::summary::format_age;
-use serde_json::Value;
 
 /// A run an orchestrator still drives, as far as its heartbeat tells: Health::Running's name.
 pub const RUNNING: &str = "running";
@@ -80,24 +78,21 @@ impl RunState {
     /// exited pid counts only once a beat is late too; a live pid proves nothing, since pids are reused, so the age
     /// still applies to it.
     pub fn health(&self, age: u64, machine: ThisMachine) -> Option<Health> {
-        let owner = self.owner.as_ref().filter(|o| !o.is_empty());
+        let owner = self.owner.as_ref();
         let driven = if self.done() { owner.is_some() } else { self.error.as_deref().is_none_or(str::is_empty) };
         if !driven {
             return None;
         }
-        let field = |key: &str| owner.and_then(|o| o.get(key)).map_or("unknown".to_string(), Value::text);
-        let pid = owner.and_then(|o| o.get("pid")).and_then(Value::as_i64);
-        let host = owner.and_then(|o| o.get("host")).and_then(Value::as_str);
-        let exited = host.zip(pid).is_some_and(|(host, pid)| machine.has_exited(host, pid));
-        if age > HEARTBEAT_SECONDS && exited {
-            return Some(Health::Stale(format!("orchestrator pid {} exited", field("pid"))));
+        let exited = owner.filter(|o| machine.has_exited(&o.host, i64::from(o.pid)));
+        if let Some(o) = exited.filter(|_| age > HEARTBEAT_SECONDS) {
+            return Some(Health::Stale(format!("orchestrator pid {} exited", o.pid)));
         }
         let beat = format_age(age as i64);
         if age > STALE_SECONDS {
             return Some(Health::Stale(format!("no heartbeat for {beat}")));
         }
-        if owner.is_some() {
-            return Some(Health::Running(format!("pid {} on {}, beat {beat} ago", field("pid"), field("host"))));
+        if let Some(owner) = owner {
+            return Some(Health::Running(format!("{owner}, beat {beat} ago")));
         }
         Some(Health::Running(format!("beat {beat} ago")))
     }

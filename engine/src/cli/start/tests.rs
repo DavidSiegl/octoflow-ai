@@ -17,7 +17,7 @@ use crate::json::object;
 use crate::json::Object;
 use crate::local_gate::LOCAL_GATE;
 use crate::state::Backend;
-use crate::test_support::{herdr_server, quick, read_saved, resumable, solo, TempDir};
+use crate::test_support::{herdr_server, owner, quick, read_saved, resumable, solo, TempDir};
 use crate::workflow::fixture::{quality_state, review_turn, saved_run, Fixture};
 use crate::workflow_file::{workflow_definition, workflow_toml};
 use serde_json::Value;
@@ -215,8 +215,7 @@ fn a_run_whose_closed_is_empty_is_resumed() {
 /// the state resumable_state gives, its pid_alive taking every pid for alive.
 fn force_resume(host: Rc<FakeHost>) -> Fixture {
     let mut saved = saved_run("review", 1, &["spec", "build", "review"]);
-    let owner = [("host", Value::from("here")), ("pid", Value::from(4242)), ("started_at", Value::from("x"))];
-    saved.owner = Some(object(owner));
+    saved.owner = Some(owner("here", 4242));
     host.state().files.insert(format!("{}/state.json", saved.dir()), saved.to_text());
     host.state().ages.insert(saved.run_id.clone(), 30);
     let runs = host.run_states("/proj").unwrap();
@@ -242,12 +241,7 @@ fn force_does_not_override_another_live_run() {
     let mut other = RunState::new(other_id, "another task", "/proj");
     other.phase = "build".into();
     other.round = 1;
-    let owner = [
-        ("host", Value::from("here")),
-        ("pid", Value::from(3_354_482)),
-        ("started_at", Value::from("2026-10-09T22:01:51+00:00")),
-    ];
-    other.owner = Some(object(owner));
+    other.owner = Some(owner("here", 3_354_482));
     let other_path = format!("{}/state.json", other.dir());
     host.state().files.insert(other_path.clone(), other.to_text());
     host.state().ages.insert(other_id.to_string(), 16);

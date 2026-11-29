@@ -7,14 +7,16 @@ use super::{Outcome, Workflow};
 use crate::constants::PROOF_COPIES_DIR;
 use crate::error::OrchestratorError;
 use crate::host::{checked, shlex_quote, RestoreError, DEFAULT_TIMEOUT, MISSING_FILE_STATUS};
+use crate::json::Object;
 use crate::paths::file_name;
 use crate::pipeline::Step;
 use crate::prompts::template::fill;
 use crate::prompts::{prompt_error, Prompt};
 use crate::proofs::{
-    proof_finding, proof_outcome, proof_output, proofs_section, ProofOutcome, ProofRun, PROOFS_HEADING,
-    PROOF_TAIL_LINES, REMOVE_TREE_SCRIPT,
+    proof_finding, proof_outcome, proof_output, proofs_section, ProofOutcome, PROOFS_HEADING, PROOF_TAIL_LINES,
+    REMOVE_TREE_SCRIPT,
 };
+use crate::state::ProofRun;
 
 /// Runs "$2" with sh in the directory "$1", under GNU timeout's limit of "$3" seconds where there is a timeout: it runs
 /// the proof in a process group of its own and kills all of it, so nothing a proof started goes on writing to the
@@ -40,7 +42,7 @@ impl Workflow<'_> {
     pub(super) fn judge_proofs(&mut self, step: &Step, n: u32, review: &str) -> Outcome<()> {
         let Some(command) = self.pipeline.proof_command().map(String::from) else { return Ok(()) };
         let mut records: Vec<ProofRun> =
-            self.view().proof_runs()?.into_iter().filter(|p| p.round == n && p.written == n).collect();
+            self.state.proofs.iter().filter(|p| p.round == n && p.written == n).cloned().collect();
         if records.is_empty() {
             let mut files: Vec<String> = self
                 .host
@@ -59,6 +61,7 @@ impl Workflow<'_> {
                     demonstrated,
                     said,
                     moved,
+                    unknown: Object::new(),
                 });
             }
             if records.is_empty() {
@@ -80,13 +83,15 @@ impl Workflow<'_> {
     /// once round n's reruns are recorded. Errors: as judge_proofs'.
     pub(super) fn rerun_proofs(&mut self, step: &Step, n: u32) -> Outcome<()> {
         let Some(command) = self.pipeline.proof_command().map(String::from) else { return Ok(()) };
-        if !self.view().reruns(n)?.is_empty() {
+        if !self.view().reruns(n).is_empty() {
             return Ok(());
         }
         let mut records = vec![];
-        for p in self.view().carried_proofs(n)? {
+        let carried: Vec<ProofRun> = self.view().carried_proofs(n).into_iter().cloned().collect();
+        for p in carried {
             let ProofOutcome { demonstrated, said, moved } = self.run_proof(&command, p.written, &p.file)?;
-            records.push(ProofRun { round: n, demonstrated, said, moved, ..p });
+            // The fields of p this engine does not know were of p's run, not of this one.
+            records.push(ProofRun { round: n, demonstrated, said, moved, unknown: Object::new(), ..p });
         }
         if records.is_empty() {
             return Ok(());
@@ -222,7 +227,7 @@ impl Workflow<'_> {
 
     /// Add records to RunState::proofs and save it; how many of them failed. Errors: saving fails.
     fn record_proof_runs(&mut self, records: &[ProofRun]) -> Outcome<usize> {
-        self.state.proofs.extend(records.iter().map(ProofRun::record));
+        self.state.proofs.extend_from_slice(records);
         self.save()?;
         Ok(records.iter().filter(|p| p.demonstrated).count())
     }
@@ -234,22 +239,19 @@ impl RunView<'_> {
     /// failed when last run, or that a rerun found erroring rather than passing. A proof whose first run, in the round
     /// that wrote it, errored is not carried: it never demonstrated its finding. Nor is one whose last run found its
     /// file gone (ProofRun::moved): the Builder moved it into the project, which ends its carrying.
-    fn carried_proofs(&self, n: u32) -> Result<Vec<ProofRun>, OrchestratorError> {
-        let mut latest: Vec<ProofRun> = vec![];
-        for p in self.proof_runs()?.into_iter().filter(|p| p.round < n) {
+    fn carried_proofs(&self, n: u32) -> Vec<&ProofRun> {
+        let mut latest: Vec<&ProofRun> = vec![];
+        for p in self.state.proofs.iter().filter(|p| p.round < n) {
             match latest.iter_mut().find(|q| (q.written, &q.file) == (p.written, &p.file)) {
                 Some(q) => *q = p,
                 None => latest.push(p),
             }
         }
-        Ok(latest
-            .into_iter()
-            .filter(|p| !p.moved && (p.demonstrated || (p.written < p.round && !p.passed())))
-            .collect())
+        latest.into_iter().filter(|p| !p.moved && (p.demonstrated || (p.written < p.round && !p.passed()))).collect()
     }
     /// The runs of the proofs carried into round n, run again before its proof step's turn.
-    fn reruns(&self, n: u32) -> Result<Vec<ProofRun>, OrchestratorError> {
-        Ok(self.proof_runs()?.into_iter().filter(|p| p.round == n && p.written < n).collect())
+    fn reruns(&self, n: u32) -> Vec<&ProofRun> {
+        self.state.proofs.iter().filter(|p| p.round == n && p.written < n).collect()
     }
     /// Where the proof of a run lies: in the proofs directory of the round that wrote it.
     fn proof_path(&self, proof: &ProofRun) -> String {
@@ -257,11 +259,11 @@ impl RunView<'_> {
     }
     /// What the proof step hears in round n of the proofs from earlier rounds run again before its turn:
     /// CARRIED_PROOFS_NOTE after a blank line; "" when none was. A proof found gone in round n (ProofRun::moved) is
-    /// listed as moved into the project, and only in round n, since carried_proofs carries it no further. Errors: a
-    /// saved run is malformed (ProofRun::read), or the prompt cannot be filled in.
+    /// listed as moved into the project, and only in round n, since carried_proofs carries it no further. Errors: the
+    /// prompt cannot be filled in.
     pub(super) fn carried_proofs_note(&self, n: u32) -> Result<String, OrchestratorError> {
         let Some(command) = self.pipeline.proof_command() else { return Ok(String::new()) };
-        let records = self.reruns(n)?;
+        let records = self.reruns(n);
         if records.is_empty() {
             return Ok(String::new());
         }
@@ -308,14 +310,10 @@ impl RunView<'_> {
         if !loops_here {
             return Ok(String::new());
         }
-        let failing: Vec<String> = self.carried_proofs(n)?.iter().map(|p| self.proof_path(p)).collect();
+        let failing: Vec<String> = self.carried_proofs(n).into_iter().map(|p| self.proof_path(p)).collect();
         if failing.is_empty() {
             return Ok(String::new());
         }
         Ok(format!("\n\n{}", self.prompts.fill(Prompt::ProofsNote, &[("proofs", &failing.join(", "))])?))
-    }
-    /// RunState::proofs, read. Errors: as ProofRun::read's.
-    fn proof_runs(&self) -> Result<Vec<ProofRun>, OrchestratorError> {
-        self.state.proofs.iter().map(ProofRun::read).collect()
     }
 }

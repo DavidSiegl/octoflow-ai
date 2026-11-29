@@ -10,11 +10,10 @@ use super::pull_request::rounds;
 use super::*;
 use crate::agents::LaunchedModel;
 use crate::constants::{METRICS_FILE, SUMMARY_FILE};
-use crate::json::object;
 use crate::pipeline::DEFAULT_WORKFLOW;
 use crate::pull_request::{provenance, GateEvidence};
 use crate::state::UnofferedModel;
-use crate::test_support::herdr_server;
+use crate::test_support::{herdr_server, owner};
 use crate::workflow::{Collaborators, Workflow};
 use crate::workflow_file::workflow_definition;
 
@@ -676,7 +675,7 @@ fn stopped_after_saving_done() -> RunState {
     let mut state = saved_run("done", 1, FULL);
     state.verdict = Some(APPROVE.into());
     state.pull_request = true;
-    state.owner = Some(object([("pid", Value::from(4242)), ("host", Value::from("gone"))]));
+    state.owner = Some(owner("gone", 4242));
     state.turns = vec![record("build", "build-1.md", Some(-100), Some(-50)).map()].into();
     state
 }
@@ -843,7 +842,7 @@ fn a_ctrl_c_while_a_released_run_s_file_is_written_still_saves_after_it() {
 #[test]
 fn a_released_run_taken_up_by_another_since_its_resume_read_it_is_not_saved_after_its_file() {
     let mut claimed = released();
-    claimed.owner = Some(object([("pid", Value::from(7)), ("host", Value::from("b"))]));
+    claimed.owner = Some(owner("b", 7));
     let f = released_on_disk(&claimed);
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     assert_eq!(f.host.state().writes, [path(&f, SUMMARY_FILE)]);

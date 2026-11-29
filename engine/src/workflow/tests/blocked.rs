@@ -580,7 +580,7 @@ fn killed_before_saving_the_block() {
 fn killed_between_saving_the_block_and_the_rename() {
     let host = killing_host(renaming_a_report);
     let (state, _) = kill(Rc::clone(&host), Also::Nowhere);
-    let block = state.blocked.clone().map(|b| Value::Object(b).to_string());
+    let block = state.blocked.as_ref().map(|b| serde_json::to_string(b).unwrap());
     assert_eq!(block.as_deref(), Some(r#"{"file":"build-1.md","question":"which database?","k":1}"#));
     assert!(host.state().files.contains_key(&build_1()));
     assert!(!host.state().files.contains_key(&blocked_1()));
@@ -591,8 +591,8 @@ fn killed_between_saving_the_block_and_the_rename() {
 fn killed_after_the_rename_before_the_prompt() {
     let host = killing_host(never);
     let (state, wait) = kill(Rc::clone(&host), Also::AtFocus);
-    let k = state.blocked.as_ref().and_then(|b| b.get("k").cloned());
-    assert_eq!((k, state.prompted.clone(), wait), (Some(Value::from(1)), None, vec![]));
+    let k = state.blocked.as_ref().map(|b| b.k);
+    assert_eq!((k, state.prompted.clone(), wait), (Some(1), None, vec![]));
     assert!(!host.state().files.contains_key(&build_1()));
     assert_eq!(resume_blocked(state, host, &["build"], &[]), [blocked_prompt(&build_1(), 1)]);
 }
@@ -601,8 +601,8 @@ fn killed_after_the_rename_before_the_prompt() {
 fn killed_waiting() -> (RunState, Rc<FakeHost>) {
     let host = killing_host(never);
     let (state, wait) = kill(Rc::clone(&host), Also::InWait);
-    let k = state.blocked.as_ref().and_then(|b| b.get("k").cloned());
-    let expected = (Some(Value::from(1)), Some("build-1.md".to_string()), vec![blocked_prompt(&build_1(), 1)]);
+    let k = state.blocked.as_ref().map(|b| b.k);
+    let expected = (Some(1), Some("build-1.md".to_string()), vec![blocked_prompt(&build_1(), 1)]);
     assert_eq!((k, state.prompted.clone(), wait), expected);
     (state, host)
 }
@@ -638,18 +638,4 @@ fn a_report_written_while_no_orchestrator_watched_ends_the_wait() {
     assert_eq!(prompts_to(&f, "build-a1b2c3"), 0);
     assert_eq!(blocked_files(&f.host), ["build-1.blocked-1.md"]);
     assert_eq!(wf.state().blocked, None);
-}
-
-/// A block record without its k, as only a state.json edited by hand has, stops the resume naming it.
-#[test]
-fn a_block_without_its_number_stops_the_resume() {
-    let mut state = saved_run("build", 1, &["spec", "build"]);
-    let Ok(Value::Object(block)) =
-        serde_json::from_str::<Value>(r#"{"file": "build-1.md", "question": "which database?"}"#)
-    else {
-        unreachable!()
-    };
-    state.blocked = Some(block);
-    let f = Fixture::resume(Rc::new(FakeHost::default()), state, vec![], &["build"], &[]);
-    assert_eq!(failure(f.workflow(f.as_saved()).run()), "the block saved in state.json has no k");
 }

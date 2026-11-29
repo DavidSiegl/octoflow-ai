@@ -35,7 +35,7 @@ impl RunView<'_> {
     /// (QUALITY_FOLLOWS_NO_LIMIT_NOTE when the turn has no deadline), then with BLOCKED_NOTE and WAITING_NOTE when
     /// the step can block.
     ///
-    /// Errors: a file cannot be read, a saved record is malformed, or a template cannot be filled in (prompt_error).
+    /// Errors: a file cannot be read, or a template cannot be filled in (prompt_error).
     pub(crate) fn step_prompt(&self, step: &Step, n: u32) -> Result<(String, Option<String>), OrchestratorError> {
         let (text, fresh) = self.as_worded(step, n)?;
         let mut notes = vec![];

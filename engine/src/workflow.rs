@@ -22,7 +22,7 @@ use crate::harness::{AgentSettings, Usage};
 use crate::host::{git_status, holds_nothing, Host, PushError, Scanned};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
-use crate::json::{object, Object, ValueExt};
+use crate::json::{Object, ValueExt};
 use crate::local_gate::{self, LOCAL_GATE};
 use crate::package_index::PackageIndexes;
 use crate::paths::file_name;
@@ -36,7 +36,7 @@ use crate::quality::parse_gate;
 use crate::run_commands::RunCommands;
 use crate::runs::{Health, ThisMachine};
 use crate::spec_file::SpecFile;
-use crate::state::{AgentStart, RunState, SavedRun};
+use crate::state::{AgentStart, Owner, RunState, SavedRun};
 use crate::summary::{run_metrics, run_summary, turn_tokens};
 use crate::timestamp::iso_utc;
 use crate::workflow_file::{run_pipeline, workflow_definition};
@@ -225,9 +225,8 @@ pub struct Workflow<'a> {
     spec: Option<SpecFile>,
     /// RunSettings::commands.
     commands: RunCommands,
-    /// This orchestrator as state.json's owner records it, {"host", "pid", "started_at"}: the run is this one's
-    /// while the saved owner equals it.
-    me: Object,
+    /// This orchestrator as state.json's owner records it: the run is this one's while the saved owner equals it.
+    me: Owner,
     /// When state.json was last written by this orchestrator, or a failed heartbeat last tried to, on the monotonic
     /// clock; 0 before.
     last_write: f64,
@@ -288,11 +287,12 @@ impl<'a> Workflow<'a> {
         state.pull_request = settings.pull_request;
         state.quality_job = settings.quality_gate_on.then(|| LOCAL_GATE.to_string());
         state.max_quality_rounds = settings.max_quality_rounds;
-        let me = object([
-            ("host", Value::from(with.machine.name())),
-            ("pid", Value::from(std::process::id())),
-            ("started_at", Value::from(iso_utc(with.clocks.wall().floor() as i64))),
-        ]);
+        let me = Owner {
+            host: with.machine.name().to_string(),
+            pid: std::process::id(),
+            started_at: iso_utc(with.clocks.wall().floor() as i64),
+            unknown: Object::new(),
+        };
         Ok(Workflow {
             host: with.host,
             agents: with.agents,
@@ -1470,7 +1470,10 @@ impl<'a> Workflow<'a> {
         let path = self.state_path();
         if let Some(saved) = self.host.read(&path)? {
             let owner = match serde_json::from_str::<Value>(&saved) {
-                Ok(Value::Object(saved)) => saved.get("owner").cloned().unwrap_or(Value::Null),
+                // An owner that does not read as one is no orchestrator's this engine knows, so not this one's.
+                Ok(Value::Object(mut saved)) => {
+                    saved.shift_remove("owner").and_then(|o| serde_json::from_value::<Owner>(o).ok())
+                }
                 Ok(other) => {
                     let kind = other.kind();
                     return Err(Stopped::Failed(OrchestratorError(format!(
@@ -1479,14 +1482,8 @@ impl<'a> Workflow<'a> {
                 }
                 Err(e) => return Err(Stopped::Failed(OrchestratorError(format!("corrupt {path}: {e}")))),
             };
-            if owner != Value::Object(self.me.clone()) {
-                let who = match &owner {
-                    o if o.is_set() => {
-                        let field = |key: &str| o.get(key).map_or("unknown".to_string(), Value::text);
-                        format!("pid {} on {}", field("pid"), field("host"))
-                    }
-                    _ => "another orchestrator".to_string(),
-                };
+            if owner.as_ref() != Some(&self.me) {
+                let who = owner.map_or("another orchestrator".to_string(), |o| o.to_string());
                 return Err(Stopped::TakenOver(OrchestratorError(format!(
                     "run {} was taken over by {who}; stopping without saving",
                     self.state.run_id

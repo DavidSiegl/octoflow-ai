@@ -431,7 +431,8 @@ pub fn helper_cases() -> Vec<HelperCase> {
 
 /// text, a recording's state.json, with each "<time>" string in it a time as
 /// crate::timestamp::iso_utc writes it, the first at epoch (Unix seconds) and each a minute after the one before, and
-/// each "<seconds>" string a count, 5 and then 7 more each time.
+/// each "<seconds>" string a count, 5 and then 7 more each time, and each pid placeholder (octoflow-e2e's normalize.rs),
+/// "<pid:N>", the number N, "<pid:?>" 0, as an owner's pid must be a number.
 pub fn denormalized(text: &str, epoch: i64) -> String {
     use serde_json::Value;
     let mut out = String::new();
@@ -447,6 +448,9 @@ pub fn denormalized(text: &str, epoch: i64) -> String {
         } else if let Some(after) = rest.strip_prefix("\"<seconds>\"") {
             out.push_str(&counts.to_string());
             counts += 7;
+            rest = after;
+        } else if let Some((pid, after)) = rest.strip_prefix("\"<pid:").and_then(|r| r.split_once(">\"")) {
+            out.push_str(if pid == "?" { "0" } else { pid });
             rest = after;
         } else {
             out.push('"');
@@ -493,12 +497,16 @@ add a rate limiter
 - Round 1: review APPROVE
 ";
 
-/// The JSON object text holds, as a saved record reads; panics on text that is not one.
-pub fn object(text: &str) -> Object {
-    match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(serde_json::Value::Object(map)) => map,
-        other => panic!("not a JSON object: {other:?}"),
-    }
+/// The record text holds, of any type a RunState field saves, as state.json reads it; panics on text that does not
+/// read as one.
+pub fn record<T: serde::de::DeserializeOwned>(text: &str) -> T {
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("not a saved record ({e}): {text}"))
+}
+
+/// The orchestrator of pid on host as a run's owner (RunState::owner), which took it at 2026-09-30T07:00:00+00:00.
+pub fn owner(host: &str, pid: u32) -> crate::state::Owner {
+    let (host, started_at) = (host.to_string(), "2026-09-30T07:00:00+00:00".to_string());
+    crate::state::Owner { host, pid, started_at, unknown: Object::new() }
 }
 
 /// The run whose state.json, written age seconds ago, holds saved, in /proj's run directory named by its run_id, or

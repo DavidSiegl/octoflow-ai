@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use crate::cli::fixture::Cli;
 use crate::cli::Target;
 use crate::constants::{BRANCH_PREFIX, EXIT_ERROR, HEARTBEAT_SECONDS, RUNS_DIR};
-use crate::json::object;
 use crate::state::RunState;
+use crate::test_support::owner;
 
 const CLOSED: &str = "20261001-120000-a1b2c3";
 const FINISHED: &str = "20261001-120100-d4e5f6";
@@ -192,11 +192,7 @@ fn a_live_run_is_refused_and_left() {
     let mut cli = cli();
     cli.f.pid_alive = Box::new(|pid| pid == 4242);
     add_with(&cli, RUNNING, None, false, |s| {
-        s.owner = Some(object([
-            ("host", Value::from("here")),
-            ("pid", Value::from(4242)),
-            ("started_at", Value::from("2026-10-01T12:02:00+00:00")),
-        ]));
+        s.owner = Some(owner("here", 4242));
     });
     assert!(run(&cli, &["list"]).1.contains("running: pid 4242 on here"));
     let e = cli.error(&["forget", "--cwd", "/proj", RUNNING]);

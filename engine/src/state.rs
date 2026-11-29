@@ -29,9 +29,9 @@ pub const NOTHING_TO_PUBLISH: &str = "none: nothing tracked changed since the ba
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
-/// release lacks, and nothing_to_publish, saved only when true; a missing Option is None. The records a field holds as
-/// JSON are kept as they were read, key order included; the agent and turn records are typed (AgentRecord,
-/// TurnRecord).
+/// release lacks, and nothing_to_publish, saved only when true; a missing Option is None. Every record a field holds is
+/// typed (AgentRecord, TurnRecord, Owner, ...), and keeps the keys it does not know, so a record a later release wrote
+/// is written back as it was read; one that does not read as its type makes the whole state unreadable (from_saved).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     pub run_id: String,
@@ -110,8 +110,8 @@ pub struct RunState {
     /// resume neither grants a second retry nor sends the step's own prompt in place of the retry prompt.
     pub retried: Vec<String>,
     pub retrying: Option<String>,
-    /// The orchestrator process driving the run, {"host", "pid", "started_at"}; None while none does.
-    pub owner: Option<Object>,
+    /// The orchestrator process driving the run; None while none does.
+    pub owner: Option<Owner>,
     pub heartbeat_at: Option<String>,
     /// The quality gate's name, LOCAL_GATE (crate::local_gate), for a run with the gate; None for a run without it. A
     /// release before 0.72.0 also saved a Jenkins job's name here, which a resume replaces (cli::start::resumed_state).
@@ -157,30 +157,21 @@ pub struct RunState {
     /// One record per handoff file, in the order the turns started (Workflow::turn_record). A turn's record opens
     /// when its prompt is delivered, or a quality analysis starts, and closes when its file is found.
     pub turns: Turns,
-    /// One record per quality round judged, in order: {"round", "quality_round", "gate", "conditions",
-    /// "fingerprints_by_check"}, the last two the round's GateFailures, as read_report reads them from its build's
-    /// quality.json, or gate_failures from its quality file where there is none (Workflow::quality), with the
-    /// orchestrator's checks' added. Fingerprints, never the findings' text, so that state.json stays far smaller
-    /// than the quality files, though a round records one fingerprint per failing finding, without their limit.
-    pub quality_rounds: Vec<Object>,
-    /// The BLOCKED report the current turn waits on the human for, {"file", "question", "k"}: file is the handoff
-    /// file's basename, and the report was moved to its k-th blocked name (Workflow::blocked_path). None otherwise.
-    pub blocked: Option<Object>,
+    /// One record per quality round judged, in order.
+    pub quality_rounds: Vec<QualityRound>,
+    /// The BLOCKED report the current turn waits on the human for; None otherwise.
+    pub blocked: Option<Blocked>,
     /// Per locking step (Step::locks), by id: the paths its last turn locked, as Host::lock gives them. Their locked
     /// versions are in the commit at lock_ref(step id).
     pub locked: IndexMap<String, Vec<String>>,
-    /// One record per editing turn that changed locked files, {"round", "file", "paths"}, in the order of the turns:
-    /// file is the basename of the diff of what the turn changed in them, in the run directory, and paths are the
-    /// files, by the id of the step that locked them. The files were restored once the record was saved.
-    pub restored: Vec<Object>,
+    /// One record per editing turn that changed locked files, in the order of the turns. The files were restored once
+    /// the record was saved.
+    pub restored: Vec<Restored>,
     /// One record per run of a proof the proof step (Pipeline::proof_step) wrote with a review that requested
-    /// changes, {"round", "written", "file", "finding", "demonstrated", "said"} and "moved" when true
-    /// (ProofRun::moved), in the order they ran: round is the round it ran in, written the round whose proof step wrote
-    /// it, file its basename in proofs_dir(written), finding the first number in that name, demonstrated whether it
-    /// failed against the change, and said how it exited and the last PROOF_TAIL_LINES lines it printed. A proof first
-    /// runs in the round that wrote it (Workflow::judge_proofs), then again in every later round until it does not fail
-    /// or its file is gone (Workflow::rerun_proofs, Workflow::carried_proofs).
-    pub proofs: Vec<Object>,
+    /// changes, in the order they ran. A proof first runs in the round that wrote it (Workflow::judge_proofs), then
+    /// again in every later round until it does not fail or its file is gone (Workflow::rerun_proofs,
+    /// Workflow::carried_proofs).
+    pub proofs: Vec<ProofRun>,
     /// The fields of a state.json that this engine does not know, as they were read, in their order, so that a state
     /// a later release of the same format wrote keeps them through a save. to_json writes them, never over a field of
     /// the state's own.
@@ -406,6 +397,111 @@ pub struct StandingWait {
     pub on: String,
     /// When the wait was first found standing, as iso_utc writes it.
     pub since: String,
+}
+
+/// The orchestrator process driving a run (RunState::owner). Saved as {"host", "pid", "started_at"}, then the fields
+/// this engine does not know. Displays as list, serve and a taken-over run's error name it: "pid 4242 on box".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owner {
+    /// The name of the machine it runs on (ThisMachine::name); names can collide.
+    pub host: String,
+    /// Its process id on host.
+    pub pid: u32,
+    /// When it took the run, as iso_utc writes it.
+    pub started_at: String,
+    /// The fields of the record this engine does not know, as read, written after its own.
+    #[serde(flatten)]
+    pub unknown: Object,
+}
+
+impl std::fmt::Display for Owner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "pid {} on {}", self.pid, self.host)
+    }
+}
+
+/// What failed one quality round (RunState::quality_rounds), as Workflow::quality records it once the round is
+/// judged. Saved with these fields in this order, then the fields this engine does not know.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualityRound {
+    /// The run's review round it was in.
+    pub round: u32,
+    /// Its number within that round, from 1.
+    pub quality_round: u32,
+    /// The gate word its quality file's GATE line holds.
+    pub gate: String,
+    /// GateFailures::conditions of the round: as read_report reads them from its build's quality.json, or
+    /// gate_failures from its quality file where there is none, with the orchestrator's checks' added.
+    pub conditions: Vec<String>,
+    /// GateFailures::fingerprints of the round, from the same source. Fingerprints, never the findings' text, so that
+    /// state.json stays far smaller than the quality files, though a round records one fingerprint per failing
+    /// finding, without their limit.
+    pub fingerprints_by_check: IndexMap<String, Vec<String>>,
+    /// The fields of the record this engine does not know, as read, written after its own.
+    #[serde(flatten)]
+    pub unknown: Object,
+}
+
+/// A BLOCKED report a turn waits on the human for (RunState::blocked). Saved as {"file", "question", "k"}, then the
+/// fields this engine does not know.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Blocked {
+    /// The basename of the handoff file whose turn blocked.
+    pub file: String,
+    /// The question the report asks, as its BLOCKED line words it.
+    pub question: String,
+    /// How many times the turn has blocked, from 1: the report was moved to its k-th blocked name
+    /// (Workflow::blocked_path).
+    pub k: u32,
+    /// The fields of the record this engine does not know, as read, written after its own.
+    #[serde(flatten)]
+    pub unknown: Object,
+}
+
+/// What one editing turn changed in other steps' locked files (RunState::restored). Saved as {"round", "file",
+/// "paths"}, then the fields this engine does not know.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Restored {
+    /// The round of the turn.
+    pub round: u32,
+    /// The basename of the diff of those changes, in the run directory.
+    pub file: String,
+    /// The paths the turn changed, relative to the repository's top level, by the id of the step that locked them, in
+    /// the order of RunState::locked.
+    pub paths: IndexMap<String, Vec<String>>,
+    /// The fields of the record this engine does not know, as read, written after its own.
+    #[serde(flatten)]
+    pub unknown: Object,
+}
+
+/// One run of a proof (RunState::proofs). Saved as {"round", "written", "file", "finding", "demonstrated", "said"},
+/// "moved" only when true, then the fields this engine does not know.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofRun {
+    /// The round it ran in.
+    pub round: u32,
+    /// The round whose proof step wrote the proof; equal to round for the proof's first run.
+    pub written: u32,
+    /// The proof's basename in RunState::proofs_dir(written).
+    pub file: String,
+    /// The finding it is for, the first number in its name (crate::proofs::proof_finding); None, saved as null, for a
+    /// name without one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub finding: Option<u64>,
+    /// Whether it failed against the change, which demonstrates its finding.
+    pub demonstrated: bool,
+    /// How it exited (crate::proofs::proof_outcome) and, a line each below that, the last PROOF_TAIL_LINES lines it
+    /// printed; or why it did not run.
+    pub said: String,
+    /// True means its file was gone from its directory when a rerun came to it, which is taken as the Builder having
+    /// moved it into the project (PROOFS_NOTE): it was not run, and is carried no further. Saved only when true, so
+    /// that a release before v0.58.4, which did not know it, reads the record, taking it for an erroring proof; a
+    /// record without it is false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
+    /// The fields of the record this engine does not know, as read, written after its own.
+    #[serde(flatten)]
+    pub unknown: Object,
 }
 
 /// The run's ledger of turns (RunState::turns): its records in the order the turns started, at most one under way

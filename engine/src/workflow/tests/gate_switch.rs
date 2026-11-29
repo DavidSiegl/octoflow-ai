@@ -9,10 +9,11 @@ use std::cell::RefCell;
 use super::*;
 use crate::constants::{DEFAULT_MAX_QUALITY_ROUNDS, FINISHED};
 use crate::host::Exec;
-use crate::json::object;
+use crate::json::Object;
 use crate::local_gate::LOCAL_GATE;
 use crate::pipeline::{Pipeline, Step, DEFAULT_WORKFLOW, PUBLISH, QUALITY};
 use crate::prompts::{QUALITY_OFF_NOTE, QUALITY_PASSED_NOTE, QUALITY_STUCK_NOTE, QUALITY_UNRESOLVED_NOTE};
+use crate::state::Blocked;
 use crate::workflow::{turn_quality_gate_off, turn_quality_gate_on};
 
 /// The branch of pr_run's change.
@@ -212,8 +213,8 @@ fn on_with_the_reviewer_retried_or_blocked_gates_the_next_builder_turn() {
     let mut retried = pr_run("review", 1);
     retried.retrying = Some("review-1.md".into());
     let mut blocked = pr_run("review", 1);
-    let question = [("file", Value::from("review-1.md")), ("question", "which?".into()), ("k", 1.into())];
-    blocked.blocked = Some(object(question));
+    let (file, question) = ("review-1.md".to_string(), "which?".to_string());
+    blocked.blocked = Some(Blocked { file, question, k: 1, unknown: Object::new() });
     for (name, mut state) in [("retried", retried), ("blocked", blocked)] {
         turn_on(&mut state, &pr_host()).expect("the gate turns on");
         assert_eq!(

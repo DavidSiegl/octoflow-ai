@@ -1,10 +1,8 @@
-//! The proof step's proofs (Pipeline::proof_step, Pipeline::proof_command): the records of their runs
-//! (RunState::proofs) and the section of a review that says what they showed.
+//! The proof step's proofs (Pipeline::proof_step, Pipeline::proof_command): what the records of their runs
+//! (RunState::proofs, crate::state::ProofRun) say, and the section of a review that says what they showed.
 
 use crate::constants::PROOF_COPIES_DIR;
-use crate::error::OrchestratorError;
-use crate::json::{object, Object};
-use serde_json::Value;
+use crate::state::ProofRun;
 
 /// The heading of the section Workflow::judge_proofs appends to a review, which a Reviewer's own section is unlikely
 /// to take.
@@ -30,28 +28,6 @@ pub fn proof_finding(file: &str) -> Option<u64> {
     Some(n)
 }
 
-/// One run of a proof, as a RunState::proofs record holds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProofRun {
-    /// The round it ran in.
-    pub round: u32,
-    /// The round whose proof step wrote the proof; equal to round for the proof's first run.
-    pub written: u32,
-    /// The proof's basename in RunState::proofs_dir(written).
-    pub file: String,
-    /// The finding it is for, the first number in its name (proof_finding); None for a name without one.
-    pub finding: Option<u64>,
-    /// Whether it failed against the change, which demonstrates its finding.
-    pub demonstrated: bool,
-    /// How it exited (proof_outcome) and, a line each below that, the last PROOF_TAIL_LINES lines it printed; or why it
-    /// did not run.
-    pub said: String,
-    /// True means its file was gone from its directory when a rerun came to it, which is taken as the Builder having
-    /// moved it into the project (PROOFS_NOTE): it was not run, and is carried no further. A record saved without the
-    /// field, as every one was before v0.58.4, is false.
-    pub moved: bool,
-}
-
 /// What one run of a proof found, before it is recorded as a ProofRun.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProofOutcome {
@@ -64,64 +40,6 @@ pub struct ProofOutcome {
 }
 
 impl ProofRun {
-    /// The run record holds; one without moved is not moved (ProofRun::record).
-    ///
-    /// Errors: a field missing or of another type than the engines write, as no released engine's state.json has
-    /// (every record a format-2 state.json holds has each field, moved only when true).
-    pub fn read(record: &Object) -> Result<ProofRun, OrchestratorError> {
-        let field = |key: &str| {
-            record.get(key).ok_or_else(|| OrchestratorError(format!("a proof run saved in state.json has no {key}")))
-        };
-        let invalid = |key: &str, value: &Value, what: &str| {
-            OrchestratorError(format!("a proof run saved in state.json has {key} {}, not {what}", value))
-        };
-        let round_of = |key: &str| {
-            let value = field(key)?;
-            value.as_i64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| invalid(key, value, "a round"))
-        };
-        let text_of = |key: &str| {
-            let value = field(key)?;
-            value.as_str().map(String::from).ok_or_else(|| invalid(key, value, "a string"))
-        };
-        let (round, written) = (round_of("round")?, round_of("written")?);
-        let finding = match field("finding")? {
-            Value::Null => None,
-            value => Some(
-                value
-                    .as_i64()
-                    .and_then(|n| u64::try_from(n).ok())
-                    .ok_or_else(|| invalid("finding", value, "a number"))?,
-            ),
-        };
-        let demonstrated = field("demonstrated")?;
-        let demonstrated =
-            demonstrated.as_bool().ok_or_else(|| invalid("demonstrated", demonstrated, "true or false"))?;
-        let moved = match record.get("moved") {
-            None => false,
-            Some(flag) => flag.as_bool().ok_or_else(|| invalid("moved", flag, "true or false"))?,
-        };
-        Ok(ProofRun { round, written, file: text_of("file")?, finding, demonstrated, said: text_of("said")?, moved })
-    }
-
-    /// The run as a RunState::proofs record.
-    ///
-    /// moved is written only when true, so a record of a proof that is not moved is as a release without the field
-    /// writes it, and such a release reads one that is moved, taking it for an erroring proof.
-    pub fn record(&self) -> Object {
-        let mut record = object([
-            ("round", Value::from(self.round)),
-            ("written", Value::from(self.written)),
-            ("file", Value::from(self.file.as_str())),
-            ("finding", Value::from(self.finding)),
-            ("demonstrated", Value::Bool(self.demonstrated)),
-            ("said", Value::from(self.said.as_str())),
-        ]);
-        if self.moved {
-            record.insert("moved".to_string(), Value::Bool(true));
-        }
-        record
-    }
-
     /// Whether the run passed: exited 0, neither failing nor erroring.
     pub fn passed(&self) -> bool {
         proof_outcome(&self.said) == "it passes"
