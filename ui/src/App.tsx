@@ -12,7 +12,7 @@ import { RunsOverview } from "./components/RunsOverview";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { SetupDialog } from "./components/SetupDialog";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
-import { focusOnShow, focusRunButton, useMediaQuery, useRunStream } from "./hooks";
+import { focusOnShow, focusRunButton, runButton, useMediaQuery, useRunStream } from "./hooks";
 import { runsNewestFirst } from "./runs";
 import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
 
@@ -233,16 +233,14 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
     newRun.current = button;
     focusOnShow(button);
   }, []);
-  // Beside the list, a run the stream drops (deleted) leaves the pane empty, and the focus, if it went with the
-  // detail, goes to the list's New run….
+  // Beside the list, the pane's content changes under the focus as a run shows there or goes (deleted, or another
+  // selected that is not listed yet); focus that went with it goes to the shown run's button in the list, or with none
+  // shown to the list's New run….
   const shownRun = entry?.record.id;
-  const lastShown = useRef(shownRun);
   useEffect(() => {
-    if (split && lastShown.current !== undefined && shownRun === undefined) {
-      setSelected(null);
-      focusOnShow(newRun.current);
+    if (split) {
+      focusOnShow(shownRun ? runButton(shownRun) : newRun.current);
     }
-    lastShown.current = shownRun;
   }, [split, shownRun]);
   const disabled = state.problem !== null;
   const waiting = selected !== null && selected === started && !entry && (
@@ -284,28 +282,26 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
       {formOpen && <RunForm api={api} project={project} onStarted={openStarted} onClose={() => setFormOpen(false)} />}
       {cleaningUp && <CleanUpDialog api={api} project={project} runs={state.runs} onClose={() => setCleaningUp(false)} />}
       {forgetting && <ForgetDialog api={api} project={project} runs={state.runs} onClose={() => setForgetting(false)} />}
-      {split ? (
-        <div className="split">
-          <div className="run-column">{list}</div>
+      {/* One tree for both layouts, the list and the pane each in a place of its own, so that crossing 1000 px keeps
+       * the run detail mounted, its tab, file and draft with it. */}
+      <div className={split ? "split" : undefined}>
+        {(split || !entry) && <div className="run-column">{list}</div>}
+        {(split || entry) && (
           <div className="run-pane">
             {entry ? (
-              <RunDetail key={entry.record.id} api={api} project={project} entry={entry} />
+              <RunDetail
+                key={entry.record.id}
+                api={api}
+                project={project}
+                entry={entry}
+                onClose={split ? undefined : () => closeDetail(entry.record.id)}
+              />
             ) : (
               <NoRunChosen disabled={disabled} onNewRun={() => setFormOpen(true)} waiting={waiting} />
             )}
           </div>
-        </div>
-      ) : entry ? (
-        <RunDetail
-          key={entry.record.id}
-          api={api}
-          project={project}
-          entry={entry}
-          onClose={() => closeDetail(entry.record.id)}
-        />
-      ) : (
-        list
-      )}
+        )}
+      </div>
     </>
   );
 }

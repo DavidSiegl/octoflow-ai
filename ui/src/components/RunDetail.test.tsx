@@ -116,12 +116,12 @@ describe("the run detail", () => {
     expect(nowLine()).toBe("build · claude · running 31s");
     expect(renders).toEqual(before);
 
-    // The agent's conversation shows only under the Agents tab.
+    // Both tabs' panels are mounted, the conversation too; with the Agents tab chosen it is the one shown.
+    expect(renders.conversation).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("tab", { name: "Agents · 1" }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(renders.conversation).toBeGreaterThan(before.conversation);
     const onAgents = { ...renders };
     await tick();
     expect(screen.getByText(/beat 3s ago/)).toBeInTheDocument();

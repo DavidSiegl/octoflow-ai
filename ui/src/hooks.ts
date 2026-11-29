@@ -180,11 +180,17 @@ export function focusOnShow(element: HTMLElement | null): void {
   }
 }
 
-/** Focus the button that opens run in the overview's list (RunsOverview's, marked data-opens-run), while the list is
- * drawn and shows the run; else leave the focus be. */
+/** Focus the button that opens run in the overview's list, while the list is drawn and shows the run; else leave the
+ * focus be. */
 export function focusRunButton(run: string): void {
+  runButton(run)?.focus();
+}
+
+/** The button that opens run in the overview's list (RunsOverview's, marked data-opens-run); null while the list is
+ * not drawn or does not show the run. */
+export function runButton(run: string): HTMLButtonElement | null {
   const buttons = document.querySelectorAll<HTMLButtonElement>("button[data-opens-run]");
-  [...buttons].find((b) => b.dataset.opensRun === run)?.focus();
+  return [...buttons].find((b) => b.dataset.opensRun === run) ?? null;
 }
 
 /** What a sweep of the project's runs gave: each run it looked at, the error that kept the server from sweeping, or

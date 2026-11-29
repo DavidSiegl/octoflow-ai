@@ -850,11 +850,14 @@ ol.progress {
   border-color: var(--accent);
 }
 
-/* The run's id, beside ‹ Runs; not the headings of a handoff file shown below. */
+/* The run's key, beside ‹ Runs where there is one; not the headings of a handoff file shown below. */
 .detail header h2 {
   display: inline;
-  margin-left: 12px;
   font-family: ui-monospace, monospace;
+}
+
+.detail header button + h2 {
+  margin-left: 12px;
 }
 
 .files-and-file {

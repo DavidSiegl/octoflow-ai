@@ -45,14 +45,20 @@ export function AgentPanes({ api, project, record }: Props) {
   return (
     // The section names the agents; the tablist inside it, named again, would be heard twice.
     <section className="agents" aria-label="agents">
-      <Tabs tabs={tabs} chosen={shown.role} onChoose={setChosen}>
-        {/* Keyed by the agent, so another one starts from nothing read and nothing typed. */}
-        {record.backend === "acp" ? (
-          <Conversation key={shown.name} api={api} project={project} record={record} role={shown.role} />
-        ) : (
-          <AgentPane key={shown.name} api={api} project={project} record={record} agent={shown} />
-        )}
-      </Tabs>
+      {/* Only the shown agent's panel holds its pane, so that only it is read; keyed by the agent, so another one
+       * starts from nothing read and nothing typed. */}
+      <Tabs
+        tabs={tabs}
+        chosen={shown.role}
+        onChoose={setChosen}
+        panel={(role) =>
+          role !== shown.role ? null : record.backend === "acp" ? (
+            <Conversation key={shown.name} api={api} project={project} record={record} role={shown.role} />
+          ) : (
+            <AgentPane key={shown.name} api={api} project={project} record={record} agent={shown} />
+          )
+        }
+      />
     </section>
   );
 }

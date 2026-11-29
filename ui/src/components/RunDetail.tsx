@@ -75,6 +75,7 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
         )}
       </header>
       <RunMap record={record} />
+      {/* Both tabs' panels stay mounted, so going to the files and back keeps the agent chosen and a reply typed. */}
       <Tabs
         tabs={[
           { key: "files", label: `Handoff files · ${handoffs.length}` },
@@ -82,28 +83,29 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
         ]}
         chosen={tab}
         onChoose={setTab}
-      >
-        {tab === "files" ? (
-          <div className="files-and-file">
-            <div className="file-lists">
-              {handoffs.length > 0 && list("handoff files", handoffs)}
-              {others.length > 0 && (
-                <details className="run-files">
-                  <summary>The orchestrator's files ({others.length})</summary>
-                  {list("the orchestrator's files", others)}
-                </details>
+        panel={(key) =>
+          key === "agents" ? (
+            <AgentPanes api={api} project={project} record={record} />
+          ) : (
+            <div className="files-and-file">
+              <div className="file-lists">
+                {handoffs.length > 0 && list("handoff files", handoffs)}
+                {others.length > 0 && (
+                  <details className="run-files">
+                    <summary>The orchestrator's files ({others.length})</summary>
+                    {list("the orchestrator's files", others)}
+                  </details>
+                )}
+              </div>
+              {file ? (
+                <RunFileView api={api} project={project} run={record.id} file={file} />
+              ) : (
+                <p className="empty">{files ? "No handoff file yet." : "Loading…"}</p>
               )}
             </div>
-            {file ? (
-              <RunFileView api={api} project={project} run={record.id} file={file} />
-            ) : (
-              <p className="empty">{files ? "No handoff file yet." : "Loading…"}</p>
-            )}
-          </div>
-        ) : (
-          <AgentPanes api={api} project={project} record={record} />
-        )}
-      </Tabs>
+          )
+        }
+      />
     </section>
   );
 }
