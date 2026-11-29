@@ -1384,7 +1384,7 @@ fn the_flags_reach_every_run() {
     d.spec("b", &ready("B"));
     let files = TempDir::new();
     let mine = built_in_as_file(&files, "default", "mine");
-    let job = crate::local_gate::LOCAL_GATE;
+    let job = crate::state::LOCAL_GATE;
     let argv = [
         "--workflow-file",
         &mine,

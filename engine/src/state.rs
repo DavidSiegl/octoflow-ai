@@ -8,7 +8,6 @@ use crate::constants::{
 use crate::error::OrchestratorError;
 use crate::herdr::HerdrServer;
 use crate::json::Object;
-use crate::local_gate::LOCAL_GATE;
 use crate::pipeline::{Pipeline, DONE, QUALITY};
 use crate::prompts::{saved_prompts, Prompts};
 use crate::timestamp::{epoch_seconds, iso_utc};
@@ -1006,6 +1005,11 @@ impl RunState {
         self.builder_report_path(n, self.quality_round.saturating_sub(1))
     }
 }
+
+/// The --quality-gate name of the local gate (crate::local_gate), the only gate there is, as state.json's
+/// quality_job keeps it (QualityGate::On). It lives here, with the state that saves it, rather than in local_gate,
+/// which reaches the state through crate::host, so that the state would close a dependency cycle by importing it.
+pub const LOCAL_GATE: &str = "local";
 
 /// A run's quality gate: whether the local gate (crate::local_gate) judges its change in quality rounds, and whether it
 /// did until resume turned it off. Changed only by run --quality-gate and by resume (crate::workflow's

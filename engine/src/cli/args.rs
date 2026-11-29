@@ -21,7 +21,7 @@ use crate::constants::{
 };
 use crate::env::ConfigDir;
 use crate::harness::harness;
-use crate::local_gate::LOCAL_GATE;
+use crate::state::LOCAL_GATE;
 use crate::workflow_file::workflow_names;
 use crate::workflow_file::WORKFLOWS;
 

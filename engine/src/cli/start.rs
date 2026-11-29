@@ -10,11 +10,11 @@ use crate::constants::{DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_T
 use crate::error::OrchestratorError;
 use crate::harness::harness;
 use crate::json::Object;
-use crate::local_gate::LOCAL_GATE;
 use crate::pipeline::{Pipeline, DONE, QUALITY};
 use crate::prompts::{load_prompts, Prompts};
 use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
+use crate::state::LOCAL_GATE;
 use crate::state::{find_run, run_dir, QualityGate, RunState, SavedRun};
 use crate::workflow::{check_gate_mid_run, turn_quality_gate_off, turn_quality_gate_on};
 use crate::workflow_file::{load_workflow_file, named_workflow};

@@ -6,9 +6,9 @@ use super::turn::turn_started;
 use super::Human;
 use crate::error::OrchestratorError;
 use crate::host::{Host, Scanned};
-use crate::local_gate::LOCAL_GATE;
 use crate::paths::file_name;
 use crate::pipeline::{Pipeline, Step, DONE, PUBLISH, QUALITY};
+use crate::state::LOCAL_GATE;
 use crate::state::{QualityGate, RunState};
 
 /// Turn the quality gate of the run in state, of workflow pipeline, on, as resume --quality-gate does; a run that has

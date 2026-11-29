@@ -9,9 +9,9 @@ use super::{resume_command, Connected};
 use crate::constants::APPROVE;
 use crate::error::OrchestratorError;
 use crate::handoff::parse_verdict;
-use crate::local_gate::LOCAL_GATE;
 use crate::pipeline::{workflow_shape, Pipeline, Step, QUALITY};
 use crate::runs::{Health, ThisMachine, STALE};
+use crate::state::LOCAL_GATE;
 use crate::state::{
     find_run, judged_by_several, run_dir, AgentRecord, Backend, QualityGate, RunState, SavedRun, StepVerdict,
     TurnRecord, Turns, NOTHING_TO_PUBLISH,

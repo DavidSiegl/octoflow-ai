@@ -10,9 +10,9 @@ use super::*;
 use crate::constants::{DEFAULT_MAX_QUALITY_ROUNDS, FINISHED};
 use crate::host::Exec;
 use crate::json::Object;
-use crate::local_gate::LOCAL_GATE;
 use crate::pipeline::{Pipeline, Step, DEFAULT_WORKFLOW, PUBLISH, QUALITY};
 use crate::prompts::{QUALITY_OFF_NOTE, QUALITY_PASSED_NOTE, QUALITY_STUCK_NOTE, QUALITY_UNRESOLVED_NOTE};
+use crate::state::LOCAL_GATE;
 use crate::state::{Blocked, QualityGate};
 use crate::workflow::{turn_quality_gate_off, turn_quality_gate_on};
 

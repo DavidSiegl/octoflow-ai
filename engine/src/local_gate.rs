@@ -16,9 +16,6 @@
 use crate::error::OrchestratorError;
 use crate::host::{last_lines, shell_path, Host, DEFAULT_TIMEOUT};
 
-/// The --quality-gate name of the local gate, the only gate there is, as state.json's quality_job keeps it.
-pub const LOCAL_GATE: &str = "local";
-
 /// The release a base without ci/gate.pin is judged by in a run whose first quality round this engine starts
 /// (RunState::built_in_gate_pin), as a `<version> <sha256>` line: the octoflow-gate release this
 /// engine was tested against, whose quality.json schema crate::quality::read_report reads. It is this repository's own
