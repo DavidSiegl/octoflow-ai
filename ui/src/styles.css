@@ -1,4 +1,6 @@
-/* The palette, from navy to amber: the colors of docs/logo.svg. */
+/* The palette, from navy to amber: the colors of docs/logo.svg. Rules use these directly only for what is drawn the
+ * same in both themes: the accent fills (teal, coral, amber, mint) and the navy-dark ink on them, and the octopus's
+ * head in the run map, a character rather than a surface. Everything else takes a role below. */
 :root {
   --navy: #1e2a38;
   --navy-light: #283a4e;
@@ -11,16 +13,53 @@
   --teal: #2a9d8f;
   --mint: #7fe0d2;
   --amber: #f2b33d;
-  color-scheme: dark;
+
+  /* The roles, each light-dark(light value, dark value). Text in --text, --text-muted, --accent, --error and --warn
+   * meets WCAG AA (4.5:1) on --ground, --surface, --sunken and --raised in both themes; so --accent, --warn and
+   * --error also draw what marks a state on those grounds (a focus ring, a run map stage's ring), where 3:1 is due.
+   * The theme is the system's, unless Settings fixes one: see :root[data-theme] below. */
+  /* The window's background. */
+  --ground: light-dark(#f4f8f7, var(--navy));
+  /* A dialog, a hovered row, a code span: one step off the ground. */
+  --surface: light-dark(#e4eeec, var(--navy-light));
+  /* A well for text and drawings: a file's text, the conversation, the run map. */
+  --sunken: light-dark(#ffffff, var(--navy-dark));
+  /* A control: buttons, fields, a table's head. */
+  --raised: light-dark(#d2e0de, var(--navy-raised));
+  /* Borders, and a raised control under the pointer. */
+  --edge: light-dark(#b3c7c4, var(--navy-hover));
+  --text: light-dark(var(--navy-dark), var(--pale-mint));
+  /* Labels, hints, times: text that steps back. */
+  --text-muted: light-dark(#4a5d60, #a8bdbf);
+  /* Links, and what is running, chosen or fine. */
+  --accent: light-dark(#16665d, var(--mint));
+  /* Problems and failures, as text. Coral itself is short of 4.5:1 on --surface. */
+  --error: light-dark(#a6361b, #f7a089);
+  /* Warnings and what waits, as text. */
+  --warn: light-dark(#855300, var(--amber));
+  /* What a dialog dims the window behind it with. */
+  --backdrop: light-dark(rgb(30 42 56 / 45%), rgb(19 27 37 / 80%));
+  color-scheme: light dark;
   font-family: Roboto, system-ui, sans-serif;
   font-size: 14px;
-  color: var(--pale-mint);
-  background: var(--navy);
+  color: var(--text);
+  background: var(--ground);
+}
+
+/* A theme fixed in Settings (theme.ts sets the attribute; none follows the system). It sets color-scheme in a rule
+ * rather than on the element's style because the build compiles light-dark() for web views without it into
+ * variables that only color-scheme in a rule of the stylesheet switches. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 body {
   margin: 0;
-  background: var(--navy);
+  background: var(--ground);
 }
 
 main {
@@ -32,9 +71,9 @@ select,
 textarea,
 button {
   font: inherit;
-  color: var(--pale-mint);
-  background: var(--navy-raised);
-  border: 1px solid var(--navy-hover);
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--edge);
   border-radius: 4px;
   padding: 4px 8px;
 }
@@ -44,7 +83,7 @@ button {
 }
 
 button:hover:not(:disabled) {
-  background: var(--navy-hover);
+  background: var(--edge);
 }
 
 /* The main action of the overview, the New run form, the workflow editor and a run's detail (New run…, Start, Save
@@ -72,7 +111,7 @@ button.danger:hover:not(:disabled) {
 
 /* Outline only, whatever the button's kind, and no pointer: a click does nothing. */
 button:disabled {
-  color: var(--muted-mint);
+  color: var(--text-muted);
   background: transparent;
   cursor: default;
 }
@@ -81,17 +120,17 @@ input:focus,
 select:focus,
 textarea:focus,
 button:focus-visible {
-  outline: 2px solid var(--teal);
+  outline: 2px solid var(--accent);
 }
 
-/* Off a filled button's own edge, where the teal ring would not show on teal and would show only weakly on coral. */
+/* Off a filled button's own edge, where the ring would not show on teal and would show only weakly on coral. */
 button.primary:focus-visible,
 button.danger:focus-visible {
   outline-offset: 2px;
 }
 
 a {
-  color: var(--mint);
+  color: var(--accent);
 }
 
 /* The logo and name, the project bar, then the app's actions; each wraps to a row of its own when the window is too
@@ -103,7 +142,7 @@ a {
   /* The name, the project field's text and the buttons' share a baseline, on which the logo stands. */
   align-items: last baseline;
   padding-bottom: 12px;
-  border-bottom: 1px solid var(--navy-raised);
+  border-bottom: 1px solid var(--raised);
   margin-bottom: 12px;
 }
 
@@ -153,7 +192,7 @@ a {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 .project-bar label:first-child {
@@ -161,7 +200,7 @@ a {
 }
 
 .problem {
-  color: var(--coral);
+  color: var(--error);
 }
 
 /* A run's error in its detail, with the line breaks it has (a `git status` list, a fetch's causes). */
@@ -180,12 +219,12 @@ a {
 }
 
 .notice {
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 .empty,
 .loading {
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 table.runs {
@@ -195,13 +234,13 @@ table.runs {
 
 .runs th {
   text-align: left;
-  background: var(--navy-raised);
+  background: var(--raised);
   padding: 4px 8px;
 }
 
 .runs td {
   padding: 6px 8px;
-  border-bottom: 1px solid var(--navy-light);
+  border-bottom: 1px solid var(--surface);
   vertical-align: top;
   white-space: nowrap;
 }
@@ -216,7 +255,7 @@ table.runs {
 }
 
 .runs tbody tr:hover {
-  background: var(--navy-light);
+  background: var(--surface);
 }
 
 .runs .key {
@@ -242,7 +281,7 @@ table.runs {
 .runs .round-role {
   display: none;
   margin-top: 2px;
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 /* A window too narrow for every column at its width (660 px, the minimum, up to about 1000): Round and Role fold into
@@ -286,23 +325,23 @@ table.runs {
 }
 
 .status.running {
-  color: var(--mint);
+  color: var(--accent);
 }
 
 .status.stale {
-  color: var(--amber);
+  color: var(--warn);
 }
 
 .status.failed {
-  color: var(--coral);
+  color: var(--error);
 }
 
 .blocked {
-  color: var(--amber);
+  color: var(--warn);
 }
 
 .no-pr {
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 ol.progress {
@@ -317,30 +356,30 @@ ol.progress {
 .stage {
   padding: 1px 6px;
   border-radius: 8px;
-  border: 1px solid var(--navy-raised);
-  color: var(--muted-mint);
+  border: 1px solid var(--raised);
+  color: var(--text-muted);
 }
 
 .stage.done {
-  color: var(--navy);
+  color: var(--navy-dark);
   background: var(--muted-mint);
 }
 
 .stage.current {
-  color: var(--navy);
+  color: var(--navy-dark);
   background: var(--mint);
   font-weight: bold;
 }
 
 .stage.failed {
-  color: var(--navy);
+  color: var(--navy-dark);
   background: var(--coral);
   font-weight: bold;
 }
 
 .stage.again {
   border-style: dashed;
-  border-color: var(--muted-mint);
+  border-color: var(--text-muted);
 }
 
 /* The run detail's octopus (RunMap): arms and stations by their stage's state, amber for the work under way. */
@@ -356,23 +395,23 @@ ol.progress {
   max-width: 760px;
   min-width: 340px;
   height: auto;
-  background: var(--navy-dark);
+  background: var(--sunken);
   border-radius: 10px;
   font-family: "Roboto Mono", ui-monospace, monospace;
 }
 
 .run-map .arm path {
-  fill: var(--navy-raised);
+  fill: var(--raised);
 }
 
 .run-map .arm.spare path {
-  fill: var(--navy-light);
+  fill: var(--surface);
   opacity: 0.9;
 }
 
 .run-map .arm.todo path {
   fill: none;
-  stroke: var(--navy-raised);
+  stroke: var(--raised);
   stroke-width: 1.5;
   stroke-dasharray: 4 4;
 }
@@ -382,7 +421,7 @@ ol.progress {
 }
 
 .run-map .arm.again path {
-  fill: var(--navy-hover);
+  fill: var(--edge);
 }
 
 .run-map .arm.current path {
@@ -399,7 +438,7 @@ ol.progress {
 }
 
 .run-map .sucker {
-  fill: var(--navy-dark);
+  fill: var(--sunken);
   opacity: 0.55;
 }
 
@@ -465,7 +504,7 @@ ol.progress {
 }
 
 .run-map .head .snore {
-  fill: var(--muted-mint);
+  fill: var(--text-muted);
   font-size: 16px;
 }
 
@@ -484,50 +523,50 @@ ol.progress {
 
 .run-map .loop path {
   fill: none;
-  stroke: var(--navy-raised);
+  stroke: var(--raised);
   stroke-width: 1.5;
   stroke-dasharray: 3 4;
 }
 
 .run-map .loop text {
-  fill: var(--navy-hover);
+  fill: var(--text-muted);
   font-size: 10px;
 }
 
 .run-map .loop.taken path {
-  stroke: var(--muted-mint);
+  stroke: var(--text-muted);
   stroke-dasharray: none;
 }
 
 .run-map .loop.taken text {
-  fill: var(--muted-mint);
+  fill: var(--text);
 }
 
 .run-map .loop-head {
-  fill: var(--muted-mint);
+  fill: var(--text-muted);
 }
 
 .run-map .station .ring {
-  fill: var(--navy-light);
-  stroke: var(--navy-hover);
+  fill: var(--surface);
+  stroke: var(--edge);
   stroke-width: 1.5;
   stroke-dasharray: 3 3;
 }
 
 .run-map .station.done .ring {
-  stroke: var(--teal);
+  stroke: var(--accent);
 }
 
 .run-map .station.again .ring {
-  stroke: var(--teal);
+  stroke: var(--accent);
 }
 
 .run-map .station.current .ring {
-  stroke: var(--amber);
+  stroke: var(--warn);
 }
 
 .run-map .station.failed .ring {
-  stroke: var(--coral);
+  stroke: var(--error);
 }
 
 .run-map .station:is(.done, .current, .failed) .ring {
@@ -536,13 +575,13 @@ ol.progress {
 }
 
 .run-map .station .label {
-  fill: var(--muted-mint);
+  fill: var(--text-muted);
   font-size: 11.5px;
   font-weight: 500;
 }
 
 .run-map .station:is(.done, .current, .failed) .label {
-  fill: var(--pale-mint);
+  fill: var(--text);
 }
 
 .run-map .station .glyph {
@@ -552,32 +591,32 @@ ol.progress {
 }
 
 .run-map .station.done .glyph {
-  fill: var(--teal);
+  fill: var(--accent);
 }
 
 .run-map .station.current .glyph {
-  fill: var(--amber);
+  fill: var(--warn);
 }
 
 .run-map .station.failed .glyph {
-  fill: var(--coral);
+  fill: var(--error);
 }
 
 /* The holder and harness font sizes are also RunMap.tsx's HOLDER_PX and HARNESS_PX, which cut the texts to fit. */
 .run-map .station .holder {
-  fill: var(--pale-mint);
+  fill: var(--text);
   font-family: Roboto, system-ui, sans-serif;
   font-size: 11.5px;
 }
 
 .run-map .station .harness {
-  fill: var(--muted-mint);
+  fill: var(--text-muted);
   font-size: 10px;
 }
 
 .run-map .station .halo {
   fill: none;
-  stroke: var(--amber);
+  stroke: var(--warn);
   stroke-width: 2;
   opacity: 0.5;
   transform-box: fill-box;
@@ -598,13 +637,13 @@ ol.progress {
 }
 
 .run-map .rounds circle {
-  fill: var(--navy-dark);
-  stroke: var(--muted-mint);
+  fill: var(--sunken);
+  stroke: var(--text-muted);
   stroke-width: 1.2;
 }
 
 .run-map .rounds text {
-  fill: var(--pale-mint);
+  fill: var(--text);
   font-size: 9.5px;
 }
 
@@ -624,8 +663,8 @@ ol.progress {
 }
 
 .run-map .pulses circle {
-  fill: var(--amber);
-  stroke: var(--amber);
+  fill: var(--warn);
+  stroke: var(--warn);
   stroke-width: 2;
 }
 
@@ -669,7 +708,7 @@ ol.progress {
   display: grid;
   grid-template-columns: 1.2em 6.5em minmax(0, 1fr) auto;
   gap: 8px;
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 .run-map .feed li > span {
@@ -678,11 +717,11 @@ ol.progress {
 }
 
 .run-map .feed li.running {
-  color: var(--amber);
+  color: var(--warn);
 }
 
 .run-map .feed li.failed {
-  color: var(--coral);
+  color: var(--error);
 }
 
 .run-map .feed .length {
@@ -724,7 +763,7 @@ ul.files {
 
 .run-files summary {
   margin: 8px 0 4px;
-  color: var(--muted-mint);
+  color: var(--text-muted);
   cursor: pointer;
 }
 
@@ -733,7 +772,7 @@ pre.run-file {
   min-width: 0;
   margin: 0;
   padding: 8px 16px;
-  background: var(--navy-dark);
+  background: var(--sunken);
   border-radius: 4px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -746,22 +785,22 @@ ul.files button {
   width: 100%;
   margin-bottom: 4px;
   text-align: left;
-  background: var(--navy-light);
+  background: var(--surface);
 }
 
 ul.files button[aria-current="true"] {
-  border-color: var(--mint);
+  border-color: var(--accent);
 }
 
 ul.files time {
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 .markdown {
   flex: 1;
   min-width: 0;
   padding: 0 16px;
-  background: var(--navy-dark);
+  background: var(--sunken);
   border-radius: 4px;
   overflow-wrap: anywhere;
 }
@@ -770,14 +809,14 @@ ul.files time {
   font-family: ui-monospace, monospace;
   padding: 0 3px;
   border-radius: 3px;
-  background: var(--navy-light);
+  background: var(--surface);
 }
 
 .markdown pre {
   overflow-x: auto;
   padding: 8px;
   border-radius: 4px;
-  background: var(--navy-light);
+  background: var(--surface);
 }
 
 .markdown pre code {
@@ -794,18 +833,18 @@ ul.files time {
 .markdown td {
   padding: 4px 12px;
   text-align: left;
-  border-bottom: 1px solid var(--navy-raised);
+  border-bottom: 1px solid var(--raised);
 }
 
 .markdown th {
-  border-bottom-color: var(--navy-hover);
+  border-bottom-color: var(--edge);
 }
 
 /* The Agents section: a tab per agent, what its pane shows, and the input to it. */
 .agents {
   margin-top: 16px;
   padding-top: 12px;
-  border-top: 1px solid var(--navy-raised);
+  border-top: 1px solid var(--raised);
 }
 
 .agents [role="tablist"] {
@@ -814,7 +853,7 @@ ul.files time {
 }
 
 .agents [role="tab"][aria-selected="true"] {
-  border-color: var(--mint);
+  border-color: var(--accent);
 }
 
 .agent pre {
@@ -826,7 +865,7 @@ ul.files time {
   overflow-wrap: anywhere;
   font-family: ui-monospace, monospace;
   border-radius: 4px;
-  background: var(--navy-dark);
+  background: var(--sunken);
 }
 
 .agent form {
@@ -846,7 +885,7 @@ ul.files time {
   overflow: auto;
   list-style: none;
   border-radius: 4px;
-  background: var(--navy-dark);
+  background: var(--sunken);
 }
 
 .conversation .item {
@@ -864,35 +903,35 @@ ul.files time {
 .conversation .turn-end,
 .conversation .thought,
 .conversation .who {
-  color: var(--muted-mint);
+  color: var(--text-muted);
   font-size: 0.85em;
 }
 
 .conversation .prompt {
   padding-left: 8px;
-  border-left: 2px solid var(--navy-hover);
+  border-left: 2px solid var(--edge);
 }
 
 .conversation .prompt.from-human {
-  border-left-color: var(--mint);
+  border-left-color: var(--accent);
 }
 
 .conversation .tool .status {
-  color: var(--muted-mint);
+  color: var(--text-muted);
   font-size: 0.85em;
 }
 
 .conversation .tool.status-completed .status {
-  color: var(--mint);
+  color: var(--accent);
 }
 
 .conversation .tool.status-failed .status {
-  color: var(--coral);
+  color: var(--error);
 }
 
 .conversation .permission {
   padding: 6px 8px;
-  border: 1px solid var(--amber);
+  border: 1px solid var(--warn);
   border-radius: 4px;
 }
 
@@ -923,7 +962,7 @@ ul.files time {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgb(19 27 37 / 80%);
+  background: var(--backdrop);
 }
 
 /* scroll-padding-bottom: a control Tab reaches below the visible part is scrolled into view above the sticky footer
@@ -934,8 +973,8 @@ ul.files time {
   overflow-y: auto;
   scroll-padding-bottom: 4em;
   padding: 16px 20px;
-  background: var(--navy-light);
-  border: 1px solid var(--navy-hover);
+  background: var(--surface);
+  border: 1px solid var(--edge);
   border-radius: 6px;
 }
 
@@ -944,7 +983,7 @@ ul.files time {
 }
 
 .dialog .where {
-  color: var(--muted-mint);
+  color: var(--text-muted);
   font-family: ui-monospace, monospace;
 }
 
@@ -976,29 +1015,29 @@ ul.checks {
 }
 
 .checks [data-state="ok"] .word {
-  color: var(--mint);
+  color: var(--accent);
 }
 
 .checks [data-state="missing"] .word {
-  color: var(--coral);
+  color: var(--error);
 }
 
 .checks [data-state="danger"] .word {
-  color: var(--coral);
+  color: var(--error);
 }
 
 .checks .run-tag {
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 .checks [data-state="warn"] .word {
-  color: var(--amber);
+  color: var(--warn);
 }
 
 .checks .fix {
   margin: 2px 0 0;
   font-family: ui-monospace, monospace;
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 /* The uncommitted changes that go with a run's worktree, in the dialog that cleans up runs. */
@@ -1007,8 +1046,8 @@ ul.checks {
   padding: 4px 8px;
   white-space: pre-wrap;
   font-family: ui-monospace, monospace;
-  color: var(--coral);
-  background: var(--navy-dark);
+  color: var(--error);
+  background: var(--sunken);
   border-radius: 4px;
 }
 
@@ -1020,7 +1059,7 @@ ul.checks {
 button.link,
 button.link:hover:not(:disabled) {
   padding: 0;
-  color: var(--mint);
+  color: var(--accent);
   text-decoration: underline;
   background: none;
   border: none;
@@ -1056,7 +1095,7 @@ button.link:hover:not(:disabled) {
   gap: 8px;
   padding: 8px 0 16px;
   margin-bottom: -16px;
-  background: var(--navy-light);
+  background: var(--surface);
 }
 
 /* A checkbox or radio before its text, in any dialog: outranks the column layout of a form's other labels. */
@@ -1065,7 +1104,7 @@ button.link:hover:not(:disabled) {
   flex-direction: row;
   align-items: center;
   gap: 6px;
-  color: var(--pale-mint);
+  color: var(--text);
 }
 
 /* Settings' options, one per line, framed as one group under the question they answer. */
@@ -1075,13 +1114,13 @@ button.link:hover:not(:disabled) {
   gap: 8px;
   padding: 8px 12px 12px;
   margin: 0 0 8px;
-  border: 1px solid var(--navy-hover);
+  border: 1px solid var(--edge);
   border-radius: 6px;
 }
 
 .settings legend {
   padding: 0 4px;
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 .runs-actions {
@@ -1106,7 +1145,7 @@ button.link:hover:not(:disabled) {
   display: flex;
   gap: 6px;
   align-items: center;
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 .run-form fieldset {
@@ -1122,7 +1161,7 @@ button.link:hover:not(:disabled) {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 /* The Agent and Model row, then a row per role: its label, agent and model, in the columns of Agent and Model. With
@@ -1150,22 +1189,22 @@ button.link:hover:not(:disabled) {
 }
 
 .run-form .role-label {
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 .run-form select.unset,
 .run-form input::placeholder {
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 /* Some webviews give a select's options its colour: only the fallback shown is muted, not the harnesses listed. */
 .run-form select.unset option {
-  color: var(--pale-mint);
+  color: var(--text);
 }
 
 .run-form .description {
   margin: 0;
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 .run-form pre.problem {
@@ -1181,7 +1220,7 @@ ul.workflow-list {
 
 .workflow-list li {
   padding: 8px 0;
-  border-bottom: 1px solid var(--navy-hover);
+  border-bottom: 1px solid var(--edge);
 }
 
 .workflow-list .name {
@@ -1190,7 +1229,7 @@ ul.workflow-list {
 
 /* The workflow saved last. */
 .workflow-list li[aria-current="true"] .name {
-  color: var(--mint);
+  color: var(--accent);
 }
 
 .workflow-list p {
@@ -1198,7 +1237,7 @@ ul.workflow-list {
 }
 
 .workflow-list .description {
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 .workflow-list .actions,
@@ -1230,7 +1269,7 @@ ul.workflow-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 .workflow-editor table.roles input,
@@ -1240,7 +1279,7 @@ ul.workflow-list {
 
 .workflow-editor th {
   text-align: left;
-  color: var(--muted-mint);
+  color: var(--text-muted);
   font-weight: normal;
 }
 
@@ -1255,8 +1294,8 @@ ul.workflow-list {
 }
 
 .workflow-editor .steps button[aria-pressed="true"] {
-  border-color: var(--mint);
-  color: var(--mint);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .workflow-editor .step {
@@ -1264,7 +1303,7 @@ ul.workflow-list {
   flex-direction: column;
   gap: 8px;
   padding: 8px;
-  border: 1px solid var(--navy-hover);
+  border: 1px solid var(--edge);
   border-radius: 4px;
 }
 
@@ -1286,7 +1325,7 @@ ul.workflow-list {
 
 .workflow-editor .placeholders {
   width: 14em;
-  color: var(--muted-mint);
+  color: var(--text-muted);
 }
 
 .workflow-editor .placeholders ul {

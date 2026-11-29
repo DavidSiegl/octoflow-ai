@@ -212,6 +212,7 @@ first time when a browser downloaded it, as it does the binary.
   without the app, and "Stop all" stops each as Ctrl-C stops a CLI run, for Resume to continue; "Don't ask again"
   saves the answer as the setting. Closing the window with a workflow's changes unsaved or a task typed into New run
   asks first whether to drop them; "Stay open", or Escape, leaves the window, its work and its runs as they were.
+  Settings also picks the theme: the system's light or dark preference (the default), always light, or always dark.
 
 Each download is the CLI too, with the same commands and flags; started without arguments, the app opens its
 window:
