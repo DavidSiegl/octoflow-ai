@@ -23,6 +23,17 @@ async function openApp(files: Record<string, string> = {}, agents: Record<string
   return { fetch, source: FakeEventSource.last };
 }
 
+/** The top bar's project switcher. */
+const switcher = () => screen.getByRole("button", { name: /^(Project |Open a project…$)/ });
+
+/** Opens another project from the switcher's form, as typed into its folder field. */
+function openProject(cwd: string) {
+  fireEvent.click(switcher());
+  const form = screen.getByRole("dialog", { name: "project" });
+  fireEvent.change(within(form).getByLabelText("Project folder"), { target: { value: cwd } });
+  fireEvent.click(within(form).getByRole("button", { name: "Open" }));
+}
+
 function row(run: string): HTMLElement {
   const element = document.querySelector<HTMLElement>(`tr[data-run="${run}"]`);
   if (!element) {
@@ -220,8 +231,7 @@ describe("the runs overview", () => {
 
   it("opens another project and remembers it", async () => {
     const { source } = await openApp();
-    fireEvent.change(screen.getByLabelText("Project folder"), { target: { value: " ~/other " } });
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    openProject(" ~/other ");
     expect(source.closed).toBe(true);
     const url = new URL(FakeEventSource.last.url);
     expect(url.searchParams.get("cwd")).toBe("~/other");
@@ -230,6 +240,16 @@ describe("the runs overview", () => {
     await waitFor(() =>
       expect(JSON.parse(localStorage.getItem("orchestrator.project") ?? "null")).toEqual({ cwd: "~/other" }),
     );
+  });
+
+  it("closes the project form as a project opens from it, and loads that project's runs", async () => {
+    const { source } = await openApp();
+    expect(switcher()).toHaveAccessibleName("Project /home/me/proj");
+    openProject("~/other");
+    expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
+    expect(source.closed).toBe(true);
+    expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("~/other");
+    expect(switcher()).toHaveTextContent("other~/other");
   });
 
   it("shows why the server refused a project folder, without retrying, and does not remember it", async () => {
@@ -244,8 +264,7 @@ describe("the runs overview", () => {
         ? new Response(JSON.stringify({ error: refused }), { status: 502 })
         : served(url, init),
     );
-    fireEvent.change(screen.getByLabelText("Project folder"), { target: { value: "/no/such/folder" } });
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    openProject("/no/such/folder");
     const source = FakeEventSource.last;
     source.readyState = FakeEventSource.CLOSED;
     act(() => source.emit("error"));
@@ -309,8 +328,7 @@ describe("the runs overview", () => {
     localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "~/remote", machine: "devbox" }));
     await openApp();
     expect(screen.getByText(/^This project was opened on the machine devbox/)).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Project folder"), { target: { value: "~/other" } });
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    openProject("~/other");
     expect(screen.queryByText(/^This project was opened on the machine/)).not.toBeInTheDocument();
   });
 
@@ -319,8 +337,7 @@ describe("the runs overview", () => {
     render(<App connect={() => Promise.resolve({ ...CONNECTION, project: null })} appWindow={new FakeWindow()} />);
     expect(await screen.findByText("Open a project folder to see its runs.")).toBeInTheDocument();
     expect(FakeEventSource.opened).toHaveLength(0);
-    fireEvent.change(screen.getByLabelText("Project folder"), { target: { value: "~/proj" } });
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    openProject("~/proj");
     expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("~/proj");
   });
 
@@ -859,6 +876,7 @@ describe("the setup dialog", () => {
 
   it("opens from Check setup…, for the open project", async () => {
     const fetch = await openWith({ checked: true, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
+    fireEvent.click(switcher());
     fireEvent.change(screen.getByLabelText("Project folder"), { target: { value: "~/elsewhere" } });
     fireEvent.click(screen.getByRole("button", { name: "Check setup…" }));
     const dialog = await screen.findByRole("dialog", { name: "setup" });
@@ -1224,11 +1242,10 @@ describe("the run form", () => {
     typeTask(form, "Add a rate limiter");
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
     await within(form).findByText("Starting the run…");
-    expect(reachable(screen.getByLabelText("Project folder"))).toBe(false);
-    expect(reachable(screen.getByRole("button", { name: "Check setup…" }))).toBe(false);
+    expect(reachable(switcher())).toBe(false);
     await act(async () => release());
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(reachable(screen.getByLabelText("Project folder"))).toBe(true);
+    expect(reachable(switcher())).toBe(true);
     act(() => source.replay("a run started its interview"));
     expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();
   });
@@ -1240,10 +1257,10 @@ describe("the run form", () => {
     typeTask(form, "Add a rate limiter");
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
     await within(form).findByText("Starting the run…");
-    expect(reachable(screen.getByRole("button", { name: "Open" }))).toBe(false);
+    expect(reachable(screen.getByRole("button", { name: "Workflows…" }))).toBe(false);
     await act(async () => release());
     expect(await within(form).findByText("no workflow nope")).toBeInTheDocument();
-    expect(reachable(screen.getByLabelText("Project folder"))).toBe(false);
+    expect(reachable(switcher())).toBe(false);
   });
 
   it("says a run is not listed yet, and opens it once it is", async () => {
@@ -1252,12 +1269,12 @@ describe("the run form", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
     const hint = await screen.findByText(new RegExp(`^Run ${RUN} has started but is not listed yet`));
     expect(hint).toHaveTextContent(`If it never is, its log, .octoflow-ai/runs/${RUN}/run.log in the project, shows why.`);
-    // The user is in the project bar meanwhile: the detail opening does not take the focus from there.
-    const folder = screen.getByLabelText("Project folder");
-    act(() => folder.focus());
+    // The user is on the project switcher meanwhile: the detail opening does not take the focus from there.
+    const focused = switcher();
+    act(() => focused.focus());
     act(() => source.replay("a run started its interview"));
     expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();
-    expect(folder).toHaveFocus();
+    expect(focused).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
     expect(screen.queryByText(/is not listed yet/)).not.toBeInTheDocument();
   });
