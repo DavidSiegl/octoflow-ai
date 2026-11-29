@@ -115,7 +115,8 @@ describe("the runs overview", () => {
     expect(within(row(RUN)).getByText(/^running, beat \d+s ago$/)).toBeInTheDocument();
 
     act(() => source.replayOne("the Builder blocked"));
-    expect(within(row(RUN)).getByText("blocked: should the limit be per client or global?")).toBeInTheDocument();
+    const question = "blocked: should the limit be per client or global?";
+    expect(within(row(RUN)).getByText(question)).toHaveAttribute("title", question);
 
     act(() => source.replayOne("the build was reported and the review started"));
     expect(stages(row(RUN))).toEqual([["spec", "done"], ["build", "done"], ["review", "current"], ["publish", "todo"]]);
@@ -137,7 +138,7 @@ describe("the runs overview", () => {
     expect(cell).toHaveAttribute("title", "error: uncommitted changes:\n M a.rs\n M b.rs");
   });
 
-  it("ages the heartbeat between events", async () => {
+  it("ages the heartbeat between events, and names the run's button by its key and task alone", async () => {
     // Frozen time, which moves only when advanced: findBy's polling would need it to move by itself.
     vi.useFakeTimers();
     stubServer({});
@@ -147,10 +148,13 @@ describe("the runs overview", () => {
     act(() => source.replay("a run started its interview"));
     const age = () => Number(within(row(RUN)).getByText(/^running, beat/).textContent?.match(/(\d+)s/)?.[1]);
     const before = age();
+    const task = row(RUN).querySelector(".task")?.textContent;
+    expect(runButton(RUN)).toHaveAccessibleName(`c0ffee ${task}`);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(age()).toBe(before + 3);
+    expect(runButton(RUN)).toHaveAccessibleName(`c0ffee ${task}`);
   });
 
   it("shows the server's problem until it clears", async () => {

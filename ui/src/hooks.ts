@@ -162,8 +162,8 @@ export function focusOnShow(element: HTMLElement | null): void {
   }
 }
 
-/** Focus the button that opens run in the runs table (RunsOverview's, marked data-opens-run), while the table is drawn
- * and lists the run; else leave the focus be. */
+/** Focus the button that opens run in the overview's list (RunsOverview's, marked data-opens-run), while the list is
+ * drawn and shows the run; else leave the focus be. */
 export function focusRunButton(run: string): void {
   const buttons = document.querySelectorAll<HTMLButtonElement>("button[data-opens-run]");
   [...buttons].find((b) => b.dataset.opensRun === run)?.focus();

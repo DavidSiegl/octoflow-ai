@@ -159,8 +159,8 @@ export function formatRound(record: RunRecord): string {
   return record.quality_round ? `round ${record.round} q${record.quality_round}` : `round ${record.round}`;
 }
 
-/** Where the run is, as the overview's narrow layout and the run detail's status line word it: its round
- * (formatRound) and its role, each only when it has one. */
+/** Where the run is, as the run detail's status line words it: its round (formatRound) and its role, each only when
+ * it has one. */
 export function roundAndRole(record: RunRecord): string[] {
   return [formatRound(record), record.role ?? ""].filter(Boolean);
 }
@@ -271,7 +271,7 @@ export function outcome(record: RunRecord, age: number): string {
   return outcomeWith(record, age, record.error);
 }
 
-/** outcome on one line, for the overview's cell: an error of several lines cut to its first, with " …" after it.
+/** outcome on one line, for the overview's row: an error of several lines cut to its first, with " …" after it.
  * Blank lines around the error and a CRLF's carriage return don't count as lines. */
 export function outcomeLine(record: RunRecord, age: number): string {
   const lines = record.error?.trim().split(/\r?\n/);

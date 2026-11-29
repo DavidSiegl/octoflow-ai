@@ -76,18 +76,19 @@ const GROUP_CLASSES: Record<RunGroupName, string> = {
 };
 
 /** One run: its state's dot, key and heartbeat age; its task; its progress and where it is: the question a blocked
- * run waits on, else its outcome. The row is the run's button; its pull request's link sits beside it, as a link
- * cannot be inside a button, and a click on the link does not select the run (OutsideLink). now is the clock, in milliseconds since the epoch. */
+ * run waits on, else its outcome. The key and task are the run's button, named by them alone, as the age ticks; its
+ * pull request's link sits beside it, as a link cannot be inside a button, and a click on the link does not select
+ * the run (OutsideLink). now is the clock, in milliseconds since the epoch. */
 function RunRow({ entry, now, onSelect }: { entry: RunEntry; now: number; onSelect: (run: string) => void }) {
   const { record } = entry;
   const age = heartbeatAge(entry, now);
-  const line = record.waiting?.reason === "blocked" ? blockedLine(record.waiting.detail) : outcomeLine(record, age);
-  const whole = outcome(record, age);
+  const blocked = record.waiting?.reason === "blocked";
+  const line = blocked ? blockedLine(record.waiting?.detail ?? null) : outcomeLine(record, age);
   return (
     // The whole row takes a click, its button's too, which bubbles to it; the button is the way to the run from the
     // keyboard.
     <li className="run-row" data-run={record.id} onClick={() => onSelect(record.id)}>
-      <button type="button" data-opens-run={record.id} title={record.id}>
+      <button type="button" data-opens-run={record.id} title={record.id} aria-label={`${record.key} ${record.task}`}>
         <span className="run-head">
           <span className={`dot ${dotState(record)}`} aria-hidden="true" />
           <span className="key">{record.key}</span>
@@ -96,13 +97,14 @@ function RunRow({ entry, now, onSelect }: { entry: RunEntry; now: number; onSele
         <span className="task" title={record.task}>
           {record.task}
         </span>
-        <span className="where">
-          <StepProgress record={record} />
-          <span className="line" title={line === whole ? undefined : whole}>
-            {line}
-          </span>
-        </span>
       </button>
+      <span className="where">
+        <StepProgress record={record} />
+        {/* The line is cut to the row's width: its title is the whole of what it stands for. */}
+        <span className="line" title={blocked ? line : outcome(record, age)}>
+          {line}
+        </span>
+      </span>
       {record.pr && (
         <OutsideLink target={{ page: record.pr.url }} title={record.pr.url}>
           {prLabel(record.pr.url)}

@@ -326,12 +326,13 @@ a {
   list-style: none;
 }
 
-/* A run: its button, and its pull request's link at the end of its last line. min-width: 0 lets the task's ellipsis
- * cut it rather than widen the row. */
+/* A run: its button (key and task), where it is below that, and its pull request's link at the end of that line.
+ * minmax(0, …) lets the task's and the line's ellipses cut them rather than widen the row. */
 .run-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
+  padding-bottom: 8px;
   border-radius: 8px;
 }
 
@@ -346,9 +347,10 @@ a {
   /* Chromium's own stylesheet gives a button align-items: flex-start, which sizes each line to its text, past the
    * row: the age would not sit at the end, nor the ellipsis cut the task. */
   align-items: stretch;
+  grid-column: 1 / -1;
   gap: 5px;
   min-width: 0;
-  padding: 8px 12px;
+  padding: 8px 12px 5px;
   text-align: left;
   background: none;
   border: none;
@@ -360,7 +362,7 @@ a {
 }
 
 .run-row > .outside-link {
-  padding: 8px 12px;
+  padding: 0 12px;
 }
 
 .run-head {
@@ -389,6 +391,7 @@ a {
 
 .run-row .where {
   display: flex;
+  padding: 0 12px;
   gap: 8px;
   align-items: center;
   min-width: 0;
@@ -397,6 +400,7 @@ a {
 }
 
 .run-row .line {
+  flex: 1 1 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -424,10 +428,14 @@ a {
 }
 
 /* A run's progress (StepProgress) as a bar of 4 px segments, a stage each, coloured by its state; the stage's name
- * and state stay as text a screen reader reads, drawn at no size. A stage to do again is drawn as one to do. */
+ * and state stay as text a screen reader reads, drawn at no size. A stage to do again is drawn as one to do. The
+ * bar takes at most half its line, its segments narrowing to 3 px, so a workflow of many stages leaves the line beside
+ * it room; past that it is cut off. */
 ol.progress {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 50%;
+  overflow: hidden;
   gap: 3px;
   margin: 0;
   padding: 0;
@@ -435,7 +443,9 @@ ol.progress {
 }
 
 .stage {
+  flex-shrink: 1;
   width: 18px;
+  min-width: 3px;
   height: 4px;
   overflow: hidden;
   font-size: 0;
