@@ -12,7 +12,7 @@ use super::*;
 use crate::cli::fixture::Cli;
 use crate::cli::sweep::{Sweep, Sweeper};
 use crate::cli::{Command, Target};
-use crate::constants::{APPROVE, EXIT_ERROR, HEARTBEAT_SECONDS, STALE_SECONDS, WORKTREES_DIR};
+use crate::constants::{APPROVE, EXIT_ERROR, EXIT_INTERRUPTED, HEARTBEAT_SECONDS, STALE_SECONDS, WORKTREES_DIR};
 use crate::herdr::fake::Call;
 use crate::herdr::{HerdrError, HerdrServer};
 use crate::host::tests::Repo;
@@ -895,6 +895,18 @@ fn a_run_that_started_running_since_the_sweep_began_is_skipped() {
     assert!(out.ends_with("2 closed, 2 skipped, 1 already closed\n"), "{out}");
     assert_eq!(c.closed_of(STALE), Value::Null);
     assert!(c.cli.f.herdr.state().workspaces.contains(&format!("w-{STALE}")));
+}
+
+#[test]
+fn ctrl_c_stops_the_sweep_between_runs_and_exits_interrupted() {
+    // Raised as the first run's workspace closes: that run is closed in full, the next is not touched.
+    let c = Close::project_of_five();
+    let interrupt = c.cli.f.interrupt.clone();
+    c.cli.f.herdr.state().before_call = Some(Box::new(move |_| interrupt.raise()));
+    assert_eq!(c.cli.main(&["close", "--cwd", "/proj", "--all"]), EXIT_INTERRUPTED);
+    assert_eq!(c.closed_of(FINISHED), Value::from("workspace closed"));
+    assert_eq!(c.closed_of(CLOSE_ID), Value::Null);
+    assert!(c.cli.f.host.state().worktrees.contains_key(&worktree()));
 }
 
 #[test]

@@ -101,6 +101,7 @@ pub fn forget_all(world: &Sweeper, cwd: &str, sweep: Sweep<String>) -> Result<Ve
 
 /// forget_all's step: forget's decision and action for one run, and its wording.
 struct Forgetting<'w, 'a> {
+    /// What the sweep talks to: the project's host, its scope, and where the run's lines are printed.
     world: &'w Sweeper<'a>,
     /// The project's directory.
     cwd: &'w str,

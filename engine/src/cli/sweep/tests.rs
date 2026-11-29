@@ -117,6 +117,20 @@ fn a_dry_run_sweeps_every_run_as_dry_and_says_so_in_its_lines_and_count() {
 }
 
 #[test]
+fn a_dry_run_acts_on_each_run_as_listed_not_read_again() {
+    // B's state.json goes as A is looked at; the dry run still says what acting on B, as listed, would do.
+    let cli = project(&[A, B]);
+    let host = std::rc::Rc::clone(&cli.f.host);
+    let step = noting(move |run_id| {
+        if run_id == A {
+            host.state().files.shift_remove(&format!("/proj/{RUNS_DIR}/{B}/state.json"));
+        }
+    });
+    let (runs, _) = swept(&cli, Sweep::DryRun, &step);
+    assert_eq!(runs.unwrap(), pairs(&[(A, "dry"), (B, "dry")]));
+}
+
+#[test]
 fn given_runs_are_swept_in_their_order_with_their_item_and_one_passed_over_is_not_read() {
     let cli = project(&[A, B, C]);
     let given = [(C.to_string(), true), (A.to_string(), false), (B.to_string(), true)];

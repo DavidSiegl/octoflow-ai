@@ -29,9 +29,11 @@ pub struct Sweeper<'a> {
 }
 
 /// Which runs a sweep acts on, and whether it changes anything.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub enum Sweep<'g, G> {
-    /// Every run the Sweeper's scope reads, in run id order, changing nothing: each says what acting would do.
+    /// Every run the Sweeper's scope reads, in run id order, changing nothing: each says what acting would do to the
+    /// run as the sweep listed it. It is not read again at its turn: as nothing changes, saying what acting would do
+    /// needs no newer read, and a project on another machine is read in one call rather than one per run.
     DryRun,
     /// Every run the Sweeper's scope reads, in run id order.
     Every,
@@ -110,7 +112,8 @@ impl<'a> Sweeper<'a> {
     /// Sweep the runs of the project at cwd that sweep names, each through step: at each run's turn, stop if the
     /// interrupt is raised, do step's before_each, read the run again and act on it as step says, then print step's
     /// line for it; after the last, print step's count line. A run is read again at its turn so that what is acted on
-    /// is the run as it is then, not as the sweep found it.
+    /// is the run as it is then, not as the sweep found it; a DryRun acts on the runs as listed (Sweep::DryRun says
+    /// why).
     ///
     /// Returns each run looked at, in order; none after the interrupt was raised, nor any Sweep::Given item that
     /// step's given_id passes over. Errors: for DryRun and Every, the runs cannot be read at the start; before_each
@@ -122,24 +125,35 @@ impl<'a> Sweeper<'a> {
         step: &S,
     ) -> Result<Vec<Swept<S::Outcome>>, OrchestratorError> {
         let dry_run = matches!(sweep, Sweep::DryRun);
-        let runs = match sweep {
+        let turns: Vec<Turn<S::Given>> = match sweep {
             Sweep::DryRun | Sweep::Every => {
-                let mut ids: Vec<String> =
-                    self.scope.states(self.host, cwd)?.into_iter().map(|run| run.shown().run_id.clone()).collect();
-                ids.sort();
-                ids.into_iter().map(|id| (id, None)).collect::<Vec<_>>()
+                let mut listed = self.scope.states(self.host, cwd)?;
+                listed.sort_by(|a, b| a.shown().run_id.cmp(&b.shown().run_id));
+                let turn = |run: SavedRun| Turn {
+                    run_id: run.shown().run_id.clone(),
+                    listed: dry_run.then_some(run),
+                    given: None,
+                };
+                listed.into_iter().map(turn).collect()
             }
-            Sweep::Given(items) => {
-                items.iter().filter_map(|item| S::given_id(item).map(|id| (id.to_string(), Some(item)))).collect()
-            }
+            Sweep::Given(items) => items
+                .iter()
+                .filter_map(|item| {
+                    S::given_id(item).map(|id| Turn { run_id: id.to_string(), listed: None, given: Some(item) })
+                })
+                .collect(),
         };
         let mut swept = vec![];
-        for (run_id, given) in runs {
+        for Turn { run_id, listed, given } in turns {
             if self.interrupt.is_raised() {
                 break;
             }
             step.before_each()?;
-            let outcome = match self.scope.state(self.host, cwd, &run_id) {
+            let read = match listed {
+                Some(run) => Ok(Some(run)),
+                None => self.scope.state(self.host, cwd, &run_id),
+            };
+            let outcome = match read {
                 Ok(Some(run)) => step.act(&run, given, dry_run),
                 Ok(None) => step.gone(&run_id),
                 Err(e) => step.unreadable(&run_id, e),
@@ -152,6 +166,15 @@ impl<'a> Sweeper<'a> {
         self.say(&step.count_line(&swept, dry_run));
         Ok(swept)
     }
+}
+
+/// One run's turn in Sweeper::sweep.
+struct Turn<'g, G> {
+    run_id: String,
+    /// The run as the sweep listed it, to act on as it is; None when it is to be read at its turn.
+    listed: Option<SavedRun>,
+    /// The run's item of a Sweep::Given; None for any other sweep.
+    given: Option<&'g G>,
 }
 
 #[cfg(test)]

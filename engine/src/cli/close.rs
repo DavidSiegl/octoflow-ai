@@ -194,7 +194,9 @@ pub fn close_all(
 
 /// close_all's step: close's decision and action for one run, and its wording.
 struct Closing<'c> {
+    /// What the sweep talks to: the project's host, its scope, and where the run's lines are printed.
     world: &'c Sweeper<'c>,
+    /// How each run's agents are reached from its saved state, to close their workspace.
     places: &'c dyn RunPlaces,
     /// The project's directory.
     cwd: &'c str,
@@ -348,8 +350,9 @@ fn gone(world: &Sweeper, cwd: &str, run_id: &str) -> Outcome {
     })
 }
 
-/// Close run, of the project at cwd, as read again at its turn of close_all, or with dry_run say what closing it
-/// would do. With previewed, a run whose plan is no longer what the dry run said is skipped. A close that fails is
+/// Close run, of the project at cwd, as close_all's sweep hands it (Sweeper::sweep), or with dry_run say what closing
+/// it would do. With previewed, the done and discarded a dry run gave, a run whose plan no longer has that same done
+/// and discarded is skipped. A close that fails is
 /// Outcome::Failed. Errors: its agents' backend or git cannot tell what is there; a run stopped to be closed cannot
 /// be stopped or read again (stop_then_sweep).
 fn sweep_run(

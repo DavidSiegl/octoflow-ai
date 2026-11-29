@@ -253,6 +253,25 @@ use crate::cli::forget::{forget_all, RunForgotten};
 use crate::cli::sweep::{Sweep, Sweeper};
 
 #[test]
+fn a_given_run_gone_at_its_turn_is_counted_skipped() {
+    use crate::cli::forget::Outcome;
+    let cli = cli();
+    add(&cli, CLOSED, Some("workspace closed"), true);
+    // The second CLOSED is read after the first forgot it, as a run another request forgot meanwhile would be.
+    let ids = [CLOSED, CLOSED, "20261001-130000-ffffff"].map(String::from);
+    let runs = cli.with(|world| forget_all(&Sweeper::of(world), "/proj", Sweep::Given(&ids))).unwrap();
+    let outcomes: Vec<_> = runs.into_iter().map(|run| (run.run_id, run.outcome)).collect();
+    assert_eq!(
+        outcomes,
+        [(ids[0].clone(), Outcome::Forgotten), (ids[1].clone(), Outcome::Gone), (ids[2].clone(), Outcome::Gone)]
+    );
+    assert_eq!(
+        cli.take_out(),
+        format!("forgot run {CLOSED}: deleted {}\n1 forgotten, 0 not closed, 2 skipped\n", dir(CLOSED))
+    );
+}
+
+#[test]
 fn a_forget_holds_the_lock_while_it_deletes_and_a_dry_run_takes_none() {
     let cli = cli();
     add(&cli, CLOSED, Some("workspace closed"), true);
