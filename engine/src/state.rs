@@ -1016,7 +1016,8 @@ pub enum QualityGate {
     /// The run never had the gate.
     Never,
     /// The run has the gate, by the name state.json saves: LOCAL_GATE, or the Jenkins job a release before 0.72.0
-    /// started the run on, which resume replaces with LOCAL_GATE (cli::start::resumed_state). Never empty.
+    /// started the run on, which resume replaces with LOCAL_GATE unless the run is done (cli::start::resumed_state).
+    /// An empty name saves as no release writes it, and reads back as TurnedOff (SavedGate).
     On(String),
     /// resume --no-quality-gate turned the gate off, for good; the quality files written until then stay the run's.
     TurnedOff,
@@ -1047,6 +1048,7 @@ impl QualityGate {
 struct SavedGate {
     /// The gate's name (QualityGate::On); null for a run without it.
     quality_job: Option<String>,
+    /// True once resume --no-quality-gate turned the gate off; quality_job is null then.
     quality_gate_disabled: bool,
 }
 

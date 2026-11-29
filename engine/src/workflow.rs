@@ -234,8 +234,8 @@ impl<'a> Workflow<'a> {
     /// state names (and its saved definition), is the run's.
     ///
     /// Errors: the state's prompt overrides or saved workflow cannot be read, the run has the quality gate
-    /// (RunState::quality_gate) and its workflow no quality-gated step, or the run is to end in a pull request and its workflow
-    /// has no editing step.
+    /// (RunState::quality_gate) and its workflow no quality-gated step, or the run is to end in a pull request and its
+    /// workflow has no editing step.
     pub fn new(
         with: Collaborators<'a>,
         mut state: RunState,

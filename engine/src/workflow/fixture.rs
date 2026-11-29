@@ -147,8 +147,8 @@ impl Fixture {
         self.host.state().processes = Some(ProcessHost::local(&self.interrupt));
     }
 
-    /// The fixture with its state's quality gate on: the local gate (crate::local_gate), its commands played by the host as
-    /// gate says, ahead of any run_command the host had, which answers the rest.
+    /// The fixture with its state's quality gate on: the local gate (crate::local_gate), its commands played by the
+    /// host as gate says, ahead of any run_command the host had, which answers the rest.
     pub fn gated(mut self) -> Fixture {
         self.state.quality_gate = QualityGate::local();
         let earlier = self.host.state().run_command.take();

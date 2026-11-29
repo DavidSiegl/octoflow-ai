@@ -407,13 +407,14 @@ pub fn print_runs(world: &Connected, runs: &[SavedRun], target: &[String]) {
 }
 
 /// The quality gate of the run s, as show prints it: its gate, the local one its resume gives a run a release before
-/// 0.72.0 started on a Jenkins job (cli::start::resumed_state), or that resume turned it off; None for a run that never
-/// had one.
+/// 0.72.0 started on a Jenkins job (cli::start::resumed_state), the Jenkins job a done one ran with, which keeps it, or
+/// that resume turned it off; None for a run that never had one.
 fn quality_gate_line(s: &RunState) -> Option<String> {
     match &s.quality_gate {
         QualityGate::Never => None,
         QualityGate::TurnedOff => Some("off (turned off by resume)".to_string()),
         QualityGate::On(job) if job == LOCAL_GATE => Some(job.clone()),
+        QualityGate::On(job) if s.done() => Some(format!("Jenkins job {job} (removed in 0.72.0)")),
         QualityGate::On(job) => Some(format!("{LOCAL_GATE} once resumed (Jenkins job {job}, removed in 0.72.0)")),
     }
 }

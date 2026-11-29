@@ -244,7 +244,6 @@ fn on_in_round_0_is_run_quality_gate() {
         let (command, stderr) = (argv.join(" "), b"curl is not on PATH\n".to_vec());
         Some(Ok(Exec { command, status: 1, stdout: Vec::new(), stderr }))
     }));
-    state.quality_gate = QualityGate::local();
     let f = Fixture::on(host, state, vec![("spec", vec![spec_turn()])]);
     let message = failure(f.workflow(RunSettings::default()).run());
     assert!(message.contains("curl is not on PATH"), "{message}");
