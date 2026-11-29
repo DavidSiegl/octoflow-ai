@@ -8,6 +8,7 @@ use crate::constants::{
 use crate::error::OrchestratorError;
 use crate::herdr::HerdrServer;
 use crate::json::Object;
+use crate::local_gate::LOCAL_GATE;
 use crate::pipeline::{Pipeline, DONE, QUALITY};
 use crate::prompts::{saved_prompts, Prompts};
 use crate::timestamp::{epoch_seconds, iso_utc};
@@ -115,12 +116,10 @@ pub struct RunState {
     /// The orchestrator process driving the run; None while none does.
     pub owner: Option<Owner>,
     pub heartbeat_at: Option<String>,
-    /// The quality gate's name, LOCAL_GATE (crate::local_gate), for a run with the gate; None for a run without it. A
-    /// release before 0.72.0 also saved a Jenkins job's name here, which a resume replaces (cli::start::resumed_state).
-    pub quality_job: Option<String>,
-    /// True once resume --no-quality-gate turned the gate off, for good: quality_job is None then, and the quality
-    /// files written until then stay the run's (turn_quality_gate_off).
-    pub quality_gate_disabled: bool,
+    /// Whether the local gate judges the run's change, or did until resume turned it off; saved as the keys
+    /// quality_job and quality_gate_disabled (SavedGate).
+    #[serde(flatten)]
+    pub quality_gate: QualityGate,
     pub max_quality_rounds: u32,
     /// The quality round the round is in: 0 until the Builder's first report, then q from quality round q on. A
     /// quality-fix turn that ends after resume --no-quality-gate leaves it one past the last quality round, which
@@ -725,8 +724,7 @@ impl RunState {
             retrying: None,
             owner: None,
             heartbeat_at: None,
-            quality_job: None,
-            quality_gate_disabled: false,
+            quality_gate: QualityGate::Never,
             max_quality_rounds: DEFAULT_MAX_QUALITY_ROUNDS,
             quality_round: 0,
             built_in_gate_pin: None,
@@ -1003,22 +1001,74 @@ impl RunState {
         }
     }
 
-    /// Whether the run has the quality gate now: quality_job names one. An empty name, which no release writes but a
-    /// hand-edited state.json can hold, is none. Every check of whether a run is gated asks this, so that they agree;
-    /// only resume's migration of a Jenkins job (cli/start.rs, resumed_state) reads the name itself, to replace it.
-    pub fn has_quality_gate(&self) -> bool {
-        self.quality_job.as_deref().is_some_and(|job| !job.is_empty())
-    }
-
-    /// Whether the run has the quality gate, or had it until resume turned it off: whether it may have quality
-    /// files. Unlike has_quality_gate, an empty quality_job counts: the files may be there whatever the name says.
-    pub fn had_quality_gate(&self) -> bool {
-        self.quality_job.is_some() || self.quality_gate_disabled
-    }
-
     /// The Builder's last report in round n, once its quality rounds are over: the one the Reviewer reads.
     pub fn last_report_path(&self, n: u32) -> String {
         self.builder_report_path(n, self.quality_round.saturating_sub(1))
+    }
+}
+
+/// A run's quality gate: whether the local gate (crate::local_gate) judges its change in quality rounds, and whether it
+/// did until resume turned it off. Changed only by run --quality-gate and by resume (crate::workflow's
+/// turn_quality_gate_on and turn_quality_gate_off, cli::start::resumed_state's migration of a Jenkins job).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SavedGate", into = "SavedGate")]
+pub enum QualityGate {
+    /// The run never had the gate.
+    Never,
+    /// The run has the gate, by the name state.json saves: LOCAL_GATE, or the Jenkins job a release before 0.72.0
+    /// started the run on, which resume replaces with LOCAL_GATE (cli::start::resumed_state). Never empty.
+    On(String),
+    /// resume --no-quality-gate turned the gate off, for good; the quality files written until then stay the run's.
+    TurnedOff,
+}
+
+impl QualityGate {
+    /// The local gate, on: what run --quality-gate and resume --quality-gate give a run.
+    pub fn local() -> QualityGate {
+        QualityGate::On(LOCAL_GATE.to_string())
+    }
+
+    /// Whether the gate judges the run's change from here on. Every check of whether a run is gated asks this, so
+    /// that they agree.
+    pub fn is_on(&self) -> bool {
+        matches!(self, QualityGate::On(_))
+    }
+
+    /// Whether the run has the gate or had it until resume turned it off: whether it may have quality files.
+    pub fn ever_on(&self) -> bool {
+        !matches!(self, QualityGate::Never)
+    }
+}
+
+/// QualityGate as state.json keeps it, in the two keys every release since 0.72.0 writes. A pair no release writes,
+/// left by a hand edit, reads as the gate turned off when quality_gate_disabled is true or quality_job is empty: the
+/// run may have quality files, and none is judged.
+#[derive(Serialize, Deserialize)]
+struct SavedGate {
+    /// The gate's name (QualityGate::On); null for a run without it.
+    quality_job: Option<String>,
+    quality_gate_disabled: bool,
+}
+
+impl From<SavedGate> for QualityGate {
+    fn from(saved: SavedGate) -> QualityGate {
+        match saved.quality_job {
+            _ if saved.quality_gate_disabled => QualityGate::TurnedOff,
+            None => QualityGate::Never,
+            Some(job) if job.is_empty() => QualityGate::TurnedOff,
+            Some(job) => QualityGate::On(job),
+        }
+    }
+}
+
+impl From<QualityGate> for SavedGate {
+    fn from(gate: QualityGate) -> SavedGate {
+        let (quality_job, quality_gate_disabled) = match gate {
+            QualityGate::Never => (None, false),
+            QualityGate::On(job) => (Some(job), false),
+            QualityGate::TurnedOff => (None, true),
+        };
+        SavedGate { quality_job, quality_gate_disabled }
     }
 }
 

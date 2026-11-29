@@ -9,7 +9,7 @@ use crate::host::{Host, Scanned};
 use crate::local_gate::LOCAL_GATE;
 use crate::paths::file_name;
 use crate::pipeline::{Pipeline, Step, DONE, PUBLISH, QUALITY};
-use crate::state::RunState;
+use crate::state::{QualityGate, RunState};
 
 /// Turn the quality gate of the run in state, of workflow pipeline, on, as resume --quality-gate does; a run that has
 /// it already is left as it is. human hears what was done.
@@ -43,7 +43,7 @@ pub fn turn_quality_gate_on(
         let missing = host.read(&format!("{}/{file}", s.dir()))?.is_none();
         judge_first = missing && !started;
     }
-    s.quality_job = Some(LOCAL_GATE.to_string());
+    s.quality_gate = QualityGate::local();
     if judge_first {
         s.phase = QUALITY.to_string();
         s.quality_round = 1;
@@ -73,9 +73,9 @@ fn gate_can_start<'p>(state: &RunState, pipeline: &'p Pipeline) -> Result<Option
     let s = state;
     let why = if s.phase == DONE || s.phase == PUBLISH {
         format!("is in phase {}, past its last turn", s.phase)
-    } else if s.has_quality_gate() {
+    } else if s.quality_gate.is_on() {
         return Ok(None);
-    } else if s.quality_gate_disabled {
+    } else if s.quality_gate == QualityGate::TurnedOff {
         "had its quality gate turned off with --no-quality-gate, which cannot be undone".to_string()
     } else if let Some(gated) = pipeline.gated() {
         if s.round > 0 && !s.pull_request && s.worktree.is_none() {
@@ -109,12 +109,11 @@ pub fn turn_quality_gate_off(
     human: &dyn Human,
 ) -> Result<(), OrchestratorError> {
     let s = state;
-    if s.phase == DONE || !s.has_quality_gate() {
+    if s.phase == DONE || !s.quality_gate.is_on() {
         let why = if s.phase == DONE { "is done" } else { "has no quality gate" };
         return Err(OrchestratorError(format!("run {} {why}, so --no-quality-gate does not apply", s.run_id)));
     }
-    s.quality_job = None;
-    s.quality_gate_disabled = true;
+    s.quality_gate = QualityGate::TurnedOff;
     if s.phase == QUALITY {
         let gate_dir = s.gate_dir(s.round, s.quality_round);
         if let Err(e) = crate::local_gate::stop_left(host, s.work_dir(), &gate_dir) {

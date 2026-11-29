@@ -18,7 +18,7 @@ use crate::json::Object;
 use crate::package_index::PackageIndexes;
 use crate::pypi::fake::FakePyPI;
 use crate::runs::{pid_alive, ThisMachine};
-use crate::state::{AgentRecord, RunState, TurnRecord};
+use crate::state::{AgentRecord, QualityGate, RunState, TurnRecord};
 use serde_json::Value;
 
 /// The id of the run every test starts unless it says otherwise.
@@ -88,8 +88,6 @@ pub(crate) struct Fixture {
     pub machine_name: String,
     /// The state the Workflow starts from.
     pub state: RunState,
-    /// Whether the Workflow's settings turn the quality gate on, whatever a test's say: false until gated turns it on.
-    pub quality_gate_on: bool,
     /// The local gate gated plays on the host: what each of its runs does, and what it was asked.
     pub gate: Rc<RefCell<FakeGate>>,
     /// The PyPI behind the Workflow's indexes, with no project unless a test adds them.
@@ -138,7 +136,6 @@ impl Fixture {
             pid_alive: Box::new(pid_alive),
             machine_name: "here".to_string(),
             state,
-            quality_gate_on: false,
             gate: Rc::default(),
             pypi,
             indexes,
@@ -150,10 +147,10 @@ impl Fixture {
         self.host.state().processes = Some(ProcessHost::local(&self.interrupt));
     }
 
-    /// The fixture with the quality gate on: the local gate (crate::local_gate), its commands played by the host as
+    /// The fixture with its state's quality gate on: the local gate (crate::local_gate), its commands played by the host as
     /// gate says, ahead of any run_command the host had, which answers the rest.
     pub fn gated(mut self) -> Fixture {
-        self.quality_gate_on = true;
+        self.state.quality_gate = QualityGate::local();
         let earlier = self.host.state().run_command.take();
         self.host.state().run_command = Some(plays(Rc::clone(&self.gate), self.interrupt.clone(), earlier));
         self
@@ -204,8 +201,7 @@ impl Fixture {
     }
 
     pub fn try_workflow(&self, settings: RunSettings) -> Result<Workflow<'_>, crate::error::OrchestratorError> {
-        let quality_gate_on = settings.quality_gate_on || self.quality_gate_on;
-        Workflow::new(self.collaborators(), self.state.clone(), RunSettings { quality_gate_on, ..settings })
+        Workflow::new(self.collaborators(), self.state.clone(), settings)
     }
 
     /// The fixture's fakes as a Workflow is given them.
@@ -569,7 +565,7 @@ pub(crate) fn fix_turn(n: u32, q: u32) -> Turn {
 /// A run saved in quality round q of round 1 of the default workflow, with the local gate.
 pub(crate) fn quality_state(q: u32) -> RunState {
     let mut state = saved_run("quality", 1, &["spec", "build"]);
-    state.quality_job = Some("local".to_string());
+    state.quality_gate = QualityGate::local();
     state.quality_round = q;
     state
 }

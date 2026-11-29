@@ -15,7 +15,7 @@ use crate::pipeline::{Pipeline, DONE, QUALITY};
 use crate::prompts::{load_prompts, Prompts};
 use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
-use crate::state::{find_run, run_dir, RunState, SavedRun};
+use crate::state::{find_run, run_dir, QualityGate, RunState, SavedRun};
 use crate::workflow::{check_gate_mid_run, turn_quality_gate_off, turn_quality_gate_on};
 use crate::workflow_file::{load_workflow_file, named_workflow};
 
@@ -62,7 +62,7 @@ pub fn new_state(
     state.pull_request = !args.no_pr;
     // Its path from the start, so round 0 creates the worktree there.
     state.worktree = args.starts.worktree.then(|| format!("{cwd}/{WORKTREES_DIR}/{}", state.key()));
-    state.quality_job = args.starts.quality_gate.then(|| LOCAL_GATE.to_string());
+    state.quality_gate = if args.starts.quality_gate { QualityGate::local() } else { QualityGate::Never };
     state.max_quality_rounds = s.max_quality_rounds.map_or(DEFAULT_MAX_QUALITY_ROUNDS, saturating_u32);
     Ok((state, pipeline))
 }
@@ -137,12 +137,16 @@ pub fn resumed_state(
     }
     // A build kept in ci means a Jenkins job, even one named `local`, as a release before 0.63.0 took it.
     let jenkins = !state.ci.is_empty();
-    if let Some(job) = state.quality_job.take_if(|job| !job.is_empty() && (job != LOCAL_GATE || jenkins)) {
+    let legacy_job = match &state.quality_gate {
+        QualityGate::On(job) if job != LOCAL_GATE || jenkins => Some(job.clone()),
+        _ => None,
+    };
+    if let Some(job) = legacy_job {
         w.human.log(&format!(
             "run {}: the Jenkins quality gate was removed in 0.72.0, so the local gate replaces job {job}",
             state.run_id
         ));
-        state.quality_job = Some(LOCAL_GATE.to_string());
+        state.quality_gate = QualityGate::local();
         if !args.no_quality_gate {
             check_gate_mid_run(&state, w.host)?;
         }
@@ -215,7 +219,7 @@ pub fn resumable_state(
 /// is already past the limit.
 fn resume_quality_limit(state: &mut RunState, pipeline: &Pipeline, args: &ResumeArgs) -> Result<(), OrchestratorError> {
     if let Some(n) = args.settings.max_quality_rounds {
-        if !state.has_quality_gate() && !args.quality_gate {
+        if !state.quality_gate.is_on() && !args.quality_gate {
             return Err(OrchestratorError(format!(
                 "run {} has no quality gate, so --max-quality-rounds does not apply",
                 state.run_id

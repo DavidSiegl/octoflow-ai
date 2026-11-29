@@ -13,7 +13,7 @@ use crate::json::Object;
 use crate::local_gate::LOCAL_GATE;
 use crate::pipeline::{Pipeline, Step, DEFAULT_WORKFLOW, PUBLISH, QUALITY};
 use crate::prompts::{QUALITY_OFF_NOTE, QUALITY_PASSED_NOTE, QUALITY_STUCK_NOTE, QUALITY_UNRESOLVED_NOTE};
-use crate::state::Blocked;
+use crate::state::{Blocked, QualityGate};
 use crate::workflow::{turn_quality_gate_off, turn_quality_gate_on};
 
 /// The branch of pr_run's change.
@@ -38,7 +38,7 @@ fn pr_run(phase: &str, rnd: u32) -> RunState {
 /// pr_run with the quality gate's job, in quality round q.
 fn gated_pr_run(phase: &str, q: u32) -> RunState {
     let mut state = pr_run(phase, 1);
-    state.quality_job = Some(LOCAL_GATE.into());
+    state.quality_gate = QualityGate::local();
     state.quality_round = q;
     state
 }
@@ -109,7 +109,7 @@ fn gsolo_run(phase: &str) -> RunState {
     state.base_branch = Some("main".into());
     state.branch = Some(SWITCH_BRANCH.into());
     state.workflow = "gsolo".into();
-    state.quality_job = Some(LOCAL_GATE.into());
+    state.quality_gate = QualityGate::local();
     state.quality_round = 1;
     state
 }
@@ -131,10 +131,7 @@ fn on_in_the_builders_step_gates_its_turn() {
     let mut state = pr_run("build", 1);
     let host = pr_host();
     turn_on(&mut state, &host).expect("the gate turns on");
-    assert_eq!(
-        (state.phase.as_str(), state.quality_job.as_deref(), state.quality_round),
-        ("build", Some(LOCAL_GATE), 0)
-    );
+    assert_eq!((state.phase.as_str(), &state.quality_gate, state.quality_round), ("build", &QualityGate::local(), 0));
 
     let reviews = seen();
     let script = vec![
@@ -186,7 +183,7 @@ fn on_with_the_local_gate_runs_its_preflight_and_needs_no_origin() {
     let told = Told::default();
     turn_quality_gate_on(&mut state, &DEFAULT_WORKFLOW, &*host, &told).expect("the gate turns on");
     assert_eq!(*asked.borrow(), ["sh"]);
-    assert_eq!((state.phase.as_str(), state.quality_job.as_deref(), state.quality_round), (QUALITY, Some("local"), 1));
+    assert_eq!((state.phase.as_str(), &state.quality_gate, state.quality_round), (QUALITY, &QualityGate::local(), 1));
     assert_eq!(told.lines(), [format!("turned the quality gate of run {RUN_ID} on, with local")]);
 }
 
@@ -218,8 +215,8 @@ fn on_with_the_reviewer_retried_or_blocked_gates_the_next_builder_turn() {
     for (name, mut state) in [("retried", retried), ("blocked", blocked)] {
         turn_on(&mut state, &pr_host()).expect("the gate turns on");
         assert_eq!(
-            (state.phase.as_str(), state.quality_round, state.quality_job.as_deref()),
-            ("review", 0, Some(LOCAL_GATE)),
+            (state.phase.as_str(), state.quality_round, &state.quality_gate),
+            ("review", 0, &QualityGate::local()),
             "{name}"
         );
     }
@@ -233,7 +230,7 @@ fn on_in_round_0_is_run_quality_gate() {
     let unasked = FakeHost::default();
     unasked.state().run_command = Some(Box::new(|_, argv| panic!("ran {argv:?}")));
     turn_on(&mut state, &unasked).expect("the gate turns on");
-    assert_eq!(state.quality_job.as_deref(), Some(LOCAL_GATE));
+    assert_eq!(state.quality_gate, QualityGate::local());
 
     let script =
         vec![("spec", vec![spec_turn()]), ("build", vec![build_turn(1)]), ("review", vec![review_turn(1, APPROVE)])];
@@ -247,8 +244,8 @@ fn on_in_round_0_is_run_quality_gate() {
         let (command, stderr) = (argv.join(" "), b"curl is not on PATH\n".to_vec());
         Some(Ok(Exec { command, status: 1, stdout: Vec::new(), stderr }))
     }));
-    let mut f = Fixture::on(host, state, vec![("spec", vec![spec_turn()])]);
-    f.quality_gate_on = true;
+    state.quality_gate = QualityGate::local();
+    let f = Fixture::on(host, state, vec![("spec", vec![spec_turn()])]);
     let message = failure(f.workflow(RunSettings::default()).run());
     assert!(message.contains("curl is not on PATH"), "{message}");
     assert!(!called(&f, &Call::Prompt { name: "spec-a1b2c3".into() }));
@@ -258,7 +255,7 @@ fn on_in_round_0_is_run_quality_gate() {
 fn an_in_place_no_pr_run_can_turn_it_on_in_round_0_only() {
     let mut state = saved_run("spec", 0, &[]);
     turn_on(&mut state, &pr_host()).expect("the gate turns on");
-    assert_eq!(state.quality_job.as_deref(), Some(LOCAL_GATE));
+    assert_eq!(state.quality_gate, QualityGate::local());
     // Round 0 checks the tree is clean before the interview, as run --quality-gate does.
     let host = Rc::new(FakeHost::default());
     host.write("/proj/mine.py", "my own change", false).expect("the fake host writes");
@@ -272,9 +269,9 @@ fn refusals_leave_the_state_as_it_was() {
     let mut done = pr_run("done", 1);
     done.verdict = Some(APPROVE.into());
     let mut done_same_job = done.clone();
-    done_same_job.quality_job = Some(LOCAL_GATE.into());
+    done_same_job.quality_gate = QualityGate::local();
     let mut turned_off = pr_run("build", 1);
-    turned_off.quality_gate_disabled = true;
+    turned_off.quality_gate = QualityGate::TurnedOff;
     let cases = [
         ("done", done, "is in phase done, past its last turn"),
         ("publish", pr_run("publish", 1), "is in phase publish, past its last turn"),
@@ -350,8 +347,7 @@ fn off_in_quality_drops_the_analysis_and_goes_to_the_reviewer() {
     let host = pr_host();
     turn_off(&mut state, &DEFAULT_WORKFLOW, &host).expect("the gate turns off");
 
-    assert_eq!(state.quality_job, None);
-    assert!(state.quality_gate_disabled);
+    assert_eq!(state.quality_gate, QualityGate::TurnedOff);
     assert_eq!(state.phase, "review");
     assert!(state.turns.is_empty());
 
@@ -538,7 +534,7 @@ fn metrics_count_a_gate_turned_off_as_a_gate() {
 #[test]
 fn refused_without_a_gate_or_once_done() {
     let mut done = pr_run("done", 1);
-    done.quality_job = Some(LOCAL_GATE.into());
+    done.quality_gate = QualityGate::local();
     for (name, mut state) in [("no gate", pr_run("build", 1)), ("done", done)] {
         let before = state.to_json();
         let refused = turn_off(&mut state, &DEFAULT_WORKFLOW, &pr_host()).expect_err(name);

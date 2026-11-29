@@ -294,7 +294,7 @@ fn a_state_that_replaces_an_unknown_prompt() {
 /// The state.json of a run in phase, round rnd and quality round q, with the quality gate.
 fn gated_run(phase: &str, rnd: u32, q: u32) -> Object {
     let mut state = saved_run(phase, rnd, &["spec", "build"]);
-    state.quality_job = Some(LOCAL_GATE.to_string());
+    state.quality_gate = QualityGate::local();
     state.quality_round = q;
     saved_with(&state, &[])
 }
@@ -351,7 +351,10 @@ fn a_new_run_takes_the_defaults_and_the_flags() {
     assert_eq!((state.task.as_str(), state.cwd.as_str(), state.phase.as_str()), ("a task", "/proj", "spec"));
     assert_eq!((state.workflow.as_str(), pipeline.name()), ("default", "default"));
     assert_eq!((state.max_rounds, state.turn_timeout, state.max_quality_rounds), (3, 1800, 3));
-    assert_eq!((state.pull_request, &state.worktree, &state.quality_job, &state.machine), (true, &None, &None, &None));
+    assert_eq!(
+        (state.pull_request, &state.worktree, &state.quality_gate, &state.machine),
+        (true, &None, &QualityGate::Never, &None)
+    );
     assert!(state.models.is_empty() && state.next_harnesses.is_empty() && state.prompt_overrides.is_empty());
     let id = &state.run_id;
     assert!(id.len() == 22 && id.as_bytes()[8] == b'-' && id.as_bytes()[15] == b'-', "{id}");
@@ -392,7 +395,7 @@ fn a_new_run_takes_the_defaults_and_the_flags() {
     assert_eq!((state.permission_mode.as_deref(), state.machine.as_deref()), (Some("plan"), Some("box")));
     assert_eq!(dumps(&state.models), r#"{"spec":"m","build":"b","review":"r"}"#);
     assert_eq!(dumps(&state.next_harnesses), r#"{"spec":"agy","build":"codex","review":"codex"}"#);
-    assert_eq!((state.pull_request, state.quality_job.as_deref()), (false, Some(LOCAL_GATE)));
+    assert_eq!((state.pull_request, &state.quality_gate), (false, &QualityGate::local()));
     assert_eq!(state.worktree, Some(format!("/proj/.octoflow-ai/worktrees/{}", state.key())));
     // A timeout of 0 is no limit, and a negative one is taken as 0.
     for given in ["0", "-5"] {
@@ -468,16 +471,16 @@ fn a_new_run_of_a_workflow_file_or_a_named_one() {
 fn a_resume_finds_its_run_on_the_host_and_switches_its_gate() {
     let host = Rc::new(FakeHost::default());
     let mut saved = saved_run("build", 1, &["spec", "build"]);
-    saved.quality_job = Some(LOCAL_GATE.to_string());
+    saved.quality_gate = QualityGate::local();
     host.state().files.insert(format!("{}/state.json", saved.dir()), saved.to_text());
     host.state().ages.insert(saved.run_id.clone(), 10_000);
     let f = Fixture::on(host, saved, vec![]);
     let config = ConfigDir::at("/nowhere");
     let world = connected(&f, &config);
     let (state, pipeline) = resumed_state(&resume_args(&["a1b2c3"]), "/proj", &world).unwrap();
-    assert_eq!((state.quality_job.as_deref(), pipeline.name()), (Some(LOCAL_GATE), "default"));
+    assert_eq!((&state.quality_gate, pipeline.name()), (&QualityGate::local(), "default"));
     let (state, _) = resumed_state(&resume_args(&["a1b2c3", "--no-quality-gate"]), "/proj", &world).unwrap();
-    assert_eq!((state.quality_job, state.quality_gate_disabled), (None, true));
+    assert_eq!(state.quality_gate, QualityGate::TurnedOff);
     let e = resumed_state(&resume_args(&["b0b0b0"]), "/proj", &world).unwrap_err();
     assert_eq!(e.0, "no run b0b0b0 under /proj/.octoflow-ai/runs");
 }
@@ -497,7 +500,7 @@ fn a_run_of_the_jenkins_gate_resumes_on_the_local_gate() {
         let config = ConfigDir::at("/nowhere");
         let world = connected(&f, &config);
         let (resumed, _) = resumed_state(&resume_args(&["a1b2c3"]), "/proj", &world).unwrap();
-        assert_eq!((resumed.quality_job.as_deref(), resumed.ci.is_empty()), (Some(LOCAL_GATE), true), "{job}");
+        assert_eq!((&resumed.quality_gate, resumed.ci.is_empty()), (&QualityGate::local(), true), "{job}");
         assert_eq!((resumed.phase.as_str(), resumed.quality_round), ("quality", 1), "{job}");
         let warning = format!(
             "run 20260929-120000-a1b2c3: the Jenkins quality gate was removed in 0.72.0, so the local gate replaces \
@@ -523,7 +526,7 @@ fn a_run_of_the_jenkins_gate_past_round_0_needs_the_local_gates_preflight() {
     assert!(e.0.contains("the quality gate scans each snapshot for secrets"), "{e}");
     // A run whose gate goes off needs none of it.
     let (resumed, _) = resumed_state(&resume_args(&["a1b2c3", "--no-quality-gate"]), "/proj", &world).unwrap();
-    assert_eq!((resumed.quality_job, resumed.quality_gate_disabled), (None, true));
+    assert_eq!(resumed.quality_gate, QualityGate::TurnedOff);
 }
 
 /// The herdr server whose session is session, its socket path unset.

@@ -12,6 +12,7 @@ use crate::constants::{FINISHED, QUALITY_GATE_FAILED};
 use crate::paths::file_name;
 use crate::pipeline::{Pipeline, Step};
 use crate::prompts::QUALITY_PASSED_NOTE;
+use crate::state::QualityGate;
 use crate::test_support::{four, impl_, quick, roles, solo, TempDir};
 use crate::workflow::fixture::Outcome;
 use crate::workflow_file::{find_workflow, load_workflow_file, workflow_definition, workflow_toml};
@@ -267,7 +268,7 @@ fn written(f: &Fixture) -> Vec<String> {
 /// A saved run of the impl workflow in round 1 of phase impl, with the gate's job and the Implementer's agent.
 fn impl_saved() -> RunState {
     let mut state = saved_run("impl", 1, &[]);
-    (state.quality_job, state.workflow) = (Some("local".to_string()), "impl".into());
+    (state.quality_gate, state.workflow) = (QualityGate::local(), "impl".into());
     state.agents.insert("impl".to_string(), AgentRecord::new("impl-a1b2c3", "w1:p1", DEFAULT_HARNESS));
     state
 }

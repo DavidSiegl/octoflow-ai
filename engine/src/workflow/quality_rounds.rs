@@ -53,7 +53,7 @@ impl<'a> Workflow<'a> {
     /// quality round.
     pub(super) fn gate_passed(&self, n: u32) -> Result<bool, OrchestratorError> {
         let s = &self.state;
-        if !self.quality_gate_on || s.quality_round == 0 {
+        if !s.quality_gate.is_on() || s.quality_round == 0 {
             return Ok(true);
         }
         // With the gate on, the quality loop has written the current quality round's file by now; one missing fails.

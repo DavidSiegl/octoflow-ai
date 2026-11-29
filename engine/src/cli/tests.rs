@@ -18,6 +18,7 @@ use crate::constants::{CHANGES_REQUESTED, FINISHED};
 use crate::host::fake::FakeHost;
 use crate::json::ValueExt;
 use crate::local_gate::LOCAL_GATE;
+use crate::state::QualityGate;
 use crate::test_support::{built_in_as_file, TempDir};
 use crate::workflow::fixture::{build_turn, saved_run, then_interrupted, Fixture};
 use crate::workflow::fixture::{review_turn, solo_turn, spec_turn};
@@ -461,7 +462,7 @@ fn resuming_an_unknown_workflow() {
 #[test]
 fn resume_limit_against_the_quality_round_of_another_gated_step() {
     let mut state = saved_run("impl", 1, &[]);
-    (state.quality_job, state.quality_round) = (Some(LOCAL_GATE.into()), 2);
+    (state.quality_gate, state.quality_round) = (QualityGate::local(), 2);
     let imp = crate::test_support::impl_();
     state.workflow = "impl".into();
     state.workflow_definition = Some(workflow_definition(&imp));

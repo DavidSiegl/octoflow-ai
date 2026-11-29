@@ -11,7 +11,7 @@ use crate::host::Host;
 use crate::pipeline::{Pipeline, Step};
 use crate::prompts::template::fill;
 use crate::prompts::{prompt_error, Prompt, Prompts};
-use crate::state::RunState;
+use crate::state::{QualityGate, RunState};
 
 use super::turn::waiting_path;
 
@@ -39,7 +39,7 @@ impl RunView<'_> {
     pub(crate) fn step_prompt(&self, step: &Step, n: u32) -> Result<(String, Option<String>), OrchestratorError> {
         let (text, fresh) = self.as_worded(step, n)?;
         let mut notes = vec![];
-        if step.quality_gated && self.state.has_quality_gate() {
+        if step.quality_gated && self.state.quality_gate.is_on() {
             notes.push(match self.turn_timeout(step) {
                 Some(timeout) => self.prompts.fill(Prompt::QualityFollowsNote, &[("timeout", &timeout.to_string())])?,
                 None => self.prompts.fill(Prompt::QualityFollowsNoLimitNote, &[])?,
@@ -193,7 +193,7 @@ impl RunView<'_> {
         let s = self.state;
         let mut reports = vec![step.path(&s.dir(), n, 0)];
         // How many quality rounds an earlier round took is recorded only by the files it left.
-        while s.had_quality_gate() && step.quality_gated {
+        while s.quality_gate.ever_on() && step.quality_gated {
             let next = step.path(&s.dir(), n, reports.len() as u32);
             if self.host.read(&next)?.is_none() {
                 break;
@@ -230,6 +230,6 @@ impl RunView<'_> {
     /// is None: the gate was turned off before the round's first analysis finished, or in an earlier round.
     pub(crate) fn unjudged(&self, last: Option<&(u32, String)>) -> bool {
         let s = self.state;
-        s.quality_gate_disabled && last.is_none_or(|(q, _)| *q < s.quality_round)
+        s.quality_gate == QualityGate::TurnedOff && last.is_none_or(|(q, _)| *q < s.quality_round)
     }
 }

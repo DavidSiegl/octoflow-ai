@@ -31,7 +31,7 @@ use crate::pipeline::DONE;
 use crate::pull_request::conflict_warning;
 use crate::run_commands::RunCommands;
 use crate::spec_file::SpecFile;
-use crate::state::RunState;
+use crate::state::{QualityGate, RunState};
 use crate::test_support::{built_in_as_file, TempDir};
 use crate::workflow::fixture::{build_turn, review_turn};
 use serde_json::Value;
@@ -1411,7 +1411,10 @@ fn the_flags_reach_every_run() {
     assert_eq!(runs.len(), 2);
     for (state, _) in runs.iter() {
         assert_eq!(state.workflow, "mine");
-        assert_eq!((state.quality_job.as_deref(), state.max_quality_rounds, state.max_rounds), (Some(job), 2, 5));
+        assert_eq!(
+            (&state.quality_gate, state.max_quality_rounds, state.max_rounds),
+            (&QualityGate::On(job.into()), 2, 5)
+        );
         assert_eq!((state.turn_timeout, state.permission_mode.as_deref()), (60, Some("auto")));
         assert_eq!(state.worktree, Some(format!("/proj/{WORKTREES_DIR}/{}", state.key())));
         let models: Vec<(String, String)> = state.models.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();

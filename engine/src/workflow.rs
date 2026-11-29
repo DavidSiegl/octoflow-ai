@@ -23,7 +23,7 @@ use crate::host::{git_status, holds_nothing, Host, PushError, Scanned};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
 use crate::json::ValueExt;
-use crate::local_gate::{self, LOCAL_GATE};
+use crate::local_gate;
 use crate::package_index::PackageIndexes;
 use crate::paths::file_name;
 use crate::pipeline::{Pipeline, Step, DONE, PUBLISH, QUALITY};
@@ -109,9 +109,6 @@ pub struct RunSettings {
     /// Whether the run ends in a pull request: the editing steps work on a branch of their own, which is committed,
     /// pushed and opened as a pull request against the branch the run started on, checked out again afterwards.
     pub pull_request: bool,
-    /// Whether the run has the quality gate: the local gate (crate::local_gate) judges the change in its quality
-    /// rounds.
-    pub quality_gate_on: bool,
     /// Analyses per round, with the quality gate.
     pub max_quality_rounds: u32,
     /// The run's workflow; None for the one the state names.
@@ -132,7 +129,6 @@ impl Default for RunSettings {
             turn_timeout: DEFAULT_TURN_TIMEOUT,
             agents: AgentSettings::default(),
             pull_request: true,
-            quality_gate_on: false,
             max_quality_rounds: DEFAULT_MAX_QUALITY_ROUNDS,
             pipeline: None,
             spec: None,
@@ -200,7 +196,7 @@ enum How {
 /// opened as a pull request against the branch the run started on, which is checked out again afterwards. The
 /// workspace is then closed. A run that fails keeps its workspace and branch, to see what happened.
 ///
-/// With the quality gate (RunSettings::quality_gate_on), each turn of the quality-gated step is followed by a quality
+/// With the quality gate (RunState::quality_gate), each turn of the quality-gated step is followed by a quality
 /// round (phase quality) that has the gate judge a snapshot of the change; a gate that does not pass goes back to that step,
 /// up to max_quality_rounds analyses per round, before the next step.
 pub struct Workflow<'a> {
@@ -211,8 +207,6 @@ pub struct Workflow<'a> {
     interrupt: &'a Interrupt,
     /// Collaborators::machine.
     machine: ThisMachine<'a>,
-    /// RunSettings::quality_gate_on.
-    quality_gate_on: bool,
     /// Collaborators::indexes.
     indexes: &'a PackageIndexes,
     state: RunState,
@@ -240,7 +234,7 @@ impl<'a> Workflow<'a> {
     /// state names (and its saved definition), is the run's.
     ///
     /// Errors: the state's prompt overrides or saved workflow cannot be read, the run has the quality gate
-    /// (settings.quality_gate_on) and its workflow no quality-gated step, or the run is to end in a pull request and its workflow
+    /// (RunState::quality_gate) and its workflow no quality-gated step, or the run is to end in a pull request and its workflow
     /// has no editing step.
     pub fn new(
         with: Collaborators<'a>,
@@ -252,7 +246,7 @@ impl<'a> Workflow<'a> {
             Some(p) => p,
             None => run_pipeline(&state.workflow, state.workflow_definition.as_ref(), &prompts)?,
         };
-        if settings.quality_gate_on && pipeline.gated().is_none() {
+        if state.quality_gate.is_on() && pipeline.gated().is_none() {
             return Err(OrchestratorError(format!(
                 "workflow {} has no quality-gated step, so the quality gate does not apply",
                 pipeline.name()
@@ -284,7 +278,6 @@ impl<'a> Workflow<'a> {
             })
             .collect();
         state.pull_request = settings.pull_request;
-        state.quality_job = settings.quality_gate_on.then(|| LOCAL_GATE.to_string());
         state.max_quality_rounds = settings.max_quality_rounds;
         let owner = owner::RunOwner::new(with.host, with.clocks, with.machine);
         Ok(Workflow {
@@ -294,7 +287,6 @@ impl<'a> Workflow<'a> {
             human: with.human,
             interrupt: with.interrupt,
             machine: with.machine,
-            quality_gate_on: settings.quality_gate_on,
             indexes: with.indexes,
             state,
             pipeline: Rc::new(pipeline),
@@ -513,7 +505,7 @@ impl<'a> Workflow<'a> {
             self.open_worktree()?;
         }
         self.check_gitleaks()?;
-        if self.quality_gate_on {
+        if self.state.quality_gate.is_on() {
             self.check_gate()?;
         }
         if self.state.pull_request && self.state.worktree.is_none() {
@@ -786,7 +778,7 @@ impl<'a> Workflow<'a> {
     fn round_gates(&self, n: u32) -> Result<Vec<&'static str>, OrchestratorError> {
         let s = &self.state;
         let mut gates = vec![];
-        while s.had_quality_gate() {
+        while s.quality_gate.ever_on() {
             let Some(text) = self.host.read(&s.quality_path(n, gates.len() as u32 + 1))? else { break };
             gates.push(parse_gate(&text).unwrap_or("?"));
         }
@@ -888,7 +880,7 @@ impl<'a> Workflow<'a> {
     /// Whether the run has the quality gate and may yet judge a snapshot with it: it is not publishing, after its
     /// last turn.
     fn gate_ahead(&self) -> bool {
-        self.quality_gate_on && self.state.phase != PUBLISH
+        self.state.quality_gate.is_on() && self.state.phase != PUBLISH
     }
 
     /// Fail if the rest of the run needs gitleaks and it cannot run here (Host::check_gitleaks): a run that will push
@@ -1034,18 +1026,18 @@ impl<'a> Workflow<'a> {
         }
         // Only the round's first report is spared the gate: from quality round 1 on, the round's quality files are the
         // gate's record of it, and the report the next step reads is numbered by quality_round (Step::last_path).
-        let unjudgeable =
-            step.quality_gated && self.quality_gate_on && self.state.quality_round == 0 && self.tracked_unchanged()?;
+        let gate_on = self.state.quality_gate.is_on();
+        let unjudgeable = step.quality_gated && gate_on && self.state.quality_round == 0 && self.tracked_unchanged()?;
         if unjudgeable {
             self.human.log(&format!(
                 "[quality] round {n}: nothing tracked changed since the base, so there is nothing to judge; skipping \
                  the quality step"
             ));
-        } else if step.quality_gated && (self.quality_gate_on || self.state.quality_round > 0) {
+        } else if step.quality_gated && (gate_on || self.state.quality_round > 0) {
             // The report goes to the next quality round. A round whose gate resume turned off since its last quality
             // round never analyses it, and the next step reads the report all the same (Step::last_path).
             self.state.quality_round += 1;
-            if self.quality_gate_on {
+            if gate_on {
                 self.state.phase = QUALITY.to_string();
                 self.save()?;
                 return Ok(None);

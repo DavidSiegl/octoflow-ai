@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::prompts::QUALITY_UNRESOLVED_NOTE;
+use crate::state::QualityGate;
 
 /// resume_gated of state on a default FakeHost, the review approving.
 fn resumed(state: RunState) -> Fixture {
@@ -33,7 +34,7 @@ fn quality_file_without_a_gate_is_refused() {
 fn fresh_builder_answering_a_quality_round_is_briefed() {
     let seen = seen();
     let mut state = saved_run("build", 1, FULL);
-    state.quality_job = Some("local".to_string());
+    state.quality_gate = QualityGate::local();
     state.quality_round = 1;
     state.prompted = Some("build-1-q1.md".to_string());
     let f = Fixture::resume_gated(
@@ -64,7 +65,7 @@ fn fresh_builder_answering_a_quality_round_is_briefed() {
 fn fresh_builder_in_a_later_round_hears_of_every_earlier_report() {
     let seen = seen();
     let mut state = saved_run("build", 2, FULL);
-    state.quality_job = Some("local".to_string());
+    state.quality_gate = QualityGate::local();
     let f = Fixture::resume_gated(
         Rc::new(FakeHost::default()),
         state,
@@ -104,7 +105,7 @@ fn a_change_the_gate_was_turned_off_before_judging_is_said_to_be_unjudged() {
     // resume --no-quality-gate turned the gate off after round 1's first quality round and the Builder's answer to
     // it, so the Reviewer hears that nothing judged the final change (turning the gate off is gate_switch.rs's).
     let mut state = saved_run("review", 1, FULL);
-    (state.quality_gate_disabled, state.quality_round) = (true, 2);
+    (state.quality_gate, state.quality_round) = (QualityGate::TurnedOff, 2);
     let reviews = seen();
     let f = Fixture::resume(
         Rc::new(FakeHost::default()),
