@@ -39,6 +39,30 @@ fn heartbeat_during_a_long_interview() {
     assert!(distinct.len() as f64 > minutes - 2.0, "{} beats", distinct.len());
 }
 
+/// Workflow::new makes this process, on Collaborators::machine, the run's owner; what claiming records is owner.rs's.
+#[test]
+fn a_run_is_owned_by_this_process_on_the_collaborators_machine() {
+    let owners = Rc::new(RefCell::new(vec![]));
+    let seen = Rc::clone(&owners);
+    let mut spec = spec_turn();
+    let path = format!("{}/state.json", new_state().dir());
+    let watching: Turn = Box::new(move |prompt, state, host| {
+        seen.borrow_mut().push(saved_field(host, &path, "owner"));
+        spec(prompt, state, host)
+    });
+    let f = Fixture::new(vec![("spec", vec![watching]), ("build", vec![idle()])]);
+    let interrupt = f.interrupt.clone();
+    f.clock.hook(move |now| {
+        if now > 60.0 {
+            interrupt.raise();
+        }
+    });
+    assert_eq!(f.workflow(RunSettings::default()).run(), Err(Stopped::Interrupted));
+    let owner = owners.borrow()[0].clone();
+    assert_eq!(owner.get("pid"), Some(&Value::from(i64::from(std::process::id()))));
+    assert_eq!(owner.get("host"), Some(&Value::from("here")));
+}
+
 #[test]
 fn startup_dialog_waits_in_steps_with_heartbeats() {
     let f = Fixture::new(approved());

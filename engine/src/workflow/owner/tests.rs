@@ -14,13 +14,9 @@ fn world() -> (FakeHost, FakeClock, RunState) {
     (FakeHost::new(None, "main"), clock, RunState::new(RUN, "a task", "/proj"))
 }
 
-fn path(state: &RunState) -> String {
-    format!("{}/state.json", state.dir())
-}
-
 /// The saved state.json of state's run, as JSON.
 fn saved(host: &FakeHost, state: &RunState) -> Object {
-    let text = host.state().files.get(&path(state)).cloned().expect("a state.json");
+    let text = host.state().files.get(&state_path(state)).cloned().expect("a state.json");
     serde_json::from_str(&text).unwrap()
 }
 
@@ -28,7 +24,7 @@ fn saved(host: &FakeHost, state: &RunState) -> Object {
 fn saved_owner_becomes(host: &FakeHost, state: &RunState, owner: Value) {
     let mut text = saved(host, state);
     text.insert("owner".into(), owner);
-    host.state().files.insert(path(state), Value::Object(text).to_string());
+    host.state().files.insert(state_path(state), Value::Object(text).to_string());
 }
 
 fn here() -> ThisMachine<'static> {
@@ -39,9 +35,9 @@ fn here() -> ThisMachine<'static> {
 fn a_claim_records_this_process_on_this_machine_whoever_owned_the_run() {
     let (host, clock, mut state) = world();
     state.owner = Some(owner("laptop", 4242));
-    host.state().files.insert(path(&state), state.to_text());
-    let me = RunOwner::new(&host, &clock, here());
-    me.claim(&mut state).unwrap();
+    host.state().files.insert(state_path(&state), state.to_text());
+    let ours = RunOwner::new(&host, &clock, here());
+    ours.claim(&mut state).unwrap();
     let saved = saved(&host, &state);
     assert_eq!(saved["owner"]["pid"], Value::from(std::process::id()));
     assert_eq!(saved["owner"]["host"], Value::from("here"));
@@ -52,10 +48,10 @@ fn a_claim_records_this_process_on_this_machine_whoever_owned_the_run() {
 #[test]
 fn a_save_while_the_run_is_its_own_renews_the_heartbeat() {
     let (host, clock, mut state) = world();
-    let me = RunOwner::new(&host, &clock, here());
-    me.claim(&mut state).unwrap();
+    let ours = RunOwner::new(&host, &clock, here());
+    ours.claim(&mut state).unwrap();
     clock.advance(60.0);
-    me.save(&mut state).unwrap();
+    ours.save(&mut state).unwrap();
     assert_eq!(saved(&host, &state)["heartbeat_at"], Value::from(iso_utc(1060)));
 }
 
@@ -69,29 +65,29 @@ fn a_state_json_that_is_gone_is_written_by_a_save() {
 #[test]
 fn a_run_taken_over_is_not_saved_and_its_new_owner_is_named() {
     let (host, clock, mut state) = world();
-    let me = RunOwner::new(&host, &clock, here());
-    me.claim(&mut state).unwrap();
+    let ours = RunOwner::new(&host, &clock, here());
+    ours.claim(&mut state).unwrap();
     let theirs = serde_json::to_value(owner("laptop", 4242)).unwrap();
     saved_owner_becomes(&host, &state, theirs.clone());
-    let before = host.state().files.get(&path(&state)).cloned();
+    let before = host.state().files.get(&state_path(&state)).cloned();
     state.task = "changed".into();
-    match me.save(&mut state) {
+    match ours.save(&mut state) {
         Err(Stopped::TakenOver(e)) => {
             assert_eq!(e.0, format!("run {RUN} was taken over by pid 4242 on laptop; stopping without saving"));
         }
         other => panic!("not taken over: {other:?}"),
     }
-    assert_eq!(host.state().files.get(&path(&state)).cloned(), before);
+    assert_eq!(host.state().files.get(&state_path(&state)).cloned(), before);
 }
 
 #[test]
 fn an_owner_that_does_not_read_as_one_is_another_orchestrator() {
     for theirs in [r#"{"host": "laptop"}"#, r#"{"pid": 4242}"#, "null"] {
         let (host, clock, mut state) = world();
-        let me = RunOwner::new(&host, &clock, here());
-        me.claim(&mut state).unwrap();
+        let ours = RunOwner::new(&host, &clock, here());
+        ours.claim(&mut state).unwrap();
         saved_owner_becomes(&host, &state, serde_json::from_str(theirs).unwrap());
-        match me.save(&mut state) {
+        match ours.save(&mut state) {
             Err(Stopped::TakenOver(e)) => assert!(e.0.contains("taken over by another orchestrator;"), "{e}"),
             other => panic!("{theirs}: not taken over: {other:?}"),
         }
@@ -102,49 +98,49 @@ fn an_owner_that_does_not_read_as_one_is_another_orchestrator() {
 fn a_state_json_that_is_not_an_object_or_not_json_fails_the_save() {
     for (text, says) in [("[1, 2]", "array where an object belongs"), ("{", "EOF while parsing an object")] {
         let (host, clock, mut state) = world();
-        host.state().files.insert(path(&state), text.to_string());
+        host.state().files.insert(state_path(&state), text.to_string());
         match RunOwner::new(&host, &clock, here()).save(&mut state) {
             Err(Stopped::Failed(e)) => {
-                assert!(e.0.starts_with(&format!("corrupt {}: {says}", path(&state))), "{e}");
+                assert!(e.0.starts_with(&format!("corrupt {}: {says}", state_path(&state))), "{e}");
             }
             other => panic!("{text}: not failed: {other:?}"),
         }
-        assert_eq!(host.state().files.get(&path(&state)).map(String::as_str), Some(text));
+        assert_eq!(host.state().files.get(&state_path(&state)).map(String::as_str), Some(text));
     }
 }
 
 #[test]
 fn a_release_saves_the_run_with_no_owner_and_a_later_save_finds_it_taken_over() {
     let (host, clock, mut state) = world();
-    let me = RunOwner::new(&host, &clock, here());
-    me.claim(&mut state).unwrap();
-    me.release(&mut state).unwrap();
+    let ours = RunOwner::new(&host, &clock, here());
+    ours.claim(&mut state).unwrap();
+    ours.release(&mut state).unwrap();
     assert_eq!(saved(&host, &state)["owner"], Value::Null);
-    assert!(matches!(me.save(&mut state), Err(Stopped::TakenOver(_))));
+    assert!(matches!(ours.save(&mut state), Err(Stopped::TakenOver(_))));
 }
 
 #[test]
 fn a_release_of_a_run_taken_over_saves_nothing() {
     let (host, clock, mut state) = world();
-    let me = RunOwner::new(&host, &clock, here());
-    me.claim(&mut state).unwrap();
+    let ours = RunOwner::new(&host, &clock, here());
+    ours.claim(&mut state).unwrap();
     saved_owner_becomes(&host, &state, serde_json::to_value(owner("laptop", 4242)).unwrap());
-    assert!(matches!(me.release(&mut state), Err(Stopped::TakenOver(_))));
+    assert!(matches!(ours.release(&mut state), Err(Stopped::TakenOver(_))));
     assert_eq!(saved(&host, &state)["owner"]["pid"], Value::from(4242));
 }
 
 #[test]
 fn a_released_run_is_saved_again_as_saved_with_a_fresh_heartbeat() {
     let (host, clock, mut state) = world();
-    let me = RunOwner::new(&host, &clock, here());
-    me.claim(&mut state).unwrap();
-    me.release(&mut state).unwrap();
+    let ours = RunOwner::new(&host, &clock, here());
+    ours.claim(&mut state).unwrap();
+    ours.release(&mut state).unwrap();
     // A close since the release changed state.json; this orchestrator's state does not know it.
     let mut text = saved(&host, &state);
     text.insert("closed".into(), Value::from("workspace closed"));
-    host.state().files.insert(path(&state), Value::Object(text).to_string());
+    host.state().files.insert(state_path(&state), Value::Object(text).to_string());
     clock.advance(30.0);
-    me.save_released(&state).unwrap();
+    ours.save_released(&state).unwrap();
     let saved = saved(&host, &state);
     assert_eq!(
         (saved["closed"].clone(), saved["heartbeat_at"].clone()),
@@ -155,18 +151,18 @@ fn a_released_run_is_saved_again_as_saved_with_a_fresh_heartbeat() {
 #[test]
 fn a_released_run_owned_again_or_gone_is_not_saved_again() {
     let (host, clock, mut state) = world();
-    let me = RunOwner::new(&host, &clock, here());
-    assert_eq!(me.save_released(&state).unwrap_err().0, format!("{} is gone", path(&state)));
-    me.claim(&mut state).unwrap();
-    me.release(&mut state).unwrap();
+    let ours = RunOwner::new(&host, &clock, here());
+    assert_eq!(ours.save_released(&state).unwrap_err().0, format!("{} is gone", state_path(&state)));
+    ours.claim(&mut state).unwrap();
+    ours.release(&mut state).unwrap();
     saved_owner_becomes(&host, &state, serde_json::to_value(owner("b", 7)).unwrap());
-    let before = host.state().files.get(&path(&state)).cloned();
-    let said = me.save_released(&state).unwrap_err().0;
+    let before = host.state().files.get(&state_path(&state)).cloned();
+    let said = ours.save_released(&state).unwrap_err().0;
     assert_eq!(
         said,
         format!("run {RUN} was taken over since it was released; leaving its state.json to that orchestrator")
     );
-    assert_eq!(host.state().files.get(&path(&state)).cloned(), before);
+    assert_eq!(host.state().files.get(&state_path(&state)).cloned(), before);
 }
 
 #[test]

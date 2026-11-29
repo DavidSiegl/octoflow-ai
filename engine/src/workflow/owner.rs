@@ -21,25 +21,25 @@ pub(crate) struct RunOwner<'a> {
     /// The wall clock, for the heartbeat_at each write records.
     clocks: &'a dyn Clocks,
     /// This orchestrator as state.json's owner records it: the run is this one's while the saved owner equals it.
-    me: Owner,
+    ours: Owner,
 }
 
 impl<'a> RunOwner<'a> {
     /// This process, on machine, as the owner it records from now on, writing through host at clocks' times.
     pub(crate) fn new(host: &'a dyn Host, clocks: &'a dyn Clocks, machine: ThisMachine) -> RunOwner<'a> {
-        let me = Owner {
+        let ours = Owner {
             host: machine.name().to_string(),
             pid: std::process::id(),
             started_at: iso_utc(clocks.wall().floor() as i64),
             unknown: Object::new(),
         };
-        RunOwner { host, clocks, me }
+        RunOwner { host, clocks, ours }
     }
 
     /// Make state this orchestrator's and write it, whoever state.json names as its owner: the caller has decided
     /// that any earlier owner is gone. Errors: the write fails.
     pub(crate) fn claim(&self, state: &mut RunState) -> Result<(), OrchestratorError> {
-        state.owner = Some(self.me.clone());
+        state.owner = Some(self.ours.clone());
         self.write(state)
     }
 
@@ -65,7 +65,7 @@ impl<'a> RunOwner<'a> {
                 }
                 Err(e) => return Err(Stopped::Failed(OrchestratorError(format!("corrupt {path}: {e}")))),
             };
-            if owner.as_ref() != Some(&self.me) {
+            if owner.as_ref() != Some(&self.ours) {
                 let who = owner.map_or("another orchestrator".to_string(), |o| o.to_string());
                 return Err(Stopped::TakenOver(OrchestratorError(format!(
                     "run {} was taken over by {who}; stopping without saving",
