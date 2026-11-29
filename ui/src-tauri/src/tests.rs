@@ -63,25 +63,52 @@ fn argv(args: &[&str]) -> Vec<OsString> {
     std::iter::once("octoflow-desktop").chain(args.iter().copied()).map(OsString::from).collect()
 }
 
-/// The bundle `APPDIR=dir` names.
-fn bundle(dir: &str) -> Option<Bundle> {
-    Bundle::of(Some(OsStr::new(dir)))
+/// The bundle `APPDIR=dir` names, dir being absolute and below `/`.
+fn bundle(dir: &str) -> Bundle {
+    Bundle::of(Some(OsStr::new(dir))).expect("an absolute APPDIR below /")
+}
+
+/// The AppImage file the launches below were started from.
+const APPIMAGE: &str = "/home/u/Octoflow.AppImage";
+
+/// The AppImage started from the mount its runtime made, /tmp/.mount_Octofl.
+fn mounted() -> Launch {
+    Launch::Mounted { appimage: APPIMAGE.into(), bundle: bundle("/tmp/.mount_Octofl") }
+}
+
+/// The AppImage extracted by its runtime to /tmp/appimage_extracted_0123 (`APPIMAGE_EXTRACT_AND_RUN`).
+fn extracted_at_start() -> Launch {
+    Launch::ExtractedAtStart { appimage: APPIMAGE.into(), bundle: bundle("/tmp/appimage_extracted_0123") }
+}
+
+/// The AppImage extracted by the user to /home/u/apps/squashfs-root and started by its `AppRun`.
+fn extracted_by_hand() -> Launch {
+    Launch::ExtractedByHand { bundle: bundle("/home/u/apps/squashfs-root") }
+}
+
+/// An `$APPIMAGE` with no bundle, as no AppImage runtime starts a program.
+fn unbundled() -> Launch {
+    Launch::Unbundled { appimage: APPIMAGE.into() }
+}
+
+/// The launch of the program exe started with `$APPIMAGE` appimage and `$APPDIR` appdir (None for unset), where only
+/// /tmp/.mount_Octofl and /tmp/.mount_Other1 are FUSE mounts' roots.
+fn launch_of(appimage: Option<&str>, appdir: Option<&str>, exe: &str) -> Launch {
+    let mount_root = |dir: &Path| dir == Path::new("/tmp/.mount_Octofl") || dir == Path::new("/tmp/.mount_Other1");
+    Launch::of(appimage.map(OsString::from), appdir.map(OsStr::new), Some(Path::new(exe)), mount_root)
 }
 
 #[test]
 fn serve_from_a_mounted_appimage_starts_its_runs_by_the_appimage_file() {
-    // `<AppImage> serve`, from the window or a terminal, the app's program on the AppImage's mount.
-    let exe = Path::new("/tmp/.mount_Octofl/usr/bin/octoflow-desktop");
-    let runs_by =
-        run_program(Some("/home/u/Octoflow.AppImage".into()), bundle("/tmp/.mount_Octofl"), exe, |_: &Path| true);
-    let given = with_run_program(argv(&["serve", "--origin", "tauri://localhost"]), runs_by);
-    let expected = argv(&["serve", "--run-program", "/home/u/Octoflow.AppImage", "--origin", "tauri://localhost"]);
+    // `<AppImage> serve`, from the window or a terminal.
+    let given = with_run_program(argv(&["serve", "--origin", "tauri://localhost"]), mounted().run_program());
+    let expected = argv(&["serve", "--run-program", APPIMAGE, "--origin", "tauri://localhost"]);
     assert_eq!(given, expected);
 }
 
 #[test]
 fn only_serve_is_given_a_program_for_its_runs() {
-    let appimage = || Some(PathBuf::from("/home/u/Octoflow.AppImage"));
+    let appimage = || Some(PathBuf::from(APPIMAGE));
     assert_eq!(with_run_program(argv(&["serve"]), None), argv(&["serve"]));
     assert_eq!(with_run_program(argv(&["list"]), appimage()), argv(&["list"]));
     assert_eq!(with_run_program(argv(&["--help"]), appimage()), argv(&["--help"]));
@@ -91,8 +118,7 @@ fn only_serve_is_given_a_program_for_its_runs() {
 
 #[test]
 fn a_run_program_the_user_gives_serve_wins_over_the_app_s() {
-    let given =
-        with_run_program(argv(&["serve", "--run-prog=/opt/octoflow"]), Some("/home/u/Octoflow.AppImage".into()));
+    let given = with_run_program(argv(&["serve", "--run-prog=/opt/octoflow"]), Some(APPIMAGE.into()));
     let parsed = octoflow_engine::cli::args::parse_args(
         given.into_iter().skip(1),
         &octoflow_engine::env::ConfigDir::at("/nowhere"),
@@ -106,34 +132,83 @@ fn a_run_program_the_user_gives_serve_wins_over_the_app_s() {
 }
 
 #[test]
-fn runs_start_by_the_appimage_file_only_while_the_app_runs_from_its_mount() {
-    let exe = Path::new("/tmp/.mount_Octofl/usr/bin/octoflow-desktop");
-    let appimage = || Some(OsString::from("/home/u/Octoflow.AppImage"));
-    let mount_root = |dir: &Path| dir == Path::new("/tmp/.mount_Octofl");
-    let its_mount = || bundle("/tmp/.mount_Octofl");
-    assert_eq!(run_program(appimage(), its_mount(), exe, mount_root), Some(PathBuf::from("/home/u/Octoflow.AppImage")));
-    // Extracted by the runtime (APPIMAGE_EXTRACT_AND_RUN), which still sets APPIMAGE.
-    let extracted = Path::new("/tmp/appimage_extracted_0123/usr/bin/octoflow-desktop");
-    assert_eq!(run_program(appimage(), bundle("/tmp/appimage_extracted_0123"), extracted, mount_root), None);
-    // The .deb and macOS: no AppImage.
-    assert_eq!(run_program(None, None, Path::new("/usr/bin/octoflow-desktop"), |_: &Path| false), None);
-    assert_eq!(run_program(Some(OsString::new()), its_mount(), exe, mount_root), None);
+fn only_a_mounted_appimage_s_runs_start_by_the_appimage_file() {
+    assert_eq!(mounted().run_program(), Some(PathBuf::from(APPIMAGE)));
+    // Extracted, by its runtime or by hand: its files stay readable to the runs.
+    assert_eq!(extracted_at_start().run_program(), None);
+    assert_eq!(extracted_by_hand().run_program(), None);
+    assert_eq!(Launch::Plain.run_program(), None);
+    assert_eq!(unbundled().run_program(), None);
+    let empty = Launch::Mounted { appimage: OsString::new(), bundle: bundle("/tmp/.mount_Octofl") };
+    assert_eq!(empty.run_program(), None);
 }
 
 #[test]
-fn an_appimage_leaked_to_a_program_on_another_fuse_mount_is_not_trusted() {
+#[cfg(unix)]
+fn an_appimage_path_that_is_not_utf_8_is_not_passed_on() {
+    use std::os::unix::ffi::OsStringExt;
+    let latin1 = OsString::from_vec(b"/home/u/T\xe9l\xe9chargements/Octoflow.AppImage".to_vec());
+    let launch = Launch::Mounted { appimage: latin1, bundle: bundle("/tmp/.mount_Octofl") };
+    assert_eq!(launch.run_program(), None);
+}
+
+#[test]
+fn only_a_launch_by_the_appimage_s_runtime_has_a_runtime_to_stop_with() {
+    assert_eq!(mounted().runtime(), Some(Path::new(APPIMAGE)));
+    assert_eq!(extracted_at_start().runtime(), Some(Path::new(APPIMAGE)));
+    assert_eq!(unbundled().runtime(), Some(Path::new(APPIMAGE)));
+    assert_eq!(extracted_by_hand().runtime(), None);
+    assert_eq!(Launch::Plain.runtime(), None);
+}
+
+#[test]
+fn an_appimage_whose_program_is_on_its_mount_is_mounted() {
+    let exe = "/tmp/.mount_Octofl/usr/bin/octoflow-desktop";
+    assert_eq!(launch_of(Some(APPIMAGE), Some("/tmp/.mount_Octofl"), exe), mounted());
+    // A program that cannot be told is not known to be on the mount.
+    let unknown = Launch::of(Some(APPIMAGE.into()), Some(OsStr::new("/tmp/.mount_Octofl")), None, |_: &Path| true);
+    assert_eq!(unknown, Launch::ExtractedAtStart { appimage: APPIMAGE.into(), bundle: bundle("/tmp/.mount_Octofl") });
+}
+
+#[test]
+fn an_appimage_its_runtime_extracted_is_extracted_at_start() {
+    // The runtime still sets APPIMAGE; its directory is no mount's root.
+    let exe = "/tmp/appimage_extracted_0123/usr/bin/octoflow-desktop";
+    assert_eq!(launch_of(Some(APPIMAGE), Some("/tmp/appimage_extracted_0123"), exe), extracted_at_start());
+}
+
+#[test]
+fn an_appimage_leaked_to_a_program_on_another_fuse_mount_is_not_mounted() {
     // An Octoflow on a FUSE home (sshfs, gocryptfs), started by another AppImage that passed on its variables: only
     // that AppImage's /tmp/.mount_Other1 is a mount's root.
-    let exe = Path::new("/home/u/apps/squashfs-root/usr/bin/octoflow-desktop");
-    let other = || Some(OsString::from("/home/u/Other.AppImage"));
-    let mount_root = |dir: &Path| dir == Path::new("/tmp/.mount_Other1");
-    assert_eq!(run_program(other(), bundle("/tmp/.mount_Other1"), exe, mount_root), None);
-    assert_eq!(run_program(other(), None, exe, mount_root), None);
+    let exe = "/home/u/apps/squashfs-root/usr/bin/octoflow-desktop";
+    let other = Some("/home/u/Other.AppImage");
+    let leaked = launch_of(other, Some("/tmp/.mount_Other1"), exe);
+    let expected =
+        Launch::ExtractedAtStart { appimage: "/home/u/Other.AppImage".into(), bundle: bundle("/tmp/.mount_Other1") };
+    assert_eq!(leaked, expected);
     // Its own squashfs-root/AppRun sets APPDIR to its bundle, a directory on the FUSE home but not a mount's root.
-    assert_eq!(run_program(other(), bundle("/home/u/apps/squashfs-root"), exe, mount_root), None);
-    // An APPDIR of `/` or a relative one is no bundle, rather than one holding every path.
-    assert_eq!(run_program(other(), bundle("/"), exe, |_: &Path| true), None);
-    assert_eq!(run_program(other(), bundle("home/u/apps/squashfs-root"), exe, |_: &Path| true), None);
+    let own = launch_of(other, Some("/home/u/apps/squashfs-root"), exe);
+    assert!(matches!(own, Launch::ExtractedAtStart { .. }), "{own:?}");
+}
+
+#[test]
+fn a_launch_without_a_bundle_is_plain_or_unbundled() {
+    let exe = "/usr/bin/octoflow-desktop";
+    // The .deb and macOS.
+    assert_eq!(launch_of(None, None, exe), Launch::Plain);
+    // APPDIR alone, as a user might export it.
+    assert_eq!(launch_of(None, Some("/opt/x"), exe), Launch::Plain);
+    // An APPIMAGE with no APPDIR, as no AppImage runtime starts a program.
+    assert_eq!(launch_of(Some(APPIMAGE), None, exe), unbundled());
+    // An APPDIR that is empty, `/` or relative is no bundle, rather than one holding every path.
+    for appdir in ["", "/", "squashfs-root", "home/u/apps/squashfs-root"] {
+        let launch = |appimage: Option<&str>| {
+            Launch::of(appimage.map(OsString::from), Some(OsStr::new(appdir)), Some(Path::new(exe)), |_: &Path| true)
+        };
+        assert_eq!(launch(Some(APPIMAGE)), unbundled(), "APPDIR={appdir:?}");
+        assert_eq!(launch(None), Launch::Plain, "APPDIR={appdir:?}");
+    }
 }
 
 #[test]
@@ -148,18 +223,25 @@ fn an_appdir_named_through_a_link_is_the_mount_it_resolves_to() {
     let exe = canonical(mount.clone()).join("usr/bin/octoflow-desktop");
     let resolved = canonical(mount);
     let mount_root = |dir: &Path| dir == resolved;
-    let runs_by =
-        run_program(Some("/home/u/Octoflow.AppImage".into()), Bundle::of(Some(appdir.as_os_str())), &exe, mount_root);
-    assert_eq!(runs_by, Some(PathBuf::from("/home/u/Octoflow.AppImage")));
+    let launch = Launch::of(Some(APPIMAGE.into()), Some(appdir.as_os_str()), Some(&exe), mount_root);
+    assert!(matches!(launch, Launch::Mounted { .. }), "{launch:?}");
 }
 
 #[test]
-#[cfg(unix)]
-fn an_appimage_path_that_is_not_utf_8_is_not_passed_on() {
-    use std::os::unix::ffi::OsStringExt;
-    let exe = Path::new("/tmp/.mount_Octofl/usr/bin/octoflow-desktop");
-    let latin1 = OsString::from_vec(b"/home/u/T\xe9l\xe9chargements/Octoflow.AppImage".to_vec());
-    assert_eq!(run_program(Some(latin1), bundle("/tmp/.mount_Octofl"), exe, |_: &Path| true), None);
+fn an_extracted_appimage_started_by_its_apprun_is_extracted_by_hand() {
+    // squashfs-root/AppRun sets APPDIR and the bundle's variables, but no APPIMAGE.
+    let dir = scratch_dir();
+    let root = dir.path().canonicalize().expect("a scratch directory");
+    std::fs::write(root.join("AppRun"), "").expect("a stand-in AppRun");
+    let exe = root.join("usr/bin/octoflow-ui");
+    let launch = |exe: &Path| Launch::of(None, Some(root.as_os_str()), Some(exe), |_: &Path| false);
+    let by_hand = Launch::ExtractedByHand { bundle: Bundle::of(Some(root.as_os_str())).expect("the bundle") };
+    assert_eq!(launch(&exe), by_hand);
+    // A program outside it: the APPDIR is no bundle of the app's.
+    assert_eq!(launch(Path::new("/usr/bin/octoflow-ui")), Launch::Plain);
+    // Without AppRun, an APPDIR that holds the program is a user's, not a bundle.
+    std::fs::remove_file(root.join("AppRun")).expect("AppRun removed");
+    assert_eq!(launch(&exe), Launch::Plain);
 }
 
 #[test]
@@ -306,9 +388,11 @@ fn a_program_that_is_not_there_is_an_error() {
     assert!(sidecar.child.lock().unwrap().is_none());
 }
 
-/// The user's shell from env, the app's executable unknown.
+/// The user's shell from env, under the launch its APPIMAGE and APPDIR make, the app's program unknown.
 fn shell_of(env: Vec<(OsString, OsString)>) -> UserShell {
-    UserShell::from_vars(env, None)
+    let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    let launch = Launch::of(get("APPIMAGE"), get("APPDIR").as_deref(), None, |_: &Path| false);
+    UserShell::of(env, &launch)
 }
 
 /// An environment of name=value pairs, in order.
@@ -342,37 +426,26 @@ fn the_cli_gets_the_arguments_as_they_came() {
 }
 
 #[test]
-fn outside_an_appimage_nothing_changes() {
-    // APPDIR alone, as a user might export it, is not an AppImage.
+fn a_plain_launch_changes_nothing() {
+    // Even with variables an AppImage would set: the launch, not the variables, says whether there is one.
     let env = vars(&[("APPDIR", "/opt/x"), ("LD_LIBRARY_PATH", "/opt/x/lib"), ("PYTHONHOME", "/opt/x"), ("OWD", "/")]);
-    assert_eq!(shell_of(env.clone()), UserShell { vars: env.clone(), dir: None });
-    let elsewhere = UserShell::from_vars(env.clone(), Some(Path::new("/usr/bin/octoflow-ui")));
-    assert_eq!(elsewhere, UserShell { vars: env, dir: None });
+    assert_eq!(UserShell::of(env.clone(), &Launch::Plain), UserShell { vars: env.clone(), dir: None });
+    assert_eq!(UserShell::of(env.clone(), &unbundled()), UserShell { vars: env, dir: None });
 }
 
 #[test]
-fn an_extracted_appimage_started_by_its_apprun_is_one_too() {
-    // squashfs-root/AppRun sets APPDIR and the bundle's variables, but no APPIMAGE.
-    let dir = scratch_dir();
-    let root = dir.path().canonicalize().expect("a scratch directory");
-    std::fs::write(root.join("AppRun"), "").expect("a stand-in AppRun");
-    let python_home = format!("{}/usr/", root.display());
-    let env = vars(&[("APPDIR", root.to_str().unwrap()), ("PYTHONHOME", &python_home), ("PWD", "/u/p")]);
-    let exe = root.join("usr/bin/octoflow-ui");
-    let shell = UserShell::from_vars(env.clone(), Some(&exe));
+fn a_mounted_appimage_leaves_its_bundle() {
+    // As the runtime starts the window: on its mount, in the directory the user started the AppImage in.
+    let env = vars(&[("PYTHONHOME", "/tmp/.mount_Octofl/usr/"), ("OWD", "/home/u/proj"), ("HOME", "/home/u")]);
+    let shell = UserShell::of(env, &mounted());
+    assert_eq!(shell, UserShell { vars: vars(&[("HOME", "/home/u")]), dir: Some("/home/u/proj".into()) });
+}
+
+#[test]
+fn an_appimage_extracted_by_hand_leaves_its_bundle_too() {
+    let env = vars(&[("PYTHONHOME", "/home/u/apps/squashfs-root/usr/"), ("PWD", "/u/p")]);
+    let shell = UserShell::of(env, &extracted_by_hand());
     assert_eq!(shell, UserShell { vars: vars(&[("PWD", "/u/p")]), dir: Some("/u/p".into()) });
-    // Without AppRun, an APPDIR that holds the executable is a user's, not a bundle.
-    std::fs::remove_file(root.join("AppRun")).expect("AppRun removed");
-    assert_eq!(UserShell::from_vars(env.clone(), Some(&exe)), UserShell { vars: env, dir: None });
-}
-
-#[test]
-fn an_empty_relative_or_root_appdir_is_no_appimage() {
-    for appdir in ["", "/", "squashfs-root"] {
-        let env = vars(&[("APPDIR", appdir), ("APPIMAGE", "/a.AppImage"), ("PATH", "/usr/bin:/bin")]);
-        let shell = UserShell::from_vars(env.clone(), Some(Path::new("/usr/bin/octoflow-ui")));
-        assert_eq!(shell, UserShell { vars: env, dir: None }, "APPDIR={appdir:?}");
-    }
 }
 
 #[test]
@@ -395,8 +468,9 @@ fn the_bundle_is_appdir_and_what_it_resolves_to() {
         ("HOME", "/home/u"),
     ]);
     assert_eq!(shell_of(env).vars, vars(&[("HOME", "/home/u")]));
-    let started = UserShell::from_vars(vars(&[("APPDIR", link.to_str().unwrap())]), Some(&real.join("usr/bin/x")));
-    assert_eq!(started, UserShell { vars: vec![], dir: None });
+    // A program named resolved is in the bundle APPDIR names through the link.
+    let launch = Launch::of(None, Some(link.as_os_str()), Some(&real.join("usr/bin/x")), |_: &Path| false);
+    assert!(matches!(launch, Launch::ExtractedByHand { .. }), "{launch:?}");
 }
 
 #[test]
@@ -636,8 +710,9 @@ fn a_cli_gets_sigterm_when_its_appimage_runtime_dies() {
     // The stand-in for the app: a run of this test with STAND_IN set, whose parent is a shell named as the AppImage.
     // It asks for its signal and execs into sleep, which stands in for the CLI.
     if std::env::var_os(STAND_IN).is_some() {
-        let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
-        stop_with_appimage_runtime(appimage.as_deref()).expect("the death signal set");
+        // Its APPIMAGE and no APPDIR: Unbundled, whose runtime the CLI stops with as Cli::enter asks.
+        let launch = Launch::current(None, |_: &Path| false);
+        stop_with_appimage_runtime(launch.runtime()).expect("the death signal set");
         let e = Command::new("sleep").arg("30").exec();
         panic!("cannot exec sleep: {e}");
     }
@@ -650,6 +725,7 @@ fn a_cli_gets_sigterm_when_its_appimage_runtime_dies() {
         .arg("tests::a_cli_gets_sigterm_when_its_appimage_runtime_dies")
         .env(STAND_IN, "1")
         .env("APPIMAGE", "/bin/sh")
+        .env_remove("APPDIR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
