@@ -214,12 +214,11 @@ a {
   justify-content: flex-end;
 }
 
-/* A window narrow enough for the run table's narrow layout (below `.runs .round-role`) has the logo without its name,
- * which stays the About button's accessible name, so that the bar fits the main window's minWidth in
- * src-tauri/tauri.conf.json (660). The run table, not this bar, sets that width: 585 px in headless Chromium, which
- * draws no scrollbar, with the overview's narrow layout; a scrollbar and the web view's fonts take more. The bar needs
- * about 490 px there: the logo and twice the 205 px of Workflows… and Settings…, as the outer columns are equal, with
- * the switcher's text cut short. Re-measure when either changes. */
+/* Below 1000 px the logo goes without its name, which stays the About button's accessible name, so that the bar fits
+ * the main window's minWidth in src-tauri/tauri.conf.json (660). The bar, not the overview, whose rows cut their text
+ * short, sets the narrowest the window can be: about 500 px in headless Chromium, which draws no scrollbar, where the
+ * logo's right edge meets Workflows…, as the outer columns are equal at twice the 205 px of Workflows… and
+ * Settings…; a scrollbar and the web view's fonts take more. Re-measure when either changes. */
 @media (max-width: 1000px) {
   .app-name {
     display: none;
@@ -270,113 +269,190 @@ a {
   color: var(--text-muted);
 }
 
-table.runs {
-  width: 100%;
-  border-collapse: collapse;
+/* The Open / Closed toggle, and Delete closed runs… beside it with Closed chosen. */
+.run-filter {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  margin-bottom: 12px;
 }
 
-.runs th {
-  text-align: left;
+/* Buttons joined into one control, the pressed one raised. */
+.segmented {
+  display: flex;
+  padding: 2px;
+  background: var(--sunken);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+}
+
+.segmented button {
+  padding: 2px 10px;
+  color: var(--text-muted);
+  background: none;
+  border: none;
+  border-radius: 4px;
+}
+
+.segmented button[aria-pressed="true"] {
+  color: var(--text);
   background: var(--raised);
-  padding: 4px 8px;
 }
 
-.runs td {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--surface);
-  vertical-align: top;
-  white-space: nowrap;
-}
-
-.runs tbody tr {
-  cursor: pointer;
-}
-
-/* A closed run, shown with "Show closed runs": its status says closed, and the row is dimmed. */
-.runs tr.closed {
-  opacity: 0.6;
-}
-
-.runs tbody tr:hover {
-  background: var(--surface);
-}
-
-.runs .key {
-  font-family: ui-monospace, monospace;
-}
-
-/* The task takes the width the other columns leave, cut short with an ellipsis; its title holds all of it. */
-.runs .task {
-  width: 100%;
-  max-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* overflow-wrap: an error's branch or path, one word to the browser, breaks rather than widening the column. */
-.runs .status {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  min-width: 14em;
-}
-
-/* The progress cell's copy of the round and role, for a narrow window (below). */
-.runs .round-role {
-  display: none;
-  margin-top: 2px;
+/* A group's heading, coloured by what its runs need: Needs you waits, Running runs, the rest step back. */
+.run-group h2 {
+  margin: 12px 8px 4px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   color: var(--text-muted);
 }
 
-/* A window too narrow for every column at its width (660 px, the minimum, up to about 1000): Round and Role fold into
- * the progress cell, the stages wrap, and Task keeps room for a few words. */
-@media (max-width: 1000px) {
-  .runs .round,
-  .runs .role {
-    display: none;
-  }
-
-  .runs .round-role {
-    display: block;
-  }
-
-  /* The stages wrap between pills, never inside one (a hyphenated step id). */
-  .runs .progress-cell {
-    min-width: 11em;
-    white-space: normal;
-  }
-
-  .runs .progress-cell .stage {
-    white-space: nowrap;
-  }
-
-  .runs .progress-cell ol.progress {
-    flex-wrap: wrap;
-  }
-
-  .runs .task {
-    min-width: 7em;
-  }
-
-  /* A share of the window, as Task takes whatever is left: an error stays readable as the window widens. */
-  .runs .status {
-    min-width: max(9em, 22vw);
-  }
-
-  .runs th {
-    white-space: normal;
-  }
-}
-
-.status.running {
-  color: var(--accent);
-}
-
-.status.stale {
+.run-group.needs-you h2 {
   color: var(--warn);
 }
 
-.status.failed {
-  color: var(--error);
+.run-group.running h2 {
+  color: var(--accent);
+}
+
+.run-group ul {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A run: its button, and its pull request's link at the end of its last line. min-width: 0 lets the task's ellipsis
+ * cut it rather than widen the row. */
+.run-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  border-radius: 8px;
+}
+
+.run-row:hover {
+  cursor: pointer;
+  background: var(--surface);
+}
+
+.run-row > button {
+  display: flex;
+  flex-direction: column;
+  /* Chromium's own stylesheet gives a button align-items: flex-start, which sizes each line to its text, past the
+   * row: the age would not sit at the end, nor the ellipsis cut the task. */
+  align-items: stretch;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 12px;
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 8px;
+}
+
+.run-row > button:hover:not(:disabled) {
+  background: none;
+}
+
+.run-row > .outside-link {
+  padding: 8px 12px;
+}
+
+.run-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.run-row .key {
+  font-family: ui-monospace, monospace;
+  font-weight: 600;
+}
+
+.run-row .age {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* The task on one line, cut short with an ellipsis; its title holds all of it. */
+.run-row .task {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-row .where {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.run-row .line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The run's state, drawn in the role that words it: running, waiting on the user or stale, failed, finished. */
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--text-muted);
+}
+
+.dot.running {
+  background: var(--accent);
+}
+
+.dot.waiting {
+  background: var(--warn);
+}
+
+.dot.failed {
+  background: var(--error);
+}
+
+/* A run's progress (StepProgress) as a bar of 4 px segments, a stage each, coloured by its state; the stage's name
+ * and state stay as text a screen reader reads, drawn at no size. A stage to do again is drawn as one to do. */
+ol.progress {
+  display: flex;
+  flex: none;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stage {
+  width: 18px;
+  height: 4px;
+  overflow: hidden;
+  font-size: 0;
+  background: var(--edge);
+  border-radius: 2px;
+}
+
+.stage.done {
+  background: var(--text-muted);
+}
+
+.stage.current {
+  background: var(--accent);
+}
+
+.stage.failed {
+  background: var(--error);
 }
 
 .blocked {
@@ -385,44 +461,6 @@ table.runs {
 
 .no-pr {
   color: var(--text-muted);
-}
-
-ol.progress {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 4px;
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.stage {
-  padding: 1px 6px;
-  border-radius: 8px;
-  border: 1px solid var(--raised);
-  color: var(--text-muted);
-}
-
-.stage.done {
-  color: var(--navy-dark);
-  background: var(--muted-mint);
-}
-
-.stage.current {
-  color: var(--navy-dark);
-  background: var(--mint);
-  font-weight: bold;
-}
-
-.stage.failed {
-  color: var(--navy-dark);
-  background: var(--coral);
-  font-weight: bold;
-}
-
-.stage.again {
-  border-style: dashed;
-  border-color: var(--text-muted);
 }
 
 /* The run detail's octopus (RunMap): arms and stations by their stage's state, amber for the work under way. */
@@ -1098,7 +1136,7 @@ ul.checks {
   padding-left: 1.2em;
 }
 
-/* Buttons drawn as links (OutsideLink's, a run's in the runs table), hovered too: the hover rule above outranks button.link alone. */
+/* Buttons drawn as links (OutsideLink's), hovered too: the hover rule above outranks button.link alone. */
 button.link,
 button.link:hover:not(:disabled) {
   padding: 0;
@@ -1175,20 +1213,6 @@ button.link:hover:not(:disabled) {
 
 .runs-actions p {
   margin: 0;
-}
-
-.closed-runs {
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  margin-bottom: 12px;
-}
-
-.closed-runs label {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  color: var(--text-muted);
 }
 
 .run-form fieldset {

@@ -13,7 +13,7 @@ const DONE = "20261024-090000-beef00";
 const connect = () => Promise.resolve(CONNECTION);
 
 function row(run: string): HTMLElement {
-  const element = document.querySelector<HTMLElement>(`tr[data-run="${run}"]`);
+  const element = document.querySelector<HTMLElement>(`li.run-row[data-run="${run}"]`);
   if (!element) {
     throw new Error(`no row for ${run}`);
   }
@@ -31,7 +31,8 @@ describe("deleting closed runs", () => {
     { run: RUN, outcome: "not closed", detail: "" },
   ];
 
-  /** The app, its stream having listed DONE and OLD, both closed, OLD with a task of its own. */
+  /** The app, its stream having listed DONE and OLD, both closed, OLD with a task of its own, and the closed runs
+   * chosen. */
   async function openClosedRuns(forget: FakeForget) {
     stubServer({}, {}, {}, {}, {}, {}, forget);
     render(<App connect={connect} appWindow={new FakeWindow()} />);
@@ -42,6 +43,8 @@ describe("deleting closed runs", () => {
     const done = RECORDED[0]?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
     act(() => source.emit("record", { run: DONE, record: { ...done, closed: "workspace closed" } }));
     act(() => source.emit("record", { run: OLD, record: { ...done, id: OLD, task: "retry failed uploads", closed: "workspace closed" } }));
+    expect(screen.queryByRole("button", { name: "Delete closed runs…" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Closed · 2" }));
     return source;
   }
 
@@ -97,7 +100,7 @@ describe("deleting closed runs", () => {
     ];
     const forget: FakeForget = { preview: PREVIEW, forgotten, held };
     const source = await openClosedRuns(forget);
-    expect(screen.getByRole("checkbox", { name: "Show closed runs (2)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Closed · 2" })).toBeInTheDocument();
     const dialog = await openDialog();
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete 2 runs" }));
     expect(within(dialog).getByText("Deleting…")).toBeInTheDocument();
@@ -116,13 +119,12 @@ describe("deleting closed runs", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-    // The deleted run has left the overview and the checkbox's count; once no closed run is left, so have both.
-    expect(screen.getByRole("checkbox", { name: "Show closed runs (1)" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("checkbox", { name: "Show closed runs (1)" }));
-    expect(document.querySelector(`tr[data-run="${DONE}"]`)).toBeNull();
+    // The deleted run has left the overview and the toggle's count; once no closed run is left, so has Delete.
+    expect(screen.getByRole("button", { name: "Closed · 1" })).toBeInTheDocument();
+    expect(document.querySelector(`li.run-row[data-run="${DONE}"]`)).toBeNull();
     expect(row(OLD)).toBeInTheDocument();
     act(() => source.emit("record", { run: OLD, record: null }));
-    expect(screen.queryByRole("checkbox", { name: /closed runs/ })).not.toBeInTheDocument();
+    expect(screen.getByText("No closed runs.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete closed runs…" })).not.toBeInTheDocument();
   });
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RunRecord, Step, Turn } from "./api";
 import {
   applyEvent, blockedLine, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, outcomeLine, prLabel, roundAndRole,
-  progress, runTag,
+  progress, runGroups, runTag, type RunEntry,
 } from "./runs";
 
 /** The default workflow's steps as a server since 0.71.0 gives them for a run with the quality gate. */
@@ -115,6 +115,42 @@ describe("progress", () => {
 
   it("shows only the phase of a workflow that could not be loaded", () => {
     expect(states(record({ steps: null, phase: "impl" }))).toEqual([["impl", "current"]]);
+  });
+});
+
+describe("runGroups", () => {
+  const entry = (key: string, overrides: Partial<RunRecord> = {}): RunEntry => ({
+    record: record({ id: `20261024-1400${key}-c0ffee`, key, ...overrides }),
+    receivedAt: 0,
+    files: null,
+  });
+  const failed = entry("01", { error: "boom", health: null });
+  const blocked = entry("02", { waiting: { reason: "blocked", detail: "which client?" } });
+  const interview = entry("03", { waiting: { reason: "interview", detail: "spec" } });
+  const stale = entry("04", { health: "stale", waiting: { reason: "stale", detail: null } });
+  const running = entry("05");
+  const finished = entry("06", { health: null, phase: "done", verdict: "APPROVE" });
+  const closed = entry("07", { health: null, phase: "done", closed: "workspace closed" });
+  const closedFailed = entry("08", { error: "boom", health: null, closed: "workspace closed" });
+  const names = (groups: ReturnType<typeof runGroups>) => groups.map((g) => [g.name, g.runs.map((e) => e.record.key)]);
+
+  it("puts the failed, waiting and stale runs under Needs you, then the running, then the rest, in the given order", () => {
+    const runs = [finished, running, stale, interview, blocked, failed, closed, closedFailed];
+    expect(names(runGroups(runs, false))).toEqual([
+      ["Needs you", ["04", "03", "02", "01"]],
+      ["Running", ["05"]],
+      ["Finished", ["06"]],
+    ]);
+  });
+
+  it("leaves out a group with no run", () => {
+    expect(names(runGroups([running, closed], false))).toEqual([["Running", ["05"]]]);
+    expect(runGroups([closed], false)).toEqual([]);
+  });
+
+  it("lists only the closed runs, failed ones too, in one group when asked for closed runs", () => {
+    expect(names(runGroups([failed, closed, running, closedFailed], true))).toEqual([["Closed", ["07", "08"]]]);
+    expect(runGroups([failed, running], true)).toEqual([]);
   });
 });
 

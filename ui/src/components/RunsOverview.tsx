@@ -1,107 +1,128 @@
+import type { RunRecord } from "../api";
 import { useNow } from "../hooks";
-import type { RunEntry } from "../runs";
-import { blockedLine, formatRound, heartbeatAge, outcome, outcomeLine, prLabel, roundAndRole } from "../runs";
+import type { RunEntry, RunGroup, RunGroupName } from "../runs";
+import { blockedLine, formatAge, heartbeatAge, needsYou, outcome, outcomeLine, prLabel, runGroups } from "../runs";
 import { OutsideLink } from "./OutsideLink";
 import { StepProgress } from "./StepProgress";
 
-interface TableProps {
-  /** The runs to list, in the order the table lists them. */
+interface Props {
+  /** Every run, closed ones included, in the order each group lists them. */
   runs: RunEntry[];
   onSelect: (run: string) => void;
-}
-
-interface Props extends TableProps {
-  /** Every run, closed ones included. */
-  runs: RunEntry[];
-  /** Whether closed runs are listed: the "Show closed runs" checkbox, which onShowClosed reports changes of. */
+  /** Whether the closed runs are listed in place of the open ones: the Open / Closed toggle, which onShowClosed
+   * reports changes of. */
   showClosed: boolean;
   onShowClosed: (show: boolean) => void;
   /** Called on a click of "Delete closed runs…". */
   onForget: () => void;
 }
 
-/** A table of the project's runs, one row per run; a click on a row, or on its run's button, selects its run. The
- * button is marked data-opens-run, which focusRunButton (hooks.ts) finds it by. Closed runs are listed only with
- * showClosed; the checkbox that sets it, and the button that deletes them, are there only while some run is closed. */
+/** The project's runs, open or closed as showClosed says, under the headings runGroups gives them; a click on a run's
+ * row selects its run. Each row is a button marked data-opens-run, which focusRunButton (hooks.ts) finds it by. With
+ * the closed runs listed, a button deletes them. */
 export function RunsOverview({ runs, onSelect, showClosed, onShowClosed, onForget }: Props) {
   const closedCount = runs.filter((entry) => entry.record.closed).length;
-  const shown = showClosed ? runs : runs.filter((entry) => !entry.record.closed);
+  const groups = runGroups(runs, showClosed);
+  const empty = showClosed ? "No closed runs." : closedCount > 0 ? "No open runs." : "No runs.";
   return (
     <>
-      {shown.length === 0 && <p className="empty">{closedCount > 0 ? "No open runs." : "No runs."}</p>}
-      {closedCount > 0 && (
-        <div className="closed-runs">
-          <label>
-            <input type="checkbox" checked={showClosed} onChange={(event) => onShowClosed(event.target.checked)} />
-            Show closed runs ({closedCount})
-          </label>
+      <div className="run-filter">
+        <div className="segmented" role="group" aria-label="Which runs">
+          <button type="button" aria-pressed={!showClosed} onClick={() => onShowClosed(false)}>
+            Open
+          </button>
+          <button type="button" aria-pressed={showClosed} onClick={() => onShowClosed(true)}>
+            Closed · {closedCount}
+          </button>
+        </div>
+        {showClosed && closedCount > 0 && (
           <button type="button" onClick={onForget}>
             Delete closed runs…
           </button>
-        </div>
-      )}
-      {shown.length > 0 && <RunsTable runs={shown} onSelect={onSelect} />}
+        )}
+      </div>
+      {groups.length === 0 ? <p className="empty">{empty}</p> : <RunList groups={groups} onSelect={onSelect} />}
     </>
   );
 }
 
-/** The table of runs, its heartbeats aged to the clock, which re-renders it every tick. */
-function RunsTable({ runs, onSelect }: TableProps) {
+/** The groups of runs under their headings, the heartbeats aged to the clock, which re-renders them every tick. */
+function RunList({ groups, onSelect }: { groups: RunGroup[]; onSelect: (run: string) => void }) {
   const now = useNow();
   return (
-    <table className="runs">
-      <thead>
-        <tr>
-          <th>Run</th>
-          <th>Task</th>
-          <th>Progress</th>
-          <th className="round">Round</th>
-          <th className="role">Role</th>
-          <th>Status</th>
-          <th>Pull request</th>
-        </tr>
-      </thead>
-      <tbody>
-        {runs.map((entry) => {
-          const { record } = entry;
-          const age = heartbeatAge(entry, now);
-          const line = outcomeLine(record, age);
-          const roundRole = roundAndRole(record);
-          const whole = outcome(record, age);
-          return (
-            // The whole row takes a click, its run's button's too, which bubbles to it; the button is the way to the
-            // run from the keyboard.
-            <tr key={record.id} data-run={record.id} className={record.closed ? "closed" : undefined} onClick={() => onSelect(record.id)}>
-              <td className="key">
-                <button type="button" className="link" title={record.id} data-opens-run={record.id}>
-                  {record.key}
-                </button>
-              </td>
-              <td className="task" title={record.task}>
-                {record.task}
-              </td>
-              <td className="progress-cell">
-                <StepProgress record={record} />
-                {/* Round and role again, for a window too narrow for their columns: styles.css shows one or the other. */}
-                {roundRole.length > 0 && <div className="round-role">{roundRole.join(" · ")}</div>}
-              </td>
-              <td className="round">{formatRound(record)}</td>
-              <td className="role">{record.role ?? ""}</td>
-              <td className={`status ${record.error ? "failed" : (record.health ?? "finished")}`} title={line === whole ? undefined : whole}>
-                {line}
-                {record.waiting?.reason === "blocked" && <div className="blocked">{blockedLine(record.waiting.detail)}</div>}
-              </td>
-              <td>
-                {record.pr && (
-                  <OutsideLink target={{ page: record.pr.url }} title={record.pr.url}>
-                    {prLabel(record.pr.url)}
-                  </OutsideLink>
-                )}
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+    <div className="run-list">
+      {groups.map((group) => (
+        <section key={group.name} className={`run-group ${GROUP_CLASSES[group.name]}`}>
+          <h2>
+            {group.name} · {group.runs.length}
+          </h2>
+          <ul>
+            {group.runs.map((entry) => (
+              <RunRow key={entry.record.id} entry={entry} now={now} onSelect={onSelect} />
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
   );
+}
+
+// Each group's class, which colours its heading.
+const GROUP_CLASSES: Record<RunGroupName, string> = {
+  "Needs you": "needs-you",
+  Running: "running",
+  Finished: "finished",
+  Closed: "closed",
+};
+
+/** One run: its state's dot, key and heartbeat age; its task; its progress and where it is: the question a blocked
+ * run waits on, else its outcome. The row is the run's button; its pull request's link sits beside it, as a link
+ * cannot be inside a button, and a click on the link does not select the run (OutsideLink). now is the clock, in milliseconds since the epoch. */
+function RunRow({ entry, now, onSelect }: { entry: RunEntry; now: number; onSelect: (run: string) => void }) {
+  const { record } = entry;
+  const age = heartbeatAge(entry, now);
+  const line = record.waiting?.reason === "blocked" ? blockedLine(record.waiting.detail) : outcomeLine(record, age);
+  const whole = outcome(record, age);
+  return (
+    // The whole row takes a click, its button's too, which bubbles to it; the button is the way to the run from the
+    // keyboard.
+    <li className="run-row" data-run={record.id} onClick={() => onSelect(record.id)}>
+      <button type="button" data-opens-run={record.id} title={record.id}>
+        <span className="run-head">
+          <span className={`dot ${dotState(record)}`} aria-hidden="true" />
+          <span className="key">{record.key}</span>
+          <span className="age">{formatAge(age)}</span>
+        </span>
+        <span className="task" title={record.task}>
+          {record.task}
+        </span>
+        <span className="where">
+          <StepProgress record={record} />
+          <span className="line" title={line === whole ? undefined : whole}>
+            {line}
+          </span>
+        </span>
+      </button>
+      {record.pr && (
+        <OutsideLink target={{ page: record.pr.url }} title={record.pr.url}>
+          {prLabel(record.pr.url)}
+        </OutsideLink>
+      )}
+    </li>
+  );
+}
+
+/** The class of a run's dot: failed; waiting, on the user or gone stale; running; or finished, as a closed run's dot
+ * always is. */
+function dotState(record: RunRecord): "failed" | "waiting" | "running" | "finished" {
+  if (record.closed) {
+    return "finished";
+  }
+  if (record.error) {
+    return "failed";
+  }
+  if (needsYou(record)) {
+    return "waiting";
+  }
+  return record.health === "running" ? "running" : "finished";
 }
