@@ -468,12 +468,8 @@ impl Shared {
 /// that is both a GET and a POST is two routes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
-    // The GETs that read a project, each naming it by ?cwd=.
-    Runs,
-    Files,
-    File,
-    Agent,
-    AgentEvents,
+    Read(ProjectRead),
+    /// The GET of /events, the project's stream, which names it by ?cwd= as the reads do.
     Events,
     // The GETs that reach no project: the setup checks check what one needs, and the adapters, the workflows and the
     // close choice are this machine's, where a run serve starts runs.
@@ -501,16 +497,26 @@ enum Route {
     WorkflowDelete,
 }
 
+/// The GETs that read a project, each naming it by ?cwd= and answered by Endpoints::read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectRead {
+    Runs,
+    Files,
+    File,
+    Agent,
+    AgentEvents,
+}
+
 impl Route {
     /// The endpoint a request of method at path asks for; None for any other method and path, as an unknown path or
     /// a method other than GET and POST (the method as sent: `get` is none).
     fn of(method: &str, path: &str) -> Option<Route> {
         Some(match (method, path) {
-            ("GET", "/runs") => Route::Runs,
-            ("GET", "/files") => Route::Files,
-            ("GET", "/file") => Route::File,
-            ("GET", "/agent") => Route::Agent,
-            ("GET", "/agent/events") => Route::AgentEvents,
+            ("GET", "/runs") => Route::Read(ProjectRead::Runs),
+            ("GET", "/files") => Route::Read(ProjectRead::Files),
+            ("GET", "/file") => Route::Read(ProjectRead::File),
+            ("GET", "/agent") => Route::Read(ProjectRead::Agent),
+            ("GET", "/agent/events") => Route::Read(ProjectRead::AgentEvents),
             ("GET", "/events") => Route::Events,
             ("GET", "/setup") => Route::Setup,
             ("GET", "/setup/adapters") => Route::SetupAdapters,
@@ -657,44 +663,9 @@ impl Endpoints {
     /// that may fail. Its side effects are the endpoint's: a project reached is kept for the next request.
     fn answer(&self, route: Route, query: &HashMap<String, String>, body: Result<Vec<u8>, Answer>) -> Answered {
         let param = |name: &str| query.get(name).map_or("", String::as_str);
-        let (run, name, role) = (param("run"), param("name"), param("role"));
+        let (run, role) = (param("run"), param("role"));
         Answered::Json(match route {
-            Route::Runs => self.reading(query, &["cwd"], |project| {
-                let records = project.records().map_err(RunReadError::from)?;
-                let runs = Value::Array(records.iter().map(RunRecord::to_json).collect());
-                Ok((200, object([("version", Value::from(RUN_RECORD_VERSION)), ("runs", runs)])))
-            }),
-            Route::Files => self.reading(query, &["cwd", "run"], |project| {
-                let files = project.files(run)?;
-                Ok((200, object([("run", Value::from(run)), ("files", files)])))
-            }),
-            Route::File => self.reading(query, &["cwd", "run", "name"], |project| {
-                Ok(match project.read(run, name)? {
-                    Some(text) => (
-                        200,
-                        object([("run", Value::from(run)), ("name", Value::from(name)), ("text", Value::from(text))]),
-                    ),
-                    None => (404, error(&format!("no file {name} in run {run}"))),
-                })
-            }),
-            Route::Agent => self.reading(query, &["cwd", "run", "role"], |project| {
-                let lines = match agent_lines(query.get("lines")) {
-                    Ok(lines) => lines,
-                    Err(answer) => return Ok(answer),
-                };
-                let text = project.agent_text(run, role, lines)?;
-                Ok((200, object([("run", Value::from(run)), ("role", Value::from(role)), ("text", Value::from(text))])))
-            }),
-            Route::AgentEvents => self.reading(query, &["cwd", "run", "role"], |project| {
-                let after = match query.get("after").map(|a| a.parse::<u64>()) {
-                    Some(Err(_)) => return Ok((400, error("after must be a whole number"))),
-                    after => after.and_then(Result::ok).unwrap_or(0),
-                };
-                let mut body = project.conversation(run, role, after)?;
-                body.insert("run".into(), run.into());
-                body.insert("role".into(), role.into());
-                Ok((200, Value::Object(body)))
-            }),
+            Route::Read(read) => self.read(read, query),
             Route::Events => match self.project_of(query, &["cwd"]) {
                 Ok(project) => return Answered::Events(project),
                 Err(answer) => answer,
@@ -741,6 +712,52 @@ impl Endpoints {
             Route::WorkflowSave => body.map_or_else(|answer| answer, |body| workflows::save(&self.config, &body)),
             Route::WorkflowDelete => body.map_or_else(|answer| answer, |body| workflows::delete(&self.config, &body)),
         })
+    }
+
+    /// The answer to the GET read of a project with the query's parameters, as RunServer's doc comment gives it, once
+    /// the request passed the Host, Origin and token checks; answered as reading says when a parameter is missing, the
+    /// project cannot be reached or the read fails. A project reached is kept for the next request.
+    fn read(&self, read: ProjectRead, query: &HashMap<String, String>) -> Answer {
+        let param = |name: &str| query.get(name).map_or("", String::as_str);
+        let (run, name, role) = (param("run"), param("name"), param("role"));
+        match read {
+            ProjectRead::Runs => self.reading(query, &["cwd"], |project| {
+                let records = project.records().map_err(RunReadError::from)?;
+                let runs = Value::Array(records.iter().map(RunRecord::to_json).collect());
+                Ok((200, object([("version", Value::from(RUN_RECORD_VERSION)), ("runs", runs)])))
+            }),
+            ProjectRead::Files => self.reading(query, &["cwd", "run"], |project| {
+                let files = project.files(run)?;
+                Ok((200, object([("run", Value::from(run)), ("files", files)])))
+            }),
+            ProjectRead::File => self.reading(query, &["cwd", "run", "name"], |project| {
+                Ok(match project.read(run, name)? {
+                    Some(text) => (
+                        200,
+                        object([("run", Value::from(run)), ("name", Value::from(name)), ("text", Value::from(text))]),
+                    ),
+                    None => (404, error(&format!("no file {name} in run {run}"))),
+                })
+            }),
+            ProjectRead::Agent => self.reading(query, &["cwd", "run", "role"], |project| {
+                let lines = match agent_lines(query.get("lines")) {
+                    Ok(lines) => lines,
+                    Err(answer) => return Ok(answer),
+                };
+                let text = project.agent_text(run, role, lines)?;
+                Ok((200, object([("run", Value::from(run)), ("role", Value::from(role)), ("text", Value::from(text))])))
+            }),
+            ProjectRead::AgentEvents => self.reading(query, &["cwd", "run", "role"], |project| {
+                let after = match query.get("after").map(|a| a.parse::<u64>()) {
+                    Some(Err(_)) => return Ok((400, error("after must be a whole number"))),
+                    after => after.and_then(Result::ok).unwrap_or(0),
+                };
+                let mut body = project.conversation(run, role, after)?;
+                body.insert("run".into(), run.into());
+                body.insert("role".into(), role.into());
+                Ok((200, Value::Object(body)))
+            }),
+        }
     }
 
     /// The project in directory cwd, which may start with ~. Errors: it cannot be reached.
