@@ -40,28 +40,6 @@ fn heartbeat_during_a_long_interview() {
 }
 
 #[test]
-fn owner_is_recorded_and_released() {
-    let owners = Rc::new(RefCell::new(vec![]));
-    let seen = Rc::clone(&owners);
-    let mut spec = spec_turn();
-    let path = format!("{}/state.json", new_state().dir());
-    let watching: Turn = Box::new(move |prompt, state, host| {
-        seen.borrow_mut().push(saved_field(host, &path, "owner"));
-        spec(prompt, state, host)
-    });
-    let f = Fixture::new(vec![
-        ("spec", vec![watching]),
-        ("build", vec![build_turn(1)]),
-        ("review", vec![review_turn(1, APPROVE)]),
-    ]);
-    f.workflow(RunSettings::default()).run().unwrap();
-    let owner = owners.borrow()[0].clone();
-    assert_eq!(owner.get("pid"), Some(&Value::from(i64::from(std::process::id()))));
-    assert_eq!(owner.get("host"), Some(&Value::from("here")));
-    assert_eq!(f.saved().get("owner"), Some(&Value::Null));
-}
-
-#[test]
 fn startup_dialog_waits_in_steps_with_heartbeats() {
     let f = Fixture::new(approved());
     f.herdr.state().blocked_at_start.insert("spec".into());
@@ -134,41 +112,6 @@ fn takeover_stops_without_saving() {
     let saved = f.saved();
     assert_eq!(saved.get("owner"), Some(&other));
     assert_eq!(saved.get("error"), Some(&Value::Null));
-}
-
-/// Run a workflow that waits on an idle Builder, its state.json replaced by text once the run has saved it and 30
-/// seconds have passed, as another orchestrator or a human would replace it, to where the run stops: the fixture, and
-/// what the run returned.
-fn run_with_state_replaced(text: &str) -> (Fixture, Result<Option<String>, Stopped>) {
-    let f = Fixture::new(vec![("spec", vec![spec_turn()]), ("build", vec![idle()])]);
-    let path = format!("{}/state.json", f.state.dir());
-    let (host, text, mut replaced) = (Rc::clone(&f.host), text.to_string(), false);
-    f.clock.hook(move |now| {
-        if now > 30.0 && !replaced {
-            host.state().files.insert(path.as_str().to_string(), text.clone());
-            replaced = true;
-        }
-    });
-    let ran = f.workflow(RunSettings::default()).run();
-    (f, ran)
-}
-
-#[test]
-fn a_takeover_by_an_owner_that_does_not_read_as_one_names_another_orchestrator() {
-    for owner in [r#"{"host": "laptop"}"#, r#"{"pid": 4242}"#, "null"] {
-        match run_with_state_replaced(&format!(r#"{{"owner": {owner}}}"#)).1 {
-            Err(Stopped::TakenOver(e)) => assert!(e.0.contains("taken over by another orchestrator;"), "{e}"),
-            other => panic!("not taken over: {other:?}"),
-        }
-    }
-}
-
-#[test]
-fn a_heartbeat_over_a_state_json_that_is_not_an_object_finds_it_corrupt() {
-    let (f, _) = run_with_state_replaced("[1, 2]");
-    let path = format!("{}/state.json", f.state.dir());
-    let said = format!("heartbeat failed: corrupt {path}: array where an object belongs");
-    assert!(f.told.lines().contains(&said), "{:?}", f.told.lines());
 }
 
 #[test]

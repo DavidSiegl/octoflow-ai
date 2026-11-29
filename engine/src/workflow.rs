@@ -22,7 +22,7 @@ use crate::harness::{AgentSettings, Usage};
 use crate::host::{git_status, holds_nothing, Host, PushError, Scanned};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
-use crate::json::{Object, ValueExt};
+use crate::json::ValueExt;
 use crate::local_gate::{self, LOCAL_GATE};
 use crate::package_index::PackageIndexes;
 use crate::paths::file_name;
@@ -36,16 +36,15 @@ use crate::quality::parse_gate;
 use crate::run_commands::RunCommands;
 use crate::runs::{Health, ThisMachine};
 use crate::spec_file::SpecFile;
-use crate::state::{AgentStart, Owner, RunState, SavedRun};
+use crate::state::{AgentStart, RunState, SavedRun};
 use crate::summary::{run_metrics, run_summary, turn_tokens};
-use crate::timestamp::iso_utc;
 use crate::workflow_file::{run_pipeline, workflow_definition};
-use serde_json::Value;
 use step_prompt::RunView;
 
 mod gate_switch;
 mod locks;
 mod origin;
+mod owner;
 mod proof_runs;
 mod quality_rounds;
 mod step_prompt;
@@ -225,9 +224,9 @@ pub struct Workflow<'a> {
     spec: Option<SpecFile>,
     /// RunSettings::commands.
     commands: RunCommands,
-    /// This orchestrator as state.json's owner records it: the run is this one's while the saved owner equals it.
-    me: Owner,
-    /// When state.json was last written by this orchestrator, or a failed heartbeat last tried to, on the monotonic
+    /// This orchestrator as the run's owner, through which every write of state.json goes.
+    owner: owner::RunOwner<'a>,
+    /// When state.json was last written by claim or save, or a failed heartbeat last tried to, on the monotonic
     /// clock; 0 before.
     last_write: f64,
     /// What a role's agent started without (Started::unpassed), as (role, sentence), that the log has said once.
@@ -287,12 +286,7 @@ impl<'a> Workflow<'a> {
         state.pull_request = settings.pull_request;
         state.quality_job = settings.quality_gate_on.then(|| LOCAL_GATE.to_string());
         state.max_quality_rounds = settings.max_quality_rounds;
-        let me = Owner {
-            host: with.machine.name().to_string(),
-            pid: std::process::id(),
-            started_at: iso_utc(with.clocks.wall().floor() as i64),
-            unknown: Object::new(),
-        };
+        let owner = owner::RunOwner::new(with.host, with.clocks, with.machine);
         Ok(Workflow {
             host: with.host,
             agents: with.agents,
@@ -307,7 +301,7 @@ impl<'a> Workflow<'a> {
             prompts,
             spec: settings.spec,
             commands: settings.commands,
-            me,
+            owner,
             last_write: 0.0,
             told_unpassed: HashSet::new(),
             proof_timeout: PROOF_TIMEOUT,
@@ -441,8 +435,7 @@ impl<'a> Workflow<'a> {
             return written;
         }
         written?;
-        self.state.owner = None;
-        self.save()?;
+        self.owner.release(&mut self.state)?;
         let s = &self.state;
         if let (Some(worktree), false) = (&s.worktree, s.pull_request) {
             self.human.log(&format!("the change is in worktree {worktree}"));
@@ -640,9 +633,9 @@ impl<'a> Workflow<'a> {
             self.seed_spec(spec)?;
         }
         self.state.error = None;
-        self.state.owner = Some(self.me.clone());
-        // Not save: the caller has already decided that any earlier owner is gone.
-        Ok(self.write_state()?)
+        self.owner.claim(&mut self.state)?;
+        self.last_write = self.clocks.monotonic();
+        Ok(())
     }
 
     /// Make git ignore everything under the PROJECT_DIR of the working tree at tree, by a .gitignore of
@@ -684,8 +677,7 @@ impl<'a> Workflow<'a> {
     /// Record why the run stopped, and that no process drives it now, as far as saving still works.
     fn release(&mut self, error: &str) {
         self.state.error = Some(error.to_string());
-        self.state.owner = None;
-        let saved = self.save();
+        let saved = self.owner.release(&mut self.state);
         if let Err(e) = &saved {
             self.human.log(&format!("could not record the failure in state.json: {e}"));
             if let Stopped::TakenOver(_) = e {
@@ -700,30 +692,14 @@ impl<'a> Workflow<'a> {
         }
     }
 
-    /// Write state.json again, as it is but for a fresh heartbeat_at, after writing files of a run no process owns, so
-    /// that serve lists them: it stops listing a finished or failed run's files once they settle, and lists them again
-    /// only at the run's next save (RunWatch::poll), which nothing else makes.
+    /// Save state.json again after writing files of a run no process owns, so that serve lists them
+    /// (RunOwner::save_released): it stops listing a finished or failed run's files once they settle.
     ///
     /// It is state.json's text that is saved again, not self.state: a done run's record keeps what it ran with, which
-    /// Workflow::new's settings need not match, and what a close changed since is kept. A run some process owns again,
-    /// as after another orchestrator's resume, is that one's to save, and is left as it is. That, or a failed read,
-    /// parse or write, costs only the listing, and is logged. A change between the read and the write is overwritten,
-    /// as with save.
+    /// Workflow::new's settings need not match, and what a close changed since is kept. A failure, a run taken up again
+    /// by another orchestrator's resume included, costs only the listing, and is logged.
     fn save_after_files(&self) {
-        let path = self.state_path();
-        let resaved = (|| {
-            let text = self.host.read(&path)?.ok_or_else(|| OrchestratorError(format!("{path} is gone")))?;
-            let mut saved = RunState::from_text(&text)?;
-            if saved.owner.is_some() {
-                return Err(OrchestratorError(format!(
-                    "run {} was taken over since it was released; leaving its state.json to that orchestrator",
-                    self.state.run_id
-                )));
-            }
-            saved.heartbeat_at = Some(self.timestamp());
-            self.host.write(&path, &saved.to_text(), false)
-        })();
-        if let Err(e) = resaved {
+        if let Err(e) = self.owner.save_released(&self.state) {
             self.human.log(&format!("could not save state.json after writing the run's files: {e}"));
         }
     }
@@ -1461,41 +1437,10 @@ impl<'a> Workflow<'a> {
         Ok(GateEvidence { last: None, unjudged: true })
     }
 
-    fn state_path(&self) -> String {
-        format!("{}/state.json", self.state.dir())
-    }
-
-    /// Write state.json, unless another orchestrator has taken the run over since this one claimed it.
+    /// Write state.json, unless another orchestrator has taken the run over since this one claimed it, as
+    /// RunOwner::save does.
     fn save(&mut self) -> Outcome<()> {
-        let path = self.state_path();
-        if let Some(saved) = self.host.read(&path)? {
-            let owner = match serde_json::from_str::<Value>(&saved) {
-                // An owner that does not read as one is no orchestrator's this engine knows, so not this one's.
-                Ok(Value::Object(mut saved)) => {
-                    saved.shift_remove("owner").and_then(|o| serde_json::from_value::<Owner>(o).ok())
-                }
-                Ok(other) => {
-                    let kind = other.kind();
-                    return Err(Stopped::Failed(OrchestratorError(format!(
-                        "corrupt {path}: {kind} where an object belongs"
-                    ))));
-                }
-                Err(e) => return Err(Stopped::Failed(OrchestratorError(format!("corrupt {path}: {e}")))),
-            };
-            if owner.as_ref() != Some(&self.me) {
-                let who = owner.map_or("another orchestrator".to_string(), |o| o.to_string());
-                return Err(Stopped::TakenOver(OrchestratorError(format!(
-                    "run {} was taken over by {who}; stopping without saving",
-                    self.state.run_id
-                ))));
-            }
-        }
-        Ok(self.write_state()?)
-    }
-
-    fn write_state(&mut self) -> Result<(), OrchestratorError> {
-        self.state.heartbeat_at = Some(self.timestamp());
-        self.host.write(&self.state_path(), &self.state.to_text(), false)?;
+        self.owner.save(&mut self.state)?;
         self.last_write = self.clocks.monotonic();
         Ok(())
     }
@@ -1532,11 +1477,6 @@ impl<'a> Workflow<'a> {
             return Err(Stopped::Interrupted);
         }
         Ok(())
-    }
-
-    /// The wall clock's time to the second, as state.json records times.
-    fn timestamp(&self) -> String {
-        iso_utc(self.clocks.wall().floor() as i64)
     }
 }
 

@@ -27,3 +27,9 @@ stale (its orchestrator died or its machine was lost before it released the run)
 one finished, failed or released. Separate from whether the run is closed or its state reads: `list` shows a stale run
 it cannot read as stale.
 _Avoid_: status, liveness
+
+**Run owner**:
+The orchestrator, a pid on a host, that claimed a run and drives it until it releases it; `state.json`'s `owner`
+names it, and a save by any other orchestrator finds the run taken over. `workflow::owner`'s `RunOwner` claims,
+saves and releases a run as its owner.
+_Avoid_: lock holder, me
