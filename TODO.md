@@ -42,6 +42,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **An agent's lifecycle is tested only through a whole run.** Architecture review of 2026-11-29: making sure a
+  role's agent runs (`Turn::agent`, `alive`, `start`, `wait_out_block` and `note_session` in
+  `engine/src/workflow/turn.rs`: reuse a live agent, reopen its session, start a fresh one, wait out a trust prompt,
+  fall back from a lost session) has no seam of its own, so each case is a Workflow run scripted through FakeHerdr,
+  and FakeAgents (`engine/src/workflow/fixture/fake.rs`), which varies one Agents call per test.
+  What would close it: once tests written against FakeAgents show which cases still need a whole run to reach, pull
+  the lifecycle into a readiness module over Agents with tests of its own, or record here that FakeAgents was enough.
 - **A sweep keys a listed run by its state.json's run_id, not its directory.** Review 392 (round 2): under
   RunScope::Every, `Sweeper::sweep` (`engine/src/cli/sweep.rs`) lists runs by the `run_id` their state.json names,
   as close and forget did before it. A run directory X whose state.json names Y (a copy) is never looked at under X;

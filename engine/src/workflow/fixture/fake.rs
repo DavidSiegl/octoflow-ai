@@ -1,0 +1,157 @@
+//! The run's Agents in the Workflow tests: the fixture's FakeHerdr answers each call, but those a test replaces.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::agents::{AgentError, AgentLaunch, Agents, RunPlaces, Seen, Started, Waiting};
+use crate::error::OrchestratorError;
+use crate::harness::Usage;
+use crate::herdr::fake::FakeHerdr;
+use crate::host::Host;
+use crate::human::Human;
+use crate::state::{AgentRecord, RunState};
+
+/// A replacement for Agents::start; it gets the call's arguments.
+type Start = dyn Fn(&RunState, &str, &AgentLaunch) -> Result<Started, AgentError>;
+/// A replacement for Agents::await_human.
+type AwaitHuman = dyn Fn(&RunState, &str, Waiting);
+/// A replacement for Agents::settle or Agents::cancel.
+type Settle = dyn Fn(&RunState);
+/// A replacement for Agents::waited_seconds.
+type WaitedSeconds = dyn Fn(&RunState, &str, i64, i64) -> Result<Option<i64>, OrchestratorError>;
+
+/// The Agents a Fixture gives its Workflow. Every call goes to the fixture's FakeHerdr, which plays the roles'
+/// scripts, until a test replaces it with replace_start and the like; a replacement then answers every later call of
+/// it, and one set again supersedes it. A replacement that wants the herdr's own answer asks the fixture's herdr.
+/// A replacement must not be set while the Workflow is in that very call.
+pub(crate) struct FakeAgents {
+    herdr: Rc<FakeHerdr>,
+    start: RefCell<Option<Box<Start>>>,
+    await_human: RefCell<Option<Box<AwaitHuman>>>,
+    settle: RefCell<Option<Box<Settle>>>,
+    cancel: RefCell<Option<Box<Settle>>>,
+    waited_seconds: RefCell<Option<Box<WaitedSeconds>>>,
+}
+
+impl FakeAgents {
+    /// herdr as the run's agents, no call replaced.
+    pub fn new(herdr: Rc<FakeHerdr>) -> FakeAgents {
+        FakeAgents {
+            herdr,
+            start: RefCell::default(),
+            await_human: RefCell::default(),
+            settle: RefCell::default(),
+            cancel: RefCell::default(),
+            waited_seconds: RefCell::default(),
+        }
+    }
+
+    /// Answer Agents::start with f: to vary what a harness's session says of its model (Started::model_said).
+    pub fn replace_start(&self, f: impl Fn(&RunState, &str, &AgentLaunch) -> Result<Started, AgentError> + 'static) {
+        *self.start.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Answer Agents::await_human with f, in place of the herdr's, which does nothing.
+    pub fn replace_await_human(&self, f: impl Fn(&RunState, &str, Waiting) + 'static) {
+        *self.await_human.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Answer Agents::settle with f, in place of the herdr's, which does nothing.
+    pub fn replace_settle(&self, f: impl Fn(&RunState) + 'static) {
+        *self.settle.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Answer Agents::cancel with f, in place of the herdr's, which does nothing.
+    pub fn replace_cancel(&self, f: impl Fn(&RunState) + 'static) {
+        *self.cancel.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Answer Agents::waited_seconds with f, in place of the herdr's None: the waits an ACP agent's journal records.
+    pub fn replace_waited_seconds(
+        &self,
+        f: impl Fn(&RunState, &str, i64, i64) -> Result<Option<i64>, OrchestratorError> + 'static,
+    ) {
+        *self.waited_seconds.borrow_mut() = Some(Box::new(f));
+    }
+}
+
+impl RunPlaces for FakeAgents {
+    fn place(&self, run: &RunState) -> Result<Option<String>, AgentError> {
+        self.herdr.place(run)
+    }
+    fn end(&self, run: &RunState) -> Result<(), AgentError> {
+        self.herdr.end(run)
+    }
+}
+
+impl Agents for FakeAgents {
+    fn bind(&self, run: &mut RunState) {
+        self.herdr.bind(run)
+    }
+    fn open(&self, run: &mut RunState, human: &dyn Human) -> Result<bool, AgentError> {
+        self.herdr.open(run, human)
+    }
+    fn close(&self, run: &RunState, human: &dyn Human) {
+        self.herdr.close(run, human)
+    }
+    fn next_record(&self, run: &RunState, role: &str, order: &[String], kind: &str) -> Result<AgentRecord, AgentError> {
+        self.herdr.next_record(run, role, order, kind)
+    }
+    fn start(&self, run: &RunState, role: &str, launch: &AgentLaunch) -> Result<Started, AgentError> {
+        match &*self.start.borrow() {
+            Some(f) => f(run, role, launch),
+            None => self.herdr.start(run, role, launch),
+        }
+    }
+    fn wait_ready(&self, run: &RunState, role: &str, seconds: u64) -> Result<bool, AgentError> {
+        self.herdr.wait_ready(run, role, seconds)
+    }
+    fn find(&self, run: &RunState, role: &str) -> Result<Option<Seen>, AgentError> {
+        self.herdr.find(run, role)
+    }
+    fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<(), AgentError> {
+        self.herdr.prompt(run, role, text)
+    }
+    fn wait_taken(&self, run: &RunState, role: &str, seconds: u64) -> Result<bool, AgentError> {
+        self.herdr.wait_taken(run, role, seconds)
+    }
+    fn show(&self, run: &RunState, role: &str) -> Result<(), AgentError> {
+        self.herdr.show(run, role)
+    }
+    fn await_human(&self, run: &RunState, role: &str, why: Waiting) {
+        match &*self.await_human.borrow() {
+            Some(f) => f(run, role, why),
+            None => self.herdr.await_human(run, role, why),
+        }
+    }
+    fn whereabouts(&self, run: &RunState, role: &str) -> String {
+        self.herdr.whereabouts(run, role)
+    }
+    fn settle(&self, run: &RunState) {
+        match &*self.settle.borrow() {
+            Some(f) => f(run),
+            None => self.herdr.settle(run),
+        }
+    }
+    fn cancel(&self, run: &RunState) {
+        match &*self.cancel.borrow() {
+            Some(f) => f(run),
+            None => self.herdr.cancel(run),
+        }
+    }
+    fn session_usage(
+        &self,
+        run: &RunState,
+        host: &dyn Host,
+        kind: &str,
+        session: &str,
+    ) -> Result<Option<Vec<Usage>>, OrchestratorError> {
+        self.herdr.session_usage(run, host, kind, session)
+    }
+    fn waited_seconds(&self, run: &RunState, role: &str, from: i64, to: i64) -> Result<Option<i64>, OrchestratorError> {
+        match &*self.waited_seconds.borrow() {
+            Some(f) => f(run, role, from, to),
+            None => self.herdr.waited_seconds(run, role, from, to),
+        }
+    }
+}
