@@ -14,9 +14,10 @@ use tiny_http::{Header, Request, Response};
 
 use crate::acp;
 use crate::agents::RunPlaces;
-use crate::cli::close::{Outcome, RunClosed, RunStopped, Sweep};
+use crate::cli::close::{Outcome, RunClosed, RunStopped};
 use crate::cli::forget::{self, Left, RunForgotten};
 use crate::cli::listing::{RunRecord, RUN_RECORD_VERSION};
+use crate::cli::sweep::Sweep;
 use crate::constants::EXIT_ERROR;
 use crate::env::ConfigDir;
 use crate::error::{os_error, OrchestratorError};
@@ -219,7 +220,7 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 /// - POST /close?cwd=DIR: with the JSON body {"dry_run": true}, says what closing each run of the project that
 ///   `close --all` closes would do, changing nothing; with {"close": [{"run", "detail", "discarded"}, ...]}, the
 ///   "closed" runs of such a dry run's answer, closes those runs and no other, each only while closing it would still
-///   do what detail says and discard what discarded lists (crate::cli::close::Sweep::Previewed says how closely).
+///   do what detail says and discard what discarded lists (crate::cli::close::close_all says how closely).
 ///   Answers {"runs": [{"run", "outcome", "detail", "discarded"}, ...]}, a run for each the sweep looked at:
 ///   outcome "closed" (with a dry run: to be closed), "already closed", "skipped" (as is a run that changed since the
 ///   dry run) or "failed"; detail what was or would be done (`close`'s closed line or its dry run's), what close
@@ -230,7 +231,7 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 ///   turn, and one it cannot read is "failed").
 /// - POST /forget?cwd=DIR: with the JSON body {"dry_run": true}, says what `forget --all` would do with each run of
 ///   the project, changing nothing; with {"forget": ["RUN", ...]}, the "forgotten" runs of such a dry run's answer,
-///   forgets those runs and no other, each only while it is still one forget may delete (crate::cli::forget::Sweep).
+///   forgets those runs and no other, each only while it is still one forget may delete (crate::cli::forget::forget_all).
 ///   Answers {"runs": [{"run", "outcome", "detail"}, ...]}, a run for each the sweep looked at: outcome "forgotten"
 ///   (with a dry run: to be forgotten; its directory deleted, its metrics kept), "not closed", "waiting for prune"
 ///   (closed, but prune has yet to delete its branch), "skipped" (its state cannot be read, or a listed run is gone)
@@ -902,7 +903,7 @@ fn post_workflow(
 /// would do, or close the runs a dry run gave, as RunServer's doc comment says (post_sweep).
 fn post_close(shared: &Shared, request: Request, query: &HashMap<String, String>) {
     post_sweep(shared, request, query, previewed_runs, |project, previewed, stopping| {
-        let sweep = previewed.as_deref().map_or(Sweep::DryRun, Sweep::Previewed);
+        let sweep = previewed.as_deref().map_or(Sweep::DryRun, Sweep::Given);
         Ok(project.close_all(sweep, stopping)?.iter().map(run_closed).collect())
     });
 }
@@ -969,7 +970,7 @@ fn previewed_runs(body: &[u8]) -> Result<Option<Vec<RunClosed>>, Answer> {
 /// would do, or forget the runs a dry run gave, as RunServer's doc comment says (post_sweep).
 fn post_forget(shared: &Shared, request: Request, query: &HashMap<String, String>) {
     post_sweep(shared, request, query, listed_runs, |project, listed, stopping| {
-        let sweep = listed.as_deref().map_or(forget::Sweep::DryRun, forget::Sweep::Listed);
+        let sweep = listed.as_deref().map_or(Sweep::DryRun, Sweep::Given);
         Ok(project.forget_all(sweep, stopping)?.iter().map(run_forgotten).collect())
     });
 }

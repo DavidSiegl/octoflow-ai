@@ -10,6 +10,7 @@ use indexmap::IndexMap;
 
 use super::*;
 use crate::cli::fixture::Cli;
+use crate::cli::sweep::{Sweep, Sweeper};
 use crate::cli::{Command, Target};
 use crate::constants::{APPROVE, EXIT_ERROR, EXIT_INTERRUPTED, HEARTBEAT_SECONDS, STALE_SECONDS, WORKTREES_DIR};
 use crate::herdr::fake::Call;
@@ -171,7 +172,7 @@ fn a_run_that_saved_no_server_is_closed_in_the_environment_s() {
 fn the_sweep_gives_each_run_s_outcome() {
     let c = Close::new();
     c.add(STALE_SECONDS + 1, true, &[]);
-    let out = |sweep| c.cli.with(|world| close_all(&Closer::of(world), "/proj", sweep).unwrap());
+    let out = |sweep| c.cli.with(|world| close_all(&Sweeper::of(world), world.places, "/proj", sweep).unwrap());
     // FakeHost's git status names a change by its whole path.
     let discarded = vec![format!("?? {}/a.py", worktree())];
     let preview = format!("close workspace w1; delete worktree {}; delete branch {CLOSE_BRANCH}", worktree());
@@ -180,19 +181,19 @@ fn the_sweep_gives_each_run_s_outcome() {
     };
     assert_eq!(out(Sweep::DryRun), closed(preview));
     let done = "workspace closed; worktree deleted; branch deleted".to_string();
-    assert_eq!(out(Sweep::Close), closed(done.clone()));
-    assert_eq!(out(Sweep::Close), [RunClosed { run_id: CLOSE_ID.into(), outcome: Outcome::AlreadyClosed(done) }]);
+    assert_eq!(out(Sweep::Every), closed(done.clone()));
+    assert_eq!(out(Sweep::Every), [RunClosed { run_id: CLOSE_ID.into(), outcome: Outcome::AlreadyClosed(done) }]);
 }
 
 #[test]
 fn a_sweep_of_a_preview_closes_only_what_it_showed() {
     let c = Close::new();
     c.add(STALE_SECONDS + 1, true, &[]);
-    let sweep = |sweep| c.cli.with(|world| close_all(&Closer::of(world), "/proj", sweep).unwrap());
+    let sweep = |sweep| c.cli.with(|world| close_all(&Sweeper::of(world), world.places, "/proj", sweep).unwrap());
     let preview = sweep(Sweep::DryRun);
 
     // Not in the preview, as a run the preview found running: not looked at.
-    assert_eq!(sweep(Sweep::Previewed(&[])), []);
+    assert_eq!(sweep(Sweep::Given(&[])), []);
     assert_eq!(c.closed(), Value::Null);
 
     // Changed since: its worktree holds a change the preview did not show.
@@ -201,7 +202,7 @@ fn a_sweep_of_a_preview_closes_only_what_it_showed() {
     let now = format!("close workspace w1; delete worktree {wt}; delete branch {CLOSE_BRANCH}");
     let skipped = format!("run {CLOSE_ID} changed since the preview: closing it would now {now}");
     assert_eq!(
-        sweep(Sweep::Previewed(&preview)),
+        sweep(Sweep::Given(&preview)),
         [RunClosed { run_id: CLOSE_ID.into(), outcome: Outcome::Skipped(skipped) }]
     );
     assert_eq!(c.closed(), Value::Null);
@@ -210,7 +211,7 @@ fn a_sweep_of_a_preview_closes_only_what_it_showed() {
     // As previewed: closed.
     let preview = sweep(Sweep::DryRun);
     let Outcome::Closed { discarded, .. } = &preview[0].outcome else { panic!("{preview:?}") };
-    let closed = sweep(Sweep::Previewed(&preview));
+    let closed = sweep(Sweep::Given(&preview));
     let done = "workspace closed; worktree deleted; branch deleted".to_string();
     assert_eq!(
         closed,
@@ -223,7 +224,7 @@ fn a_sweep_s_close_that_fails_after_the_worktree_went_gives_what_went_with_it() 
     let c = Close::new();
     c.add(STALE_SECONDS + 1, true, &[locked()]);
     c.cli.f.host.state().delete_refs_error = Some("fatal: cannot lock ref".into());
-    let runs = c.cli.with(|world| close_all(&Closer::of(world), "/proj", Sweep::Close).unwrap());
+    let runs = c.cli.with(|world| close_all(&Sweeper::of(world), world.places, "/proj", Sweep::Every).unwrap());
     let error = "could not delete the refs under refs/orchestrator/a1b2c3/: fatal: cannot lock ref".to_string();
     let discarded = vec![format!("?? {}/a.py", worktree())];
     assert_eq!(runs, [RunClosed { run_id: CLOSE_ID.into(), outcome: Outcome::Failed { error, discarded } }]);
@@ -234,7 +235,7 @@ fn a_sweep_s_close_that_fails_with_the_worktree_still_there_discarded_nothing() 
     let c = Close::new();
     c.add(STALE_SECONDS + 1, true, &[]);
     c.cli.f.host.state().remove_error = Some("fatal: cannot remove a locked working tree".into());
-    let runs = c.cli.with(|world| close_all(&Closer::of(world), "/proj", Sweep::Close).unwrap());
+    let runs = c.cli.with(|world| close_all(&Sweeper::of(world), world.places, "/proj", Sweep::Every).unwrap());
     let Outcome::Failed { error, discarded } = &runs[0].outcome else { panic!("{runs:?}") };
     assert!(error.contains("cannot remove a locked working tree"), "{error}");
     assert_eq!(discarded, &Vec::<String>::new());
@@ -640,8 +641,9 @@ fn close_outside_a_repository(locked: &[(&str, Vec<String>)]) -> (Result<String,
     host.write(&path, &state.to_text(), false).unwrap();
     let mut cli = Cli::new();
     cli.f.pid_alive = Box::new(|_| false);
-    let closed =
-        cli.with(|world| close_run(&Closer { host: &host, ..Closer::of(world) }, &tmp.path(), "a1b2c3", false));
+    let closed = cli.with(|world| {
+        close_run(&Sweeper { host: &host, ..Sweeper::of(world) }, world.places, &tmp.path(), "a1b2c3", false)
+    });
     let saved = serde_json::from_str::<Value>(&host.read(&path).unwrap().unwrap()).unwrap();
     (closed, saved.get("closed").cloned().unwrap_or(Value::Null))
 }
@@ -721,7 +723,9 @@ fn close_on_real_git() {
     let mut cli = Cli::new();
     cli.f.pid_alive = Box::new(|_| false);
     let closed = cli
-        .with(|world| close_run(&Closer { host: &repo.host, ..Closer::of(world) }, &repo.path, "a1b2c3", false))
+        .with(|world| {
+            close_run(&Sweeper { host: &repo.host, ..Sweeper::of(world) }, world.places, &repo.path, "a1b2c3", false)
+        })
         .unwrap();
     assert_eq!(closed, "workspace already gone; worktree deleted; branch deleted; refs deleted");
     assert_eq!(repo.git(&["for-each-ref", "--format=%(refname)", "refs/orchestrator/"]), format!("{other}\n"));
@@ -894,6 +898,19 @@ fn a_run_that_started_running_since_the_sweep_began_is_skipped() {
 }
 
 #[test]
+fn ctrl_c_stops_the_sweep_between_runs_and_exits_interrupted() {
+    // Raised at the sweep's first herdr call, which is the first run's: that run is closed in full, the next is not
+    // touched.
+    let c = Close::project_of_five();
+    let interrupt = c.cli.f.interrupt.clone();
+    c.cli.f.herdr.state().before_call = Some(Box::new(move |_| interrupt.raise()));
+    assert_eq!(c.cli.main(&["close", "--cwd", "/proj", "--all"]), EXIT_INTERRUPTED);
+    assert_eq!(c.closed_of(FINISHED), Value::from("workspace closed"));
+    assert_eq!(c.closed_of(CLOSE_ID), Value::Null);
+    assert!(c.cli.f.host.state().worktrees.contains_key(&worktree()));
+}
+
+#[test]
 fn a_run_removed_since_the_sweep_began_is_skipped_not_failed() {
     // As the first run's workspace closes, the stale run's directory is removed, as prune or a human would.
     let c = Close::project_of_five();
@@ -960,18 +977,6 @@ fn an_unreadable_run_that_says_closed_is_skipped_not_counted_as_closed() {
     c.cli.f.host.state().files.insert(close_state(), format!("{}\n", Value::Object(saved)));
     let problem = format_problem(&c.saved()).unwrap();
     assert_eq!(c.close(&["--all"]), (0, format!("skipped: {problem}\n0 closed, 1 skipped, 0 already closed\n")));
-}
-
-#[test]
-fn ctrl_c_stops_the_sweep_between_runs() {
-    // Raised as the first run's workspace closes: that run is closed in full, the next is not touched.
-    let c = Close::project_of_five();
-    let interrupt = c.cli.f.interrupt.clone();
-    c.cli.f.herdr.state().before_call = Some(Box::new(move |_| interrupt.raise()));
-    assert_eq!(c.cli.main(&["close", "--cwd", "/proj", "--all"]), EXIT_INTERRUPTED);
-    assert_eq!(c.closed_of(FINISHED), Value::from("workspace closed"));
-    assert_eq!(c.closed_of(CLOSE_ID), Value::Null);
-    assert!(c.cli.f.host.state().worktrees.contains_key(&worktree()));
 }
 
 #[test]

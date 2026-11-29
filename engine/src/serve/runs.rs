@@ -13,10 +13,11 @@ use super::Reached;
 use crate::acp;
 use crate::acp::LeftoverGroups;
 use crate::agents::{EitherBackend, RunPlaces};
-use crate::cli::close::{close_all, stop_all, Closer, RunClosed, RunStopped, Sweep};
-use crate::cli::forget::{self, forget_all, Forgetter, RunForgotten};
+use crate::cli::close::{close_all, stop_all, RunClosed, RunStopped};
+use crate::cli::forget::{forget_all, RunForgotten};
 use crate::cli::listing::{run_record, RunRecord, Settled};
 use crate::cli::resume_check::resumable;
+use crate::cli::sweep::{Sweep, Sweeper};
 use crate::cli::START_LOG;
 use crate::error::OrchestratorError;
 use crate::herdr::{AgentAddress, AgentConsole, HerdrError};
@@ -133,8 +134,13 @@ impl ProjectRuns {
     /// they say. A desktop app's run (crate::state::Backend::Acp) still running is stopped through its socket first,
     /// and its leftover agents, not herdr, are its place (crate::acp::LeftoverGroups). A raised stopping starts no
     /// further run. Errors: as close_all's.
-    pub fn close_all(&self, sweep: Sweep, stopping: &Interrupt) -> Result<Vec<RunClosed>, OrchestratorError> {
-        self.closing(stopping, |closer| close_all(closer, &self.cwd, sweep))
+    pub fn close_all(
+        &self,
+        sweep: Sweep<RunClosed>,
+        stopping: &Interrupt,
+    ) -> Result<Vec<RunClosed>, OrchestratorError> {
+        let places = EitherBackend { herdr: &*self.places, acp: &LeftoverGroups };
+        self.sweeping(stopping, |sweeper| close_all(sweeper, &places, &self.cwd, sweep))
     }
 
     /// Stop each of the project's desktop app runs (crate::state::Backend::Acp) still running, of those records shows
@@ -142,16 +148,15 @@ impl ProjectRuns {
     /// crate::cli::close::stop_all does; with dry_run, only say which runs it would stop. Gives each run, in run id
     /// order, with why it could not be stopped, if it could not. Errors: the runs cannot be read.
     pub fn stop_all(&self, dry_run: bool, stopping: &Interrupt) -> Result<Vec<RunStopped>, OrchestratorError> {
-        self.closing(stopping, |closer| stop_all(closer, &self.cwd, dry_run))
+        self.sweeping(stopping, |sweeper| stop_all(sweeper, &self.cwd, dry_run))
     }
 
-    /// What f gives, given what close talks to in this project for serve: the runs records shows, the app's runs
-    /// among them, its lines dropped, and stopping raised when the server stops.
-    fn closing<T>(&self, stopping: &Interrupt, f: impl FnOnce(&Closer) -> T) -> T {
+    /// What f gives, given what close and forget talk to in this project for serve: the runs records shows, the
+    /// app's runs among them, their lines dropped, and stopping raised when the server stops.
+    fn sweeping<T>(&self, stopping: &Interrupt, f: impl FnOnce(&Sweeper) -> T) -> T {
         let here = local_host();
-        f(&Closer {
+        f(&Sweeper {
             host: &*self.host,
-            places: &EitherBackend { herdr: &*self.places, acp: &LeftoverGroups },
             interrupt: stopping,
             machine: ThisMachine::new(&here, &*self.pid_alive),
             stdout: &|_| {},
@@ -166,21 +171,12 @@ impl ProjectRuns {
     /// another process's runs (forget_all's lock). A raised stopping starts no further run. Errors: as forget_all's.
     pub fn forget_all(
         &self,
-        sweep: forget::Sweep,
+        sweep: Sweep<String>,
         stopping: &Interrupt,
     ) -> Result<Vec<RunForgotten>, OrchestratorError> {
         // A sweep that panicked left nothing half-done that the next could trip on: each run is read at its turn.
         let _one_at_a_time = self.forgetting.lock().unwrap_or_else(PoisonError::into_inner);
-        let here = local_host();
-        let forgetter = Forgetter {
-            host: &*self.host,
-            interrupt: stopping,
-            stdout: &|_| {},
-            scope: RunScope::Inside,
-            acp: true,
-            machine: ThisMachine::new(&here, &*self.pid_alive),
-        };
-        forget_all(&forgetter, &self.cwd, sweep)
+        self.sweeping(stopping, |sweeper| forget_all(sweeper, &self.cwd, sweep))
     }
 
     /// The project's absolute directory, as Host::resolve_dir gives it.

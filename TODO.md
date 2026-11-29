@@ -42,6 +42,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A sweep keys a listed run by its state.json's run_id, not its directory.** Review 392 (round 2): under
+  RunScope::Every, `Sweeper::sweep` (`engine/src/cli/sweep.rs`) lists runs by the `run_id` their state.json names,
+  as close and forget did before it. A run directory X whose state.json names Y (a copy) is never looked at under X;
+  `close --all --dry-run` plans Y from X's state.json (a dry run acts on the runs as listed), while `close --all`
+  reads `runs/Y` again and finds it gone, and with Y there too a dry run counts two to close where the close gives one
+  closed and one already closed. What would close it: key the listing by directory and report a state.json naming
+  another run as unreadable (as RunScope::Inside's lookup does), with a test of a copied run directory.
 - **A theme fixed in Settings does not reach the window's own title bar.** Review 375 (F7): `ui/src/theme.ts` sets
   the page's theme only; the Tauri window's decorations keep the system's, as `Window.setTheme` is never called
   (it would need `core:window:allow-set-theme` in the shell's capabilities). Unverified in the packaged app. What

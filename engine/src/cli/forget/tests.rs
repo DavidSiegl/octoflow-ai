@@ -215,25 +215,6 @@ fn on_a_machine() {
     assert_eq!(cli.command(&["forget", "--cwd", "/proj", CLOSED, "--machine", "m"]).target(), Some(&target));
 }
 
-#[test]
-fn a_listed_run_is_read_at_its_turn_so_one_forgotten_since_is_gone() {
-    use crate::cli::forget::{forget_all, Forgetter, Outcome, RunForgotten, Sweep};
-    let cli = cli();
-    add(&cli, CLOSED, Some("workspace closed"), true);
-    // The second CLOSED is read after the first forgot it, as a run another request forgot meanwhile would be.
-    let ids = [CLOSED, CLOSED, "20261001-130000-ffffff"].map(String::from);
-    let runs = cli.with(|world| forget_all(&Forgetter::of(world), "/proj", Sweep::Listed(&ids))).unwrap();
-    let outcome = |id: &str, outcome| RunForgotten { run_id: id.to_string(), outcome };
-    assert_eq!(
-        runs,
-        [outcome(CLOSED, Outcome::Forgotten), outcome(CLOSED, Outcome::Gone), outcome(&ids[2], Outcome::Gone)]
-    );
-    assert_eq!(
-        cli.take_out(),
-        format!("forgot run {CLOSED}: deleted {}\n1 forgotten, 0 not closed, 2 skipped\n", dir(CLOSED))
-    );
-}
-
 /// The project's forget lock in /proj.
 fn lock() -> String {
     format!("/proj/{}", super::FORGET_LOCK)
@@ -260,7 +241,7 @@ fn locks(cli: &Cli) -> Vec<(String, String)> {
 
 /// forget_all of every run in /proj from the CLI's world: what it returned, as text when an error.
 fn sweep(cli: &Cli) -> Result<Vec<RunForgotten>, String> {
-    cli.with(|world| forget_all(&Forgetter::of(world), "/proj", Sweep::All)).map_err(|e| e.0)
+    cli.with(|world| forget_all(&Sweeper::of(world), "/proj", Sweep::Every)).map_err(|e| e.0)
 }
 
 /// This process's id, as a forget lock it takes names it.
@@ -268,7 +249,27 @@ fn this_pid() -> i64 {
     i64::from(std::process::id())
 }
 
-use crate::cli::forget::{forget_all, Forgetter, RunForgotten, Sweep};
+use crate::cli::forget::{forget_all, RunForgotten};
+use crate::cli::sweep::{Sweep, Sweeper};
+
+#[test]
+fn a_given_run_gone_at_its_turn_is_counted_skipped() {
+    use crate::cli::forget::Outcome;
+    let cli = cli();
+    add(&cli, CLOSED, Some("workspace closed"), true);
+    // The second CLOSED is read after the first forgot it, as a run another request forgot meanwhile would be.
+    let ids = [CLOSED, CLOSED, "20261001-130000-ffffff"].map(String::from);
+    let runs = cli.with(|world| forget_all(&Sweeper::of(world), "/proj", Sweep::Given(&ids))).unwrap();
+    let outcomes: Vec<_> = runs.into_iter().map(|run| (run.run_id, run.outcome)).collect();
+    assert_eq!(
+        outcomes,
+        [(ids[0].clone(), Outcome::Forgotten), (ids[1].clone(), Outcome::Gone), (ids[2].clone(), Outcome::Gone)]
+    );
+    assert_eq!(
+        cli.take_out(),
+        format!("forgot run {CLOSED}: deleted {}\n1 forgotten, 0 not closed, 2 skipped\n", dir(CLOSED))
+    );
+}
 
 #[test]
 fn a_forget_holds_the_lock_while_it_deletes_and_a_dry_run_takes_none() {
@@ -376,7 +377,7 @@ fn two_sweeps_of_one_project_at_once_forget_a_run_once() {
     let (result, host) = (std::rc::Rc::clone(&second), std::rc::Rc::clone(&cli.f.host));
     cli.f.host.state().after_write = Some(Box::new(move |path| {
         if path.ends_with("/metrics-archive.jsonl") && result.borrow().is_none() {
-            let other = Forgetter {
+            let other = Sweeper {
                 host: &*host,
                 interrupt: &crate::interrupt::Interrupt::new(),
                 stdout: &|_| {},
@@ -384,7 +385,7 @@ fn two_sweeps_of_one_project_at_once_forget_a_run_once() {
                 acp: false,
                 machine: crate::runs::ThisMachine::new("here", &|pid| pid == this_pid()),
             };
-            *result.borrow_mut() = Some(forget_all(&other, "/proj", Sweep::All).map_err(|e| e.0));
+            *result.borrow_mut() = Some(forget_all(&other, "/proj", Sweep::Every).map_err(|e| e.0));
         }
     }));
     let first = sweep(&cli).unwrap();
