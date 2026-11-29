@@ -14,8 +14,7 @@ use tiny_http::{Header, Request, Response};
 
 use crate::acp;
 use crate::agents::RunPlaces;
-use crate::cli::close::{Outcome, RunClosed, RunStopped};
-use crate::cli::forget::{self, Left, RunForgotten};
+use crate::cli::close::{Outcome, RunClosed};
 use crate::cli::listing::{RunRecord, RUN_RECORD_VERSION};
 use crate::cli::sweep::Sweep;
 use crate::constants::EXIT_ERROR;
@@ -27,6 +26,7 @@ use crate::host::{Host, ProcessHost};
 use crate::interrupt::Interrupt;
 use close_choice::CloseChoice;
 use runs::{plain_name, AgentInput, Event, ProjectRuns, RunReadError, RunWatch};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use setup::Setup;
 use start::{RunRequest, StartWait, Started, START_WAIT};
@@ -219,8 +219,9 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 ///   reached, or a resume that cannot be started.
 /// - POST /close?cwd=DIR: with the JSON body {"dry_run": true}, says what closing each run of the project that
 ///   `close --all` closes would do, changing nothing; with {"close": [{"run", "detail", "discarded"}, ...]}, the
-///   "closed" runs of such a dry run's answer, closes those runs and no other, each only while closing it would still
-///   do what detail says and discard what discarded lists (crate::cli::close::close_all says how closely).
+///   "closed" runs of such a dry run's answer (an "outcome" may be kept on each, if it is "closed"), closes those runs
+///   and no other, each only while closing it would still do what detail says and discard what discarded lists
+///   (crate::cli::close::close_all says how closely).
 ///   Answers {"runs": [{"run", "outcome", "detail", "discarded"}, ...]}, a run for each the sweep looked at:
 ///   outcome "closed" (with a dry run: to be closed), "already closed", "skipped" (as is a run that changed since the
 ///   dry run) or "failed"; detail what was or would be done (`close`'s closed line or its dry run's), what close
@@ -904,7 +905,7 @@ fn post_workflow(
 fn post_close(shared: &Shared, request: Request, query: &HashMap<String, String>) {
     post_sweep(shared, request, query, previewed_runs, |project, previewed, stopping| {
         let sweep = previewed.as_deref().map_or(Sweep::DryRun, Sweep::Given);
-        Ok(project.close_all(sweep, stopping)?.iter().map(run_closed).collect())
+        project.close_all(sweep, stopping)
     });
 }
 
@@ -916,12 +917,12 @@ fn post_close(shared: &Shared, request: Request, query: &HashMap<String, String>
 /// serve sweeps in its own process, by the sweeps `close --all` and `forget --all` run (ProjectRuns), rather than by
 /// starting its program as `close --all`, as POST /run starts `run`: the sweep's outcomes come back as values, with no
 /// output format of the CLI's to keep for serve to parse, and a sweep needs no pane for a human to watch.
-fn post_sweep<Asked>(
+fn post_sweep<Asked, Run: Serialize>(
     shared: &Shared,
     mut request: Request,
     query: &HashMap<String, String>,
     asked: fn(&[u8]) -> Result<Asked, Answer>,
-    sweep: impl FnOnce(&ProjectRuns, Asked, &Interrupt) -> Result<Vec<Value>, OrchestratorError>,
+    sweep: impl FnOnce(&ProjectRuns, Asked, &Interrupt) -> Result<Vec<Run>, OrchestratorError>,
 ) {
     if let Some((code, body)) = refusal(shared, &request, query) {
         return send_json(request, code, &body);
@@ -933,7 +934,7 @@ fn post_sweep<Asked>(
     let swept = project_of(shared, query, &["cwd"])
         .and_then(|project| sweep(&project, asked, &shared.stopping).map_err(|e| (502, error(&e.0))));
     let (code, body) = match swept {
-        Ok(runs) => (200, object([("runs", Value::Array(runs))])),
+        Ok(runs) => (200, serde_json::json!({ "runs": runs })),
         Err(answer) => answer,
     };
     send_json(request, code, &body);
@@ -951,19 +952,18 @@ fn previewed_runs(body: &[u8]) -> Result<Option<Vec<RunClosed>>, Answer> {
             ),
         )
     };
-    let fields = json_object(body).filter(|o| o.len() == 1).ok_or_else(shape)?;
-    if fields.get("dry_run") == Some(&Value::Bool(true)) {
-        return Ok(None);
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Body {
+        DryRun(bool),
+        Close(Vec<RunClosed>),
     }
-    let previewed = |run: &Value| -> Option<RunClosed> {
-        let text = |key: &str| run.get(key).and_then(Value::as_str).map(String::from);
-        let discarded = run.get("discarded")?.as_array()?;
-        let discarded = discarded.iter().map(|line| line.as_str().map(String::from)).collect::<Option<Vec<_>>>()?;
-        let run_id = text("run").filter(|id| plain_name(id).is_ok())?;
-        Some(RunClosed { run_id, outcome: Outcome::Closed { done: text("detail")?, discarded } })
-    };
-    let runs = fields.get("close").and_then(Value::as_array).ok_or_else(shape)?;
-    runs.iter().map(previewed).collect::<Option<Vec<_>>>().map(Some).ok_or_else(shape)
+    let previewed = |r: &RunClosed| matches!(r.outcome, Outcome::Closed { .. }) && plain_name(&r.run_id).is_ok();
+    match serde_json::from_slice(body) {
+        Ok(Body::DryRun(true)) => Ok(None),
+        Ok(Body::Close(runs)) if runs.iter().all(previewed) => Ok(Some(runs)),
+        _ => Err(shape()),
+    }
 }
 
 /// Answer a POST of /forget with the query's parameters, as target gives them: say what forgetting the project's runs
@@ -971,7 +971,7 @@ fn previewed_runs(body: &[u8]) -> Result<Option<Vec<RunClosed>>, Answer> {
 fn post_forget(shared: &Shared, request: Request, query: &HashMap<String, String>) {
     post_sweep(shared, request, query, listed_runs, |project, listed, stopping| {
         let sweep = listed.as_deref().map_or(Sweep::DryRun, Sweep::Given);
-        Ok(project.forget_all(sweep, stopping)?.iter().map(run_forgotten).collect())
+        project.forget_all(sweep, stopping)
     });
 }
 
@@ -983,12 +983,7 @@ fn post_stop(shared: &Shared, request: Request, query: &HashMap<String, String>)
             .and_then(|dry_run| dry_run.as_bool())
             .ok_or_else(|| (400, error(r#"the body must be {"dry_run": true} or {"dry_run": false}"#)))
     };
-    post_sweep(shared, request, query, dry_run, |project, dry_run, stopping| {
-        let run = |r: &RunStopped| {
-            object([("run", Value::from(r.run_id.as_str())), ("error", Value::from(r.failure.clone()))])
-        };
-        Ok(project.stop_all(dry_run, stopping)?.iter().map(run).collect())
-    });
+    post_sweep(shared, request, query, dry_run, |project, dry_run, stopping| project.stop_all(dry_run, stopping));
 }
 
 /// Answer a POST of /close-choice, which needs no parameter, by saving the choice its body names.
@@ -1014,31 +1009,17 @@ fn post_close_choice(shared: &Shared, mut request: Request, query: &HashMap<Stri
 /// The run ids a POST /forget body asks to forget; None for a dry run. The shapes are RunServer's doc comment's.
 /// Errors: 400 for a body of another shape, or a run id that is not a plain name (runs::plain_name).
 fn listed_runs(body: &[u8]) -> Result<Option<Vec<String>>, Answer> {
-    let shape = || (400, error(r#"the body must be {"dry_run": true} or {"forget": ["...", ...]}"#));
-    let fields = json_object(body).filter(|o| o.len() == 1).ok_or_else(shape)?;
-    if fields.get("dry_run") == Some(&Value::Bool(true)) {
-        return Ok(None);
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Body {
+        DryRun(bool),
+        Forget(Vec<String>),
     }
-    let runs = fields.get("forget").and_then(Value::as_array).ok_or_else(shape)?;
-    let run_id = |run: &Value| run.as_str().filter(|id| plain_name(id).is_ok()).map(String::from);
-    runs.iter().map(run_id).collect::<Option<Vec<_>>>().map(Some).ok_or_else(shape)
-}
-
-/// One run of a POST /forget answer: {"run", "outcome", "detail"}, as RunServer's doc comment says.
-fn run_forgotten(run: &RunForgotten) -> Value {
-    let (outcome, detail) = match &run.outcome {
-        forget::Outcome::Forgotten => ("forgotten", ""),
-        forget::Outcome::Left(Left::NotClosed) => ("not closed", ""),
-        forget::Outcome::Left(Left::AwaitsPrune) => ("waiting for prune", forget::AWAITS_PRUNE),
-        forget::Outcome::Left(Left::Unreadable(why) | Left::AppRun(why)) => ("skipped", why.as_str()),
-        forget::Outcome::Gone => ("skipped", "the overview shows no such run any more"),
-        forget::Outcome::Failed(error) => ("failed", error.as_str()),
-    };
-    object([
-        ("run", Value::from(run.run_id.as_str())),
-        ("outcome", Value::from(outcome)),
-        ("detail", Value::from(detail)),
-    ])
+    match serde_json::from_slice(body) {
+        Ok(Body::DryRun(true)) => Ok(None),
+        Ok(Body::Forget(runs)) if runs.iter().all(|id| plain_name(id).is_ok()) => Ok(Some(runs)),
+        _ => Err((400, error(r#"the body must be {"dry_run": true} or {"forget": ["...", ...]}"#))),
+    }
 }
 
 /// The value of key in body when body is a JSON object with that one key; None otherwise.
@@ -1052,22 +1033,6 @@ fn json_object(body: &[u8]) -> Option<serde_json::Map<String, Value>> {
         Value::Object(fields) => Some(fields),
         _ => None,
     }
-}
-
-/// One run of a POST /close answer: {"run", "outcome", "detail", "discarded"}, as RunServer's doc comment says.
-fn run_closed(run: &RunClosed) -> Value {
-    let (outcome, detail, discarded): (&str, &str, &[String]) = match &run.outcome {
-        Outcome::Closed { done, discarded } => ("closed", done, discarded),
-        Outcome::AlreadyClosed(closed) => ("already closed", closed, &[]),
-        Outcome::Skipped(why) => ("skipped", why, &[]),
-        Outcome::Failed { error, discarded } => ("failed", error, discarded),
-    };
-    object([
-        ("run", Value::from(run.run_id.as_str())),
-        ("outcome", Value::from(outcome)),
-        ("detail", Value::from(detail)),
-        ("discarded", Value::from(discarded.to_vec())),
-    ])
 }
 
 /// The answer to POST /run once its body is run and its project project: the run started, by run_program's program, as

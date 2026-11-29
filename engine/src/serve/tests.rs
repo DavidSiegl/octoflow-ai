@@ -10,6 +10,7 @@ use std::time::Instant;
 use super::*;
 use crate::acp_adapter::Installs;
 use crate::cli::doctor::{Check, Level};
+use crate::cli::forget::{self, Left, RunForgotten};
 use crate::cli::listing::run_record;
 use crate::constants::{APPROVE, METRICS_FILE, RUNS_DIR, SUMMARY_FILE, WORKTREES_DIR};
 use crate::harness::Adapter;
@@ -1301,22 +1302,33 @@ fn served_in(repo: &Repo) -> Served {
     Served { console, ..served }
 }
 
-/// The runs of a 200 answer to POST /close, each as (run, outcome, detail, discarded).
-fn closed_runs(reply: &Reply) -> Vec<(String, String, String, Vec<String>)> {
+/// The runs of a 200 answer to POST /close, read back through their serde form.
+fn closed_runs(reply: &Reply) -> Vec<RunClosed> {
     assert_eq!(reply.status, Some(200), "{reply:?}");
-    let runs = reply.json().get("runs").and_then(Value::as_array).cloned().expect("runs");
-    let field = |run: &Value, key: &str| run.get(key).map(Value::text).expect(key);
-    let discarded = |run: &Value| {
-        run.get("discarded").and_then(Value::as_array).expect("discarded").iter().map(Value::text).collect()
-    };
-    runs.iter().map(|run| (field(run, "run"), field(run, "outcome"), field(run, "detail"), discarded(run))).collect()
+    let runs = reply.json().get("runs").cloned().expect("runs");
+    serde_json::from_value(runs).expect("runs as RunClosed")
 }
 
-/// The body of a POST /close that closes the runs of closed_runs' dry run whose outcome is "closed", as it gave them.
-fn close_body(preview: &[(String, String, String, Vec<String>)]) -> String {
-    let closing = preview.iter().filter(|(_, outcome, _, _)| outcome == "closed");
+/// A run's RunClosed with outcome.
+fn swept(run: &str, outcome: Outcome) -> RunClosed {
+    RunClosed { run_id: run.into(), outcome }
+}
+
+/// The Outcome::Closed that did done or would do it, discarding discarded.
+fn closed(done: &str, discarded: &[&str]) -> Outcome {
+    Outcome::Closed { done: done.into(), discarded: discarded.iter().map(|line| line.to_string()).collect() }
+}
+
+/// The body of a POST /close that closes the runs of closed_runs' dry run whose outcome is closed, as the app sends
+/// them: each without its outcome.
+fn close_body(preview: &[RunClosed]) -> String {
+    let closing = preview.iter().filter(|r| matches!(r.outcome, Outcome::Closed { .. }));
     let runs: Vec<Value> = closing
-        .map(|(run, _, detail, discarded)| serde_json::json!({"run": run, "detail": detail, "discarded": discarded}))
+        .map(|r| {
+            let mut run = serde_json::to_value(r).unwrap();
+            run.as_object_mut().unwrap().remove("outcome");
+            run
+        })
         .collect();
     serde_json::json!({ "close": runs }).to_string()
 }
@@ -1337,18 +1349,13 @@ fn a_dry_run_says_what_closing_each_run_would_do_and_changes_nothing() {
     assert_eq!(
         runs,
         [
-            (CLOSE_FINISHED.into(), "closed".into(), "close workspace w-fin".into(), vec![]),
-            (
-                CLOSE_FAILED.into(),
-                "closed".into(),
-                format!("delete worktree {wt}; delete branch {CLOSE_BRANCH}"),
-                vec![" M app.py".into()]
-            ),
-            (CLOSE_CLOSED.into(), "already closed".into(), "workspace closed".into(), vec![]),
+            swept(CLOSE_FINISHED, closed("close workspace w-fin", &[])),
+            swept(CLOSE_FAILED, closed(&format!("delete worktree {wt}; delete branch {CLOSE_BRANCH}"), &[" M app.py"])),
+            swept(CLOSE_CLOSED, Outcome::AlreadyClosed("workspace closed".into())),
         ]
     );
-    assert_eq!((running.0.as_str(), running.1.as_str()), (CLOSE_RUNNING, "skipped"));
-    assert!(running.2.contains("is still running"), "{}", running.2);
+    assert_eq!(running.run_id, CLOSE_RUNNING);
+    assert!(matches!(&running.outcome, Outcome::Skipped(why) if why.contains("is still running")), "{running:?}");
     assert!(std::path::Path::new(&wt).exists());
     assert_eq!(repo.host.branch_commit(&repo.path, CLOSE_BRANCH).unwrap(), repo.base.clone());
     assert_eq!(saved_closed(&repo, CLOSE_FINISHED), None);
@@ -1364,20 +1371,40 @@ fn the_previewed_runs_are_closed_and_say_what_was_done_and_discarded() {
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
     let preview = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
     let runs = closed_runs(&served.post(&target, &close_body(&preview)));
-    let outcomes: Vec<_> = runs.iter().map(|(run, outcome, _, _)| (run.as_str(), outcome.as_str())).collect();
-    assert_eq!(outcomes, [(CLOSE_FINISHED, "closed"), (CLOSE_FAILED, "closed")]);
-    let failed =
-        ("workspace already gone; worktree deleted; branch deleted".to_string(), vec![" M app.py".to_string()]);
-    assert_eq!((runs[1].2.clone(), runs[1].3.clone()), failed);
+    let failed = "workspace already gone; worktree deleted; branch deleted";
+    assert_eq!(
+        runs,
+        [swept(CLOSE_FINISHED, closed("workspace closed", &[])), swept(CLOSE_FAILED, closed(failed, &[" M app.py"]))]
+    );
     assert_eq!(saved_closed(&repo, CLOSE_FINISHED).as_deref(), Some("workspace closed"));
-    assert_eq!(saved_closed(&repo, CLOSE_FAILED), Some(failed.0));
+    assert_eq!(saved_closed(&repo, CLOSE_FAILED).as_deref(), Some(failed));
     assert_eq!(saved_closed(&repo, CLOSE_RUNNING), None);
     assert!(!std::path::Path::new(&wt).exists());
     assert!(served.console.state().workspaces.is_empty());
     // A second dry run finds only the running run to close.
     let again = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
-    let outcomes: Vec<_> = again.iter().map(|(_, outcome, _, _)| outcome.as_str()).collect();
-    assert_eq!(outcomes, ["already closed", "already closed", "skipped", "already closed"]);
+    let outcomes: Vec<_> = again.iter().map(|r| &r.outcome).collect();
+    let already = |o: &Outcome| matches!(o, Outcome::AlreadyClosed(_));
+    assert!(
+        matches!(outcomes[..], [a, b, Outcome::Skipped(_), d] if already(a) && already(b) && already(d)),
+        "{again:?}"
+    );
+}
+
+#[test]
+fn previewed_runs_sent_back_with_their_closed_outcome_are_closed_too() {
+    let (repo, _wt, served) = closing();
+    let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
+    let preview = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
+    let closing: Vec<&RunClosed> = preview.iter().filter(|r| matches!(r.outcome, Outcome::Closed { .. })).collect();
+    let body = serde_json::json!({ "close": closing }).to_string();
+    assert!(body.contains(r#""outcome":"closed""#), "{body}");
+    let runs = closed_runs(&served.post(&target, &body));
+    let failed = "workspace already gone; worktree deleted; branch deleted";
+    assert_eq!(
+        runs,
+        [swept(CLOSE_FINISHED, closed("workspace closed", &[])), swept(CLOSE_FAILED, closed(failed, &[" M app.py"]))]
+    );
 }
 
 #[test]
@@ -1388,11 +1415,11 @@ fn a_run_that_changed_since_the_preview_is_skipped_and_one_not_previewed_is_not_
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
     let preview = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
     crate::host::tests::put(&format!("{wt}/new.py"), "new\n");
-    let failed_only: Vec<_> = preview.into_iter().filter(|(run, _, _, _)| run == CLOSE_FAILED).collect();
+    let failed_only: Vec<_> = preview.into_iter().filter(|r| r.run_id == CLOSE_FAILED).collect();
     let runs = closed_runs(&served.post(&target, &close_body(&failed_only)));
     let now = format!("delete worktree {wt}; delete branch {CLOSE_BRANCH}");
     let skipped = format!("run {CLOSE_FAILED} changed since the preview: closing it would now {now}");
-    assert_eq!(runs, [(CLOSE_FAILED.to_string(), "skipped".to_string(), skipped, vec![])]);
+    assert_eq!(runs, [swept(CLOSE_FAILED, Outcome::Skipped(skipped))]);
     assert!(std::path::Path::new(&wt).exists());
     assert_eq!((saved_closed(&repo, CLOSE_FAILED), saved_closed(&repo, CLOSE_FINISHED)), (None, None));
     assert!(served.console.state().workspaces.contains("w-fin"));
@@ -1455,10 +1482,11 @@ fn a_desktop_app_s_run_is_closed_through_its_socket_while_running_and_from_state
     let preview = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
     let runs = closed_runs(&served.post(&target, &close_body(&preview)));
 
-    let nothing_left = "record it as closed; nothing else is left".to_string();
-    let closed = |id: &str, detail: &str| (id.to_string(), "closed".to_string(), detail.to_string(), vec![]);
-    assert_eq!(preview, [closed(APP_RUNNING, &format!("stop it; {nothing_left}")), closed(APP_STOPPED, &nothing_left)]);
-    assert_eq!(runs, [closed(APP_RUNNING, "no agent left"), closed(APP_STOPPED, "no agent left")]);
+    let nothing_left = "record it as closed; nothing else is left";
+    let stop_it = format!("stop it; {nothing_left}");
+    assert_eq!(preview, [swept(APP_RUNNING, closed(&stop_it, &[])), swept(APP_STOPPED, closed(nothing_left, &[]))]);
+    let no_agent = closed("no agent left", &[]);
+    assert_eq!(runs, [swept(APP_RUNNING, no_agent.clone()), swept(APP_STOPPED, no_agent)]);
     assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
     assert_eq!(saved_closed(&repo, APP_RUNNING).as_deref(), Some("no agent left"));
     assert_eq!(saved_closed(&repo, APP_STOPPED).as_deref(), Some("no agent left"));
@@ -1479,7 +1507,7 @@ fn a_running_app_run_that_changes_while_it_stops_is_skipped_saying_it_was_stoppe
     let commands = fake_orchestrator(running, &sock_dir.path(), move || crate::host::tests::put(&new_file, "new\n"));
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
     let preview = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
-    let app_only: Vec<_> = preview.into_iter().filter(|(run, _, _, _)| run == APP_RUNNING).collect();
+    let app_only: Vec<_> = preview.into_iter().filter(|r| r.run_id == APP_RUNNING).collect();
 
     let runs = closed_runs(&served.post(&target, &close_body(&app_only)));
 
@@ -1489,7 +1517,7 @@ fn a_running_app_run_that_changes_while_it_stops_is_skipped_saying_it_was_stoppe
         "run {APP_RUNNING} was stopped, but not closed: run {APP_RUNNING} changed since the preview: closing it would \
          now {now}"
     );
-    assert_eq!(runs, [(APP_RUNNING.to_string(), "skipped".to_string(), skipped, vec![])]);
+    assert_eq!(runs, [swept(APP_RUNNING, Outcome::Skipped(skipped))]);
     assert!(std::path::Path::new(&wt).exists());
     assert_eq!(saved_closed(&repo, APP_RUNNING), None);
 }
@@ -1619,6 +1647,8 @@ fn a_bad_close_body_is_refused_before_the_project_is_reached() {
         r#"{"close": [{"run": "r1", "detail": "d"}]}"#,
         r#"{"close": [{"run": "r1", "detail": "d", "discarded": [1]}]}"#,
         r#"{"close": [{"run": "../r1", "detail": "d", "discarded": []}]}"#,
+        // Only a run the preview would close is closed.
+        r#"{"close": [{"run": "r1", "outcome": "skipped", "detail": "d", "discarded": []}]}"#,
     ];
     for body in bad {
         let reply = served.post(&target, body);
@@ -1670,12 +1700,17 @@ fn forgetting() -> Project {
     project
 }
 
-/// The runs of a 200 answer to POST /forget, each as (run, outcome, detail).
-fn forgotten_runs(reply: &Reply) -> Vec<(String, String, String)> {
+/// The runs of a 200 answer to POST /forget, as JSON.
+fn forgotten_runs(reply: &Reply) -> Value {
     assert_eq!(reply.status, Some(200), "{reply:?}");
-    let runs = reply.json().get("runs").and_then(Value::as_array).cloned().expect("runs");
-    let field = |run: &Value, key: &str| run.get(key).map(Value::text).expect(key);
-    runs.iter().map(|run| (field(run, "run"), field(run, "outcome"), field(run, "detail"))).collect()
+    reply.json().get("runs").cloned().expect("runs")
+}
+
+/// The runs of a POST /forget answer that did, or would do, each outcome with its run, in their serde form.
+fn forgotten(runs: &[(&str, forget::Outcome)]) -> Value {
+    let runs: Vec<_> =
+        runs.iter().map(|(run, outcome)| RunForgotten { run_id: run.to_string(), outcome: outcome.clone() }).collect();
+    serde_json::to_value(runs).unwrap()
 }
 
 #[test]
@@ -1684,16 +1719,12 @@ fn a_forget_dry_run_names_the_closed_run_and_a_listed_forget_deletes_it_keeping_
     let target = project.query("/forget");
     let closed_dir = project.0.join(&format!("{RUNS_DIR}/{FORGET_CLOSED}"));
     let preview = forgotten_runs(&served.post(&target, r#"{"dry_run": true}"#));
-    let expected =
-        [(FORGET_CLOSED, "forgotten"), (FORGET_OPEN, "not closed")].map(|(r, o)| (r.into(), o.into(), String::new()));
-    assert_eq!(preview, expected);
+    let not_closed = forget::Outcome::Left(Left::NotClosed);
+    assert_eq!(preview, forgotten(&[(FORGET_CLOSED, forget::Outcome::Forgotten), (FORGET_OPEN, not_closed)]));
     assert!(std::path::Path::new(&closed_dir).exists(), "a dry run deleted nothing");
 
     let body = serde_json::json!({ "forget": [FORGET_CLOSED] }).to_string();
-    assert_eq!(
-        forgotten_runs(&served.post(&target, &body)),
-        [(FORGET_CLOSED.into(), "forgotten".into(), String::new())]
-    );
+    assert_eq!(forgotten_runs(&served.post(&target, &body)), forgotten(&[(FORGET_CLOSED, forget::Outcome::Forgotten)]));
     assert!(!std::path::Path::new(&closed_dir).exists());
     let archive = std::fs::read_to_string(project.0.join(".octoflow-ai/metrics-archive.jsonl")).unwrap();
     assert!(archive.contains(FORGET_CLOSED), "{archive}");
@@ -1701,7 +1732,7 @@ fn a_forget_dry_run_names_the_closed_run_and_a_listed_forget_deletes_it_keeping_
 
     // Forgotten since the dry run, as by a second client: skipped, and nothing else is looked at.
     let again = forgotten_runs(&served.post(&target, &body));
-    assert_eq!(again, [(FORGET_CLOSED.into(), "skipped".into(), "the overview shows no such run any more".into())]);
+    assert_eq!(again, forgotten(&[(FORGET_CLOSED, forget::Outcome::Gone)]));
 }
 
 /// The real Host, but each read of the metrics archive waits, after reading it, until a second has been made or a
@@ -1756,7 +1787,7 @@ fn two_forgets_of_one_run_at_once_forget_it_once() {
     let body = serde_json::json!({ "forget": [FORGET_CLOSED] }).to_string();
     let outcomes: Vec<String> = std::thread::scope(|scope| {
         let asks: Vec<_> = targets.iter().map(|t| scope.spawn(|| forgotten_runs(&served.post(t, &body)))).collect();
-        asks.into_iter().map(|ask| ask.join().unwrap()[0].1.clone()).collect()
+        asks.into_iter().map(|ask| ask.join().unwrap()[0]["outcome"].text()).collect()
     });
     let mut sorted = outcomes.clone();
     sorted.sort();
@@ -1780,13 +1811,13 @@ fn the_sweeps_leave_out_a_run_the_overview_does_not_show() {
     let served = Served::real();
 
     let closing = closed_runs(&served.post(&project.query("/close"), r#"{"dry_run": true}"#));
-    assert_eq!(closing.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), [FORGET_CLOSED]);
+    assert_eq!(closing.iter().map(|r| r.run_id.as_str()).collect::<Vec<_>>(), [FORGET_CLOSED]);
     let forgetting = forgotten_runs(&served.post(&project.query("/forget"), r#"{"dry_run": true}"#));
-    assert_eq!(forgetting.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), [FORGET_CLOSED]);
+    assert_eq!(forgetting, forgotten(&[(FORGET_CLOSED, forget::Outcome::Forgotten)]));
 
     let body = serde_json::json!({ "forget": [OUTSIDE] }).to_string();
-    let forgotten = forgotten_runs(&served.post(&project.query("/forget"), &body));
-    assert_eq!(forgotten, [(OUTSIDE.into(), "skipped".into(), "the overview shows no such run any more".into())]);
+    let left_out = forgotten_runs(&served.post(&project.query("/forget"), &body));
+    assert_eq!(left_out, forgotten(&[(OUTSIDE, forget::Outcome::Gone)]));
     assert!(std::path::Path::new(&link).exists(), "the link is kept");
     assert!(
         !std::path::Path::new(&project.0.join(".octoflow-ai/metrics-archive.jsonl")).exists(),

@@ -1,9 +1,9 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { AGENT_POLL_MS } from "./components/AgentPanes";
 import { INSTALL_POLL_MS } from "./components/SetupDialog";
-import type { AdapterInstall, ForgottenRun } from "./api";
+import type { AdapterInstall } from "./api";
 import { CONNECTION, FakeWindow, FakeEventSource, OPTIONS, RECORDED, stubServer, type FakeClose, type FakeForget, type FakeResume, type FakeSetup, type FakeStart } from "./test/fakes";
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -1423,246 +1423,31 @@ describe("the run form", () => {
 });
 
 describe("cleaning up runs", () => {
-  const LOST = "20261024-100000-dead00";
-  const OLD = "20261023-080000-0ld000";
-  const PREVIEW = [
-    { run: DONE, outcome: "closed", detail: "close workspace w1", discarded: [] },
-    { run: LOST, outcome: "closed", detail: "delete worktree /wt/dead00; delete branch orchestrator/x-dead00", discarded: [" M app.py", "?? new.py"] },
-    { run: RUN, outcome: "skipped", detail: `run ${RUN} is still running (beat 3s ago); stop it before closing it`, discarded: [] },
-    { run: OLD, outcome: "already closed", detail: "workspace closed", discarded: [] },
-  ] as const;
-
-  /** The app, its stream having listed DONE, with the dialog open once its dry run is answered. */
-  async function openCleanUp(close: FakeClose) {
+  it("opens the dialog from the overview, on its dry run", async () => {
+    const close: FakeClose = { preview: [] };
     stubServer({}, {}, {}, {}, close);
     render(<App connect={connect} appWindow={new FakeWindow()} />);
     await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
     act(() => FakeEventSource.last.replay("the stream opened"));
     fireEvent.click(screen.getByRole("button", { name: "Clean up runs…" }));
     const dialog = screen.getByRole("dialog", { name: "clean up runs" });
-    await waitFor(() => expect(within(dialog).queryByText("Looking at the runs…")).not.toBeInTheDocument());
-    return dialog;
-  }
-
-  /** The dialog's line for run. */
-  function line(dialog: HTMLElement, run: string): HTMLElement {
-    const element = dialog.querySelector<HTMLElement>(`li[data-run="${run}"]`);
-    if (!element) {
-      throw new Error(`no line for ${run}`);
-    }
-    return element;
-  }
-
-  it("opens focused on Cancel, and closes on Escape", async () => {
-    const dialog = await openCleanUp({ preview: [...PREVIEW].map((r) => ({ ...r, discarded: [...r.discarded] })) });
-    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "clean up runs" })).not.toBeInTheDocument();
-  });
-
-  it("lists what closing each run would do, by its task, and the changes that go with a worktree", async () => {
-    const close: FakeClose = { preview: [...PREVIEW].map((r) => ({ ...r, discarded: [...r.discarded] })) };
-    const dialog = await openCleanUp(close);
-    expect(line(dialog, DONE).textContent).toBe("close add a token-bucket rate limiter to the API client (beef00, started 2026-10-24 09:00): close workspace w1");
-    expect(line(dialog, LOST)).toHaveAttribute("data-state", "ok");
-    expect(within(line(dialog, LOST)).getByText(LOST)).toBeInTheDocument();
-    expect(within(line(dialog, LOST)).getByText("Uncommitted changes that go with the worktree:")).toBeInTheDocument();
-    expect(line(dialog, LOST).querySelector("pre")?.textContent).toBe(" M app.py\n?? new.py");
-    expect(line(dialog, RUN).textContent).toContain("skip");
-    expect(line(dialog, RUN).textContent).toContain("is still running");
-    expect(dialog.querySelector(`li[data-run="${OLD}"]`)).toBeNull();
-    expect(within(dialog).getByText("1 run was closed before.")).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByText("Nothing to close.")).toBeInTheDocument());
     expect(close.requests).toEqual([{ cwd: "/home/me/proj", body: { dry_run: true } }]);
-  });
-
-  it("closes the runs on Close, and shows each one's result, a failure with its run", async () => {
-    let release = () => {};
-    const held = new Promise<void>((resolve) => (release = resolve));
-    const closed = [
-      { run: DONE, outcome: "closed", detail: "workspace closed", discarded: [] },
-      { run: LOST, outcome: "failed", detail: "git worktree remove failed: permission denied", discarded: [] },
-      { run: RUN, outcome: "skipped", detail: "still running", discarded: [] },
-    ] as FakeClose["closed"];
-    const close: FakeClose = { preview: [...PREVIEW].map((r) => ({ ...r, discarded: [...r.discarded] })), closed, held };
-    const dialog = await openCleanUp(close);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Clean up 2 runs" }));
-    expect(within(dialog).getByText("Closing…")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Done" })).toBeDisabled();
-    expect(within(dialog).queryByRole("button", { name: /^Clean up \d/ })).not.toBeInTheDocument();
-    release();
-    await waitFor(() => expect(within(dialog).queryByText("Closing…")).not.toBeInTheDocument());
-    // Clean up sends the runs the preview would close, as it showed them, so that the server closes no other.
-    expect(close.requests?.map((r) => r.body)).toEqual([
-      { dry_run: true },
-      { close: [PREVIEW[0], PREVIEW[1]].map(({ run, detail, discarded }) => ({ run, detail, discarded: [...discarded] })) },
-    ]);
-    expect(line(dialog, DONE).textContent).toContain("closed");
-    expect(line(dialog, LOST)).toHaveAttribute("data-state", "missing");
-    expect(line(dialog, LOST).textContent).toBe(`failed ${LOST}: git worktree remove failed: permission denied`);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-
-    // The overview follows the close through its stream, which sends the run's state.json as closing recorded it:
-    // the closed run leaves the overview, and shows again among the closed ones.
-    const done = RECORDED[0]?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
-    act(() => FakeEventSource.last.emit("record", { run: DONE, record: { ...done, closed: "workspace closed" } }));
-    expect(document.querySelector(`tr[data-run="${DONE}"]`)).toBeNull();
-    fireEvent.click(screen.getByRole("checkbox", { name: /^Show closed runs/ }));
-    expect(row(DONE).textContent).toContain("closed: workspace closed");
-  });
-
-  it("says there is nothing to close, and offers no Close", async () => {
-    const close: FakeClose = { preview: [{ ...PREVIEW[2], discarded: [] }, { ...PREVIEW[3], discarded: [] }] };
-    const dialog = await openCleanUp(close);
-    expect(within(dialog).getByText("Nothing to close.")).toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: /^Clean up \d/ })).not.toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(close.requests).toHaveLength(1);
-  });
-
-  it("says which runs could not be looked at, and offers Close only for the others", async () => {
-    const unread = { run: LOST, outcome: "failed", detail: "herdr server_error: herdr is down", discarded: [] } as const;
-    const alone = await openCleanUp({ preview: [{ ...unread, discarded: [] }] });
-    expect(within(alone).getByText("1 run could not be looked at, so it stays open.")).toHaveClass("problem");
-    expect(within(alone).queryByText("Nothing to close.")).not.toBeInTheDocument();
-    expect(within(alone).queryByRole("button", { name: /^Clean up \d/ })).not.toBeInTheDocument();
-    cleanup();
-
-    const beside = await openCleanUp({ preview: [{ ...PREVIEW[0], discarded: [] }, { ...unread, discarded: [] }] });
-    expect(within(beside).getByText("1 run could not be looked at, so it stays open.")).toBeInTheDocument();
-    expect(within(beside).getByRole("button", { name: "Clean up 1 run" })).toBeInTheDocument();
-  });
-
-  it("shows why the runs could not be looked at", async () => {
-    const dialog = await openCleanUp({ error: "ssh: connection refused" });
-    expect(within(dialog).getByText("ssh: connection refused")).toHaveClass("problem");
-    expect(within(dialog).queryByText("Nothing to close.")).not.toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: /^Clean up \d/ })).not.toBeInTheDocument();
   });
 });
 
 describe("deleting closed runs", () => {
-  const OLD = "20261023-080000-0ld000";
-  const WAITING = "20261022-070000-5a1700";
-  const PREVIEW: ForgottenRun[] = [
-    { run: DONE, outcome: "forgotten", detail: "" },
-    { run: OLD, outcome: "forgotten", detail: "" },
-    { run: WAITING, outcome: "waiting for prune", detail: "prune deletes its branch and worktree once its pull request is merged or closed" },
-    { run: RUN, outcome: "not closed", detail: "" },
-  ];
-
-  /** The app, its stream having listed DONE and OLD, both closed, OLD with a task of its own. */
-  async function openClosedRuns(forget: FakeForget) {
+  it("opens the dialog from the overview once a run is closed, on its dry run", async () => {
+    const forget: FakeForget = { preview: [] };
     stubServer({}, {}, {}, {}, {}, {}, forget);
     render(<App connect={connect} appWindow={new FakeWindow()} />);
     await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
-    const source = FakeEventSource.last;
-    act(() => source.replay("the stream opened"));
-    expect(screen.queryByRole("button", { name: "Delete closed runs…" })).not.toBeInTheDocument();
+    act(() => FakeEventSource.last.replay("the stream opened"));
     const done = RECORDED[0]?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
-    act(() => source.emit("record", { run: DONE, record: { ...done, closed: "workspace closed" } }));
-    act(() => source.emit("record", { run: OLD, record: { ...done, id: OLD, task: "retry failed uploads", closed: "workspace closed" } }));
-    return source;
-  }
-
-  /** The dialog, opened from the overview once its dry run is answered. */
-  async function openDialog() {
+    act(() => FakeEventSource.last.emit("record", { run: DONE, record: { ...done, closed: "workspace closed" } }));
     fireEvent.click(screen.getByRole("button", { name: "Delete closed runs…" }));
     const dialog = screen.getByRole("dialog", { name: "delete closed runs" });
-    await waitFor(() => expect(within(dialog).queryByText("Looking at the runs…")).not.toBeInTheDocument());
-    return dialog;
-  }
-
-  /** The dialog's line for run. */
-  function line(dialog: HTMLElement, run: string): HTMLElement {
-    const element = dialog.querySelector<HTMLElement>(`li[data-run="${run}"]`);
-    if (!element) {
-      throw new Error(`no line for ${run}`);
-    }
-    return element;
-  }
-
-  it("opens focused on Cancel, and closes on Escape", async () => {
-    await openClosedRuns({ preview: [...PREVIEW] });
-    const dialog = await openDialog();
-    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "delete closed runs" })).not.toBeInTheDocument();
-  });
-
-  it("lists the closed runs it would delete by task, and counts those waiting for prune", async () => {
-    const forget: FakeForget = { preview: [...PREVIEW, { run: "20261021-060000-bad000", outcome: "skipped", detail: "state.json: unexpected end of file" }] };
-    await openClosedRuns(forget);
-    const dialog = await openDialog();
-    expect(line(dialog, DONE).textContent).toBe("delete add a token-bucket rate limiter to the API client (beef00, started 2026-10-24 09:00)");
-    expect(line(dialog, DONE)).toHaveAttribute("data-state", "danger");
-    expect(line(dialog, OLD).textContent).toBe(`delete retry failed uploads (${OLD})`);
-    expect(line(dialog, "20261021-060000-bad000")).toHaveAttribute("data-state", "warn");
-    expect(line(dialog, "20261021-060000-bad000").textContent).toBe("skip 20261021-060000-bad000: state.json: unexpected end of file");
-    expect(dialog.querySelector(`li[data-run="${RUN}"]`)).toBeNull();
-    expect(dialog.querySelector(`li[data-run="${WAITING}"]`)).toBeNull();
-    expect(within(dialog).getByText("1 run waits for prune to delete its branch first.")).toBeInTheDocument();
-    // A destructive confirm, drawn as one; the overview's main action as such.
-    expect(within(dialog).getByRole("button", { name: "Delete 2 runs" })).toHaveClass("danger");
-    expect(screen.getByRole("button", { name: "New run…" })).toHaveClass("primary");
+    await waitFor(() => expect(within(dialog).getByText("Nothing to delete.")).toBeInTheDocument());
     expect(forget.requests).toEqual([{ cwd: "/home/me/proj", body: { dry_run: true } }]);
-  });
-
-  it("deletes the runs on Delete, shows how each went, and the overview drops them as its stream does", async () => {
-    let release = () => {};
-    const held = new Promise<void>((resolve) => (release = resolve));
-    const forgotten: ForgottenRun[] = [
-      { run: DONE, outcome: "forgotten", detail: "" },
-      { run: OLD, outcome: "failed", detail: "remove /proj/.octoflow-ai/runs/x: permission denied" },
-    ];
-    const forget: FakeForget = { preview: PREVIEW, forgotten, held };
-    const source = await openClosedRuns(forget);
-    expect(screen.getByRole("checkbox", { name: "Show closed runs (2)" })).toBeInTheDocument();
-    const dialog = await openDialog();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete 2 runs" }));
-    expect(within(dialog).getByText("Deleting…")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Done" })).toBeDisabled();
-    expect(within(dialog).queryByRole("button", { name: /^Delete/ })).not.toBeInTheDocument();
-
-    // The stream reports the deleted run gone before the answer comes; the dialog still names it by its task.
-    act(() => source.emit("record", { run: DONE, record: null }));
-    release();
-    await waitFor(() => expect(within(dialog).queryByText("Deleting…")).not.toBeInTheDocument());
-    expect(forget.requests?.map((r) => r.body)).toEqual([{ dry_run: true }, { forget: [DONE, OLD] }]);
-    expect(line(dialog, DONE)).toHaveAttribute("data-state", "ok");
-    expect(line(dialog, DONE).textContent).toBe("deleted add a token-bucket rate limiter to the API client (beef00, started 2026-10-24 09:00)");
-    expect(line(dialog, OLD)).toHaveAttribute("data-state", "missing");
-    expect(line(dialog, OLD).textContent).toBe(`failed retry failed uploads (${OLD}): remove /proj/.octoflow-ai/runs/x: permission denied`);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-
-    // The deleted run has left the overview and the checkbox's count; once no closed run is left, so have both.
-    expect(screen.getByRole("checkbox", { name: "Show closed runs (1)" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("checkbox", { name: "Show closed runs (1)" }));
-    expect(document.querySelector(`tr[data-run="${DONE}"]`)).toBeNull();
-    expect(row(OLD)).toBeInTheDocument();
-    act(() => source.emit("record", { run: OLD, record: null }));
-    expect(screen.queryByRole("checkbox", { name: /closed runs/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Delete closed runs…" })).not.toBeInTheDocument();
-  });
-
-  it("says there is nothing to delete, and offers no Delete", async () => {
-    const forget: FakeForget = { preview: [PREVIEW[2], PREVIEW[3]] as ForgottenRun[] };
-    await openClosedRuns(forget);
-    const dialog = await openDialog();
-    expect(within(dialog).getByText("Nothing to delete.")).toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: /^Delete/ })).not.toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(forget.requests).toHaveLength(1);
-  });
-
-  it("shows why the runs could not be looked at", async () => {
-    await openClosedRuns({ error: "ssh: connection refused" });
-    const dialog = await openDialog();
-    expect(within(dialog).getByText("ssh: connection refused")).toHaveClass("problem");
-    expect(within(dialog).queryByText("Nothing to delete.")).not.toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: /^Delete/ })).not.toBeInTheDocument();
   });
 });

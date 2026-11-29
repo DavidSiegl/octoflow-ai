@@ -1051,3 +1051,48 @@ fn a_sweep_of_the_cli_skips_the_desktop_app_s_runs() {
     assert!(c.calls().is_empty());
     assert_eq!(c.project(), before);
 }
+
+/// Each Outcome as serve's POST /close answers it, byte for byte, and read back as it was.
+#[test]
+fn a_closed_run_s_serde_form_is_serve_s_wire_form_both_ways() {
+    let lines = || vec![" M app.py".to_string()];
+    let cases = [
+        (
+            Outcome::Closed { done: "close workspace w1".into(), discarded: lines() },
+            r#"{"run":"r1","outcome":"closed","detail":"close workspace w1","discarded":[" M app.py"]}"#,
+        ),
+        (
+            Outcome::AlreadyClosed("workspace closed".into()),
+            r#"{"run":"r1","outcome":"already closed","detail":"workspace closed","discarded":[]}"#,
+        ),
+        (
+            Outcome::Skipped("it is running".into()),
+            r#"{"run":"r1","outcome":"skipped","detail":"it is running","discarded":[]}"#,
+        ),
+        (
+            Outcome::Failed { error: "no git".into(), discarded: lines() },
+            r#"{"run":"r1","outcome":"failed","detail":"no git","discarded":[" M app.py"]}"#,
+        ),
+    ];
+    for (outcome, wire) in cases {
+        let run = RunClosed { run_id: "r1".into(), outcome };
+        assert_eq!(serde_json::to_string(&run).unwrap(), wire);
+        assert_eq!(serde_json::from_str::<RunClosed>(wire).unwrap(), run);
+    }
+}
+
+/// A run as a POST /close body gives it back, without its outcome, reads as closed; a run of another shape does not
+/// read.
+#[test]
+fn a_previewed_run_without_its_outcome_reads_as_closed() {
+    let run: RunClosed = serde_json::from_str(r#"{"run":"r1","detail":"close workspace w1","discarded":[]}"#).unwrap();
+    assert_eq!(run.outcome, Outcome::Closed { done: "close workspace w1".into(), discarded: vec![] });
+    for wire in [
+        r#"{"run":"r1","outcome":"gone","detail":"","discarded":[]}"#,
+        r#"{"run":"r1","detail":""}"#,
+        r#"{"run":"r1","detail":"","discarded":[1]}"#,
+        r#"{"detail":"","discarded":[]}"#,
+    ] {
+        assert!(serde_json::from_str::<RunClosed>(wire).is_err(), "{wire}");
+    }
+}

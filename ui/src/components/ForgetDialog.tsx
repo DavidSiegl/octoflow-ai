@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { Api, ForgottenRun, Project } from "../api";
+import { type Sweep, type SweepCalls, usePreviewedSweep } from "../hooks";
 import type { RunEntry } from "../runs";
 import { Dialog } from "./Dialog";
 import { RunName } from "./RunName";
@@ -13,8 +14,11 @@ interface Props {
   onClose: () => void;
 }
 
-/** What a sweep gave: each run it looked at, the error that kept the server from sweeping, or null while it runs. */
-type Sweep = { runs: ForgottenRun[] } | { error: string } | null;
+/** The dry run and the real sweep, through the server. */
+const FORGET: SweepCalls<ForgottenRun> = {
+  preview: (api, project) => api.previewForget(project),
+  apply: (api, project, previewed) => api.forgetRuns(project, previewed),
+};
 
 /** The outcomes listed run by run; a run waiting for prune is only counted, and an open one left out. */
 type Listed = Exclude<ForgottenRun["outcome"], "not closed" | "waiting for prune">;
@@ -35,30 +39,7 @@ const WORDS: Record<Listed, { before: Wording; after: Wording }> = {
  * follows the deleted runs through its own event stream. */
 export function ForgetDialog({ api, project, runs, onClose }: Props) {
   const [tasks] = useState(() => new Map(Object.entries(runs).map(([id, entry]) => [id, entry.record.task])));
-  const [preview, setPreview] = useState<Sweep>(null);
-  // The real sweep: undefined until Delete is clicked, then as Sweep says.
-  const [forgotten, setForgotten] = useState<Sweep | undefined>(undefined);
-  useEffect(() => {
-    let current = true;
-    api.previewForget(project).then(
-      (swept) => current && setPreview({ runs: swept }),
-      (error: Error) => current && setPreview({ error: error.message }),
-    );
-    return () => {
-      current = false;
-    };
-  }, [api, project]);
-  const previewed = preview && "runs" in preview ? preview.runs : null;
-  const forget = () => {
-    if (previewed === null) {
-      return;
-    }
-    setForgotten(null);
-    api.forgetRuns(project, previewed).then(
-      (swept) => setForgotten({ runs: swept }),
-      (error: Error) => setForgotten({ error: error.message }),
-    );
-  };
+  const { preview, applied: forgotten, previewed, apply: forget } = usePreviewedSweep(api, project, FORGET);
   const toDelete = previewed?.filter((r) => r.outcome === "forgotten").length ?? 0;
   return (
     <Dialog
@@ -99,7 +80,7 @@ export function ForgetDialog({ api, project, runs, onClose }: Props) {
 /** The closed runs of a sweep, each with its task as tasks has it by run id, outcome as WORDS has it before deleting
  * (previewing, for a dry run) or after, and detail; the runs waiting for prune as a count; the sweep's error; or
  * waiting while it runs. */
-function SweepList({ sweep, tasks, previewing, waiting }: { sweep: Sweep; tasks: Map<string, string>; previewing: boolean; waiting: string }) {
+function SweepList({ sweep, tasks, previewing, waiting }: { sweep: Sweep<ForgottenRun>; tasks: Map<string, string>; previewing: boolean; waiting: string }) {
   if (sweep === null) {
     return <p className="loading">{waiting}</p>;
   }

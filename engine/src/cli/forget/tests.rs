@@ -551,3 +551,22 @@ fn a_lock_read_while_another_writes_it_back_is_read_again_and_the_sweep_goes_on(
     assert_eq!(step.get(), 3);
     assert!(locks(&cli).is_empty());
 }
+
+/// Each Outcome as serve's POST /forget answers it, byte for byte.
+#[test]
+fn a_forgotten_run_s_serde_form_is_serve_s_wire_form() {
+    use super::{Left, Outcome, RunForgotten, AWAITS_PRUNE};
+    let cases = [
+        (Outcome::Forgotten, r#""outcome":"forgotten","detail":"""#.to_string()),
+        (Outcome::Left(Left::NotClosed), r#""outcome":"not closed","detail":"""#.to_string()),
+        (Outcome::Left(Left::AwaitsPrune), format!(r#""outcome":"waiting for prune","detail":"{AWAITS_PRUNE}""#)),
+        (Outcome::Left(Left::Unreadable("no JSON".into())), r#""outcome":"skipped","detail":"no JSON""#.to_string()),
+        (Outcome::Left(Left::AppRun("the app's".into())), r#""outcome":"skipped","detail":"the app's""#.to_string()),
+        (Outcome::Gone, r#""outcome":"skipped","detail":"the overview shows no such run any more""#.to_string()),
+        (Outcome::Failed("denied".into()), r#""outcome":"failed","detail":"denied""#.to_string()),
+    ];
+    for (outcome, fields) in cases {
+        let run = RunForgotten { run_id: "r1".into(), outcome };
+        assert_eq!(serde_json::to_string(&run).unwrap(), format!(r#"{{"run":"r1",{fields}}}"#));
+    }
+}
