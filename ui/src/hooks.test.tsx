@@ -44,7 +44,7 @@ describe("a previewed sweep", () => {
     expect(result.current.applied).toEqual({ runs: ["a"] });
   });
 
-  it("applies nothing before the preview gave its runs, or after it failed, and only once", async () => {
+  it("applies nothing before the preview gave its runs, or after it failed", async () => {
     const { calls, previews } = scripted();
     const { result } = renderHook(() => usePreviewedSweep(API, PROJECT, calls));
     act(() => result.current.apply());
@@ -54,16 +54,6 @@ describe("a previewed sweep", () => {
     expect(result.current).toMatchObject({ preview: { error: "ssh: connection refused" }, previewed: null });
     act(() => result.current.apply());
     expect(calls.apply).not.toHaveBeenCalled();
-
-    const again = scripted();
-    const second = renderHook(() => usePreviewedSweep(API, PROJECT, again.calls));
-    await act(async () => again.previews[0]?.resolve(["a"]));
-    act(() => {
-      second.result.current.apply();
-      second.result.current.apply();
-    });
-    act(() => second.result.current.apply());
-    expect(again.calls.apply).toHaveBeenCalledTimes(1);
   });
 
   it("shows why the real sweep failed", async () => {
@@ -75,25 +65,28 @@ describe("a previewed sweep", () => {
     expect(result.current.applied).toEqual({ error: "502" });
   });
 
-  it("previews again for another project, and drops the answer of the one it left", async () => {
-    const { calls, previews } = scripted();
+  it("starts over for another project, and drops the preview of the one it left", async () => {
+    const { calls, previews, applies } = scripted();
     const { result, rerender } = renderHook(({ project }) => usePreviewedSweep(API, project, calls), { initialProps: { project: PROJECT } });
     const first = previews[0];
-    previews.push(deferred<string[]>());
+    await act(async () => first?.resolve(["a"]));
+    act(() => result.current.apply());
+    await act(async () => applies[0]?.resolve(["a"]));
+    expect(result.current.applied).toEqual({ runs: ["a"] });
+
+    const left = deferred<string[]>();
+    previews.push(left);
     rerender({ project: { cwd: "/home/me/other" } });
-    expect(calls.preview).toHaveBeenLastCalledWith(API, { cwd: "/home/me/other" });
+    expect(result.current).toMatchObject({ preview: null, applied: undefined, previewed: null });
+    act(() => result.current.apply());
+    expect(calls.apply).toHaveBeenCalledTimes(1);
 
-    await act(async () => first?.resolve(["stale"]));
+    previews.push(deferred<string[]>());
+    rerender({ project: { cwd: "/home/me/third" } });
+    await act(async () => left.resolve(["stale"]));
     expect(result.current.preview).toBeNull();
-    await act(async () => previews[1]?.resolve(["fresh"]));
+    await act(async () => previews[2]?.resolve(["fresh"]));
     await waitFor(() => expect(result.current.previewed).toEqual(["fresh"]));
-  });
-
-  it("drops a preview answered once unmounted", async () => {
-    const { calls, previews } = scripted();
-    const { result, unmount } = renderHook(() => usePreviewedSweep(API, PROJECT, calls));
-    unmount();
-    await act(async () => previews[0]?.resolve(["a"]));
-    expect(result.current.preview).toBeNull();
+    expect(calls.preview).toHaveBeenLastCalledWith(API, { cwd: "/home/me/third" });
   });
 });

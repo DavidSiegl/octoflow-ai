@@ -308,11 +308,13 @@ fn stop_run(world: &Sweeper, cwd: &str, state: &RunState) -> Result<(), Orchestr
 }
 
 /// One run stop_all stopped, or with a dry run would stop.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RunStopped {
     /// The run's id.
+    #[serde(rename = "run")]
     pub run_id: String,
     /// Why it could not be stopped, as tell_stop or await_release says; None once it is released, and with a dry run.
+    #[serde(rename = "error")]
     pub failure: Option<String>,
 }
 

@@ -189,19 +189,24 @@ export interface PreviewedSweep<Run> {
   applied: Sweep<Run> | undefined;
   /** The runs of preview once it gave them; null before, and when it failed. */
   previewed: Run[] | null;
-  /** Start the real sweep of previewed. Does nothing while previewed is null, or once the sweep started. */
+  /** Start the real sweep of previewed. Does nothing while previewed is null. */
   apply(): void;
 }
 
-/** A sweep of project's runs by calls, previewed from the time the component mounts and applied on apply. The
- * preview starts again when api, project or calls change, and the answer of one superseded or unmounted is dropped;
- * calls should be a module constant, so that it does not change on each render. A failed call shows as its Sweep's
- * error. */
+/** A sweep of project's runs by calls, previewed from the time the component mounts and applied on apply. When api,
+ * project or calls change, the sweep starts over: no preview and nothing applied, and a new preview, the answer of
+ * one superseded or unmounted dropped; the answer of a real sweep already sent still shows. calls should be a module constant, so that it does not change on each render.
+ * A failed call shows as its Sweep's error. */
 export function usePreviewedSweep<Run>(api: Api, project: Project, calls: SweepCalls<Run>): PreviewedSweep<Run> {
   const [preview, setPreview] = useState<Sweep<Run>>(null);
   const [applied, setApplied] = useState<Sweep<Run> | undefined>(undefined);
-  // True once apply started the real sweep; a ref, as a second click can come before the render that shows the first.
-  const started = useRef(false);
+  // What preview and applied are of; set again as the render that finds them changed starts over.
+  const [of, setOf] = useState({ api, project, calls });
+  if (of.api !== api || of.project !== project || of.calls !== calls) {
+    setOf({ api, project, calls });
+    setPreview(null);
+    setApplied(undefined);
+  }
   useEffect(() => {
     let current = true;
     calls.preview(api, project).then(
@@ -214,10 +219,9 @@ export function usePreviewedSweep<Run>(api: Api, project: Project, calls: SweepC
   }, [api, project, calls]);
   const previewed = preview && "runs" in preview ? preview.runs : null;
   const apply = () => {
-    if (previewed === null || started.current) {
+    if (previewed === null) {
       return;
     }
-    started.current = true;
     setApplied(null);
     calls.apply(api, project, previewed).then(
       (swept) => setApplied({ runs: swept }),
