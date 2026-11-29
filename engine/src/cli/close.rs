@@ -1,5 +1,6 @@
 //! Cleaning up after a run nothing drives any more: the `close` command, for one run or every run of a project.
 
+use super::sweep::{Step, Sweep, Sweeper, Swept};
 use super::{record_in_state, refuse_app_run, Connected};
 use std::time::{Duration, Instant};
 
@@ -9,39 +10,11 @@ use crate::agents::RunPlaces;
 use crate::constants::{EXIT_ERROR, RUNS_DIR};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, Host, RunScope};
-use crate::interrupt::Interrupt;
-use crate::runs::{Health, ThisMachine};
-use crate::state::{find_run, refs_prefix, Backend, RunState, SavedRun};
-
-/// What close talks to: the project's host, its runs' agents' places, this machine's processes, and where it says
-/// what it does: the CLI's from its Connected (Closer::of), or any other caller's from what it reaches a project
-/// with.
-#[derive(Clone, Copy)]
-pub struct Closer<'a> {
-    /// The machine the project is on: its runs' state, worktrees, branches and refs.
-    pub host: &'a dyn Host,
-    /// Where each run's agents' place is told and closed, from what the run saved.
-    pub places: &'a dyn RunPlaces,
-    /// Once raised, close_all starts no further run.
-    pub interrupt: &'a Interrupt,
-    /// The machine close runs on, for telling a run still running (RunState::health).
-    pub machine: ThisMachine<'a>,
-    /// Where close prints, which takes text as Connected::stdout does, a line with its line end.
-    pub stdout: &'a dyn Fn(&str),
-    /// Which of the project's runs close reads, and so can close.
-    pub scope: RunScope,
-    /// True when close may close the desktop app's runs (refuse_app_run): serve's, and the CLI's given --acp.
-    pub acp: bool,
-}
+use crate::runs::Health;
+use crate::state::{refs_prefix, Backend, RunState, SavedRun};
 
 /// One run close_all looked at, and what became of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RunClosed {
-    /// The run's id.
-    pub run_id: String,
-    /// What close_all did with the run, or with a dry run would do.
-    pub outcome: Outcome,
-}
+pub type RunClosed = Swept<Outcome>;
 
 /// What became of one run of close_all.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,7 +31,7 @@ pub enum Outcome {
     /// Closed before, by close or since the sweep began: what close recorded then.
     AlreadyClosed(String),
     /// Not closed, and why: Decision::Refused's reason, the run is gone, or it changed since the preview of a
-    /// Sweep::Previewed; a running run that was stopped to be closed says it was.
+    /// Sweep::Given (close_all); a running run that was stopped to be closed says it was.
     Skipped(String),
     /// Its close failed; what it did before the failure stays done.
     Failed {
@@ -70,21 +43,6 @@ pub enum Outcome {
     },
 }
 
-/// Which runs close_all closes, and whether it closes them at all.
-#[derive(Clone, Copy)]
-pub enum Sweep<'p> {
-    /// Close none: say what closing each run would do.
-    DryRun,
-    /// Close every run as it stands when its turn comes.
-    Close,
-    /// Close only the runs that this earlier DryRun of the project gave as Outcome::Closed, each only while closing it
-    /// would still do just what the dry run said, discarding the same changes, so that what goes is what was shown; a
-    /// run that changed since is skipped, saying what closing it would now do. No other run is looked at. The changes
-    /// are compared line by line of git status (crate::host::GIT_STATUS_ARGS), so a file listed may have changed
-    /// further, and ignored files, which git status does not list, go with the worktree unshown.
-    Previewed(&'p [RunClosed]),
-}
-
 /// What a dry run said closing a run would do and discard: its Plan::preview and Plan::discarded.
 type Preview<'p> = (&'p str, &'p [String]);
 
@@ -93,7 +51,7 @@ enum Decision<'r> {
     /// The run is closed already: its id, and what close recorded then (RunState::closed_line).
     AlreadyClosed { run_id: &'r str, closed: &'r str },
     /// The run must not be closed now, and why, naming it: its state cannot be read (SavedRun::problem), it is the
-    /// desktop app's and the Closer's acp is false (refuse_app_run), or it is still running or done but still ending (RunState::health, as a done run still ending may be deleting its refs itself,
+    /// desktop app's and the Sweeper's acp is false (refuse_app_run), or it is still running or done but still ending (RunState::health, as a done run still ending may be deleting its refs itself,
     /// Workflow::clean_up_locks).
     Refused(OrchestratorError),
     /// The run is to be closed as the plan says.
@@ -104,6 +62,8 @@ enum Decision<'r> {
 struct Plan<'r> {
     /// The run's state as read.
     state: &'r RunState,
+    /// Where the run's agents' place is closed.
+    places: &'r dyn RunPlaces,
     /// True when the run is the desktop app's and still running: it is stopped through its socket first (stop_run),
     /// and the rest of the plan is what closing it will do once it is released as interrupted. Only a dry run carries
     /// such a plan out; a close stops the run and decides again (close_run, sweep_run).
@@ -156,20 +116,22 @@ pub fn close_command(
     run_ref: Option<&str>,
     dry_run: bool,
 ) -> Result<i32, OrchestratorError> {
-    let closer = Closer::of(world);
+    let sweeper = Sweeper::of(world);
     match run_ref {
-        Some(run_ref) => close_run(&closer, cwd, run_ref, dry_run).map(|_| 0),
+        Some(run_ref) => close_run(&sweeper, world.places, cwd, run_ref, dry_run).map(|_| 0),
         None => {
-            let runs = close_all(&closer, cwd, if dry_run { Sweep::DryRun } else { Sweep::Close })?;
+            let sweep = if dry_run { Sweep::DryRun } else { Sweep::Every };
+            let runs = close_all(&sweeper, world.places, cwd, sweep)?;
             Ok(if runs.iter().any(|run| matches!(run.outcome, Outcome::Failed { .. })) { EXIT_ERROR } else { 0 })
         }
     }
 }
 
-/// Clean up after the run of the project at cwd that run_ref names, by its id or key, on world's host and in its
-/// agents' place (RunPlaces), record what was done as the run's closed in its state.json, so that resume refuses it,
-/// and return that. Says each step through world. With dry_run, change nothing: say what would be discarded with the
-/// worktree and a line naming each thing closing would close, delete or keep (Plan::preview), and return that line.
+/// Clean up after the run of the project at cwd that run_ref names, by its id or key, among those world's scope
+/// reads, on world's host and in its agents' place (places), record what was done as the run's closed in its
+/// state.json, so that resume refuses it, and return that. Says each step through world. With dry_run, change nothing:
+/// say what would be discarded with the worktree and a line naming each thing closing would close, delete or keep
+/// (Plan::preview), and return that line.
 ///
 /// Every run loses its agents' place and its local refs (crate::state::refs_prefix), which hold the files its steps
 /// locked and which nothing else deletes once it is closed. A failed or stale --worktree run also loses its worktree,
@@ -179,11 +141,17 @@ pub fn close_command(
 /// skips what is already gone, so a close that failed part way can be run again; closed is recorded only once every
 /// step has succeeded. A run already closed is left as it is, and its closed returned.
 ///
-/// Errors: no run or several match run_ref; the run is Decision::Refused; its agents' backend or git cannot tell what
-/// is there; a step fails; or the state.json changed since it was read.
-pub fn close_run(world: &Closer, cwd: &str, run_ref: &str, dry_run: bool) -> Result<String, OrchestratorError> {
-    let runs = world.host.run_states(cwd)?;
-    match decide(world, cwd, find_run(&runs, run_ref, cwd)?)? {
+/// Errors: no run or several match run_ref (Sweeper::find); the run is Decision::Refused; its agents' backend or git
+/// cannot tell what is there; a step fails; or the state.json changed since it was read.
+pub fn close_run(
+    world: &Sweeper,
+    places: &dyn RunPlaces,
+    cwd: &str,
+    run_ref: &str,
+    dry_run: bool,
+) -> Result<String, OrchestratorError> {
+    let run = world.find(cwd, run_ref)?;
+    match decide(world, places, cwd, &run)? {
         Decision::AlreadyClosed { run_id, closed } => {
             world.say(&format!("run {run_id} is already closed: {closed}"));
             Ok(closed.to_string())
@@ -192,77 +160,89 @@ pub fn close_run(world: &Closer, cwd: &str, run_ref: &str, dry_run: bool) -> Res
         Decision::Close(plan) if plan.stop && !dry_run => {
             stop_run(world, cwd, plan.state)?;
             // Released now, so not stopped again.
-            close_run(world, cwd, run_ref, dry_run)
+            close_run(world, places, cwd, run_ref, dry_run)
         }
         Decision::Close(plan) => plan.close(world, cwd, dry_run),
     }
 }
 
 /// Close the runs of the project at cwd that sweep names as close_run does, or with Sweep::DryRun say what closing
-/// each would do, then say a count of the runs closed (or to close), skipped and already closed, and failed if any.
-/// The runs are every run of the project world's scope reads (RunScope), in run id order, or a Sweep::Previewed's, in
-/// the preview's order. A
-/// Decision::Refused run is skipped with a line saying why; one already closed is only counted. Each run is read again
-/// just before it is closed, so one that started running, or was removed, since the sweep began is skipped. A run
-/// whose close fails gets a line with the error, and the rest are still closed. A raised Interrupt starts no further
-/// run; the run being closed then finishes or fails as close_run would, and a second sweep finishes it.
+/// each would do, then say a count of the runs closed (or to close), skipped and already closed, and failed if any;
+/// a Sweeper::sweep, so each run is read again just before it is closed, and a raised Interrupt starts no further run
+/// (the run being closed then finishes or fails as close_run would, and a second sweep finishes it).
 ///
-/// Returns each run looked at, in that order; none after an Interrupt. Errors: for Sweep::DryRun and Sweep::Close,
-/// the project's runs cannot be read at the start. A Sweep::Previewed reads each run only at its turn: one whose
-/// state.json cannot be read, or is not a JSON object naming its run, is Outcome::Failed; one whose format or fields
-/// do not read (SavedRun::problem) is skipped as Decision::Refused.
-pub fn close_all(world: &Closer, cwd: &str, sweep: Sweep) -> Result<Vec<RunClosed>, OrchestratorError> {
-    // Each run to look at: its id, what its state.json records as its closed when first read, and for a
-    // Sweep::Previewed what the preview said closing it would do and discard.
-    let runs: Vec<(String, Option<String>, Option<Preview>)> = match sweep {
-        Sweep::Previewed(preview) => preview
-            .iter()
-            .filter_map(|run| match &run.outcome {
-                Outcome::Closed { done, discarded } => {
-                    Some((run.run_id.clone(), None, Some((done.as_str(), &discarded[..]))))
-                }
-                _ => None,
-            })
-            .collect(),
-        Sweep::DryRun | Sweep::Close => {
-            let mut runs: Vec<_> = world
-                .scope
-                .states(world.host, cwd)?
-                .iter()
-                .map(|run| (run.shown().run_id.clone(), closed_as_read(run), None))
-                .collect();
-            runs.sort_by(|a, b| a.0.cmp(&b.0));
-            runs
-        }
-    };
-    let dry_run = matches!(sweep, Sweep::DryRun);
-    let mut looked_at = vec![];
-    for (run_id, recorded, previewed) in runs {
-        if world.interrupt.is_raised() {
-            break;
-        }
-        // A closed run stays closed: resume refuses it.
-        let outcome = match recorded {
-            Some(recorded) => Outcome::AlreadyClosed(recorded),
-            None => sweep_run(world, cwd, &run_id, dry_run, previewed)
-                .unwrap_or_else(|e| Outcome::Failed { error: e.to_string(), discarded: vec![] }),
-        };
-        match &outcome {
-            Outcome::Skipped(why) => world.say(&format!("skipped: {why}")),
-            Outcome::Failed { error, .. } => world.say(&format!("could not close run {run_id}: {error}")),
-            Outcome::Closed { .. } | Outcome::AlreadyClosed(_) => {}
-        }
-        looked_at.push(RunClosed { run_id, outcome });
+/// A Sweep::Given names the runs an earlier DryRun of the project gave as Outcome::Closed, its other entries passed
+/// over; each is closed only while closing it would still do just what the dry run said, discarding the same changes,
+/// so that what goes is what was shown, and a run that changed since is skipped, saying what closing it would now do.
+/// The changes are compared line by line of git status (crate::host::GIT_STATUS_ARGS), so a file listed may have
+/// changed further, and ignored files, which git status does not list, go with the worktree unshown.
+///
+/// A Decision::Refused run is skipped with a line saying why, as is one that started running, or was removed, since
+/// the sweep began; one already closed is only counted. A run whose close fails, or whose state.json cannot be read
+/// at its turn or is not a JSON object naming its run, is Outcome::Failed with a line giving the error, and the rest
+/// are still closed; one whose format or fields do not read (SavedRun::problem) is skipped as Decision::Refused.
+///
+/// Returns each run looked at, in order. Errors: as Sweeper::sweep's.
+pub fn close_all(
+    world: &Sweeper,
+    places: &dyn RunPlaces,
+    cwd: &str,
+    sweep: Sweep<RunClosed>,
+) -> Result<Vec<RunClosed>, OrchestratorError> {
+    world.sweep(cwd, sweep, &Closing { world, places, cwd })
+}
+
+/// close_all's step: close's decision and action for one run, and its wording.
+struct Closing<'c> {
+    world: &'c Sweeper<'c>,
+    places: &'c dyn RunPlaces,
+    /// The project's directory.
+    cwd: &'c str,
+}
+
+impl Step for Closing<'_> {
+    type Given = RunClosed;
+    type Outcome = Outcome;
+
+    fn given_id(given: &RunClosed) -> Option<&str> {
+        matches!(given.outcome, Outcome::Closed { .. }).then_some(given.run_id.as_str())
     }
-    let count = |of: fn(&Outcome) -> bool| looked_at.iter().filter(|r| of(&r.outcome)).count();
-    let closed = count(|o| matches!(o, Outcome::Closed { .. }));
-    let skipped = count(|o| matches!(o, Outcome::Skipped(_)));
-    let already = count(|o| matches!(o, Outcome::AlreadyClosed(_)));
-    let failed = count(|o| matches!(o, Outcome::Failed { .. }));
-    let verb = if dry_run { "to close" } else { "closed" };
-    let failures = if failed > 0 { format!(", {failed} failed") } else { String::new() };
-    world.say(&format!("{closed} {verb}, {skipped} skipped, {already} already closed{failures}"));
-    Ok(looked_at)
+
+    fn act(&self, run: &SavedRun, given: Option<&RunClosed>, dry_run: bool) -> Outcome {
+        let previewed = given.and_then(|run| match &run.outcome {
+            Outcome::Closed { done, discarded } => Some((done.as_str(), &discarded[..])),
+            _ => None,
+        });
+        sweep_run(self.world, self.places, self.cwd, run, dry_run, previewed)
+            .unwrap_or_else(|e| Outcome::Failed { error: e.to_string(), discarded: vec![] })
+    }
+
+    fn gone(&self, run_id: &str) -> Outcome {
+        gone(self.world, self.cwd, run_id)
+    }
+
+    fn unreadable(&self, _run_id: &str, error: OrchestratorError) -> Outcome {
+        Outcome::Failed { error: error.to_string(), discarded: vec![] }
+    }
+
+    fn line(&self, run_id: &str, outcome: &Outcome) -> Option<String> {
+        match outcome {
+            Outcome::Skipped(why) => Some(format!("skipped: {why}")),
+            Outcome::Failed { error, .. } => Some(format!("could not close run {run_id}: {error}")),
+            Outcome::Closed { .. } | Outcome::AlreadyClosed(_) => None,
+        }
+    }
+
+    fn count_line(&self, swept: &[RunClosed], dry_run: bool) -> String {
+        let count = |of: fn(&Outcome) -> bool| swept.iter().filter(|r| of(&r.outcome)).count();
+        let closed = count(|o| matches!(o, Outcome::Closed { .. }));
+        let skipped = count(|o| matches!(o, Outcome::Skipped(_)));
+        let already = count(|o| matches!(o, Outcome::AlreadyClosed(_)));
+        let failed = count(|o| matches!(o, Outcome::Failed { .. }));
+        let verb = if dry_run { "to close" } else { "closed" };
+        let failures = if failed > 0 { format!(", {failed} failed") } else { String::new() };
+        format!("{closed} {verb}, {skipped} skipped, {already} already closed{failures}")
+    }
 }
 
 /// How long await_release waits for a run told to stop to be released: its orchestrator answers every pending
@@ -271,7 +251,7 @@ const STOP_WAIT: Duration = Duration::from_secs(60);
 
 /// Stop the desktop app's running run of state, of the project at cwd: tell it to (tell_stop), then wait for it to be
 /// released (await_release). Errors: as theirs.
-fn stop_run(world: &Closer, cwd: &str, state: &RunState) -> Result<(), OrchestratorError> {
+fn stop_run(world: &Sweeper, cwd: &str, state: &RunState) -> Result<(), OrchestratorError> {
     let told = Instant::now();
     tell_stop(world, state)?;
     await_release(world, cwd, &state.run_id, told)
@@ -293,7 +273,7 @@ pub struct RunStopped {
 /// gets all of it. A run of herdr's is left running: its human stops it in its pane. Returns the runs, in run id
 /// order, each with its failure, if any: one run that fails does not keep the others from stopping. Errors: the
 /// project's runs cannot be read.
-pub fn stop_all(world: &Closer, cwd: &str, dry_run: bool) -> Result<Vec<RunStopped>, OrchestratorError> {
+pub fn stop_all(world: &Sweeper, cwd: &str, dry_run: bool) -> Result<Vec<RunStopped>, OrchestratorError> {
     let runs = world.scope.states(world.host, cwd)?;
     let mut running: Vec<&RunState> = runs
         .iter()
@@ -324,7 +304,7 @@ pub fn stop_all(world: &Closer, cwd: &str, dry_run: bool) -> Result<Vec<RunStopp
 /// Send `stop` to the socket of the desktop app's run of state (crate::acp::ask), and say so through world: its
 /// orchestrator answers every pending permission `cancelled`, cancels its agents' prompts, and stops the run as a
 /// Ctrl-C does (crate::acp's Commands::stop). Errors: the socket cannot be reached or refuses.
-fn tell_stop(world: &Closer, state: &RunState) -> Result<(), OrchestratorError> {
+fn tell_stop(world: &Sweeper, state: &RunState) -> Result<(), OrchestratorError> {
     let run_id = &state.run_id;
     crate::acp::ask(&state.dir(), &json!({"stop": {}}))
         .map_err(|e| OrchestratorError(format!("cannot stop run {run_id}: {e}")))?;
@@ -336,7 +316,7 @@ fn tell_stop(world: &Closer, state: &RunState) -> Result<(), OrchestratorError> 
 /// scope, for at most STOP_WAIT from told. It is then released as interrupted, unless it was done (Workflow::run).
 /// Errors: the run cannot be read again, or is gone; it is still running after STOP_WAIT, or when world's interrupt
 /// is raised.
-fn await_release(world: &Closer, cwd: &str, run_id: &str, told: Instant) -> Result<(), OrchestratorError> {
+fn await_release(world: &Sweeper, cwd: &str, run_id: &str, told: Instant) -> Result<(), OrchestratorError> {
     loop {
         let run = world
             .scope
@@ -358,33 +338,30 @@ fn await_release(world: &Closer, cwd: &str, run_id: &str, told: Instant) -> Resu
     }
 }
 
-/// What run's state.json, as close_all first read it, records as its closed; None when it records none or cannot be
-/// read.
-fn closed_as_read(run: &SavedRun) -> Option<String> {
-    run.state().ok().and_then(|state| state.closed_line().map(String::from))
+/// The outcome of the run run_id of the project at cwd that is gone at its turn of a sweep, or that world's scope
+/// leaves out: skipped, saying which.
+fn gone(world: &Sweeper, cwd: &str, run_id: &str) -> Outcome {
+    let gone = format!("its state.json was removed from {cwd}/{RUNS_DIR} since the sweep began");
+    Outcome::Skipped(match world.scope {
+        RunScope::Every => format!("run {run_id} is gone: {gone}"),
+        RunScope::Inside => format!("run {run_id} is not shown: {gone}, or it leads out of there or names another run"),
+    })
 }
 
-/// Read the run of the project at cwd whose id is run_id again, and close it as close_all says, or with dry_run say
-/// what closing it would do; a run whose state.json is gone, or that world's scope leaves out, is skipped. With
-/// previewed, a run whose plan is no longer what the dry run said is skipped. A close that fails is Outcome::Failed.
-/// Errors: its state.json cannot be read, or its agents' backend or git cannot tell what is there.
+/// Close run, of the project at cwd, as read again at its turn of close_all, or with dry_run say what closing it
+/// would do. With previewed, a run whose plan is no longer what the dry run said is skipped. A close that fails is
+/// Outcome::Failed. Errors: its agents' backend or git cannot tell what is there; a run stopped to be closed cannot
+/// be stopped or read again (stop_then_sweep).
 fn sweep_run(
-    world: &Closer,
+    world: &Sweeper,
+    places: &dyn RunPlaces,
     cwd: &str,
-    run_id: &str,
+    run: &SavedRun,
     dry_run: bool,
     previewed: Option<Preview>,
 ) -> Result<Outcome, OrchestratorError> {
-    let Some(run) = world.scope.state(world.host, cwd, run_id)? else {
-        let gone = format!("its state.json was removed from {cwd}/{RUNS_DIR} since the sweep began");
-        return Ok(Outcome::Skipped(match world.scope {
-            RunScope::Every => format!("run {run_id} is gone: {gone}"),
-            RunScope::Inside => {
-                format!("run {run_id} is not shown: {gone}, or it leads out of there or names another run")
-            }
-        }));
-    };
-    Ok(match decide(world, cwd, &run)? {
+    let run_id = &run.shown().run_id;
+    Ok(match decide(world, places, cwd, run)? {
         Decision::AlreadyClosed { closed, .. } => Outcome::AlreadyClosed(closed.to_string()),
         Decision::Refused(why) => Outcome::Skipped(why.to_string()),
         Decision::Close(plan) => {
@@ -395,7 +372,7 @@ fn sweep_run(
                 )));
             }
             if plan.stop && !dry_run {
-                return stop_then_sweep(world, cwd, &plan, previewed.is_some());
+                return stop_then_sweep(world, places, cwd, &plan, previewed.is_some());
             }
             match plan.close(world, cwd, dry_run) {
                 Ok(done) => Outcome::Closed { done, discarded: plan.discarded().to_vec() },
@@ -405,15 +382,25 @@ fn sweep_run(
     })
 }
 
-/// Stop the running run of plan, of the project at cwd, then close it as sweep_run does, decided again once it is
-/// released; with previewed, what closing it discards then must be what the preview showed, or it is skipped.
-/// Errors: as stop_run's and sweep_run's.
-fn stop_then_sweep(world: &Closer, cwd: &str, plan: &Plan, previewed: bool) -> Result<Outcome, OrchestratorError> {
+/// Stop the running run of plan, of the project at cwd, then read it again and close it as sweep_run does, decided
+/// again once it is released; with previewed, what closing it discards then must be what the preview showed, or it is
+/// skipped. Errors: as stop_run's and sweep_run's, and the run cannot be read again.
+fn stop_then_sweep(
+    world: &Sweeper,
+    places: &dyn RunPlaces,
+    cwd: &str,
+    plan: &Plan,
+    previewed: bool,
+) -> Result<Outcome, OrchestratorError> {
     let run_id = &plan.state.run_id;
     let once_stopped = previewed.then(|| (plan.preview_once_stopped(), plan.discarded().to_vec()));
     stop_run(world, cwd, plan.state)?;
     let previewed = once_stopped.as_ref().map(|(done, discarded)| (done.as_str(), &discarded[..]));
-    Ok(match sweep_run(world, cwd, run_id, false, previewed)? {
+    let outcome = match world.scope.state(world.host, cwd, run_id)? {
+        Some(run) => sweep_run(world, places, cwd, &run, false, previewed)?,
+        None => gone(world, cwd, run_id),
+    };
+    Ok(match outcome {
         Outcome::Skipped(why) => Outcome::Skipped(format!("run {run_id} was stopped, but not closed: {why}")),
         closed => closed,
     })
@@ -421,7 +408,12 @@ fn stop_then_sweep(world: &Closer, cwd: &str, plan: &Plan, previewed: bool) -> R
 
 /// What closing run, of the project at cwd, would do now, as world's host and the run's agents' backend find it;
 /// changes nothing. Errors: the backend or git cannot tell what is there.
-fn decide<'r>(world: &Closer, cwd: &str, run: &'r SavedRun) -> Result<Decision<'r>, OrchestratorError> {
+fn decide<'r>(
+    world: &Sweeper,
+    places: &'r dyn RunPlaces,
+    cwd: &str,
+    run: &'r SavedRun,
+) -> Result<Decision<'r>, OrchestratorError> {
     let host = world.host;
     let state = match run.state() {
         Ok(state) => state,
@@ -446,7 +438,7 @@ fn decide<'r>(world: &Closer, cwd: &str, run: &'r SavedRun) -> Result<Decision<'
     // stop is planned as it will be once released: interrupted, and so failed unless done.
     let failed = state.error.as_deref().is_some_and(|e| !e.is_empty()) || (health.is_some() && !state.done());
     // A stopped run's orchestrator ends its agents itself.
-    let place = if stop { None } else { world.places.place(state)? };
+    let place = if stop { None } else { places.place(state)? };
     let worktree = match state.worktree.as_deref().filter(|w| !w.is_empty()) {
         Some(path) if failed => {
             let changes = match host.is_worktree(cwd, path)? {
@@ -466,7 +458,7 @@ fn decide<'r>(world: &Closer, cwd: &str, run: &'r SavedRun) -> Result<Decision<'
             |e: OrchestratorError| OrchestratorError(format!("could not read the refs under {prefix}: {e}"));
         host.git_head(cwd)?.is_some() && !host.refs(cwd, &prefix).map_err(unreadable)?.is_empty()
     };
-    Ok(Decision::Close(Plan { state, stop, place, worktree, refs }))
+    Ok(Decision::Close(Plan { state, places, stop, place, worktree, refs }))
 }
 
 /// The branch in cwd of the failed run of state and what close does to it; None when it has none or it is gone.
@@ -487,26 +479,6 @@ fn branch_fate<'r>(
         },
     };
     Ok(Some((branch, fate)))
-}
-
-impl<'a> Closer<'a> {
-    /// What close talks to when run from world, printing on its standard output.
-    pub fn of(world: &Connected<'a>) -> Closer<'a> {
-        Closer {
-            host: world.with.host,
-            places: world.places,
-            interrupt: world.with.interrupt,
-            machine: world.with.machine,
-            stdout: world.stdout,
-            scope: RunScope::Every,
-            acp: world.acp,
-        }
-    }
-
-    /// Print line on stdout; line has no line end, which this adds.
-    fn say(&self, line: &str) {
-        (self.stdout)(&format!("{line}\n"));
-    }
 }
 
 impl Plan<'_> {
@@ -580,7 +552,7 @@ impl Plan<'_> {
 
     /// Carry out the plan on the run of the project at cwd, or with dry_run only say what it would do, as close_run
     /// says; return its summary, or with dry_run its preview. Errors: as close_run's for a step or the record.
-    fn close(&self, world: &Closer, cwd: &str, dry_run: bool) -> Result<String, OrchestratorError> {
+    fn close(&self, world: &Sweeper, cwd: &str, dry_run: bool) -> Result<String, OrchestratorError> {
         let (host, run_id) = (world.host, &self.state.run_id);
         if dry_run {
             let preview = self.preview();
@@ -591,7 +563,7 @@ impl Plan<'_> {
         debug_assert!(!self.stop, "run {run_id} is closed only once stopped and decided again");
         let closed = self.summary();
         if let Some(place) = &self.place {
-            world.places.end(self.state)?;
+            self.places.end(self.state)?;
             world.say(&format!("closed {place}"));
         }
         if let WorktreeFate::Discarded { path, changes, branch } = &self.worktree {
@@ -645,7 +617,7 @@ impl Plan<'_> {
     }
 
     /// Say what goes with a discarded worktree, if anything does, under a line "<doing> in <worktree>:".
-    fn say_changes(&self, world: &Closer, doing: &str) {
+    fn say_changes(&self, world: &Sweeper, doing: &str) {
         if let (WorktreeFate::Discarded { path, .. }, [_, ..]) = (&self.worktree, self.discarded()) {
             world.say(&format!("{doing} in {path}:"));
             for line in self.discarded() {

@@ -16,6 +16,11 @@ A run's `state.json` as read back: its age, and either its `RunState` or why it 
 or of a format this engine does not read).
 _Avoid_: run state (for the file read back), raw state
 
+**Sweep**:
+A command acting on many of a project's runs in turn, each read again just before it is acted on; an Interrupt starts
+no further run. `close` and `forget` without a run named are sweeps; `prune` is not.
+_Avoid_: batch, bulk close
+
 **Health**:
 Whether an orchestrator still drives a run, as its heartbeat and owner record tell, judged from this machine: running,
 stale (its orchestrator died or its machine was lost before it released the run), or none for a run nothing drives —
