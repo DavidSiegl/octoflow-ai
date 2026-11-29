@@ -185,7 +185,8 @@ first time when a browser downloaded it, as it does the binary.
   (its steps, the quality gate after each gated step, and the pull request) is an arm ending in a station that shows
   who holds it, the harness and model of its last turn, its rounds and a verdict step's last verdict. The working
   arm is amber, and arrows show where a verdict step loops back to. A bubble on the head asks for your answer when
-  the run waits on you. Below the map are what runs now and the run's turns, newest first. Under it, the files in
+  the run waits on you. Beside the map, or below it in a window narrower than about 1100 px, are what runs now and
+  the run's turns, newest first; above it, the run's pull request as `#N`, which a click opens. Under the map, the files in
   the run's directory written for you, the newest or the one you pick shown, Markdown rendered, updated as they are
   written; the orchestrator's own files (journals, run.log and the like) are listed apart, folded, as plain text. A
   run that stopped, failed or lost its orchestrator has a Resume button, which continues each agent's saved session.
