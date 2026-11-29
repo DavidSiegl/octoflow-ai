@@ -111,11 +111,17 @@ impl Bundle {
 /// by (`Launch::run_program`), and the runtime whose death stops the CLI (`Launch::runtime`).
 #[derive(Debug, PartialEq)]
 enum Launch {
-    /// No AppImage's start-up: the .deb, macOS, a dev build, an `$APPDIR` that names no bundle (`Bundle::of`), or one
-    /// a user exported, with no `$APPIMAGE` and no `AppRun` beside the program. Its shell is the app's own, its runs
-    /// start by serve's own program, and its CLI stops with no parent. An `$APPIMAGE` without a bundle is ignored: no
-    /// AppImage runtime starts a program so.
+    /// No AppImage's start-up: the .deb, macOS, a dev build, or an `$APPDIR` a user exported, with no `$APPIMAGE` and
+    /// no `AppRun` beside the program. Its shell is the app's own, its runs start by serve's own program, and its CLI
+    /// stops with no parent.
     Plain,
+    /// `$APPIMAGE` set, but no bundle: `$APPDIR` unset or not one (`Bundle::of`), as no AppImage runtime starts a
+    /// program. As Plain, but its CLI still stops with a parent that is the file `$APPIMAGE` names (`runtime`), as
+    /// the app's did before it told launches apart.
+    Unbundled {
+        /// `$APPIMAGE`, as for `Mounted`.
+        appimage: OsString,
+    },
     /// The AppImage's runtime mounted it and started the program on the mount: `$APPIMAGE` set, and the program in
     /// the bundle, whose directory is a FUSE mount's root. Its runs start by appimage (`run_program`). The runtime
     /// has execed the program, so it is no parent to stop with, but the CLI still asks, as for `ExtractedAtStart`.
@@ -140,10 +146,10 @@ enum Launch {
 }
 
 impl Launch {
-    /// This process's launch, its directories told apart by `fuse_mount_root`.
-    fn current() -> Launch {
-        let exe = std::env::current_exe().ok();
-        Launch::of(std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR").as_deref(), exe.as_deref(), fuse_mount_root)
+    /// This process's launch, from its `$APPIMAGE` and `$APPDIR`, its program being exe (None when it cannot be
+    /// told), mount_root telling whether a directory is a FUSE mount's root (`fuse_mount_root`).
+    fn current(exe: Option<&Path>, mount_root: impl Fn(&Path) -> bool) -> Launch {
+        Launch::of(std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR").as_deref(), exe, mount_root)
     }
 
     /// The launch of a program exe (None when it cannot be told) started with `$APPIMAGE` appimage and `$APPDIR`
@@ -155,7 +161,9 @@ impl Launch {
         exe: Option<&Path>,
         mount_root: impl Fn(&Path) -> bool,
     ) -> Launch {
-        let Some(bundle) = Bundle::of(appdir) else { return Launch::Plain };
+        let Some(bundle) = Bundle::of(appdir) else {
+            return appimage.map_or(Launch::Plain, |appimage| Launch::Unbundled { appimage });
+        };
         let in_bundle = exe.is_some_and(|exe| bundle.contains(exe));
         match appimage {
             Some(appimage) if in_bundle && mount_root(bundle.dir()) => Launch::Mounted { appimage, bundle },
@@ -165,10 +173,10 @@ impl Launch {
         }
     }
 
-    /// The AppImage's bundle; None for Plain.
+    /// The AppImage's bundle; None for Plain and Unbundled.
     fn bundle(&self) -> Option<&Bundle> {
         match self {
-            Launch::Plain => None,
+            Launch::Plain | Launch::Unbundled { .. } => None,
             Launch::Mounted { bundle, .. }
             | Launch::ExtractedByHand { bundle }
             | Launch::ExtractedAtStart { bundle, .. } => Some(bundle),
@@ -190,12 +198,13 @@ impl Launch {
         }
     }
 
-    /// The file `$APPIMAGE` names, under `Mounted` and `ExtractedAtStart`: the CLI stops when its parent is that file
-    /// and dies (`stop_with_appimage_runtime`). None otherwise.
-    #[cfg(any(test, target_os = "linux"))]
+    /// The file `$APPIMAGE` names, under every launch that has one: the CLI stops when its parent is that file and
+    /// dies (`stop_with_appimage_runtime`). None under Plain and ExtractedByHand.
     fn runtime(&self) -> Option<&Path> {
         match self {
-            Launch::Mounted { appimage, .. } | Launch::ExtractedAtStart { appimage, .. } => Some(Path::new(appimage)),
+            Launch::Mounted { appimage, .. }
+            | Launch::ExtractedAtStart { appimage, .. }
+            | Launch::Unbundled { appimage } => Some(Path::new(appimage)),
             Launch::Plain | Launch::ExtractedByHand { .. } => None,
         }
     }
@@ -204,7 +213,7 @@ impl Launch {
 impl UserShell {
     /// The shell that started this process.
     fn current() -> UserShell {
-        UserShell::of(std::env::vars_os(), &Launch::current())
+        UserShell::of(std::env::vars_os(), &Launch::current(std::env::current_exe().ok().as_deref(), fuse_mount_root))
     }
 
     /// The user's shell, recovered from the app's environment vars, the app started as launch says. Under an
@@ -341,10 +350,10 @@ impl Cli {
     /// command line to run the engine's CLI with. Under an AppImage run without FUSE the process the caller started is
     /// the AppImage's runtime, which stays this one's parent and passes on no signal sent to it: the CLI gets SIGTERM
     /// when the runtime dies, whatever signal stopped it (`stop_with_appimage_runtime`). A `serve`, the app's sidecar
-    /// or one the user started, starts its runs by `run_program`'s choice (`with_run_program`), mount_root telling
-    /// whether a directory is a FUSE mount's root (`fuse_mount_root`). Prints on standard error what it cannot do and
-    /// runs on without. Errors, saying why, when the user's directory cannot be entered (`UserShell::enter`). Call it
-    /// before the process starts another thread.
+    /// or one the user started, starts its runs by `Launch::run_program`'s choice (`with_run_program`), mount_root
+    /// telling whether a directory is a FUSE mount's root (`fuse_mount_root`). Prints on standard error what it cannot
+    /// do and runs on without. Errors, saying why, when the user's directory cannot be entered (`UserShell::enter`).
+    /// Call it before the process starts another thread.
     #[cfg(unix)]
     fn enter(self, mount_root: impl Fn(&Path) -> bool) -> Result<Vec<OsString>, String> {
         let exe = std::env::current_exe();
@@ -353,18 +362,17 @@ impl Cli {
         if let Err(e) = &exe {
             eprintln!("octoflow: cannot tell the app's own program, so runs start by serve's: {e}");
         }
-        // Read before the user's shell is entered, which has neither variable.
-        let launch = Launch::of(
-            std::env::var_os("APPIMAGE"),
-            std::env::var_os("APPDIR").as_deref(),
-            exe.ok().as_deref(),
-            mount_root,
-        );
+        // Read before the user's shell is entered, which has neither $APPIMAGE nor $APPDIR.
+        let launch = Launch::current(exe.ok().as_deref(), mount_root);
+        let runtime = launch.runtime();
         // A CLI that outlives the runtime is still better than none: say so and run it.
         #[cfg(target_os = "linux")]
-        if let Err(e) = stop_with_appimage_runtime(launch.runtime()) {
+        if let Err(e) = stop_with_appimage_runtime(runtime) {
             eprintln!("octoflow: the CLI will not stop when the AppImage that started it does: {e}");
         }
+        // Only Linux has the death signal, and AppImages.
+        #[cfg(not(target_os = "linux"))]
+        let _ = runtime;
         let argv = with_run_program(self.argv, launch.run_program());
         UserShell::of(std::env::vars_os(), &launch).enter()?;
         Ok(argv)
@@ -386,11 +394,12 @@ fn with_run_program(argv: Vec<OsString>, runs_by: Option<PathBuf>) -> Vec<OsStri
 }
 
 /// When this process's parent is the AppImage's runtime that started it, appimage being that runtime's file
-/// (`Launch::runtime`; None for a launch with none), ask the kernel to send this process SIGTERM when that parent dies; when the parent died
-/// before the request, end this process now by SIGTERM, as the request would have. Elsewhere, nothing. The runtime
-/// stays the parent under `APPIMAGE_EXTRACT_AND_RUN` (a machine without FUSE): it forks, runs the app in the child,
-/// waits, and passes on no signal sent to it. A mounted AppImage's runtime execs the app instead, so the app's parent
-/// is the caller's own, whose death must not stop the CLI. Errors when the kernel refuses the request or the signal.
+/// (`Launch::runtime`; None for a launch with none), ask the kernel to send this process SIGTERM when that parent
+/// dies; when the parent died before the request, end this process now by SIGTERM, as the request would have.
+/// Elsewhere, nothing. The runtime stays the parent under `APPIMAGE_EXTRACT_AND_RUN` (a machine without FUSE): it
+/// forks, runs the app in the child, waits, and passes on no signal sent to it. A mounted AppImage's runtime execs
+/// the app instead, so the app's parent is the caller's own, whose death must not stop the CLI. Errors when the
+/// kernel refuses the request or the signal.
 #[cfg(target_os = "linux")]
 fn stop_with_appimage_runtime(appimage: Option<&Path>) -> nix::Result<()> {
     use nix::sys::signal::{raise, Signal};

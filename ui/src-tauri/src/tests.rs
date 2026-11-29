@@ -86,6 +86,11 @@ fn extracted_by_hand() -> Launch {
     Launch::ExtractedByHand { bundle: bundle("/home/u/apps/squashfs-root") }
 }
 
+/// An `$APPIMAGE` with no bundle, as no AppImage runtime starts a program.
+fn unbundled() -> Launch {
+    Launch::Unbundled { appimage: APPIMAGE.into() }
+}
+
 /// The launch of the program exe started with `$APPIMAGE` appimage and `$APPDIR` appdir (None for unset), where only
 /// /tmp/.mount_Octofl and /tmp/.mount_Other1 are FUSE mounts' roots.
 fn launch_of(appimage: Option<&str>, appdir: Option<&str>, exe: &str) -> Launch {
@@ -133,6 +138,7 @@ fn only_a_mounted_appimage_s_runs_start_by_the_appimage_file() {
     assert_eq!(extracted_at_start().run_program(), None);
     assert_eq!(extracted_by_hand().run_program(), None);
     assert_eq!(Launch::Plain.run_program(), None);
+    assert_eq!(unbundled().run_program(), None);
     let empty = Launch::Mounted { appimage: OsString::new(), bundle: bundle("/tmp/.mount_Octofl") };
     assert_eq!(empty.run_program(), None);
 }
@@ -150,6 +156,7 @@ fn an_appimage_path_that_is_not_utf_8_is_not_passed_on() {
 fn only_a_launch_by_the_appimage_s_runtime_has_a_runtime_to_stop_with() {
     assert_eq!(mounted().runtime(), Some(Path::new(APPIMAGE)));
     assert_eq!(extracted_at_start().runtime(), Some(Path::new(APPIMAGE)));
+    assert_eq!(unbundled().runtime(), Some(Path::new(APPIMAGE)));
     assert_eq!(extracted_by_hand().runtime(), None);
     assert_eq!(Launch::Plain.runtime(), None);
 }
@@ -186,18 +193,21 @@ fn an_appimage_leaked_to_a_program_on_another_fuse_mount_is_not_mounted() {
 }
 
 #[test]
-fn a_launch_without_a_bundle_is_plain() {
+fn a_launch_without_a_bundle_is_plain_or_unbundled() {
     let exe = "/usr/bin/octoflow-desktop";
     // The .deb and macOS.
     assert_eq!(launch_of(None, None, exe), Launch::Plain);
-    // An APPIMAGE with no APPDIR, as no AppImage runtime starts a program.
-    assert_eq!(launch_of(Some(APPIMAGE), None, exe), Launch::Plain);
     // APPDIR alone, as a user might export it.
     assert_eq!(launch_of(None, Some("/opt/x"), exe), Launch::Plain);
+    // An APPIMAGE with no APPDIR, as no AppImage runtime starts a program.
+    assert_eq!(launch_of(Some(APPIMAGE), None, exe), unbundled());
     // An APPDIR that is empty, `/` or relative is no bundle, rather than one holding every path.
     for appdir in ["", "/", "squashfs-root", "home/u/apps/squashfs-root"] {
-        let launch = Launch::of(Some(APPIMAGE.into()), Some(OsStr::new(appdir)), Some(Path::new(exe)), |_: &Path| true);
-        assert_eq!(launch, Launch::Plain, "APPDIR={appdir:?}");
+        let launch = |appimage: Option<&str>| {
+            Launch::of(appimage.map(OsString::from), Some(OsStr::new(appdir)), Some(Path::new(exe)), |_: &Path| true)
+        };
+        assert_eq!(launch(Some(APPIMAGE)), unbundled(), "APPDIR={appdir:?}");
+        assert_eq!(launch(None), Launch::Plain, "APPDIR={appdir:?}");
     }
 }
 
@@ -419,7 +429,16 @@ fn the_cli_gets_the_arguments_as_they_came() {
 fn a_plain_launch_changes_nothing() {
     // Even with variables an AppImage would set: the launch, not the variables, says whether there is one.
     let env = vars(&[("APPDIR", "/opt/x"), ("LD_LIBRARY_PATH", "/opt/x/lib"), ("PYTHONHOME", "/opt/x"), ("OWD", "/")]);
-    assert_eq!(UserShell::of(env.clone(), &Launch::Plain), UserShell { vars: env, dir: None });
+    assert_eq!(UserShell::of(env.clone(), &Launch::Plain), UserShell { vars: env.clone(), dir: None });
+    assert_eq!(UserShell::of(env.clone(), &unbundled()), UserShell { vars: env, dir: None });
+}
+
+#[test]
+fn a_mounted_appimage_leaves_its_bundle() {
+    // As the runtime starts the window: on its mount, in the directory the user started the AppImage in.
+    let env = vars(&[("PYTHONHOME", "/tmp/.mount_Octofl/usr/"), ("OWD", "/home/u/proj"), ("HOME", "/home/u")]);
+    let shell = UserShell::of(env, &mounted());
+    assert_eq!(shell, UserShell { vars: vars(&[("HOME", "/home/u")]), dir: Some("/home/u/proj".into()) });
 }
 
 #[test]
@@ -691,8 +710,9 @@ fn a_cli_gets_sigterm_when_its_appimage_runtime_dies() {
     // The stand-in for the app: a run of this test with STAND_IN set, whose parent is a shell named as the AppImage.
     // It asks for its signal and execs into sleep, which stands in for the CLI.
     if std::env::var_os(STAND_IN).is_some() {
-        let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
-        stop_with_appimage_runtime(appimage.as_deref()).expect("the death signal set");
+        // Its APPIMAGE and no APPDIR: Unbundled, whose runtime the CLI stops with as Cli::enter asks.
+        let launch = Launch::current(None, |_: &Path| false);
+        stop_with_appimage_runtime(launch.runtime()).expect("the death signal set");
         let e = Command::new("sleep").arg("30").exec();
         panic!("cannot exec sleep: {e}");
     }
