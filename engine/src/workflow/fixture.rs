@@ -1,5 +1,7 @@
 //! What the Workflow tests run on, as Fixture::new, saved_run and Fixture::resume build it: a FakeHost, a FakeHerdr
-//! playing the roles' scripts, a FakeClock, the human as Told, and the turn helpers.
+//! playing the roles' scripts as the run's agents (FakeAgents), a FakeClock, the human as Told, and the turn helpers.
+
+mod fake;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -7,6 +9,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::{Clocks, Collaborators, Human, RunSettings, Workflow};
+pub(crate) use fake::FakeAgents;
+
+use crate::agents::{Agents, LaunchedModel};
 use crate::constants::DEFAULT_HARNESS;
 use crate::herdr::fake::{FakeHerdr, Turn};
 use crate::host::fake::{FakeClock, FakeHost};
@@ -78,6 +83,8 @@ impl Human for Told {
 pub(crate) struct Fixture {
     pub host: Rc<FakeHost>,
     pub herdr: Rc<FakeHerdr>,
+    /// The Workflow's agents: herdr's, but for the calls a test replaces.
+    pub agents: FakeAgents,
     pub clock: Rc<FakeClock>,
     pub told: Told,
     pub interrupt: Interrupt,
@@ -131,6 +138,7 @@ impl Fixture {
         let indexes = PackageIndexes::with_pypi(Arc::clone(&pypi) as Arc<dyn Http>);
         Fixture {
             host,
+            agents: FakeAgents::new(Rc::clone(&herdr)),
             herdr,
             clock,
             told: Told::default(),
@@ -212,13 +220,28 @@ impl Fixture {
     pub fn collaborators(&self) -> Collaborators<'_> {
         Collaborators {
             host: &*self.host as &dyn Host,
-            agents: &*self.herdr,
+            agents: &self.agents,
             clocks: &*self.clock,
             human: &self.told,
             interrupt: &self.interrupt,
             machine: ThisMachine::new(&self.machine_name, &*self.pid_alive),
             indexes: &self.indexes,
         }
+    }
+
+    /// Have the role's harness session say of the model its agent is launched on what says gives for the launch's model
+    /// (Started::model_said), in place of the herdr's Given; a launch naming no model stays Given, as every backend
+    /// has it. It replaces the fixture's Agents::start (FakeAgents::replace_start), so a later call, for any role,
+    /// supersedes it: every other role's session says Given again.
+    pub fn model_said(&self, role: &'static str, says: impl Fn(&str) -> LaunchedModel + 'static) {
+        let herdr = Rc::clone(&self.herdr);
+        self.agents.replace_start(move |run, r, launch| {
+            let mut started = herdr.start(run, r, launch)?;
+            if let Some(model) = launch.model.filter(|m| r == role && !m.is_empty()) {
+                started.model_said = says(model);
+            }
+            Ok(started)
+        });
     }
 
     /// Add turns to those the role's agent plays, after the ones it has: for a turn that needs the fixture's own

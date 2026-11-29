@@ -5,7 +5,6 @@
 
 use std::cell::RefCell;
 
-use super::model_saying::ModelSaying;
 use super::pull_request::rounds;
 use super::*;
 use crate::agents::LaunchedModel;
@@ -14,7 +13,6 @@ use crate::pipeline::DEFAULT_WORKFLOW;
 use crate::pull_request::{provenance, GateEvidence};
 use crate::state::UnofferedModel;
 use crate::test_support::{herdr_server, owner};
-use crate::workflow::{Collaborators, Workflow};
 use crate::workflow_file::workflow_definition;
 
 /// saved_run, its prompt for file counted as delivered.
@@ -577,12 +575,10 @@ fn a_reopened_session_that_names_no_models_keeps_the_model_its_agent_took_instea
         let seen = seen();
         let f =
             Fixture::resume(Rc::new(FakeHost::default()), state, build_and_approve(2, &seen), &["review"], &sessions);
-        let says = |_: &str| said.clone();
-        let agents = ModelSaying { herdr: &f.herdr, role: "build", says: &says };
-        let collaborators = Collaborators { agents: &agents, ..f.collaborators() };
+        f.model_said("build", move |_| said.clone());
         let mut settings = f.as_saved();
         settings.agents.models = f.state.models.clone();
-        let mut wf = Workflow::new(collaborators, f.state.clone(), settings).expect("Workflow::new takes the settings");
+        let mut wf = f.workflow(settings);
 
         assert_eq!(wf.run(), verdict(APPROVE), "{case}");
 

@@ -5,23 +5,14 @@
 use std::cell::RefCell;
 
 use super::*;
-use crate::agents::{AgentError, AgentLaunch, Agents, RunPlaces, Seen, Started, Waiting};
-use crate::error::OrchestratorError;
-use crate::harness::Usage;
-use crate::herdr::fake::FakeHerdr;
-use crate::host::Host;
-use crate::human::Human;
-use crate::interrupt::Interrupt;
-use crate::workflow::{Collaborators, Workflow};
+use crate::agents::Waiting;
 
-/// The fixture's FakeHerdr as the run's Agents, with each Agents::await_human, Agents::settle and Agents::cancel it is
-/// asked recorded.
-struct Awaited<'f> {
-    herdr: &'f FakeHerdr,
-    /// The run's Ctrl-C, as the run's agents see it.
-    interrupt: Interrupt,
+/// Each Agents::await_human, Agents::settle and Agents::cancel a fixture's run asks of its agents, as asked_of records
+/// them.
+#[derive(Default)]
+struct Asked {
     /// Each await_human's role and why, in order.
-    asked: RefCell<Vec<(String, Waiting)>>,
+    waits: RefCell<Vec<(String, Waiting)>>,
     /// The run as each settle found it, in order.
     settled: RefCell<Vec<Settle>>,
     /// The run as each cancel found it, in order.
@@ -39,94 +30,25 @@ struct Settle {
     interrupted: bool,
 }
 
-impl<'f> Awaited<'f> {
-    /// The fixture's herdr as the run's Agents, nothing asked yet.
-    fn new(f: &'f Fixture) -> Awaited<'f> {
-        Awaited {
-            herdr: &f.herdr,
-            interrupt: f.interrupt.clone(),
-            asked: RefCell::default(),
-            settled: RefCell::default(),
-            cancelled: RefCell::default(),
-        }
-    }
-
-    /// The run as a settle or a cancel finds it.
-    fn found(&self, run: &RunState) -> Settle {
-        Settle {
+/// What f's run will ask of its agents' await_human, settle and cancel, recorded from now on in place of the herdr's
+/// answers, which do nothing.
+fn asked_of(f: &Fixture) -> Rc<Asked> {
+    let asked = Rc::new(Asked::default());
+    let found = {
+        let interrupt = f.interrupt.clone();
+        move |run: &RunState| Settle {
             counted: run.turns.iter().any(|t| t.tokens.is_set()),
             owned: run.owner.is_some(),
-            interrupted: self.interrupt.is_raised(),
+            interrupted: interrupt.is_raised(),
         }
-    }
-}
-
-impl RunPlaces for Awaited<'_> {
-    fn place(&self, run: &RunState) -> Result<Option<String>, AgentError> {
-        self.herdr.place(run)
-    }
-    fn end(&self, run: &RunState) -> Result<(), AgentError> {
-        self.herdr.end(run)
-    }
-}
-
-impl Agents for Awaited<'_> {
-    fn bind(&self, run: &mut RunState) {
-        self.herdr.bind(run)
-    }
-    fn open(&self, run: &mut RunState, human: &dyn Human) -> Result<bool, AgentError> {
-        self.herdr.open(run, human)
-    }
-    fn close(&self, run: &RunState, human: &dyn Human) {
-        self.herdr.close(run, human)
-    }
-    fn next_record(&self, run: &RunState, role: &str, order: &[String], kind: &str) -> Result<AgentRecord, AgentError> {
-        self.herdr.next_record(run, role, order, kind)
-    }
-    fn start(&self, run: &RunState, role: &str, launch: &AgentLaunch) -> Result<Started, AgentError> {
-        self.herdr.start(run, role, launch)
-    }
-    fn wait_ready(&self, run: &RunState, role: &str, seconds: u64) -> Result<bool, AgentError> {
-        self.herdr.wait_ready(run, role, seconds)
-    }
-    fn find(&self, run: &RunState, role: &str) -> Result<Option<Seen>, AgentError> {
-        self.herdr.find(run, role)
-    }
-    fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<(), AgentError> {
-        self.herdr.prompt(run, role, text)
-    }
-    fn wait_taken(&self, run: &RunState, role: &str, seconds: u64) -> Result<bool, AgentError> {
-        self.herdr.wait_taken(run, role, seconds)
-    }
-    fn show(&self, run: &RunState, role: &str) -> Result<(), AgentError> {
-        self.herdr.show(run, role)
-    }
-    fn await_human(&self, _run: &RunState, role: &str, why: Waiting) {
-        self.asked.borrow_mut().push((role.to_string(), why));
-    }
-    fn whereabouts(&self, run: &RunState, role: &str) -> String {
-        self.herdr.whereabouts(run, role)
-    }
-    fn settle(&self, run: &RunState) {
-        self.settled.borrow_mut().push(self.found(run));
-        self.herdr.settle(run)
-    }
-    fn cancel(&self, run: &RunState) {
-        self.cancelled.borrow_mut().push(self.found(run));
-        self.herdr.cancel(run)
-    }
-    fn session_usage(
-        &self,
-        run: &RunState,
-        host: &dyn Host,
-        kind: &str,
-        session: &str,
-    ) -> Result<Option<Vec<Usage>>, OrchestratorError> {
-        self.herdr.session_usage(run, host, kind, session)
-    }
-    fn waited_seconds(&self, run: &RunState, role: &str, from: i64, to: i64) -> Result<Option<i64>, OrchestratorError> {
-        self.herdr.waited_seconds(run, role, from, to)
-    }
+    };
+    let a = Rc::clone(&asked);
+    f.agents.replace_await_human(move |_, role, why| a.waits.borrow_mut().push((role.to_string(), why)));
+    let (a, found_settled) = (Rc::clone(&asked), found.clone());
+    f.agents.replace_settle(move |run| a.settled.borrow_mut().push(found_settled(run)));
+    let a = Rc::clone(&asked);
+    f.agents.replace_cancel(move |run| a.cancelled.borrow_mut().push(found(run)));
+    asked
 }
 
 #[test]
@@ -151,16 +73,14 @@ fn an_idle_interview_and_a_stalled_agent_wait_on_the_human_and_a_working_one_doe
             write(&review, &format!("VERDICT: {APPROVE}\n"));
         }
     });
-    let agents = Awaited::new(&f);
+    let asked = asked_of(&f);
 
-    let ran = Workflow::new(Collaborators { agents: &agents, ..f.collaborators() }, f.state.clone(), no_pr())
-        .expect("Workflow::new takes the settings")
-        .run();
+    let ran = f.workflow(no_pr()).run();
 
     assert_eq!(ran, verdict(APPROVE));
-    let mut asked = agents.asked.into_inner();
-    asked.dedup();
-    assert_eq!(asked, [("spec".to_string(), Waiting::Interview), ("build".to_string(), Waiting::Idle)]);
+    let mut waits = asked.waits.take();
+    waits.dedup();
+    assert_eq!(waits, [("spec".to_string(), Waiting::Interview), ("build".to_string(), Waiting::Idle)]);
 }
 
 #[test]
@@ -183,14 +103,12 @@ fn an_agent_that_reports_a_wait_waits_on_the_human_before_it_would_stall() {
             host.write(&build, "report", false).unwrap();
         }
     });
-    let agents = Awaited::new(&f);
+    let asked = asked_of(&f);
 
-    let ran = Workflow::new(Collaborators { agents: &agents, ..f.collaborators() }, f.state.clone(), no_pr())
-        .expect("Workflow::new takes the settings")
-        .run();
+    let ran = f.workflow(no_pr()).run();
 
     assert_eq!(ran, verdict(APPROVE));
-    assert!(agents.asked.into_inner().contains(&("build".to_string(), Waiting::Idle)));
+    assert!(asked.waits.take().contains(&("build".to_string(), Waiting::Idle)));
 }
 
 /// A run's agents settle once its turns are over, before its tokens are counted: an ACP agent records a turn's usage
@@ -202,14 +120,12 @@ fn a_finished_run_s_agents_settle_before_its_tokens_are_counted() {
         ("build", vec![build_turn(1)]),
         ("review", vec![review_turn(1, APPROVE)]),
     ]);
-    let agents = Awaited::new(&f);
+    let asked = asked_of(&f);
 
-    let ran = Workflow::new(Collaborators { agents: &agents, ..f.collaborators() }, f.state.clone(), no_pr())
-        .expect("Workflow::new takes the settings")
-        .run();
+    let ran = f.workflow(no_pr()).run();
 
     assert_eq!(ran, verdict(APPROVE));
-    assert_eq!(agents.settled.into_inner(), [Settle { counted: false, owned: true, interrupted: false }]);
+    assert_eq!(asked.settled.take(), [Settle { counted: false, owned: true, interrupted: false }]);
 }
 
 /// An interrupted run's agents are cancelled before its release: an ACP agent then gets a short wait to answer its
@@ -223,15 +139,13 @@ fn an_interrupted_run_s_agents_are_cancelled_before_its_release() {
             interrupt.raise();
         }
     });
-    let agents = Awaited::new(&f);
+    let asked = asked_of(&f);
 
-    let ran = Workflow::new(Collaborators { agents: &agents, ..f.collaborators() }, f.state.clone(), no_pr())
-        .expect("Workflow::new takes the settings")
-        .run();
+    let ran = f.workflow(no_pr()).run();
 
     assert_eq!(ran, Err(Stopped::Interrupted));
-    assert_eq!(agents.cancelled.into_inner(), [Settle { counted: false, owned: true, interrupted: true }]);
-    assert_eq!(agents.settled.into_inner(), []);
+    assert_eq!(asked.cancelled.take(), [Settle { counted: false, owned: true, interrupted: true }]);
+    assert_eq!(asked.settled.take(), []);
 }
 
 /// A run that fails cancels its agents before its release, as an interrupted one does, so that an ACP agent's pending
@@ -240,15 +154,13 @@ fn an_interrupted_run_s_agents_are_cancelled_before_its_release() {
 fn a_failed_run_s_agents_are_cancelled_before_its_release() {
     let f = Fixture::new(vec![("spec", vec![spec_turn()]), ("build", vec![build_turn(1)])]);
     f.herdr.state().dropped.insert("build".into(), 2);
-    let agents = Awaited::new(&f);
+    let asked = asked_of(&f);
 
-    let ran = Workflow::new(Collaborators { agents: &agents, ..f.collaborators() }, f.state.clone(), no_pr())
-        .expect("Workflow::new takes the settings")
-        .run();
+    let ran = f.workflow(no_pr()).run();
 
     assert!(matches!(ran, Err(Stopped::Failed(_))), "{ran:?}");
-    assert_eq!(agents.cancelled.into_inner(), [Settle { counted: false, owned: true, interrupted: false }]);
-    assert_eq!(agents.settled.into_inner(), []);
+    assert_eq!(asked.cancelled.take(), [Settle { counted: false, owned: true, interrupted: false }]);
+    assert_eq!(asked.settled.take(), []);
 }
 
 /// A run taken over is another orchestrator's, and so are the files its agents' answers would be recorded in: its
@@ -268,13 +180,11 @@ fn a_taken_over_run_s_agents_are_not_cancelled() {
             files.files.insert(path.clone(), saved.to_string());
         }
     });
-    let agents = Awaited::new(&f);
+    let asked = asked_of(&f);
 
-    let ran = Workflow::new(Collaborators { agents: &agents, ..f.collaborators() }, f.state.clone(), no_pr())
-        .expect("Workflow::new takes the settings")
-        .run();
+    let ran = f.workflow(no_pr()).run();
 
     assert!(matches!(ran, Err(Stopped::TakenOver(_))), "{ran:?}");
-    assert_eq!(agents.cancelled.into_inner(), []);
-    assert_eq!(agents.settled.into_inner(), []);
+    assert_eq!(asked.cancelled.take(), []);
+    assert_eq!(asked.settled.take(), []);
 }

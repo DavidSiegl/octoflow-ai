@@ -7,12 +7,13 @@
 
 use std::cell::RefCell;
 
-use super::model_saying::{unoffered, ModelSaying};
 use super::*;
+use crate::agents::LaunchedModel;
+use crate::error::OrchestratorError;
 use crate::host::fake::HOST_EPOCH;
 use crate::json::object;
+use crate::state::UnofferedModel;
 use crate::test_support::GOLDEN_SUMMARY;
-use crate::workflow::{Collaborators, Workflow};
 
 /// The run's summary.md, if written.
 fn summary(f: &Fixture) -> Option<String> {
@@ -62,12 +63,12 @@ fn each_turn_of_an_approved_run_is_recorded_on_the_host_clock() {
 fn a_turn_whose_session_did_not_offer_the_roles_model_records_the_one_it_ran_on() {
     for taken in [Some("sonnet"), None] {
         let f = Fixture::new(approved());
-        let says = |asked: &str| unoffered(asked, taken);
-        let agents = ModelSaying { herdr: &f.herdr, role: "review", says: &says };
+        let ran_on = taken.map(String::from);
+        f.model_said("review", move |asked| {
+            LaunchedModel::Unoffered(UnofferedModel { asked: asked.to_string(), taken: ran_on.clone() })
+        });
         let models = IndexMap::from([("build".to_string(), "haiku".to_string()), ("review".into(), "opus".into())]);
-        let settings = settings(|s| s.agents.models = models);
-        let collaborators = Collaborators { agents: &agents, ..f.collaborators() };
-        let mut wf = Workflow::new(collaborators, f.state.clone(), settings).expect("Workflow::new takes the settings");
+        let mut wf = f.workflow(settings(|s| s.agents.models = models));
 
         assert_eq!(wf.run(), verdict(APPROVE));
 
@@ -78,6 +79,37 @@ fn a_turn_whose_session_did_not_offer_the_roles_model_records_the_one_it_ran_on(
         assert_eq!(model_of("review"), Some((taken.map(String::from), Some("opus".to_string()))), "{taken:?}");
         assert_eq!(wf.state().models.get("review").map(String::as_str), Some("opus"), "{taken:?}");
     }
+}
+
+/// A turn records the waits for the human its agent's backend reports over the turn's span, as an ACP run's journal
+/// does; a backend that records none (herdr) leaves them unset, and one whose record cannot be read too, said in the log.
+#[test]
+fn a_turn_records_the_waits_its_agent_reports_over_its_span() {
+    let f = Fixture::new(vec![
+        ("spec", vec![taking(600, spec_turn())]),
+        ("build", vec![taking(1200, build_turn(1))]),
+        ("review", vec![taking(300, review_turn(1, APPROVE))]),
+    ]);
+    let asked = Rc::new(RefCell::new(vec![]));
+    let a = Rc::clone(&asked);
+    f.agents.replace_waited_seconds(move |_, role, from, to| {
+        a.borrow_mut().push((role.to_string(), to - from));
+        match role {
+            "build" => Ok(Some(42)),
+            "review" => Err(OrchestratorError("the journal is torn".into())),
+            _ => Ok(None),
+        }
+    });
+
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+
+    let asked = asked.take();
+    assert_eq!(asked, [("spec".to_string(), 600), ("build".into(), 1200), ("review".into(), 300)]);
+    let saved = RunState::from_saved(&f.saved()).expect("a saved run");
+    let waited: Vec<_> = saved.turns.iter().map(|t| (t.step.as_str(), t.waited_seconds)).collect();
+    assert_eq!(waited, [("spec", None), ("build", Some(42)), ("review", None)]);
+    let line = "[review] could not read its journal for the turn's waits: the journal is torn".to_string();
+    assert!(f.told.lines().contains(&line), "{:?}", f.told.lines());
 }
 
 #[test]
