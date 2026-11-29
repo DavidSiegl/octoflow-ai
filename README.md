@@ -179,17 +179,18 @@ first time when a browser downloaded it, as it does the binary.
   and the diff budget, which you set in the file and a save keeps: the roles as a table, the steps as a list you add
   to, remove from and reorder, and each step's prompts beside the placeholders they may use. A moment after each
   change the orchestrator checks the workflow as `run` would, and Save stays off while it names a problem. Saving a
-  file someone changed since you opened it is refused, and Reload reads it again. Delete asks first and names the
+  file someone changed since you opened it is refused, and Reload reads it again; one removed since can be saved as
+  a new file. If the check cannot reach the orchestrator, Check again retries it. Delete asks first and names the
   file. A run already started keeps its own copy of the workflow.
 - **Run detail:** the run as an octopus map: the head is the run, with its round, and each stage of its workflow
   (its steps, the quality gate after each gated step, and the pull request) is an arm ending in a station that shows
   who holds it, the harness and model of its last turn, its rounds and a verdict step's last verdict. The working
   arm is amber, and arrows show where a verdict step loops back to. A bubble on the head asks for your answer when
   the run waits on you. Beside the map, or below it in a window narrower than about 1100 px, are what runs now and
-  the run's turns, newest first; above it, the run's pull request as `#N`, which a click opens. Under the map, the files in
-  the run's directory written for you, the newest or the one you pick shown, Markdown rendered, updated as they are
-  written; the orchestrator's own files (journals, run.log and the like) are listed apart, folded, as plain text. A
-  run that stopped, failed or lost its orchestrator has a Resume button, which continues each agent's saved session.
+  the run's turns, newest first; above it, the run's pull request as `#N`, which a click opens. Under the map, the files
+  in the run's directory written for you, the newest or the one you pick shown, Markdown rendered, updated as they are
+  written; the orchestrator's own files (journals, run.log and the like) are listed apart, folded, as plain text. A run
+  that stopped, failed or lost its orchestrator has a Resume button, which continues each agent's saved session.
 - **Agents:** a tab for each role the run has started, showing its agent's conversation: what it says, its thoughts
   (collapsed), its tool calls, and its permission requests, each answered with a button. While the run waits on you
   (the interview, a blocked report's question) the tab has a box for your message. A run the app started in herdr

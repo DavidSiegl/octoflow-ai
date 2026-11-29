@@ -580,7 +580,8 @@ export class Api {
   /** Write definition as workflow name's file, in the canonical form a save writes, and resolve to its path. base is
    * the file's text the editor opened (WorkflowFile.text), null for a workflow that has no file yet. Rejects with the
    * server's error message, nothing written: status 409 when the file is not base (one exists under a new name, or it
-   * changed or went since it was opened), 422 for a problem checkWorkflow would name, 500 for a failed write. */
+   * changed since it was opened), 410 when base's file was removed since, 422 for a problem checkWorkflow would name,
+   * 500 for a failed write. */
   async saveWorkflow(name: string, definition: WorkflowDefinition, base: string | null): Promise<string> {
     return this.path(await this.post("/workflow/save", { name, definition, base }));
   }
@@ -588,7 +589,7 @@ export class Api {
   /** Remove workflow name's file, base being its text as it was read (WorkflowFile.text, or that of a file that does
    * not load), and resolve to its path. Runs already started with it keep their own copy. Rejects with the server's
    * error message, nothing removed: status 400 for a built-in workflow, 404 for none of that name, 409 when the file
-   * is no longer base. */
+   * is no longer base, 410 when it was removed after the server found it. */
   async deleteWorkflow(name: string, base: string): Promise<string> {
     return this.path(await this.post("/workflow/delete", { name, base }));
   }

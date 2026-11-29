@@ -647,8 +647,8 @@ fn a_save_or_delete_is_refused_when_the_file_is_not_the_text_it_started_from() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{opened}\n# edited elsewhere\n"));
     // A file removed since it was read.
     std::fs::remove_file(&path).unwrap();
-    let why = changed(save_workflow(&config.config, "mine", &definition, Some(&opened)));
-    assert_eq!(why, format!("{path} was removed since it was opened"));
+    let removed = save_workflow(&config.config, "mine", &definition, Some(&opened));
+    assert_eq!(removed, Err(WorkflowEditError::Removed(format!("{path} was removed since it was opened"))));
     assert!(!std::path::Path::new(&path).exists());
 }
 

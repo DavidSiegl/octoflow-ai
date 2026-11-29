@@ -560,9 +560,10 @@ pub enum WorkflowEditError {
     /// and text its text when it can be read at all, each sequence that is not UTF-8 replaced by U+FFFD: the base
     /// delete_workflow takes for it. Both are None for a definition given.
     Invalid { error: String, path: Option<String>, text: Option<String> },
-    /// The file is not the text the caller started from: it exists where the caller named none, or is gone, or
-    /// changed since.
+    /// The file is not the text the caller started from: it exists where the caller named none, or changed since.
     Changed(String),
+    /// The file the caller started from is gone: a save of it can only make a new file, with no base.
+    Removed(String),
     /// delete_workflow was given a built-in workflow's name, which has no file.
     BuiltIn(String),
     /// The workflows directory or a file in it could not be listed, read, written or removed.
@@ -611,7 +612,8 @@ pub fn check_workflow(name: &str, definition: &Value) -> WorkflowCheck {
 /// directory if need be, and return the file's path. base is the file's text the caller started from, as
 /// read_workflow gave it, or None for a workflow that must have no file yet. The file is written aside and renamed
 /// into place (replace_local_file). Errors, with nothing written: Invalid for what check_workflow finds; Changed
-/// when the file is not base; Failed when it cannot be read or written, the old file left as it was.
+/// when the file is not base, or Removed when base names a file that is gone; Failed when it cannot be read or
+/// written, the old file left as it was.
 pub fn save_workflow(
     config: &ConfigDir,
     name: &str,
@@ -640,7 +642,7 @@ pub fn save_workflow(
 /// Remove workflow name's file from config's workflows_dir and return its path; base is its text the caller
 /// started from, as read_workflow gave it. A run that saved its workflow's definition (run_pipeline) still has it.
 /// Errors, with nothing removed: BuiltIn for a built-in workflow; Unknown for no such file; Changed when the file is
-/// not base; Failed when it cannot be listed, read or removed.
+/// not base, or Removed when it went after it was listed; Failed when it cannot be listed, read or removed.
 pub fn delete_workflow(config: &ConfigDir, name: &str, base: &str) -> Result<String, WorkflowEditError> {
     if WORKFLOWS.contains(&name) {
         return Err(WorkflowEditError::BuiltIn(format!("workflow {name} is built in; it has no file to delete")));
@@ -682,9 +684,9 @@ fn lock_edits() -> std::sync::MutexGuard<'static, ()> {
     EDITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Refuse, as Changed, when the file at path is not base: None for no file. A file that is not UTF-8 is compared
-/// with each sequence that is not UTF-8 replaced by U+FFFD, as read_workflow's Invalid gives its text. Errors: Failed when
-/// the file cannot be read.
+/// Refuse when the file at path is not base, None for no file: as Removed when base names a file that is gone, else as
+/// Changed. A file that is not UTF-8 is compared with each sequence that is not UTF-8 replaced by U+FFFD, as
+/// read_workflow's Invalid gives its text. Errors: Failed when the file cannot be read.
 fn expect_base(path: &str, base: Option<&str>) -> Result<(), WorkflowEditError> {
     let current = match std::fs::read(path) {
         Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
@@ -694,13 +696,12 @@ fn expect_base(path: &str, base: Option<&str>) -> Result<(), WorkflowEditError> 
             return Err(WorkflowEditError::Failed(OrchestratorError(why)));
         }
     };
-    let why = match (current.as_deref(), base) {
+    Err(match (current.as_deref(), base) {
         (current, base) if current == base => return Ok(()),
-        (Some(_), None) => format!("{path} already exists"),
-        (None, _) => format!("{path} was removed since it was opened"),
-        (Some(_), Some(_)) => format!("{path} changed since it was opened"),
-    };
-    Err(WorkflowEditError::Changed(why))
+        (Some(_), None) => WorkflowEditError::Changed(format!("{path} already exists")),
+        (None, _) => WorkflowEditError::Removed(format!("{path} was removed since it was opened")),
+        (Some(_), Some(_)) => WorkflowEditError::Changed(format!("{path} changed since it was opened")),
+    })
 }
 
 /// A run's workflow: the definition saved with it, or the built-in workflow of its name worded by the run's prompts.

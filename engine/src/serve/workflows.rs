@@ -102,6 +102,7 @@ fn failure(e: WorkflowEditError) -> Answer {
         }
         WorkflowEditError::Invalid { error: why, path: None, .. } => (422, error(&why)),
         WorkflowEditError::Changed(why) => (409, error(&why)),
+        WorkflowEditError::Removed(why) => (410, error(&why)),
         WorkflowEditError::BuiltIn(why) => (400, error(&why)),
         WorkflowEditError::Failed(e) => (500, error(&e.0)),
     }
