@@ -159,6 +159,11 @@ a {
   background: none;
 }
 
+/* The focus ring goes round the name too, which hangs outside the button's box. */
+.app-badge:focus-visible .app-name {
+  outline: 2px solid var(--accent);
+}
+
 .top-bar img {
   width: 56px;
   height: 56px;

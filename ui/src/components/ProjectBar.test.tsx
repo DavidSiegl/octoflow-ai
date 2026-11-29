@@ -17,6 +17,15 @@ function openForm(project: Project, onOpen: (project: Project) => void = () => {
   return screen.getByRole("dialog", { name: "project" });
 }
 
+/** Expect the form, once the folder dialog has gone, to take Choose… and Close again, and Escape, which closes it. */
+function expectUsableAgain() {
+  const form = screen.getByRole("dialog", { name: "project" });
+  expect(within(form).getByRole("button", { name: "Choose…" })).toBeEnabled();
+  expect(within(form).getByRole("button", { name: "Close" })).toBeEnabled();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
+}
+
 /** Expect the folder dialog to have been asked for, starting at defaultPath. */
 function expectDialogAt(defaultPath: string) {
   expect(invoke).toHaveBeenCalledWith("plugin:dialog|open", { options: { directory: true, defaultPath } });
@@ -48,6 +57,7 @@ describe("the project bar's Choose…", () => {
     await Promise.resolve();
     expect(onOpen).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Project folder")).toHaveValue("");
+    await waitFor(expectUsableAgain);
   });
 
   it("says why the dialog could not be shown", async () => {
@@ -58,6 +68,8 @@ describe("the project bar's Choose…", () => {
 
     expect(await screen.findByText("Could not show the folder dialog: dialog.open not allowed")).toHaveClass("problem");
     expectDialogAt("/p");
+    expect(screen.getByRole("button", { name: "Open" })).toBeEnabled();
+    expectUsableAgain();
   });
 
   it("stops saying why the dialog failed once the form is opened again", async () => {
@@ -82,11 +94,13 @@ describe("the project bar's Choose…", () => {
     openForm({ cwd: "/p" }, onOpen);
     const choose = screen.getByRole("button", { name: "Choose…" });
     const open = screen.getByRole("button", { name: "Open" });
+    const close = screen.getByRole("button", { name: "Close" });
     fireEvent.click(choose);
     await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
 
     expect(choose).toBeDisabled();
     expect(open).toBeDisabled();
+    expect(close).toBeDisabled();
     fireEvent.submit(open);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onOpen).not.toHaveBeenCalled();
@@ -125,6 +139,15 @@ describe("the project switcher", () => {
     expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
     expect(onOpen).not.toHaveBeenCalled();
     expect(switcher).toHaveFocus();
+  });
+
+  it("closes the form on Close, opening nothing", () => {
+    const onOpen = vi.fn();
+    const form = openForm({ cwd: "" }, onOpen);
+    fireEvent.click(within(form).getByRole("button", { name: "Close" }));
+
+    expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
+    expect(onOpen).not.toHaveBeenCalled();
   });
 
   it("opens the project typed into the form, trimmed, and closes", () => {
