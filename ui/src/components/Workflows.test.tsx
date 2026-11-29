@@ -78,11 +78,7 @@ function posts(edit: FakeEdit, path: string) {
   return (edit.posts ?? []).filter((p) => p.path === path).map((p) => p.body);
 }
 
-// The editor's form is large, and each query by role computes the accessible name of every element in it, which in
-// jsdom takes the longest of these tests about 2 s, and past the default 5 s when the machine is busy.
-const EDITOR_TIMEOUT_MS = 15_000;
-
-describe("the workflows dialog", { timeout: EDITOR_TIMEOUT_MS }, () => {
+describe("the workflows dialog", () => {
   it("lists every workflow, a built-in one to view and one that does not load with its path, to delete only", async () => {
     const dialog = await openWorkflows();
     const builtIn = entry(dialog, "default");
@@ -597,7 +593,7 @@ describe("the workflows dialog", { timeout: EDITOR_TIMEOUT_MS }, () => {
   });
 });
 
-describe("the run form's Edit… and New…", { timeout: EDITOR_TIMEOUT_MS }, () => {
+describe("the run form's Edit… and New…", () => {
   /** The app with the run form open on `default`, the workflows read. */
   async function openForm(start: FakeStart, edit: FakeEdit = {}): Promise<HTMLElement> {
     stubServer({}, {}, {}, start, {}, edit);
@@ -715,7 +711,7 @@ describe("the run form's Edit… and New…", { timeout: EDITOR_TIMEOUT_MS }, ()
     await editAndSave(form);
     expect(within(form).getByText("Reading the workflows…")).toBeInTheDocument();
     expect(within(form).getByRole("button", { name: "Start" })).toBeDisabled();
-    await waitFor(() => expect(answers, "one read of /workflows after the save").toHaveLength(1), { timeout: 5000 });
+    await waitFor(() => expect(answers, "one read of /workflows after the save").toHaveLength(1));
     expect(within(form).getByRole("button", { name: "Start" })).toBeDisabled();
     answers.forEach((answer) => answer());
     await waitFor(() => expect(within(form).getByRole("button", { name: "Start" })).toBeEnabled());

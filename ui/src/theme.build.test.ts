@@ -23,5 +23,5 @@ describe("the built stylesheet", () => {
       expect(rule("light")).toMatch(/--lightningcss-light:initial;--lightningcss-dark: ;/);
       expect(rule("dark")).toMatch(/--lightningcss-light: ;--lightningcss-dark:initial;/);
     }
-  }, 30_000);
+  });
 });
