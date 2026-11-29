@@ -218,9 +218,9 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
     setStarted(run);
     setSelected(run);
   };
-  // Back to the overview, with the keyboard where it left: on the run's button while the table lists it, else on New
-  // run…, which takes the focus as the overview shows. Only here, not as the table shows: it also shows again as Show
-  // closed runs lists runs anew, and as a shown run is deleted, when the focus is elsewhere or the run is gone.
+  // Back to the overview, with the keyboard where it left: on the run's button while the list shows it, else on New
+  // run…, which takes the focus as the overview shows. Only here, not as the list shows: it also shows again as the
+  // Open / Closed toggle lists runs anew, and as a shown run is deleted, when the focus is elsewhere or the run is gone.
   const closeDetail = (run: string) => {
     flushSync(() => setSelected(null));
     focusRunButton(run);

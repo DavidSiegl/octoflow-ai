@@ -12,7 +12,7 @@ const DONE = "20261024-090000-beef00";
 const connect = () => Promise.resolve(CONNECTION);
 
 function row(run: string): HTMLElement {
-  const element = document.querySelector<HTMLElement>(`tr[data-run="${run}"]`);
+  const element = document.querySelector<HTMLElement>(`li.run-row[data-run="${run}"]`);
   if (!element) {
     throw new Error(`no row for ${run}`);
   }
@@ -104,8 +104,8 @@ describe("cleaning up runs", () => {
     // the closed run leaves the overview, and shows again among the closed ones.
     const done = RECORDED[0]?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
     act(() => FakeEventSource.last.emit("record", { run: DONE, record: { ...done, closed: "workspace closed" } }));
-    expect(document.querySelector(`tr[data-run="${DONE}"]`)).toBeNull();
-    fireEvent.click(screen.getByRole("checkbox", { name: /^Show closed runs/ }));
+    expect(document.querySelector(`li.run-row[data-run="${DONE}"]`)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Closed · / }));
     expect(row(DONE).textContent).toContain("closed: workspace closed");
   });
 

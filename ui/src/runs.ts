@@ -84,6 +84,50 @@ export function runsNewestFirst(state: RunsState): RunEntry[] {
   return Object.values(state.runs).sort((a, b) => b.record.id.localeCompare(a.record.id));
 }
 
+/** A heading of the runs list, which groups runs by what they need of the user (runGroups). */
+export type RunGroupName = "Needs you" | "Running" | "Finished" | "Closed";
+
+/** The runs listed under one heading. */
+export interface RunGroup {
+  name: RunGroupName;
+  /** Never empty. */
+  runs: RunEntry[];
+}
+
+/** Whether the run waits on the user, closed or not: it failed, went stale, or waits on their answer, blocked or in an
+ * interview. */
+export function needsYou(record: RunRecord): boolean {
+  const waits = record.waiting?.reason === "blocked" || record.waiting?.reason === "interview";
+  return Boolean(record.error) || record.health === "stale" || waits;
+}
+
+/** runs grouped as the overview lists them, each group keeping runs' order, and only the groups that hold a run.
+ * Open runs (closed false): Needs you, the runs that need the user (needsYou); Running, those driven now; Finished,
+ * the rest. Closed runs (closed true): the one group Closed. */
+export function runGroups(runs: RunEntry[], closed: boolean): RunGroup[] {
+  if (closed) {
+    const shut = runs.filter((entry) => entry.record.closed);
+    return shut.length > 0 ? [{ name: "Closed", runs: shut }] : [];
+  }
+  const groups: Record<"Needs you" | "Running" | "Finished", RunEntry[]> = { "Needs you": [], Running: [], Finished: [] };
+  for (const entry of runs) {
+    const { record } = entry;
+    if (record.closed) {
+      continue;
+    }
+    if (needsYou(record)) {
+      groups["Needs you"].push(entry);
+    } else if (record.health === "running") {
+      groups.Running.push(entry);
+    } else {
+      groups.Finished.push(entry);
+    }
+  }
+  return Object.entries(groups)
+    .filter(([, members]) => members.length > 0)
+    .map(([name, members]) => ({ name: name as RunGroupName, runs: members }));
+}
+
 /** The seconds since the run's state.json was written, at the time now in milliseconds since the epoch. */
 export function heartbeatAge(entry: RunEntry, now: number): number {
   return entry.record.heartbeat_age + Math.max(0, Math.floor((now - entry.receivedAt) / 1000));
@@ -115,8 +159,8 @@ export function formatRound(record: RunRecord): string {
   return record.quality_round ? `round ${record.round} q${record.quality_round}` : `round ${record.round}`;
 }
 
-/** Where the run is, as the overview's narrow layout and the run detail's status line word it: its round
- * (formatRound) and its role, each only when it has one. */
+/** Where the run is, as the run detail's status line words it: its round (formatRound) and its role, each only when
+ * it has one. */
 export function roundAndRole(record: RunRecord): string[] {
   return [formatRound(record), record.role ?? ""].filter(Boolean);
 }
@@ -227,7 +271,7 @@ export function outcome(record: RunRecord, age: number): string {
   return outcomeWith(record, age, record.error);
 }
 
-/** outcome on one line, for the overview's cell: an error of several lines cut to its first, with " …" after it.
+/** outcome on one line, for the overview's row: an error of several lines cut to its first, with " …" after it.
  * Blank lines around the error and a CRLF's carriage return don't count as lines. */
 export function outcomeLine(record: RunRecord, age: number): string {
   const lines = record.error?.trim().split(/\r?\n/);
