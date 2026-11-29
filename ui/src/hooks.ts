@@ -195,15 +195,16 @@ export interface PreviewedSweep<Run> {
 
 /** A sweep of project's runs by calls, previewed from the time the component mounts and applied on apply. When api,
  * project or calls change, the sweep starts over: no preview and nothing applied, and a new preview, the answer of
- * one superseded or unmounted dropped; the answer of a real sweep already sent still shows. calls should be a module constant, so that it does not change on each render.
- * A failed call shows as its Sweep's error. */
+ * one superseded or unmounted dropped; the answer of a real sweep already sent still shows. calls should be a module
+ * constant, so that it does not change on each render. A failed call shows as its Sweep's error. */
 export function usePreviewedSweep<Run>(api: Api, project: Project, calls: SweepCalls<Run>): PreviewedSweep<Run> {
   const [preview, setPreview] = useState<Sweep<Run>>(null);
   const [applied, setApplied] = useState<Sweep<Run> | undefined>(undefined);
-  // What preview and applied are of; set again as the render that finds them changed starts over.
-  const [of, setOf] = useState({ api, project, calls });
-  if (of.api !== api || of.project !== project || of.calls !== calls) {
-    setOf({ api, project, calls });
+  // The api, project and calls that preview and applied are answers for; set again as the render that finds them
+  // changed starts over.
+  const [sweptFor, setSweptFor] = useState({ api, project, calls });
+  if (sweptFor.api !== api || sweptFor.project !== project || sweptFor.calls !== calls) {
+    setSweptFor({ api, project, calls });
     setPreview(null);
     setApplied(undefined);
   }

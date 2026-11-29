@@ -219,8 +219,9 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 ///   reached, or a resume that cannot be started.
 /// - POST /close?cwd=DIR: with the JSON body {"dry_run": true}, says what closing each run of the project that
 ///   `close --all` closes would do, changing nothing; with {"close": [{"run", "detail", "discarded"}, ...]}, the
-///   "closed" runs of such a dry run's answer (an "outcome" may be kept on each, if it is "closed"), closes those runs and no other, each only while closing it would still
-///   do what detail says and discard what discarded lists (crate::cli::close::close_all says how closely).
+///   "closed" runs of such a dry run's answer (an "outcome" may be kept on each, if it is "closed"), closes those runs
+///   and no other, each only while closing it would still do what detail says and discard what discarded lists
+///   (crate::cli::close::close_all says how closely).
 ///   Answers {"runs": [{"run", "outcome", "detail", "discarded"}, ...]}, a run for each the sweep looked at:
 ///   outcome "closed" (with a dry run: to be closed), "already closed", "skipped" (as is a run that changed since the
 ///   dry run) or "failed"; detail what was or would be done (`close`'s closed line or its dry run's), what close

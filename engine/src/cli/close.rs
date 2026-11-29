@@ -307,7 +307,8 @@ fn stop_run(world: &Sweeper, cwd: &str, state: &RunState) -> Result<(), Orchestr
     await_release(world, cwd, &state.run_id, told)
 }
 
-/// One run stop_all stopped, or with a dry run would stop.
+/// One run stop_all stopped, or with a dry run would stop. Serialized, it is an item of serve's POST /stop answer
+/// (RunServer's doc comment): {"run", "error"}.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RunStopped {
     /// The run's id.

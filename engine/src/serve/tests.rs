@@ -1392,6 +1392,22 @@ fn the_previewed_runs_are_closed_and_say_what_was_done_and_discarded() {
 }
 
 #[test]
+fn previewed_runs_sent_back_with_their_closed_outcome_are_closed_too() {
+    let (repo, _wt, served) = closing();
+    let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
+    let preview = closed_runs(&served.post(&target, r#"{"dry_run": true}"#));
+    let closing: Vec<&RunClosed> = preview.iter().filter(|r| matches!(r.outcome, Outcome::Closed { .. })).collect();
+    let body = serde_json::json!({ "close": closing }).to_string();
+    assert!(body.contains(r#""outcome":"closed""#), "{body}");
+    let runs = closed_runs(&served.post(&target, &body));
+    let failed = "workspace already gone; worktree deleted; branch deleted";
+    assert_eq!(
+        runs,
+        [swept(CLOSE_FINISHED, closed("workspace closed", &[])), swept(CLOSE_FAILED, closed(failed, &[" M app.py"]))]
+    );
+}
+
+#[test]
 fn a_run_that_changed_since_the_preview_is_skipped_and_one_not_previewed_is_not_looked_at() {
     // CLOSE_FAILED's worktree gains a change the preview did not list; the body leaves CLOSE_FINISHED out, as a client
     // whose preview found it running would.
