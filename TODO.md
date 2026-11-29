@@ -42,6 +42,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A Windows build of the desktop app would warn of dead code.** Review 398 (F7): `Launch` (`ui/src-tauri/src/lib.rs`)
+  is built on every platform, but its `run_program` is `cfg(any(test, unix))` and `runtime`'s one caller,
+  `Cli::enter`, is `cfg(unix)`, so on Windows `runtime` and the launches' `appimage` fields go unread. Nothing builds
+  Windows today (Jenkins builds Linux, `macos-binary.yml` macOS); `main.rs` still keeps a Windows subsystem line.
+  What would close it: decide whether a Windows build is meant to exist; if so, build `Launch` only on unix with
+  `UserShell::current` taking the plain shell elsewhere, and build it in CI; if not, drop the Windows line.
 - **An agent's lifecycle is tested only through a whole run.** Architecture review of 2026-11-29: making sure a
   role's agent runs (`Turn::agent`, `alive`, `start`, `wait_out_block` and `note_session` in
   `engine/src/workflow/turn.rs`: reuse a live agent, reopen its session, start a fresh one, wait out a trust prompt,

@@ -725,6 +725,7 @@ fn a_cli_gets_sigterm_when_its_appimage_runtime_dies() {
         .arg("tests::a_cli_gets_sigterm_when_its_appimage_runtime_dies")
         .env(STAND_IN, "1")
         .env("APPIMAGE", "/bin/sh")
+        .env_remove("APPDIR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

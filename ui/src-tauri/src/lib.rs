@@ -111,12 +111,12 @@ impl Bundle {
 /// by (`Launch::run_program`), and the runtime whose death stops the CLI (`Launch::runtime`).
 #[derive(Debug, PartialEq)]
 enum Launch {
-    /// No AppImage's start-up: the .deb, macOS, a dev build, or an `$APPDIR` a user exported, with no `$APPIMAGE` and
-    /// no `AppRun` beside the program. Its shell is the app's own, its runs start by serve's own program, and its CLI
-    /// stops with no parent.
+    /// No AppImage's start-up: no `$APPIMAGE`, and no bundle that holds the program and its `AppRun`. As for the .deb,
+    /// macOS, a dev build, or an `$APPDIR` a user exported. Its shell is the app's own, its runs start by serve's own
+    /// program, and its CLI stops with no parent.
     Plain,
-    /// `$APPIMAGE` set, but no bundle: `$APPDIR` unset or not one (`Bundle::of`), as no AppImage runtime starts a
-    /// program. As Plain, but its CLI still stops with a parent that is the file `$APPIMAGE` names (`runtime`), as
+    /// `$APPIMAGE` set, but no bundle: `$APPDIR` unset or not one (`Bundle::of`), a launch no AppImage runtime makes.
+    /// As Plain, but its CLI still stops with a parent that is the file `$APPIMAGE` names (`runtime`), as
     /// the app's did before it told launches apart.
     Unbundled {
         /// `$APPIMAGE`, as for `Mounted`.
