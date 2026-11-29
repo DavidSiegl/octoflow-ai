@@ -2,12 +2,12 @@
 
 use super::*;
 use crate::constants::APPROVE;
-use crate::json::{object, Object};
+use crate::state::Owner;
 
-const ME_PID: i64 = 4242;
+const ME_PID: u32 = 4242;
 
 /// A run of 20260930-070000-c0ffee in round 1 of phase, with owner, error and verdict.
-fn run_record(phase: &str, owner: Option<Object>, error: Option<&str>, verdict: Option<&str>) -> RunState {
+fn run_record(phase: &str, owner: Option<Owner>, error: Option<&str>, verdict: Option<&str>) -> RunState {
     let mut state = RunState::new("20260930-070000-c0ffee", "add a rate limiter", "/proj");
     state.phase = phase.to_string();
     state.round = 1;
@@ -18,12 +18,8 @@ fn run_record(phase: &str, owner: Option<Object>, error: Option<&str>, verdict: 
 }
 
 /// ME, the owner on host "here", or on another host.
-fn owner(host: &str) -> Object {
-    object([
-        ("host", Value::from(host)),
-        ("pid", Value::from(ME_PID)),
-        ("started_at", Value::from("2026-09-30T07:00:00+00:00")),
-    ])
+fn owner(host: &str) -> Owner {
+    crate::test_support::owner(host, ME_PID)
 }
 
 fn health(record: &RunState, age: u64, alive: bool) -> Option<Health> {
@@ -74,19 +70,6 @@ fn a_done_run_not_yet_released_is_judged_by_its_owner_as_ending() {
     let owned = run_record("done", Some(owner("here")), None, Some(APPROVE));
     assert_eq!(health(&owned, 40, true), Some(Health::Running("pid 4242 on here, beat 40s ago".to_string())));
     assert_eq!(health(&owned, HEARTBEAT_SECONDS + 1, false).unwrap().name(), STALE);
-    assert_eq!(health(&run_record("done", Some(Object::new()), None, Some(APPROVE)), 40, true), None);
-}
-
-#[test]
-fn an_owner_missing_its_pid_or_host_reads_as_unknown() {
-    let mut no_host = owner("laptop");
-    no_host.remove("host");
-    let got = health(&run_record("build", Some(no_host), None, None), 40, true);
-    assert_eq!(got, Some(Health::Running("pid 4242 on unknown, beat 40s ago".to_string())));
-    let mut no_pid = owner("laptop");
-    no_pid.remove("pid");
-    let got = health(&run_record("build", Some(no_pid), None, None), 40, true);
-    assert_eq!(got, Some(Health::Running("pid unknown on laptop, beat 40s ago".to_string())));
 }
 
 #[test]
@@ -97,7 +80,7 @@ fn a_failed_run_with_an_empty_error_is_judged_by_its_heartbeat() {
 #[test]
 fn a_state_json_naming_no_run_is_driven_by_nothing() {
     let dir = "/proj/.octoflow-ai/runs/20260930-070000-c0ffee";
-    let owned = Value::Object(owner("here")).to_string();
+    let owned = serde_json::to_string(&owner("here")).unwrap();
     for text in ["{not json".to_string(), format!(r#"{{"done": true, "owner": {owned}}}"#), "[]".to_string()] {
         let run = SavedRun::read(40, dir, text.as_bytes());
         assert_eq!(run.health(ThisMachine::new("here", &|_| true)), None, "{text}");

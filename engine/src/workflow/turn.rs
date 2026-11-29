@@ -9,10 +9,10 @@ use crate::constants::{
 use crate::error::OrchestratorError;
 use crate::handoff::{parse_blocked, parse_verdict};
 use crate::harness::harness;
-use crate::json::{object, Object, ValueExt};
+use crate::json::Object;
 use crate::paths::{file_name, split_extension};
 use crate::prompts::Prompt;
-use crate::state::{AgentRecord, AgentStart, RunState, TurnRecord};
+use crate::state::{AgentRecord, AgentStart, Blocked, RunState, TurnRecord};
 use crate::timestamp::iso_utc;
 use serde_json::Value;
 
@@ -113,7 +113,7 @@ impl Workflow<'_> {
         }
         let blocks = t.judged == Judged::Blocking;
         let file = file_name(&t.path).to_string();
-        let block = self.state.blocked.clone().filter(|b| blocks && file_of(b) == Some(&file));
+        let block = self.state.blocked.clone().filter(|b| blocks && b.file == file);
         let out = match block {
             // A resume in the middle of a block.
             Some(block) => {
@@ -253,7 +253,7 @@ impl Workflow<'_> {
 
     /// The report of a blocked turn once it is no longer BLOCKED, block being the state's record of the block it is
     /// in (RunState::blocked); each that still is waits again (block).
-    fn unblocked(&mut self, role: &str, path: &str, mut block: Object) -> Outcome<String> {
+    fn unblocked(&mut self, role: &str, path: &str, mut block: Blocked) -> Outcome<String> {
         let out = loop {
             let out = self.block_answer(role, path, &block)?;
             match parse_blocked(&out) {
@@ -268,11 +268,11 @@ impl Workflow<'_> {
 
     /// Move a BLOCKED report aside to its next blocked name, and record the block, so that the turn waits for the
     /// human's answer and then for the report again. Returns the record, RunState::blocked.
-    fn block(&mut self, role: &str, path: &str, question: &str) -> Outcome<Object> {
+    fn block(&mut self, role: &str, path: &str, question: &str) -> Outcome<Blocked> {
         let file = file_name(path).to_string();
         let s = &mut self.state;
         let k = match &s.blocked {
-            Some(b) if file_of(b) == Some(&file) => block_number(b)? + 1,
+            Some(b) if b.file == file => b.k.saturating_add(1),
             _ => 1,
         };
         let blocked = blocked_path(path, k);
@@ -280,8 +280,7 @@ impl Workflow<'_> {
         // report to be judged again, as block k once more, or the wait under way, never a report lost or counted
         // twice. No prompt counts as delivered, so even an agent that is alive gets BLOCKED_PROMPT.
         s.prompted = None;
-        let record =
-            object([("file", Value::from(file.as_str())), ("question", Value::from(question)), ("k", Value::from(k))]);
+        let record = Blocked { file: file.clone(), question: question.to_string(), k, unknown: Object::new() };
         s.blocked = Some(record.clone());
         // The turn's record, which written closed, goes with the file, as in retry; the wait opens a record of its
         // own, human-paced (turn_record).
@@ -294,8 +293,8 @@ impl Workflow<'_> {
     }
 
     /// Make the rename of the block, RunState::blocked, that the orchestrator saved but may have died before making.
-    fn finish_block(&self, path: &str, block: &Object) -> Result<(), OrchestratorError> {
-        let blocked = blocked_path(path, block_number(block)?);
+    fn finish_block(&self, path: &str, block: &Blocked) -> Result<(), OrchestratorError> {
+        let blocked = blocked_path(path, block.k);
         if self.host.read(&blocked)?.is_none() && self.host.read(path)?.is_some() {
             self.host.rename(path, &blocked)?;
         }
@@ -306,10 +305,10 @@ impl Workflow<'_> {
     ///
     /// As for the interview: no turn timeout and no stall notice, since the agent waits for the human. A resumed wait
     /// announces itself again, and prompts as prompt_for does, with BLOCKED_PROMPT in place of the step's.
-    fn block_answer(&mut self, role: &str, path: &str, block: &Object) -> Outcome<String> {
-        let blocked = blocked_path(path, block_number(block)?);
+    fn block_answer(&mut self, role: &str, path: &str, block: &Blocked) -> Outcome<String> {
+        let blocked = blocked_path(path, block.k);
         let prompt = self.prompts.fill(Prompt::BlockedPrompt, &[("path", path), ("blocked_path", &blocked)])?;
-        let question = block_field(block, "question")?.text();
+        let question = block.question.clone();
         let t = Turn {
             role: role.to_string(),
             path: path.to_string(),
@@ -583,7 +582,7 @@ impl Workflow<'_> {
                 (Some(s.harness(role).to_string()), model, unoffered, agent.and_then(|a| a.session.clone()))
             }
         };
-        let blocked = s.blocked.as_ref().is_some_and(|b| file_of(b) == Some(file));
+        let blocked = s.blocked.as_ref().is_some_and(|b| b.file == file);
         TurnRecord {
             step: s.phase.clone(),
             role: role.to_string(),
@@ -869,32 +868,14 @@ impl Workflow<'_> {
 /// was delivered, it is being asked again for its verdict, or it waits on the human's answer to its BLOCKED report. A
 /// turn with none of these has not been prompted, so has not yet seen the change.
 pub(super) fn turn_started(state: &RunState, file: &str) -> bool {
-    [state.prompted.as_deref(), state.retrying.as_deref(), state.blocked.as_ref().and_then(file_of)]
+    [state.prompted.as_deref(), state.retrying.as_deref(), state.blocked.as_ref().map(|b| b.file.as_str())]
         .contains(&Some(file))
 }
 
-/// The file the record of a block (RunState::blocked) is of; None for a record without one.
-fn file_of(record: &Object) -> Option<&str> {
-    record.get("file").and_then(Value::as_str)
-}
-
 /// Where a BLOCKED report of the handoff file at path is moved the k-th time its turn blocks.
-fn blocked_path(path: &str, k: i64) -> String {
+fn blocked_path(path: &str, k: u32) -> String {
     let (stem, ext) = split_extension(path);
     format!("{stem}.blocked-{k}{ext}")
-}
-
-/// The k of a block, RunState::blocked: how many times its turn has blocked, its report's blocked name's number.
-/// Errors: as block_field's, and for a k that is no integer.
-fn block_number(block: &Object) -> Result<i64, OrchestratorError> {
-    let k = block_field(block, "k")?;
-    k.as_i64().ok_or_else(|| OrchestratorError(format!("the block saved in state.json has k {k}, no number")))
-}
-
-/// The field key of a block, RunState::blocked. Errors: the record lacks it, as only a state.json edited by hand
-/// does.
-fn block_field<'b>(block: &'b Object, key: &str) -> Result<&'b Value, OrchestratorError> {
-    block.get(key).ok_or_else(|| OrchestratorError(format!("the block saved in state.json has no {key}")))
 }
 
 /// A turn's time limit, read by Clocks::monotonic, which stands still while its role reports a wait on something

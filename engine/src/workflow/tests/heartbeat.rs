@@ -154,12 +154,10 @@ fn run_with_state_replaced(text: &str) -> (Fixture, Result<Option<String>, Stopp
 }
 
 #[test]
-fn a_takeover_by_an_owner_missing_its_pid_or_host_says_which_is_unknown() {
-    for (owner, who) in
-        [(r#"{"host": "laptop"}"#, "pid unknown on laptop"), (r#"{"pid": 4242}"#, "pid 4242 on unknown")]
-    {
+fn a_takeover_by_an_owner_that_does_not_read_as_one_names_another_orchestrator() {
+    for owner in [r#"{"host": "laptop"}"#, r#"{"pid": 4242}"#, "null"] {
         match run_with_state_replaced(&format!(r#"{{"owner": {owner}}}"#)).1 {
-            Err(Stopped::TakenOver(e)) => assert!(e.0.contains(&format!("taken over by {who};")), "{e}"),
+            Err(Stopped::TakenOver(e)) => assert!(e.0.contains("taken over by another orchestrator;"), "{e}"),
             other => panic!("not taken over: {other:?}"),
         }
     }

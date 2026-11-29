@@ -1100,7 +1100,7 @@ fn a_dry_run_shows_the_move_and_refreshes_nothing() {
 fn an_unfinished_run_on_the_run_line_stops_the_drain_before_any_run() {
     let run_id = "20261024-100000-aaaaaa";
     let stale = HEARTBEAT_SECONDS + STALE_SECONDS;
-    let owner = serde_json::from_str::<Value>(r#"{"host": "elsewhere", "pid": 1}"#).unwrap();
+    let owner = serde_json::from_str::<Value>(r#"{"host": "elsewhere", "pid": 1, "started_at": "x"}"#).unwrap();
     // The project is --cwd /proj's, which the command repeats.
     let resume = "resume it with `octoflow resume aaaaaa --cwd /proj`";
     let cases: [(Option<Fields>, u64, &str, &str); 6] = [
@@ -1152,7 +1152,7 @@ fn an_unfinished_run_on_the_run_line_stops_the_drain_before_any_run() {
 fn a_run_an_earlier_release_saved_is_waited_for_while_it_runs_and_never_resumed() {
     let run_id = "20261024-100000-aaaaaa";
     let stale = HEARTBEAT_SECONDS + STALE_SECONDS;
-    let owner = serde_json::from_str::<Value>(r#"{"host": "elsewhere", "pid": 1}"#).unwrap();
+    let owner = serde_json::from_str::<Value>(r#"{"host": "elsewhere", "pid": 1, "started_at": "x"}"#).unwrap();
     let cases: [(Option<Value>, u64, &str, &str); 2] = [
         // Its own release is still driving it: removing its directory would pull the run out from under that process.
         (

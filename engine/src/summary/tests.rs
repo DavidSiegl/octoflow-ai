@@ -185,13 +185,10 @@ fn turns_with_unknown_starts_and_ends_and_quality_rounds() {
     );
     let mut s = approved_run();
     s.turns = vec![analysis].into();
-    s.restored = vec![serde_json::from_str::<Value>(
+    s.restored = vec![serde_json::from_str(
         r#"{"round": 1, "file": "locked-build-1.diff", "paths": {"tests": ["a", "b"], "x": ["c"]}}"#,
     )
-    .unwrap()
-    .as_object()
-    .unwrap()
-    .clone()];
+    .unwrap()];
     let metrics = run_metrics(&s, 1_791_000_100);
     assert_eq!(metrics.get("restored_locked_files"), Some(&Value::from(3)));
     assert_eq!(metrics.get("seconds"), Some(&Value::from(100)));

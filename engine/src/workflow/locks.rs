@@ -8,67 +8,11 @@ use indexmap::IndexMap;
 use super::step_prompt::RunView;
 use super::{Outcome, Stopped, Workflow};
 use crate::error::OrchestratorError;
-use crate::json::{object, Object};
+use crate::json::Object;
 use crate::paths::{file_name, split_extension};
 use crate::pipeline::Step;
 use crate::prompts::Prompt;
-use crate::state::refs_prefix;
-use serde_json::Value;
-
-/// What one editing turn changed in other steps' locked files, as a RunState::restored record holds it.
-#[derive(Clone, Debug, PartialEq)]
-struct Restored {
-    /// The round of the turn.
-    round: u32,
-    /// The basename of the diff of those changes, in the run directory.
-    file: String,
-    /// The paths the turn changed, relative to the repository's top level, by the id of the step that locked them, in
-    /// the order of RunState::locked.
-    paths: IndexMap<String, Vec<String>>,
-}
-
-impl Restored {
-    /// The record's turn. Errors: a field missing or of another type than the engine writes, as only a state.json
-    /// edited by hand has.
-    fn read(record: &Object) -> Result<Restored, OrchestratorError> {
-        let field = |key: &str| {
-            record.get(key).ok_or_else(|| OrchestratorError(format!("a restored record in state.json has no {key}")))
-        };
-        let invalid = |key: &str, value: &Value, what: &str| {
-            OrchestratorError(format!("a restored record in state.json has {key} {}, not {what}", value))
-        };
-        let round = field("round")?;
-        let round =
-            round.as_i64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| invalid("round", round, "a round"))?;
-        let file = field("file")?;
-        let file = file.as_str().ok_or_else(|| invalid("file", file, "a string"))?.to_string();
-        let paths = field("paths")?;
-        let lists = paths.as_object().and_then(|lockers| {
-            lockers
-                .iter()
-                .map(|(locker, paths)| {
-                    let paths =
-                        paths.as_array()?.iter().map(|p| p.as_str().map(String::from)).collect::<Option<_>>()?;
-                    Some((locker.to_string(), paths))
-                })
-                .collect::<Option<IndexMap<String, Vec<String>>>>()
-        });
-        let paths = lists.ok_or_else(|| invalid("paths", paths, "lists of paths by step"))?;
-        Ok(Restored { round, file, paths })
-    }
-
-    /// The turn as a RunState::restored record.
-    fn record(&self) -> Object {
-        let paths = self.paths.iter().map(|(locker, paths)| {
-            (locker.to_string(), Value::Array(paths.iter().map(|p| Value::from(p.as_str())).collect()))
-        });
-        object([
-            ("round", Value::from(self.round)),
-            ("file", Value::from(self.file.as_str())),
-            ("paths", Value::Object(paths.collect())),
-        ])
-    }
-}
+use crate::state::{refs_prefix, Restored};
 
 impl Workflow<'_> {
     /// After the editing step's turn in round n: restore the files other steps locked that the turn changed, then lock
@@ -77,7 +21,7 @@ impl Workflow<'_> {
     /// Errors: git fails, saving fails, or the step locks before the run has a base, which goto rules out.
     pub(super) fn hold_locks(&mut self, step: &Step, n: u32) -> Outcome<()> {
         let file = format!("locked-{}.diff", split_extension(file_name(&self.view().own_path(step, n))).0);
-        let saved = self.view().restored()?.into_iter().find(|r| r.file == file);
+        let saved = self.state.restored.iter().find(|r| r.file == file).cloned();
         let record = match saved {
             Some(record) => Some(record),
             None => self.locked_changes(step, n, &file)?,
@@ -122,8 +66,8 @@ impl Workflow<'_> {
             return Ok(None);
         }
         self.host.write(&format!("{}/{file}", s.dir()), &diffs, false)?;
-        let record = Restored { round: n, file: file.to_string(), paths };
-        self.state.restored.push(record.record());
+        let record = Restored { round: n, file: file.to_string(), paths, unknown: Object::new() };
+        self.state.restored.push(record.clone());
         self.save()?;
         Ok(Some(record))
     }
@@ -144,9 +88,9 @@ impl Workflow<'_> {
 /// What a run's records say of the locked files restored.
 impl RunView<'_> {
     /// What a verdict step hears of the locked files restored in round n: LOCKED_NOTE after a blank line; "" when
-    /// none was. Errors: a restored record is malformed (Restored::read), or the prompt cannot be filled in.
+    /// none was. Errors: the prompt cannot be filled in.
     pub(super) fn locks_note(&self, n: u32) -> Result<String, OrchestratorError> {
-        let records: Vec<Restored> = self.restored()?.into_iter().filter(|r| r.round == n).collect();
+        let records: Vec<&Restored> = self.state.restored.iter().filter(|r| r.round == n).collect();
         if records.is_empty() {
             return Ok(String::new());
         }
@@ -162,9 +106,5 @@ impl RunView<'_> {
             &[("paths", &paths.join(", ")), ("steps", &lockers.join(", ")), ("diff_paths", &diff_paths.join(", "))],
         )?;
         Ok(format!("\n\n{note}"))
-    }
-    /// RunState::restored, read. Errors: as Restored::read's.
-    fn restored(&self) -> Result<Vec<Restored>, OrchestratorError> {
-        self.state.restored.iter().map(Restored::read).collect()
     }
 }

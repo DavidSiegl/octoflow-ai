@@ -266,13 +266,7 @@ pub fn run_metrics(state: &RunState, now: i64) -> Value {
             (role.to_string(), metrics)
         })
         .collect();
-    let restored: usize = s
-        .restored
-        .iter()
-        .filter_map(|r| r.get("paths").and_then(Value::as_object))
-        .flat_map(|paths| paths.values())
-        .map(|ps| ps.as_array().map_or(0, Vec::len))
-        .sum();
+    let restored: usize = s.restored.iter().flat_map(|r| r.paths.values()).map(Vec::len).sum();
     let outcome = match (&s.verdict, &s.error) {
         (Some(v), _) if !v.is_empty() => v.clone(),
         (_, Some(e)) if !e.is_empty() => "error".into(),

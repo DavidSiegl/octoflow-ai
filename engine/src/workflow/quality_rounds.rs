@@ -12,7 +12,7 @@ use crate::checks::{judge_run, orchestrator_checks, RunChange, RunFindings, SLOW
 use crate::constants::{CI_POLL_SECONDS, QUALITY_TIMEOUT};
 use crate::error::OrchestratorError;
 use crate::host::{LeaksFound, PushError, Scanned};
-use crate::json::{object, Object};
+use crate::json::Object;
 use crate::local_gate::{self, LocalVerdict};
 use crate::paths::file_name;
 use crate::pipeline::{Step, QUALITY};
@@ -21,7 +21,7 @@ use crate::quality::{
     could_not_judge_report, gate_failures, leak_report, parse_gate, read_report, under_gate_line, GateFailures,
     Judgement, QUALITY_OK,
 };
-use serde_json::Value;
+use crate::state::QualityRound;
 
 impl<'a> Workflow<'a> {
     /// The current quality round of round n, of the quality-gated step gated; false when its gate sends the change
@@ -261,16 +261,17 @@ impl RunView<'_> {
 
     /// What quality round q of round n failed on: its record in RunState::quality_rounds, or what its quality file
     /// says (gate_failures) for a round judged by an engine that kept no such records; None when it has neither.
-    /// Errors: the record is not of the shape quality_record writes, or the file cannot be read.
+    /// Errors: the file cannot be read.
     fn failures_of(&self, n: u32, q: u32) -> Result<Option<GateFailures>, OrchestratorError> {
         if let Some(record) = self.quality_record(n, q) {
-            return recorded_failures(record).map(Some);
+            let (conditions, fingerprints) = (record.conditions.clone(), record.fingerprints_by_check.clone());
+            return Ok(Some(GateFailures { conditions, fingerprints }));
         }
         Ok(self.host.read(&self.state.quality_path(n, q))?.map(|text| gate_failures(&text)))
     }
 
     /// The record of quality round q of round n in RunState::quality_rounds; None before that round is judged.
-    pub(super) fn quality_record(&self, n: u32, q: u32) -> Option<&Object> {
+    pub(super) fn quality_record(&self, n: u32, q: u32) -> Option<&QualityRound> {
         self.state.quality_rounds.iter().find(|r| is_record_of(r, n, q))
     }
 
@@ -298,45 +299,22 @@ impl RunView<'_> {
     }
 }
 
-/// Whether record, one of RunState::quality_rounds, is quality round q of round n's.
-fn is_record_of(record: &Object, n: u32, q: u32) -> bool {
-    let is = |key: &str, number: u32| record.get(key) == Some(&Value::from(i64::from(number)));
-    is("round", n) && is("quality_round", q)
+/// Whether record is quality round q of round n's.
+fn is_record_of(record: &QualityRound, n: u32, q: u32) -> bool {
+    (record.round, record.quality_round) == (n, q)
 }
 
 /// The record of quality round q of round n, judged as judged, as RunState::quality_rounds keeps it.
-fn quality_record(n: u32, q: u32, judged: &Judgement) -> Object {
-    let strings = |items: &[String]| Value::Array(items.iter().map(|i| Value::from(i.as_str())).collect());
-    let failures = &judged.failures;
-    let fingerprints = failures.fingerprints.iter().map(|(check, found)| (check.to_string(), strings(found))).collect();
-    object([
-        ("round", Value::from(i64::from(n))),
-        ("quality_round", Value::from(i64::from(q))),
-        ("gate", Value::from(judged.gate)),
-        ("conditions", strings(&failures.conditions)),
-        ("fingerprints_by_check", Value::Object(fingerprints)),
-    ])
-}
-
-/// The failures a quality_record holds. Errors: its conditions or fingerprints are not of the shape quality_record
-/// writes, as no engine saves them.
-fn recorded_failures(record: &Object) -> Result<GateFailures, OrchestratorError> {
-    let shape = || {
-        let record = Value::Object(record.clone());
-        OrchestratorError(format!("state.json's quality_rounds holds {record}, which no orchestrator saves"))
-    };
-    let strings = |value: Option<&Value>| -> Option<Vec<String>> {
-        value?.as_array()?.iter().map(|s| s.as_str().map(str::to_string)).collect()
-    };
-    let mut failures =
-        GateFailures { conditions: strings(record.get("conditions")).ok_or_else(shape)?, ..GateFailures::default() };
-    let by_check = record.get("fingerprints_by_check").and_then(Value::as_object).ok_or_else(shape)?;
-    for (check, found) in by_check {
-        for fingerprint in strings(Some(found)).ok_or_else(shape)? {
-            failures.add(check, fingerprint);
-        }
+fn quality_record(n: u32, q: u32, judged: &Judgement) -> QualityRound {
+    let GateFailures { conditions, fingerprints } = judged.failures.clone();
+    QualityRound {
+        round: n,
+        quality_round: q,
+        gate: judged.gate.to_string(),
+        conditions,
+        fingerprints_by_check: fingerprints,
+        unknown: Object::new(),
     }
-    Ok(failures)
 }
 
 /// The judgement of a gate's quality.json, json, whose quality.md is quality. Errors: as read_report's, or quality.md

@@ -82,6 +82,64 @@ fn saved_with(fields: &[(&str, Option<&str>)]) -> String {
     Value::Object(saved).to_string()
 }
 
+/// Each record field of a run with its record, an owner, quality round, block, restored turn and proof run, each with a
+/// field of a later release ("later") inside it, as state.json saves them.
+const RECORDS: [(&str, &str); 5] = [
+    ("owner", r#"{"host":"here","pid":4242,"started_at":"2026-09-30T07:00:00+00:00","later":1}"#),
+    (
+        "quality_rounds",
+        r#"[{"round":1,"quality_round":2,"gate":"FAIL","conditions":["coverage < 80"],"fingerprints_by_check":{"tests":["ab12"],"ruff":[]},"later":[2]}]"#,
+    ),
+    ("blocked", r#"{"file":"build-1.md","question":"which database?","k":2,"later":"x"}"#),
+    ("restored", r#"[{"round":1,"file":"locked-build-1.diff","paths":{"tests":["t.py","u.py"]},"later":null}]"#),
+    (
+        "proofs",
+        r#"[{"round":2,"written":1,"file":"test_3.sh","finding":3,"demonstrated":false,"said":"it passes","moved":true,"later":{}},{"round":1,"written":1,"file":"check.sh","finding":null,"demonstrated":true,"said":"it fails"}]"#,
+    ),
+];
+
+#[test]
+fn each_record_reads_and_writes_back_byte_for_byte_keeping_the_fields_it_does_not_know() {
+    let text = format!("{}\n", saved_with(&RECORDS.map(|(key, record)| (key, Some(record)))));
+    let state = RunState::from_text(&text).unwrap();
+    assert_eq!(state.to_text(), text);
+    let owner = state.owner.as_ref().unwrap();
+    assert_eq!((owner.to_string(), owner.unknown.get("later")), ("pid 4242 on here".into(), Some(&Value::from(1))));
+    assert_eq!(state.quality_rounds[0].fingerprints_by_check["tests"], ["ab12"]);
+    assert_eq!(state.blocked.as_ref().map(|b| b.k), Some(2));
+    assert_eq!(state.restored[0].paths["tests"], ["t.py", "u.py"]);
+    let proofs: Vec<_> = state.proofs.iter().map(|p| (p.finding, p.moved)).collect();
+    assert_eq!(proofs, [(Some(3), true), (None, false)]);
+}
+
+#[test]
+fn a_record_that_does_not_read_as_its_type_makes_the_state_unreadable_naming_the_run() {
+    let malformed = [
+        ("owner", r#"{"host":"here","pid":4242}"#),
+        ("owner", r#"{"host":"here","pid":-1,"started_at":"x"}"#),
+        ("owner", "{}"),
+        (
+            "quality_rounds",
+            r#"[{"round":1,"quality_round":1,"gate":"OK","conditions":"none","fingerprints_by_check":{}}]"#,
+        ),
+        ("blocked", r#"{"file":"build-1.md","question":"which?"}"#),
+        ("blocked", r#"{"file":"build-1.md","question":42,"k":1}"#),
+        ("restored", r#"[{"round":1,"file":"locked-build-1.diff"}]"#),
+        ("restored", r#"[{"round":1,"file":"locked-build-1.diff","paths":{"tests":"t.py"}}]"#),
+        ("proofs", r#"[{"round":1,"written":1,"file":"t","demonstrated":true,"said":""}]"#),
+        ("proofs", r#"[{"round":1,"written":1,"file":"t","finding":"3","demonstrated":true,"said":""}]"#),
+        (
+            "proofs",
+            r#"[{"round":1,"written":1,"file":"t","finding":null,"demonstrated":true,"said":"","moved":"yes"}]"#,
+        ),
+    ];
+    for (key, record) in malformed {
+        let e = RunState::from_text(&saved_with(&[(key, Some(record))])).unwrap_err();
+        // Named, as serde's error gives no path: "missing field `file`" fits blocked, restored and proofs alike.
+        assert!(e.0.starts_with(&format!("run state r1 is invalid: {key}: ")), "{key} {record}: {e}");
+    }
+}
+
 #[test]
 fn the_herdr_server_is_written_after_the_machine() {
     let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
@@ -309,7 +367,7 @@ fn an_agent_or_turn_record_without_a_field_its_engine_writes_is_refused() {
     let keys = ["step", "role", "round", "quality_round", "file", "agent", "model", "session", "tokens", "human_paced"];
     for key in keys.into_iter().chain(["started_at", "ended_at", "seconds"]) {
         let e = RunState::from_text(&saved_with(&[("turns", Some(&turn_with(&[(key, None)])))])).unwrap_err();
-        assert_eq!(e.0, format!("run state r1 is invalid: missing field `{key}`"));
+        assert_eq!(e.0, format!("run state r1 is invalid: turns: missing field `{key}`"));
     }
 }
 
@@ -483,11 +541,11 @@ fn an_unreadable_field_is_shown_at_its_default_and_the_others_as_saved() {
         ("round", Some("\"2\"")),
         ("task", Some("\"add a rate limiter\"")),
         ("later", Some("1")),
-        ("owner", Some("{\"host\": \"here\", \"pid\": 1}")),
+        ("owner", Some("{\"host\": \"here\", \"pid\": 1, \"started_at\": \"x\"}")),
     ]);
     let shown = read_saved(0, &saved).shown().clone();
     assert_eq!((shown.round, shown.task.as_str(), shown.run_id.as_str()), (0, "add a rate limiter", "r1"));
-    assert_eq!(shown.owner.map(|o| o.len()), Some(2));
+    assert_eq!(shown.owner.map(|o| o.pid), Some(1));
     assert_eq!(shown.unknown, crate::json::object([("later", Value::from(1))]));
 }
 

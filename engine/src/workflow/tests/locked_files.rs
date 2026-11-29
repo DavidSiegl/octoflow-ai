@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::pipeline::Pipeline;
-use crate::test_support::{four, locking, object as record};
+use crate::test_support::{four, locking, record};
 use crate::workflow_file::workflow_definition;
 
 const D: &str = "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3";
@@ -163,7 +163,7 @@ fn a_resume_between_the_turn_and_the_restore_still_restores() {
     let mut wf = f2.workflow(with_pipeline(&locking(), f2.as_saved()));
     assert_eq!(wf.run(), verdict(APPROVE));
     assert_eq!(f2.host.state().files.get(TEST_FILE).unwrap(), "assert limit() == 3");
-    let files: Vec<&str> = wf.state().restored.iter().map(|r| r.get("file").and_then(Value::as_str).unwrap()).collect();
+    let files: Vec<&str> = wf.state().restored.iter().map(|r| r.file.as_str()).collect();
     assert_eq!(files, ["locked-build-1.diff"]);
 }
 
@@ -191,18 +191,6 @@ fn a_record_saved_before_the_restore_is_restored_on_resume() {
     assert_eq!(h.files.get(TEST_FILE).unwrap(), "assert limit() == 3");
     assert_eq!(wf.state().restored.len(), 1);
     assert!(!h.writes.contains(&format!("{D}/locked-build-1.diff")));
-}
-
-#[test]
-fn a_malformed_restored_record_stops_the_run_naming_it() {
-    // Only a state.json edited by hand has such a record.
-    let mut state = saved_run("build", 1, &["spec", "build"]);
-    state.locked = tests_locked();
-    state.restored = vec![record(r#"{"round": 1, "file": "locked-build-1.diff"}"#)];
-    let f = Fixture::resume(Rc::new(FakeHost::default()), state, vec![], &[], &[]);
-    f.put(&format!("{D}/build-1.md"), "report 1");
-    let e = failure(f.workflow(with_pipeline(&locking(), f.as_saved())).run());
-    assert_eq!(e, "a restored record in state.json has no paths");
 }
 
 #[test]
@@ -243,6 +231,6 @@ fn the_gate_judges_the_restored_tests() {
         .collect();
     let restored = Some("assert limit() == 3".to_string());
     assert_eq!(judged, [restored.clone(), restored]);
-    let files: Vec<Option<&str>> = wf.state().restored.iter().map(|r| r.get("file").and_then(Value::as_str)).collect();
-    assert_eq!(files, [Some("locked-build-1.diff"), Some("locked-build-1-q1.diff")]);
+    let files: Vec<&str> = wf.state().restored.iter().map(|r| r.file.as_str()).collect();
+    assert_eq!(files, ["locked-build-1.diff", "locked-build-1-q1.diff"]);
 }

@@ -23,7 +23,8 @@ use crate::host::{ProcessHost, PushError, Scanned};
 use crate::interrupt::Interrupt;
 use crate::pipeline::{Pipeline, DEFAULT_WORKFLOW};
 use crate::proofs::{ProofOutcome, PROOFS_HEADING};
-use crate::test_support::{accepting, ended, object as record, quick, raise_once_written, replaced, TempDir};
+use crate::state::ProofRun;
+use crate::test_support::{accepting, ended, quick, raise_once_written, record, replaced, TempDir};
 use crate::workflow::Collaborators;
 
 const COMMAND: &str = "sh {proofs}";
@@ -156,15 +157,8 @@ fn carried_note(proj: &str, items: &[&str]) -> String {
 }
 
 /// (round, written, file, demonstrated) of each proof run the state records.
-fn runs(state: &RunState) -> Vec<(i64, i64, String, bool)> {
-    state
-        .proofs
-        .iter()
-        .map(|p| {
-            let int = |key: &str| p.get(key).and_then(Value::as_i64).unwrap();
-            (int("round"), int("written"), text(p, "file").unwrap(), p.get("demonstrated") == Some(&Value::Bool(true)))
-        })
-        .collect()
+fn runs(state: &RunState) -> Vec<(u32, u32, String, bool)> {
+    state.proofs.iter().map(|p| (p.round, p.written, p.file.clone(), p.demonstrated)).collect()
 }
 
 fn review(f: &Fixture, state: &RunState, n: u32) -> String {
@@ -205,18 +199,8 @@ fn a_failing_proof_demonstrates_its_finding_and_the_builder_must_make_it_pass() 
     ));
     assert!(reviewed.contains("- `test_2.sh` (finding 2): not demonstrated, it passes."));
     assert!(reviewed.contains("- `test_3.sh` (finding 3): not demonstrated, it errors, with exit status 4."));
-    let firsts: Vec<(Option<i64>, String, bool)> = state
-        .proofs
-        .iter()
-        .filter(|p| p.get("round") == Some(&Value::from(1)))
-        .map(|p| {
-            (
-                p.get("finding").and_then(Value::as_i64),
-                text(p, "file").unwrap(),
-                p.get("demonstrated") == Some(&Value::Bool(true)),
-            )
-        })
-        .collect();
+    let firsts: Vec<(Option<u64>, String, bool)> =
+        state.proofs.iter().filter(|p| p.round == 1).map(|p| (p.finding, p.file.clone(), p.demonstrated)).collect();
     assert_eq!(
         firsts,
         [
@@ -225,7 +209,7 @@ fn a_failing_proof_demonstrates_its_finding_and_the_builder_must_make_it_pass() 
             (Some(3), "test_3.sh".to_string(), false),
         ]
     );
-    assert_eq!(text(&state.proofs[0], "said").unwrap(), "it fails:\nchecking test_1_bug.sh");
+    assert_eq!(state.proofs[0].said, "it fails:\nchecking test_1_bug.sh");
     let seen = p.seen.borrow();
     assert!(seen[1].contains(&proofs_note(&format!("{}/test_1_bug.sh", state.proofs_dir(1)))), "{}", seen[1]);
     assert!(!seen[0].contains("Findings were backed with tests"));
@@ -339,7 +323,7 @@ fn a_workflow_without_proof_command_runs_none() {
 /// A run in proj resumed in round 1's review, which is review, with proofs recorded: run to its approval in round 2,
 /// whose review runs the demonstrated proofs again and finds no file. The fixture, the state it ended in, and the
 /// Builder's prompts.
-fn resumed_in_review(proj: &TempDir, review: &str, proofs: Vec<Object>) -> (Fixture, RunState, Vec<String>) {
+fn resumed_in_review(proj: &TempDir, review: &str, proofs: Vec<ProofRun>) -> (Fixture, RunState, Vec<String>) {
     let mut state = RunState::new(RUN_ID, TASK, &proj.path());
     (state.phase, state.round, state.workflow, state.base) =
         ("review".into(), 1, "quick".into(), Some("abc123".into()));
@@ -368,8 +352,8 @@ fn a_review_judged_before_a_resume_is_not_judged_again() {
     let judged = format!("VERDICT: CHANGES_REQUESTED\n1. a bug\n\n{PROOFS_HEADING}\n\nalready judged\n");
     let (f, state, seen) = resumed_in_review(&proj, &judged, vec![record(FIRST_RUN)]);
     assert_eq!(review(&f, &state, 1), judged);
-    let firsts: Vec<&Object> = state.proofs.iter().filter(|p| p.get("round") == Some(&Value::from(1))).collect();
-    assert_eq!(firsts, [&record(FIRST_RUN)]);
+    let firsts: Vec<&ProofRun> = state.proofs.iter().filter(|p| p.round == 1).collect();
+    assert_eq!(firsts, [&record::<ProofRun>(FIRST_RUN)]);
     assert!(seen[0].contains(&proofs_note(&format!("{}/test_1.sh", state.proofs_dir(1)))));
 }
 
@@ -415,7 +399,7 @@ fn a_demonstrated_proof_runs_again_every_round_until_it_passes() {
     assert!(reviewed[1].ends_with(&carried_note(&proj, &[&fails_1, &passes_2])), "{}", reviewed[1]);
     assert!(reviewed[2].ends_with(&carried_note(&proj, &[&fails_1, &fails_4])));
     assert!(reviewed[3].contains(&carried_note(&proj, &[&passes_1, &fails_4])));
-    let expected: Vec<(i64, i64, String, bool)> = [
+    let expected: Vec<(u32, u32, String, bool)> = [
         (1, 1, "test_1_bug.sh", true),
         (1, 1, "test_2.sh", true),
         (1, 1, "test_3.sh", false),
@@ -455,7 +439,7 @@ fn a_round_with_no_proof_to_carry_prompts_the_reviewer_as_before() {
     );
     let mut wf = p.f.workflow(p.settings.clone());
     assert_eq!(wf.run(), verdict(APPROVE));
-    let rounds: Vec<i64> = runs(wf.state()).into_iter().map(|(round, ..)| round).collect();
+    let rounds: Vec<u32> = runs(wf.state()).into_iter().map(|(round, ..)| round).collect();
     assert_eq!(rounds, [1, 1]);
     let without = run_proofs(&proj, vec![(CHANGES_REQUESTED, vec![]), (APPROVE, vec![])]);
     assert_eq!(without.f.workflow(without.settings.clone()).run(), verdict(APPROVE));
@@ -464,7 +448,7 @@ fn a_round_with_no_proof_to_carry_prompts_the_reviewer_as_before() {
 
 /// A run in proj saved in phase phase of round n, with the proofs runs, round 1's review judged and each round's
 /// report before n written: the fixture, on a FakeHost whose processes are real.
-fn saved_with_proofs(proj: &TempDir, phase: &str, n: u32, runs: Vec<Object>, script: Script) -> Fixture {
+fn saved_with_proofs(proj: &TempDir, phase: &str, n: u32, runs: Vec<ProofRun>, script: Script) -> Fixture {
     let mut state = RunState::new(RUN_ID, TASK, &proj.path());
     (state.phase, state.round, state.workflow, state.base) = (phase.into(), n, "quick".into(), Some("abc123".into()));
     state.proofs = runs;
@@ -492,7 +476,7 @@ fn reruns_recorded_before_a_resume_are_not_run_again_and_still_heard() {
     f.put(&f.state.build_path(2), "report 2");
     let mut wf = f.workflow(settings(&proving(), 3));
     assert_eq!(wf.run(), verdict(APPROVE));
-    assert_eq!(wf.state().proofs, [record(FIRST_RUN), record(rerun)]);
+    assert_eq!(wf.state().proofs, [record::<ProofRun>(FIRST_RUN), record(rerun)]);
     let item =
         format!("- `{}/test_1.sh`: still fails, it fails.\n\n  ````\n  still broken\n  ````", f.state.proofs_dir(1));
     assert!(reviewed.borrow()[0].contains(&carried_note(&proj.path(), &[&item])));
@@ -533,7 +517,7 @@ fn a_proof_that_errors_when_run_again_stays_carried() {
         assert!(prompt.contains(&carried_note(&proj.path(), &[&item])), "{prompt}");
     }
     assert!(seen.borrow()[1].contains(&proofs_note(&path)));
-    let demonstrated: Vec<(i64, bool)> = runs(wf.state()).into_iter().map(|(round, _, _, d)| (round, d)).collect();
+    let demonstrated: Vec<(u32, bool)> = runs(wf.state()).into_iter().map(|(round, _, _, d)| (round, d)).collect();
     assert_eq!(demonstrated, [(1, true), (2, false), (3, false)]);
 }
 
@@ -584,7 +568,7 @@ fn a_proof_the_builder_moves_into_the_project_is_told_once_as_moved_and_carried_
     // Round 3 neither reruns it nor names it.
     assert!(!seen.borrow()[1].contains("test_1.sh"), "{}", seen.borrow()[1]);
     assert!(!reviewed.borrow()[1].contains("test_1.sh"), "{}", reviewed.borrow()[1]);
-    let rounds: Vec<i64> = runs(wf.state()).into_iter().map(|(round, ..)| round).collect();
+    let rounds: Vec<u32> = runs(wf.state()).into_iter().map(|(round, ..)| round).collect();
     assert_eq!(rounds, [1, 2]);
 }
 
@@ -1098,14 +1082,7 @@ fn a_carried_proof_runs_again_after_the_rounds_last_quality_round_and_before_the
             "review 2"
         ]
     );
-    let proofs: Vec<(Option<i64>, Option<i64>, Option<bool>)> = wf
-        .state()
-        .proofs
-        .iter()
-        .map(|p| {
-            let int = |k: &str| p.get(k).and_then(Value::as_i64);
-            (int("round"), int("written"), p.get("demonstrated").and_then(Value::as_bool))
-        })
-        .collect();
-    assert_eq!(proofs, [(Some(1), Some(1), Some(true)), (Some(2), Some(1), Some(true))]);
+    let proofs: Vec<(u32, u32, bool)> =
+        wf.state().proofs.iter().map(|p| (p.round, p.written, p.demonstrated)).collect();
+    assert_eq!(proofs, [(1, 1, true), (2, 1, true)]);
 }
