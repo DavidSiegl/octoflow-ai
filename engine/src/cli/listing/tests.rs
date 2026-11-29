@@ -427,7 +427,7 @@ fn blocked_waits_for_the_answer() {
 fn a_blocked_question_that_is_no_string_lists_the_run_as_unreadable() {
     let state = with(mine(), &[("blocked", json(r#"{"file": "build-1.md", "question": 42, "k": 1}"#))]);
     assert_eq!(key(&record(&state, 40, true, &[]), "waiting"), Value::Null);
-    let why = "run state 20260930-070000-c0ffee is invalid: invalid type: integer `42`, expected a string";
+    let why = "run state 20260930-070000-c0ffee is invalid: blocked: invalid type: integer `42`, expected a string";
     assert_eq!(listed(&[(40, state)], &[]), [format!("20260930-070000-c0ffee  build    round 1  error: {why}")]);
 }
 

@@ -135,7 +135,8 @@ fn a_record_that_does_not_read_as_its_type_makes_the_state_unreadable_naming_the
     ];
     for (key, record) in malformed {
         let e = RunState::from_text(&saved_with(&[(key, Some(record))])).unwrap_err();
-        assert!(e.0.starts_with("run state r1 is invalid: "), "{key} {record}: {e}");
+        // Named, as serde's error gives no path: "missing field `file`" fits blocked, restored and proofs alike.
+        assert!(e.0.starts_with(&format!("run state r1 is invalid: {key}: ")), "{key} {record}: {e}");
     }
 }
 
@@ -366,7 +367,7 @@ fn an_agent_or_turn_record_without_a_field_its_engine_writes_is_refused() {
     let keys = ["step", "role", "round", "quality_round", "file", "agent", "model", "session", "tokens", "human_paced"];
     for key in keys.into_iter().chain(["started_at", "ended_at", "seconds"]) {
         let e = RunState::from_text(&saved_with(&[("turns", Some(&turn_with(&[(key, None)])))])).unwrap_err();
-        assert_eq!(e.0, format!("run state r1 is invalid: missing field `{key}`"));
+        assert_eq!(e.0, format!("run state r1 is invalid: turns: missing field `{key}`"));
     }
 }
 

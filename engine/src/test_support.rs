@@ -449,7 +449,11 @@ pub fn denormalized(text: &str, epoch: i64) -> String {
             out.push_str(&counts.to_string());
             counts += 7;
             rest = after;
-        } else if let Some((pid, after)) = rest.strip_prefix("\"<pid:").and_then(|r| r.split_once(">\"")) {
+        } else if let Some((pid, after)) = rest
+            .strip_prefix("\"<pid:")
+            .and_then(|r| r.split_once(">\""))
+            .filter(|(pid, _)| *pid == "?" || !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+        {
             out.push_str(if pid == "?" { "0" } else { pid });
             rest = after;
         } else {

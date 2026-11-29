@@ -29,9 +29,11 @@ pub const NOTHING_TO_PUBLISH: &str = "none: nothing tracked changed since the ba
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
-/// release lacks, and nothing_to_publish, saved only when true; a missing Option is None. Every record a field holds is
-/// typed (AgentRecord, TurnRecord, Owner, ...), and keeps the keys it does not know, so a record a later release wrote
-/// is written back as it was read; one that does not read as its type makes the whole state unreadable (from_saved).
+/// release lacks, and nothing_to_publish, saved only when true; a missing Option is None. The engine's own records are
+/// typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored, ProofRun), each keeping the keys it does not
+/// know, so a record a later release wrote is written back as it was read, and one that does not read as its type
+/// makes the whole state unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which
+/// crate::workflow_file reads, stay JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     pub run_id: String,
@@ -760,7 +762,7 @@ impl RunState {
     }
 
     /// The state a saved state.json object holds. Errors, naming the run: format_problem's, and a field missing or
-    /// holding a value of another type than its own.
+    /// holding a value of another type than its own, naming the field when it is there.
     pub fn from_saved(saved: &Object) -> Result<RunState, OrchestratorError> {
         if let Some(problem) = format_problem(saved) {
             return Err(OrchestratorError(problem));
@@ -769,11 +771,25 @@ impl RunState {
         let mut fields = saved.clone();
         fields.shift_remove("format");
         // serde passes over the fields RunState does not have; unknown keeps them, in their order.
-        let mut state: RunState = serde_json::from_value(Value::Object(fields.clone()))
-            .map_err(|e| OrchestratorError(format!("run state {run_id} is invalid: {e}")))?;
+        let mut state: RunState = serde_json::from_value(Value::Object(fields.clone())).map_err(|e| {
+            // serde_json's error gives no path, and "missing field `file`" fits several records.
+            let field = Self::unreadable_field(saved).map_or(String::new(), |key| format!("{key}: "));
+            OrchestratorError(format!("run state {run_id} is invalid: {field}{e}"))
+        })?;
         let known = blank_fields();
         state.unknown = fields.into_iter().filter(|(k, _)| !known.contains_key(k)).collect();
         Ok(state)
+    }
+
+    /// The first of saved's fields that does not read as RunState's field of its name, put alone over new's
+    /// defaults; None when each does, as when a field is missing.
+    fn unreadable_field(saved: &Object) -> Option<&str> {
+        let blank = blank_fields();
+        saved.iter().filter(|(key, _)| key.as_str() != "format" && blank.contains_key(*key)).find_map(|(key, value)| {
+            let mut fields = blank.clone();
+            fields.insert(key.clone(), value.clone());
+            serde_json::from_value::<RunState>(Value::Object(fields)).is_err().then_some(key.as_str())
+        })
     }
 
     /// The state of a saved state.json object that from_saved refuses, as far as it reads: each of its fields that
