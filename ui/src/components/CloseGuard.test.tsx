@@ -423,16 +423,24 @@ const THERE: Project = { cwd: "/work/there" };
 const LATER: Project = { cwd: "/work/later" };
 
 /** An Api for CloseGuard alone, whose projects have running the runs `running` lists by folder, none for one not
- * listed; a dry run of a folder in `failing` rejects. Each stop resolves to that project's runs, stopped, and adds its
- * folder to `stopped`. Close choices are "ask", saved nowhere. */
-function fakeApi(running: Record<string, string[]>, failing: string[] = []) {
+ * listed; a dry run of a folder `unanswered` lists rejects or never settles, as it says. Each stop resolves to that
+ * project's runs, stopped, and adds its folder to `stopped`. Close choices are "ask", saved nowhere. */
+function fakeApi(running: Record<string, string[]>, unanswered: Record<string, "rejects" | "hangs"> = {}) {
   const stopped: string[] = [];
   const runsOf = (project: Project): StoppedRun[] => (running[project.cwd] ?? []).map((run) => ({ run, error: null }));
   const api = {
     closeChoice: () => Promise.resolve("ask"),
     saveCloseChoice: () => Promise.resolve(),
-    previewStop: (project: Project) =>
-      failing.includes(project.cwd) ? Promise.reject(new Error("no server")) : Promise.resolve(runsOf(project)),
+    previewStop: (project: Project) => {
+      switch (unanswered[project.cwd]) {
+        case "rejects":
+          return Promise.reject(new Error("no server"));
+        case "hangs":
+          return new Promise<StoppedRun[]>(() => {});
+        default:
+          return Promise.resolve(runsOf(project));
+      }
+    },
     stopRuns: (project: Project) => {
       stopped.push(project.cwd);
       return Promise.resolve(runsOf(project));
@@ -473,7 +481,7 @@ describe("closing the app with several projects open", () => {
   });
 
   it("asks about one project's runs when the other's cannot be checked", async () => {
-    const { api } = fakeApi({ [HERE.cwd]: [RUN], [THERE.cwd]: [OTHER] }, [THERE.cwd]);
+    const { api } = fakeApi({ [HERE.cwd]: [RUN], [THERE.cwd]: [OTHER] }, { [THERE.cwd]: "rejects" });
     const win = new FakeWindow();
     render(<CloseGuard api={api} projects={[HERE, THERE]} appWindow={win} unsaved={new UnsavedWork()} />);
     await close(win);
@@ -482,6 +490,24 @@ describe("closing the app with several projects open", () => {
     expect(dialog).toHaveTextContent(`1 run is running: ${RUN}.`);
     expect(within(dialog).queryByRole("heading", { level: 3 })).not.toBeInTheDocument();
     expect(dialog).not.toHaveTextContent(OTHER);
+    expect(win.destroyed).toBe(false);
+  });
+
+  it("asks about one project's runs when the other's check is not answered within CLOSE_CHECK_WAIT", async () => {
+    const { api } = fakeApi({ [HERE.cwd]: [RUN], [THERE.cwd]: [OTHER] }, { [THERE.cwd]: "hangs" });
+    const win = new FakeWindow();
+    render(<CloseGuard api={api} projects={[HERE, THERE]} appWindow={win} unsaved={new UnsavedWork()} />);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await act(async () => {
+        const closing = win.requestClose();
+        await vi.advanceTimersByTimeAsync(CLOSE_CHECK_WAIT);
+        await closing;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(screen.getByRole("dialog", { name: "close the app" })).toHaveTextContent(`1 run is running: ${RUN}.`);
     expect(win.destroyed).toBe(false);
   });
 });

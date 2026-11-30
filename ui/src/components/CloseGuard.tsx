@@ -79,9 +79,11 @@ export function CloseGuard({
       const asked = projects.filter((p) => p.cwd);
       let question: Closing | null = null;
       if (asked.length > 0) {
+        // Each answer gets what is left of the one CLOSE_CHECK_WAIT, so a project whose check never settles is left
+        // out on its own rather than taking the others' answers with it.
         const deadline = Date.now() + CLOSE_CHECK_WAIT;
         const query = async (): Promise<Closing | null> => {
-          const choice = await api.closeChoice();
+          const choice = await withDeadline(api.closeChoice(), CLOSE_CHECK_WAIT);
           if (choice === "keep") {
             return null;
           }
@@ -96,7 +98,7 @@ export function CloseGuard({
           const running = answers.filter((listed) => listed.runs.length > 0);
           return running.length === 0 ? null : { step: choice === "stop" ? "stopping" : "ask", running };
         };
-        question = await withDeadline(query(), CLOSE_CHECK_WAIT).catch(() => null);
+        question = await query().catch(() => null);
       }
       if (sameProjects(props.current.projects, projects)) {
         return question;
@@ -161,15 +163,15 @@ export function CloseGuard({
     let current = true;
     const stops = stopping.map(({ project, runs }) =>
       api.stopRuns(project).then(
-        (stopped) => ({ project, runs: stopped.filter((r) => r.error !== null) }),
+        (outcomes) => ({ project, runs: outcomes.filter((r) => r.error !== null) }),
         (error: Error) => ({ project, runs: runs.map((r) => ({ run: r.run, error: `could not be stopped: ${error.message}` })) }),
       ),
     );
-    void Promise.all(stops).then((stopped) => {
+    void Promise.all(stops).then((unstopped) => {
       if (!current) {
         return;
       }
-      const failed = stopped.filter((listed) => listed.runs.length > 0);
+      const failed = unstopped.filter((listed) => listed.runs.length > 0);
       if (failed.length === 0) {
         close();
       } else {
@@ -315,20 +317,13 @@ function AskDialog({
       className="close-app"
       onEscape={chosen ? undefined : onStay}
     >
-      {lone ? (
-        <p>
-          {count(lone.runs.length)} {lone.runs.length === 1 ? "is" : "are"} running: {lone.runs.map((r) => r.run).join(", ")}.
-          They go on without the app, and show here again when it opens; or stop them now, to resume later.
-        </p>
-      ) : (
-        <>
-          <p>
-            {count(runCount(running))} are running. They go on without the app, and show here again when it opens; or
-            stop them now, to resume later.
-          </p>
-          <ByProject listed={running}>{(runs) => <p>{runs.map((r) => r.run).join(", ")}</p>}</ByProject>
-        </>
-      )}
+      <p>
+        {lone
+          ? `${count(lone.runs.length)} ${lone.runs.length === 1 ? "is" : "are"} running: ${names(lone.runs)}.`
+          : `${count(runCount(running))} are running.`}{" "}
+        They go on without the app, and show here again when it opens; or stop them now, to resume later.
+      </p>
+      {!lone && <ByProject listed={running}>{(runs) => <p>{names(runs)}</p>}</ByProject>}
       <label className="check">
         <input type="checkbox" checked={remember} disabled={chosen} onChange={(e) => setRemember(e.target.checked)} />
         Don't ask again
@@ -371,6 +366,11 @@ function sameProjects(a: Project[], b: Project[]): boolean {
 /** The one item of items, or undefined when there are none or several. */
 function only<T>(items: T[]): T | undefined {
   return items.length === 1 ? items[0] : undefined;
+}
+
+/** The ids of runs, comma-separated. */
+function names(runs: StoppedRun[]): string {
+  return runs.map((r) => r.run).join(", ");
 }
 
 /** How many runs listed holds. */
