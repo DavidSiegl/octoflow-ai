@@ -99,7 +99,8 @@ pub struct ProjectRuns {
     /// Held through each resume, from its check that the run is resumable until the run is taken up or the wait for
     /// it ends, so that a second resume of the run (two windows, a click again) finds it taken up and is refused.
     resuming: Mutex<()>,
-    /// By run id, what ProjectRuns::asks last read of a running "acp" run; only running "acp" runs have an entry.
+    /// By run id, what ProjectRuns::asks last read of a running "acp" run, while every journal of it read; an entry
+    /// goes when a call finds the run not running, so a run forgotten while running keeps its entry until serve ends.
     asks_read: Mutex<HashMap<String, AsksRead>>,
 }
 
@@ -241,13 +242,24 @@ impl ProjectRuns {
                 return seen.asks.clone();
             }
         }
-        let role_asks = |role: &str| {
-            let text = self.read(&record.id, &acp::journal_name(role)).ok()??;
-            let asks = acp::asks(&text).ok().filter(|asks| !asks.is_empty())?;
-            Some(RoleAsks { role: role.to_string(), asks })
-        };
-        let asks: Vec<RoleAsks> = record.agents.iter().filter_map(|agent| role_asks(&agent.role)).collect();
-        match stamps {
+        let mut asks = vec![];
+        // True when a journal could not be read: what was read is then not kept, so that the next call reads it
+        // again, as a waiting agent appends nothing to its journal that would make it.
+        let mut unread = false;
+        for role in record.agents.iter().map(|agent| &agent.role) {
+            let text = match self.read(&record.id, &acp::journal_name(role)) {
+                Ok(Some(text)) => text,
+                Ok(None) => continue,
+                Err(_) => {
+                    unread = true;
+                    continue;
+                }
+            };
+            if let Some(role_asks) = acp::asks(&text).ok().filter(|asks| !asks.is_empty()) {
+                asks.push(RoleAsks { role: role.clone(), asks: role_asks });
+            }
+        }
+        match stamps.filter(|_| !unread) {
             Some(journals) => read().insert(record.id.clone(), AsksRead { journals, asks: asks.clone() }),
             None => read().remove(&record.id),
         };

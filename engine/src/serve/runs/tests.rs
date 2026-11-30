@@ -109,7 +109,7 @@ fn a_change_of_what_a_running_acp_run_asks_is_an_event() {
     assert_eq!(asks(&prompted), serde_json::json!([]));
 }
 
-/// Save a running "acp" run whose agents are of roles, each journal by path as journals give it.
+/// Save a running "acp" run whose agents are of roles, and the journals of those roles journals gives as (role, text).
 fn save_asking(w: &Watched, roles: &[&str], journals: &[(&str, &str)]) {
     let agents: serde_json::Map<String, Value> = roles
         .iter()
@@ -154,6 +154,22 @@ fn a_journal_is_read_again_only_once_it_changed() {
 
     assert_eq!((after_two, reads()), (1, 2));
     assert_eq!(records[0].asks, Some(vec![]));
+}
+
+#[test]
+fn a_journal_that_could_not_be_read_is_read_again_though_it_did_not_change() {
+    let w = Watched::new();
+    let asking = "{\"journal\": 1}\n{\"seq\": 1, \"kind\": \"waiting\", \"why\": \"interview\"}\n";
+    save_asking(&w, &["build"], &[("build", asking)]);
+    w.host.state().read_error = Some("ssh: connection reset".to_string());
+    let failed = w.project.records().unwrap();
+    w.host.state().read_error = None;
+
+    let records = w.project.records().unwrap();
+
+    assert_eq!(failed[0].asks, Some(vec![]));
+    let asks = serde_json::to_value(&records[0].asks).unwrap();
+    assert_eq!(asks, serde_json::json!([{"role": "build", "permissions": [], "waiting": "interview"}]));
 }
 
 #[test]
