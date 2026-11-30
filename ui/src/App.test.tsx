@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, getConfig, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -1207,7 +1207,8 @@ describe("the setup dialog", () => {
     const adapters = report.adapters.map((a) => (a.agent === "claude" ? { ...a, ...fields } : { ...a }));
     return { ...report, checks: [...report.checks], adapters };
   }
-  const POLLED = { timeout: 5 * INSTALL_POLL_MS + 1000 };
+  // The wait for what the dialog shows after polling the install: five polls, on top of the suite's usual wait.
+  const POLLED = { timeout: 5 * INSTALL_POLL_MS + getConfig().asyncUtilTimeout };
 
   it("installs codex's ACP adapter by its own button, offering none for claude's, which is installed", async () => {
     const setup: FakeSetup = { checked: false, report: { ...CODEX_MISSING, checks: [...CODEX_MISSING.checks], adapters: [...CODEX_MISSING.adapters] } };
@@ -1349,7 +1350,7 @@ describe("the setup dialog", () => {
     const setup: FakeSetup = { checked: false, report: withClaude(CLAUDE_MISSING, { installing: true }), adaptersError: "HTTP 500" };
     await openWith(setup);
     const dialog = await screen.findByRole("dialog", { name: "setup" });
-    expect(await within(dialog).findByText("cannot tell how the install goes: HTTP 500", {}, { timeout: 10 * INSTALL_POLL_MS + 2000 })).toBeInTheDocument();
+    expect(await within(dialog).findByText("cannot tell how the install goes: HTTP 500", {}, { timeout: 10 * INSTALL_POLL_MS + getConfig().asyncUtilTimeout })).toBeInTheDocument();
     expect(within(dialog).queryByText("Installing…")).not.toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: INSTALL })).toBeEnabled();
   });
