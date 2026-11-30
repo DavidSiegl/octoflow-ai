@@ -71,9 +71,9 @@ impl<'a> Workflow<'a> {
 }
 
 /// What pr, the pull request at url into base, says of a run watching it, now (seconds since the epoch). Open: failed
-/// as it conflicts, naming the files where known, or a check failed, else waiting on its checks, then on the merge. Merged: failed as a check of the
-/// merge commit failed, else waiting on them and, for NO_CHECKS_GRACE_SECONDS after the merge, on the first of them;
-/// done once all passed. Closed unmerged: failed.
+/// as it conflicts, naming the files where known, or a check failed, else waiting on its checks, then on the merge.
+/// Merged: failed as a check of the merge commit failed, else waiting on them and, for NO_CHECKS_GRACE_SECONDS after
+/// the merge, on the first of them; done once all passed. Closed unmerged: failed.
 pub(super) fn judge(pr: &WatchedPr, url: &str, base: &str, now: i64) -> Judged {
     match pr {
         WatchedPr::Open { conflicting: Some(files), .. } => {

@@ -219,9 +219,9 @@ export interface Stage {
  * quality loop follows in this run, and publish last when the run opens a pull request.
  *
  * The current stage is the phase's step; in quality, the quality stage after the step whose turn it judges, the last
- * one taken; in publish, publish. A run in watch (--watch-pr) is past every stage, as a done one. A failed run's current stage is "failed". A record from a server before 0.71.0 does
- * not say which steps are quality-gated or whether the run publishes, so its quality and publish stages appear only
- * while the run is in them. A workflow the server could not load has no steps, and its progress is its phase alone.
+ * one taken; in publish, publish. A run in watch (--watch-pr) is past every stage, as a done one. A failed run's
+ * current stage is "failed". A record from a server before 0.71.0 does not say which steps are quality-gated or
+ * whether the run publishes, so its quality and publish stages appear only while the run is in them. A workflow the server could not load has no steps, and its progress is its phase alone.
  */
 export function progress(record: RunRecord): Stage[] {
   const current: StageState = record.error ? "failed" : "current";
