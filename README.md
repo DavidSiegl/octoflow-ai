@@ -601,7 +601,7 @@ use = "review"
 
 | Step key | Meaning |
 |---|---|
-| `id`, `role` | The step's id, and the role that takes it, the id by default. |
+| `id`, `role` | The step's id, and the role that takes it, the id by default. `quality`, `publish`, `watch` and `done` are the run's own phases, not ids a step can take. |
 | `file` | The handoff file in the run directory that ends the turn; `{n}` in it makes one per round. |
 | `prompt`, `again`, `fresh_note` | The first prompt, the prompt in a later round, and the note for a fresh session in a later round. |
 | `use` | `"spec"`, `"build"` or `"review"`: start from that default step and override only the keys given. |

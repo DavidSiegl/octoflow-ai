@@ -416,8 +416,9 @@ A run started with `--watch-pr` (or resumed with it) does not end when its pull 
   told. A merge commit no check reports on within 10 minutes of the merge is taken to have none, as in a repository
   that builds only pull requests;
 - a check of the pull request failed, or it conflicts with its base: the run fails naming the check and its URL, or
-  the base to merge. The conflicting files are not named: publishing removed the run's worktree, and GitHub does not
-  list them;
+  the base to merge and the files that conflict. GitHub does not list those, and publishing removed the run's
+  worktree, so the watch fetches the base and head branches into your checkout and asks `git merge-tree`, which leaves
+  the working tree alone; with a git older than 2.38 it names the base only;
 - closed without being merged, or a check of the merge commit failed: the run fails saying which, with the URL. A
   merged change is not reverted.
 
@@ -425,7 +426,9 @@ A run started with `--watch-pr` (or resumed with it) does not end when its pull 
 `list`, `show` and the app's run record show. A failed or interrupted watch is resumed with `resume`, which looks
 again from where the pull request is then; it does not publish again, as that would switch the checkout back to the
 branch you may have moved on from. `resume --no-watch-pr` ends a watching run done. A `gh` that fails is logged and
-asked again at the next look; one missing or logged out fails the run, as no later look could succeed.
+asked again at the next look; one missing or logged out, or a pull request URL it cannot be asked about, fails the run,
+as no later look could succeed. Under `drain --watch-pr`, a run that ends done marks its spec `done` (a ticket
+`resolved`), so what waits on it starts in the same drain.
 
 The watch reads the pull request through one `Host` operation, `watched_pr`, which gives a snapshot: open (with
 whether it conflicts and its head's checks), merged (with the merge commit and its checks) or closed, each check

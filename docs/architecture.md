@@ -67,7 +67,7 @@ spec ──▶ build ⇄ review ──▶ publish ──▶ done
 ```
 
 That is the default workflow's; in general a run's `phase` is the id of its current step, or `quality`,
-`publish` or `done`. `Workflow::run` starts from the saved `phase` and `round`; a new run is a resume from the
+`publish`, `watch` (with --watch-pr) or `done`. `Workflow::run` starts from the saved `phase` and `round`; a new run is a resume from the
 first step. Before anything else, `check_start` checks that the run can finish: `check_alone` refuses a run
 in the checkout while another one there is live (a worktree run neither refuses nor counts); in round 0 (before
 its first editing step), a worktree run's `open_worktree` checks for a branch and an `origin`, fetches the base

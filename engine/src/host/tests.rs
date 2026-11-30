@@ -1457,17 +1457,15 @@ fn watched_open_pr() {
         check("broken", Failed, None),
         check("red", Failed, None),
     ];
-    assert_eq!(watched, WatchedPr::Open { conflicting: false, checks });
+    assert_eq!(watched, WatchedPr::Open { conflicting: None, checks });
     assert_eq!(
         gh_argv(&bin.path()),
-        ["pr", "view", URL, "--json", "state,mergeable,statusCheckRollup,mergeCommit,mergedAt"]
+        ["pr", "view", URL, "--json", "state,mergeable,statusCheckRollup,mergeCommit,mergedAt,baseRefName,headRefName"]
     );
     // GitHub not having worked out whether it merges is not a conflict.
-    for (mergeable, conflicting) in [("CONFLICTING", true), ("UNKNOWN", false)] {
-        let pr = format!("{{\"state\": \"OPEN\", \"mergeable\": \"{mergeable}\", \"statusCheckRollup\": []}}");
-        let (host, _bin) = gh_host(&pr, "", 0);
-        assert_eq!(host.watched_pr("/", URL).unwrap(), WatchedPr::Open { conflicting, checks: vec![] });
-    }
+    let pr = "{\"state\": \"OPEN\", \"mergeable\": \"UNKNOWN\", \"statusCheckRollup\": []}";
+    let (host, _bin) = gh_host(pr, "", 0);
+    assert_eq!(host.watched_pr("/", URL).unwrap(), WatchedPr::Open { conflicting: None, checks: vec![] });
     let (host, _bin) = gh_host("{\"state\": \"CLOSED\"}", "", 0);
     assert_eq!(host.watched_pr("/", URL).unwrap(), WatchedPr::Closed);
 }
@@ -1555,7 +1553,7 @@ fn watched_pr_unexpected_output() {
         let (host, _bin) = gh_host(&merged, "", 0);
         let e = host.watched_pr("/", url).unwrap_err();
         assert!(
-            matches!(&e, GhError::Failed(e) if e.0.starts_with(&format!("{url} is not a pull request's URL"))),
+            matches!(&e, GhError::Unusable(e) if e.0.starts_with(&format!("{url} is not a pull request's URL"))),
             "{e:?}"
         );
     }
@@ -1871,6 +1869,44 @@ fn merge_is_skipped_when_the_base_is_in_head() {
     let merged = c.head(&c.a);
     assert!(c.host.merge_upstream(&c.a, "main").unwrap().is_empty());
     assert_eq!(c.head(&c.a), merged);
+}
+
+#[test]
+fn a_conflicting_pull_request_names_the_files_its_branches_conflict_in() {
+    let c = Clones::new();
+    c.feature_branch();
+    c.commit(&c.a, "lib.py", "feature\n");
+    c.sh(&["git", "-C", &c.a, "push", "--quiet", "origin", "feature"]);
+    c.push_from_b("app.py", "one\ntheirs\n");
+    c.push_from_b("lib.py", "theirs\n");
+    c.sh(&["git", "-C", &c.a, "switch", "--quiet", "main"]);
+    let main = c.head(&c.a);
+    let bin = TempDir::new();
+    fake_gh(&bin.path());
+    let pr = |base: &str| {
+        format!(
+            "{{\"state\": \"OPEN\", \"mergeable\": \"CONFLICTING\", \"statusCheckRollup\": [], \
+             \"baseRefName\": \"{base}\", \"headRefName\": \"feature\"}}"
+        )
+    };
+    put(&bin.join("prints"), &pr("main"));
+    let host = host_with_tools(&bin.path());
+    let files = vec!["app.py".to_string(), "lib.py".to_string()];
+    assert_eq!(host.watched_pr(&c.a, URL).unwrap(), WatchedPr::Open { conflicting: Some(files), checks: vec![] });
+    // Only origin's branches were fetched: the checkout is as it was.
+    assert_eq!((c.head(&c.a), c.sh(&["git", "-C", &c.a, "status", "--porcelain"])), (main, String::new()));
+
+    // GitHub's answer older than origin's branches, which merge cleanly now.
+    put(&bin.join("prints"), &pr("feature"));
+    assert_eq!(host.watched_pr(&c.a, URL).unwrap(), WatchedPr::Open { conflicting: Some(vec![]), checks: vec![] });
+
+    // A base origin lacks: a failure the next look tries again.
+    put(&bin.join("prints"), &pr("gone"));
+    assert!(matches!(host.watched_pr(&c.a, URL), Err(GhError::Failed(_))));
+    // No branch name.
+    put(&bin.join("prints"), "{\"state\": \"OPEN\", \"mergeable\": \"CONFLICTING\", \"statusCheckRollup\": []}");
+    let e = OrchestratorError::from(host.watched_pr(&c.a, URL).unwrap_err());
+    assert!(e.0.ends_with("\"baseRefName\" is missing"), "{e}");
 }
 
 #[test]

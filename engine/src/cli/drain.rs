@@ -23,7 +23,8 @@ use queue::{entry, merge, read_queue, status_word, Entries, Kind, Queued, PR_KEY
 /// Where drain looks for specs when given no DIR, relative to the current directory.
 pub const DRAIN_DIR: &str = ".scratch";
 /// The values of a spec's Status: line that drain acts on. A spec moves from SPEC_READY to SPEC_IN_REVIEW, its pull
-/// request open, to SPEC_DONE, merged; or to SPEC_FOR_HUMAN, for a run that failed, did not succeed, conflicts, or
+/// request open, to SPEC_DONE, merged, or straight to SPEC_DONE for a run that watched it merge (--watch-pr); or to
+/// SPEC_FOR_HUMAN, for a run that failed, did not succeed, conflicts, or
 /// opened no pull request (RunState::nothing_to_publish), which drain leaves only for SPEC_IN_REVIEW, once a succeeded
 /// run's conflict is cleared (refreshed_headers). Drain runs no spec with any other value, or none; a spec with tickets
 /// it may still make SPEC_DONE, as Kind::Ticketed says. A value is the line's first word (queue::status_word), so a
@@ -206,8 +207,9 @@ fn next_startable(queue: &mut [Queued], by_slug: &HashMap<String, usize>, world:
 
 /// Run the spec or ticket as run --spec would with args's flags, and record the run and how it ended in its header.
 ///
-/// Returns None when the run succeeded without conflicts, and the spec is SPEC_IN_REVIEW, or SPEC_FOR_HUMAN for a run
-/// that opened no pull request (SPEC_READY's doc), or gone; or when the spec is found gone before the run starts,
+/// Returns None when the run succeeded without conflicts, and the spec is SPEC_IN_REVIEW, SPEC_DONE (a ticket
+/// TICKET_RESOLVED) for a run that watched its pull request merge, or SPEC_FOR_HUMAN for a run that opened no pull
+/// request (SPEC_READY's doc), or gone; or when the spec is found gone before the run starts,
 /// which it then does not; otherwise the exit status that stops the drain, having
 /// printed why on standard error. A header write to a gone spec is logged instead (Queued::update). Errors: the
 /// run's state cannot be made (new_state), or the spec cannot be written (Stop::Failed); the run was interrupted
@@ -246,10 +248,14 @@ fn drain_one(args: &DrainArgs, world: &Connected, cwd: &str, spec: &mut Queued) 
         Ok(ran) => {
             let status = finish(ran.verdict.as_deref(), &ran.state, &ran.pipeline, world.stdout);
             let pr = ran.state.pr_url.as_ref().filter(|u| !u.is_empty());
-            // In review only through a pull request (SPEC_READY's doc).
-            let in_review = status == 0 && pr.is_some();
-            let mut entries: Entries =
-                vec![(STATUS_KEY, if in_review { SPEC_IN_REVIEW } else { SPEC_FOR_HUMAN }.into())];
+            let mut entries: Entries = match pr {
+                // A watching run succeeds only once its pull request merged and its merge commit built
+                // (Workflow::watch), so what depends on it starts in this drain.
+                Some(pr) if status == 0 && ran.state.watch_pr => merged_header(spec, pr),
+                // In review only through a pull request (SPEC_READY's doc).
+                Some(_) if status == 0 => vec![(STATUS_KEY, SPEC_IN_REVIEW.into())],
+                _ => vec![(STATUS_KEY, SPEC_FOR_HUMAN.into())],
+            };
             if let Some(pr) = pr {
                 entries.push((PR_KEY, pr.clone()));
             }
@@ -589,13 +595,20 @@ fn cleared_conflict(state: &RunState) -> Option<String> {
 /// SPEC_DONE, or a ticket's TICKET_RESOLVED with the pull request's number; SPEC_FOR_HUMAN for CLOSED; none for OPEN.
 fn pull_request_header(item: &Queued, state: &str, url: &str) -> Entries {
     match state {
-        "MERGED" if matches!(item.kind, Kind::Ticket(_)) => {
-            let number = url.trim_end_matches('/').rsplit('/').next().unwrap_or(url);
-            vec![(STATUS_KEY, format!("{TICKET_RESOLVED} (PR #{number} merged)"))]
-        }
-        "MERGED" => vec![(STATUS_KEY, SPEC_DONE.into())],
+        "MERGED" => merged_header(item, url),
         "CLOSED" => vec![(STATUS_KEY, SPEC_FOR_HUMAN.into())],
         _ => vec![],
+    }
+}
+
+/// The header lines to set for a spec or ticket whose pull request at url merged: SPEC_DONE, or a ticket's
+/// TICKET_RESOLVED with the pull request's number.
+fn merged_header(item: &Queued, url: &str) -> Entries {
+    if matches!(item.kind, Kind::Ticket(_)) {
+        let number = url.trim_end_matches('/').rsplit('/').next().unwrap_or(url);
+        vec![(STATUS_KEY, format!("{TICKET_RESOLVED} (PR #{number} merged)"))]
+    } else {
+        vec![(STATUS_KEY, SPEC_DONE.into())]
     }
 }
 

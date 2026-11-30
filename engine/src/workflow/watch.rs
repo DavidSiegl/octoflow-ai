@@ -29,8 +29,8 @@ pub(super) enum Judged {
 impl<'a> Workflow<'a> {
     /// Watch the run's pull request, at pr_url, in phase watch, looking every POLL_SECONDS until judge finds it done
     /// or failed; each stage it passes is saved as RunState::watch and logged, and the heartbeat kept between looks. A
-    /// look that gh fails is logged and taken again at the next poll; one that finds gh missing or logged out fails the
-    /// run, as no later look can succeed until the human sees to it.
+    /// look that gh fails is logged and taken again at the next poll; one that no later look can get past
+    /// (GhError::Unusable: gh missing or logged out, a URL gh cannot be asked about) fails the run.
     ///
     /// Errors: the run fails as judge says, or gh cannot be used; Interrupted at a Ctrl-C during a poll; saving fails.
     pub(super) fn watch(&mut self) -> Outcome<()> {
@@ -71,14 +71,18 @@ impl<'a> Workflow<'a> {
 }
 
 /// What pr, the pull request at url into base, says of a run watching it, now (seconds since the epoch). Open: failed
-/// as it conflicts or a check failed, else waiting on its checks, then on the merge. Merged: failed as a check of the
+/// as it conflicts, naming the files where known, or a check failed, else waiting on its checks, then on the merge. Merged: failed as a check of the
 /// merge commit failed, else waiting on them and, for NO_CHECKS_GRACE_SECONDS after the merge, on the first of them;
 /// done once all passed. Closed unmerged: failed.
 pub(super) fn judge(pr: &WatchedPr, url: &str, base: &str, now: i64) -> Judged {
     match pr {
-        WatchedPr::Open { conflicting: true, .. } => Judged::Failed(format!(
-            "pull request {url} conflicts with {base}; merge {base} into its branch and push, then resume the run"
-        )),
+        WatchedPr::Open { conflicting: Some(files), .. } => {
+            let files = if files.is_empty() { String::new() } else { format!(" in {}", files.join(", ")) };
+            Judged::Failed(format!(
+                "pull request {url} conflicts with {base}{files}; merge {base} into its branch and push, then resume \
+                 the run"
+            ))
+        }
         WatchedPr::Open { checks, .. } => match failed(checks) {
             Some(failed) => Judged::Failed(format!("pull request {url} failed {failed}")),
             None if pending(checks) => Judged::Wait(WatchStage::ChecksPending),

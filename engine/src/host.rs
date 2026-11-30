@@ -40,6 +40,8 @@ pub const DEFAULT_TIMEOUT: u64 = 60;
 pub const MISSING_FILE_STATUS: i32 = 3;
 /// gh's exit status when it is not logged in, and sh's when gh is not installed: no gh call can succeed then.
 pub const GH_UNUSABLE_STATUS: [i32; 2] = [4, 127];
+/// git's exit status for an option it does not know, as merge-tree --write-tree before git 2.38.
+const GIT_USAGE_STATUS: i32 = 129;
 /// Runs a command in a directory: gh, which finds the repository from its working directory and has no -C, and
 /// gitleaks, which reads an `[extend] path` from its working directory.
 pub const IN_DIR: &str = "cd -- \"$1\" && shift && exec \"$@\"";
@@ -219,9 +221,11 @@ pub struct PullRequestMerge {
 /// there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WatchedPr {
-    /// Open. conflicting: GitHub found that it does not merge cleanly into its base; false while GitHub has not
+    /// Open. conflicting: Some once GitHub found that it does not merge cleanly into its base, with the files that
+    /// conflict as git merge-tree finds them from origin's branches, sorted; empty when they cannot be told (a git
+    /// older than 2.38, or origin's branches merging cleanly now). None while it merges cleanly or GitHub has not
     /// worked that out yet. checks: those of its head commit.
-    Open { conflicting: bool, checks: Vec<Check> },
+    Open { conflicting: Option<Vec<String>>, checks: Vec<Check> },
     /// Merged as commit (its full id), at merged_at, in seconds since the epoch. checks: those of commit, empty
     /// while none has reported on it yet.
     Merged { commit: String, merged_at: i64, checks: Vec<Check> },
@@ -252,7 +256,8 @@ pub enum CheckOutcome {
 /// Why a gh command about a pull request failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GhError {
-    /// gh is missing or logged out where the project is, so no gh call can succeed.
+    /// No later try of the call can succeed until the human sees to it: gh is missing or logged out where the project
+    /// is, or what the call is about cannot be asked of gh (an unreachable origin, a URL of another shape).
     Unusable(OrchestratorError),
     /// Any other failure: gh failed, or printed what is not the pull request asked for.
     Failed(OrchestratorError),
@@ -1005,13 +1010,17 @@ pub trait Host {
     }
 
     /// The pull request at url as it stands on its way to merged (WatchedPr), as gh reports it: for an open one, its
-    /// head's checks and whether it conflicts; for a merged one, its merge commit's checks, read with a second gh call.
-    /// Errors: GhError::Unusable when gh is missing or logged out, GhError::Failed when it fails otherwise or prints
-    /// what is not that, as for a merged one whose url is not a pull request's on a GitHub host
-    /// (https://HOST/OWNER/REPO/pull/N).
+    /// head's checks and whether it conflicts, the files that do found by fetching its base and head branches from
+    /// origin into the checkout at cwd; for a merged one, its merge commit's checks, read with a second gh call.
+    /// Errors: GhError::Unusable when gh is missing or logged out, or for a merged one whose url is not a pull
+    /// request's on a GitHub host (https://HOST/OWNER/REPO/pull/N); GhError::Failed when it fails otherwise or prints
+    /// what is not that, or a fetch or git merge-tree fails.
     fn watched_pr(&self, cwd: &str, url: &str) -> Result<WatchedPr, GhError> {
-        let (pr, out) = pr_view(self, cwd, url, "state,mergeable,statusCheckRollup,mergeCommit,mergedAt")?;
-        // As pull_request reads its fields. A merged one's checks are its merge commit's, read below.
+        let fields = "state,mergeable,statusCheckRollup,mergeCommit,mergedAt,baseRefName,headRefName";
+        let (pr, out) = pr_view(self, cwd, url, fields)?;
+        // As pull_request reads its fields. A merged one's checks are its merge commit's, and a conflicting one's
+        // files those its base and head branches, set here, conflict in; both read below.
+        let mut branches = None;
         let parsed = (|| {
             let Some(state) = subscript(&pr, "state")?.as_str() else { return Ok(None) };
             match state {
@@ -1020,7 +1029,11 @@ pub trait Host {
                     let known = ["MERGEABLE", "CONFLICTING", "UNKNOWN"];
                     let Some(mergeable) = mergeable.filter(|m| known.contains(m)) else { return Ok(None) };
                     let checks = checks(subscript(&pr, "statusCheckRollup")?)?;
-                    Ok(Some(WatchedPr::Open { conflicting: mergeable == "CONFLICTING", checks }))
+                    if mergeable == "CONFLICTING" {
+                        branches = Some((branch_name(&pr, "baseRefName")?, branch_name(&pr, "headRefName")?));
+                    }
+                    let conflicting = branches.is_some().then(Vec::new);
+                    Ok(Some(WatchedPr::Open { conflicting, checks }))
                 }
                 "MERGED" => {
                     let commit = subscript(subscript(&pr, "mergeCommit")?, "oid")?;
@@ -1034,8 +1047,12 @@ pub trait Host {
             }
         })();
         let mut watched = pr_fields(url, &out, parsed)?;
-        if let WatchedPr::Merged { commit, checks, .. } = &mut watched {
-            *checks = commit_checks(self, cwd, url, commit)?;
+        match (&mut watched, branches) {
+            (WatchedPr::Merged { commit, checks, .. }, _) => *checks = commit_checks(self, cwd, url, commit)?,
+            (WatchedPr::Open { conflicting: Some(files), .. }, Some((base, head))) => {
+                *files = conflicting_files(self, cwd, base, head)?;
+            }
+            _ => {}
         }
         Ok(watched)
     }
@@ -1565,6 +1582,28 @@ fn gh_json<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str], what: &str) -> 
     }
 }
 
+/// The files that conflict when origin's head branch is merged into its base, fetched into the checkout at cwd, as git
+/// merge-tree finds them without touching the working tree, sorted; empty when they merge cleanly, or when git is too
+/// old (before 2.38) to have merge-tree --write-tree. Errors: GhError::Failed when a fetch or git merge-tree fails
+/// otherwise.
+fn conflicting_files<H: Host + ?Sized>(host: &H, cwd: &str, base: &str, head: &str) -> Result<Vec<String>, GhError> {
+    let (base, head) =
+        (host.fetch(cwd, base).map_err(GhError::Failed)?, host.fetch(cwd, head).map_err(GhError::Failed)?);
+    let args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", &base, &head];
+    let proc = host.git_run(cwd, &args, DEFAULT_TIMEOUT).map_err(GhError::Failed)?;
+    match proc.status {
+        0 | GIT_USAGE_STATUS => Ok(vec![]),
+        // The merged tree's id, then each conflicting file.
+        1 => {
+            let mut files: Vec<String> = nul_separated(proc.stdout.as_bytes()).into_iter().skip(1).collect();
+            files.sort();
+            files.dedup();
+            Ok(files)
+        }
+        _ => checked(host, &git_argv(cwd, &args), proc).map(|_| vec![]).map_err(GhError::Failed),
+    }
+}
+
 /// The GraphQL query commit_checks sends: the check runs and statuses of commit $oid of $owner/$repo, each node in
 /// the shape gh pr view gives a pull request's statusCheckRollup, so that checks reads both. The first 100 only, as
 /// GitHub pages the rest; a merge commit with more is judged by those.
@@ -1575,11 +1614,11 @@ const COMMIT_CHECKS_QUERY: &str = "query($owner: String!, $repo: String!, $oid: 
      ... on StatusContext { context state targetUrl } } } } } } } }";
 
 /// The check runs and statuses on commit, the merge commit of the pull request at url, as GitHub's GraphQL API gives
-/// them through gh; empty while none has reported. Errors: as gh_json's, and GhError::Failed for a url that is not
-/// https://HOST/OWNER/REPO/pull/N or a reply that is not the commit's checks.
+/// them through gh; empty while none has reported. Errors: as gh_json's, GhError::Unusable for a url that is not
+/// https://HOST/OWNER/REPO/pull/N, and GhError::Failed for a reply that is not the commit's checks.
 fn commit_checks<H: Host + ?Sized>(host: &H, cwd: &str, url: &str, commit: &str) -> Result<Vec<Check>, GhError> {
     let Some((gh_host, owner, repo)) = pr_repo(url) else {
-        return Err(GhError::Failed(OrchestratorError(format!(
+        return Err(GhError::Unusable(OrchestratorError(format!(
             "{url} is not a pull request's URL, https://HOST/OWNER/REPO/pull/N, so the checks of its merge commit \
              cannot be asked for"
         ))));
@@ -1679,6 +1718,11 @@ fn pr_fields<T>(url: &str, out: &str, parsed: Result<Option<T>, String>) -> Resu
         )))),
         Err(why) => Err(GhError::Failed(OrchestratorError(format!("gh pr view {url} printed {printed}: {why}")))),
     }
+}
+
+/// The branch name at key of pr, a JSON object. Errors: as subscript's, and a value that is no name.
+fn branch_name<'a>(pr: &'a Value, key: &str) -> Result<&'a str, String> {
+    subscript(pr, key)?.as_str().filter(|name| !name.is_empty()).ok_or_else(|| format!("{key:?} is no branch name"))
 }
 
 /// The entry key of value, a JSON object. Errors: an object without key, naming it, or a value that is no object,

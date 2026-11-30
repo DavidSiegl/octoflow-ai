@@ -20,7 +20,7 @@ fn check(name: &str, outcome: CheckOutcome) -> Check {
 }
 
 fn open(outcome: CheckOutcome) -> WatchedPr {
-    WatchedPr::Open { conflicting: false, checks: vec![check("build", outcome)] }
+    WatchedPr::Open { conflicting: None, checks: vec![check("build", outcome)] }
 }
 
 /// Merged at merged_at, its merge commit's one check build at outcome, or with none.
@@ -113,13 +113,16 @@ fn a_failing_check_fails_the_run_naming_it() {
 }
 
 #[test]
-fn a_conflict_fails_the_run_naming_the_base() {
-    let f = watching(vec![Ok(WatchedPr::Open { conflicting: true, checks: vec![] })]);
+fn a_conflict_fails_the_run_naming_the_base_and_the_files() {
+    let files = vec!["a.rs".to_string(), "b.rs".to_string()];
+    let f = watching(vec![Ok(WatchedPr::Open { conflicting: Some(files), checks: vec![] })]);
     let (message, _) = failed_watch(&f);
-    assert_eq!(
-        message,
-        format!("pull request {URL} conflicts with main; merge main into its branch and push, then resume the run")
-    );
+    let fix = "merge main into its branch and push, then resume the run";
+    assert_eq!(message, format!("pull request {URL} conflicts with main in a.rs, b.rs; {fix}"));
+    // Files git could not tell.
+    let f = watching(vec![Ok(WatchedPr::Open { conflicting: Some(vec![]), checks: vec![] })]);
+    let (message, _) = failed_watch(&f);
+    assert_eq!(message, format!("pull request {URL} conflicts with main; {fix}"));
 }
 
 #[test]
@@ -240,7 +243,7 @@ fn a_failure_outweighs_checks_still_running_and_each_failed_one_is_named() {
         check("build", Passed),
     ];
     assert_eq!(
-        judged(WatchedPr::Open { conflicting: false, checks }, 0),
+        judged(WatchedPr::Open { conflicting: None, checks }, 0),
         Judged::Failed(format!("pull request {URL} failed checks test (https://ci/test), sonar"))
     );
 }
@@ -248,7 +251,7 @@ fn a_failure_outweighs_checks_still_running_and_each_failed_one_is_named() {
 #[test]
 fn an_open_pull_request_with_no_check_waits_for_the_merge() {
     assert_eq!(
-        judged(WatchedPr::Open { conflicting: false, checks: vec![] }, 0),
+        judged(WatchedPr::Open { conflicting: None, checks: vec![] }, 0),
         Judged::Wait(WatchStage::AwaitingMerge)
     );
 }

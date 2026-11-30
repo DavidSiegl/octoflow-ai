@@ -88,8 +88,9 @@ describe("progress", () => {
     expect(states(record({ pull_request: false })).map(([label]) => label)).toEqual(["spec", "build", "quality", "review"]);
   });
 
-  it("marks every stage done once the run is", () => {
+  it("marks every stage done once the run is, or watches its pull request", () => {
     expect(states(record({ phase: "done" })).every(([, state]) => state === "done")).toBe(true);
+    expect(states(record({ phase: "watch" })).every(([, state]) => state === "done")).toBe(true);
   });
 
   it("marks a failed run's stage failed", () => {
