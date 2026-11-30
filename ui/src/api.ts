@@ -690,8 +690,8 @@ export class Api {
   /** Stop run, a running "acp" run of project, as stopRuns stops each run, and no other. Resolves, once it is released
    * or has failed, to the run with its error, or to null when it was no longer running, having ended before it was
    * told. Rejects with the server's error message: status 403 for a run id that is not a plain name, 404 for no such
-   * run, 409 for a run in herdr, which is stopped in its pane, or one whose state cannot be read, and 502 for a project it cannot reach or whose runs
-   * cannot be read. */
+   * run, 409 for a run in herdr, which is stopped in its pane, or one whose state cannot be read, and 502 for a
+   * project it cannot reach or whose runs cannot be read. */
   async stopRun(project: Project, run: string): Promise<StoppedRun | null> {
     const stopped = await this.sweep<StoppedRun>("/stop", project, { dry_run: false }, { run });
     return stopped.find((stoppedRun) => stoppedRun.run === run) ?? null;

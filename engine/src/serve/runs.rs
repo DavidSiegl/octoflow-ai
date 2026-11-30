@@ -420,8 +420,8 @@ impl ProjectRuns {
     /// resume of a run finds it taken up, and is refused.
     ///
     /// Errors: Refused for a run id that is not a plain name; Missing for no such run; Conflict for a run that is not
-    /// the app's, whose state cannot be read, or not resumable, saying why; Failed for runs that cannot be read, leftover agents that cannot be
-    /// ended, and start_detached's.
+    /// the app's, whose state cannot be read, or not resumable, saying why; Failed for runs that cannot be read,
+    /// leftover agents that cannot be ended, and start_detached's.
     pub fn resume(
         &self,
         program: &str,

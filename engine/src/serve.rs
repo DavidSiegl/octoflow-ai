@@ -243,11 +243,11 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 ///   are running, which "Stop all" would stop, changing nothing; with {"dry_run": false}, stops each of them through
 ///   its socket and waits for it to be released as interrupted (ProjectRuns::stop). With run, only run ID, as the
 ///   app's Stop of one run: 403 for a run id that is not a plain name, 404 for no such run, 409 for a run in herdr or
-///   one whose state.json reads only in part, and {"runs": []} for one no longer running. A run in herdr is never stopped. Answers {"runs": [{"run", "error"},
-///   ...]}, in run id order, error null for a run stopped (with a dry run: for every run), else why it could not be:
-///   its socket refused, or it still ran a minute after it was told. A run that fails does not stop the others. 400
-///   for a body of another shape and 413 as for /agent/input, both before the project is reached; 502 for a project
-///   that cannot be reached or whose runs cannot be read.
+///   one whose state.json reads only in part, and {"runs": []} for one no longer running. A run in herdr is never
+///   stopped. Answers {"runs": [{"run", "error"}, ...]}, in run id order, error null for a run stopped (with a dry
+///   run: for every run), else why it could not be: its socket refused, or it still ran a minute after it was told.
+///   A run that fails does not stop the others. 400 for a body of another shape and 413 as for /agent/input, both
+///   before the project is reached; 502 for a project that cannot be reached or whose runs cannot be read.
 /// - /close-choice: {"choice"}, what the app does with its running runs when its window closes (CloseChoice): "ask",
 ///   "keep" or "stop". 500 when it cannot be read.
 /// - POST /close-choice: saves the JSON body's {"choice": "ask" | "keep" | "stop"} and answers {"choice"}; 400 for a
