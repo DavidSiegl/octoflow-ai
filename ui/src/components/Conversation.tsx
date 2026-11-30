@@ -351,7 +351,8 @@ function defined(call: AcpToolCall): Partial<AcpToolCall> {
 }
 
 /** Why the run waits on the human's message to the agent, from the session's events: the last `waiting` that no
- * `prompt` or `exited` followed; null when it does not wait. */
+ * `prompt` or `exited` followed; null when it does not wait. The server tells a run record's asks the same way
+ * (`asks` in engine/src/acp/journal.rs): the two must agree. */
 function pendingWait(events: AgentEvent[]): string | null {
   let why: string | null = null;
   for (const e of events) {

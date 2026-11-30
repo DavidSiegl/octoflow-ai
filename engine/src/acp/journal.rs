@@ -24,6 +24,7 @@ use std::io::Write;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::error::OrchestratorError;
@@ -70,6 +71,62 @@ pub fn replay(text: &str, after: u64) -> Result<Replay, Option<u64>> {
         }
     }
     Ok(Replay { session_start, events })
+}
+
+/// What a role's agent asks of the human now, as its journal's current session says (asks).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Asks {
+    /// Each permission the agent asked for that is still unanswered, oldest first.
+    pub permissions: Vec<OpenPermission>,
+    /// Why the run waits on the human's message to the agent (the `waiting` line's `why`, crate::agents::Waiting::name);
+    /// None when it does not.
+    pub waiting: Option<String>,
+}
+
+impl Asks {
+    /// Whether the agent asks nothing.
+    pub fn is_empty(&self) -> bool {
+        self.permissions.is_empty() && self.waiting.is_none()
+    }
+}
+
+/// A permission request of a journal's `permission` line that no line has ended yet.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OpenPermission {
+    /// Its number, the line's `request`, which an answer names.
+    pub request: u64,
+    /// The title of the tool call it asks to run, its `toolCall`'s; None when the agent gave none.
+    pub title: Option<String>,
+    /// The options to answer it with, verbatim from ACP as the journal saved them (each an object with at least
+    /// `optionId` and `name`); empty when the line has none.
+    pub options: Vec<Value>,
+}
+
+/// What the agent of the journal whose text is text asks of the human now, from its current session (replay's): each
+/// `permission` with no `answered` of its `request` after it (by the human or by a stop) and no `exited` since; and the
+/// last `waiting` that no `prompt` or `exited` followed. A new `session` line ends what the session before asked, as
+/// the agent it was asked by is gone. A line that does not read is passed over, as replay passes over it. The app's
+/// conversation tells the wait the same way (pendingWait, ui/src/components/Conversation.tsx): the two must agree.
+/// Errors: as replay's, the journal's version when it is not PROTOCOL.
+pub fn asks(text: &str) -> Result<Asks, Option<u64>> {
+    let mut asks = Asks::default();
+    for event in replay(text, 0)?.events {
+        let request = event.get("request").and_then(Value::as_u64);
+        match event.get("kind").and_then(Value::as_str) {
+            Some("permission") => {
+                let Some(request) = request else { continue };
+                let title = event.pointer("/toolCall/title").and_then(Value::as_str).map(String::from);
+                let options = event.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
+                asks.permissions.push(OpenPermission { request, title, options });
+            }
+            Some("answered") => asks.permissions.retain(|p| Some(p.request) != request),
+            Some("waiting") => asks.waiting = event.get("why").and_then(Value::as_str).map(String::from),
+            Some("prompt") => asks.waiting = None,
+            Some("exited") => asks = Asks::default(),
+            _ => {}
+        }
+    }
+    Ok(asks)
 }
 
 /// The text of the journal at path, each byte that is not UTF-8 replaced; empty when there is no such file. Errors:
@@ -303,6 +360,98 @@ mod tests {
 
         assert_eq!(waited_seconds_in(&text, 100, 200), 5);
         assert_eq!(waited_seconds_in("", 100, 200), 0);
+    }
+
+    /// The permission line of request, asking to run a tool titled title with the options allow and deny.
+    fn asked(request: u64, title: &str) -> Value {
+        json!({"request": request, "toolCall": {"toolCallId": "t", "title": title}, "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+        ]})
+    }
+
+    /// The requests of the permissions asks gives for text.
+    fn open_requests(text: &str) -> Vec<u64> {
+        asks(text).unwrap().permissions.iter().map(|p| p.request).collect()
+    }
+
+    #[test]
+    fn an_unanswered_permission_is_asked_with_its_title_and_options() {
+        let text = journal(&[
+            (100, "session", json!({"session": "s", "harness": "claude", "resumed": false})),
+            (110, "permission", asked(1, "rm -rf build")),
+        ]);
+
+        let asks = asks(&text).unwrap();
+
+        assert_eq!(asks.waiting, None);
+        assert_eq!(asks.permissions.len(), 1);
+        let open = &asks.permissions[0];
+        assert_eq!((open.request, open.title.as_deref()), (1, Some("rm -rf build")));
+        let ids: Vec<_> = open.options.iter().map(|o| (o["optionId"].as_str(), o["name"].as_str())).collect();
+        assert_eq!(ids, [(Some("allow"), Some("Allow")), (Some("deny"), Some("Deny"))]);
+    }
+
+    #[test]
+    fn a_permission_answered_by_the_human_or_by_a_stop_is_no_longer_asked() {
+        let by = |by: &str| {
+            journal(&[
+                (110, "permission", asked(1, "ls")),
+                (120, "answered", json!({"request": 1, "option": "allow", "by": by})),
+            ])
+        };
+
+        assert_eq!(open_requests(&by("human")), [0u64; 0]);
+        assert_eq!(open_requests(&by("stop")), [0u64; 0]);
+    }
+
+    #[test]
+    fn a_permission_of_an_agent_that_exited_or_of_a_session_before_is_no_longer_asked() {
+        let exited = journal(&[(110, "permission", asked(1, "ls")), (120, "exited", json!({"error": "gone"}))]);
+        let new_session = journal(&[
+            (110, "permission", asked(1, "ls")),
+            (120, "session", json!({"session": "t", "harness": "claude", "resumed": true})),
+        ]);
+
+        assert_eq!(asks(&exited).unwrap(), Asks::default());
+        assert_eq!(asks(&new_session).unwrap(), Asks::default());
+    }
+
+    #[test]
+    fn open_permissions_are_asked_oldest_first() {
+        let text = journal(&[
+            (110, "permission", asked(1, "ls")),
+            (120, "permission", asked(2, "cat")),
+            (130, "permission", asked(3, "rm")),
+            (140, "answered", json!({"request": 2, "option": "deny", "by": "human"})),
+        ]);
+
+        assert_eq!(open_requests(&text), [1, 3]);
+    }
+
+    #[test]
+    fn a_wait_lasts_until_a_prompt_or_the_agent_s_exit() {
+        let waits =
+            journal(&[(110, "turn_end", json!({"stopReason": "end_turn"})), (111, "waiting", json!({"why": "idle"}))]);
+        let prompted = journal(&[
+            (111, "waiting", json!({"why": "idle"})),
+            (120, "prompt", json!({"text": "go on", "from": "human"})),
+        ]);
+        let exited = journal(&[(111, "waiting", json!({"why": "interview"})), (120, "exited", json!({}))]);
+
+        assert_eq!(asks(&waits).unwrap().waiting.as_deref(), Some("idle"));
+        assert_eq!(asks(&prompted).unwrap(), Asks::default());
+        assert_eq!(asks(&exited).unwrap(), Asks::default());
+    }
+
+    #[test]
+    fn a_last_line_a_crash_cut_short_is_passed_over_and_another_version_refused() {
+        let mut text = journal(&[(110, "permission", asked(1, "ls"))]);
+        text.push_str("{\"seq\": 2, \"at\": \"2026-11-30T00:00:00Z\", \"kind\": \"answ");
+
+        assert_eq!(open_requests(&text), [1]);
+        assert_eq!(asks(""), Ok(Asks::default()));
+        assert_eq!(asks("{\"journal\": 2}\n"), Err(Some(2)));
     }
 
     #[test]

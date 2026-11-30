@@ -15,7 +15,7 @@ use crate::acp::LeftoverGroups;
 use crate::agents::{EitherBackend, RunPlaces};
 use crate::cli::close::{close_all, stop_all, RunClosed, RunStopped};
 use crate::cli::forget::{forget_all, RunForgotten};
-use crate::cli::listing::{run_record, RunRecord, Settled};
+use crate::cli::listing::{run_record, RoleAsks, RunRecord, Settled};
 use crate::cli::resume_check::resumable;
 use crate::cli::sweep::{Sweep, Sweeper};
 use crate::cli::START_LOG;
@@ -27,9 +27,9 @@ use crate::interrupt::Interrupt;
 use crate::json::{object, Object};
 use crate::local_gate::SetUpFile;
 use crate::paths::file_name;
-use crate::runs::{local_host, pid_alive, ThisMachine};
+use crate::runs::{local_host, pid_alive, Health, ThisMachine};
 use crate::serve::FINISHED_RUN_WRITES;
-use crate::state::{run_dir, SavedRun};
+use crate::state::{run_dir, Backend, SavedRun};
 use serde_json::Value;
 
 /// Why serve did not give what a client asked of a run: the variants say which.
@@ -184,8 +184,8 @@ impl ProjectRuns {
         &self.cwd
     }
 
-    /// Each run's record, as `list --json` prints them (run_record, this machine being the one serve runs on), of the
-    /// runs whose state.json stays inside their run directory, and that inside the runs directory
+    /// Each run's record, as `list --json` prints them (run_record, this machine being the one serve runs on) with
+    /// what its agents ask (RunRecord::asks, which ProjectRuns::asks gives), of the runs whose state.json stays inside their run directory, and that inside the runs directory
     /// (Host::run_states_inside): another is no run to serve. Errors: the runs cannot be read.
     pub fn records(&self) -> Result<Vec<RunRecord>, OrchestratorError> {
         let here = local_host();
@@ -200,7 +200,25 @@ impl ProjectRuns {
 
     /// run's record, as records gives it, judged from machine, this one.
     fn record(&self, run: &SavedRun, machine: ThisMachine) -> RunRecord {
-        run_record(run, machine, &self.target)
+        let mut record = run_record(run, machine, &self.target);
+        record.asks = Some(self.asks(&record));
+        record
+    }
+
+    /// What the agents of record's run ask of the human now, as their journals say (crate::acp::asks), for a running
+    /// "acp" run; [] for any other, whose journals, if it has them, no agent waits on. A role whose journal is missing,
+    /// cannot be read or is from another version of octoflow gets no entry, as does one that asks nothing: a run's
+    /// record is still listed when one of its journals cannot be told, which the agent's conversation reports itself.
+    fn asks(&self, record: &RunRecord) -> Vec<RoleAsks> {
+        if record.backend != Backend::Acp || !matches!(record.health, Some(Health::Running(_))) {
+            return vec![];
+        }
+        let role_asks = |role: &str| {
+            let text = self.read(&record.id, &acp::journal_name(role)).ok()??;
+            let asks = acp::asks(&text).ok().filter(|asks| !asks.is_empty())?;
+            Some(RoleAsks { role: role.to_string(), asks })
+        };
+        record.agents.iter().filter_map(|agent| role_asks(&agent.role)).collect()
     }
 
     /// The run's files, oldest first, as a JSON list of {"name", "mtime", "size"}, mtime in seconds since the epoch and

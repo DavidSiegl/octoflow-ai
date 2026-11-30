@@ -167,6 +167,9 @@ export interface RunRecord {
   /** detail: a blocked run's question, an interview's role, a stale run's resume command; null when the run saved
    * none, and for a stale "acp" run, which the app resumes (Api.resumeRun). */
   waiting: { reason: "blocked" | "interview" | "stale"; detail: string | null } | null;
+  /** What the agents of a running "acp" run ask of the human now, one entry per role that asks something, in the
+   * order of agents; [] for every other run. Absent from a server before 0.109.0, and from `octoflow list --json`. */
+  asks?: RoleAsks[];
   verdict: string | null;
   /** Each verdict a verdict step gave, in the order given; absent from a server before 0.58.0. */
   verdicts?: StepVerdict[];
@@ -184,6 +187,16 @@ export interface RunRecord {
    * with a failure, or a done one whose orchestrator stopped before releasing it. An "acp" run is resumed with
    * Api.resumeRun; absent from a server before 0.93.3. */
   resumable?: boolean;
+}
+
+/** What one role's agent of a running "acp" run asks of the human (RunRecord.asks): each permission it asked for
+ * that is unanswered, oldest first, with the title of the tool it asks to run (null when the agent gave none) and the
+ * options to answer it with (Api.answerPermission); and why it waits on the human's message (a WAITING_FOR key of
+ * Conversation.tsx, Api.messageAgent), null when it does not. */
+export interface RoleAsks {
+  role: string;
+  permissions: { request: number; title: string | null; options: AcpPermissionOption[] }[];
+  waiting: string | null;
 }
 
 /** A file in a run directory; mtime is in seconds since the epoch, size in bytes. */
