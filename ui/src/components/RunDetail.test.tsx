@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
-import type { Api, RunRecord } from "../api";
+import { Api, type RunRecord } from "../api";
+import { CONNECTION } from "../test/fakes";
 import { RunDetail } from "./RunDetail";
 
 // How many times each costly part of the run detail rendered: the handoff file's Markdown, the agent's conversation
@@ -186,5 +187,72 @@ describe("the run detail", () => {
 
     shown({ ...nothing, nothing_to_publish: false });
     expect(screen.queryByText(/^No pull request:/)).not.toBeInTheDocument();
+  });
+
+  describe("Stop", () => {
+    /** The detail of r, its Api's server answering POST /stop as answer does, and every other request with an empty
+     * answer. Gives each /stop request's URL and body, and the detail's unmount. */
+    function shownWithStop(r: RunRecord, answer: () => Promise<Response>) {
+      const asked: { url: URL; body: unknown }[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          const at = new URL(url);
+          if (at.pathname !== "/stop") return new Response(JSON.stringify({ events: [], text: "" }));
+          asked.push({ url: at, body: JSON.parse(String(init?.body)) });
+          return answer();
+        }),
+      );
+      const api = new Api(CONNECTION);
+      const { unmount } = render(<RunDetail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: r, receivedAt: NOW, files: [] }} />);
+      return { asked, unmount };
+    }
+    const json = (status: number, body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status }));
+
+    it("shows only for a running acp run", () => {
+      const shown = (r: RunRecord) => {
+        const { unmount } = shownWithStop(r, () => json(200, { runs: [] }));
+        const stop = screen.queryByRole("button", { name: "Stop" });
+        unmount();
+        return stop !== null;
+      };
+      expect(shown(record())).toBe(true);
+      expect(shown({ ...record(), backend: "herdr" })).toBe(false);
+      expect(shown({ ...record(), health: "stale", resumable: true })).toBe(false);
+      expect(shown({ ...record(), health: null, phase: "done", verdict: "APPROVE" })).toBe(false);
+    });
+
+    it("stops the run alone, saying Stopping… until the server answers", async () => {
+      let answered: (r: Response) => void = () => {};
+      const { asked } = shownWithStop(record(), () => new Promise((resolve) => (answered = resolve)));
+      fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+      expect(screen.getByRole("button", { name: "Stopping…" })).toBeDisabled();
+      await waitFor(() => expect(asked).toHaveLength(1));
+      const sent = asked.map(({ url, body }) => [url.searchParams.get("cwd"), url.searchParams.get("run"), body]);
+      expect(sent).toEqual([["/home/me/proj", record().id, { dry_run: false }]]);
+      await act(async () => answered(new Response(JSON.stringify({ runs: [{ run: record().id, error: null }] }))));
+      expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+      expect(document.querySelector(".stop .problem")).toBeNull();
+    });
+
+    it("says why a stop failed, and can be clicked again", async () => {
+      const answers = [
+        () => json(200, { runs: [{ run: record().id, error: "it still ran a minute after it was told" }] }),
+        () => json(409, { error: "run x runs in herdr; stop it in its pane" }),
+        () => json(200, { runs: [] }),
+      ];
+      const { asked } = shownWithStop(record(), () => (answers.shift() ?? (() => json(500, { error: "asked too often" })))());
+      const click = async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+        await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled());
+      };
+      await click();
+      expect(document.querySelector(".stop .problem")).toHaveTextContent("it still ran a minute after it was told");
+      await click();
+      expect(document.querySelector(".stop .problem")).toHaveTextContent("run x runs in herdr; stop it in its pane");
+      await click();
+      expect(document.querySelector(".stop .problem")).toBeNull();
+      expect(asked).toHaveLength(3);
+    });
   });
 });

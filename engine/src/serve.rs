@@ -239,13 +239,15 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 ///   or "failed"; detail why, for "waiting for prune", "skipped" and "failed", else empty. A run that fails does not
 ///   stop the others. 400 for a body of another shape or a run id that is not a plain name, and 413 as for
 ///   /agent/input, both before the project is reached; 502 for a project whose runs cannot be read.
-/// - POST /stop?cwd=DIR: with the JSON body {"dry_run": true}, says which of the project's desktop app runs are
-///   running, which "Stop all" would stop, changing nothing; with {"dry_run": false}, stops each of them through its
-///   socket and waits for it to be released as interrupted (ProjectRuns::stop_all). A run in herdr is never stopped.
-///   Answers {"runs": [{"run", "error"}, ...]}, in run id order, error null for a run stopped (with a dry run: for
-///   every run), else why it could not be: its socket refused, or it still ran a minute after it was told. A run that
-///   fails does not stop the others. 400 for a body of another shape and 413 as for /agent/input, both before the
-///   project is reached; 502 for a project that cannot be reached or whose runs cannot be read.
+/// - POST /stop?cwd=DIR[&run=ID]: with the JSON body {"dry_run": true}, says which of the project's desktop app runs
+///   are running, which "Stop all" would stop, changing nothing; with {"dry_run": false}, stops each of them through
+///   its socket and waits for it to be released as interrupted (ProjectRuns::stop). With run, only run ID, as the
+///   app's Stop of one run: 403 for a run id that is not a plain name, 404 for no such run, 409 for a run in herdr,
+///   and {"runs": []} for one no longer running. A run in herdr is never stopped. Answers {"runs": [{"run", "error"},
+///   ...]}, in run id order, error null for a run stopped (with a dry run: for every run), else why it could not be:
+///   its socket refused, or it still ran a minute after it was told. A run that fails does not stop the others. 400
+///   for a body of another shape and 413 as for /agent/input, both before the project is reached; 502 for a project
+///   that cannot be reached or whose runs cannot be read.
 /// - /close-choice: {"choice"}, what the app does with its running runs when its window closes (CloseChoice): "ask",
 ///   "keep" or "stop". 500 when it cannot be read.
 /// - POST /close-choice: saves the JSON body's {"choice": "ask" | "keep" | "stop"} and answers {"choice"}; 400 for a
@@ -704,9 +706,9 @@ impl Endpoints {
                 let sweep = listed.as_deref().map_or(Sweep::DryRun, Sweep::Given);
                 project.forget_all(sweep, stopping)
             }),
-            Route::Stop => {
-                self.sweep(query, body, stop_dry_run, |project, dry_run, stopping| project.stop_all(dry_run, stopping))
-            }
+            Route::Stop => self.sweep(query, body, stop_dry_run, |project, dry_run, stopping| {
+                project.stop(query.get("run").map(String::as_str), dry_run, stopping)
+            }),
             Route::SaveCloseChoice => self.save_close_choice(body),
             Route::WorkflowCheck => body.map_or_else(|answer| answer, |body| workflows::check(&body)),
             Route::WorkflowSave => body.map_or_else(|answer| answer, |body| workflows::save(&self.config, &body)),
@@ -896,18 +898,18 @@ impl Endpoints {
 
     /// The answer to a POST of one of the endpoints that sweep through the project's runs, /close, /forget and /stop,
     /// with the query's parameters and body: the body checked by asked (a 400 Answer for a bad one) before the project
-    /// is reached, then {"runs": [...]}, each run as sweep gives it, or 502 with the error sweep gives, as when the
-    /// project's runs cannot be read. stopping, given to sweep, is raised when the server stops.
+    /// is reached, then {"runs": [...]}, each run as sweep gives it, or the error sweep gives answered as read_failure
+    /// says, as 502 when the project's runs cannot be read. stopping, given to sweep, is raised when the server stops.
     ///
     /// serve sweeps in its own process, by the sweeps `close --all` and `forget --all` run (ProjectRuns), rather than
     /// by starting its program as `close --all`, as POST /run starts `run`: the sweep's outcomes come back as values,
     /// with no output format of the CLI's to keep for serve to parse, and a sweep needs no pane for a human to watch.
-    fn sweep<Asked, Run: Serialize>(
+    fn sweep<Asked, Run: Serialize, Failure: Into<RunReadError>>(
         &self,
         query: &HashMap<String, String>,
         body: Result<Vec<u8>, Answer>,
         asked: fn(&[u8]) -> Result<Asked, Answer>,
-        sweep: impl FnOnce(&ProjectRuns, Asked, &Interrupt) -> Result<Vec<Run>, OrchestratorError>,
+        sweep: impl FnOnce(&ProjectRuns, Asked, &Interrupt) -> Result<Vec<Run>, Failure>,
     ) -> Answer {
         let asked = match body.and_then(|body| asked(&body)) {
             Ok(asked) => asked,
@@ -915,7 +917,7 @@ impl Endpoints {
         };
         let swept = self
             .project_of(query, &["cwd"])
-            .and_then(|project| sweep(&project, asked, &self.stopping).map_err(|e| (502, error(&e.0))));
+            .and_then(|project| sweep(&project, asked, &self.stopping).map_err(|e| read_failure(e.into())));
         match swept {
             Ok(runs) => (200, serde_json::json!({ "runs": runs })),
             Err(answer) => answer,

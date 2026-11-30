@@ -189,8 +189,9 @@ first time when a browser downloaded it, as it does the binary.
   the run waits on you. Beside the map, or below it in a window narrower than about 1100 px, are what runs now and
   the run's turns, newest first; above it, the run's pull request as `#N`, which a click opens. Under the map, the files
   in the run's directory written for you, the newest or the one you pick shown, Markdown rendered, updated as they are
-  written; the orchestrator's own files (journals, run.log and the like) are listed apart, folded, as plain text. A run
-  that stopped, failed or lost its orchestrator has a Resume button, which continues each agent's saved session.
+  written; the orchestrator's own files (journals, run.log and the like) are listed apart, folded, as plain text. A
+  running run has a Stop button, which stops it as Ctrl-C stops a CLI run, without asking. A run that stopped, failed
+  or lost its orchestrator has a Resume button, which continues each agent's saved session.
 - **Agents:** a tab for each role the run has started, showing its agent's conversation: what it says, its thoughts
   (collapsed), its tool calls, and its permission requests, each answered with a button. While the run waits on you
   (the interview, a blocked report's question) the tab has a box for your message. A run the app started in herdr

@@ -400,7 +400,7 @@ export interface WorkflowCheck {
   placeholders: string[];
 }
 
-/** A running "acp" run that Stop all stopped, or with a preview would stop: error null once it is stopped (and in a
+/** A running "acp" run that Stop all or the run's own Stop stopped, or with a preview would stop: error null once it is stopped (and in a
  * preview), else why it could not be, as when it was still running a minute after it was told. */
 export interface StoppedRun {
   run: string;
@@ -687,6 +687,16 @@ export class Api {
     return this.sweep("/stop", project, { dry_run: false });
   }
 
+  /** Stop run, a running "acp" run of project, as stopRuns stops each run, and no other. Resolves, once it is released
+   * or has failed, to the run with its error, or to null when it was no longer running, having ended before it was
+   * told. Rejects with the server's error message: status 403 for a run id that is not a plain name, 404 for no such
+   * run, 409 for a run in herdr, which is stopped in its pane, and 502 for a project it cannot reach or whose runs
+   * cannot be read. */
+  async stopRun(project: Project, run: string): Promise<StoppedRun | null> {
+    const stopped = await this.sweep<StoppedRun>("/stop", project, { dry_run: false }, { run });
+    return stopped[0] ?? null;
+  }
+
   /** The choice saved for closing the window with runs running. Rejects with the server's error when it cannot be
    * read. */
   async closeChoice(): Promise<CloseChoice> {
@@ -703,10 +713,15 @@ export class Api {
     await this.post("/close-choice", { choice });
   }
 
-  /** The runs of a POST of body to path, /close, /forget or /stop, for the project, as the methods that sweep through
-   * it resolve to them. */
-  private async sweep<Run>(path: "/close" | "/forget" | "/stop", project: Project, body: unknown): Promise<Run[]> {
-    const answer = (await this.json(this.url(path, project, {}), {
+  /** The runs of a POST of body to path, /close, /forget or /stop, for the project, with the query's params beside
+   * cwd, as the methods that sweep through it resolve to them. */
+  private async sweep<Run>(
+    path: "/close" | "/forget" | "/stop",
+    project: Project,
+    body: unknown,
+    params: Record<string, string> = {},
+  ): Promise<Run[]> {
+    const answer = (await this.json(this.url(path, project, params), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

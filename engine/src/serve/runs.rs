@@ -13,7 +13,7 @@ use super::Reached;
 use crate::acp;
 use crate::acp::LeftoverGroups;
 use crate::agents::{EitherBackend, RunPlaces};
-use crate::cli::close::{close_all, stop_all, RunClosed, RunStopped};
+use crate::cli::close::{close_all, stop_running, RunClosed, RunStopped};
 use crate::cli::forget::{forget_all, RunForgotten};
 use crate::cli::listing::{run_record, RoleAsks, RunRecord, Settled};
 use crate::cli::resume_check::resumable;
@@ -157,11 +157,30 @@ impl ProjectRuns {
     }
 
     /// Stop each of the project's desktop app runs (crate::state::Backend::Acp) still running, of those records shows
-    /// (RunScope::Inside), through its socket, and wait for each to be released as interrupted, as
-    /// crate::cli::close::stop_all does; with dry_run, only say which runs it would stop. Gives each run, in run id
-    /// order, with why it could not be stopped, if it could not. Errors: the runs cannot be read.
-    pub fn stop_all(&self, dry_run: bool, stopping: &Interrupt) -> Result<Vec<RunStopped>, OrchestratorError> {
-        self.sweeping(stopping, |sweeper| stop_all(sweeper, &self.cwd, dry_run))
+    /// (RunScope::Inside), or with only Some, that run alone, through its socket, and wait for each to be released as
+    /// interrupted, as crate::cli::close::stop_running does; with dry_run, only say which runs it would stop. Gives
+    /// each run, in run id order, with why it could not be stopped, if it could not: [] for an only that is no longer
+    /// running, as it ended before it was told.
+    ///
+    /// Errors: Refused for an only that is not a plain name; Missing for no such run; Conflict for an only that runs in
+    /// herdr, which its human stops in its pane; Failed for runs that cannot be read.
+    pub fn stop(
+        &self,
+        only: Option<&str>,
+        dry_run: bool,
+        stopping: &Interrupt,
+    ) -> Result<Vec<RunStopped>, RunReadError> {
+        if let Some(run_id) = only {
+            plain_name(run_id)?;
+            let runs = self.saved_runs()?;
+            let Some(run) = runs.iter().find(|run| run.shown().run_id == run_id) else {
+                return Err(RunReadError::Missing(format!("no run {run_id}")));
+            };
+            if !run.shown().app_managed() {
+                return Err(RunReadError::Conflict(format!("run {run_id} runs in herdr; stop it in its pane")));
+            }
+        }
+        Ok(self.sweeping(stopping, |sweeper| stop_running(sweeper, &self.cwd, only, dry_run))?)
     }
 
     /// What f gives, given what close and forget talk to in this project for serve: the runs records shows, the

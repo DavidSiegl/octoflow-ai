@@ -60,6 +60,7 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
         <p className="task">{record.task}</p>
         <Status entry={entry} />
         {record.waiting?.reason === "blocked" && <p className="blocked">{blockedLine(record.waiting.detail)}</p>}
+        {record.backend === "acp" && record.health === "running" && <StopButton api={api} project={project} run={record.id} />}
         {record.resumable && record.backend === "acp" && <ResumeButton api={api} project={project} record={record} />}
         {record.pr && (
           <p>
@@ -119,6 +120,38 @@ function Status({ entry }: { entry: RunEntry }) {
     <p className="status">
       {roundAndRole(record).map((part) => `${part} · `)}
       <span className={record.error ? "problem error" : undefined}>{outcome(record, heartbeatAge(entry, now))}</span>
+    </p>
+  );
+}
+
+/** Stop, for a desktop app's run that is running: one click stops run as Stop all does (Api.stopRun), with no
+ * question, since Resume continues it. The run's next record, from the event stream, shows it interrupted, and Resume
+ * takes Stop's place. While the request is under way, which can take a minute, Stop cannot be clicked again; a stop
+ * that failed says why beside it, and can be tried again. RunDetail is keyed by its run, so an answer never lands on
+ * another run's Stop. */
+function StopButton({ api, project, run }: { api: Api; project: Project; run: string }) {
+  const [stopping, setStopping] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const stop = () => {
+    setStopping(true);
+    setProblem(null);
+    api.stopRun(project, run).then(
+      (stopped) => {
+        setStopping(false);
+        setProblem(stopped?.error ?? null);
+      },
+      (e: unknown) => {
+        setStopping(false);
+        setProblem(e instanceof Error ? e.message : String(e));
+      },
+    );
+  };
+  return (
+    <p className="stop">
+      <button type="button" onClick={stop} disabled={stopping}>
+        {stopping ? "Stopping…" : "Stop"}
+      </button>
+      {problem && <span className="problem"> {problem}</span>}
     </p>
   );
 }

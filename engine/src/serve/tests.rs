@@ -1650,6 +1650,58 @@ fn stop_all_stops_each_running_app_run_through_its_socket_and_leaves_herdr_s_and
     assert_eq!(stopped(&answering.post(&target, r#"{"dry_run": false}"#)), Some(json!([])));
 }
 
+/// The app's Stop of one run: POST /stop with run stops that run alone, through the path Stop all takes, and names
+/// what it cannot stop.
+#[test]
+fn stop_with_a_run_stops_that_run_alone() {
+    const APP_OTHER: &str = "20261001-170000-aaaaa7";
+    let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
+    let save = |id: &str, backend: Backend, error: Option<&str>| {
+        let mut state = RunState::new(id, "a task", &repo.path);
+        (state.phase, state.round, state.backend) = ("build".into(), 1, backend);
+        state.error = error.map(String::from);
+        repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
+        state
+    };
+    let (running, other) = (save(APP_RUNNING, Backend::Acp, None), save(APP_OTHER, Backend::Acp, None));
+    save(APP_STOPPED, Backend::Acp, Some("interrupted"));
+    save(CLOSE_RUNNING, Backend::Herdr, None);
+    let (sock_dir, other_sock_dir) = (TempDir::for_sockets(), TempDir::for_sockets());
+    let commands = fake_orchestrator(running, &sock_dir.path(), || {});
+    let other_commands = fake_orchestrator(other, &other_sock_dir.path(), || {});
+    let answering = answering_in(&repo);
+    let stop = |run: &str, dry_run: bool| {
+        let target = format!("/stop?{}", urlencode(&[("cwd", &repo.path), ("run", run)]));
+        answering.post(&target, &format!(r#"{{"dry_run": {dry_run}}}"#))
+    };
+
+    let preview = stop(APP_RUNNING, true);
+    assert_eq!((preview.status, preview.json()), (Some(200), json!({"runs": [{"run": APP_RUNNING, "error": null}]})));
+    let reply = stop(APP_RUNNING, false);
+    assert_eq!((reply.status, reply.json()), (Some(200), json!({"runs": [{"run": APP_RUNNING, "error": null}]})));
+    assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
+    assert!(other_commands.try_recv().is_err(), "the other running run was told to stop");
+    let saved_error = |id: &str| {
+        let path = format!("{}/{RUNS_DIR}/{id}/state.json", repo.path);
+        RunState::from_text(&repo.host.read(&path).unwrap().unwrap()).unwrap().error
+    };
+    assert_eq!(saved_error(APP_RUNNING).as_deref(), Some("interrupted"));
+    assert_eq!(saved_error(APP_OTHER), None);
+
+    // One no longer running has nothing left to stop; the others are refused, saying why.
+    for run in [APP_RUNNING, APP_STOPPED] {
+        assert_eq!(stop(run, false).json(), json!({"runs": []}), "{run}");
+    }
+    let refused = |run: &str| {
+        let reply = stop(run, false);
+        (reply.status, reply.error())
+    };
+    assert_eq!(refused(CLOSE_RUNNING), (Some(409), format!("run {CLOSE_RUNNING} runs in herdr; stop it in its pane")));
+    assert_eq!(refused("20261001-180000-bbbbb8"), (Some(404), "no run 20261001-180000-bbbbb8".to_string()));
+    assert_eq!(refused("../x").0, Some(403));
+    assert!(other_commands.try_recv().is_err(), "the other running run was told to stop");
+}
+
 #[test]
 fn a_running_app_run_whose_socket_is_gone_is_a_failure_of_its_own() {
     let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);

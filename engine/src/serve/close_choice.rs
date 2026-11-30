@@ -14,7 +14,7 @@ pub enum CloseChoice {
     Ask,
     /// Close the window and leave the runs running: they do not depend on the app.
     Keep,
-    /// Stop each of them first, as "Stop all" does (crate::cli::close::stop_all).
+    /// Stop each of them first, as "Stop all" does (crate::cli::close::stop_running).
     Stop,
 }
 

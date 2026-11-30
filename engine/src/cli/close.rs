@@ -307,7 +307,7 @@ fn stop_run(world: &Sweeper, cwd: &str, state: &RunState) -> Result<(), Orchestr
     await_release(world, cwd, &state.run_id, told)
 }
 
-/// One run stop_all stopped, or with a dry run would stop. Serialized, it is an item of serve's POST /stop answer
+/// One run stop_running stopped, or with a dry run would stop. Serialized, it is an item of serve's POST /stop answer
 /// (RunServer's doc comment): {"run", "error"}.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RunStopped {
@@ -320,18 +320,25 @@ pub struct RunStopped {
 }
 
 /// Stop every desktop app run (RunState::app_managed) of the project at cwd that world's scope reads as RUNNING, as
-/// the app's "Stop all" does, or with dry_run only say which: each is told to stop in turn (tell_stop), then each is
+/// the app's "Stop all" does, or with only Some, that run alone if it is one of them, as the app's Stop of one run
+/// does; with dry_run, only say which. Each is told to stop in turn (tell_stop), then each is
 /// waited for until it is released as interrupted (await_release), for at most STOP_WAIT from when it was told, so
 /// that the waits overlap rather than add up, and a run told late, after others' sockets were slow to answer, still
 /// gets all of it. A run of herdr's is left running: its human stops it in its pane. Returns the runs, in run id
 /// order, each with its failure, if any: one run that fails does not keep the others from stopping. Errors: the
 /// project's runs cannot be read.
-pub fn stop_all(world: &Sweeper, cwd: &str, dry_run: bool) -> Result<Vec<RunStopped>, OrchestratorError> {
+pub fn stop_running(
+    world: &Sweeper,
+    cwd: &str,
+    only: Option<&str>,
+    dry_run: bool,
+) -> Result<Vec<RunStopped>, OrchestratorError> {
     let runs = world.scope.states(world.host, cwd)?;
     let mut running: Vec<&RunState> = runs
         .iter()
         .filter(|run| matches!(run.health(world.machine), Some(Health::Running(_))))
         .filter_map(|run| run.state().ok().filter(|state| state.app_managed()))
+        .filter(|state| only.is_none_or(|run_id| state.run_id == run_id))
         .collect();
     running.sort_by(|a, b| a.run_id.cmp(&b.run_id));
     let stopped = |state: &RunState, failure: Option<String>| RunStopped { run_id: state.run_id.clone(), failure };
