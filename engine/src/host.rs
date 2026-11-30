@@ -28,6 +28,7 @@ pub use scan::{LeaksFound, Scanned};
 
 use crate::quality::Leak;
 use crate::state::SavedRun;
+use crate::timestamp::epoch_seconds;
 
 #[cfg(test)]
 pub(crate) mod fake;
@@ -212,6 +213,40 @@ pub struct PullRequestMerge {
     pub mergeable: String,
     /// Its description, as Markdown.
     pub body: String,
+}
+
+/// A pull request as [`Host::watched_pr`] reads it: how far it is on its way to merged, and the checks that judge it
+/// there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WatchedPr {
+    /// Open. conflicting: GitHub found that it does not merge cleanly into its base; false while GitHub has not
+    /// worked that out yet. checks: those of its head commit.
+    Open { conflicting: bool, checks: Vec<Check> },
+    /// Merged as commit (its full id), at merged_at, in seconds since the epoch. checks: those of commit, empty
+    /// while none has reported on it yet.
+    Merged { commit: String, merged_at: i64, checks: Vec<Check> },
+    /// Closed without being merged.
+    Closed,
+}
+
+/// One check run or commit status on a commit, as GitHub reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+    /// The check run's name, or the status's context.
+    pub name: String,
+    pub outcome: CheckOutcome,
+    /// The page that says more of it; None when GitHub gives none.
+    pub url: Option<String>,
+}
+
+/// Where a check stands. A check run that completed as SUCCESS, NEUTRAL or SKIPPED, and a status of SUCCESS, passed;
+/// one that completed otherwise (FAILURE, CANCELLED, TIMED_OUT, ...), and a status of FAILURE or ERROR, failed;
+/// a check run not yet completed, and a status of PENDING or EXPECTED, is pending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Pending,
+    Passed,
+    Failed,
 }
 
 /// Why a gh command about a pull request failed.
@@ -969,6 +1004,42 @@ pub trait Host {
         pr_fields(url, &out, parsed)
     }
 
+    /// The pull request at url as it stands on its way to merged (WatchedPr), as gh reports it: for an open one, its
+    /// head's checks and whether it conflicts; for a merged one, its merge commit's checks, read with a second gh call.
+    /// Errors: GhError::Unusable when gh is missing or logged out, GhError::Failed when it fails otherwise or prints
+    /// what is not that, as for a merged one whose url is not a pull request's on a GitHub host
+    /// (https://HOST/OWNER/REPO/pull/N).
+    fn watched_pr(&self, cwd: &str, url: &str) -> Result<WatchedPr, GhError> {
+        let (pr, out) = pr_view(self, cwd, url, "state,mergeable,statusCheckRollup,mergeCommit,mergedAt")?;
+        // As pull_request reads its fields. A merged one's checks are its merge commit's, read below.
+        let parsed = (|| {
+            let Some(state) = subscript(&pr, "state")?.as_str() else { return Ok(None) };
+            match state {
+                "OPEN" => {
+                    let mergeable = subscript(&pr, "mergeable")?.as_str();
+                    let known = ["MERGEABLE", "CONFLICTING", "UNKNOWN"];
+                    let Some(mergeable) = mergeable.filter(|m| known.contains(m)) else { return Ok(None) };
+                    let checks = checks(subscript(&pr, "statusCheckRollup")?)?;
+                    Ok(Some(WatchedPr::Open { conflicting: mergeable == "CONFLICTING", checks }))
+                }
+                "MERGED" => {
+                    let commit = subscript(subscript(&pr, "mergeCommit")?, "oid")?;
+                    let Some(commit) = commit.as_str().filter(|c| is_commit_id(c)) else { return Ok(None) };
+                    let Some(at) = subscript(&pr, "mergedAt")?.as_str() else { return Ok(None) };
+                    let merged_at = epoch_seconds(at).map_err(|e| format!("mergedAt {at:?}: {e}"))?;
+                    Ok(Some(WatchedPr::Merged { commit: commit.to_string(), merged_at, checks: vec![] }))
+                }
+                "CLOSED" => Ok(Some(WatchedPr::Closed)),
+                _ => Ok(None),
+            }
+        })();
+        let mut watched = pr_fields(url, &out, parsed)?;
+        if let WatchedPr::Merged { commit, checks, .. } = &mut watched {
+            *checks = commit_checks(self, cwd, url, commit)?;
+        }
+        Ok(watched)
+    }
+
     /// Make body the description of the pull request at url, with gh.
     fn edit_pr_body(&self, cwd: &str, url: &str, body: &str) -> Result<(), OrchestratorError> {
         let argv = ["sh", "-c", IN_DIR, "_", cwd, "gh", "pr", "edit", url, "--body-file", "-"];
@@ -1466,16 +1537,21 @@ fn numstat(out: &[u8]) -> Result<Vec<ChangedFile>, OrchestratorError> {
 }
 
 /// gh pr view's JSON of json_fields, comma-separated, for the pull request at url, and the text it came as. Errors:
-/// GhError::Unusable when gh is missing or logged out, GhError::Failed when it fails otherwise or prints what is no
-/// JSON.
+/// as gh_json's.
 fn pr_view<H: Host + ?Sized>(host: &H, cwd: &str, url: &str, json_fields: &str) -> Result<(Value, String), GhError> {
-    let args = ["pr", "view", url, "--json", json_fields];
-    let proc = host.gh_run(cwd, &args).map_err(GhError::Failed)?;
+    gh_json(host, cwd, &["pr", "view", url, "--json", json_fields], &format!("gh pr view {url}"))
+}
+
+/// The JSON that gh, given args in cwd, printed, and the text it came as; what names the command in an error about
+/// what it printed. Errors: GhError::Unusable when gh is missing or logged out, GhError::Failed when it fails
+/// otherwise or prints what is no JSON.
+fn gh_json<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str], what: &str) -> Result<(Value, String), GhError> {
+    let proc = host.gh_run(cwd, args).map_err(GhError::Failed)?;
     if GH_UNUSABLE_STATUS.contains(&proc.status) {
         let said = if proc.stderr.is_empty() { &proc.stdout } else { &proc.stderr };
         return Err(GhError::Unusable(OrchestratorError(format!(
             "gh {} failed with status {}: {}",
-            shlex_join(&args),
+            shlex_join(args),
             proc.status,
             said.trim()
         ))));
@@ -1484,8 +1560,111 @@ fn pr_view<H: Host + ?Sized>(host: &H, cwd: &str, url: &str, json_fields: &str) 
     argv.extend(args);
     let out = checked(host, &argv, proc).map_err(GhError::Failed)?;
     match serde_json::from_str::<Value>(&out) {
-        Ok(pr) => Ok((pr, out)),
-        Err(e) => Err(GhError::Failed(OrchestratorError(format!("gh pr view {url} printed {:?}: {e}", out.trim())))),
+        Ok(json) => Ok((json, out)),
+        Err(e) => Err(GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {e}", out.trim())))),
+    }
+}
+
+/// The GraphQL query commit_checks sends: the check runs and statuses of commit $oid of $owner/$repo, each node in
+/// the shape gh pr view gives a pull request's statusCheckRollup, so that checks reads both. The first 100 only, as
+/// GitHub pages the rest; a merge commit with more is judged by those.
+const COMMIT_CHECKS_QUERY: &str = "query($owner: String!, $repo: String!, $oid: GitObjectID!) { \
+     repository(owner: $owner, name: $repo) { object(oid: $oid) { ... on Commit { statusCheckRollup { \
+     contexts(first: 100) { nodes { __typename \
+     ... on CheckRun { name status conclusion detailsUrl } \
+     ... on StatusContext { context state targetUrl } } } } } } } }";
+
+/// The check runs and statuses on commit, the merge commit of the pull request at url, as GitHub's GraphQL API gives
+/// them through gh; empty while none has reported. Errors: as gh_json's, and GhError::Failed for a url that is not
+/// https://HOST/OWNER/REPO/pull/N or a reply that is not the commit's checks.
+fn commit_checks<H: Host + ?Sized>(host: &H, cwd: &str, url: &str, commit: &str) -> Result<Vec<Check>, GhError> {
+    let Some((gh_host, owner, repo)) = pr_repo(url) else {
+        return Err(GhError::Failed(OrchestratorError(format!(
+            "{url} is not a pull request's URL, https://HOST/OWNER/REPO/pull/N, so the checks of its merge commit \
+             cannot be asked for"
+        ))));
+    };
+    let (query, owner, repo, oid) = (
+        format!("query={COMMIT_CHECKS_QUERY}"),
+        format!("owner={owner}"),
+        format!("repo={repo}"),
+        format!("oid={commit}"),
+    );
+    let args = ["api", "--hostname", gh_host, "graphql", "-f", &query, "-f", &owner, "-f", &repo, "-f", &oid];
+    let what = format!("gh api graphql for the checks of {commit}");
+    let (reply, out) = gh_json(host, cwd, &args, &what)?;
+    let parsed = (|| {
+        let object = subscript(subscript(subscript(&reply, "data")?, "repository")?, "object")?;
+        match subscript(object, "statusCheckRollup")? {
+            Value::Null => Ok(vec![]),
+            rollup => checks(subscript(subscript(rollup, "contexts")?, "nodes")?),
+        }
+    })();
+    parsed.map_err(|why| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim()))))
+}
+
+/// The GitHub host, owner and repository of the pull request at url, https://HOST/OWNER/REPO/pull/N; None for a url
+/// of another shape.
+fn pr_repo(url: &str) -> Option<(&str, &str, &str)> {
+    let parts: Vec<&str> = url.strip_prefix("https://")?.split('/').collect();
+    match parts[..] {
+        [gh_host, owner, repo, "pull", n]
+            if [gh_host, owner, repo, n].iter().all(|part| !part.is_empty())
+                && n.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            Some((gh_host, owner, repo))
+        }
+        _ => None,
+    }
+}
+
+/// The checks in nodes, an array of check runs and statuses as GitHub's statusCheckRollup gives them (CheckOutcome
+/// says how each is judged). Errors: nodes is no array, or one of them is not such a node, saying why.
+fn checks(nodes: &Value) -> Result<Vec<Check>, String> {
+    let Some(nodes) = nodes.as_array() else {
+        return Err(format!("{} where an array of checks belongs", nodes.kind()));
+    };
+    nodes.iter().map(check).collect()
+}
+
+/// One node of checks'.
+fn check(node: &Value) -> Result<Check, String> {
+    use CheckOutcome::{Failed, Passed, Pending};
+    let (name, outcome, url) = match text(node, "__typename")? {
+        "CheckRun" => {
+            let completed = text(node, "status")? == "COMPLETED";
+            let outcome = match optional_text(node, "conclusion")? {
+                _ if !completed => Pending,
+                Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => Passed,
+                _ => Failed,
+            };
+            (text(node, "name")?, outcome, optional_text(node, "detailsUrl")?)
+        }
+        "StatusContext" => {
+            let outcome = match text(node, "state")? {
+                "SUCCESS" => Passed,
+                "PENDING" | "EXPECTED" => Pending,
+                "FAILURE" | "ERROR" => Failed,
+                other => return Err(format!("a status in state {other:?}")),
+            };
+            (text(node, "context")?, outcome, optional_text(node, "targetUrl")?)
+        }
+        other => return Err(format!("a check of type {other:?}")),
+    };
+    Ok(Check { name: name.to_string(), outcome, url: url.filter(|url| !url.is_empty()).map(String::from) })
+}
+
+/// The string at key of value, an object. Errors: as subscript's, or the entry is no string, naming its type.
+fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+    optional_text(value, key)?.ok_or_else(|| format!("{key} is null, not a string"))
+}
+
+/// As text, but None for a null entry.
+fn optional_text<'a>(value: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match subscript(value, key)? {
+        Value::Null => Ok(None),
+        Value::String(text) => Ok(Some(text)),
+        other => Err(format!("{key} is {}, not a string", other.kind())),
     }
 }
 

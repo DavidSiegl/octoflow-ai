@@ -46,6 +46,7 @@ mod turn_timings;
 mod verdict_steps;
 mod waits_on_human;
 mod waits_outside;
+mod watch;
 mod worktree;
 
 type Script = Vec<(&'static str, Vec<Turn>)>;

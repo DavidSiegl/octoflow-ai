@@ -124,6 +124,9 @@ pub struct Starts {
     pub worktree: bool,
     /// --quality-gate local: the run's Builder turns are judged by the local quality gate (crate::local_gate).
     pub quality_gate: bool,
+    /// --watch-pr: once its pull request is open, the run watches it until it is merged and its merge commit's checks
+    /// pass (RunState::watch_pr).
+    pub watch_pr: bool,
 }
 
 /// `run`'s flags and arguments.
@@ -174,6 +177,10 @@ pub struct ResumeArgs {
     pub quality_gate: bool,
     /// --no-quality-gate: turn the run's gate off for good.
     pub no_quality_gate: bool,
+    /// --watch-pr: have the run watch its pull request, as run --watch-pr does.
+    pub watch_pr: bool,
+    /// --no-watch-pr: have the run stop watching its pull request, or not start.
+    pub no_watch_pr: bool,
 }
 
 impl Command {
@@ -274,6 +281,8 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
             force: m.get_flag("force"),
             quality_gate: m.contains_id("quality-gate"),
             no_quality_gate: m.get_flag("no-quality-gate"),
+            watch_pr: m.get_flag("watch-pr"),
+            no_watch_pr: m.get_flag("no-watch-pr"),
         }),
         Some(("list", m)) => {
             Command::Runs(target(m), RunsCommand::List { json: m.get_flag("json"), pr_state: m.get_flag("pr-state") })
@@ -319,7 +328,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              start at the step after it. Needs a workflow whose first step writes the spec, as default's does",
         ))
         // Run only: a resumed run may already be on its own branch, so whether it ends in a pull request is fixed.
-        .arg(Arg::new("no-pr").long("no-pr").action(ArgAction::SetTrue).help(
+        .arg(Arg::new("no-pr").long("no-pr").action(ArgAction::SetTrue).conflicts_with("watch-pr").help(
             "Leave the change uncommitted in the working tree and the workspace open, instead of opening a pull \
              request",
         ))
@@ -347,7 +356,14 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
         .arg(Arg::new("no-quality-gate").long("no-quality-gate").action(ArgAction::SetTrue).help(
             "Turn the run's quality gate off for good; an analysis under way is dropped, and the Reviewer is told \
              what the gate last found",
-        ));
+        ))
+        .arg(watch_pr_arg().conflicts_with("no-watch-pr"))
+        .arg(
+            Arg::new("no-watch-pr")
+                .long("no-watch-pr")
+                .action(ArgAction::SetTrue)
+                .help("Stop watching the run's pull request, or never start: a run in its watch ends done"),
+        );
     let run_ref = || Arg::new("run_ref").value_name("RUN").required(true).help(RUN_REF_HELP);
     let list = clap::Command::new("list")
         .about("List the runs in the project directory")
@@ -462,7 +478,8 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              blockers cannot be read, or include a {TICKET_WONTFIX} one, is held for the human, as is a spec blocked \
              by a {TICKET_WONTFIX} spec or with a ticket drain cannot read, with its tickets; drain runs the rest and \
              then exits {EXIT_ERROR}, and --dry-run, which lists them too, exits {EXIT_ERROR} as well. A status is \
-             read by its first word."
+             read by its first word. With --watch-pr, each run watches its pull request until it is merged and \
+             built before the next spec starts."
         ))
         .args(target_args())
         .args(settings_args())
@@ -649,6 +666,7 @@ fn starts(m: &ArgMatches) -> Starts {
         workflow_file: string(m, "workflow-file"),
         worktree: m.get_flag("worktree"),
         quality_gate: m.contains_id("quality-gate"),
+        watch_pr: m.get_flag("watch-pr"),
     }
 }
 
@@ -682,7 +700,17 @@ fn starts_args(config: &ConfigDir) -> Vec<Arg> {
              back to the Builder: `local`, the only value since the Jenkins gate was removed in 0.72.0, runs the \
              release the run's base pins in ci/gate.pin here, on Linux x86_64, as you and with no sandbox",
         ),
+        watch_pr_arg(),
     ]
+}
+
+/// The --watch-pr flag of run, drain and resume.
+fn watch_pr_arg() -> Arg {
+    Arg::new("watch-pr").long("watch-pr").action(ArgAction::SetTrue).help(
+        "Once the pull request is open, keep the run going until it is merged and its merge commit's checks pass, \
+         looking every minute, and end it done then; fail it when a check fails, the pull request conflicts or is \
+         closed unmerged, or the merge commit's checks fail. A failed watch is resumed with resume",
+    )
 }
 
 /// The --quality-gate flag of run, drain and resume, whose one value is LOCAL_GATE; any other is a usage error

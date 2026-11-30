@@ -15,7 +15,7 @@ use crate::runs::{Health, ThisMachine, STALE};
 use crate::state::LOCAL_GATE;
 use crate::state::{
     find_run, judged_by_several, run_dir, AgentRecord, Backend, QualityGate, RunState, SavedRun, StepVerdict,
-    TurnRecord, Turns, NOTHING_TO_PUBLISH,
+    TurnRecord, Turns, WatchStage, NOTHING_TO_PUBLISH,
 };
 use crate::summary::turn_lines;
 use serde::Serialize;
@@ -90,6 +90,8 @@ pub struct RunRecord {
     /// Whether the run succeeded with nothing tracked changed since its base, and so opened no pull request
     /// (RunState::nothing_to_publish).
     pub nothing_to_publish: bool,
+    /// Where the watch of a --watch-pr run last found its pull request, as saved (RunState::watch); None outside it.
+    pub watch: Option<WatchStage>,
     /// The turn records as saved; empty for a run saved before them.
     pub turns: Turns,
     /// The command that resumes a stale run that is not closed; None otherwise, and for an "acp" run, which the app
@@ -274,6 +276,7 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
         worktree: s.worktree.clone(),
         pr: pr.map(|url| PrRecord { url: url.to_string(), state: None, error: None }),
         nothing_to_publish: s.nothing_to_publish,
+        watch: s.watch,
         turns: s.turns.clone(),
         resume_command,
         resumable: resumable(run, machine).is_ok(),
@@ -368,8 +371,12 @@ fn set(text: &Option<String>) -> Option<String> {
 }
 
 /// The outcome of a record whose run has health, and is not closed: "blocked", with the question it is blocked on and
-/// its pane when known, else its health and why, with the command that resumes it when it has one.
+/// its pane when known; for a running one watching its pull request, "watching: " and the stage; else its health and
+/// why, with the command that resumes it when it has one.
 fn driven_outcome(record: &RunRecord, health: &Health) -> String {
+    if let (Health::Running(_), Some(stage)) = (health, record.watch) {
+        return format!("watching: {}", stage.words());
+    }
     if let Some(Waiting { reason: WaitReason::Blocked, detail }) = &record.waiting {
         let mut blocked = WaitReason::Blocked.name().to_string();
         if let Some(question) = set(detail) {
@@ -474,6 +481,7 @@ pub fn show_run(world: &Connected, cwd: &str, run_ref: &str, target: &[String]) 
         ("cleanup", s.branch_cleanup.clone()),
         ("quality", quality_gate_line(s)),
         ("conflicts", Some(s.conflicts.join(", "))),
+        ("watch", s.watch.map(|stage| stage.words().to_string())),
         ("workspace", Some(s.workspace_id.clone())),
         ("closed", s.closed.clone()),
     ];

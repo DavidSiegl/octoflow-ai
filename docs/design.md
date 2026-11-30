@@ -407,6 +407,38 @@ that the next `drain` settles the run's spec by it: `done` for a merged one, `re
 mergeability GitHub is still computing, is left as it is, and `refresh` exits `5`; run it again later. It prints
 a line per run.
 
+## Watching the pull request
+
+A run started with `--watch-pr` (or resumed with it) does not end when its pull request opens. It goes on to phase
+`watch` and looks at the pull request every 60 seconds, keeping its heartbeat, until one of these:
+
+- merged, and every check run and status on the merge commit passed: the run ends done, as any run does, and you are
+  told. A merge commit no check reports on within 10 minutes of the merge is taken to have none, as in a repository
+  that builds only pull requests;
+- a check of the pull request failed, or it conflicts with its base: the run fails naming the check and its URL, or
+  the base to merge. The conflicting files are not named: publishing removed the run's worktree, and GitHub does not
+  list them;
+- closed without being merged, or a check of the merge commit failed: the run fails saying which, with the URL. A
+  merged change is not reverted.
+
+`state.json` keeps where the watch got (`watch`: `checks_pending`, `awaiting_merge` or `merge_building`), which
+`list`, `show` and the app's run record show. A failed or interrupted watch is resumed with `resume`, which looks
+again from where the pull request is then; it does not publish again, as that would switch the checkout back to the
+branch you may have moved on from. `resume --no-watch-pr` ends a watching run done. A `gh` that fails is logged and
+asked again at the next look; one missing or logged out fails the run, as no later look could succeed.
+
+The watch reads the pull request through one `Host` operation, `watched_pr`, which gives a snapshot: open (with
+whether it conflicts and its head's checks), merged (with the merge commit and its checks) or closed, each check
+pending, passed or failed. What a snapshot means for the run, including the 10-minute rule, is a pure function of the
+snapshot and the time in `workflow/watch.rs`. The alternatives were the workflow parsing `gh`'s JSON itself, which
+spreads `gh`'s format through the run, and `Host` judging the run, which puts the run's rules, and the fix rounds to
+come, into the layer that only reads. The merge commit's checks come from one GraphQL query whose nodes have the
+shape of `gh pr view`'s `statusCheckRollup`, so one parser reads the pull request's checks and the merge commit's,
+where the REST API would take two calls in two shapes.
+
+A watch holds no working tree, so a run in phase `watch` does not stop another run from starting in the same
+checkout.
+
 ## Draining specs
 
 `drain` is a command of its own, not a workflow. A workflow is the steps of one run, with its verdict loops, and a

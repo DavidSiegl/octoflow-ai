@@ -29,10 +29,10 @@ pub const NOTHING_TO_PUBLISH: &str = "none: nothing tracked changed since the ba
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
-/// release lacks, and nothing_to_publish, saved only when true; a missing Option is None. The engine's own records are
-/// typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored, ProofRun), each keeping the keys it does not
-/// know, so a record a later release wrote is written back as it was read, and one that does not read as its type
-/// makes the whole state unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which
+/// release lacks, and nothing_to_publish and watch_pr, saved only when true; a missing Option is None. The engine's
+/// own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored, ProofRun), each keeping the
+/// keys it does not know, so a record a later release wrote is written back as it was read, and one that does not
+/// read as its type makes the whole state unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which
 /// crate::workflow_file reads, stay JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
@@ -68,6 +68,14 @@ pub struct RunState {
     /// it as NOTHING_TO_PUBLISH. Saved only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_to_publish: bool,
+    /// Whether the run, once its pull request is open, watches it until it is merged and its merge commit's checks
+    /// pass (Workflow::watch), as --watch-pr asks. Only a run with pull_request has it. Saved only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch_pr: bool,
+    /// Where the watch last found the pull request on its way: None before its first poll found it so, once it ended
+    /// done, and outside phase watch. A watch that failed keeps the stage it last saw. Saved only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<WatchStage>,
     /// The run's verdict: CHANGES_REQUESTED from a verdict step's request for changes on, APPROVE once the last
     /// verdict step approved a round (Workflow::take_turn); so while a round is between verdict steps it is still the
     /// verdict of the round before. Every earlier verdict step approved that round too, except in round max_rounds,
@@ -177,6 +185,29 @@ pub struct RunState {
     /// the state's own.
     #[serde(skip)]
     pub unknown: Object,
+}
+
+/// Where a watched pull request is on its way to merged and built (RunState::watch).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchStage {
+    /// Open, with a check of its head still running.
+    ChecksPending,
+    /// Open, its checks passed, and not merged yet: a human's to merge.
+    AwaitingMerge,
+    /// Merged, with a check of its merge commit still running, or none reported yet.
+    MergeBuilding,
+}
+
+impl WatchStage {
+    /// The stage as `list`, `show` and the run's log word it.
+    pub fn words(self) -> &'static str {
+        match self {
+            WatchStage::ChecksPending => "checks pending",
+            WatchStage::AwaitingMerge => "waiting for the merge",
+            WatchStage::MergeBuilding => "merge commit building",
+        }
+    }
 }
 
 /// One verdict a verdict step gave (RunState::verdicts).
@@ -706,6 +737,8 @@ impl RunState {
             branch: None,
             pr_url: None,
             nothing_to_publish: false,
+            watch_pr: false,
+            watch: None,
             verdict: None,
             verdicts: Vec::new(),
             conflicts: Vec::new(),
@@ -1202,9 +1235,12 @@ fn blank_fields() -> Object {
     let Value::Object(mut fields) = RunState::new("", "", "").to_json() else {
         unreachable!("a run state is an object")
     };
-    // The fields a state leaves out at their defaults: backend for a herdr run, and nothing_to_publish.
+    // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, watch_pr and
+    // watch.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
+    fields.insert("watch_pr".into(), Value::Bool(false));
+    fields.insert("watch".into(), Value::Null);
     fields
 }
 

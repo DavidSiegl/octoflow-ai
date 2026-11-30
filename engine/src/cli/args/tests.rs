@@ -45,7 +45,13 @@ fn a_run_with_nothing_but_its_task_has_every_flag_unset() {
     assert_eq!(args.task.as_deref(), Some("Add a subtract function"));
     assert_eq!((args.spec, args.no_pr, args.target), (None, false, Target::default()));
     assert_eq!(args.settings, Settings::default());
-    let starts = Starts { workflow: "default".into(), workflow_file: None, worktree: false, quality_gate: false };
+    let starts = Starts {
+        workflow: "default".into(),
+        workflow_file: None,
+        worktree: false,
+        quality_gate: false,
+        watch_pr: false,
+    };
     assert_eq!(args.starts, starts);
 }
 
@@ -115,6 +121,20 @@ fn every_flag_of_run() {
     assert_eq!((args.starts.workflow_file.as_deref(), args.starts.worktree), (Some("/w.toml"), true));
     assert!(args.starts.quality_gate);
     assert_eq!((args.spec.as_deref(), args.no_pr, args.task.as_deref()), (Some("/s.md"), true, Some("task")));
+}
+
+#[test]
+fn watch_pr_on_run_drain_and_resume() {
+    assert!(run(&["--watch-pr", "t"]).starts.watch_pr);
+    assert!(!run(&["t"]).starts.watch_pr);
+    match parse(&["drain", "--watch-pr"]) {
+        Ok(Command::Drain(args)) => assert!(args.run.starts.watch_pr),
+        other => panic!("{other:?}"),
+    }
+    let args = resume(&["a1b2c3", "--watch-pr"]);
+    assert_eq!((args.watch_pr, args.no_watch_pr), (true, false));
+    let args = resume(&["a1b2c3", "--no-watch-pr"]);
+    assert_eq!((args.watch_pr, args.no_watch_pr), (false, true));
 }
 
 #[test]
@@ -196,6 +216,8 @@ fn usage_errors_exit_2_naming_the_problem() {
         (&["run", "--max-rounds", "two", "t"], "two"),
         (&["run", "--workflow", "default", "--workflow-file", "/w.toml", "t"], "--workflow-file"),
         (&["resume", "a1b2c3", "--quality-gate", "local", "--no-quality-gate"], "--no-quality-gate"),
+        (&["run", "--no-pr", "--watch-pr", "t"], "--watch-pr"),
+        (&["resume", "a1b2c3", "--watch-pr", "--no-watch-pr"], "--no-watch-pr"),
         (&["resume"], "RUN"),
         (&["list", "--pr-state"], "--pr-state needs --json"),
         (&["show"], "RUN"),

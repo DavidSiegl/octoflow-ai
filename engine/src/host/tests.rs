@@ -368,13 +368,14 @@ fn read_failure_raises() {
 }
 
 /// A gh on PATH that writes its arguments, its working directory and its input beside itself, and prints what the
-/// file `prints` there holds, exiting with the status the file `status` holds.
+/// file `prints-SUBCOMMAND` there holds (SUBCOMMAND its first argument, as `prints-api`), or with none the file
+/// `prints`, exiting with the status the file `status` holds.
 fn fake_gh(bin: &str) {
     tool(
         bin,
         "gh",
         "#!/bin/sh\nd=$(dirname \"$0\")\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done > \"$d/gh-argv\"\n\
-         pwd > \"$d/gh-cwd\"\ncat > \"$d/gh-input\"\ncat \"$d/prints\" 2>/dev/null\n\
+         pwd > \"$d/gh-cwd\"\ncat > \"$d/gh-input\"\ncat \"$d/prints-$1\" 2>/dev/null || cat \"$d/prints\" 2>/dev/null\n\
          cat \"$d/says\" >&2 2>/dev/null\nexit $(cat \"$d/status\" 2>/dev/null || echo 0)\n",
     );
 }
@@ -1392,6 +1393,174 @@ fn merge_view() {
     }
     let (host, _bin) = gh_host("", "gh auth login\n", 4);
     assert!(matches!(host.pull_request_merge("/", URL), Err(GhError::Unusable(_))));
+}
+
+/// A check run node of a statusCheckRollup, as gh and GitHub's GraphQL API give it.
+fn check_run(name: &str, status: &str, conclusion: &str) -> String {
+    let conclusion = if conclusion.is_empty() { "null".to_string() } else { format!("\"{conclusion}\"") };
+    format!(
+        "{{\"__typename\": \"CheckRun\", \"name\": \"{name}\", \"status\": \"{status}\", \"conclusion\": \
+         {conclusion}, \"detailsUrl\": \"https://ci/{name}\"}}"
+    )
+}
+
+/// A commit status node of a statusCheckRollup.
+fn status_context(context: &str, state: &str, target: &str) -> String {
+    format!("{{\"__typename\": \"StatusContext\", \"context\": \"{context}\", \"state\": \"{state}\", \"targetUrl\": {target}}}")
+}
+
+/// gh api graphql's reply for a commit whose statusCheckRollup has nodes, or none for null.
+fn commit_reply(nodes: Option<&[String]>) -> String {
+    let rollup = match nodes {
+        Some(nodes) => format!("{{\"contexts\": {{\"nodes\": [{}]}}}}", nodes.join(", ")),
+        None => "null".to_string(),
+    };
+    format!("{{\"data\": {{\"repository\": {{\"object\": {{\"statusCheckRollup\": {rollup}}}}}}}}}")
+}
+
+fn check(name: &str, outcome: CheckOutcome, url: Option<&str>) -> Check {
+    Check { name: name.into(), outcome, url: url.map(String::from) }
+}
+
+#[test]
+fn watched_open_pr() {
+    use CheckOutcome::{Failed, Passed, Pending};
+    let nodes = [
+        check_run("build", "COMPLETED", "SUCCESS"),
+        check_run("lint", "COMPLETED", "NEUTRAL"),
+        check_run("docs", "COMPLETED", "SKIPPED"),
+        check_run("test", "COMPLETED", "FAILURE"),
+        check_run("slow", "COMPLETED", "TIMED_OUT"),
+        check_run("queued", "QUEUED", ""),
+        check_run("running", "IN_PROGRESS", ""),
+        status_context("jenkins", "SUCCESS", "\"https://jenkins/1\""),
+        status_context("sonar", "PENDING", "null"),
+        status_context("expected", "EXPECTED", "\"\""),
+        status_context("broken", "ERROR", "null"),
+        status_context("red", "FAILURE", "null"),
+    ];
+    let pr =
+        format!("{{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": [{}]}}", nodes.join(", "));
+    let (host, bin) = gh_host(&pr, "", 0);
+    let watched = host.watched_pr("/", URL).unwrap();
+    let checks = vec![
+        check("build", Passed, Some("https://ci/build")),
+        check("lint", Passed, Some("https://ci/lint")),
+        check("docs", Passed, Some("https://ci/docs")),
+        check("test", Failed, Some("https://ci/test")),
+        check("slow", Failed, Some("https://ci/slow")),
+        check("queued", Pending, Some("https://ci/queued")),
+        check("running", Pending, Some("https://ci/running")),
+        check("jenkins", Passed, Some("https://jenkins/1")),
+        check("sonar", Pending, None),
+        check("expected", Pending, None),
+        check("broken", Failed, None),
+        check("red", Failed, None),
+    ];
+    assert_eq!(watched, WatchedPr::Open { conflicting: false, checks });
+    assert_eq!(
+        gh_argv(&bin.path()),
+        ["pr", "view", URL, "--json", "state,mergeable,statusCheckRollup,mergeCommit,mergedAt"]
+    );
+    // GitHub not having worked out whether it merges is not a conflict.
+    for (mergeable, conflicting) in [("CONFLICTING", true), ("UNKNOWN", false)] {
+        let pr = format!("{{\"state\": \"OPEN\", \"mergeable\": \"{mergeable}\", \"statusCheckRollup\": []}}");
+        let (host, _bin) = gh_host(&pr, "", 0);
+        assert_eq!(host.watched_pr("/", URL).unwrap(), WatchedPr::Open { conflicting, checks: vec![] });
+    }
+    let (host, _bin) = gh_host("{\"state\": \"CLOSED\"}", "", 0);
+    assert_eq!(host.watched_pr("/", URL).unwrap(), WatchedPr::Closed);
+}
+
+#[test]
+fn watched_merged_pr_reads_its_merge_commits_checks() {
+    let commit = "c".repeat(40);
+    let pr = format!(
+        "{{\"state\": \"MERGED\", \"mergeCommit\": {{\"oid\": \"{commit}\"}}, \"mergedAt\": \"2026-10-01T12:00:00Z\"}}"
+    );
+    let (host, bin) = gh_host(&pr, "", 0);
+    put(&bin.join("prints-api"), &commit_reply(Some(&[check_run("build", "IN_PROGRESS", "")])));
+    let watched = host.watched_pr("/", "https://ghe.example/o/r/pull/7").unwrap();
+    let checks = vec![check("build", CheckOutcome::Pending, Some("https://ci/build"))];
+    assert_eq!(watched, WatchedPr::Merged { commit: commit.clone(), merged_at: 1790856000, checks });
+    let argv = gh_argv(&bin.path());
+    assert_eq!(argv[..4], ["api", "--hostname", "ghe.example", "graphql"]);
+    assert_eq!(argv[4..6], ["-f".to_string(), format!("query={COMMIT_CHECKS_QUERY}")]);
+    assert_eq!(argv[6..], ["-f", "owner=o", "-f", "repo=r", "-f", &format!("oid={commit}")]);
+    // A merge commit no check has reported on yet.
+    put(&bin.join("prints-api"), &commit_reply(None));
+    let watched = host.watched_pr("/", URL).unwrap();
+    assert_eq!(watched, WatchedPr::Merged { commit, merged_at: 1790856000, checks: vec![] });
+}
+
+#[test]
+fn watched_pr_unexpected_output() {
+    let commit = "c".repeat(40);
+    let merged = format!(
+        "{{\"state\": \"MERGED\", \"mergeCommit\": {{\"oid\": \"{commit}\"}}, \"mergedAt\": \"2026-10-01T12:00:00Z\"}}"
+    );
+    let not_a_state = ", not a pull request's state";
+    for (bad, why) in [
+        ("{\"state\": \"DRAFT\"}".to_string(), not_a_state),
+        ("{\"state\": \"OPEN\", \"mergeable\": \"BLOCKED\", \"statusCheckRollup\": []}".to_string(), not_a_state),
+        ("{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\"}".to_string(), ": \"statusCheckRollup\" is missing"),
+        (
+            "{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": {}}".to_string(),
+            ": object where an array of checks belongs",
+        ),
+        (
+            format!(
+                "{{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": [{}]}}",
+                status_context("x", "WEIRD", "null")
+            ),
+            ": a status in state \"WEIRD\"",
+        ),
+        (
+            "{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": [{\"__typename\": \"Bot\"}]}"
+                .to_string(),
+            ": a check of type \"Bot\"",
+        ),
+        (merged.replace(&commit, "main"), not_a_state),
+        (merged.replace("2026-10-01T12:00:00Z", "yesterday"), ": mergedAt \"yesterday\""),
+    ] {
+        let (host, _bin) = gh_host(&bad, "", 0);
+        let e = OrchestratorError::from(host.watched_pr("/", URL).unwrap_err());
+        let printed = format!("gh pr view {URL} printed {bad:?}");
+        assert!(e.0.starts_with(&format!("{printed}{why}")), "{bad}: {e}");
+    }
+    // The merge commit's checks: a reply of another shape, and a URL that names no repository.
+    let what = format!("gh api graphql for the checks of {commit} printed");
+    for (reply, why) in [
+        (
+            "{\"data\": {\"repository\": {\"object\": null}}}",
+            ": null where an object with \"statusCheckRollup\" belongs",
+        ),
+        ("{\"errors\": []}", ": \"data\" is missing"),
+        (
+            "{\"data\": {\"repository\": {\"object\": {\"statusCheckRollup\": {\"contexts\": {\"nodes\": 1}}}}}}",
+            ": number where an array of checks belongs",
+        ),
+    ] {
+        let (host, bin) = gh_host(&merged, "", 0);
+        put(&bin.join("prints-api"), reply);
+        let e = OrchestratorError::from(host.watched_pr("/", URL).unwrap_err());
+        assert!(e.0.starts_with(&format!("{what} {reply:?}{why}")), "{reply}: {e}");
+    }
+    for url in [
+        "https://github.com/o/r/issues/7",
+        "https://github.com/o/pull/7",
+        "http://github.com/o/r/pull/7",
+        "https://github.com/o/r/pull/x",
+    ] {
+        let (host, _bin) = gh_host(&merged, "", 0);
+        let e = host.watched_pr("/", url).unwrap_err();
+        assert!(
+            matches!(&e, GhError::Failed(e) if e.0.starts_with(&format!("{url} is not a pull request's URL"))),
+            "{e:?}"
+        );
+    }
+    let (host, _bin) = gh_host("", "gh auth login\n", 4);
+    assert!(matches!(host.watched_pr("/", URL), Err(GhError::Unusable(_))));
 }
 
 #[test]
