@@ -78,8 +78,8 @@ pub fn replay(text: &str, after: u64) -> Result<Replay, Option<u64>> {
 pub struct Asks {
     /// Each permission the agent asked for that is still unanswered, oldest first.
     pub permissions: Vec<OpenPermission>,
-    /// Why the run waits on the human's message to the agent (the `waiting` line's `why`, crate::agents::Waiting::name);
-    /// None when it does not.
+    /// Why the run waits on the human's message to the agent (the `waiting` line's `why`,
+    /// crate::agents::Waiting::name); None when it does not.
     pub waiting: Option<String>,
 }
 

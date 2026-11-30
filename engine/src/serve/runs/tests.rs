@@ -109,6 +109,53 @@ fn a_change_of_what_a_running_acp_run_asks_is_an_event() {
     assert_eq!(asks(&prompted), serde_json::json!([]));
 }
 
+/// Save a running "acp" run whose agents are of roles, each journal by path as journals give it.
+fn save_asking(w: &Watched, roles: &[&str], journals: &[(&str, &str)]) {
+    let agents: serde_json::Map<String, Value> = roles
+        .iter()
+        .map(|role| {
+            (role.to_string(), serde_json::json!({"name": format!("{role}-5e7e00"), "pane": "", "kind": "claude"}))
+        })
+        .collect();
+    w.save(0, &[("backend", Value::from("acp")), ("agents", Value::Object(agents))]);
+    for (role, text) in journals {
+        w.host.state().files.insert(format!("{}/{role}.events.jsonl", run_dir()), text.to_string());
+    }
+}
+
+#[test]
+fn a_role_whose_journal_cannot_be_told_is_left_out_of_what_the_run_asks() {
+    let w = Watched::new();
+    let asking = "{\"journal\": 1}\n{\"seq\": 1, \"kind\": \"waiting\", \"why\": \"interview\"}\n";
+    save_asking(&w, &["spec", "build", "review"], &[("spec", "{\"journal\": 2}\n"), ("build", asking)]);
+
+    let records = w.project.records().expect("a run with a journal of another version still lists");
+
+    let asks = serde_json::to_value(&records[0].asks).unwrap();
+    assert_eq!(asks, serde_json::json!([{"role": "build", "permissions": [], "waiting": "interview"}]));
+}
+
+#[test]
+fn a_journal_is_read_again_only_once_it_changed() {
+    let w = Watched::new();
+    let asking = "{\"journal\": 1}\n{\"seq\": 1, \"kind\": \"waiting\", \"why\": \"idle\"}\n";
+    save_asking(&w, &["build"], &[("build", asking)]);
+    let journal = format!("{}/build.events.jsonl", run_dir());
+    let reads = || w.host.state().reads.iter().filter(|path| **path == journal).count();
+
+    w.project.records().unwrap();
+    w.project.records().unwrap();
+    let after_two = reads();
+    w.host
+        .state()
+        .files
+        .insert(journal.clone(), format!("{asking}{{\"seq\": 2, \"kind\": \"prompt\", \"text\": \"go\"}}\n"));
+    let records = w.project.records().unwrap();
+
+    assert_eq!((after_two, reads()), (1, 2));
+    assert_eq!(records[0].asks, Some(vec![]));
+}
+
 #[test]
 fn a_finished_runs_files_are_read_until_they_settle_and_then_only_when_it_changes() {
     let w = Watched::new();
