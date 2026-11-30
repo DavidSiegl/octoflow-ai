@@ -1699,6 +1699,15 @@ fn stop_with_a_run_stops_that_run_alone() {
     assert_eq!(refused(CLOSE_RUNNING), (Some(409), format!("run {CLOSE_RUNNING} runs in herdr; stop it in its pane")));
     assert_eq!(refused("20261001-180000-bbbbb8"), (Some(404), "no run 20261001-180000-bbbbb8".to_string()));
     assert_eq!(refused("../x").0, Some(403));
+    // A state.json that reads only in part may show defaults, its backend among them, rather than the run: it is
+    // refused with why, not answered as a run that has ended (cross-review 404 F1).
+    const PARTLY_READ: &str = "20261001-190000-ccccc9";
+    let mut partly = save(PARTLY_READ, Backend::Acp, None).to_json();
+    partly["round"] = json!("one");
+    repo.host.write(&format!("{}/{RUNS_DIR}/{PARTLY_READ}/state.json", repo.path), &partly.to_string(), false).unwrap();
+    let (status, error) = refused(PARTLY_READ);
+    assert_eq!(status, Some(409));
+    assert!(error.contains("round"), "{error}");
     assert!(other_commands.try_recv().is_err(), "the other running run was told to stop");
 }
 
