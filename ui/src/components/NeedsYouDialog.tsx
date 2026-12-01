@@ -11,12 +11,14 @@ export interface PlacedAsk {
   project: Project;
   /** The key of the project's tab (tabKey). */
   tab: string;
+  /** Whether the user is looking at the conversation that answers it: its run's detail, in the active tab, with its
+   * agent's tab chosen. Such an ask counts as shown, and the dialog leaves it out. */
+  inView: boolean;
 }
 
 interface Props {
   api: Api;
-  /** What the open projects' runs ask of the user now, oldest first, leaving out what the user is looking at: the
-   * conversation that answers it in place. */
+  /** What the open projects' runs ask of the user now, oldest first. */
   asks: PlacedAsk[];
   /** Called with an ask whose Open run is clicked: show its run's detail with its agent's tab chosen. */
   onOpenRun: (placed: PlacedAsk) => void;
@@ -30,14 +32,15 @@ type Answer = { state: "sending" } | { state: "taken"; said: string } | { state:
  * "k of N" with more, answered in place (a permission's options, a message box) or, for a wait it cannot answer, only
  * told; Open run (onOpenRun) and Later (Escape too) close it.
  *
- * It opens for an ask it has not shown before, unless another dialog is open or the user is typing in a field, and
- * then once neither holds, showing that ask; an ask it has shown, then, opens it no more while the app runs, but stays
- * among the N for when another opens it. While open it shows the same ask until that one leaves asks, then the oldest
+ * It opens for an ask neither it nor the user's view (inView) has shown, unless another dialog is open or the user is
+ * typing in a field, and then once neither holds, showing that ask; an ask shown, then, opens it no more while it
+ * stands, but stays among the N for when another opens it. An ask in view is left out. While open it shows the same ask until that one leaves asks, then the oldest
  * left, and closes when none is. An ask answered here shows how the answer went until the run's record drops it; an
  * answer that another one beat (409, as from the conversation) shows "Already answered". A message typed here is
- * kept, by ask, while the app runs. */
+ * kept, by ask, while the ask stands. All the dialog holds of an ask goes once it leaves asks, so that a later ask
+ * with the same id, such as a role's next wait for a message, is a new one. */
 export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
-  // The asks the dialog has counted among the N while open, by idOf: they open it no more.
+  // The asks of asks that have been shown, in the dialog or in view, by idOf: they open it no more.
   const [counted, setCounted] = useState<ReadonlySet<string>>(new Set());
   const [open, setOpen] = useState(false);
   // The ask shown, by idOf; null before one is.
@@ -47,15 +50,24 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   const dialogsOpen = useOpenDialogs();
   const typing = useTypingFocus();
 
-  const uncounted = asks.filter((placed) => !counted.has(idOf(placed)));
-  const opening = !open && uncounted.length > 0 && dialogsOpen === 0 && !typing;
-  const shown = opening ? uncounted[0] : open ? (asks.find((placed) => idOf(placed) === current) ?? asks[0]) : undefined;
+  const listed = asks.filter((placed) => !placed.inView);
+  const unseen = listed.filter((placed) => !counted.has(idOf(placed)));
+  const opening = !open && unseen.length > 0 && dialogsOpen === 0 && !typing;
+  const shown = opening ? unseen[0] : open ? (listed.find((placed) => idOf(placed) === current) ?? listed[0]) : undefined;
   // Adjusted as it renders, not in an effect, so that the render that opens it is the one that shows it.
   if (open !== (shown !== undefined)) {
     setOpen(shown !== undefined);
   }
-  if (shown && uncounted.length > 0) {
-    setCounted(new Set([...counted, ...uncounted.map(idOf)]));
+  const standing = new Set(asks.map(idOf));
+  const nowCounted = asks.filter((placed) => counted.has(idOf(placed)) || placed.inView || shown !== undefined).map(idOf);
+  if (nowCounted.length !== counted.size || nowCounted.some((id) => !counted.has(id))) {
+    setCounted(new Set(nowCounted));
+  }
+  if ([...answers.keys()].some((id) => !standing.has(id))) {
+    setAnswers(new Map([...answers].filter(([id]) => standing.has(id))));
+  }
+  if ([...drafts.keys()].some((id) => !standing.has(id))) {
+    setDrafts(new Map([...drafts].filter(([id]) => standing.has(id))));
   }
   if (shown && idOf(shown) !== current) {
     setCurrent(idOf(shown));
@@ -93,9 +105,9 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   return (
     <Dialog key={id} label={title} title={title} project={project} className="needs-you" onEscape={close}>
       <p className="task">{ask.record.task}</p>
-      {asks.length > 1 && (
+      {listed.length > 1 && (
         <p className="count">
-          {asks.indexOf(shown) + 1} of {asks.length}
+          {listed.indexOf(shown) + 1} of {listed.length}
         </p>
       )}
       {ask.kind === "permission" && (

@@ -901,6 +901,17 @@ describe("the runs and the chosen run side by side", () => {
     expect(shownKey()).toBe("c0ffee");
   });
 
+  it("keeps the run detail's tab and agent when the run's row is clicked again", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the spec was written and the build started"));
+    fireEvent.click(runButton(RUN));
+    showAgents();
+    fireEvent.click(screen.getByRole("tab", { name: "spec" }));
+    fireEvent.click(runButton(RUN));
+    expect(screen.getByRole("tab", { name: /^Agents/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "spec" })).toHaveAttribute("aria-selected", "true");
+  });
+
   it("keeps the run detail, its tab with it, as the window narrows past 1000 px and widens again", async () => {
     const { source } = await openApp();
     act(() => source.replay("the spec was written and the build started"));
@@ -2008,17 +2019,46 @@ describe("the needs-you dialog", () => {
     expect(within(detail).getByRole("tab", { name: "spec", selected: true })).toBeInTheDocument();
   });
 
-  it("does not open over the asking agent's own tab, and does once the user looks elsewhere", async () => {
+  it("does not open for an ask the user sees on its agent's tab, nor once they leave it, but does for a new one", async () => {
     const source = await openNeedsYou();
-    const asks = [{ role: "build", permissions: [permission(1)], waiting: null }];
+    const first = { role: "build", permissions: [permission(1)], waiting: null };
     emitAsks(source, []);
     fireEvent.click(runButton(RUN));
     showAgents();
-    emitAsks(source, asks);
+    emitAsks(source, [first]);
     expect(needsYou()).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
-    expect(needsYou()).not.toBeNull();
+    expect(needsYou()).toBeNull();
+    emitAsks(source, [{ ...first, permissions: [permission(1), permission(2, "git push")] }]);
+    expect(needsYou()).toHaveTextContent("The build agent asks to run git push");
+    // The ask seen on the agent's tab is among the N, as any shown ask is.
+    expect(needsYou()).toHaveTextContent("2 of 2");
+  });
+
+  it("opens again for a role's next wait for a message, once the one answered is gone", async () => {
+    const source = await openNeedsYou();
+    const waiting = [{ role: "build", permissions: [], waiting: "idle" }];
+    emitAsks(source, waiting);
+    const dialog = needsYou() as HTMLElement;
+    fireEvent.change(within(dialog).getByLabelText("Message to the build agent"), { target: { value: "Go on" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+    expect(await within(dialog).findByText("Sent")).toBeInTheDocument();
+    emitAsks(source, []);
+    expect(needsYou()).toBeNull();
+
+    emitAsks(source, waiting);
+    expect(within(needsYou() as HTMLElement).getByLabelText("Message to the build agent")).toHaveValue("");
+  });
+
+  it("opens again for a herdr role's next question, though no record without the first came between", async () => {
+    const source = await openNeedsYou();
+    act(() => source.replayOne("the Builder blocked"));
+    fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Later" }));
+    const blocked = recordThrough(RUN, "the Builder blocked");
+    const waiting = { reason: "blocked", detail: "may the bucket hold 50?" };
+    act(() => source.emit("record", { run: RUN, record: { ...blocked, waiting } }));
+    expect(needsYou()).toHaveTextContent("The build agent is blocked and asks: may the bucket hold 50?");
   });
 
   it("waits for the run form to close", async () => {

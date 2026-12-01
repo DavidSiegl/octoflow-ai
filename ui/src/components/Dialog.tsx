@@ -87,13 +87,12 @@ export function Dialog({ label, title, project, className, onEscape, children }:
 // A hook over this module's own list of open dialogs; Fast Refresh reloading the module whole costs nothing here.
 // eslint-disable-next-line react-refresh/only-export-components
 export function useOpenDialogs(): number {
-  return useSyncExternalStore(
-    (listener) => {
-      openListeners.add(listener);
-      return () => openListeners.delete(listener);
-    },
-    () => open.length,
-  );
+  return useSyncExternalStore(subscribeToOpen, () => open.length);
+}
+
+function subscribeToOpen(listener: () => void): () => void {
+  openListeners.add(listener);
+  return () => openListeners.delete(listener);
 }
 
 // What useOpenDialogs is told by when a dialog opens or closes.

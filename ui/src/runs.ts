@@ -117,8 +117,8 @@ export type Ask = { record: RunRecord; role: string | null; id: string } & (
  * its roles, a role's permission requests oldest first and then its wait for a message. An "acp" run whose record has
  * asks (RunRecord.asks) asks what they say, and nothing while they are empty, as while its blocked agent has not yet
  * gone idle to take the answer; a herdr run, or one without asks, that waits blocked or in an interview asks that,
- * once. Each ask's id is the run's, the role's and the request's or the wait's, so it stays the same from one record
- * of the run to the next while the ask stands, and is unique within a project. */
+ * once. Each ask's id is the run's, the role's and the request's or the wait's (with its question or role, detail),
+ * so it stays the same from one record of the run to the next while the ask stands, and is unique within a project. */
 export function runAsks(runs: RunEntry[]): Ask[] {
   const out: Ask[] = [];
   const oldestFirst = [...runs].sort((a, b) => a.record.id.localeCompare(b.record.id));
@@ -141,7 +141,8 @@ export function runAsks(runs: RunEntry[]): Ask[] {
     const reason = record.waiting?.reason;
     if (reason === "blocked" || reason === "interview") {
       const { role } = record;
-      out.push({ record, role, id: at(role, reason), kind: "waiting", reason, detail: record.waiting?.detail ?? null });
+      const detail = record.waiting?.detail ?? null;
+      out.push({ record, role, id: at(role, `${reason} ${detail ?? ""}`), kind: "waiting", reason, detail });
     }
   }
   return out;

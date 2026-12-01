@@ -246,8 +246,8 @@ impl Connection {
         self.shared.journal.write("waiting", json!({"why": why}));
     }
 
-    /// Take the run as no longer waiting on the human's message (await_human), journaled as `wait_ended`, unless it
-    /// does not already.
+    /// Take the run as no longer waiting on the human's message (await_human), journaled as `wait_ended`; nothing when
+    /// it does not wait.
     pub(super) fn end_human_wait(&self) {
         let mut state = self.shared.lock();
         if state.waiting.take().is_some() {

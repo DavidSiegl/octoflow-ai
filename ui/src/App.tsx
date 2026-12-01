@@ -61,16 +61,17 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
   const [views, setViews] = useState<Record<string, RunView>>({});
   const viewOf = (key: string) => views[key] ?? NO_RUN_VIEW;
   const setView = (key: string, view: RunView) => setViews((now) => ({ ...now, [key]: view }));
-  // The asks of the open tabs, oldest run first, but for one the user is looking at: the conversation that answers
-  // it, its run's detail shown with its agent's tab chosen, in the active tab.
+  // The asks of the open tabs, oldest run first.
   const asks: PlacedAsk[] = tabs
-    .flatMap((tab) => (asksByTab[tab.key] ?? []).map((ask) => ({ ask, project: tab.project, tab: tab.key })))
-    .sort((a, b) => a.ask.record.id.localeCompare(b.ask.record.id))
-    .filter(({ ask, tab }) => {
-      const view = viewOf(tab);
-      const looking = tab === active?.key && view.run === ask.record.id && view.tab === "agents";
-      return !(looking && shownAgent(ask.record, view.agent)?.role === ask.role);
-    });
+    .flatMap((tab) =>
+      (asksByTab[tab.key] ?? []).map((ask) => {
+        const view = viewOf(tab.key);
+        const detail = tab.key === active?.key && view.run === ask.record.id && view.tab === "agents";
+        const inView = detail && shownAgent(ask.record, view.agent)?.role === ask.role;
+        return { ask, project: tab.project, tab: tab.key, inView };
+      }),
+    )
+    .sort((a, b) => a.ask.record.id.localeCompare(b.ask.record.id));
   const [opening, setOpening] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -256,7 +257,8 @@ function ProjectRuns({
   onCheckSetup: () => void;
 }) {
   const selected = view.run;
-  const setSelected = (run: string | null) => onView({ ...NO_RUN_VIEW, run });
+  // The run shown again keeps what its detail shows.
+  const setSelected = (run: string | null) => onView(run === view.run ? view : { ...NO_RUN_VIEW, run });
   const [formOpen, setFormOpen] = useState(false);
   const [cleaningUp, setCleaningUp] = useState(false);
   const [forgetting, setForgetting] = useState(false);
