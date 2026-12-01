@@ -49,8 +49,8 @@ export interface ProjectTabs {
 }
 
 /** What tells projects apart: their folder as given, without a trailing "/". One folder given as `~/x` and as its
- * absolute path counts twice, so OpenProjectDialog opens every project with its `~` expanded; only one saved by an
- * older app may keep it. */
+ * absolute path counts twice, so OpenProjectDialog expands the `~` of a folder it opens; a `~` stays only in one it
+ * opened while the home directory could not be told, and in one an older app saved. */
 export function tabKey(project: Project): string {
   return project.cwd.replace(/(.)\/+$/, "$1");
 }
