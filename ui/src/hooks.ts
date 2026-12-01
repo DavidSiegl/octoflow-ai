@@ -1,6 +1,9 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { UserAttentionType } from "@tauri-apps/api/window";
 import { EVENT_KINDS, type Api, type Project, type RunEvent } from "./api";
-import { applyEvent, NO_RUNS, relisting, type RunsState } from "./runs";
+import type { AppWindow } from "./components/CloseGuard";
+import { applyEvent, askLine, NO_RUNS, placedId, relisting, type PlacedAsk, type RunsState } from "./runs";
 
 type Action = { type: "reset" } | { type: "open" } | { type: "event"; event: RunEvent; at: number };
 
@@ -279,4 +282,55 @@ export function usePreviewedSweep<Run>(api: Api, project: Project, calls: SweepC
     );
   };
   return { preview, applied, previewed, apply };
+}
+
+/** Tell the desktop of each new ask among asks while appWindow does not have the focus: ask the taskbar for the user's
+ * attention until the window has the focus again, and show a system notification per ask, "Run <key> needs you" over
+ * its askLine. An ask is new the first render asks holds it, and is told of then or never, so one that came while the
+ * window had the focus, or that Later put off, never is. An ask that leaves asks is forgotten, so a later one with its
+ * id is new. Notifications go through the Tauri shell's notification plugin's own command (OpenProjectDialog says why
+ * not its npm package); a window that cannot say whether it has the focus, as in a browser, tells nothing. What fails
+ * is logged as a warning: the needs-you dialog shows the ask all the same. */
+export function useAskNotices(asks: PlacedAsk[], appWindow: AppWindow) {
+  // The ids (placedId) of the asks asks held at the last render.
+  const known = useRef<ReadonlySet<string>>(new Set());
+  // Whether the taskbar was asked for the user's attention since the window last had the focus. Linux keeps the
+  // urgency hint until the app clears it (tao's set_urgency_hint), so the window's focus clears it.
+  const attention = useRef(false);
+  useEffect(() => {
+    const fresh = asks.filter((placed) => !known.current.has(placedId(placed)));
+    known.current = new Set(asks.map(placedId));
+    if (fresh.length > 0) {
+      tellDesktop(fresh, appWindow, attention).catch((error: unknown) => console.warn("could not tell the desktop of an ask:", error));
+    }
+  });
+  useEffect(() => {
+    const focused = () => {
+      if (attention.current) {
+        attention.current = false;
+        appWindow.requestUserAttention(null).catch((error: unknown) => console.warn("could not stop asking for attention:", error));
+      }
+    };
+    window.addEventListener("focus", focused);
+    return () => window.removeEventListener("focus", focused);
+  }, [appWindow]);
+}
+
+async function tellDesktop(fresh: PlacedAsk[], appWindow: AppWindow, attention: RefObject<boolean>): Promise<void> {
+  if (await appWindow.isFocused()) {
+    return;
+  }
+  attention.current = true;
+  const told = await Promise.allSettled([
+    appWindow.requestUserAttention(UserAttentionType.Informational),
+    ...fresh.map(({ ask }) =>
+      // The plugin's command, as its npm package's sendNotification has the web view's Notification send it.
+      invoke("plugin:notification|notify", { options: { title: `Run ${ask.record.key} needs you`, body: askLine(ask) } }),
+    ),
+  ]);
+  for (const outcome of told) {
+    if (outcome.status === "rejected") {
+      console.warn("could not tell the desktop of an ask:", outcome.reason);
+    }
+  }
 }

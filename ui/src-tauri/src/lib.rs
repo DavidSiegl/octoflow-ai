@@ -693,6 +693,8 @@ pub fn run() {
         // Its init script also makes window.alert and window.confirm calls of its message command, which the
         // capability does not grant, and confirm a Promise: ui/eslint.config.js refuses them (no-alert).
         .plugin(tauri_plugin_dialog::init())
+        // The system's notifications, which the window shows through its notify command (useAskNotices).
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             app.manage(Sidecar::of_app(&webview_origin(app.config())));
             Ok(())

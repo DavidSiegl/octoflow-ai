@@ -205,7 +205,9 @@ first time when a browser downloaded it, as it does the binary.
   your message, a blocked agent's question), a dialog opens over whatever the window shows, unless another dialog is
   open, you are typing, or you are on that agent's tab already. It answers a permission or a message in place, says
   "k of N" when more wait, and has Open run, which shows that agent's tab, and Later, which closes it until something
-  new asks. A run in herdr, whose question the app cannot answer, shows it with only Open run and Later.
+  new asks. A run in herdr, whose question the app cannot answer, shows it with only Open run and Later. While the
+  window is in the background, a new ask also shows a system notification, "Run <key> needs you", and the taskbar
+  entry asks for your attention until the window has the focus again.
 - **About:** the logo and name at the top open it: the release version, the copyright and the license, with links to
   this repository, its releases, Ko-fi, and the third-party licenses the app bundles, each opened in your browser.
 - **Projects:** a tab for each open project folder on this computer; running agents on another machine is the CLI's

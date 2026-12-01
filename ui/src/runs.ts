@@ -1,4 +1,4 @@
-import { type AcpPermissionOption, type AgentRef, HttpError, type RunEvent, type RunFile, type RunRecord, type Turn } from "./api";
+import { type AcpPermissionOption, type AgentRef, HttpError, type Project, type RunEvent, type RunFile, type RunRecord, type Turn } from "./api";
 
 /** A run as the app last heard of it. */
 export interface RunEntry {
@@ -112,6 +112,38 @@ export type Ask = { record: RunRecord; role: string | null; id: string } & (
    * before 0.109.0): a blocked run's question or an interview's role, detail as RunRecord.waiting has it. */
   | { kind: "waiting"; reason: "blocked" | "interview"; detail: string | null }
 );
+
+/** An ask (runAsks) of a run in an open project's tab. */
+export interface PlacedAsk {
+  ask: Ask;
+  project: Project;
+  /** The key of the project's tab (tabKey). */
+  tab: string;
+  /** Whether the user is looking at the conversation that answers it: its run's detail, in the active tab, with its
+   * agent's tab chosen. Such an ask counts as seen: it opens the needs-you dialog no more. */
+  inView: boolean;
+}
+
+/** placed's id across the open projects: its tab's and its ask's (Ask.id). */
+export function placedId(placed: PlacedAsk): string {
+  return `${placed.tab}\n${placed.ask.id}`;
+}
+
+/** ask in one line, for a notification: the agent and what it asks. */
+export function askLine(ask: Ask): string {
+  const agent = ask.role ? `The ${ask.role} agent` : "The agent";
+  switch (ask.kind) {
+    case "permission":
+      return `${agent} asks to run ${ask.title ?? "a tool"}.`;
+    case "message":
+      return `${agent} waits for your message.`;
+    case "waiting":
+      if (ask.reason === "interview") {
+        return `${agent} is interviewing you and waits for your answer.`;
+      }
+      return ask.detail ? `${agent} is blocked and asks: ${ask.detail}` : `${agent} is blocked and waits for your answer.`;
+  }
+}
 
 /** What the open runs among runs ask of the user now, oldest run first, each run's asks in the order its record gives
  * its roles, a role's permission requests oldest first and then its wait for a message. An "acp" run whose record has

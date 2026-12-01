@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import type { UserAttentionType } from "@tauri-apps/api/window";
 import type { AppWindow } from "../components/CloseGuard";
 import type {
   AdapterInstall,
@@ -230,10 +231,13 @@ export interface FakeAnswers {
 }
 
 /** A window the test asks to close as its user would (requestClose); `destroyed` is true once it closed. destroy
- * rejects with `destroyError` when it is set. */
+ * rejects with `destroyError` when it is set. It has the focus while `focused` is true, and `attention` holds what each
+ * call asking for the user's attention asked, null for one that stopped asking. */
 export class FakeWindow implements AppWindow {
   destroyed = false;
   destroyError: string | null = null;
+  focused = true;
+  attention: (UserAttentionType | null)[] = [];
   private handlers: ((event: { preventDefault(): void }) => Promise<void>)[] = [];
 
   onCloseRequested(handler: (event: { preventDefault(): void }) => Promise<void>): Promise<() => void> {
@@ -241,6 +245,15 @@ export class FakeWindow implements AppWindow {
     return Promise.resolve(() => {
       this.handlers = this.handlers.filter((h) => h !== handler);
     });
+  }
+
+  isFocused(): Promise<boolean> {
+    return Promise.resolve(this.focused);
+  }
+
+  requestUserAttention(kind: UserAttentionType | null): Promise<void> {
+    this.attention.push(kind);
+    return Promise.resolve();
   }
 
   destroy(): Promise<void> {
@@ -495,3 +508,4 @@ export function fakeMediaQuery(matches: boolean) {
     },
   };
 }
+
