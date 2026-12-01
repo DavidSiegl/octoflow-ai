@@ -1,5 +1,6 @@
 //! When a turn lets the human's message reach its agent (Agents::await_human): while the agent is idle in an
-//! interview, and once a non-interview agent has stalled; and when a run lets its agents settle (Agents::settle) or
+//! interview, and once a non-interview agent has stalled, until its turn is over (Agents::end_human_wait); and when a
+//! run lets its agents settle (Agents::settle) or
 //! cancels them (Agents::cancel).
 
 use std::cell::RefCell;
@@ -7,12 +8,12 @@ use std::cell::RefCell;
 use super::*;
 use crate::agents::Waiting;
 
-/// Each Agents::await_human, Agents::settle and Agents::cancel a fixture's run asks of its agents, as asked_of records
-/// them.
+/// Each Agents::await_human, Agents::end_human_wait, Agents::settle and Agents::cancel a fixture's run asks of its
+/// agents, as asked_of records them.
 #[derive(Default)]
 struct Asked {
-    /// Each await_human's role and why, in order.
-    waits: RefCell<Vec<(String, Waiting)>>,
+    /// Each await_human's role and Some(why), and each end_human_wait's role and None, in order.
+    waits: RefCell<Vec<(String, Option<Waiting>)>>,
     /// The run as each settle found it, in order.
     settled: RefCell<Vec<Settle>>,
     /// The run as each cancel found it, in order.
@@ -30,7 +31,7 @@ struct Settle {
     interrupted: bool,
 }
 
-/// What f's run will ask of its agents' await_human, settle and cancel, recorded from now on in place of the herdr's
+/// What f's run will ask of its agents' await_human, end_human_wait, settle and cancel, recorded from now on in place of the herdr's
 /// answers, which do nothing.
 fn asked_of(f: &Fixture) -> Rc<Asked> {
     let asked = Rc::new(Asked::default());
@@ -43,7 +44,9 @@ fn asked_of(f: &Fixture) -> Rc<Asked> {
         }
     };
     let a = Rc::clone(&asked);
-    f.agents.replace_await_human(move |_, role, why| a.waits.borrow_mut().push((role.to_string(), why)));
+    f.agents.replace_await_human(move |_, role, why| a.waits.borrow_mut().push((role.to_string(), Some(why))));
+    let a = Rc::clone(&asked);
+    f.agents.replace_end_human_wait(move |_, role| a.waits.borrow_mut().push((role.to_string(), None)));
     let (a, found_settled) = (Rc::clone(&asked), found.clone());
     f.agents.replace_settle(move |run| a.settled.borrow_mut().push(found_settled(run)));
     let a = Rc::clone(&asked);
@@ -52,7 +55,7 @@ fn asked_of(f: &Fixture) -> Rc<Asked> {
 }
 
 #[test]
-fn an_idle_interview_and_a_stalled_agent_wait_on_the_human_and_a_working_one_does_not() {
+fn an_idle_interview_and_a_stalled_agent_wait_on_the_human_until_their_turn_ends_and_a_working_one_does_not() {
     let f = Fixture::new(vec![("spec", vec![idle()]), ("build", vec![idle()]), ("review", vec![showing("working")])]);
     let (host, spec, build, review) =
         (Rc::clone(&f.host), f.state.spec_path(), f.state.build_path(1), f.state.review_path(1));
@@ -80,7 +83,17 @@ fn an_idle_interview_and_a_stalled_agent_wait_on_the_human_and_a_working_one_doe
     assert_eq!(ran, verdict(APPROVE));
     let mut waits = asked.waits.take();
     waits.dedup();
-    assert_eq!(waits, [("spec".to_string(), Waiting::Interview), ("build".to_string(), Waiting::Idle)]);
+    let role = |r: &str| r.to_string();
+    assert_eq!(
+        waits,
+        [
+            (role("spec"), Some(Waiting::Interview)),
+            (role("spec"), None),
+            (role("build"), Some(Waiting::Idle)),
+            (role("build"), None),
+            (role("review"), None),
+        ]
+    );
 }
 
 #[test]
@@ -108,7 +121,7 @@ fn an_agent_that_reports_a_wait_waits_on_the_human_before_it_would_stall() {
     let ran = f.workflow(no_pr()).run();
 
     assert_eq!(ran, verdict(APPROVE));
-    assert!(asked.waits.take().contains(&("build".to_string(), Waiting::Idle)));
+    assert!(asked.waits.take().contains(&("build".to_string(), Some(Waiting::Idle))));
 }
 
 /// A run's agents settle once its turns are over, before its tokens are counted: an ACP agent records a turn's usage

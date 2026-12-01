@@ -9,24 +9,33 @@ import { RunFileView } from "./RunFileView";
 import { RunMap } from "./RunMap";
 import { Tabs } from "./Tabs";
 
+/** Which of a run detail's tabs is chosen, and the role of the agent chosen in its Agents tab, null for none
+ * (AgentPanes then shows the current role's). */
+export interface RunDetailView {
+  tab: "files" | "agents";
+  agent: string | null;
+}
+
 interface Props {
   api: Api;
   project: Project;
   entry: RunEntry;
+  /** What the detail shows; onView is called with what the user chooses instead. */
+  view: RunDetailView;
+  onView: (view: RunDetailView) => void;
   /** Called on ‹ Runs, which takes the focus as the detail opens. Without it, as beside the runs list, the detail has
    * no ‹ Runs and leaves the focus be. */
   onClose?: () => void;
 }
 
-/** One run: its header and map, then two tabs, Handoff files, chosen as the detail opens, and Agents. The first holds
+/** One run: its header and map, then two tabs, Handoff files and Agents, chosen as view says. The first holds
  * the run's files for the human, with the orchestrator's own (isOrchestratorFile) folded away below them, and the
  * selected one rendered, the newest file for the human until one is chosen; the second its agents (AgentPanes). */
-export function RunDetail({ api, project, entry, onClose }: Props) {
+export function RunDetail({ api, project, entry, view, onView, onClose }: Props) {
   const { record, files } = entry;
   // The file times' day: a time on another day shows its date too. Read as the detail renders, not ticking.
   const now = new Date();
   const [chosen, setChosen] = useState<string | null>(null);
-  const [tab, setTab] = useState<"files" | "agents">("files");
   const handoffs = files?.filter((f) => !isOrchestratorFile(f.name)) ?? [];
   const others = files?.filter((f) => isOrchestratorFile(f.name)) ?? [];
   const file = files?.find((f) => f.name === chosen) ?? handoffs.at(-1);
@@ -82,11 +91,17 @@ export function RunDetail({ api, project, entry, onClose }: Props) {
           { key: "files", label: `Handoff files · ${handoffs.length}` },
           { key: "agents", label: `Agents · ${record.agents?.length ?? 0}` },
         ]}
-        chosen={tab}
-        onChoose={setTab}
+        chosen={view.tab}
+        onChoose={(tab) => onView({ ...view, tab })}
         panel={(key) =>
           key === "agents" ? (
-            <AgentPanes api={api} project={project} record={record} />
+            <AgentPanes
+              api={api}
+              project={project}
+              record={record}
+              chosen={view.agent}
+              onChoose={(agent) => onView({ ...view, agent })}
+            />
           ) : (
             <div className="files-and-file">
               <div className="file-lists">

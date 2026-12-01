@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { type AgentInput, type AgentRef, type Api, HttpError, type Project, type RunRecord } from "../api";
 import { useHeldWhileScrolledUp } from "../hooks";
-import { readsAgain } from "../runs";
+import { readsAgain, shownAgent } from "../runs";
 import { Conversation } from "./Conversation";
 import { Tabs } from "./Tabs";
 
@@ -24,16 +24,18 @@ interface Props {
   api: Api;
   project: Project;
   record: RunRecord;
+  /** The role of the agent chosen, null for none (shownAgent says which is shown); onChoose is called with the role of
+   * the tab the user chooses. */
+  chosen: string | null;
+  onChoose: (role: string) => void;
 }
 
 /** The run's agents, a tab each (Tabs). Its panel holds, for a run in herdr, what the chosen one's pane shows, read
  * again as readsAgain says while it is shown, and a box and keys to type into it, as into its herdr pane, while it has
- * not exited; for a run over ACP, its conversation (Conversation). The current role's agent is chosen until another
- * is. */
-export function AgentPanes({ api, project, record }: Props) {
+ * not exited; for a run over ACP, its conversation (Conversation). */
+export function AgentPanes({ api, project, record, chosen, onChoose }: Props) {
   const agents = record.agents ?? [];
-  const [chosen, setChosen] = useState<string | null>(null);
-  const shown = agents.find((a) => a.role === chosen) ?? agents.find((a) => a.role === record.role) ?? agents[0];
+  const shown = shownAgent(record, chosen);
   if (!shown) {
     return (
       <section className="agents" aria-label="agents">
@@ -50,7 +52,7 @@ export function AgentPanes({ api, project, record }: Props) {
       <Tabs
         tabs={tabs}
         chosen={shown.role}
-        onChoose={setChosen}
+        onChoose={onChoose}
         panel={(role) =>
           role !== shown.role ? null : record.backend === "acp" ? (
             <Conversation key={shown.name} api={api} project={project} record={record} role={shown.role} />

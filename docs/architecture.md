@@ -390,6 +390,7 @@ browser, at a far smaller download.
   arrived, so `heartbeatAge` ticks with `useNow` between events. `projectTabs.ts`'s `useProjectTabs` keeps the open projects, one tab each, and which of them reopen at
   the next start. The components are `OpenProjectDialog` (the tab strip's "+"), `RunsOverview`,
   `RunForm` (a new run, selected once `POST /run` answers; its Edit… and New… open `WorkflowEditor`), `SetupDialog`, `About` (the logo's button opens it),
+  `NeedsYouDialog` (what the open projects' runs ask of the user, `runs.ts`'s `runAsks`, over whatever the window shows; `App` lifts each tab's run view, the run and its detail's tab and agent, so that it can leave out what the user is looking at and its Open run can show the agent's tab),
   `CleanUpDialog`, `ForgetDialog` (the overview's "Delete closed runs…"; both preview their sweep, then apply it, through `hooks.ts`'s `usePreviewedSweep`), `SettingsDialog` (the top bar's "Settings…",
   where the close choice is set), and `WorkflowsDialog` (the top bar's "Workflows…", which reaches no project) with its
   `WorkflowEditor`, each a `Dialog` (modal: the window behind it inert; Escape does what the front one's `onEscape` says, and it gives the focus back on closing), `CloseGuard` (asks, when the window is closed with typed work unsaved, which the editor and the run form hold in `UnsavedWork` (`ui/src/unsaved.ts`), whether to drop it, and with ACP runs running, whether to keep them running or stop them; Tauri's `onCloseRequested` in the webview, no close handler in Rust), `RunDetail`,

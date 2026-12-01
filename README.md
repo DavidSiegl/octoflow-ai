@@ -201,6 +201,11 @@ first time when a browser downloaded it, as it does the binary.
   (the interview, a blocked report's question) the tab has a box for your message. A run the app started in herdr
   before 0.94.0 shows its agent's herdr pane instead, as long as herdr can be reached here, with a box to type to it;
   such a run resumes from the CLI.
+- **Needs you:** when a run in any open project asks something of you (an agent's permission request, its wait for
+  your message, a blocked agent's question), a dialog opens over whatever the window shows, unless another dialog is
+  open, you are typing, or you are on that agent's tab already. It answers a permission or a message in place, says
+  "k of N" when more wait, and has Open run, which shows that agent's tab, and Later, which closes it until something
+  new asks. A run in herdr, whose question the app cannot answer, shows it with only Open run and Later.
 - **About:** the logo and name at the top open it: the release version, the copyright and the license, with links to
   this repository, its releases, Ko-fi, and the third-party licenses the app bundles, each opened in your browser.
 - **Projects:** a tab for each open project folder on this computer; running agents on another machine is the CLI's
