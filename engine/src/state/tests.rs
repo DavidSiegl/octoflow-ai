@@ -222,7 +222,7 @@ fn a_fix_round_is_worded_with_its_cause_and_number_past_a_lowered_limit_too() {
     assert_eq!(state.watch_words(), None);
     state.watch = Some(WatchStage::Fixing);
     let fix =
-        |cause| WatchFix { head: "h".into(), cause, quality_round_before: 0, pushed: None, unknown: Object::new() };
+        |cause| WatchFix { head: "h".into(), cause, quality_round_before: 0, ended: None, unknown: Object::new() };
     state.watch_fixes = vec![fix(FixCause::Conflict(vec![])), fix(FixCause::Checks(vec!["build".into()]))];
     state.max_watch_fixes = 3;
     assert_eq!(state.watch_words().as_deref(), Some("fixing failing check build (round 2 of 3)"));

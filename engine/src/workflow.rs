@@ -1109,8 +1109,9 @@ impl<'a> Workflow<'a> {
             if self.state.pull_request {
                 self.switch_to_branch()?;
             }
-            // Only here, before the first editing step and after the base branch was fast-forwarded: every later
-            // step, resumed or not, diffs against this base, even if the human commits the Builder's work meanwhile.
+            // Here, before the first editing step and after the base branch was fast-forwarded: every later step,
+            // resumed or not, diffs against this base, even if the human commits the Builder's work meanwhile. Only a
+            // watch's fix round moves it later (watch.rs, fix_round).
             self.state.base = self.host.git_head(self.state.work_dir())?;
             n = 1;
         }

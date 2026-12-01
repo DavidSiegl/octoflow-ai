@@ -449,25 +449,30 @@ the end of the round.
 
 For failed checks, the last editing step's role gets `CI_FIX_PROMPT` and `watch-fix-<k>-checks.md`, which lists each
 failed check with its URL, its CI's description and, for a GitHub Actions job, the end of `gh run view --log-failed`;
-another CI's log GitHub does not have, and the file says so. A head GitHub lists no failed check of any more, one run
-again say, ends the round with no turn. For a conflict, the watch fetches the base, merges it in, and the role gets
-`CONFLICT_FIX_PROMPT` with the files to resolve; a merge that conflicts in nothing takes no turn. The quality gate
-judges the change and not what main brought in: a conflict round moves the run's base to the base branch's commit it
-merges, and a checks round to the merge-base of the branch and the base branch, which publish may have merged in. With the
-gate, the round's result is judged as further quality rounds of the run's last round and answered with
-`QUALITY_FIX_PROMPT`, up to `--max-quality-rounds`, as in the steps. Then what changed is committed on top, scanned for
-secrets from the head the round started from, and pushed, never forced. A merge whose files still hold conflict
-markers neither side has is not committed: the run stops in phase `watch` for the human to finish it. A secret found
-stops it there too, the error saying to amend the round's one commit, as a reset, publish's advice, would undo a
-conflict round's merge. The fix turns are the run's turns, in its summary and metrics.
+another CI's log GitHub does not have, and the file says so. A round ends with no turn when GitHub no longer lists a
+failed check of its head, as after a check was run again. For a conflict, the watch fetches the base, merges it in, and
+the role gets `CONFLICT_FIX_PROMPT` with the files to resolve; a merge that conflicts in nothing takes no turn. The
+quality gate judges the change and not what main brought in: a conflict round moves the run's base to the base branch's
+commit it merges, and with the gate a checks round moves it to the merge-base of the branch and the base branch, which
+publish may have merged in. With the gate, the round's result is judged as further quality rounds of the run's last
+round and answered with `QUALITY_FIX_PROMPT`, up to `--max-quality-rounds`, as in the steps. Then what changed is
+committed on top, scanned for secrets from the head the round started from, and pushed, never forced. Files that still
+hold conflict markers neither the round's head nor the base's commit it merged has are not pushed, whether the merge is
+in progress or the role committed it: the run stops in phase `watch` for the human to finish it. A secret found stops it
+there too, the error saying to amend the round's one commit, as a reset, publish's advice, would undo a conflict round's
+merge. The fix turns are the run's turns, in its summary and metrics.
 
-`state.json` records each round as it starts (`watch_fixes`: the head it answers, its cause, and, once pushed, the
-pushed commit), so a resume finishes a round under way while the pull request is still open at that head, each part
-taken again only if not done yet: its files not written, its merge not made or not committed. A pull request merged,
-closed or pushed to since gives the round up, its worktree removed with what it left there. A head a round already
-answered is not answered twice: the watch waits for the checks of the pushed head, and a round that changed nothing
-fails the run at the next look that still finds the failure. Every round counts toward `--max-watch-fixes`, and
-`--max-watch-fixes 0` fails the run at the first failure, as a watch did before it had fix rounds.
+`state.json` records each round as it starts (`watch_fixes`: the head it answers, its cause, and once it ends how: the
+commit it pushed, changed nothing, or dropped), so a resume finishes a round under way while the pull request is still
+open at that head, each part taken again only if not done yet: its files not written, its merge not made or not
+committed. A pull request merged, closed or pushed to since drops the round: its worktree is removed, never forced, and
+the run's branch moved back to the head the round answered, so a commit it never pushed cannot leave the branch diverged
+from `origin`'s. A worktree holding changes stays, since it may hold a resolution the human was sent to finish; a later
+round resets a clean tree left at another commit to the head it answers, and stops for the human at one with changes. A
+head a round already answered is not answered twice: the watch waits for the checks of the pushed head, and a round that
+changed nothing fails the run at the next look that still finds the failure. A dropped round answered nothing, so a head
+that fails again gets a round of its own. Every round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails
+the run at the first failure, as a watch did before it had fix rounds.
 
 ## Draining specs
 

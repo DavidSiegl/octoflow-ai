@@ -190,8 +190,8 @@ pub(crate) struct FakeState {
     pub conflicts: Vec<String>,
     /// A merge is in progress, as one that conflicted and was never aborted leaves it.
     pub merge_head: bool,
-    /// The files of a merge in progress still holding conflict markers neither side has, as `git diff --check`
-    /// against HEAD and against MERGE_HEAD both flag them.
+    /// The files of the working tree holding conflict markers neither side of a merge has: `git diff --check`
+    /// against any commit flags them.
     pub markers: Vec<String>,
     /// (parent, message) of each snapshot, whose commit is snap<n>.
     pub snapshots: Vec<(String, String)>,
@@ -501,6 +501,13 @@ impl FakeState {
                 self.commit(cwd);
                 Some(ok(""))
             }
+            ["reset", "--quiet", "--hard", commit] => {
+                let changed = self.changed_in(cwd);
+                self.changed.retain(|p| !changed.contains(p));
+                self.merge_head = false;
+                self.head = Some(commit.to_string());
+                Some(ok(""))
+            }
             _ => None,
         }
     }
@@ -539,8 +546,7 @@ impl FakeState {
                 return Completed::new(128, "", self.fetch_error.as_deref().unwrap_or_default());
             }
             ["merge-base", "--is-ancestor", commit, of] => return self.git_is_ancestor(commit, of),
-            // Played as the base's commit itself, as for a branch that holds origin's base, as publish leaves it.
-            ["merge-base", "HEAD", upstream] => return ok(&format!("{upstream}\n")),
+            ["merge-base", "HEAD", upstream] => return ok(&format!("merge-base-of-{upstream}\n")),
             ["merge", ..] => return self.git_merge(cwd, args),
             ["-c", "core.quotePath=false", "diff", "--no-relative", "--name-only", "-z", "--diff-filter=U"] => {
                 if !self.merge_head {
@@ -548,7 +554,7 @@ impl FakeState {
                 }
                 return ok(&self.conflicts.iter().map(|f| format!("{f}\0")).collect::<String>());
             }
-            ["-c", "core.quotePath=false", "diff", "--no-relative", "--check", "HEAD" | "MERGE_HEAD"] => {
+            ["-c", "core.quotePath=false", "diff", "--no-relative", "--check", _] => {
                 let flagged: String =
                     self.markers.iter().map(|f| format!("{f}:1: leftover conflict marker\n")).collect();
                 return Completed::new(if flagged.is_empty() { 0 } else { 2 }, &flagged, "");
@@ -569,6 +575,9 @@ impl FakeState {
                 let branch = commits.split_once("..refs/heads/").map_or("", |(_, b)| b);
                 let n = self.ahead.get(branch).unwrap_or_else(|| panic!("FakeHost has no ahead for {branch}"));
                 return ok(&format!("{n}\n"));
+            }
+            ["branch", "--quiet", "--force", b, commit] => {
+                self.branches.insert(b.to_string(), commit.to_string());
             }
             ["branch", "--quiet", "-D", b] => {
                 // As git: a branch a worktree has checked out, one whose directory is gone but not yet pruned too.

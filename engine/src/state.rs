@@ -82,7 +82,7 @@ pub struct RunState {
     /// many have ended fails the run. Saved only when not DEFAULT_MAX_WATCH_FIXES, which a state without it reads as.
     #[serde(default = "default_max_watch_fixes", skip_serializing_if = "is_default_max_watch_fixes")]
     pub max_watch_fixes: u32,
-    /// The watch's fix rounds, in order, the kth one's files watch-fix-<k>*; the last one under way while its pushed
+    /// The watch's fix rounds, in order, the kth one's files watch-fix-<k>*; the last one under way while its ended
     /// is None. Saved only when not empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub watch_fixes: Vec<WatchFix>,
@@ -234,19 +234,24 @@ pub struct WatchFix {
     /// The run's quality_round when the round started: the round's own quality rounds, with the gate, are the ones
     /// after it.
     pub quality_round_before: u32,
-    /// Where the round left the branch once it ended: the commit it pushed, or head itself for a round that changed
-    /// nothing. None while the round is under way.
-    pub pushed: Option<String>,
+    /// How the round ended; None while it is under way.
+    pub ended: Option<FixEnd>,
     /// The fields of the record this engine does not know, as read, written after its own.
     #[serde(flatten)]
     pub unknown: Object,
 }
 
-impl WatchFix {
-    /// Whether the round ended without changing the branch, so head still fails as it did.
-    pub fn changed_nothing(&self) -> bool {
-        self.pushed.as_deref() == Some(self.head.as_str())
-    }
+/// How a fix round ended (WatchFix::ended). Saved as {"pushed": "<commit>"}, "changed_nothing" or "dropped".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixEnd {
+    /// It pushed this commit, full id, on top of head.
+    Pushed(String),
+    /// Its turns changed nothing, so head still fails as it did.
+    ChangedNothing,
+    /// It answered nothing: GitHub listed no failed check of head any more when it asked, or a resume gave it up as
+    /// the pull request was no longer open at head. A later failure of head starts a round of its own.
+    Dropped,
 }
 
 /// What a fix round of the watch answers (WatchFix::cause). Saved as {"checks": [...]} or {"conflict": [...]}.
@@ -1026,7 +1031,7 @@ impl RunState {
         run_dir(&self.cwd, &self.run_id)
     }
 
-    /// Where the watch is (watch), as `list`, `show` and the run's log word it: the stage's words, for
+    /// Where the watch is (watch), as `show` and the run's log word it: the stage's words, for
     /// WatchStage::Fixing with what the round answers and its number, "fixing failing check build (round 2 of 3)", or
     /// "(round 3, past the limit of 1)" for a round a resume lowered --max-watch-fixes under. None outside a stage.
     pub fn watch_words(&self) -> Option<String> {

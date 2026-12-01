@@ -592,14 +592,11 @@ pub trait Host {
         git_test(self, cwd, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
     }
 
-    /// The files of the merge in progress in cwd that hold a line of conflict markers neither side of the merge has,
-    /// as a resolution that missed one leaves, sorted; a marker-like line that came in from either side, such as a
-    /// row of seven `=` in a document, is not one. Empty when there is none, or no merge is in progress. Errors: git
-    /// cannot be run, or a `git diff --check` fails.
-    fn conflict_markers(&self, cwd: &str) -> Result<Vec<String>, OrchestratorError> {
-        if !self.merging(cwd)? {
-            return Ok(vec![]);
-        }
+    /// The files of cwd's working tree, a merge of theirs into ours in progress or committed, that hold a line of
+    /// conflict markers neither commit has, as a resolution that missed one leaves, sorted; a marker-like line that
+    /// came in from either side, such as a row of seven `=` in a document, is not one. Empty when there is none.
+    /// Errors: git cannot be run, or a `git diff --check` fails, as for a commit this clone lacks.
+    fn conflict_markers(&self, cwd: &str, ours: &str, theirs: &str) -> Result<Vec<String>, OrchestratorError> {
         // The files git diff --check flags against one side; it exits non-zero when it flags anything.
         let flagged = |side: &str| -> Result<BTreeSet<String>, OrchestratorError> {
             let args = ["-c", "core.quotePath=false", "diff", "--no-relative", "--check", side];
@@ -613,8 +610,8 @@ pub trait Host {
             let marked = diff.stdout.lines().filter_map(|l| l.strip_suffix(": leftover conflict marker"));
             Ok(marked.filter_map(|l| l.rsplit_once(':')).map(|(path, _line)| path.to_string()).collect())
         };
-        let ours = flagged("HEAD")?;
-        Ok(flagged("MERGE_HEAD")?.intersection(&ours).cloned().collect())
+        let ours = flagged(ours)?;
+        Ok(flagged(theirs)?.intersection(&ours).cloned().collect())
     }
 
     /// Abort a merge in progress, if there is one; true when there was.
@@ -1717,8 +1714,8 @@ fn commit_checks<H: Host + ?Sized>(host: &H, cwd: &str, url: &str, commit: &str)
     })
 }
 
-/// The nodes of commit's statusCheckRollup, a commit of the pull request at url, which whose names to the human ("its
-/// merge commit"), from one COMMIT_CHECKS_QUERY through gh; empty while no check has reported on it. Each is a
+/// The nodes of commit's statusCheckRollup, a commit of the pull request at url, named to the human as whose says
+/// ("its merge commit"), from one COMMIT_CHECKS_QUERY through gh; empty while no check has reported on it. Each is a
 /// CheckRun or a StatusContext as check reads them, unchecked. Errors: as gh_json's, GhError::Unusable for a url that
 /// is not https://HOST/OWNER/REPO/pull/N, and GhError::Failed for a reply that is not the commit's checks.
 fn rollup_nodes<H: Host + ?Sized>(
