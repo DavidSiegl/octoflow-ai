@@ -1,82 +1,26 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Api, type Connection, type Project } from "./api";
 import { About } from "./components/About";
 import { CleanUpDialog } from "./components/CleanUpDialog";
 import { CloseGuard, type AppWindow } from "./components/CloseGuard";
 import { ForgetDialog } from "./components/ForgetDialog";
-import { ProjectBar } from "./components/ProjectBar";
 import { RunDetail } from "./components/RunDetail";
 import { RunForm } from "./components/RunForm";
+import { OpenProjectDialog } from "./components/OpenProjectDialog";
 import { RunsOverview } from "./components/RunsOverview";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { SetupDialog } from "./components/SetupDialog";
+import { Tabs } from "./components/Tabs";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
 import { focusOnShow, focusRunButton, runButton, useMediaQuery, useRunStream } from "./hooks";
-import { runsNewestFirst } from "./runs";
+import { useProjectTabs, tabLabel } from "./projectTabs";
+import { runGroups, runsNewestFirst } from "./runs";
 import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
 
-// The project last opened, kept per viewer across starts.
-const PROJECT_KEY = "orchestrator.project";
-
-/** The project last opened, else fallback's (a project with an empty cwd when there is neither), and the herdr
- * machine it was saved with, which an app before 0.94.0 ran a project on and this one does not; null for none. */
-function savedProject(fallback: string | null): { project: Project; machine: string | null } {
-  try {
-    const saved = JSON.parse(localStorage.getItem(PROJECT_KEY) ?? "null") as { cwd?: unknown; machine?: unknown } | null;
-    if (saved && typeof saved.cwd === "string") {
-      const machine = typeof saved.machine === "string" && saved.machine !== "" ? saved.machine : null;
-      return { project: { cwd: saved.cwd }, machine };
-    }
-  } catch {
-    // Storage may be unavailable or hold something else; the fallback will do.
-  }
-  return { project: { cwd: fallback ?? "" }, machine: null };
-}
-
-/** Save project as the one to reopen once the server says it can read it (Api.runsProblem), unless latest, when the
- * answer comes, no longer names project, as after another project opened since. A project the server refuses is no
- * longer saved, if it was, so that a folder deleted or moved since it was saved is not reopened at every start. An
- * answer that never comes changes nothing. */
-function rememberIfRead(api: Api, project: Project, latest: RefObject<Project>): void {
-  api.runsProblem(project).then(
-    (why) => {
-      if (latest.current !== project) {
-        return;
-      }
-      if (why === null) {
-        saveProject(project);
-      } else if (savedCwd() === project.cwd) {
-        forgetProject();
-      }
-    },
-    () => {},
-  );
-}
-
-/** The folder of the project saved as the one to reopen; "" when none is. */
-function savedCwd(): string {
-  return savedProject(null).project.cwd;
-}
-
-function forgetProject(): void {
-  try {
-    localStorage.removeItem(PROJECT_KEY);
-  } catch {
-    // Remembering the project is a convenience.
-  }
-}
-
-function saveProject(project: Project): void {
-  try {
-    localStorage.setItem(PROJECT_KEY, JSON.stringify(project));
-  } catch {
-    // Remembering the project is a convenience.
-  }
-}
-
-/** The app: the top bar (the project switcher, the logo and name, which open About, then Workflows… and Settings…),
- * and the project's runs or one run in detail. connect resolves to the sidecar's server, or rejects with why it could
+/** The app: the top bar (the logo and name, which open About, then Workflows… and Settings…), a tab for each open
+ * project, "+" opening another, and the active project's runs or one run in detail, every tab's kept live while hidden;
+ * with no project open, a word on opening one. connect resolves to the sidecar's server, or rejects with why it could
  * not be started; appWindow is the window the app is in, whose close it guards while runs are running or typed work
  * is unsaved (CloseGuard). */
 export function App({ connect, appWindow }: { connect: () => Promise<Connection>; appWindow: AppWindow }) {
@@ -98,23 +42,19 @@ export function App({ connect, appWindow }: { connect: () => Promise<Connection>
 function Connected({ connection, appWindow }: { connection: Connection; appWindow: AppWindow }) {
   const api = useMemo(() => new Api(connection), [connection]);
   const [unsaved] = useState(() => new UnsavedWork());
-  const [saved] = useState(() => savedProject(connection.project));
-  const [project, setProject] = useState(saved.project);
-  // The machine the project was saved with, while the note that the app runs no project on one is shown: until it is
-  // dismissed or another project opens. Saved again without it, so the note shows once.
-  const [droppedMachine, setDroppedMachine] = useState(saved.machine);
-  useEffect(() => {
-    if (saved.machine !== null) {
-      saveProject(saved.project);
-    }
-  }, [saved]);
+  const projects = useProjectTabs(api, connection.project);
+  const { tabs, active, machineNote } = projects;
+  // How many open runs need the user in each tab's project, by tabKey, as its ProjectRuns last said; a closed tab's
+  // count stays until the project opens again and says anew.
+  const [needing, setNeeding] = useState<Record<string, number>>({});
+  const [opening, setOpening] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [workflowsOpen, setWorkflowsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // On start, with a project, the setup dialog opens by itself unless the server says it need not (setupChecked).
-  // When the server cannot tell, the dialog stays closed: "Check setup…" still opens it.
-  const [startedWithProject] = useState(project.cwd !== "");
+  // On start, with a project, the setup dialog opens by itself, for the active one only, unless the server says it
+  // need not (setupChecked). When the server cannot tell, the dialog stays closed: "Check setup…" still opens it.
+  const [startedWithProject] = useState(active !== null);
   useEffect(() => {
     if (!startedWithProject) {
       return;
@@ -128,26 +68,14 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
       current = false;
     };
   }, [api, startedWithProject]);
-  // The project opened last, the one shown at start until the user opens another: rememberIfRead saves only it.
-  const latest = useRef(saved.project);
-  // A saved project is checked again at start, so that one the server now refuses is forgotten; a project the app
-  // fell back to, not saved, stays unsaved until the user opens it.
-  useEffect(() => {
-    if (saved.project.cwd !== "" && savedCwd() === saved.project.cwd) {
-      rememberIfRead(api, saved.project, latest);
-    }
-  }, [api, saved]);
-  const open = (next: Project) => {
-    latest.current = next;
-    rememberIfRead(api, next, latest);
-    setProject(next);
-    setDroppedMachine(null);
+  const open = (project: Project) => {
+    setOpening(false);
+    projects.open(project);
   };
   return (
     <UnsavedWorkContext value={unsaved}>
       <main>
         <header className="top-bar">
-          <ProjectBar project={project} onOpen={open} onCheckSetup={() => setSettingUp(true)} />
           <button
             type="button"
             className="app-badge"
@@ -158,7 +86,7 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
             <img src="/logo.svg" alt="An octopus holding a terminal, a robot and a chat bubble" />
             <span className="app-name">Octoflow AI</span>
           </button>
-          {/* Beside the project, not in its form: workflows and settings are this computer's, not a project's. */}
+          {/* Not in a project's tab: workflows and settings are this computer's, not a project's. */}
           <div className="app-actions">
             <button type="button" className="workflows-button" onClick={() => setWorkflowsOpen(true)}>
               Workflows…
@@ -168,32 +96,89 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
             </button>
           </div>
         </header>
-        {droppedMachine !== null && (
+        {machineNote !== null && (
           <p className="notice">
-            This project was opened on the machine {droppedMachine}; the app now runs projects on this computer only, and
-            opens {saved.project.cwd} here. Remote machines are a feature of octoflow's command line:{" "}
-            <code>octoflow run --machine {droppedMachine}</code>.{" "}
-            <button type="button" onClick={() => setDroppedMachine(null)}>
+            This project was opened on the machine {machineNote.machine}; the app now runs projects on this computer
+            only, and opens {machineNote.cwd} here. Remote machines are a feature of octoflow's command line:{" "}
+            <code>octoflow run --machine {machineNote.machine}</code>.{" "}
+            <button type="button" onClick={projects.dismissMachineNote}>
               Dismiss
             </button>
           </p>
         )}
-        {project.cwd ? (
-          // Keyed by the project, so opening another one starts from its overview.
-          <ProjectRuns key={project.cwd} api={api} project={project} />
+        {active ? (
+          <div className="projects">
+            <Tabs
+              tabs={tabs.map((tab) => ({
+                key: tab.key,
+                label: <ProjectTabLabel name={tabLabel(tab, tabs)} needing={needing[tab.key] ?? 0} />,
+                title: tab.project.cwd,
+              }))}
+              chosen={active.key}
+              onChoose={projects.choose}
+              onClose={projects.close}
+              end={
+                <button type="button" className="open-project" aria-label="Open a project…" title="Open a project…" onClick={() => setOpening(true)}>
+                  +
+                </button>
+              }
+              panel={(key) => {
+                const tab = tabs.find((t) => t.key === key);
+                return (
+                  tab && (
+                    <ProjectRuns
+                      api={api}
+                      project={tab.project}
+                      onNeedsYou={(count) => setNeeding((now) => (now[key] === count ? now : { ...now, [key]: count }))}
+                      onCheckSetup={() => setSettingUp(true)}
+                    />
+                  )
+                );
+              }}
+            />
+          </div>
         ) : (
-          <p className="empty">Open a project folder to see its runs.</p>
+          <Backdrop>
+            <p>Open a project folder to see its runs.</p>
+            <button type="button" className="primary" onClick={() => setOpening(true)}>
+              Open a project…
+            </button>
+          </Backdrop>
         )}
-        {settingUp && project.cwd && (
+        {opening && <OpenProjectDialog near={active?.project.cwd ?? ""} onOpen={open} onClose={() => setOpening(false)} />}
+        {settingUp && active && (
           // Keyed by the project, so that a dialog left open across a change of project checks the new one.
-          <SetupDialog key={`setup:${project.cwd}`} api={api} project={project} onClose={() => setSettingUp(false)} />
+          <SetupDialog
+            key={`setup:${active.key}`}
+            api={api}
+            project={active.project}
+            onClose={() => setSettingUp(false)}
+          />
         )}
         {workflowsOpen && <WorkflowsDialog api={api} onClose={() => setWorkflowsOpen(false)} />}
         {aboutOpen && <About version={connection.version} onClose={() => setAboutOpen(false)} />}
         {settingsOpen && <SettingsDialog api={api} onClose={() => setSettingsOpen(false)} />}
-        <CloseGuard api={api} projects={[project]} appWindow={appWindow} unsaved={unsaved} />
+        <CloseGuard api={api} projects={tabs.map((t) => t.project)} appWindow={appWindow} unsaved={unsaved} />
       </main>
     </UnsavedWorkContext>
+  );
+}
+
+/** A project tab's name, then, when needing is above 0, a mark with that count of its open runs that need the user. */
+function ProjectTabLabel({ name, needing }: { name: string; needing: number }) {
+  return (
+    <>
+      <span className="tab-name">{name}</span>
+      {needing > 0 && (
+        <>
+          {" "}
+          <span className="needs-you-mark" aria-hidden="true">
+            {needing}
+          </span>
+          <span className="visually-hidden">{needing === 1 ? "1 run needs you" : `${needing} runs need you`}</span>
+        </>
+      )}
+    </>
   );
 }
 
@@ -201,14 +186,26 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
  * delete closed ones, and the run picked from it, or started, in detail. In a window 1000 px wide or more the two sit
  * side by side, the detail pane empty until a run is chosen; in a narrower one the detail takes the list's place until
  * ‹ Runs. A selected run the stream has not listed shows as no run until it does, with a word on it when it is the run
- * just started. While the server reports a problem with the project, New run… and Clean up runs… are disabled. */
-function ProjectRuns({ api, project }: { api: Api; project: Project }) {
+ * just started. While the server reports a problem with the project, New run… and Clean up runs… are disabled; Check
+ * setup… calls onCheckSetup. onNeedsYou is called with how many open runs need the user, the list's Needs you group
+ * (runGroups), whenever that changes, and once as the component mounts. */
+function ProjectRuns({
+  api,
+  project,
+  onNeedsYou,
+  onCheckSetup,
+}: {
+  api: Api;
+  project: Project;
+  onNeedsYou: (count: number) => void;
+  onCheckSetup: () => void;
+}) {
   const [selected, setSelected] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [cleaningUp, setCleaningUp] = useState(false);
   const [forgetting, setForgetting] = useState(false);
   // Whether the overview lists closed runs. Kept here, not in the overview, so that it lasts while a run is shown in
-  // detail; it starts false each time a project opens, as ProjectRuns is keyed by the project.
+  // detail; it starts false each time a project's tab opens.
   const [showClosed, setShowClosed] = useState(false);
   // The id of the run last started from the form; null before one is.
   const [started, setStarted] = useState<string | null>(null);
@@ -216,6 +213,9 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
   const split = useMediaQuery("(min-width: 1000px)");
   const state = useRunStream(api, project);
   const entry = selected ? state.runs[selected] : undefined;
+  const runs = runsNewestFirst(state);
+  const needing = runGroups(runs, false).find((g) => g.name === "Needs you")?.runs.length ?? 0;
+  useEffect(() => onNeedsYou(needing), [needing, onNeedsYou]);
   const openStarted = (run: string) => {
     setFormOpen(false);
     setStarted(run);
@@ -264,10 +264,13 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
         <button type="button" disabled={disabled} onClick={() => setCleaningUp(true)}>
           Clean up runs…
         </button>
+        <button type="button" onClick={onCheckSetup}>
+          Check setup…
+        </button>
         {!split && waiting}
       </div>
       <RunsOverview
-        runs={runsNewestFirst(state)}
+        runs={runs}
         onSelect={setSelected}
         current={split ? (shownRun ?? null) : null}
         showClosed={showClosed}
@@ -297,7 +300,13 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
                 onClose={split ? undefined : () => closeDetail(entry.record.id)}
               />
             ) : (
-              <NoRunChosen disabled={disabled} onNewRun={() => setFormOpen(true)} waiting={waiting} />
+              <Backdrop>
+                <p>Pick a run on the left, or start one.</p>
+                <button type="button" className="primary" disabled={disabled} onClick={() => setFormOpen(true)}>
+                  New run…
+                </button>
+                {waiting}
+              </Backdrop>
             )}
           </div>
         )}
@@ -306,18 +315,14 @@ function ProjectRuns({ api, project }: { api: Api; project: Project }) {
   );
 }
 
-/** The detail pane beside the runs list while no run is chosen: the logo, large and faded, a word on what to do, and
- * New run…, disabled when disabled says; then waiting, the word on a run started but not listed yet, if any. */
-function NoRunChosen({ disabled, onNewRun, waiting }: { disabled: boolean; onNewRun: () => void; waiting: ReactNode }) {
+/** The logo, large and faded, over children, a word on what to do and the control that does it: the detail pane with
+ * no run chosen, and the window with no project open. */
+function Backdrop({ children }: { children: ReactNode }) {
   return (
     <div className="no-run">
       {/* Decoration: the top bar's logo names the app. */}
       <img src="/logo.svg" alt="" />
-      <p>Pick a run on the left, or start one.</p>
-      <button type="button" className="primary" disabled={disabled} onClick={onNewRun}>
-        New run…
-      </button>
-      {waiting}
+      {children}
     </div>
   );
 }

@@ -36,12 +36,13 @@ async function openApp(files: Record<string, string> = {}, agents: Record<string
   return { fetch, source: FakeEventSource.last };
 }
 
-/** The top bar's project switcher. */
-const switcher = () => screen.getByRole("button", { name: /^(Project |Open a project…$)/ });
+/** The tab of the project whose folder's last name is name, its count of runs that need the user after it, if any. */
+const projectTab = (name: string) => screen.getByRole("tab", { name: new RegExp(`^${name}( \\d+ runs? needs? you)?$`) });
 
-/** Opens another project from the switcher's form, as typed into its folder field. */
+/** Opens a project from the form "+" opens, or, with none open, the window's Open a project…, as typed into its folder
+ * field. */
 function openProject(cwd: string) {
-  fireEvent.click(switcher());
+  fireEvent.click(screen.getByRole("button", { name: "Open a project…" }));
   const form = screen.getByRole("dialog", { name: "project" });
   fireEvent.change(within(form).getByLabelText("Project folder"), { target: { value: cwd } });
   fireEvent.click(within(form).getByRole("button", { name: "Open" }));
@@ -301,10 +302,12 @@ describe("the runs overview", () => {
     expect(screen.queryByRole("heading", { name: /^Running/ })).not.toBeInTheDocument();
   });
 
-  it("opens another project and remembers it", async () => {
+  it("opens another project in a tab of its own and remembers it", async () => {
     const { source } = await openApp();
     openProject(" ~/other ");
-    expect(source.closed).toBe(true);
+    expect(source.closed).toBe(false);
+    expect(projectTab("other")).toHaveAttribute("aria-selected", "true");
+    expect(projectTab("proj")).toHaveAttribute("aria-selected", "false");
     const url = new URL(FakeEventSource.last.url);
     expect(url.searchParams.get("cwd")).toBe("~/other");
     // Saved only once the server has read it.
@@ -315,13 +318,12 @@ describe("the runs overview", () => {
   });
 
   it("closes the project form as a project opens from it, and loads that project's runs", async () => {
-    const { source } = await openApp();
-    expect(switcher()).toHaveAccessibleName("Project /home/me/proj");
+    await openApp();
+    expect(projectTab("proj")).toHaveAttribute("title", "/home/me/proj");
     openProject("~/other");
     expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
-    expect(source.closed).toBe(true);
     expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("~/other");
-    expect(switcher()).toHaveTextContent("other~/other");
+    expect(projectTab("other")).toHaveAttribute("title", "~/other");
   });
 
   it("shows why the server refused a project folder, without retrying, and does not remember it", async () => {
@@ -416,6 +418,160 @@ describe("the runs overview", () => {
   it("says why the orchestrator could not start", async () => {
     render(<App connect={() => Promise.reject(new Error("sidecar: not found"))} appWindow={new FakeWindow()} />);
     expect(await screen.findByText(/Could not start the orchestrator: Error: sidecar: not found/)).toBeInTheDocument();
+  });
+});
+
+describe("the project tabs", () => {
+  /** The tabs' names, in the strip's order. */
+  const tabNames = () => screen.getAllByRole("tab").map((tab) => tab.querySelector(".tab-name")?.textContent);
+
+  /** stubServer, with /runs refusing the folders in refused as a folder it cannot open. */
+  function stubRefusing(...refused: string[]) {
+    const fetch = stubServer({});
+    const served = fetch.getMockImplementation();
+    if (!served) {
+      throw new Error("stubServer's fetch has no implementation");
+    }
+    fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      const { pathname, searchParams } = new URL(url);
+      return pathname === "/runs" && refused.includes(searchParams.get("cwd") ?? "")
+        ? new Response(JSON.stringify({ error: "can't cd" }), { status: 502 })
+        : served(url, init);
+    });
+    return fetch;
+  }
+
+  it("keeps every open project's stream, and marks a tab with how many of its open runs need the user", async () => {
+    const { source } = await openApp();
+    openProject("~/other");
+    expect(FakeEventSource.opened).toHaveLength(2);
+    expect(source.closed).toBe(false);
+    const running = recordThrough(RUN, "the spec was written and the build started");
+
+    act(() => source.emit("record", { run: RUN, record: { ...running, error: "cargo test failed" } }));
+    expect(projectTab("proj")).toHaveAccessibleName("proj 1 run needs you");
+    expect(projectTab("other")).toHaveAccessibleName("other");
+
+    act(() => source.emit("record", { run: DONE, record: { ...running, id: DONE, waiting: { reason: "blocked", detail: null } } }));
+    expect(projectTab("proj")).toHaveAccessibleName("proj 2 runs need you");
+    act(() => source.emit("record", { run: DONE, record: { ...running, id: DONE, closed: true, waiting: { reason: "blocked", detail: null } } }));
+    act(() => source.emit("record", { run: RUN, record: running }));
+    expect(projectTab("proj")).toHaveAccessibleName("proj");
+  });
+
+  it("keeps a tab's chosen run while another tab is shown", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the spec was written and the build started"));
+    fireEvent.click(runButton(RUN));
+    expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();
+    openProject("~/other");
+    expect(screen.queryByRole("region", { name: "run c0ffee" })).not.toBeInTheDocument();
+    fireEvent.click(projectTab("proj"));
+    expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();
+  });
+
+  it("goes to the tab of a project already open, opening its stream again, rather than opening another", async () => {
+    const { source } = await openApp();
+    openProject("~/other");
+    openProject("/home/me/proj/");
+    expect(tabNames()).toEqual(["proj", "other"]);
+    expect(projectTab("proj")).toHaveAttribute("aria-selected", "true");
+    expect(source.closed).toBe(true);
+    expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("/home/me/proj/");
+  });
+
+  it("names two tabs whose folders share a name by their parent folders too", async () => {
+    stubServer({});
+    render(<App connect={() => Promise.resolve({ ...CONNECTION, project: "~/a/app" })} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    openProject("~/b/app");
+    openProject("~/other");
+    expect(tabNames()).toEqual(["a/app", "b/app", "other"]);
+  });
+
+  it("closes a tab on its × without asking, its runs left running, the tab after it shown; the last one closed leaves a word on opening one", async () => {
+    const { fetch, source } = await openApp();
+    openProject("~/other");
+    openProject("~/third");
+    fireEvent.click(projectTab("other"));
+    const other = FakeEventSource.opened[1];
+
+    fireEvent.click(screen.getByRole("button", { name: "Close ~/other" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(tabNames()).toEqual(["proj", "third"]);
+    expect(projectTab("third")).toHaveAttribute("aria-selected", "true");
+    expect(other?.closed).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close ~/third" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close /home/me/proj" }));
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    expect(source.closed).toBe(true);
+    expect(screen.getByText("Open a project folder to see its runs.")).toBeInTheDocument();
+    expect(fetch.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === "POST")).toBe(false);
+    openProject("~/again");
+    expect(tabNames()).toEqual(["again"]);
+  });
+
+  it("has its tabs as the tabs pattern has them, Delete closing the focused one and giving the focus to the tab shown next", async () => {
+    await openApp();
+    openProject("~/other");
+    act(() => projectTab("other").focus());
+    fireEvent.keyDown(projectTab("other"), { key: "ArrowRight" });
+    expect(projectTab("proj")).toHaveFocus();
+    expect(projectTab("proj")).toHaveAttribute("aria-selected", "true");
+    expect(projectTab("other")).toHaveAttribute("tabindex", "-1");
+
+    fireEvent.keyDown(projectTab("proj"), { key: "Delete" });
+    expect(tabNames()).toEqual(["other"]);
+    expect(projectTab("other")).toHaveFocus();
+    expect(screen.getByRole("tabpanel", { name: "other" })).toBeVisible();
+  });
+
+  it("reopens the tabs open at the last start, the one shown then shown, and drops one the server now refuses", async () => {
+    localStorage.setItem(
+      "orchestrator.projects",
+      JSON.stringify({ projects: [{ cwd: "~/a" }, { cwd: "/gone" }, { cwd: "~/b" }], active: "~/b" }),
+    );
+    stubRefusing("/gone");
+    const { unmount } = render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(3));
+    expect(tabNames()).toEqual(["a", "gone", "b"]);
+    expect(projectTab("b")).toHaveAttribute("aria-selected", "true");
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem("orchestrator.projects") ?? "null")).toEqual({
+        projects: [{ cwd: "~/a" }, { cwd: "~/b" }],
+        active: "~/b",
+      }),
+    );
+    // For an app before project tabs.
+    expect(JSON.parse(localStorage.getItem("orchestrator.project") ?? "null")).toEqual({ cwd: "~/b" });
+
+    unmount();
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(5));
+    expect(tabNames()).toEqual(["a", "b"]);
+    expect(projectTab("b")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("opens the one project an app before project tabs saved as the one tab, and saves it as a tab", async () => {
+    localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "~/old" }));
+    await openApp();
+    expect(tabNames()).toEqual(["old"]);
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem("orchestrator.projects") ?? "null")).toEqual({
+        projects: [{ cwd: "~/old" }],
+        active: "~/old",
+      }),
+    );
+  });
+
+  it("forgets every project once none is open", async () => {
+    localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "~/old" }));
+    await openApp();
+    await waitFor(() => expect(localStorage.getItem("orchestrator.projects")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Close ~/old" }));
+    expect(localStorage.getItem("orchestrator.projects")).toBeNull();
+    expect(localStorage.getItem("orchestrator.project")).toBeNull();
   });
 });
 
@@ -1091,10 +1247,8 @@ describe("the setup dialog", () => {
     expect(setupCalls(fetch)).toHaveLength(0);
   });
 
-  it("opens from Check setup…, for the open project", async () => {
+  it("opens from Check setup…, among the project's actions, for the open project", async () => {
     const fetch = await openWith({ checked: true, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
-    fireEvent.click(switcher());
-    fireEvent.change(screen.getByLabelText("Project folder"), { target: { value: "~/elsewhere" } });
     fireEvent.click(screen.getByRole("button", { name: "Check setup…" }));
     const dialog = await screen.findByRole("dialog", { name: "setup" });
     expect(within(dialog).getByText("/home/me/proj on this computer")).toBeInTheDocument();
@@ -1491,10 +1645,10 @@ describe("the run form", () => {
     typeTask(form, "Add a rate limiter");
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
     await within(form).findByText("Starting the run…");
-    expect(reachable(switcher())).toBe(false);
+    expect(reachable(projectTab("proj"))).toBe(false);
     await act(async () => release());
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(reachable(switcher())).toBe(true);
+    expect(reachable(projectTab("proj"))).toBe(true);
     act(() => source.replay("a run started its interview"));
     expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();
   });
@@ -1509,7 +1663,7 @@ describe("the run form", () => {
     expect(reachable(screen.getByRole("button", { name: "Workflows…" }))).toBe(false);
     await act(async () => release());
     expect(await within(form).findByText("no workflow nope")).toBeInTheDocument();
-    expect(reachable(switcher())).toBe(false);
+    expect(reachable(projectTab("proj"))).toBe(false);
   });
 
   it("says a run is not listed yet, and opens it once it is", async () => {
@@ -1518,8 +1672,8 @@ describe("the run form", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
     const hint = await screen.findByText(new RegExp(`^Run ${RUN} has started but is not listed yet`));
     expect(hint).toHaveTextContent(`If it never is, its log, .octoflow-ai/runs/${RUN}/run.log in the project, shows why.`);
-    // The user is on the project switcher meanwhile: the detail opening does not take the focus from there.
-    const focused = switcher();
+    // The user is on the project's tab meanwhile: the detail opening does not take the focus from there.
+    const focused = projectTab("proj");
     act(() => focused.focus());
     act(() => source.replay("a run started its interview"));
     expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();

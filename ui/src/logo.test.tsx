@@ -23,14 +23,13 @@ describe("the logo", () => {
     expect(title).toBeTruthy();
   });
 
-  it("stands in the top bar beside the product's name, after the project switcher", async () => {
+  it("stands in the top bar beside the product's name, before the app's actions", async () => {
     stubServer({}, {});
     render(<App connect={() => Promise.resolve(CONNECTION)} appWindow={new FakeWindow()} />);
     const logo = await screen.findByRole("img", { name: title });
     expect(logo).toHaveAttribute("src", "/logo.svg");
     const bar = logo.closest(".top-bar");
-    expect(bar).toHaveTextContent(/^proj\/home\/me\/projOctoflow AIWorkflows…/);
-    expect(bar).toContainElement(screen.getByRole("button", { name: "Project /home/me/proj" }));
+    expect(bar).toHaveTextContent(/^Octoflow AIWorkflows…/);
   });
 
   it("is the page's icon", () => {

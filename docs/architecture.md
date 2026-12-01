@@ -355,7 +355,7 @@ browser, at a far smaller download.
   wrote to standard error when it wrote anything, for the `server` command; the project is the checkout the app
   was built in for a development build (`tauri dev`), null otherwise. That `Connection` also carries the release
   version, the engine's `octoflow_engine::VERSION`, which `--version` prints too. With no checkout and no project
-  opened before, the frontend asks for a project folder. It kills the sidecar on `RunEvent::Exit`. The webview's CSP
+  open when it last closed, the frontend asks for a project folder. It kills the sidecar on `RunEvent::Exit`. The webview's CSP
   allows connections only to itself, Tauri's IPC and `http://127.0.0.1`. Every link that leaves the app, About's and
   each run's pull request, is an `OutsideLink` (`ui/src/components/OutsideLink.tsx`), which asks the shell's
   `open_outside` command for an `Outside`: an `https` page by its URL (anything else is refused) or a bundled license
@@ -387,7 +387,8 @@ browser, at a far smaller download.
   shown, so that an open run's detail stays mounted, until the new stream's `listed` drops those it did not send. `runs.ts` also holds `progress` (every stage of a run from its start: its steps, `quality` after
   each step the quality loop follows, `publish` when the run opens a pull request, each with its turns and its
   state; the overview's `StepProgress` and the run detail's `RunMap` both draw it) and the wording helpers, which follow `format_age` and `run_round`. A `RunEntry` keeps when its record
-  arrived, so `heartbeatAge` ticks with `useNow` between events. The components are `ProjectBar`, `RunsOverview`,
+  arrived, so `heartbeatAge` ticks with `useNow` between events. `projectTabs.ts`'s `useProjectTabs` keeps the open projects, one tab each, and which of them reopen at
+  the next start. The components are `OpenProjectDialog` (the tab strip's "+"), `RunsOverview`,
   `RunForm` (a new run, selected once `POST /run` answers; its Edit… and New… open `WorkflowEditor`), `SetupDialog`, `About` (the logo's button opens it),
   `CleanUpDialog`, `ForgetDialog` (the overview's "Delete closed runs…"; both preview their sweep, then apply it, through `hooks.ts`'s `usePreviewedSweep`), `SettingsDialog` (the top bar's "Settings…",
   where the close choice is set), and `WorkflowsDialog` (the top bar's "Workflows…", which reaches no project) with its
