@@ -205,9 +205,10 @@ impl Workflow<'_> {
         }
         let out = self.await_handoff(role, path, t)?;
         self.human.log(&format!("[{role}] wrote {file}"));
-        // The turn's file withdraws its wait: a later turn that writes the same file, a retry's or a block's, must not
-        // find it standing.
+        // The turn's file withdraws its waits: a later turn that writes the same file, a retry's or a block's, must not
+        // find its wait on something outside the run standing, nor the app its agent's on the human.
         self.host.remove(&waiting_path(path))?;
+        self.agents.end_human_wait(&self.state, role);
         self.end_turn(role, path)?;
         Ok(out)
     }

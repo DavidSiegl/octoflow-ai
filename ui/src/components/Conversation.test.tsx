@@ -182,6 +182,15 @@ describe("the conversation of an agent over ACP", () => {
     expect(box).toHaveValue("per client");
   });
 
+  it("offers no box once the turn the run waited in is over", async () => {
+    const ended = [...session("idle"), event(12, { kind: "wait_ended" })];
+    const { api } = fakeApi([{ session_start: 1, events: ended, answerable: true }]);
+    const list = show(api);
+
+    expect(await within(list).findByText("Which limit?")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Message to the spec agent")).not.toBeInTheDocument();
+  });
+
   it("offers no box once a prompt follows the wait, and nothing to answer while the run is not running", async () => {
     const prompted = [...session("interview"), event(12, { kind: "prompt", text: "per client", from: "human" })];
     const { api } = fakeApi([{ session_start: 1, events: prompted, answerable: false }]);

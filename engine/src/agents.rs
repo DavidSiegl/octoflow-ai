@@ -200,6 +200,11 @@ pub trait Agents: RunPlaces {
     /// does it once until the next prompt.
     fn await_human(&self, run: &RunState, role: &str, why: Waiting);
 
+    /// End what await_human let, as the role's turn is over: the run no longer waits on the human's message to the
+    /// role's agent, until the next await_human (ACP: journaled `wait_ended`, and the socket's `message` refused;
+    /// herdr: nothing to do). Nothing happens when the run does not wait on it.
+    fn end_human_wait(&self, run: &RunState, role: &str);
+
     /// Where the human finds the role's agent, as a message names it (herdr: `pane w1:p2`).
     fn whereabouts(&self, run: &RunState, role: &str) -> String;
 

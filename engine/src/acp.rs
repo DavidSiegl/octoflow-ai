@@ -354,6 +354,12 @@ impl Agents for AcpAgents<'_> {
         }
     }
 
+    fn end_human_wait(&self, _run: &RunState, role: &str) {
+        if let Some(agent) = self.lock().get(role) {
+            agent.connection.end_human_wait();
+        }
+    }
+
     fn whereabouts(&self, _run: &RunState, role: &str) -> String {
         format!("the {role} agent's tab in the app")
     }

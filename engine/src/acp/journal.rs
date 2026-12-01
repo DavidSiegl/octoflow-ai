@@ -11,7 +11,8 @@
 //! | `permission` | `request` (Journal::permission's number), `toolCall`, `options`, verbatim from ACP |
 //! | `answered` | `request`, `option` (an optionId, or `cancelled`), `by` (`human` or `stop`) |
 //! | `turn_end` | `stopReason` |
-//! | `waiting` | `why` (crate::agents::Waiting::name): the run waits on the human's message, until the next `prompt` or `exited` |
+//! | `waiting` | `why` (crate::agents::Waiting::name): the run waits on the human's message, until the next `prompt`, `wait_ended` or `exited` |
+//! | `wait_ended` | none: the turn the run waited in is over (crate::agents::Agents::end_human_wait) |
 //! | `exited` | `error`, absent when the agent's process ended without one |
 //!
 //! A file holds every session its role ran, in order; a client replays the current one, from its last `session` line.
@@ -104,7 +105,7 @@ pub struct OpenPermission {
 
 /// What the agent of the journal whose text is text asks of the human now, from its current session (replay's): each
 /// `permission` with no `answered` of its `request` after it (by the human or by a stop) and no `exited` since; and the
-/// last `waiting` that no `prompt` or `exited` followed. A new `session` line ends what the session before asked, as
+/// last `waiting` that no `prompt`, `wait_ended` or `exited` followed. A new `session` line ends what the session before asked, as
 /// the agent it was asked by is gone. A line that does not read is passed over, as replay passes over it. The app's
 /// conversation tells the wait the same way (pendingWait, ui/src/components/Conversation.tsx): the two must agree.
 /// Errors: as replay's, the journal's version when it is not PROTOCOL.
@@ -121,7 +122,7 @@ pub fn asks(text: &str) -> Result<Asks, Option<u64>> {
             }
             Some("answered") => asks.permissions.retain(|p| Some(p.request) != request),
             Some("waiting") => asks.waiting = event.get("why").and_then(Value::as_str).map(String::from),
-            Some("prompt") => asks.waiting = None,
+            Some("prompt" | "wait_ended") => asks.waiting = None,
             Some("exited") => asks = Asks::default(),
             _ => {}
         }
@@ -430,17 +431,19 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_lasts_until_a_prompt_or_the_agent_s_exit() {
+    fn a_wait_lasts_until_a_prompt_the_end_of_its_turn_or_the_agent_s_exit() {
         let waits =
             journal(&[(110, "turn_end", json!({"stopReason": "end_turn"})), (111, "waiting", json!({"why": "idle"}))]);
         let prompted = journal(&[
             (111, "waiting", json!({"why": "idle"})),
             (120, "prompt", json!({"text": "go on", "from": "human"})),
         ]);
+        let ended = journal(&[(111, "waiting", json!({"why": "idle"})), (120, "wait_ended", json!({}))]);
         let exited = journal(&[(111, "waiting", json!({"why": "interview"})), (120, "exited", json!({}))]);
 
         assert_eq!(asks(&waits).unwrap().waiting.as_deref(), Some("idle"));
         assert_eq!(asks(&prompted).unwrap(), Asks::default());
+        assert_eq!(asks(&ended).unwrap(), Asks::default());
         assert_eq!(asks(&exited).unwrap(), Asks::default());
     }
 

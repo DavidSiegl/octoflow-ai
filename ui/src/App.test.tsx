@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { AGENT_POLL_MS } from "./components/AgentPanes";
 import { INSTALL_POLL_MS } from "./components/SetupDialog";
-import type { AdapterInstall } from "./api";
-import { CONNECTION, fakeMediaQuery, FakeWindow, FakeEventSource, OPTIONS, RECORDED, stubServer, type FakeClose, type FakeForget, type FakeResume, type FakeSetup, type FakeStart } from "./test/fakes";
+import type { AdapterInstall, RoleAsks } from "./api";
+import { CONNECTION, fakeMediaQuery, FakeWindow, FakeEventSource, OPTIONS, RECORDED, stubServer, type FakeAnswers, type FakeClose, type FakeForget, type FakeResume, type FakeSetup, type FakeStart } from "./test/fakes";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -91,6 +91,12 @@ function recordThrough(run: string, through: string): Record<string, unknown> {
     throw new Error(`no record of ${run}`);
   }
   return found as Record<string, unknown>;
+}
+
+/** Send RUN's record as it starts its interview, but not yet waiting on the user: a test of how the run opens and
+ * where the focus goes would otherwise have the needs-you dialog open over it and take the focus. */
+function emitInterviewNotWaiting(source: FakeEventSource) {
+  source.emit("record", { run: RUN, record: { ...recordThrough(RUN, "a run started its interview"), waiting: null } });
 }
 
 function stages(container: HTMLElement): [string | null, string | null][] {
@@ -878,7 +884,7 @@ describe("the runs and the chosen run side by side", () => {
 
     // The focus on the pane's Stop waiting, which goes as the run opens.
     act(() => within(pane).getByRole("button", { name: "Stop waiting" }).focus());
-    act(() => source.replay("a run started its interview"));
+    act(() => emitInterviewNotWaiting(source));
     expect(shownKey()).toBe("c0ffee");
     expect(runButton(RUN)).toHaveFocus();
   });
@@ -893,6 +899,17 @@ describe("the runs and the chosen run side by side", () => {
     act(() => source.emit("problem", { error: null }));
     act(() => source.replayOne("a run started its interview"));
     expect(shownKey()).toBe("c0ffee");
+  });
+
+  it("keeps the run detail's tab and agent when the run's row is clicked again", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the spec was written and the build started"));
+    fireEvent.click(runButton(RUN));
+    showAgents();
+    fireEvent.click(screen.getByRole("tab", { name: "spec" }));
+    fireEvent.click(runButton(RUN));
+    expect(screen.getByRole("tab", { name: /^Agents/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "spec" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("keeps the run detail, its tab with it, as the window narrows past 1000 px and widens again", async () => {
@@ -1701,7 +1718,7 @@ describe("the run form", () => {
     // The user is on the project's tab meanwhile: the detail opening does not take the focus from there.
     const focused = projectTab("proj");
     act(() => focused.focus());
-    act(() => source.replay("a run started its interview"));
+    act(() => emitInterviewNotWaiting(source));
     expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();
     expect(focused).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
@@ -1896,5 +1913,181 @@ describe("deleting closed runs", () => {
     const dialog = screen.getByRole("dialog", { name: "delete closed runs" });
     await waitFor(() => expect(within(dialog).getByText("Nothing to delete.")).toBeInTheDocument());
     expect(forget.requests).toEqual([{ cwd: "/home/me/proj", body: { dry_run: true } }]);
+  });
+});
+
+describe("the needs-you dialog", () => {
+  const NEEDS_YOU = "Run c0ffee needs you";
+  const ALLOW = { optionId: "allow", name: "Allow", kind: "allow_once" };
+  const REJECT = { optionId: "reject", name: "Reject", kind: "reject_once" };
+  /** The build agent's permission request numbered request, to run title. */
+  const permission = (request: number, title = "cargo test") => ({ request, title, options: [ALLOW, REJECT] });
+
+  /** The app on a server that answers the dialog's posts as answers says, its stream showing the finished run DONE. */
+  async function openNeedsYou(answers: FakeAnswers = {}) {
+    stubServer({}, {}, {}, {}, {}, {}, {}, {}, {}, answers);
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    const source = FakeEventSource.last;
+    act(() => source.replay("the stream opened"));
+    return source;
+  }
+
+  /** Send RUN's record as an "acp" run building, its agents asking what asks says. */
+  function emitAsks(source: FakeEventSource, asks: RoleAsks[]) {
+    const record = { ...recordThrough(RUN, "the spec was written and the build started"), backend: "acp", asks };
+    act(() => source.emit("record", { run: RUN, record }));
+  }
+
+  const needsYou = () => screen.queryByRole("dialog", { name: NEEDS_YOU });
+
+  it("opens over the overview for a permission the build agent asks for", async () => {
+    const source = await openNeedsYou();
+    expect(needsYou()).toBeNull();
+    emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null }]);
+    const dialog = needsYou() as HTMLElement;
+    expect(dialog).toHaveTextContent("The build agent asks to run cargo test");
+    expect(within(dialog).getByRole("button", { name: "Allow" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Later" })).toHaveFocus();
+  });
+
+  it("opens over another run's detail", async () => {
+    const source = await openNeedsYou();
+    fireEvent.click(runButton(DONE));
+    emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null }]);
+    expect(needsYou()).not.toBeNull();
+    expect(screen.getByRole("region", { name: "run beef00" })).toBeInTheDocument();
+  });
+
+  it("posts the option clicked, says it was answered, and shows the next ask once the run drops the first", async () => {
+    const answers: FakeAnswers = {};
+    const source = await openNeedsYou(answers);
+    const second = permission(2, "git push");
+    emitAsks(source, [{ role: "build", permissions: [permission(1), second], waiting: null }]);
+    const dialog = needsYou() as HTMLElement;
+    expect(dialog).toHaveTextContent("1 of 2");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
+    expect(await within(dialog).findByText("Answered: Allow")).toBeInTheDocument();
+    expect(answers.posts).toEqual([{ path: "/agent/answer", run: RUN, role: "build", body: { request: 1, option: "allow" } }]);
+
+    emitAsks(source, [{ role: "build", permissions: [second], waiting: null }]);
+    expect(needsYou()).toHaveTextContent("The build agent asks to run git push");
+    expect(needsYou()).not.toHaveTextContent("of 2");
+  });
+
+  it("says Already answered when another answer came first", async () => {
+    const source = await openNeedsYou({ status: 409, error: "the request was answered" });
+    emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null }]);
+    fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Reject" }));
+    expect(await within(needsYou() as HTMLElement).findByText("Already answered")).toBeInTheDocument();
+  });
+
+  it("closes on Later and on Escape, and opens again only for an ask it has not shown", async () => {
+    const source = await openNeedsYou();
+    const first = { role: "build", permissions: [permission(1)], waiting: null };
+    emitAsks(source, [first]);
+    fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Later" }));
+    expect(needsYou()).toBeNull();
+    emitAsks(source, [first]);
+    expect(needsYou()).toBeNull();
+
+    emitAsks(source, [{ ...first, permissions: [permission(1), permission(2, "git push")] }]);
+    expect(needsYou()).toHaveTextContent("The build agent asks to run git push");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(needsYou()).toBeNull();
+  });
+
+  it("sends a message to an agent that waits for one", async () => {
+    const answers: FakeAnswers = {};
+    const source = await openNeedsYou(answers);
+    emitAsks(source, [{ role: "build", permissions: [], waiting: "idle" }]);
+    const dialog = needsYou() as HTMLElement;
+    const box = within(dialog).getByLabelText("Message to the build agent");
+    expect(box).toHaveFocus();
+    fireEvent.change(box, { target: { value: "Go on with the tests" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+    expect(await within(dialog).findByText("Sent")).toBeInTheDocument();
+    expect(answers.posts).toEqual([{ path: "/agent/message", run: RUN, role: "build", body: { text: "Go on with the tests" } }]);
+  });
+
+  it("opens the run on the asking agent's tab", async () => {
+    const source = await openNeedsYou();
+    emitAsks(source, [{ role: "spec", permissions: [permission(1)], waiting: null }]);
+    fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Open run" }));
+    expect(needsYou()).toBeNull();
+    const detail = screen.getByRole("region", { name: "run c0ffee" });
+    expect(within(detail).getByRole("tab", { name: "spec", selected: true })).toBeInTheDocument();
+  });
+
+  it("does not open for an ask the user sees on its agent's tab, nor once they leave it, but does for a new one", async () => {
+    const source = await openNeedsYou();
+    const first = { role: "build", permissions: [permission(1)], waiting: null };
+    emitAsks(source, []);
+    fireEvent.click(runButton(RUN));
+    showAgents();
+    emitAsks(source, [first]);
+    expect(needsYou()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
+    expect(needsYou()).toBeNull();
+    emitAsks(source, [{ ...first, permissions: [permission(1), permission(2, "git push")] }]);
+    expect(needsYou()).toHaveTextContent("The build agent asks to run git push");
+    // The ask seen on the agent's tab is among the N, as any shown ask is.
+    expect(needsYou()).toHaveTextContent("2 of 2");
+  });
+
+  it("opens again for a role's next wait for a message, once the one answered is gone", async () => {
+    const source = await openNeedsYou();
+    const waiting = [{ role: "build", permissions: [], waiting: "idle" }];
+    emitAsks(source, waiting);
+    const dialog = needsYou() as HTMLElement;
+    fireEvent.change(within(dialog).getByLabelText("Message to the build agent"), { target: { value: "Go on" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+    expect(await within(dialog).findByText("Sent")).toBeInTheDocument();
+    emitAsks(source, []);
+    expect(needsYou()).toBeNull();
+
+    emitAsks(source, waiting);
+    expect(within(needsYou() as HTMLElement).getByLabelText("Message to the build agent")).toHaveValue("");
+  });
+
+  it("opens again for a herdr role's next question, though no record without the first came between", async () => {
+    const source = await openNeedsYou();
+    act(() => source.replayOne("the Builder blocked"));
+    fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Later" }));
+    const blocked = recordThrough(RUN, "the Builder blocked");
+    const waiting = { reason: "blocked", detail: "may the bucket hold 50?" };
+    act(() => source.emit("record", { run: RUN, record: { ...blocked, waiting } }));
+    expect(needsYou()).toHaveTextContent("The build agent is blocked and asks: may the bucket hold 50?");
+  });
+
+  it("waits for the run form to close", async () => {
+    const source = await openNeedsYou();
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    const form = await screen.findByRole("dialog", { name: "new run" });
+    await waitFor(() => expect(within(form).queryByText("Reading the workflows…")).not.toBeInTheDocument());
+    emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null }]);
+    expect(needsYou()).toBeNull();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "new run" })).toBeNull();
+    expect(needsYou()).not.toBeNull();
+  });
+
+  it("shows a herdr run's question with no way to answer it but the run", async () => {
+    const source = await openNeedsYou();
+    act(() => source.replayOne("the Builder blocked"));
+    const dialog = needsYou() as HTMLElement;
+    expect(dialog).toHaveTextContent("The build agent is blocked and asks: should the limit be per client or global?");
+    expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Open run", "Later"]);
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+  });
+
+  it("shows the wait of an acp run whose record has no asks, as from an older server", async () => {
+    const source = await openNeedsYou();
+    const record: Record<string, unknown> = { ...recordThrough(RUN, "the Builder blocked"), backend: "acp" };
+    delete record.asks;
+    act(() => source.emit("record", { run: RUN, record }));
+    expect(needsYou()).toHaveTextContent("should the limit be per client or global?");
   });
 });

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RunRecord, Step, Turn } from "./api";
 import {
   applyEvent, blockedLine, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, outcomeLine, prLabel, roundAndRole,
-  progress, runGroups, runTag, type RunEntry,
+  progress, runAsks, runGroups, runTag, shownAgent, type RunEntry,
 } from "./runs";
 
 /** The default workflow's steps as a server since 0.71.0 gives them for a run with the quality gate. */
@@ -135,12 +135,13 @@ describe("runGroups", () => {
   const closedFailed = entry("08", { error: "boom", health: null, closed: "workspace closed" });
   const watching = entry("09", { phase: "watch", watch: "awaiting_merge", watch_words: "waiting for the merge" });
   const watchFailed = entry("10", { phase: "watch", health: null, error: "pull request failed check build" });
+  const asking = entry("11", { backend: "acp", asks: [{ role: "build", permissions: [], waiting: "idle" }] });
   const names = (groups: ReturnType<typeof runGroups>) => groups.map((g) => [g.name, g.runs.map((e) => e.record.key)]);
 
   it("puts the failed, waiting and stale runs under Needs you, then the running, then the rest, in the given order", () => {
-    const runs = [finished, running, stale, interview, blocked, failed, closed, closedFailed];
+    const runs = [asking, finished, running, stale, interview, blocked, failed, closed, closedFailed];
     expect(names(runGroups(runs, false))).toEqual([
-      ["Needs you", ["04", "03", "02", "01"]],
+      ["Needs you", ["11", "04", "03", "02", "01"]],
       ["Running", ["05"]],
       ["Finished", ["06"]],
     ]);
@@ -161,6 +162,69 @@ describe("runGroups", () => {
   it("lists only the closed runs, failed ones too, in one group when asked for closed runs", () => {
     expect(names(runGroups([failed, closed, running, closedFailed], true))).toEqual([["Closed", ["07", "08"]]]);
     expect(runGroups([failed, running], true)).toEqual([]);
+  });
+});
+
+describe("runAsks", () => {
+  const entry = (id: string, overrides: Partial<RunRecord> = {}): RunEntry => ({
+    record: record({ id: `20261024-1400${id}-c0ffee`, key: id, ...overrides }),
+    receivedAt: 0,
+    files: null,
+  });
+  const options = [{ optionId: "allow", name: "Allow", kind: "allow_once" }];
+  /** Each ask as [run key, role, what]. */
+  const listed = (runs: RunEntry[]) =>
+    runAsks(runs).map((a) => [a.record.key, a.role, a.kind === "permission" ? `permission ${a.request}` : a.kind === "message" ? `message ${a.why}` : `${a.reason}: ${a.detail}`]);
+
+  it("lists an acp run's permissions, oldest first, then its role's wait, role by role, oldest run first", () => {
+    const newer = entry("02", {
+      backend: "acp",
+      asks: [
+        { role: "build", permissions: [{ request: 3, title: "cargo test", options }, { request: 5, title: null, options }], waiting: null },
+        { role: "review", permissions: [], waiting: "idle" },
+      ],
+    });
+    const older = entry("01", { backend: "acp", asks: [{ role: "spec", permissions: [], waiting: "interview" }] });
+
+    expect(listed([newer, older])).toEqual([
+      ["01", "spec", "message interview"],
+      ["02", "build", "permission 3"],
+      ["02", "build", "permission 5"],
+      ["02", "review", "message idle"],
+    ]);
+  });
+
+  it("takes a wait from the record of a herdr run or one without asks, and none from an acp run's empty asks", () => {
+    const herdr = entry("01", { backend: "herdr", asks: [], waiting: { reason: "blocked", detail: "which client?" } });
+    const old = entry("02", { backend: "acp", role: "spec", waiting: { reason: "interview", detail: "spec" } });
+    const acp = entry("03", { backend: "acp", asks: [], waiting: { reason: "blocked", detail: "which client?" } });
+    const stale = entry("04", { health: "stale", waiting: { reason: "stale", detail: null } });
+
+    expect(listed([herdr, old, acp, stale])).toEqual([
+      ["01", "build", "blocked: which client?"],
+      ["02", "spec", "interview: spec"],
+    ]);
+  });
+
+  it("leaves out closed runs, and gives each ask an id that a later record of it keeps", () => {
+    const asks = [{ role: "build", permissions: [{ request: 3, title: "ls", options }], waiting: "idle" }];
+    const closed = entry("01", { closed: "workspace closed", waiting: { reason: "blocked", detail: null } });
+    const before = runAsks([entry("02", { backend: "acp", asks })]).map((a) => a.id);
+    const after = runAsks([closed, entry("02", { backend: "acp", asks, heartbeat_age: 9 })]).map((a) => a.id);
+
+    expect(after).toEqual(before);
+    expect(new Set(after).size).toBe(2);
+  });
+});
+
+describe("shownAgent", () => {
+  const agents = [{ role: "spec", name: "spec-1", kind: "agy" }, { role: "build", name: "build-1", kind: "agy" }];
+
+  it("shows the chosen agent, else the current role's, else the first", () => {
+    expect(shownAgent(record({ agents }), "spec")?.name).toBe("spec-1");
+    expect(shownAgent(record({ agents }), null)?.name).toBe("build-1");
+    expect(shownAgent(record({ agents, role: null }), "gone")?.name).toBe("spec-1");
+    expect(shownAgent(record(), null)).toBeUndefined();
   });
 });
 
