@@ -1,9 +1,16 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { type ComponentProps, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { type Api, HttpError, type RunRecord } from "../api";
 import { AGENT_POLL_MS, AgentPanes } from "./AgentPanes";
 
 const PROJECT = { cwd: "/home/me/proj", machine: "" };
+
+/** AgentPanes, its chosen agent kept as the user chooses, as RunDetail keeps it. */
+function Panes(props: Omit<ComponentProps<typeof AgentPanes>, "chosen" | "onChoose">) {
+  const [chosen, setChosen] = useState<string | null>(null);
+  return <AgentPanes {...props} chosen={chosen} onChoose={setChosen} />;
+}
 
 describe("the herdr pane of an agent", () => {
   it("follows its end while the reader is there, and stays where they scrolled up to", async () => {
@@ -21,7 +28,7 @@ describe("the herdr pane of an agent", () => {
       backend: "herdr",
       agents: [{ role: "spec", name: "spec-1", kind: "claude" }],
     } as unknown as RunRecord;
-    render(<AgentPanes api={api} project={PROJECT} record={record} />);
+    render(<Panes api={api} project={PROJECT} record={record} />);
     const pane = screen.getByLabelText("what the spec agent shows");
     // jsdom lays nothing out: each line is 20px high, in a pane 100px high. Nothing fires the scroll events a browser
     // would, so each read lands before its scroll's event, as one can in a browser.
@@ -65,7 +72,7 @@ describe("the herdr pane of an agent whose output outgrows the lines read", () =
       backend: "herdr",
       agents: [{ role: "spec", name: "spec-1", kind: "claude" }],
     } as unknown as RunRecord;
-    render(<AgentPanes api={api} project={PROJECT} record={record} />);
+    render(<Panes api={api} project={PROJECT} record={record} />);
     const pane = screen.getByLabelText("what the spec agent shows");
     // Each line 20px high, in a pane 60px high: five lines overflow it.
     Object.defineProperty(pane, "scrollHeight", { get: () => 20 * (pane.textContent ?? "").split("\n").length });
@@ -117,7 +124,7 @@ describe("the herdr pane of an agent whose output outgrows the lines read", () =
       backend: "herdr",
       agents: [{ role: "spec", name: "spec-1", kind: "claude" }],
     } as unknown as RunRecord;
-    render(<AgentPanes api={api} project={PROJECT} record={record} />);
+    render(<Panes api={api} project={PROJECT} record={record} />);
     const pane = screen.getByLabelText("what the spec agent shows");
     Object.defineProperty(pane, "scrollHeight", { get: () => 20 * (pane.textContent ?? "").split("\n").length });
     Object.defineProperty(pane, "clientHeight", { value: 60 });
@@ -158,7 +165,7 @@ describe("the herdr pane of an agent that has exited", () => {
       health: "running",
       agents: [{ role: "build", name: "build-1", kind: "claude" }],
     } as unknown as RunRecord;
-    render(<AgentPanes api={{ agentText } as unknown as Api} project={PROJECT} record={record} />);
+    render(<Panes api={{ agentText } as unknown as Api} project={PROJECT} record={record} />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3 * AGENT_POLL_MS);
     });
@@ -185,13 +192,13 @@ describe("the herdr pane of an agent that has exited", () => {
       health: "running",
       agents: [{ role: "build", name: "build-1", kind: "claude" }],
     } as unknown as RunRecord;
-    const { rerender } = render(<AgentPanes api={api} project={PROJECT} record={record} />);
+    const { rerender } = render(<Panes api={api} project={PROJECT} record={record} />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(screen.getByRole("button", { name: "press esc" })).toBeDisabled();
 
-    rerender(<AgentPanes api={api} project={PROJECT} record={{ ...record, pane: "w1:p2" }} />);
+    rerender(<Panes api={api} project={PROJECT} record={{ ...record, pane: "w1:p2" }} />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -212,7 +219,7 @@ describe("the herdr pane of an agent of a run nothing drives", () => {
       health: null,
       agents: [{ role: "build", name: "build-1", kind: "claude" }],
     } as unknown as RunRecord;
-    render(<AgentPanes api={{ agentText } as unknown as Api} project={PROJECT} record={record} />);
+    render(<Panes api={{ agentText } as unknown as Api} project={PROJECT} record={record} />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3 * AGENT_POLL_MS);
     });

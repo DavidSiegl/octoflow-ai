@@ -232,13 +232,15 @@ function ToolCall({ call }: { call: AcpToolCall }) {
   );
 }
 
-/** The box for the human's message, draft, while the run waits on it for why: onDraft gets each change to it, and
- * onSend asks for it to be sent. While sending, it can be neither changed nor sent. */
-function MessageBox({
+/** The box for the human's message to the agent of role, draft, while the run waits on it for why (a WAITING_FOR
+ * key): onDraft gets each change to it, and onSend asks for it to be sent. While sending, it can be neither changed
+ * nor sent. With autoFocus, the box takes the focus as it mounts. */
+export function MessageBox({
   role,
   why,
   draft,
   sending,
+  autoFocus = false,
   onDraft,
   onSend,
 }: {
@@ -246,6 +248,7 @@ function MessageBox({
   why: string;
   draft: string;
   sending: boolean;
+  autoFocus?: boolean;
   onDraft: (draft: string) => void;
   onSend: () => void;
 }) {
@@ -260,6 +263,7 @@ function MessageBox({
         aria-label={`Message to the ${role} agent`}
         value={draft}
         readOnly={sending}
+        autoFocus={autoFocus}
         onChange={(event) => onDraft(event.target.value)}
       />
       <button type="submit" disabled={!draft.trim() || sending}>

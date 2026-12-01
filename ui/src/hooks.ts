@@ -170,6 +170,31 @@ function mediaQuery(query: string): MediaQueryList | null {
   return typeof window.matchMedia === "function" ? window.matchMedia(query) : null;
 }
 
+/** Whether the focus is in a field the user types text into (a textarea, a text-like input, or an editable element),
+ * as it is now and as it moves. */
+export function useTypingFocus(): boolean {
+  return useSyncExternalStore(subscribeToFocus, () => takesText(document.activeElement));
+}
+
+function subscribeToFocus(moved: () => void): () => void {
+  document.addEventListener("focusin", moved);
+  document.addEventListener("focusout", moved);
+  return () => {
+    document.removeEventListener("focusin", moved);
+    document.removeEventListener("focusout", moved);
+  };
+}
+
+// The input types that take no typed text.
+const UNTYPED_INPUTS = new Set(["button", "checkbox", "color", "file", "image", "radio", "range", "reset", "submit"]);
+
+function takesText(element: Element | null): boolean {
+  if (element instanceof HTMLInputElement) {
+    return !UNTYPED_INPUTS.has(element.type);
+  }
+  return element instanceof HTMLTextAreaElement || (element instanceof HTMLElement && element.isContentEditable);
+}
+
 /** A ref callback for the control a view focuses as it shows, given to that control as `ref`. As the element mounts it
  * takes the focus if nothing in the window has it, as when the control acted on to show the view went with the view
  * before it; unlike `autoFocus`, if the user is in another control by then, as on another project's tab while a run

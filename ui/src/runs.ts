@@ -1,4 +1,4 @@
-import { HttpError, type RunEvent, type RunFile, type RunRecord, type Turn } from "./api";
+import { type AcpPermissionOption, type AgentRef, HttpError, type RunEvent, type RunFile, type RunRecord, type Turn } from "./api";
 
 /** A run as the app last heard of it. */
 export interface RunEntry {
@@ -94,11 +94,64 @@ export interface RunGroup {
   runs: RunEntry[];
 }
 
-/** Whether the run waits on the user, closed or not: it failed, went stale, or waits on their answer, blocked or in an
- * interview. */
+/** Whether the run waits on the user, closed or not: it failed, went stale, waits on their answer, blocked or in an
+ * interview, or its agents ask something of them (RunRecord.asks). */
 export function needsYou(record: RunRecord): boolean {
   const waits = record.waiting?.reason === "blocked" || record.waiting?.reason === "interview";
-  return Boolean(record.error) || record.health === "stale" || waits;
+  return Boolean(record.error) || record.health === "stale" || waits || (record.asks?.length ?? 0) > 0;
+}
+
+/** One thing an open run asks of the user, for the needs-you dialog (runAsks). role is the agent's that asks; null
+ * only for a run that waits without naming its current role. */
+export type Ask = { record: RunRecord; role: string | null; id: string } & (
+  /** An ACP agent's permission request, answered with one of options' optionId (Api.answerPermission). */
+  | { kind: "permission"; request: number; title: string | null; options: AcpPermissionOption[] }
+  /** An ACP agent's wait for the user's message (Api.messageAgent), why a key of the conversation's WAITING_FOR. */
+  | { kind: "message"; why: string }
+  /** A wait the app cannot answer in place, of a herdr run, or of a run whose record has no asks (from a server
+   * before 0.109.0): a blocked run's question or an interview's role, detail as RunRecord.waiting has it. */
+  | { kind: "waiting"; reason: "blocked" | "interview"; detail: string | null }
+);
+
+/** What the open runs among runs ask of the user now, oldest run first, each run's asks in the order its record gives
+ * its roles, a role's permission requests oldest first and then its wait for a message. An "acp" run whose record has
+ * asks (RunRecord.asks) asks what they say, and nothing while they are empty, as while its blocked agent has not yet
+ * gone idle to take the answer; a herdr run, or one without asks, that waits blocked or in an interview asks that,
+ * once. Each ask's id is the run's, the role's and the request's or the wait's, so it stays the same from one record
+ * of the run to the next while the ask stands, and is unique within a project. */
+export function runAsks(runs: RunEntry[]): Ask[] {
+  const out: Ask[] = [];
+  const oldestFirst = [...runs].sort((a, b) => a.record.id.localeCompare(b.record.id));
+  for (const { record } of oldestFirst) {
+    if (record.closed) {
+      continue;
+    }
+    const at = (role: string | null, what: string) => `${record.id}/${role ?? ""}/${what}`;
+    if (record.asks && record.backend === "acp") {
+      for (const { role, permissions, waiting } of record.asks) {
+        for (const p of permissions) {
+          out.push({ record, role, id: at(role, `permission ${p.request}`), kind: "permission", ...p });
+        }
+        if (waiting) {
+          out.push({ record, role, id: at(role, `message ${waiting}`), kind: "message", why: waiting });
+        }
+      }
+      continue;
+    }
+    const reason = record.waiting?.reason;
+    if (reason === "blocked" || reason === "interview") {
+      const { role } = record;
+      out.push({ record, role, id: at(role, reason), kind: "waiting", reason, detail: record.waiting?.detail ?? null });
+    }
+  }
+  return out;
+}
+
+/** The agent of record's run whose tab its Agents tab shows, given chosen, the role chosen there (null for none): that
+ * role's agent, else the current role's, else the first started; undefined while it has started none. */
+export function shownAgent(record: RunRecord, chosen: string | null): AgentRef | undefined {
+  const agents = record.agents ?? [];
+  return agents.find((a) => a.role === chosen) ?? agents.find((a) => a.role === record.role) ?? agents[0];
 }
 
 /** runs grouped as the overview lists them, each group keeping runs' order, and only the groups that hold a run.

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Project } from "../api";
 
@@ -41,6 +41,7 @@ export function Dialog({ label, title, project, className, onEscape, children }:
     document.body.append(host);
     open.push(host);
     settleInert();
+    tellOpenChanged();
     // The one extra render this causes, on opening, is the one that renders the children.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setAttached(true);
@@ -49,6 +50,7 @@ export function Dialog({ label, title, project, className, onEscape, children }:
       host.remove();
       madeInert.delete(host);
       settleInert();
+      tellOpenChanged();
       // Only now: the webviews do not focus an element under `inert`, which settleInert has just lifted.
       giveBackFocus(returnTo);
     };
@@ -79,6 +81,28 @@ export function Dialog({ label, title, project, className, onEscape, children }:
     </div>,
     host,
   );
+}
+
+/** How many Dialogs are open in the window now; the component re-renders as one opens or closes. */
+// A hook over this module's own list of open dialogs; Fast Refresh reloading the module whole costs nothing here.
+// eslint-disable-next-line react-refresh/only-export-components
+export function useOpenDialogs(): number {
+  return useSyncExternalStore(
+    (listener) => {
+      openListeners.add(listener);
+      return () => openListeners.delete(listener);
+    },
+    () => open.length,
+  );
+}
+
+// What useOpenDialogs is told by when a dialog opens or closes.
+const openListeners = new Set<() => void>();
+
+function tellOpenChanged() {
+  for (const listener of openListeners) {
+    listener();
+  }
 }
 
 // The controls that can take the focus, as far as a selector can tell: disabled ones are weeded out by trying.

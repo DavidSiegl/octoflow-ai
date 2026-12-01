@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ComponentProps } from "react";
+import { type ComponentProps, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { Api, type RunRecord } from "../api";
 import { CONNECTION } from "../test/fakes";
-import { RunDetail } from "./RunDetail";
+import { RunDetail, type RunDetailView } from "./RunDetail";
 
 // How many times each costly part of the run detail rendered: the handoff file's Markdown, the agent's conversation
 // and the octopus.
@@ -87,6 +87,13 @@ function record(): RunRecord {
   } as unknown as RunRecord;
 }
 
+
+/** RunDetail, what it shows kept as the user chooses, as the app keeps it. */
+function Detail(props: Omit<ComponentProps<typeof RunDetail>, "view" | "onView">) {
+  const [view, setView] = useState<RunDetailView>({ tab: "files", agent: null });
+  return <RunDetail {...props} view={view} onView={setView} />;
+}
+
 describe("the run detail", () => {
   it("ages its heartbeat and running turn every second without rendering the file, the agent or the octopus again, on either tab", async () => {
     vi.useFakeTimers();
@@ -96,7 +103,7 @@ describe("the run detail", () => {
       agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
     } as unknown as Api;
     const entry = { record: record(), receivedAt: NOW, files: [{ name: "spec.md", mtime: 1, size: 10 }] };
-    const { container } = render(<RunDetail api={api} project={{ cwd: "/home/me/proj" }} entry={entry} onClose={() => {}} />);
+    const { container } = render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry} onClose={() => {}} />);
     const nowLine = () => container.querySelector(".now")?.textContent;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -136,7 +143,7 @@ describe("the run detail", () => {
       agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
     } as unknown as Api;
     const entry = { record: record(), receivedAt: NOW, files: [{ name: "spec.md", mtime: 1, size: 10 }] };
-    render(<RunDetail api={api} project={{ cwd: "/home/me/proj" }} entry={entry} />);
+    render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry} />);
     const files = screen.getByRole("tab", { name: "Handoff files · 1" });
     const agents = screen.getByRole("tab", { name: "Agents · 1" });
     expect(files).toHaveAttribute("aria-selected", "true");
@@ -160,7 +167,7 @@ describe("the run detail", () => {
     } as unknown as Api;
     const failed = { ...record(), health: null, error: "uncommitted changes:\n M a.rs\n M b.rs" };
     const shown = (r: RunRecord) =>
-      render(<RunDetail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: r, receivedAt: NOW, files: [] }} onClose={() => {}} />);
+      render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: r, receivedAt: NOW, files: [] }} onClose={() => {}} />);
 
     const { container, unmount } = shown(failed);
     expect(container.querySelector(".status")?.textContent).toBe("round 1 · build · error: uncommitted changes:\n M a.rs\n M b.rs");
@@ -179,7 +186,7 @@ describe("the run detail", () => {
     } as unknown as Api;
     const nothing = { ...record(), pull_request: true, phase: "done", verdict: "APPROVE", nothing_to_publish: true };
     const shown = (r: RunRecord) =>
-      render(<RunDetail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: r, receivedAt: NOW, files: [] }} onClose={() => {}} />);
+      render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: r, receivedAt: NOW, files: [] }} onClose={() => {}} />);
 
     const { unmount } = shown(nothing);
     expect(screen.getByText(/^No pull request: nothing tracked changed/)).toBeInTheDocument();
@@ -202,7 +209,7 @@ describe("the run detail", () => {
       watch: "fixing",
       watch_words: "fixing failing check build (round 1 of 3)",
     } as const;
-    render(<RunDetail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: watching, receivedAt: NOW, files: [] }} onClose={() => {}} />);
+    render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: watching, receivedAt: NOW, files: [] }} onClose={() => {}} />);
     expect(screen.getByText(/^watching: fixing failing check build \(round 1 of 3\), beat/)).toBeInTheDocument();
   });
 
@@ -221,7 +228,7 @@ describe("the run detail", () => {
         }),
       );
       const api = new Api(CONNECTION);
-      const { unmount } = render(<RunDetail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: r, receivedAt: NOW, files: [] }} />);
+      const { unmount } = render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: r, receivedAt: NOW, files: [] }} />);
       return { asked, unmount };
     }
     const json = (status: number, body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status }));

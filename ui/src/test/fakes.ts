@@ -221,6 +221,14 @@ export interface FakeStop {
   previewHeld?: Promise<void>;
 }
 
+/** What a stubbed server's POST /agent/answer and /agent/message answer: status, 200 unless given, with error as the
+ * error of any other; and each one posted, in order, its path, run, role and body. */
+export interface FakeAnswers {
+  status?: number;
+  error?: string;
+  posts?: { path: string; run: string | null; role: string | null; body: unknown }[];
+}
+
 /** A window the test asks to close as its user would (requestClose); `destroyed` is true once it closed. destroy
  * rejects with `destroyError` when it is set. */
 export class FakeWindow implements AppWindow {
@@ -324,6 +332,7 @@ export function stubServer(
   forget: FakeForget = {},
   resume: FakeResume = {},
   stop: FakeStop = {},
+  answers: FakeAnswers = {},
 ) {
   FakeEventSource.opened = [];
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -446,6 +455,12 @@ export function stubServer(
     }
     if (pathname === "/runs") {
       return answer(200, { version: 1, runs: [] });
+    }
+    if ((pathname === "/agent/answer" || pathname === "/agent/message") && init?.method === "POST") {
+      const post = { path: pathname, run: searchParams.get("run"), role: searchParams.get("role"), body: JSON.parse(String(init.body)) };
+      answers.posts = [...(answers.posts ?? []), post];
+      const status = answers.status ?? 200;
+      return status === 200 ? answer(200, {}) : answer(status, { error: answers.error ?? "refused" });
     }
     if (pathname === "/agent/input") {
       return init?.method === "POST" ? answer(200, { run: "r", role }) : answer(501, {});

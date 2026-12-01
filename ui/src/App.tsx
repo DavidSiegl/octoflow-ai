@@ -5,7 +5,8 @@ import { About } from "./components/About";
 import { CleanUpDialog } from "./components/CleanUpDialog";
 import { CloseGuard, type AppWindow } from "./components/CloseGuard";
 import { ForgetDialog } from "./components/ForgetDialog";
-import { RunDetail } from "./components/RunDetail";
+import { NeedsYouDialog, type PlacedAsk } from "./components/NeedsYouDialog";
+import { RunDetail, type RunDetailView } from "./components/RunDetail";
 import { RunForm } from "./components/RunForm";
 import { OpenProjectDialog } from "./components/OpenProjectDialog";
 import { RunsOverview } from "./components/RunsOverview";
@@ -15,7 +16,7 @@ import { Tabs } from "./components/Tabs";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
 import { focusOnShow, focusRunButton, runButton, useMediaQuery, useRunStream } from "./hooks";
 import { useProjectTabs, tabLabel } from "./projectTabs";
-import { runGroups, runsNewestFirst } from "./runs";
+import { type Ask, runAsks, runGroups, runsNewestFirst, shownAgent } from "./runs";
 import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
 
 /** The app: the top bar (the logo and name, which open About, then Workflows… and Settings…), a tab for each open
@@ -39,6 +40,13 @@ export function App({ connect, appWindow }: { connect: () => Promise<Connection>
   );
 }
 
+/** What a project's tab shows: the run chosen in detail, null for none, and what that run's detail shows. */
+type RunView = { run: string | null } & RunDetailView;
+
+/** What a project's tab shows as it opens, its runs, no run chosen; and a run's detail as it opens, its Handoff files,
+ * no agent chosen. */
+const NO_RUN_VIEW: RunView = { run: null, tab: "files", agent: null };
+
 function Connected({ connection, appWindow }: { connection: Connection; appWindow: AppWindow }) {
   const api = useMemo(() => new Api(connection), [connection]);
   const [unsaved] = useState(() => new UnsavedWork());
@@ -47,6 +55,22 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
   // How many open runs need the user in each tab's project, by tabKey, as its ProjectRuns last said; a closed tab's
   // count stays until the project opens again and says anew.
   const [needingByTab, setNeedingByTab] = useState<Record<string, number>>({});
+  // What the open runs ask of the user in each tab's project, by tabKey, as its ProjectRuns last said (runAsks).
+  const [asksByTab, setAsksByTab] = useState<Record<string, Ask[]>>({});
+  // What each open tab shows, by tabKey; a tab without an entry shows NO_RUN_VIEW.
+  const [views, setViews] = useState<Record<string, RunView>>({});
+  const viewOf = (key: string) => views[key] ?? NO_RUN_VIEW;
+  const setView = (key: string, view: RunView) => setViews((now) => ({ ...now, [key]: view }));
+  // The asks of the open tabs, oldest run first, but for one the user is looking at: the conversation that answers
+  // it, its run's detail shown with its agent's tab chosen, in the active tab.
+  const asks: PlacedAsk[] = tabs
+    .flatMap((tab) => (asksByTab[tab.key] ?? []).map((ask) => ({ ask, project: tab.project, tab: tab.key })))
+    .sort((a, b) => a.ask.record.id.localeCompare(b.ask.record.id))
+    .filter(({ ask, tab }) => {
+      const view = viewOf(tab);
+      const looking = tab === active?.key && view.run === ask.record.id && view.tab === "agents";
+      return !(looking && shownAgent(ask.record, view.agent)?.role === ask.role);
+    });
   const [opening, setOpening] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -116,7 +140,10 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
               }))}
               chosen={active.key}
               onChoose={projects.choose}
-              onClose={projects.close}
+              onClose={(key) => {
+                projects.close(key);
+                setViews((now) => Object.fromEntries(Object.entries(now).filter(([tab]) => tab !== key)));
+              }}
               end={
                 <button type="button" className="open-project" aria-label="Open a project…" title="Open a project…" onClick={() => setOpening(true)}>
                   +
@@ -130,6 +157,9 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
                       api={api}
                       project={tab.project}
                       onNeedsYou={(count) => setNeedingByTab((now) => (now[key] === count ? now : { ...now, [key]: count }))}
+                      onAsks={(asked) => setAsksByTab((now) => (sameAsks(now[key], asked) ? now : { ...now, [key]: asked }))}
+                      view={viewOf(key)}
+                      onView={(view) => setView(key, view)}
                       onCheckSetup={() => setSettingUp(true)}
                     />
                   )
@@ -158,10 +188,27 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
         {workflowsOpen && <WorkflowsDialog api={api} onClose={() => setWorkflowsOpen(false)} />}
         {aboutOpen && <About version={connection.version} onClose={() => setAboutOpen(false)} />}
         {settingsOpen && <SettingsDialog api={api} onClose={() => setSettingsOpen(false)} />}
+        <NeedsYouDialog
+          api={api}
+          asks={asks}
+          onOpenRun={({ ask, tab }) => {
+            projects.choose(tab);
+            setView(tab, { run: ask.record.id, tab: "agents", agent: ask.role });
+          }}
+        />
         <CloseGuard api={api} projects={tabs.map((t) => t.project)} appWindow={appWindow} unsaved={unsaved} />
       </main>
     </UnsavedWorkContext>
   );
+}
+
+/** Whether before, a tab's asks as Connected holds them (undefined for none yet), tells all that the app uses of after:
+ * the same asks, of runs whose current role and agents are the same. Comparing no more, a tab's runs' heartbeats do
+ * not render every tab again. */
+function sameAsks(before: Ask[] | undefined, after: Ask[]): boolean {
+  const told = (asks: Ask[]) =>
+    asks.map(({ id, record }) => `${id} ${record.role ?? ""} ${(record.agents ?? []).map((a) => a.role).join(",")}`).join("\n");
+  return before !== undefined && told(before) === told(after);
 }
 
 /** A project tab's name, then, when needing is above 0, a mark with that count of its open runs that need the user. */
@@ -188,19 +235,28 @@ function ProjectTabLabel({ name, needing }: { name: string; needing: number }) {
  * ‹ Runs. A selected run the stream has not listed shows as no run until it does, with a word on it when it is the run
  * just started. While the server reports a problem with the project, New run… and Clean up runs… are disabled; Check
  * setup… calls onCheckSetup. onNeedsYou is called with how many open runs need the user, the list's Needs you group
- * (runGroups), whenever that changes, and once as the component mounts. */
+ * (runGroups), and onAsks with what they ask of the user (runAsks), whenever that changes, and once as the component
+ * mounts. view is the run shown in detail and what its detail shows; onView is called with what the user chooses
+ * instead. */
 function ProjectRuns({
   api,
   project,
   onNeedsYou,
+  onAsks,
+  view,
+  onView,
   onCheckSetup,
 }: {
   api: Api;
   project: Project;
   onNeedsYou: (count: number) => void;
+  onAsks: (asks: Ask[]) => void;
+  view: RunView;
+  onView: (view: RunView) => void;
   onCheckSetup: () => void;
 }) {
-  const [selected, setSelected] = useState<string | null>(null);
+  const selected = view.run;
+  const setSelected = (run: string | null) => onView({ ...NO_RUN_VIEW, run });
   const [formOpen, setFormOpen] = useState(false);
   const [cleaningUp, setCleaningUp] = useState(false);
   const [forgetting, setForgetting] = useState(false);
@@ -216,6 +272,8 @@ function ProjectRuns({
   const runs = runsNewestFirst(state);
   const needing = runGroups(runs, false).find((g) => g.name === "Needs you")?.runs.length ?? 0;
   useEffect(() => onNeedsYou(needing), [needing, onNeedsYou]);
+  const asks = runAsks(runs);
+  useEffect(() => onAsks(asks), [asks, onAsks]);
   const openStarted = (run: string) => {
     setFormOpen(false);
     setStarted(run);
@@ -297,6 +355,8 @@ function ProjectRuns({
                 api={api}
                 project={project}
                 entry={entry}
+                view={view}
+                onView={(shown) => onView({ ...shown, run: entry.record.id })}
                 onClose={split ? undefined : () => closeDetail(entry.record.id)}
               />
             ) : (
