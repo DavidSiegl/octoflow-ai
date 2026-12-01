@@ -13,7 +13,7 @@ use super::Reached;
 use crate::acp;
 use crate::acp::LeftoverGroups;
 use crate::agents::{EitherBackend, RunPlaces};
-use crate::cli::close::{close_all, stop_all, RunClosed, RunStopped};
+use crate::cli::close::{close_all, stop_running, RunClosed, RunStopped};
 use crate::cli::forget::{forget_all, RunForgotten};
 use crate::cli::listing::{run_record, RoleAsks, RunRecord, Settled};
 use crate::cli::resume_check::resumable;
@@ -157,11 +157,24 @@ impl ProjectRuns {
     }
 
     /// Stop each of the project's desktop app runs (crate::state::Backend::Acp) still running, of those records shows
-    /// (RunScope::Inside), through its socket, and wait for each to be released as interrupted, as
-    /// crate::cli::close::stop_all does; with dry_run, only say which runs it would stop. Gives each run, in run id
-    /// order, with why it could not be stopped, if it could not. Errors: the runs cannot be read.
-    pub fn stop_all(&self, dry_run: bool, stopping: &Interrupt) -> Result<Vec<RunStopped>, OrchestratorError> {
-        self.sweeping(stopping, |sweeper| stop_all(sweeper, &self.cwd, dry_run))
+    /// (RunScope::Inside), or with only Some, that run alone, through its socket, and wait for each to be released as
+    /// interrupted, as crate::cli::close::stop_running does; with dry_run, only say which runs it would stop. Gives
+    /// each run, in run id order, with why it could not be stopped, if it could not: [] for an only that is no longer
+    /// running, as it ended before it was told.
+    ///
+    /// Errors: Refused for an only that is not a plain name; Missing for no such run; Conflict for an only whose state
+    /// cannot be read, or that runs in herdr, which its human stops in its pane; Failed for runs that cannot be read.
+    pub fn stop(
+        &self,
+        only: Option<&str>,
+        dry_run: bool,
+        stopping: &Interrupt,
+    ) -> Result<Vec<RunStopped>, RunReadError> {
+        if let Some(run_id) = only {
+            plain_name(run_id)?;
+            app_run(&self.saved_runs()?, run_id, "stop it in its pane")?;
+        }
+        Ok(self.sweeping(stopping, |sweeper| stop_running(sweeper, &self.cwd, only, dry_run))?)
     }
 
     /// What f gives, given what close and forget talk to in this project for serve: the runs records shows, the
@@ -407,8 +420,8 @@ impl ProjectRuns {
     /// resume of a run finds it taken up, and is refused.
     ///
     /// Errors: Refused for a run id that is not a plain name; Missing for no such run; Conflict for a run that is not
-    /// the app's or not resumable, saying why; Failed for runs that cannot be read, leftover agents that cannot be
-    /// ended, and start_detached's.
+    /// the app's, whose state cannot be read, or not resumable, saying why; Failed for runs that cannot be read,
+    /// leftover agents that cannot be ended, and start_detached's.
     pub fn resume(
         &self,
         program: &str,
@@ -420,12 +433,7 @@ impl ProjectRuns {
         // A resume that panicked left nothing half-done: the next reads the run anew.
         let _one_at_a_time = self.resuming.lock().unwrap_or_else(PoisonError::into_inner);
         let runs = self.saved_runs()?;
-        let Some(run) = runs.iter().find(|run| run.shown().run_id == run_id) else {
-            return Err(RunReadError::Missing(format!("no run {run_id}")));
-        };
-        if !run.shown().app_managed() {
-            return Err(RunReadError::Conflict(format!("run {run_id} runs in herdr; resume it with its command")));
-        }
+        let run = app_run(&runs, run_id, "resume it with its command")?;
         let here = local_host();
         resumable(run, ThisMachine::new(&here, &*self.pid_alive)).map_err(|e| RunReadError::Conflict(e.0))?;
         let state = format!("{dir}/state.json");
@@ -466,6 +474,23 @@ impl ProjectRuns {
     fn dir(&self, run_id: &str) -> Result<String, RunReadError> {
         Ok(run_dir(&self.cwd, plain_name(run_id)?))
     }
+}
+
+/// The run of runs whose id is run_id, for serve to act on as one of the desktop app's runs; in_herdr is what the
+/// refusal of a herdr run tells its human to do instead, such as "stop it in its pane".
+///
+/// Errors: Missing for no such run; Conflict saying why for a run whose state.json reads only in part
+/// (SavedRun::problem), whose fields, its backend among them, may be defaults rather than what the run is; Conflict
+/// for a run whose agents run in herdr.
+fn app_run<'r>(runs: &'r [SavedRun], run_id: &str, in_herdr: &str) -> Result<&'r SavedRun, RunReadError> {
+    let Some(run) = runs.iter().find(|run| run.shown().run_id == run_id) else {
+        return Err(RunReadError::Missing(format!("no run {run_id}")));
+    };
+    let state = run.state().map_err(|e| RunReadError::Conflict(e.0))?;
+    if !state.app_managed() {
+        return Err(RunReadError::Conflict(format!("run {run_id} runs in herdr; {in_herdr}")));
+    }
+    Ok(run)
 }
 
 /// What Started::Exited says of a detached run that exited before it saved its state.json: the last
