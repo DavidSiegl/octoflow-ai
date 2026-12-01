@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { type Api, HttpError } from "../api";
 import { useTypingFocus } from "../hooks";
-import { placedId as idOf, type PlacedAsk } from "../runs";
+import { placedId, type PlacedAsk } from "../runs";
 import { MessageBox } from "./Conversation";
 import { Dialog, useOpenDialogs } from "./Dialog";
 
@@ -29,10 +29,10 @@ type Answer = { state: "sending" } | { state: "taken"; said: string } | { state:
  * kept, by ask, while the ask stands. All the dialog holds of an ask goes once it leaves asks, so that a later ask
  * with the same id, such as a role's next wait for a message, is a new one. */
 export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
-  // The asks of asks that have been shown, in the dialog or in view, by idOf: they open it no more.
+  // The asks of asks that have been shown, in the dialog or in view, by placedId: they open it no more.
   const [counted, setCounted] = useState<ReadonlySet<string>>(new Set());
   const [open, setOpen] = useState(false);
-  // The ask shown, by idOf; null before one is.
+  // The ask shown, by placedId; null before one is.
   const [current, setCurrent] = useState<string | null>(null);
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(new Map());
   const [drafts, setDrafts] = useState<ReadonlyMap<string, string>>(new Map());
@@ -40,15 +40,15 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   const typing = useTypingFocus();
 
   const listed = asks.filter((placed) => !placed.inView);
-  const unseen = listed.filter((placed) => !counted.has(idOf(placed)));
+  const unseen = listed.filter((placed) => !counted.has(placedId(placed)));
   const opening = !open && unseen.length > 0 && dialogsOpen === 0 && !typing;
-  const shown = opening ? unseen[0] : open ? (listed.find((placed) => idOf(placed) === current) ?? listed[0]) : undefined;
+  const shown = opening ? unseen[0] : open ? (listed.find((placed) => placedId(placed) === current) ?? listed[0]) : undefined;
   // Adjusted as it renders, not in an effect, so that the render that opens it is the one that shows it.
   if (open !== (shown !== undefined)) {
     setOpen(shown !== undefined);
   }
-  const standing = new Set(asks.map(idOf));
-  const nowCounted = asks.filter((placed) => counted.has(idOf(placed)) || placed.inView || shown !== undefined).map(idOf);
+  const standing = new Set(asks.map(placedId));
+  const nowCounted = asks.filter((placed) => counted.has(placedId(placed)) || placed.inView || shown !== undefined).map(placedId);
   if (nowCounted.length !== counted.size || nowCounted.some((id) => !counted.has(id))) {
     setCounted(new Set(nowCounted));
   }
@@ -58,14 +58,14 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   if ([...drafts.keys()].some((id) => !standing.has(id))) {
     setDrafts(new Map([...drafts].filter(([id]) => standing.has(id))));
   }
-  if (shown && idOf(shown) !== current) {
-    setCurrent(idOf(shown));
+  if (shown && placedId(shown) !== current) {
+    setCurrent(placedId(shown));
   }
   if (!shown) {
     return null;
   }
 
-  const id = idOf(shown);
+  const id = placedId(shown);
   const { ask, project } = shown;
   const answer = answers.get(id);
   const settle = (to: Answer) => setAnswers((before) => new Map(before).set(id, to));

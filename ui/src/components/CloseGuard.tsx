@@ -15,8 +15,8 @@ export interface AppWindow {
   destroy(): Promise<void>;
   /** Whether the window has the system's focus. */
   isFocused(): Promise<boolean>;
-  /** Ask the system to draw the user to the window, as the taskbar entry's highlight; null stops asking. A window that
-   * has the focus draws nothing. */
+  /** Ask the system to draw the user to the window, as the taskbar entry's highlight, until called with null; on
+   * Linux the window's focus does not stop it. */
   requestUserAttention(kind: UserAttentionType | null): Promise<void>;
 }
 

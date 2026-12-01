@@ -1,11 +1,12 @@
 import { act, fireEvent, getConfig, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { UserAttentionType } from "@tauri-apps/api/window";
 import { App } from "./App";
 import { AGENT_POLL_MS } from "./components/AgentPanes";
 import { INSTALL_POLL_MS } from "./components/SetupDialog";
 import type { AdapterInstall, RoleAsks } from "./api";
-import { CONNECTION, fakeMediaQuery, FakeWindow, FakeEventSource, OPTIONS, RECORDED, stubServer, FakeNotification, type FakeAnswers, type FakeClose, type FakeForget, type FakeResume, type FakeSetup, type FakeStart } from "./test/fakes";
+import { CONNECTION, fakeMediaQuery, FakeWindow, FakeEventSource, OPTIONS, RECORDED, stubServer, type FakeAnswers, type FakeClose, type FakeForget, type FakeResume, type FakeSetup, type FakeStart } from "./test/fakes";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -2085,28 +2086,40 @@ describe("the needs-you dialog", () => {
 
   describe("on the desktop", () => {
     const ask = [{ role: "build", permissions: [permission(1)], waiting: null }];
+    const notified = () => invoke.mock.calls.filter(([command]) => command === "plugin:notification|notify").map(([, args]) => args);
 
     beforeEach(() => {
-      FakeNotification.reset();
-      vi.stubGlobal("Notification", FakeNotification);
+      invoke.mockReset().mockResolvedValue(undefined);
     });
 
-    it("notifies once and asks for attention for an ask that comes while the window is not focused", async () => {
+    /** The app in a window without the focus, its stream showing DONE. */
+    async function openUnfocused() {
       const appWindow = new FakeWindow();
       appWindow.focused = false;
-      const source = await openNeedsYou({}, appWindow);
+      return { appWindow, source: await openNeedsYou({}, appWindow) };
+    }
+
+    it("notifies once and asks for attention for an ask that comes while the window is not focused", async () => {
+      const { appWindow, source } = await openUnfocused();
       emitAsks(source, ask);
-      await waitFor(() => expect(appWindow.attention).toBe(1));
-      expect(FakeNotification.shown.map(({ title, body }) => ({ title, body }))).toEqual([
-        { title: NEEDS_YOU, body: "The build agent asks to run cargo test." },
-      ]);
+      await waitFor(() => expect(appWindow.attention).toEqual([UserAttentionType.Informational]));
+      expect(notified()).toEqual([{ options: { title: NEEDS_YOU, body: "The build agent asks to run cargo test." } }]);
 
       emitAsks(source, ask);
       fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Later" }));
       emitAsks(source, ask);
       await act(async () => {});
-      expect(appWindow.attention).toBe(1);
-      expect(FakeNotification.shown).toHaveLength(1);
+      expect(appWindow.attention).toHaveLength(1);
+      expect(notified()).toHaveLength(1);
+    });
+
+    it("stops asking for attention once the window has the focus", async () => {
+      const { appWindow, source } = await openUnfocused();
+      emitAsks(source, ask);
+      await waitFor(() => expect(appWindow.attention).toHaveLength(1));
+      fireEvent.focus(window);
+      fireEvent.focus(window);
+      expect(appWindow.attention).toEqual([UserAttentionType.Informational, null]);
     });
 
     it("tells nothing of an ask that came while the window was focused, even once it is not", async () => {
@@ -2117,20 +2130,28 @@ describe("the needs-you dialog", () => {
       appWindow.focused = false;
       emitAsks(source, ask);
       await act(async () => {});
-      expect(appWindow.attention).toBe(0);
-      expect(FakeNotification.shown).toEqual([]);
+      expect(appWindow.attention).toEqual([]);
+      expect(notified()).toEqual([]);
     });
 
-    it("asks for notifications first, and asks for attention though they are refused", async () => {
-      FakeNotification.reset("default", "denied");
-      const appWindow = new FakeWindow();
-      appWindow.focused = false;
-      const source = await openNeedsYou({}, appWindow);
+    it("notifies of an ask on the agent's tab shown when the window is not focused", async () => {
+      const { appWindow, source } = await openUnfocused();
+      emitAsks(source, []);
+      fireEvent.click(runButton(RUN));
+      showAgents();
       emitAsks(source, ask);
-      await waitFor(() => expect(appWindow.attention).toBe(1));
-      await act(async () => {});
-      expect(FakeNotification.permission).toBe("denied");
-      expect(FakeNotification.shown).toEqual([]);
+      await waitFor(() => expect(notified()).toHaveLength(1));
+      expect(appWindow.attention).toHaveLength(1);
+    });
+
+    it("asks for attention though the notification fails, and warns of it", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      invoke.mockRejectedValue("no notification daemon");
+      const { appWindow, source } = await openUnfocused();
+      emitAsks(source, ask);
+      await waitFor(() => expect(warn).toHaveBeenCalledWith("could not tell the desktop of an ask:", "no notification daemon"));
+      expect(appWindow.attention).toHaveLength(1);
+      warn.mockRestore();
     });
   });
 

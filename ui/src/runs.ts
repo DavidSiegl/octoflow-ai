@@ -120,8 +120,7 @@ export interface PlacedAsk {
   /** The key of the project's tab (tabKey). */
   tab: string;
   /** Whether the user is looking at the conversation that answers it: its run's detail, in the active tab, with its
-   * agent's tab chosen. Such an ask counts as seen: it opens the needs-you dialog no more, and tells the desktop
-   * nothing (useAskNotices). */
+   * agent's tab chosen. Such an ask counts as seen: it opens the needs-you dialog no more. */
   inView: boolean;
 }
 

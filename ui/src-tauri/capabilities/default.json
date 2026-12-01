@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window: Tauri's core; closing itself (window.destroy) once the webview's close handler has let it (CloseGuard); the system's open dialog, its narrowest permission, which the window shows only as a folder dialog to pick the project folder (OpenProjectDialog), and none of the dialog plugin's save, message or ask dialogs; asking the taskbar for the user's attention, and the notification plugin's three commands its web view Notification API sends (whether notifications are allowed, asking to allow them, and showing one), none of its scheduling, channels or actions, so that a run's new ask tells the desktop while the window is not focused (useAskNotices); and the app's own commands, server and open_outside (an https page or a bundled license file), which every window may call since build.rs lists none",
+  "description": "The main window: Tauri's core; closing itself (window.destroy) once the webview's close handler has let it (CloseGuard); the system's open dialog, its narrowest permission, which the window shows only as a folder dialog to pick the project folder (OpenProjectDialog), and none of the dialog plugin's save, message or ask dialogs; asking the taskbar for the user's attention, and the notification plugin's notify command, which shows one, and is_permission_granted, which its init script asks on load, none of its scheduling, channels or actions, so that a run's new ask tells the desktop while the window is not focused (useAskNotices); and the app's own commands, server and open_outside (an https page or a bundled license file), which every window may call since build.rs lists none",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -9,7 +9,6 @@
     "core:window:allow-request-user-attention",
     "dialog:allow-open",
     "notification:allow-is-permission-granted",
-    "notification:allow-request-permission",
     "notification:allow-notify"
   ]
 }
