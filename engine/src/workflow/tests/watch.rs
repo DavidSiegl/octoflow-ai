@@ -642,6 +642,44 @@ fn a_conflict_resolution_that_left_markers_is_neither_committed_nor_pushed() {
 }
 
 #[test]
+fn a_merge_a_checks_round_started_itself_and_left_with_markers_is_not_pushed() {
+    let f = watching(vec![Ok(open(CheckOutcome::Failed))]);
+    let host = Rc::clone(&f.host);
+    let mut turn = fix_turn(&f, 1);
+    f.play(
+        "build",
+        vec![Box::new(move |prompt, state, h| {
+            // The role merges origin's base in to fix the check, and leaves a.rs half resolved.
+            let mut fake = host.state();
+            fake.merge_head = true;
+            fake.markers = vec!["a.rs".into()];
+            drop(fake);
+            turn(prompt, state, h)
+        })],
+    );
+    let (message, _) = failed_watch(&f);
+    assert!(
+        message.starts_with(&format!("fix round 1 left conflict markers in a.rs in {}", fix_tree(&f))),
+        "{message}"
+    );
+    assert_eq!(pushes(&f).len(), 1);
+}
+
+#[test]
+fn a_worktree_switched_off_the_runs_branch_stops_the_run_for_the_human() {
+    let f = mid_fix(FixCause::Checks(vec!["build".into()]), vec![Ok(open(CheckOutcome::Failed))], true);
+    let tree = fix_tree(&f);
+    f.host.state().worktrees.insert(tree.clone(), "other".into());
+    f.host.state().head = Some("stale".into());
+    let failed = f.workflow(f.as_saved()).run().unwrap_err();
+    assert_eq!(
+        failed.to_string(),
+        format!("worktree {tree} is not on {BRANCH}, the run's branch; check {BRANCH} out there and resume the run")
+    );
+    assert!(!git_calls(&f).iter().any(|c| c[0] == "reset" || c[0] == "commit"), "{:?}", git_calls(&f));
+}
+
+#[test]
 fn with_the_gate_a_fix_is_judged_and_a_failure_answered_before_the_push() {
     use CheckOutcome::{Failed, Passed};
     let f = watching(vec![Ok(open(Failed)), Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))]).gated();

@@ -265,7 +265,8 @@ impl<'a> Workflow<'a> {
     /// the round answers, or holds it, as the round's own work an earlier orchestrator left; at any other commit, as
     /// an earlier round left it, it is reset to head. The agents are closed first, since they ran wherever the run
     /// worked before, and opened again in the tree. Errors: git's; origin cannot be reached; a tree left at another
-    /// commit that holds changes, which the error asks the human to discard.
+    /// commit that holds changes, which the error asks the human to discard; a tree not on the run's branch, as the
+    /// human may have switched it, which the error asks them to switch back.
     fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
         let s = &self.state;
         let cwd = s.cwd.clone();
@@ -276,6 +277,10 @@ impl<'a> Workflow<'a> {
         if !self.host.is_worktree(&cwd, &tree)? {
             self.reaching_origin(|| self.host.add_branch_worktree(&cwd, &tree, &branch))?;
             self.human.log(&format!("fixing on {branch} in worktree {tree}"));
+        } else if self.host.checked_out_branch(&tree)?.as_deref() != Some(branch.as_str()) {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "worktree {tree} is not on {branch}, the run's branch; check {branch} out there and resume the run"
+            ))));
         } else if let Some(at) = self.host.git_head(&tree)?.filter(|at| at != head) {
             // Fetched first: head may be a push this clone has not seen.
             self.reaching_origin(|| self.host.fetch(&tree, &branch))?;
@@ -361,18 +366,25 @@ impl<'a> Workflow<'a> {
 
     /// Commit what fix round k, fix, changed in the fix tree on top of its branch, a merge in progress concluded with
     /// it, and push the branch, scanned for secrets first as publish does (rewrite_on_leak); returns the branch's
-    /// commit, fix.head when nothing changed. Errors: git's; for a conflict round, files still holding conflict markers
-    /// neither fix.head nor the base's commit merged has (Host::conflict_markers), left for the human to finish; a
-    /// secret found, which
-    /// leaves the commit unpushed.
+    /// commit, fix.head when nothing changed. Errors: git's; files still holding conflict markers that neither side has
+    /// (Host::conflict_markers), left for the human to finish: for a conflict round the sides are fix.head and the
+    /// base's commit merged, and for a checks round whose role started a merge itself, that merge's two; a secret
+    /// found, which leaves the commit unpushed.
     fn push_fix(&mut self, k: usize, fix: &WatchFix) -> Outcome<String> {
         let wd = self.state.work_dir().to_string();
         let merging = self.host.merging(&wd)?;
-        if let FixCause::Conflict(_) = fix.cause {
+        let sides = match fix.cause {
             // Whether the merge is in progress or committed already: by the role in its turn, or before a resume.
-            let merged =
-                self.state.base.clone().ok_or_else(|| OrchestratorError("a conflict round with no base".into()))?;
-            let marked = self.host.conflict_markers(&wd, &fix.head, &merged)?;
+            FixCause::Conflict(_) => {
+                let merged =
+                    self.state.base.clone().ok_or_else(|| OrchestratorError("a conflict round with no base".into()))?;
+                Some((fix.head.clone(), merged))
+            }
+            FixCause::Checks(_) if merging => Some(("HEAD".to_string(), "MERGE_HEAD".to_string())),
+            FixCause::Checks(_) => None,
+        };
+        if let Some((ours, theirs)) = sides {
+            let marked = self.host.conflict_markers(&wd, &ours, &theirs)?;
             if !marked.is_empty() {
                 return Err(Stopped::Failed(OrchestratorError(format!(
                     "fix round {k} left conflict markers in {} in {wd}; resolve them there and resume the run: it \
