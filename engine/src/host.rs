@@ -1018,35 +1018,7 @@ pub trait Host {
     fn watched_pr(&self, cwd: &str, url: &str) -> Result<WatchedPr, GhError> {
         let fields = "state,mergeable,statusCheckRollup,mergeCommit,mergedAt,baseRefName,headRefName";
         let (pr, out) = pr_view(self, cwd, url, fields)?;
-        // As pull_request reads its fields. A merged one's checks are its merge commit's, and a conflicting one's
-        // files those its base and head branches, set here, conflict in; both read below.
-        let mut branches = None;
-        let parsed = (|| {
-            let Some(state) = subscript(&pr, "state")?.as_str() else { return Ok(None) };
-            match state {
-                "OPEN" => {
-                    let mergeable = subscript(&pr, "mergeable")?.as_str();
-                    let known = ["MERGEABLE", "CONFLICTING", "UNKNOWN"];
-                    let Some(mergeable) = mergeable.filter(|m| known.contains(m)) else { return Ok(None) };
-                    let checks = checks(subscript(&pr, "statusCheckRollup")?)?;
-                    if mergeable == "CONFLICTING" {
-                        branches = Some((branch_name(&pr, "baseRefName")?, branch_name(&pr, "headRefName")?));
-                    }
-                    let conflicting = branches.is_some().then(Vec::new);
-                    Ok(Some(WatchedPr::Open { conflicting, checks }))
-                }
-                "MERGED" => {
-                    let commit = subscript(subscript(&pr, "mergeCommit")?, "oid")?;
-                    let Some(commit) = commit.as_str().filter(|c| is_commit_id(c)) else { return Ok(None) };
-                    let Some(at) = subscript(&pr, "mergedAt")?.as_str() else { return Ok(None) };
-                    let merged_at = epoch_seconds(at).map_err(|e| format!("mergedAt {at:?}: {e}"))?;
-                    Ok(Some(WatchedPr::Merged { commit: commit.to_string(), merged_at, checks: vec![] }))
-                }
-                "CLOSED" => Ok(Some(WatchedPr::Closed)),
-                _ => Ok(None),
-            }
-        })();
-        let mut watched = pr_fields(url, &out, parsed)?;
+        let (mut watched, branches) = pr_fields(url, &out, read_watched_pr(&pr))?;
         match (&mut watched, branches) {
             (WatchedPr::Merged { commit, checks, .. }, _) => *checks = commit_checks(self, cwd, url, commit)?,
             (WatchedPr::Open { conflicting: Some(files), .. }, Some((base, head))) => {
@@ -1704,6 +1676,39 @@ fn optional_text<'a>(value: &'a Value, key: &str) -> Result<Option<&'a str>, Str
         Value::Null => Ok(None),
         Value::String(text) => Ok(Some(text)),
         other => Err(format!("{key} is {}, not a string", other.kind())),
+    }
+}
+
+/// A pull request's base and head branches, in that order.
+type BaseAndHead<'a> = (&'a str, &'a str);
+
+/// A watched pull request as gh pr view's fields pr give it (Host::watched_pr), without what is read apart: a merged
+/// one's checks are left empty, for its merge commit's, and a conflicting one's files empty, with its base and head
+/// branches given beside it for them. None for a state, or a mergeable, it does not know; an error names a field that
+/// does not read.
+fn read_watched_pr(pr: &Value) -> Result<Option<(WatchedPr, Option<BaseAndHead<'_>>)>, String> {
+    let Some(state) = subscript(pr, "state")?.as_str() else { return Ok(None) };
+    match state {
+        "OPEN" => {
+            let mergeable = subscript(pr, "mergeable")?.as_str();
+            let known = ["MERGEABLE", "CONFLICTING", "UNKNOWN"];
+            let Some(mergeable) = mergeable.filter(|m| known.contains(m)) else { return Ok(None) };
+            let checks = checks(subscript(pr, "statusCheckRollup")?)?;
+            if mergeable != "CONFLICTING" {
+                return Ok(Some((WatchedPr::Open { conflicting: None, checks }, None)));
+            }
+            let branches = (branch_name(pr, "baseRefName")?, branch_name(pr, "headRefName")?);
+            Ok(Some((WatchedPr::Open { conflicting: Some(vec![]), checks }, Some(branches))))
+        }
+        "MERGED" => {
+            let commit = subscript(subscript(pr, "mergeCommit")?, "oid")?;
+            let Some(commit) = commit.as_str().filter(|c| is_commit_id(c)) else { return Ok(None) };
+            let Some(at) = subscript(pr, "mergedAt")?.as_str() else { return Ok(None) };
+            let merged_at = epoch_seconds(at).map_err(|e| format!("mergedAt {at:?}: {e}"))?;
+            Ok(Some((WatchedPr::Merged { commit: commit.to_string(), merged_at, checks: vec![] }, None)))
+        }
+        "CLOSED" => Ok(Some((WatchedPr::Closed, None))),
+        _ => Ok(None),
     }
 }
 
