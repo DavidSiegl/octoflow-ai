@@ -42,6 +42,15 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **An `idle` wait outlives the turn it was for.** Review 403 (F1): an "acp" agent's `waiting` line ends only at its
+  next `prompt` or `exited` (`Connection::await_human`, `engine/src/acp/connection.rs`; `asks`,
+  `engine/src/acp/journal.rs`). A stalled agent journals `waiting {why: idle}` (`open_to_human`,
+  `engine/src/workflow/turn.rs`); when its handoff file then appears and the run moves on to another role, the agent
+  stays alive and idle with no line to end the wait, so the run's record keeps `{role, waiting: "idle"}` in `asks`
+  and the conversation keeps its message box until that role's next turn. gui-needs-you/02's dialog would show it
+  as the human being needed while the workflow waits on another role.
+  What would close it: when a role's turn ends, clear the connection's wait and journal its end (a new kind, which
+  the journal's readers skip until taught it, `asks` and `pendingWait` both), before gui-needs-you/02 builds on it.
 - **A Windows build of the desktop app would warn of dead code.** Review 398 (F7): `Launch` (`ui/src-tauri/src/lib.rs`)
   is built on every platform, but its `run_program` is `cfg(any(test, unix))` and `runtime`'s one caller,
   `Cli::enter`, is `cfg(unix)`, so on Windows `runtime` and the launches' `appimage` fields go unread. Nothing builds

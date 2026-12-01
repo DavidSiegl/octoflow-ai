@@ -61,6 +61,7 @@
      "health_reason": null,
      "heartbeat_age": 1,
      "waiting": null,
+     "asks": [],
      "verdict": "APPROVE",
      "verdicts": [
       {
@@ -234,6 +235,7 @@
       "reason": "interview",
       "detail": "spec"
      },
+     "asks": [],
      "verdict": null,
      "verdicts": [],
      "error": null,
@@ -328,6 +330,7 @@
      "health_reason": "pid 4003 on devbox, beat 1s ago",
      "heartbeat_age": 1,
      "waiting": null,
+     "asks": [],
      "verdict": null,
      "verdicts": [],
      "error": null,
@@ -447,6 +450,7 @@
       "reason": "blocked",
       "detail": "should the limit be per client or global?"
      },
+     "asks": [],
      "verdict": null,
      "verdicts": [],
      "error": null,
@@ -589,6 +593,7 @@
      "health_reason": "pid 4003 on devbox, beat 1s ago",
      "heartbeat_age": 1,
      "waiting": null,
+     "asks": [],
      "verdict": null,
      "verdicts": [],
      "error": null,

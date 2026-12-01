@@ -392,7 +392,12 @@ fn runs_are_list_json_records_locally() {
     let served_runs: Vec<Value> =
         doc.get("runs").and_then(Value::as_array).unwrap().iter().map(without_aging).collect();
     assert_eq!(served_runs.len(), 2);
-    assert_eq!(served_runs, listed);
+    // serve adds what the agents ask, which list --json leaves out, and neither of these runs' agents asks anything.
+    let with_asks = |mut record: Value| {
+        record.as_object_mut().unwrap().insert("asks".to_string(), json!([]));
+        record
+    };
+    assert_eq!(served_runs, listed.into_iter().map(with_asks).collect::<Vec<_>>());
 }
 
 #[test]
@@ -2859,6 +2864,50 @@ fn an_answer_and_a_message_go_to_the_run_s_socket_and_its_refusals_come_back_by_
             json!({"message": {"role": "build", "text": "use 10"}}),
         ]
     );
+}
+
+/// A journal of a build agent that asks for the permission numbered 1, to run a tool titled rm.
+const ASKING: &str = r#"{"journal": 1}
+{"seq": 1, "kind": "session", "session": "s-1", "harness": "claude", "resumed": false}
+{"seq": 2, "kind": "permission", "request": 1, "toolCall": {"title": "rm"}, "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}
+"#;
+
+#[test]
+fn a_running_acp_run_s_record_asks_what_its_agents_ask_until_it_is_answered() {
+    use std::collections::BTreeMap;
+    let d = Project::new();
+    let agents = json!({"build": {"name": "build-5e7e00", "pane": "", "kind": "claude"}});
+    let finished = "20261024-110000-f1f1f1";
+    let herdr = "20261024-100000-0e0e0e";
+    d.save(SERVE_ID, &[("backend", json!("acp")), ("agents", agents.clone())]);
+    d.save(finished, &[("backend", json!("acp")), ("agents", agents.clone()), ("phase", json!("done"))]);
+    d.save(herdr, &[("agents", agents)]);
+    for run in [SERVE_ID, finished, herdr] {
+        d.write(&format!("{RUNS_DIR}/{run}/build.events.jsonl"), ASKING);
+    }
+    let sent = run_socket(&d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}")), |_| json!({"ok": {}}));
+    let answering = Answering::real();
+    let asks = || -> BTreeMap<String, Value> {
+        let runs = answering.get(&d.query("/runs")).json()["runs"].as_array().unwrap().clone();
+        runs.iter().map(|r| (r["id"].as_str().unwrap().to_string(), r["asks"].clone())).collect()
+    };
+
+    let before = asks();
+    let target = format!("/agent/answer?{}", urlencode(&[("cwd", &d.root()), ("run", SERVE_ID), ("role", "build")]));
+    assert_eq!(answering.post(&target, r#"{"request": 1, "option": "allow"}"#).status, Some(200));
+    // The run's orchestrator journals the answer it passed on to its agent; the fake socket stands in for no more than
+    // passing it on.
+    let answered = r#"{"seq": 3, "kind": "answered", "request": 1, "option": "allow", "by": "human"}"#;
+    d.write(&format!("{RUNS_DIR}/{SERVE_ID}/build.events.jsonl"), &format!("{ASKING}{answered}\n"));
+    let after = asks();
+
+    let options = json!([{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]);
+    let asked =
+        json!([{"role": "build", "permissions": [{"request": 1, "title": "rm", "options": options}], "waiting": null}]);
+    assert_eq!(before[SERVE_ID], asked);
+    assert_eq!((&before[finished], &before[herdr]), (&json!([]), &json!([])));
+    assert_eq!(after[SERVE_ID], json!([]));
+    assert_eq!(sent.lock().unwrap().len(), 1);
 }
 
 #[test]

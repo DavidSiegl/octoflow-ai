@@ -4,7 +4,7 @@
 //! Every path a client names is checked before anything is read, and an agent is named only by its run and role, never
 //! by its herdr name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -15,7 +15,7 @@ use crate::acp::LeftoverGroups;
 use crate::agents::{EitherBackend, RunPlaces};
 use crate::cli::close::{close_all, stop_all, RunClosed, RunStopped};
 use crate::cli::forget::{forget_all, RunForgotten};
-use crate::cli::listing::{run_record, RunRecord, Settled};
+use crate::cli::listing::{run_record, RoleAsks, RunRecord, Settled};
 use crate::cli::resume_check::resumable;
 use crate::cli::sweep::{Sweep, Sweeper};
 use crate::cli::START_LOG;
@@ -27,9 +27,9 @@ use crate::interrupt::Interrupt;
 use crate::json::{object, Object};
 use crate::local_gate::SetUpFile;
 use crate::paths::file_name;
-use crate::runs::{local_host, pid_alive, ThisMachine};
+use crate::runs::{local_host, pid_alive, Health, ThisMachine};
 use crate::serve::FINISHED_RUN_WRITES;
-use crate::state::{run_dir, SavedRun};
+use crate::state::{run_dir, Backend, SavedRun};
 use serde_json::Value;
 
 /// Why serve did not give what a client asked of a run: the variants say which.
@@ -99,6 +99,18 @@ pub struct ProjectRuns {
     /// Held through each resume, from its check that the run is resumable until the run is taken up or the wait for
     /// it ends, so that a second resume of the run (two windows, a click again) finds it taken up and is refused.
     resuming: Mutex<()>,
+    /// By run id, what ProjectRuns::asks last read of a running "acp" run, while every journal of it read; an entry
+    /// goes when a call finds the run not running, so a run forgotten while running keeps its entry until serve ends.
+    asks_read: Mutex<HashMap<String, AsksRead>>,
+}
+
+/// The asks ProjectRuns::asks read of a run, and the journals it read them from.
+struct AsksRead {
+    /// By path, in the order the run's files listed them, the mtime and size of each of its agents' journals then:
+    /// while a listing gives the same, no journal was appended to, so asks still holds.
+    journals: Vec<(String, i64, u64)>,
+    /// What the run's agents asked, as RunRecord::asks.
+    asks: Vec<RoleAsks>,
 }
 
 impl ProjectRuns {
@@ -115,6 +127,7 @@ impl ProjectRuns {
             pid_alive,
             forgetting: Mutex::new(()),
             resuming: Mutex::new(()),
+            asks_read: Mutex::default(),
         }
     }
 
@@ -184,9 +197,10 @@ impl ProjectRuns {
         &self.cwd
     }
 
-    /// Each run's record, as `list --json` prints them (run_record, this machine being the one serve runs on), of the
-    /// runs whose state.json stays inside their run directory, and that inside the runs directory
-    /// (Host::run_states_inside): another is no run to serve. Errors: the runs cannot be read.
+    /// Each run's record, as `list --json` prints them (run_record, this machine being the one serve runs on) with
+    /// what its agents ask (RunRecord::asks, which ProjectRuns::asks gives), of the runs whose state.json stays inside
+    /// their run directory, and that inside the runs directory (Host::run_states_inside): another is no run to serve.
+    /// Errors: the runs cannot be read.
     pub fn records(&self) -> Result<Vec<RunRecord>, OrchestratorError> {
         let here = local_host();
         let machine = ThisMachine::new(&here, &*self.pid_alive);
@@ -200,7 +214,56 @@ impl ProjectRuns {
 
     /// run's record, as records gives it, judged from machine, this one.
     fn record(&self, run: &SavedRun, machine: ThisMachine) -> RunRecord {
-        run_record(run, machine, &self.target)
+        let mut record = run_record(run, machine, &self.target);
+        record.asks = Some(self.asks(&record));
+        record
+    }
+
+    /// What the agents of record's run ask of the human now, as their journals say (crate::acp::asks), for a running
+    /// "acp" run; [] for any other, whose journals, if it has them, no agent waits on. A role whose journal is missing,
+    /// cannot be read or is from another version of octoflow gets no entry, as does one that asks nothing: a run's
+    /// record is still listed when one of its journals cannot be told, which the agent's conversation reports itself.
+    /// The journals are read again only once one of them changed since the last call for the run (asks_read), as an
+    /// event stream asks once a second for each run, and a journal grows with every update its agent sends.
+    fn asks(&self, record: &RunRecord) -> Vec<RoleAsks> {
+        let read = || self.asks_read.lock().unwrap_or_else(PoisonError::into_inner);
+        if record.backend != Backend::Acp || !matches!(record.health, Some(Health::Running(_))) {
+            read().remove(&record.id);
+            return vec![];
+        }
+        let journals: Vec<String> = record.agents.iter().map(|agent| acp::journal_name(&agent.role)).collect();
+        // None when the run's files cannot be listed: the journals are then read, and nothing is kept.
+        let stamps = self.dir(&record.id).ok().and_then(|dir| self.host.run_files_inside(&dir).ok()).map(|files| {
+            let journal = |f: &&RunFile| journals.iter().any(|name| name == file_name(&f.path));
+            files.iter().filter(journal).map(|f| (f.path.clone(), f.mtime, f.size)).collect::<Vec<_>>()
+        });
+        if let (Some(stamps), Some(seen)) = (&stamps, read().get(&record.id)) {
+            if seen.journals == *stamps {
+                return seen.asks.clone();
+            }
+        }
+        let mut asks = vec![];
+        // True when a journal could not be read: what was read is then not kept, so that the next call reads it
+        // again, as a waiting agent appends nothing to its journal that would make it.
+        let mut unread = false;
+        for role in record.agents.iter().map(|agent| &agent.role) {
+            let text = match self.read(&record.id, &acp::journal_name(role)) {
+                Ok(Some(text)) => text,
+                Ok(None) => continue,
+                Err(_) => {
+                    unread = true;
+                    continue;
+                }
+            };
+            if let Some(role_asks) = acp::asks(&text).ok().filter(|asks| !asks.is_empty()) {
+                asks.push(RoleAsks { role: role.clone(), asks: role_asks });
+            }
+        }
+        match stamps.filter(|_| !unread) {
+            Some(journals) => read().insert(record.id.clone(), AsksRead { journals, asks: asks.clone() }),
+            None => read().remove(&record.id),
+        };
+        asks
     }
 
     /// The run's files, oldest first, as a JSON list of {"name", "mtime", "size"}, mtime in seconds since the epoch and

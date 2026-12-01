@@ -87,6 +87,92 @@ fn a_run_turning_stale_is_an_event() {
 }
 
 #[test]
+fn a_change_of_what_a_running_acp_run_asks_is_an_event() {
+    let w = Watched::new();
+    let agents = serde_json::from_str::<Value>(r#"{"build": {"name": "build-5e7e00", "pane": "", "kind": "claude"}}"#);
+    w.save(0, &[("backend", Value::from("acp")), ("agents", agents.unwrap())]);
+    let journal = format!("{}/build.events.jsonl", run_dir());
+    let asking = "{\"journal\": 1}\n{\"seq\": 1, \"kind\": \"waiting\", \"why\": \"idle\"}\n";
+    w.host.state().files.insert(journal.clone(), asking.to_string());
+    let mut watch = RunWatch::new(&w.project);
+    let asks = |events: &[Event]| events[0].payload["record"]["asks"].clone();
+
+    let first = watch.poll();
+    let unchanged = watch.poll();
+    w.host.state().files.insert(journal, format!("{asking}{{\"seq\": 2, \"kind\": \"prompt\", \"text\": \"go\"}}\n"));
+    let prompted = watch.poll();
+
+    assert_eq!(asks(&first), serde_json::json!([{"role": "build", "permissions": [], "waiting": "idle"}]));
+    assert_eq!(unchanged, vec![]);
+    // The journal is one of the run's files, so its growth is told of too.
+    assert_eq!(kinds(&prompted), ["record", "files"]);
+    assert_eq!(asks(&prompted), serde_json::json!([]));
+}
+
+/// Save a running "acp" run whose agents are of roles, and the journals of those roles journals gives as (role, text).
+fn save_asking(w: &Watched, roles: &[&str], journals: &[(&str, &str)]) {
+    let agents: serde_json::Map<String, Value> = roles
+        .iter()
+        .map(|role| {
+            (role.to_string(), serde_json::json!({"name": format!("{role}-5e7e00"), "pane": "", "kind": "claude"}))
+        })
+        .collect();
+    w.save(0, &[("backend", Value::from("acp")), ("agents", Value::Object(agents))]);
+    for (role, text) in journals {
+        w.host.state().files.insert(format!("{}/{role}.events.jsonl", run_dir()), text.to_string());
+    }
+}
+
+#[test]
+fn a_role_whose_journal_cannot_be_told_is_left_out_of_what_the_run_asks() {
+    let w = Watched::new();
+    let asking = "{\"journal\": 1}\n{\"seq\": 1, \"kind\": \"waiting\", \"why\": \"interview\"}\n";
+    save_asking(&w, &["spec", "build", "review"], &[("spec", "{\"journal\": 2}\n"), ("build", asking)]);
+
+    let records = w.project.records().expect("a run with a journal of another version still lists");
+
+    let asks = serde_json::to_value(&records[0].asks).unwrap();
+    assert_eq!(asks, serde_json::json!([{"role": "build", "permissions": [], "waiting": "interview"}]));
+}
+
+#[test]
+fn a_journal_is_read_again_only_once_it_changed() {
+    let w = Watched::new();
+    let asking = "{\"journal\": 1}\n{\"seq\": 1, \"kind\": \"waiting\", \"why\": \"idle\"}\n";
+    save_asking(&w, &["build"], &[("build", asking)]);
+    let journal = format!("{}/build.events.jsonl", run_dir());
+    let reads = || w.host.state().reads.iter().filter(|path| **path == journal).count();
+
+    w.project.records().unwrap();
+    w.project.records().unwrap();
+    let after_two = reads();
+    w.host
+        .state()
+        .files
+        .insert(journal.clone(), format!("{asking}{{\"seq\": 2, \"kind\": \"prompt\", \"text\": \"go\"}}\n"));
+    let records = w.project.records().unwrap();
+
+    assert_eq!((after_two, reads()), (1, 2));
+    assert_eq!(records[0].asks, Some(vec![]));
+}
+
+#[test]
+fn a_journal_that_could_not_be_read_is_read_again_though_it_did_not_change() {
+    let w = Watched::new();
+    let asking = "{\"journal\": 1}\n{\"seq\": 1, \"kind\": \"waiting\", \"why\": \"interview\"}\n";
+    save_asking(&w, &["build"], &[("build", asking)]);
+    w.host.state().read_error = Some("ssh: connection reset".to_string());
+    let failed = w.project.records().unwrap();
+    w.host.state().read_error = None;
+
+    let records = w.project.records().unwrap();
+
+    assert_eq!(failed[0].asks, Some(vec![]));
+    let asks = serde_json::to_value(&records[0].asks).unwrap();
+    assert_eq!(asks, serde_json::json!([{"role": "build", "permissions": [], "waiting": "interview"}]));
+}
+
+#[test]
 fn a_finished_runs_files_are_read_until_they_settle_and_then_only_when_it_changes() {
     let w = Watched::new();
     let done = [("phase", Value::from("done")), ("verdict", Value::from(APPROVE))];

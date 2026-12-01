@@ -6,6 +6,7 @@ use indexmap::IndexMap;
 
 use super::resume_check::resumable;
 use super::{resume_command, Connected};
+use crate::acp::Asks;
 use crate::constants::APPROVE;
 use crate::error::OrchestratorError;
 use crate::handoff::parse_verdict;
@@ -63,6 +64,14 @@ pub struct RunRecord {
     pub heartbeat_age: u64,
     /// What the run waits on the human for, else None.
     pub waiting: Option<Waiting>,
+    /// What the agents of a running "acp" run ask of the human now, one entry per role whose journal says it asks
+    /// something, in the order of agents; empty for every other run. None in what run_record builds, as reading
+    /// journals is beyond it, and then not serialized at all: only serve sets it (crate::serve's ProjectRuns), so
+    /// `list --json` prints no such key. A field of the record rather than a wrapper serve puts round it, so that
+    /// comparing settled records (RunRecord::settled), which tells serve's event stream when to send a record again,
+    /// tells a change of what is asked too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asks: Option<Vec<RoleAsks>>,
     /// The run's, as saved.
     pub verdict: Option<String>,
     /// Each verdict a verdict step gave, as saved (RunState::verdicts); empty for a run saved before them.
@@ -118,6 +127,17 @@ pub struct AgentRef {
     pub name: String,
     /// Its harness.
     pub kind: String,
+}
+
+/// What one role's agent asks of the human now (RunRecord::asks), serialized as one object: role,
+/// then Asks's keys.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RoleAsks {
+    /// The role whose agent asks.
+    pub role: String,
+    /// What it asks, never empty (Asks::is_empty).
+    #[serde(flatten)]
+    pub asks: Asks,
 }
 
 /// What a run waits on the human for.
@@ -245,6 +265,7 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
         health,
         heartbeat_age: run.age(),
         waiting,
+        asks: None,
         verdict: s.verdict.clone(),
         verdicts: s.verdicts.clone(),
         error: unreadable.map(String::from).or_else(|| s.error.clone()),
