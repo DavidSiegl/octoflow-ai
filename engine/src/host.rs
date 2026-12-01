@@ -594,9 +594,9 @@ pub trait Host {
 
     /// The files staged in cwd's index that hold conflict markers none of sides has, as a merge's resolution that
     /// missed some leaves, sorted: lines `git diff --check` flags against every one of sides (renames followed), in
-    /// a file where at least one of them opens or closes a conflict (`<<<<<<<` or `>>>>>>>`). A marker-like line one
-    /// of sides has at that place, and a file whose only such lines are rows of seven `=`, as a document's heading
-    /// underline, are not ones. sides are commits the staged tree may take lines from, as a merge's sides; empty when
+    /// a file where at least one of them opens or closes a conflict (`<<<<<<<` or `>>>>>>>`, or longer, as a
+    /// `conflict-marker-size` attribute makes them). A marker-like line one of sides has at that place, and a file
+    /// whose only such lines are rows of `=`, as a document's heading underline, are not ones. sides are commits the staged tree may take lines from, as a merge's sides; empty when
     /// sides is. Errors: git cannot be run, or a `git diff --check` or `git grep` fails, as for a commit this clone
     /// lacks.
     fn staged_conflict_markers(&self, cwd: &str, sides: &[&str]) -> Result<Vec<String>, OrchestratorError> {
@@ -625,7 +625,7 @@ pub trait Host {
         }
         // The staged lines that open or close a conflict, each as file NUL line NUL text; git grep exits 1 for none.
         let args = ["-c", "core.quotePath=false", "grep", "--cached", "--full-name", "-n", "-z", "-I", "-E"];
-        let grep = self.git_run(cwd, &[&args[..], &["^(<{7}|>{7})( |$)"]].concat(), DEFAULT_TIMEOUT)?;
+        let grep = self.git_run(cwd, &[&args[..], &["^(<{7,}|>{7,})([[:space:]]|$)"]].concat(), DEFAULT_TIMEOUT)?;
         if grep.status > 1 {
             return Err(OrchestratorError(format!(
                 "git grep for conflict markers failed in {cwd}: {}",

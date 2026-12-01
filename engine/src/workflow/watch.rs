@@ -378,9 +378,11 @@ impl<'a> Workflow<'a> {
     /// The files staged in the fix tree wd holding conflict markers that fix round fix's turn left, sorted
     /// (Host::staged_conflict_markers): judged against every commit the staged tree may take a line from, so that
     /// a marker-like line one of them brought in is not one: fix.head; the base's commit a conflict round merged
-    /// (RunState::base); MERGE_HEAD, while a merge is in progress; and the parents of each merge committed on the
-    /// branch's own line since fix.head (first parents only, so not the base's own merges it brought in). However
-    /// the turn merged, reset, committed or renamed, what is judged is what push_fix would commit and push.
+    /// (RunState::base); MERGE_HEAD, while a merge is in progress; and what each merge committed on the branch's own
+    /// line since fix.head brought in, its parents but the first (first parents only, so not the base's own merges
+    /// it brought in). A merge's first parent is fix.head or a commit of the round's own, whose markers are not to be
+    /// trusted. However the turn merged, reset, committed or renamed, what is judged is what push_fix would commit
+    /// and push.
     /// Errors: git's.
     fn left_markers(&self, wd: &str, fix: &WatchFix) -> Outcome<Vec<String>> {
         let mut sides = BTreeSet::from([fix.head.clone()]);
@@ -389,9 +391,9 @@ impl<'a> Workflow<'a> {
             sides.insert("MERGE_HEAD".to_string());
         }
         let range = format!("{}..HEAD", fix.head);
-        // Each line: a merge commit, then its parents.
+        // Each line: a merge commit, then its parents, the first one the branch's.
         let merges = self.host.git(wd, &["rev-list", "--first-parent", "--merges", "--parents", &range])?;
-        sides.extend(merges.lines().flat_map(|line| line.split_whitespace().skip(1).map(str::to_string)));
+        sides.extend(merges.lines().flat_map(|line| line.split_whitespace().skip(2).map(str::to_string)));
         let sides: Vec<&str> = sides.iter().map(String::as_str).collect();
         Ok(self.host.staged_conflict_markers(wd, &sides)?)
     }
@@ -413,7 +415,8 @@ impl<'a> Workflow<'a> {
         if !marked.is_empty() {
             return Err(Stopped::Failed(OrchestratorError(format!(
                 "fix round {k} left conflict markers in {} in {wd}; resolve them there and resume the run: it stays \
-                 in phase {WATCH} and commits and pushes then",
+                 in phase {WATCH} and commits and pushes then. If those lines are meant, as in a test fixture, commit \
+                 and push them there yourself and resume the run with --no-watch-pr, which ends it done",
                 marked.join(", ")
             ))));
         }

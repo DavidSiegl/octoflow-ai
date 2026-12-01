@@ -2062,6 +2062,11 @@ fn staged_conflict_markers_are_those_a_resolution_left_and_not_a_sides() {
     c.put("guide.md", Some("Guide\n=======\n"));
     add_all();
     assert!(markers(&["HEAD^1", "HEAD^2"]).is_empty());
+    // A file whose conflict-marker-size attribute makes its markers longer than seven.
+    c.put(".gitattributes", Some("wide.txt conflict-marker-size=9\n"));
+    c.put("wide.txt", Some("<<<<<<<<< HEAD\nmine\n=========\ntheirs\n>>>>>>>>> main\n"));
+    add_all();
+    assert_eq!(markers(&["HEAD^1", "HEAD^2"]), ["wide.txt"]);
     assert!(markers(&[]).is_empty());
 }
 

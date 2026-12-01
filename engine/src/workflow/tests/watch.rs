@@ -617,17 +617,20 @@ fn a_committed_merge_that_still_holds_conflict_markers_is_not_pushed() {
     f.host.state().head = Some("merged".into());
     f.host.state().ancestors.insert((PUBLISHED.into(), "merged".into()));
     f.host.state().markers = vec!["a.rs".into()];
-    f.host.state().merges = vec![format!("merged {PUBLISHED} newer")];
+    // Two merges, the second on top of the first.
+    f.host.state().merges = vec!["merged first newer".into(), format!("first {PUBLISHED} older")];
     f.host.state().merges_since = PUBLISHED.into();
     let failed = f.workflow(f.as_saved()).run().unwrap_err();
     assert!(failed.to_string().starts_with(&format!("fix round 1 left conflict markers in a.rs in {}", fix_tree(&f))));
     assert!(pushes(&f).is_empty());
-    // The staged tree, against each parent of the committed merge too.
+    // The staged tree, against what each committed merge brought in too, but not against the round's own first merge.
     let checked = |side: &str| {
         strings(&["-c", "core.quotePath=false", "diff", "--no-relative", "--cached", "--find-renames", "--check", side])
     };
-    assert!(git_calls(&f).contains(&checked("newer")), "{:?}", git_calls(&f));
-    assert!(git_calls(&f).contains(&checked(PUBLISHED)), "{:?}", git_calls(&f));
+    for side in ["newer", "older", PUBLISHED] {
+        assert!(git_calls(&f).contains(&checked(side)), "{side}: {:?}", git_calls(&f));
+    }
+    assert!(!git_calls(&f).contains(&checked("first")), "{:?}", git_calls(&f));
 }
 
 #[test]
@@ -660,7 +663,8 @@ fn a_conflict_resolution_that_left_markers_is_neither_committed_nor_pushed() {
         failed.to_string(),
         format!(
             "fix round 1 left conflict markers in b.rs in {tree}; resolve them there and resume the run: it stays in \
-             phase watch and commits and pushes then"
+             phase watch and commits and pushes then. If those lines are meant, as in a test fixture, commit and push \
+             them there yourself and resume the run with --no-watch-pr, which ends it done"
         )
     );
     assert!(!git_calls(&f).iter().any(|c| c[0] == "commit" || c[0] == "push"), "{:?}", git_calls(&f));
