@@ -108,6 +108,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
             pickAmong(options.workflows, name);
           } else {
             setPicked(null);
+            setWatchOverride(null);
           }
         }
       },
@@ -129,7 +130,10 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   }
   const chosen = options?.workflows.find((w) => w.name === workflow);
   const roles = rolesOf(options?.workflows, workflow);
-  const watches = !noPr && (watchOverride ?? Boolean(chosen && "watch_pr" in chosen && chosen.watch_pr));
+  // What the workflow says, from a server of 0.113.0 or later; undefined when the server does not say, as one before it,
+  // which takes no watch_pr, or a /workflows that failed: the Watch box is not offered then.
+  const workflowWatches = chosen && "watch_pr" in chosen ? chosen.watch_pr : undefined;
+  const watches = !noPr && (watchOverride ?? Boolean(workflowWatches));
   const pick = (name: string) => pickAmong(options?.workflows, name);
   const onSaved = (name: string) => {
     setEditing(null);
@@ -282,10 +286,12 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
               <input type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
               Separate worktree
             </label>
-            <label className="check">
-              <input type="checkbox" checked={watches} disabled={noPr} onChange={(e) => setWatchOverride(e.target.checked)} />
-              Watch the pull request until merged and built
-            </label>
+            {workflowWatches !== undefined && (
+              <label className="check">
+                <input type="checkbox" checked={watches} disabled={noPr} onChange={(e) => setWatchOverride(e.target.checked)} />
+                Watch the pull request until merged and built
+              </label>
+            )}
           </fieldset>
           {starting && <p className="loading">Starting the run…</p>}
           {problem !== null && <pre className="problem">{problem}</pre>}

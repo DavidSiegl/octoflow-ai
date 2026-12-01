@@ -130,6 +130,7 @@ export const OPTIONS: RunOptions = {
     {
       name: "default",
       description: "Spec, build and review.",
+      watch_pr: false,
       roles: [
         { role: "build", label: "Builder", agent: "claude", model: null },
         { role: "review", label: "Reviewer", agent: "codex", model: "o3" },

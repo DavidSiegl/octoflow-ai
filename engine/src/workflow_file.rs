@@ -436,8 +436,8 @@ pub fn step_fields(st: &Step) -> Object {
 }
 
 /// The canonical definition of a workflow, which parse_workflow turns back into it: description, max_files,
-/// max_lines, proof_command and watch_pr where they are not the default, every role with its label, model and agent, and
-/// every step's step_fields.
+/// max_lines, proof_command and watch_pr where they are not the default, every role with its label, model and agent,
+/// and every step's step_fields.
 pub fn workflow_definition(p: &Pipeline) -> Value {
     let mut d = Object::new();
     if !p.description().is_empty() {

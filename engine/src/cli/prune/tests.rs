@@ -1088,6 +1088,16 @@ fn no_gh_for_resume_or_no_pr() {
 }
 
 #[test]
+fn a_run_refused_its_flags_sweeps_nothing() {
+    let t = SweepOnRun::new();
+    t.p.add(run("aaaaaa", merged()));
+    // --max-watch-fixes on a run that does not watch, which only its workflow tells.
+    assert_eq!(t.p.cli.main(&["run", "--max-watch-fixes", "1", "--cwd", "/proj", "task"]), 1);
+    assert!(t.p.host().gh_calls.is_empty());
+    assert!(t.p.host().branches.contains_key("orchestrator/task-aaaaaa"));
+}
+
+#[test]
 fn a_run_whose_sweep_a_ctrl_c_stopped_is_interrupted_before_its_state() {
     let t = SweepOnRun::new();
     t.p.add(run("aaaaaa", merged()));

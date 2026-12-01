@@ -526,7 +526,10 @@ fn a_workflow_s_watch_pr_is_the_run_s_unless_a_flag_says_otherwise() {
     assert!(!watches(&["--no-pr", "t"]).unwrap());
     assert!(watches(&["--max-watch-fixes", "1", "t"]).unwrap());
     let e = watches(&["--no-pr", "--max-watch-fixes", "1", "t"]).unwrap_err();
-    assert!(e.0.starts_with("--max-watch-fixes applies only to a run that watches its pull request"), "{e}");
+    assert_eq!(
+        e.0,
+        "--max-watch-fixes applies only to a run that watches its pull request, and a --no-pr run opens none"
+    );
     let e = new_state(&run_args(&["--max-watch-fixes", "1", "t"], &config), "/proj", None, &world).unwrap_err();
     assert!(e.0.contains("give --watch-pr, or a workflow with watch_pr = true"), "{e}");
 }

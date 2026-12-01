@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use super::args::DrainArgs;
 use super::refresh::{has_conflict, refresh_conflict};
-use super::start::{flagged_workflow, new_state};
+use super::start::{flagged_workflow, new_state, watches_pr};
 use super::{finish, hint_commands, prune, record_in_state, resume_command, Connected, Ended, Stop};
 use crate::constants::{EXIT_ERROR, EXIT_WAITING, RUNS_DIR, SUCCEEDED};
 use crate::error::OrchestratorError;
@@ -47,7 +47,8 @@ pub const TICKET_WONTFIX: &str = "wontfix";
 /// each held for the human, and change nothing, exiting EXIT_ERROR when one is held, else 0. Prints the header
 /// changes it made, however it ended.
 ///
-/// Errors (Stop::Failed), before any run starts: the workflow cannot take a spec (Pipeline::seeded_start), and as
+/// Errors (Stop::Failed), before any run starts: the workflow cannot take a spec (Pipeline::seeded_start), or as
+/// watches_pr refuses its flags, before anything is changed or printed; and as
 /// read_queue and refreshed_headers fail, and a taken-up run's state that changed since the pass read it or cannot be
 /// written (forget_cleared); at any point, a spec header that cannot be written, or a run whose state cannot be made
 /// (new_state). A Ctrl-C ends it interrupted, with the run it stopped.
@@ -55,7 +56,9 @@ pub(super) fn drain_command(args: &DrainArgs, world: &Connected, cwd: &str) -> R
     let interrupt = world.with.interrupt;
     let stopped = |e: OrchestratorError| super::stop(e, interrupt, None);
     let prompts = load_prompts(world.config).map_err(stopped)?;
-    flagged_workflow(&args.run, &prompts, world).and_then(|p| p.seeded_start().map(drop)).map_err(stopped)?;
+    let pipeline = flagged_workflow(&args.run, &prompts, world).map_err(stopped)?;
+    pipeline.seeded_start().map_err(stopped)?;
+    watches_pr(&args.run, &pipeline).map_err(stopped)?;
     let mut queue = read_queue(&args.dir).map_err(stopped)?;
     let target = args.run.target.flags();
     let refreshed = refreshed_headers(&queue, world, cwd, &target, args.dry_run).map_err(stopped)?;

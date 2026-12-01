@@ -1451,6 +1451,12 @@ describe("the run form", () => {
     expect(start.requests?.[0]?.body).toMatchObject({ workflow: "tdd", no_pr: false, watch_pr: false });
   });
 
+  it("offers no Watch box when the server does not say the workflow's watch_pr, as one before 0.113.0", async () => {
+    const workflows = OPTIONS.workflows.map((w) => ("roles" in w ? { name: w.name, description: w.description, roles: w.roles } : w));
+    const { form } = await openForm({ options: { ...OPTIONS, workflows } });
+    expect(within(form).queryByLabelText("Watch the pull request until merged and built")).not.toBeInTheDocument();
+  });
+
   it("disables Start without a task", async () => {
     const { form } = await openForm();
     const startButton = within(form).getByRole("button", { name: "Start" });

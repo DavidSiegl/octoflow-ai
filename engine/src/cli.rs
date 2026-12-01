@@ -401,7 +401,8 @@ fn project_dir(command: &Command, world: &Connected) -> Result<String, Orchestra
 }
 
 /// The state a new run of args in the project at cwd starts from, its workflow and, for run --spec, its spec. A run
-/// that opens a pull request first prunes the branches of the project's earlier runs (prune::sweep_branches).
+/// that opens a pull request then prunes the branches of the project's earlier runs (prune::sweep_branches), once
+/// new_state found nothing to refuse.
 /// Errors: what each step gives, a command a Ctrl-C stopped among them, which run_command takes for the interrupt.
 fn new_run(
     args: &args::RunArgs,
@@ -409,11 +410,11 @@ fn new_run(
     world: &Connected,
 ) -> Result<(RunState, Pipeline, Option<SpecFile>), OrchestratorError> {
     let spec = args.spec.as_deref().map(read_spec_file).transpose()?;
+    let (state, pipeline) = new_state(args, cwd, spec.as_ref(), world)?;
     // Only a run that opens a pull request: a --no-pr run's project may have no gh.
-    if !args.no_pr {
+    if state.pull_request {
         prune::sweep_branches(world, cwd)?;
     }
-    let (state, pipeline) = new_state(args, cwd, spec.as_ref(), world)?;
     Ok((state, pipeline, spec))
 }
 

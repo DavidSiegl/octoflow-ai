@@ -194,8 +194,9 @@ interface Props {
  * budget and proof command it does not show, and a save keeps them as the file set them. The server checks the
  * definition a moment after each change, and Save is enabled only while its last check of what the form holds found no
  * problem. A save names the file's text the editor opened, so that the server refuses it when the file changed since,
- * which Reload answers, or was removed, which Save as a new file answers; a hand-written file is rewritten only after a confirmation. A built-in workflow opens read-only, with
- * Duplicate… in place of Save. Every confirmation is a dialog of its own, in front. */
+ * which Reload answers, or was removed, which Save as a new file answers; a hand-written file is rewritten only after
+ * a confirmation. A built-in workflow opens read-only, with Duplicate… in place of Save. Every confirmation is a dialog
+ * of its own, in front. */
 export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props) {
   // The workflow as read; null while it is, or a load that failed: the server's error, or a file that does not load.
   const [opened, setOpened] = useState<Opened | null>(null);
