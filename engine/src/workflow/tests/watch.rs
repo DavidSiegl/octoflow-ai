@@ -617,6 +617,7 @@ fn a_committed_merge_that_still_holds_conflict_markers_is_not_pushed() {
     f.host.state().head = Some("merged".into());
     f.host.state().ancestors.insert((PUBLISHED.into(), "merged".into()));
     f.host.state().markers = vec!["a.rs".into()];
+    f.host.state().committed_markers = vec!["a.rs".into()];
     f.host.state().merges = vec![format!("merged {PUBLISHED} base")];
     f.host.state().merges_since = PUBLISHED.into();
     let failed = f.workflow(f.as_saved()).run().unwrap_err();
@@ -625,6 +626,25 @@ fn a_committed_merge_that_still_holds_conflict_markers_is_not_pushed() {
     // The merge commit, against each of its parents.
     let checked = strings(&["-c", "core.quotePath=false", "diff", "--no-relative", "--check", "base", "merged"]);
     assert!(git_calls(&f).contains(&checked), "{:?}", git_calls(&f));
+}
+
+#[test]
+fn a_committed_merges_markers_resolved_in_the_tree_are_committed_on_top_and_pushed() {
+    use CheckOutcome::Passed;
+    let fixed = "merged+commit";
+    let answers = vec![Ok(conflicting(&["a.rs"])), Ok(open_at(fixed, Passed)), Ok(merged(0, Some(Passed)))];
+    let f = mid_fix(FixCause::Conflict(vec!["a.rs".into()]), answers, true);
+    f.host.state().head = Some("merged".into());
+    f.host.state().ancestors.insert((PUBLISHED.into(), "merged".into()));
+    f.host.state().merges = vec![format!("merged {PUBLISHED} base")];
+    f.host.state().merges_since = PUBLISHED.into();
+    // The merge commit still holds a.rs's markers; the human resolved them in the tree, as the stop told them to.
+    f.host.state().committed_markers = vec!["a.rs".into()];
+    f.host.state().changed.insert(format!("{}/a.rs", fix_tree(&f)));
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    assert!(git_calls(&f).iter().any(|c| c[0] == "commit"), "{:?}", git_calls(&f));
+    assert_eq!(pushes(&f).len(), 1);
+    assert_eq!(f.saved()["watch_fixes"][0]["ended"], serde_json::json!({"pushed": fixed}));
 }
 
 #[test]
@@ -718,6 +738,7 @@ fn a_merge_a_checks_round_committed_itself_with_markers_is_not_pushed() {
             fake.merges = vec![format!("merged {PUBLISHED} base")];
             fake.merges_since = PUBLISHED.into();
             fake.markers = vec!["a.rs".into()];
+            fake.committed_markers = vec!["a.rs".into()];
             drop(fake);
             turn(prompt, state, h)
         })],

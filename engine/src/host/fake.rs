@@ -191,8 +191,11 @@ pub(crate) struct FakeState {
     /// A merge is in progress, as one that conflicted and was never aborted leaves it.
     pub merge_head: bool,
     /// The files of the working tree holding conflict markers neither side of a merge has: `git diff --check`
-    /// against any commit flags them.
+    /// of the working tree against any commit flags them.
     pub markers: Vec<String>,
+    /// The files of every commit holding conflict markers neither side of a merge has: `git diff --check` of any
+    /// commit against any other flags them.
+    pub committed_markers: Vec<String>,
     /// The merge commits `rev-list --first-parent --merges --parents <range>` lists, for the range merges_since..HEAD
     /// only (none for another): each the commit, then its parents, space-separated.
     pub merges: Vec<String>,
@@ -350,6 +353,7 @@ impl FakeHost {
                 conflicts: vec![],
                 merge_head: false,
                 markers: vec![],
+                committed_markers: vec![],
                 merges: vec![],
                 merges_since: String::new(),
                 snapshots: vec![],
@@ -561,9 +565,9 @@ impl FakeState {
                 }
                 return ok(&self.conflicts.iter().map(|f| format!("{f}\0")).collect::<String>());
             }
-            ["-c", "core.quotePath=false", "diff", "--no-relative", "--check", ..] => {
-                let flagged: String =
-                    self.markers.iter().map(|f| format!("{f}:1: leftover conflict marker\n")).collect();
+            ["-c", "core.quotePath=false", "diff", "--no-relative", "--check", revs @ ..] => {
+                let marked = if revs.len() > 1 { &self.committed_markers } else { &self.markers };
+                let flagged: String = marked.iter().map(|f| format!("{f}:1: leftover conflict marker\n")).collect();
                 return Completed::new(if flagged.is_empty() { 0 } else { 2 }, &flagged, "");
             }
             ["push", ..] => return self.git_push(args),

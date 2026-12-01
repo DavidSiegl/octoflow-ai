@@ -380,7 +380,9 @@ impl<'a> Workflow<'a> {
     /// and the base's commit it merged (RunState::base), which holds even after a `git reset` dropped the merge but
     /// kept its markers, and for a merge in progress in a checks round against HEAD and MERGE_HEAD; and each merge
     /// committed on the branch's own line since fix.head (first parents only, so not the base's own merges it brought
-    /// in), by its commit against its parents. Errors: git's; a conflict round with no base.
+    /// in), by its commit against its parents, while the working tree still holds them against those parents: the
+    /// human resolving them in the tree, as the stop says, then clears them, and push_fix commits that on top.
+    /// Errors: git's; a conflict round with no base.
     fn left_markers(&self, wd: &str, fix: &WatchFix) -> Outcome<Vec<String>> {
         let mut marked = BTreeSet::new();
         let tree_sides = match fix.cause {
@@ -401,7 +403,11 @@ impl<'a> Workflow<'a> {
             let mut commits = line.split_whitespace();
             if let Some(merge) = commits.next() {
                 let parents: Vec<&str> = commits.collect();
-                marked.extend(self.host.conflict_markers(wd, &parents, Some(merge))?);
+                let committed = self.host.conflict_markers(wd, &parents, Some(merge))?;
+                if !committed.is_empty() {
+                    let left = self.host.conflict_markers(wd, &parents, None)?;
+                    marked.extend(committed.into_iter().filter(|path| left.contains(path)));
+                }
             }
         }
         Ok(marked.into_iter().collect())
