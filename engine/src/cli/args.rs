@@ -810,26 +810,23 @@ fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), cla
     if settings.max_rounds.is_some_and(|n| n < 1) {
         return error(p, "--max-rounds must be at least 1");
     }
-    if let Some(n) = settings.max_quality_rounds {
-        if n < 1 {
-            return error(p, "--max-quality-rounds must be at least 1");
+    // Each limit with its least value and the switch it bounds: given that switch's --no- form, or to a run or drain
+    // without the switch, the limit has nothing to bound.
+    let starts = matches!(command, Command::Run(_) | Command::Drain(_));
+    let limits = [
+        ("--max-quality-rounds", settings.max_quality_rounds, 1, "quality-gate", quality_gate, no_quality_gate),
+        ("--max-watch-fixes", settings.max_watch_fixes, 0, "watch-pr", watch_pr, no_watch_pr),
+    ];
+    for (flag, n, least, switch, on, off) in limits {
+        let Some(n) = n else { continue };
+        if n < least {
+            return error(p, &format!("{flag} must be at least {least}"));
         }
-        if matches!(command, Command::Run(_) | Command::Drain(_)) && !quality_gate {
-            return error(p, "--max-quality-rounds needs --quality-gate");
+        if starts && !on {
+            return error(p, &format!("{flag} needs --{switch}"));
         }
-        if no_quality_gate {
-            return error(p, "--max-quality-rounds does not apply with --no-quality-gate");
-        }
-    }
-    if let Some(n) = settings.max_watch_fixes {
-        if n < 0 {
-            return error(p, "--max-watch-fixes must be at least 0");
-        }
-        if matches!(command, Command::Run(_) | Command::Drain(_)) && !watch_pr {
-            return error(p, "--max-watch-fixes needs --watch-pr");
-        }
-        if no_watch_pr {
-            return error(p, "--max-watch-fixes does not apply with --no-watch-pr");
+        if off {
+            return error(p, &format!("{flag} does not apply with --no-{switch}"));
         }
     }
     Ok(())
