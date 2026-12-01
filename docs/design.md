@@ -456,10 +456,11 @@ quality gate judges the change and not what main brought in: a conflict round mo
 commit it merges, and with the gate a checks round moves it to the merge-base of the branch and the base branch, which
 publish may have merged in. With the gate, the round's result is judged as further quality rounds of the run's last
 round and answered with `QUALITY_FIX_PROMPT`, up to `--max-quality-rounds`, as in the steps. Then what changed is
-committed on top, scanned for secrets from the head the round started from, and pushed, never forced. Files that still
-hold conflict markers neither the round's head nor the base's commit it merged has are not pushed, whether the merge is
-in progress or the role committed it: the run stops in phase `watch` for the human to finish it. A secret found stops it
-there too, the error saying to amend the round's one commit, as a reset, publish's advice, would undo a conflict round's
+committed on top, scanned for secrets from the head the round started from, and pushed, never forced. Before the commit,
+the round checks what its turns left, as a role may break its prompt's rules: a tree no longer on the run's branch, or
+files holding conflict markers that neither the round's head nor what a merge brought in has, for any merge in progress
+or among the round's commits, stops the run in phase `watch` for the human to put right. A secret found stops it there
+too, the error saying to amend the round's one commit, as a reset, publish's advice, would undo a conflict round's
 merge. The fix turns are the run's turns, in its summary and metrics.
 
 `state.json` records each round as it starts (`watch_fixes`: the head it answers, its cause, and once it ends how: the

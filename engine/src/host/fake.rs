@@ -193,6 +193,9 @@ pub(crate) struct FakeState {
     /// The files of the working tree holding conflict markers neither side of a merge has: `git diff --check`
     /// against any commit flags them.
     pub markers: Vec<String>,
+    /// The merge commits `rev-list --merges --parents` lists, whatever range it is asked for: each the commit, then
+    /// its parents, space-separated.
+    pub merges: Vec<String>,
     /// (parent, message) of each snapshot, whose commit is snap<n>.
     pub snapshots: Vec<(String, String)>,
     /// origin's branches, by name, with their commit: those `push --set-upstream` created, which `ls-remote` reads.
@@ -345,6 +348,7 @@ impl FakeHost {
                 conflicts: vec![],
                 merge_head: false,
                 markers: vec![],
+                merges: vec![],
                 snapshots: vec![],
                 remote: IndexMap::new(),
                 list_remote_error: None,
@@ -570,6 +574,9 @@ impl FakeState {
             ["update-ref", "-d", git_ref] => {
                 let b = git_ref.strip_prefix("refs/remotes/origin/").unwrap_or(git_ref);
                 self.tracking.remove(b);
+            }
+            ["rev-list", "--merges", "--parents", _] => {
+                return ok(&self.merges.iter().map(|m| format!("{m}\n")).collect::<String>());
             }
             ["rev-list", "--count", commits] => {
                 let branch = commits.split_once("..refs/heads/").map_or("", |(_, b)| b);

@@ -617,9 +617,12 @@ fn a_committed_merge_that_still_holds_conflict_markers_is_not_pushed() {
     f.host.state().head = Some("merged".into());
     f.host.state().ancestors.insert((PUBLISHED.into(), "merged".into()));
     f.host.state().markers = vec!["a.rs".into()];
+    f.host.state().merges = vec![format!("merged {PUBLISHED} base")];
     let failed = f.workflow(f.as_saved()).run().unwrap_err();
     assert!(failed.to_string().starts_with(&format!("fix round 1 left conflict markers in a.rs in {}", fix_tree(&f))));
     assert!(pushes(&f).is_empty());
+    let checked = strings(&["-c", "core.quotePath=false", "diff", "--no-relative", "--check", "base"]);
+    assert!(git_calls(&f).contains(&checked), "{:?}", git_calls(&f));
 }
 
 #[test]
@@ -663,6 +666,53 @@ fn a_merge_a_checks_round_started_itself_and_left_with_markers_is_not_pushed() {
         "{message}"
     );
     assert_eq!(pushes(&f).len(), 1);
+}
+
+#[test]
+fn a_merge_a_checks_round_committed_itself_with_markers_is_not_pushed() {
+    let f = watching(vec![Ok(open(CheckOutcome::Failed))]);
+    let host = Rc::clone(&f.host);
+    let mut turn = fix_turn(&f, 1);
+    f.play(
+        "build",
+        vec![Box::new(move |prompt, state, h| {
+            // The role merges origin's base in and commits the merge, a.rs still half resolved.
+            let mut fake = host.state();
+            fake.head = Some("merged".into());
+            fake.merges = vec![format!("merged {PUBLISHED} base")];
+            fake.markers = vec!["a.rs".into()];
+            drop(fake);
+            turn(prompt, state, h)
+        })],
+    );
+    let (message, _) = failed_watch(&f);
+    assert!(
+        message.starts_with(&format!("fix round 1 left conflict markers in a.rs in {}", fix_tree(&f))),
+        "{message}"
+    );
+    assert_eq!(pushes(&f).len(), 1);
+}
+
+#[test]
+fn a_role_that_left_the_runs_branch_in_its_turn_stops_the_run_unpushed() {
+    let f = watching(vec![Ok(open(CheckOutcome::Failed))]);
+    let (host, tree) = (Rc::clone(&f.host), fix_tree(&f));
+    let mut turn = fix_turn(&f, 1);
+    let switched = tree.clone();
+    f.play(
+        "build",
+        vec![Box::new(move |prompt, state, h| {
+            host.state().worktrees.insert(switched.clone(), "try-fix".into());
+            turn(prompt, state, h)
+        })],
+    );
+    let (message, _) = failed_watch(&f);
+    assert_eq!(
+        message,
+        format!("worktree {tree} is not on {BRANCH}, the run's branch; check {BRANCH} out there and resume the run")
+    );
+    assert_eq!(pushes(&f).len(), 1);
+    assert!(!git_calls(&f).iter().any(|c| c[0] == "commit" && c.len() > 3 && c[3].starts_with("Fix")));
 }
 
 #[test]

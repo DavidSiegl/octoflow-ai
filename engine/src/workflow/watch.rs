@@ -3,6 +3,8 @@
 //! getting there; a failing check or a conflict with the base it first has the Builder fix, in a fix round, up to
 //! RunState::max_watch_fixes times.
 
+use std::collections::BTreeSet;
+
 use super::{turn, Outcome, Stopped, Workflow};
 use crate::constants::{REMOTE, WORKTREES_DIR};
 use crate::error::OrchestratorError;
@@ -123,7 +125,7 @@ impl<'a> Workflow<'a> {
     /// a head GitHub lists no failed check of any more (one run again, say) ends at once, dropped.
     ///
     /// The run's base (RunState::base) moves to where the change leaves the base branch: for a conflict round, the
-    /// base's commit it merges, which push_fix also checks the merge against; with the gate, for a checks round, the
+    /// base's commit it merges; with the gate, for a checks round, the
     /// merge-base of the branch and origin's base, which publish may have merged in. The gate judges the change from
     /// there.
     ///
@@ -277,23 +279,22 @@ impl<'a> Workflow<'a> {
         if !self.host.is_worktree(&cwd, &tree)? {
             self.reaching_origin(|| self.host.add_branch_worktree(&cwd, &tree, &branch))?;
             self.human.log(&format!("fixing on {branch} in worktree {tree}"));
-        } else if self.host.checked_out_branch(&tree)?.as_deref() != Some(branch.as_str()) {
-            return Err(Stopped::Failed(OrchestratorError(format!(
-                "worktree {tree} is not on {branch}, the run's branch; check {branch} out there and resume the run"
-            ))));
-        } else if let Some(at) = self.host.git_head(&tree)?.filter(|at| at != head) {
-            // Fetched first: head may be a push this clone has not seen.
-            self.reaching_origin(|| self.host.fetch(&tree, &branch))?;
-            if !self.host.is_ancestor(&tree, head, &at)? {
-                if self.host.merging(&tree)? || !git_status(self.host, &tree)?.trim().is_empty() {
-                    return Err(Stopped::Failed(OrchestratorError(format!(
-                        "worktree {tree} holds changes an earlier fix round left on {at}, which is not on {head}, the \
-                         pull request's head; discard them there (git reset --hard and git clean -fd) and resume the \
-                         run: it then fixes {head}"
-                    ))));
+        } else {
+            self.on_run_branch(&tree, &branch)?;
+            if let Some(at) = self.host.git_head(&tree)?.filter(|at| at != head) {
+                // Fetched first: head may be a push this clone has not seen.
+                self.reaching_origin(|| self.host.fetch(&tree, &branch))?;
+                if !self.host.is_ancestor(&tree, head, &at)? {
+                    if self.host.merging(&tree)? || !git_status(self.host, &tree)?.trim().is_empty() {
+                        return Err(Stopped::Failed(OrchestratorError(format!(
+                            "worktree {tree} holds changes an earlier fix round left on {at}, which is not on {head}, \
+                             the pull request's head; discard them there (git reset --hard and git clean -fd) and \
+                             resume the run: it then fixes {head}"
+                        ))));
+                    }
+                    self.host.git(&tree, &["reset", "--quiet", "--hard", head])?;
+                    self.human.log(&format!("reset worktree {tree} from {at} to {head}, the pull request's head"));
                 }
-                self.host.git(&tree, &["reset", "--quiet", "--hard", head])?;
-                self.human.log(&format!("reset worktree {tree} from {at} to {head}, the pull request's head"));
             }
         }
         if self.state.worktree.as_deref() != Some(tree.as_str()) {
@@ -364,43 +365,57 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
+    /// Check that the worktree tree is on branch, the run's branch, which the human or a role may have switched.
+    /// Errors: git's; the tree is on another branch or detached, which the error asks the human to put right.
+    fn on_run_branch(&self, tree: &str, branch: &str) -> Outcome<()> {
+        if self.host.checked_out_branch(tree)?.as_deref() != Some(branch) {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "worktree {tree} is not on {branch}, the run's branch; check {branch} out there and resume the run"
+            ))));
+        }
+        Ok(())
+    }
+
+    /// The files of the fix tree wd that hold a line of conflict markers a merge of the round's left, sorted: for each
+    /// merge in progress there or among the commits since head, the round's head, those Host::conflict_markers flags
+    /// against head and against what that merge brought in. Errors: git's.
+    fn left_markers(&self, wd: &str, head: &str) -> Result<Vec<String>, OrchestratorError> {
+        // Each line: a merge commit, then its parents; the ones after the first are what it brought in.
+        let merges = self.host.git(wd, &["rev-list", "--merges", "--parents", &format!("{head}..HEAD")])?;
+        let mut theirs: Vec<&str> = merges.lines().flat_map(|line| line.split_whitespace().skip(2)).collect();
+        if self.host.merging(wd)? {
+            theirs.push("MERGE_HEAD");
+        }
+        let mut marked = BTreeSet::new();
+        for side in theirs {
+            marked.extend(self.host.conflict_markers(wd, head, side)?);
+        }
+        Ok(marked.into_iter().collect())
+    }
+
     /// Commit what fix round k, fix, changed in the fix tree on top of its branch, a merge in progress concluded with
     /// it, and push the branch, scanned for secrets first as publish does (rewrite_on_leak); returns the branch's
-    /// commit, fix.head when nothing changed. Errors: git's; files still holding conflict markers that neither side has
-    /// (Host::conflict_markers), left for the human to finish: for a conflict round the sides are fix.head and the
-    /// base's commit merged, and for a checks round whose role started a merge itself, that merge's two; a secret
-    /// found, which leaves the commit unpushed.
+    /// commit, fix.head when nothing changed. Errors: git's; the tree no longer on the run's branch (on_run_branch);
+    /// conflict markers a merge of the round's left (left_markers), for the human to resolve; a secret found, which
+    /// leaves the commit unpushed.
     fn push_fix(&mut self, k: usize, fix: &WatchFix) -> Outcome<String> {
         let wd = self.state.work_dir().to_string();
+        let branch = self.state.branch.clone().unwrap_or_default();
+        // The role may have broken its prompt's rules in its turn: switched branches, or merged and committed.
+        self.on_run_branch(&wd, &branch)?;
         let merging = self.host.merging(&wd)?;
-        let sides = match fix.cause {
-            // Whether the merge is in progress or committed already: by the role in its turn, or before a resume.
-            FixCause::Conflict(_) => {
-                let merged =
-                    self.state.base.clone().ok_or_else(|| OrchestratorError("a conflict round with no base".into()))?;
-                Some((fix.head.clone(), merged))
-            }
-            FixCause::Checks(_) if merging => Some(("HEAD".to_string(), "MERGE_HEAD".to_string())),
-            FixCause::Checks(_) => None,
-        };
-        if let Some((ours, theirs)) = sides {
-            let marked = self.host.conflict_markers(&wd, &ours, &theirs)?;
-            if !marked.is_empty() {
-                return Err(Stopped::Failed(OrchestratorError(format!(
-                    "fix round {k} left conflict markers in {} in {wd}; resolve them there and resume the run: it \
-                     stays in phase {WATCH} and commits and pushes then",
-                    marked.join(", ")
-                ))));
-            }
+        let marked = self.left_markers(&wd, &fix.head)?;
+        if !marked.is_empty() {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "fix round {k} left conflict markers in {} in {wd}; resolve them there and resume the run: it stays \
+                 in phase {WATCH} and commits and pushes then",
+                marked.join(", ")
+            ))));
         }
         if merging || !git_status(self.host, &wd)?.trim().is_empty() {
             let body = format!("Fix round {k} of run {}.", self.state.run_id);
             let title = match &fix.cause {
-                FixCause::Conflict(_) if merging => {
-                    let base_branch = self.base_branch()?;
-                    let branch = self.state.branch.clone().unwrap_or_default();
-                    format!("Merge {REMOTE}/{base_branch} into {branch}")
-                }
+                FixCause::Conflict(_) if merging => format!("Merge {REMOTE}/{} into {branch}", self.base_branch()?),
                 cause => format!("Fix {}", cause.words()),
             };
             self.host.git(&wd, &["add", "--all"])?;
