@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef } from "react";
+import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useId, useRef } from "react";
 
 /** One tab: key tells it from the others and is what onChoose is given; label is what it shows, and its accessible
  * name; title, if any, its tooltip. */
@@ -19,8 +19,8 @@ interface Props<K extends string> {
    * it. */
   panel: (key: K) => ReactNode;
   /** Makes the tabs closable: called with the key of a tab whose × is clicked, or that has the focus as Delete is
-   * pressed. The caller removes it from tabs, choosing another if it was chosen; the focus, if it was on the strip, goes
-   * to the tab then chosen. Without it, tabs have no ×. */
+   * pressed, or Backspace, which the Mac's delete key sends. The caller removes it from tabs, choosing another if it
+   * was chosen; the focus, if it was on the strip, goes to the tab then chosen. Without it, tabs have no ×. */
   onClose?: (key: K) => void;
   /** Drawn after the tablist, before the panels, as a sibling of both: what the strip ends with, such as a button
    * that adds a tab. */
@@ -31,7 +31,7 @@ interface Props<K extends string> {
  * with the chosen tab alone in the Tab order, ArrowLeft and ArrowRight (wrapping round), Home and End choosing and
  * focusing another; then end, if any; then a panel for each tab, named by it, all but the chosen tab's hidden. A
  * closable tab's ×, after it in the tablist, is named "Close " and the tab's title, or its key without one, and is left
- * out of the Tab order: Delete closes the focused tab from the keyboard. */
+ * out of the Tab order: Delete or Backspace closes the focused tab from the keyboard. */
 export function Tabs<K extends string>({ tabs, chosen, onChoose, panel, onClose, end }: Props<K>) {
   const id = useId();
   // The tabs' buttons, by key, for the arrow keys to focus the one they choose.
@@ -53,7 +53,7 @@ export function Tabs<K extends string>({ tabs, chosen, onChoose, panel, onClose,
   };
   const onKeyDown = (event: KeyboardEvent) => {
     const at = tabs.findIndex((t) => t.key === chosen);
-    if (event.key === "Delete" && onClose) {
+    if ((event.key === "Delete" || event.key === "Backspace") && onClose) {
       const focused = tabs.find((t) => buttons.current.get(t.key) === document.activeElement);
       if (focused) {
         event.preventDefault();
@@ -75,38 +75,38 @@ export function Tabs<K extends string>({ tabs, chosen, onChoose, panel, onClose,
   return (
     <>
       <div role="tablist" onKeyDown={onKeyDown}>
-        {tabs.map((t, at) => [
-          <button
-            key={t.key}
-            ref={(button) => {
-              if (button) buttons.current.set(t.key, button);
-              else buttons.current.delete(t.key);
-            }}
-            id={tabId(at)}
-            type="button"
-            role="tab"
-            aria-selected={t.key === chosen}
-            aria-controls={panelId(at)}
-            tabIndex={t.key === chosen ? 0 : -1}
-            title={t.title}
-            onClick={() => onChoose(t.key)}
-          >
-            {t.label}
-          </button>,
-          onClose && (
+        {tabs.map((t, at) => (
+          <Fragment key={t.key}>
             <button
-              key={`close:${t.key}`}
+              ref={(button) => {
+                if (button) buttons.current.set(t.key, button);
+                else buttons.current.delete(t.key);
+              }}
+              id={tabId(at)}
               type="button"
-              className="tab-close"
-              aria-label={`Close ${t.title ?? t.key}`}
-              title="Close"
-              tabIndex={-1}
-              onClick={(event) => close(t.key, event.currentTarget.parentElement ?? event.currentTarget)}
+              role="tab"
+              aria-selected={t.key === chosen}
+              aria-controls={panelId(at)}
+              tabIndex={t.key === chosen ? 0 : -1}
+              title={t.title}
+              onClick={() => onChoose(t.key)}
             >
-              ×
+              {t.label}
             </button>
-          ),
-        ])}
+            {onClose && (
+              <button
+                type="button"
+                className="tab-close"
+                aria-label={`Close ${t.title ?? t.key}`}
+                title="Close"
+                tabIndex={-1}
+                onClick={(event) => close(t.key, event.currentTarget.parentElement ?? event.currentTarget)}
+              >
+                ×
+              </button>
+            )}
+          </Fragment>
+        ))}
       </div>
       {end}
       {tabs.map((t, at) => (

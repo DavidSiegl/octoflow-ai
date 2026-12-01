@@ -81,6 +81,17 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   first. The CSP (`script-src` from `default-src 'self'`) rules out an inline head script. Unverified in the
   packaged app. What would close it: a small classic script file in `ui/public/` loaded in the head, reading the
   same key, or the shell passing the theme in.
+- **A project tab's × is a button inside the tablist.** Review 409 (F8): `Tabs` (`ui/src/components/Tabs.tsx`)
+  draws each closable tab's × beside it in the `role="tablist"`, which should own only tabs (axe's
+  `aria-required-children`), so audit tools flag the project strip and some screen readers count the × among the
+  tabs. The WAI-ARIA tabs pattern has no closable tab, and a button cannot sit inside the tab's own button. What would
+  close it: draw the × outside the tablist, laid over its tab's right edge, or wrap each tab and its × in a
+  `role="presentation"` group, and check the result with axe and a screen reader.
+- **A project an older app saved with `~` and the same folder opened now take two tabs.** Review 409 (F3): `tabKey`
+  (`ui/src/projectTabs.ts`) tells folders apart as spelt. OpenProjectDialog expands `~` in what it opens, as Choose…
+  and the checkout's fallback give absolute folders, so only a `~/x` restored from an older app's
+  `orchestrator.project` is spelt otherwise. What would close it: expand `~` in a restored project too, once the
+  home directory is known (Tauri gives it asynchronously), merging the duplicates.
 - **Check again leaves the focus on nothing.** Review 374 (F2): `checkAgain` in
   `ui/src/components/WorkflowEditor.tsx` clears the check, so the Check again button pressed unmounts (in the form,
   with the problem line around it) and the focus falls to body; Dialog restores focus only when a dialog closes. What
@@ -123,7 +134,7 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 - **Nothing tests that the shell's navigation guard and folder dialog are wired in.** Review 356 (F5): only the
   pure `in_app` (`ui/src-tauri/src/lib.rs`) is tested; were `.plugin(stay_in_app)` dropped from `run`, or the origin
   taken from the wrong config, every test would still pass, and the dev-url branch of `webview_origin` is untested
-  too. Review 358 (F3): likewise `.plugin(tauri_plugin_dialog::init())` and the command name ProjectBar invokes,
+  too. Review 358 (F3): likewise `.plugin(tauri_plugin_dialog::init())` and the command name OpenProjectDialog invokes,
   `plugin:dialog|open`, which its tests mock; the by-hand check in the packaged app was not run. What would close it:
   a test that builds the app with Tauri's mock runtime (`tauri::test`), asks its webview to navigate to another
   origin, and invokes `plugin:dialog|open` through its IPC to see that the command is known and allowed.

@@ -14,10 +14,15 @@ interface Props {
   onClose: () => void;
 }
 
-/** The folder the system's folder dialog starts in: cwd, its `~` replaced by the home directory, which the dialog does
- * not know; the home directory for "". */
-async function dialogStart(cwd: string): Promise<string> {
-  if (cwd !== "" && cwd !== "~" && !cwd.startsWith("~/")) {
+/** True when cwd starts with `~`, the home directory. */
+function fromHome(cwd: string): boolean {
+  return cwd === "~" || cwd.startsWith("~/");
+}
+
+/** cwd with a leading `~` replaced by the home directory, which neither the system's folder dialog nor a tab's key
+ * knows; the home directory for "". Rejects when the home directory cannot be told. */
+async function withHome(cwd: string): Promise<string> {
+  if (cwd !== "" && !fromHome(cwd)) {
     return cwd;
   }
   const home = (await homeDir()).replace(/\/$/, "");
@@ -39,10 +44,21 @@ export function OpenProjectDialog({ near, onOpen, onClose }: Props) {
   // on Windows and macOS), so the form has to keep its own buttons from being used meanwhile.
   const [choosing, setChoosing] = useState(false);
   const close = choosing ? undefined : onClose;
+  // The typed folder opens with its `~` expanded, as Choose… and the checkout's project give theirs, so that one folder
+  // has one tab (tabKey); as typed when the home directory cannot be told.
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!choosing) {
-      onOpen({ cwd: cwd.trim() });
+    const typed = cwd.trim();
+    if (choosing || typed === "") {
+      return;
+    }
+    if (!fromHome(typed)) {
+      onOpen({ cwd: typed });
+    } else {
+      withHome(typed).then(
+        (expanded) => onOpen({ cwd: expanded }),
+        () => onOpen({ cwd: typed }),
+      );
     }
   };
   const choose = async () => {
@@ -51,7 +67,7 @@ export function OpenProjectDialog({ near, onOpen, onClose }: Props) {
     try {
       // The dialog plugin's own command, as its npm package's open() sends it; that package is not a dependency, as it
       // ships no license text the app's bundle could carry (ui/scripts/npm-licenses.js). null when cancelled.
-      const options = { directory: true, defaultPath: await dialogStart(near) };
+      const options = { directory: true, defaultPath: await withHome(near) };
       const picked = await invoke<string | null>("plugin:dialog|open", { options });
       if (picked !== null) {
         onOpen({ cwd: picked });

@@ -4,8 +4,9 @@ import type { Api, Project } from "./api";
 // The open projects and the active one, kept per viewer across starts: { projects: Project[], active: string }, active
 // a tabKey of one of them.
 const TABS_KEY = "orchestrator.projects";
-// The one project an app before project tabs reopens: written with the active tab's project for such an app, and read
-// once, when no tabs are saved, from such an app's last start, with the herdr machine an app before 0.94.0 saved.
+// The one project an app before project tabs reopens: written for such an app with the project saved as active under
+// TABS_KEY (save), and read once, when no tabs are saved, from such an app's last start, with the herdr machine an app
+// before 0.94.0 saved.
 const PROJECT_KEY = "orchestrator.project";
 
 /** An open project's tab. */
@@ -43,10 +44,13 @@ export interface ProjectTabs {
   /** Closes the tab keyed key, asking nothing; when it was active, the tab after it becomes active, else the one
    * before. Nothing when there is none. */
   close(key: string): void;
+  /** Hides machineNote; changes nothing saved. */
   dismissMachineNote(): void;
 }
 
-/** What tells projects apart: their folder as given, without a trailing "/". */
+/** What tells projects apart: their folder as given, without a trailing "/". One folder given as `~/x` and as its
+ * absolute path counts twice, so OpenProjectDialog opens every project with its `~` expanded; only one saved by an
+ * older app may keep it. */
 export function tabKey(project: Project): string {
   return project.cwd.replace(/(.)\/+$/, "$1");
 }

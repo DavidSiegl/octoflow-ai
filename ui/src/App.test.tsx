@@ -9,6 +9,7 @@ import { CONNECTION, fakeMediaQuery, FakeWindow, FakeEventSource, OPTIONS, RECOR
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/api/path", () => ({ homeDir: () => Promise.resolve("/home/me/") }));
 
 // How many times the octopus rendered: it animates, and a render would restart it.
 const mapRenders = vi.hoisted(() => ({ count: 0 }));
@@ -40,12 +41,13 @@ async function openApp(files: Record<string, string> = {}, agents: Record<string
 const projectTab = (name: string) => screen.getByRole("tab", { name: new RegExp(`^${name}( \\d+ runs? needs? you)?$`) });
 
 /** Opens a project from the form "+" opens, or, with none open, the window's Open a project…, as typed into its folder
- * field. */
-function openProject(cwd: string) {
+ * field; resolves once the form has opened it, `~` being /home/me. */
+async function openProject(cwd: string) {
   fireEvent.click(screen.getByRole("button", { name: "Open a project…" }));
   const form = screen.getByRole("dialog", { name: "project" });
   fireEvent.change(within(form).getByLabelText("Project folder"), { target: { value: cwd } });
   fireEvent.click(within(form).getByRole("button", { name: "Open" }));
+  await waitFor(() => expect(form).not.toBeInTheDocument());
 }
 
 /** run's row in the runs list. */
@@ -303,27 +305,41 @@ describe("the runs overview", () => {
   });
 
   it("opens another project in a tab of its own and remembers it", async () => {
-    const { source } = await openApp();
-    openProject(" ~/other ");
+    const { fetch, source } = await openApp();
+    const served = fetch.getMockImplementation();
+    if (!served) {
+      throw new Error("stubServer's fetch has no implementation");
+    }
+    // The server's answer on the new project, held until the test lets it through.
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (new URL(url).searchParams.get("cwd") === "/home/me/other") {
+        await answered;
+      }
+      return served(url, init);
+    });
+    await openProject(" ~/other ");
     expect(source.closed).toBe(false);
     expect(projectTab("other")).toHaveAttribute("aria-selected", "true");
     expect(projectTab("proj")).toHaveAttribute("aria-selected", "false");
     const url = new URL(FakeEventSource.last.url);
-    expect(url.searchParams.get("cwd")).toBe("~/other");
+    expect(url.searchParams.get("cwd")).toBe("/home/me/other");
     // Saved only once the server has read it.
     expect(localStorage.getItem("orchestrator.project")).toBeNull();
+    answer();
     await waitFor(() =>
-      expect(JSON.parse(localStorage.getItem("orchestrator.project") ?? "null")).toEqual({ cwd: "~/other" }),
+      expect(JSON.parse(localStorage.getItem("orchestrator.project") ?? "null")).toEqual({ cwd: "/home/me/other" }),
     );
   });
 
   it("closes the project form as a project opens from it, and loads that project's runs", async () => {
     await openApp();
     expect(projectTab("proj")).toHaveAttribute("title", "/home/me/proj");
-    openProject("~/other");
+    await openProject("~/other");
     expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
-    expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("~/other");
-    expect(projectTab("other")).toHaveAttribute("title", "~/other");
+    expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("/home/me/other");
+    expect(projectTab("other")).toHaveAttribute("title", "/home/me/other");
   });
 
   it("shows why the server refused a project folder, without retrying, and does not remember it", async () => {
@@ -338,7 +354,7 @@ describe("the runs overview", () => {
         ? new Response(JSON.stringify({ error: refused }), { status: 502 })
         : served(url, init),
     );
-    openProject("/no/such/folder");
+    await openProject("/no/such/folder");
     const source = FakeEventSource.last;
     source.readyState = FakeEventSource.CLOSED;
     act(() => source.emit("error"));
@@ -402,7 +418,7 @@ describe("the runs overview", () => {
     localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "~/remote", machine: "devbox" }));
     await openApp();
     expect(screen.getByText(/^This project was opened on the machine devbox/)).toBeInTheDocument();
-    openProject("~/other");
+    await openProject("~/other");
     expect(screen.queryByText(/^This project was opened on the machine/)).not.toBeInTheDocument();
   });
 
@@ -411,8 +427,8 @@ describe("the runs overview", () => {
     render(<App connect={() => Promise.resolve({ ...CONNECTION, project: null })} appWindow={new FakeWindow()} />);
     expect(await screen.findByText("Open a project folder to see its runs.")).toBeInTheDocument();
     expect(FakeEventSource.opened).toHaveLength(0);
-    openProject("~/proj");
-    expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("~/proj");
+    await openProject("~/proj");
+    expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("/home/me/proj");
   });
 
   it("says why the orchestrator could not start", async () => {
@@ -443,7 +459,7 @@ describe("the project tabs", () => {
 
   it("keeps every open project's stream, and marks a tab with how many of its open runs need the user", async () => {
     const { source } = await openApp();
-    openProject("~/other");
+    await openProject("~/other");
     expect(FakeEventSource.opened).toHaveLength(2);
     expect(source.closed).toBe(false);
     const running = recordThrough(RUN, "the spec was written and the build started");
@@ -464,67 +480,77 @@ describe("the project tabs", () => {
     act(() => source.replay("the spec was written and the build started"));
     fireEvent.click(runButton(RUN));
     expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();
-    openProject("~/other");
+    await openProject("~/other");
     expect(screen.queryByRole("region", { name: "run c0ffee" })).not.toBeInTheDocument();
     fireEvent.click(projectTab("proj"));
     expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();
   });
 
-  it("goes to the tab of a project already open, opening its stream again, rather than opening another", async () => {
+  it("goes to the tab of a project already open, typed with ~ or a trailing /, opening its stream again, rather than opening another", async () => {
     const { source } = await openApp();
-    openProject("~/other");
-    openProject("/home/me/proj/");
+    await openProject("~/other");
+    await openProject("~/proj");
     expect(tabNames()).toEqual(["proj", "other"]);
     expect(projectTab("proj")).toHaveAttribute("aria-selected", "true");
     expect(source.closed).toBe(true);
-    expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("/home/me/proj/");
+    expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("/home/me/proj");
+    await openProject("/home/me/other/");
+    expect(tabNames()).toEqual(["proj", "other"]);
+    expect(projectTab("other")).toHaveAttribute("aria-selected", "true");
+    expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("/home/me/other/");
   });
 
   it("names two tabs whose folders share a name by their parent folders too", async () => {
     stubServer({});
     render(<App connect={() => Promise.resolve({ ...CONNECTION, project: "~/a/app" })} appWindow={new FakeWindow()} />);
     await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
-    openProject("~/b/app");
-    openProject("~/other");
+    await openProject("~/b/app");
+    await openProject("~/other");
     expect(tabNames()).toEqual(["a/app", "b/app", "other"]);
   });
 
   it("closes a tab on its × without asking, its runs left running, the tab after it shown; the last one closed leaves a word on opening one", async () => {
     const { fetch, source } = await openApp();
-    openProject("~/other");
-    openProject("~/third");
+    await openProject("~/other");
+    await openProject("~/third");
     fireEvent.click(projectTab("other"));
     const other = FakeEventSource.opened[1];
 
-    fireEvent.click(screen.getByRole("button", { name: "Close ~/other" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close /home/me/other" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(tabNames()).toEqual(["proj", "third"]);
     expect(projectTab("third")).toHaveAttribute("aria-selected", "true");
     expect(other?.closed).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "Close ~/third" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close /home/me/third" }));
     fireEvent.click(screen.getByRole("button", { name: "Close /home/me/proj" }));
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
     expect(source.closed).toBe(true);
     expect(screen.getByText("Open a project folder to see its runs.")).toBeInTheDocument();
     expect(fetch.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === "POST")).toBe(false);
-    openProject("~/again");
+    await openProject("~/again");
     expect(tabNames()).toEqual(["again"]);
   });
 
-  it("has its tabs as the tabs pattern has them, Delete closing the focused one and giving the focus to the tab shown next", async () => {
+  it("has its tabs as the tabs pattern has them, Delete or Backspace closing the focused one and giving the focus to the tab shown next", async () => {
     await openApp();
-    openProject("~/other");
+    await openProject("~/other");
     act(() => projectTab("other").focus());
     fireEvent.keyDown(projectTab("other"), { key: "ArrowRight" });
     expect(projectTab("proj")).toHaveFocus();
     expect(projectTab("proj")).toHaveAttribute("aria-selected", "true");
     expect(projectTab("other")).toHaveAttribute("tabindex", "-1");
 
+    const otherClose = screen.getByRole("button", { name: "Close /home/me/other" });
     fireEvent.keyDown(projectTab("proj"), { key: "Delete" });
     expect(tabNames()).toEqual(["other"]);
     expect(projectTab("other")).toHaveFocus();
     expect(screen.getByRole("tabpanel", { name: "other" })).toBeVisible();
+    // The tab after the closed one keeps its buttons rather than being drawn anew.
+    expect(screen.getByRole("button", { name: "Close /home/me/other" })).toBe(otherClose);
+
+    fireEvent.keyDown(projectTab("other"), { key: "Backspace" });
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   });
 
   it("reopens the tabs open at the last start, the one shown then shown, and drops one the server now refuses", async () => {

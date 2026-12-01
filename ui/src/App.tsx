@@ -46,7 +46,7 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
   const { tabs, active, machineNote } = projects;
   // How many open runs need the user in each tab's project, by tabKey, as its ProjectRuns last said; a closed tab's
   // count stays until the project opens again and says anew.
-  const [needing, setNeeding] = useState<Record<string, number>>({});
+  const [needingByTab, setNeedingByTab] = useState<Record<string, number>>({});
   const [opening, setOpening] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -111,7 +111,7 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
             <Tabs
               tabs={tabs.map((tab) => ({
                 key: tab.key,
-                label: <ProjectTabLabel name={tabLabel(tab, tabs)} needing={needing[tab.key] ?? 0} />,
+                label: <ProjectTabLabel name={tabLabel(tab, tabs)} needing={needingByTab[tab.key] ?? 0} />,
                 title: tab.project.cwd,
               }))}
               chosen={active.key}
@@ -129,7 +129,7 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
                     <ProjectRuns
                       api={api}
                       project={tab.project}
-                      onNeedsYou={(count) => setNeeding((now) => (now[key] === count ? now : { ...now, [key]: count }))}
+                      onNeedsYou={(count) => setNeedingByTab((now) => (now[key] === count ? now : { ...now, [key]: count }))}
                       onCheckSetup={() => setSettingUp(true)}
                     />
                   )

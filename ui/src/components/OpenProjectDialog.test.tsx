@@ -176,4 +176,19 @@ describe("the open project dialog", () => {
     expect(onOpen).toHaveBeenCalledWith({ cwd: "/q" });
     expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
   });
+
+  it("opens a typed folder in the home directory with ~ expanded, or as typed when the home directory cannot be told", async () => {
+    const onOpen = vi.fn();
+    const form = openForm("/p", onOpen);
+    fireEvent.change(within(form).getByLabelText("Project folder"), { target: { value: "~/q" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Open" }));
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith({ cwd: "/home/me/q" }));
+
+    homeDir.mockRejectedValueOnce(new Error("no home"));
+    fireEvent.click(screen.getByRole("button", { name: "Open a project…" }));
+    const again = screen.getByRole("dialog", { name: "project" });
+    fireEvent.change(within(again).getByLabelText("Project folder"), { target: { value: "~" } });
+    fireEvent.click(within(again).getByRole("button", { name: "Open" }));
+    await waitFor(() => expect(onOpen).toHaveBeenLastCalledWith({ cwd: "~" }));
+  });
 });

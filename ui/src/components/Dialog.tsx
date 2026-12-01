@@ -18,7 +18,7 @@ interface Props {
 
 /** A modal box over the rest of the window: its title, the project it is about if any, and children. While it is
  * open, everything else in the window is inert, unreachable by Tab, clicks and keys, so that nothing behind it, such
- * as the project switcher, can change what it is about. A dialog opened later is in front of one opened earlier,
+ * as the project tabs, can change what it is about. A dialog opened later is in front of one opened earlier,
  * which is inert until the later one closes. A child with `autoFocus` takes the focus when the dialog opens; when it
  * closes, the focus goes back to whatever had it when the dialog opened, or, when that is disabled or no longer in
  * the window, to the first enabled control in the nearest of its ancestors at the opening that still is and holds

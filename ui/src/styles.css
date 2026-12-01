@@ -207,7 +207,7 @@ a {
   align-self: start;
 }
 
-.projects [role="tab"] {
+.projects > [role="tablist"] > [role="tab"] {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -217,7 +217,7 @@ a {
   border-radius: 4px 0 0 4px;
 }
 
-.projects [role="tab"][aria-selected="true"] {
+.projects > [role="tablist"] > [role="tab"][aria-selected="true"] {
   border-color: var(--accent);
 }
 
