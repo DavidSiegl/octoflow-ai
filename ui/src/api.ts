@@ -54,6 +54,7 @@ export type AgentEvent = { seq: number; at: string } & (
   | { kind: "answered"; request: number; option: string; by: "human" | "stop" }
   | { kind: "turn_end"; stopReason: string | null }
   | { kind: "waiting"; why: "interview" | "blocked" | "idle" }
+  | { kind: "wait_ended" }
   | { kind: "exited"; error?: string }
 );
 

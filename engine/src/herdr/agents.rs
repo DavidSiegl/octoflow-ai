@@ -139,6 +139,8 @@ impl<H: Herdr + ?Sized> Agents for H {
     /// The human types into the agent's pane, which needs nothing of herdr.
     fn await_human(&self, _run: &RunState, _role: &str, _why: Waiting) {}
 
+    fn end_human_wait(&self, _run: &RunState, _role: &str) {}
+
     fn whereabouts(&self, run: &RunState, role: &str) -> String {
         format!("pane {}", pane(run, role))
     }

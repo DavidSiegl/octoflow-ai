@@ -1209,6 +1209,28 @@ fn an_agent_s_group_is_recorded_and_one_an_earlier_orchestrator_left_is_ended_be
     assert_eq!(human.lines(), ["[builder] ended the agent an earlier orchestrator of the run left"]);
 }
 
+/// A role's turn that ends while the run waits on the human's message to its agent ends the wait: the app must not
+/// go on offering a message box, or a dialog, for an agent the run no longer waits on (cross-review 403 F1).
+#[test]
+fn a_wait_on_the_human_ended_with_its_turn_is_journaled_once_and_refuses_a_message() {
+    let mut f = Fixture::new();
+    let human = Heard::default();
+    let agents = f.agents(&human);
+    agents.open(&mut f.run, &human).expect("open");
+    agents.start(&f.run, "builder", &launch("agy")).expect("start");
+    agents.end_human_wait(&f.run, "builder");
+    agents.await_human(&f.run, "builder", Waiting::Idle);
+
+    agents.end_human_wait(&f.run, "builder");
+    agents.end_human_wait(&f.run, "builder");
+    agents.end_human_wait(&f.run, "reviewer");
+
+    assert_eq!(agents.message("builder", "go on"), Err(CommandError::NotWaiting));
+    let kinds: Vec<Value> =
+        journal(&f).iter().map(|l| l["kind"].clone()).filter(|k| k.is_string() && k != "session").collect();
+    assert_eq!(kinds, [json!("waiting"), json!("wait_ended")], "one end, after the wait it ends");
+}
+
 #[test]
 fn a_message_is_refused_until_the_run_waits_on_the_human_and_then_sent_once_as_the_human_s_prompt() {
     let mut f = Fixture::new();

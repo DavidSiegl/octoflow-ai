@@ -15,6 +15,8 @@ use crate::state::{AgentRecord, RunState};
 type Start = dyn Fn(&RunState, &str, &AgentLaunch) -> Result<Started, AgentError>;
 /// A replacement for Agents::await_human.
 type AwaitHuman = dyn Fn(&RunState, &str, Waiting);
+/// A replacement for Agents::end_human_wait.
+type EndHumanWait = dyn Fn(&RunState, &str);
 /// A replacement for Agents::settle or Agents::cancel, the calls a run's end makes of its agents.
 type Ending = dyn Fn(&RunState);
 /// A replacement for Agents::waited_seconds.
@@ -31,6 +33,8 @@ pub(crate) struct FakeAgents {
     start: RefCell<Option<Box<Start>>>,
     /// What answers Agents::await_human; None: the herdr.
     await_human: RefCell<Option<Box<AwaitHuman>>>,
+    /// What answers Agents::end_human_wait; None: the herdr.
+    end_human_wait: RefCell<Option<Box<EndHumanWait>>>,
     /// What answers Agents::settle; None: the herdr.
     settle: RefCell<Option<Box<Ending>>>,
     /// What answers Agents::cancel; None: the herdr.
@@ -46,6 +50,7 @@ impl FakeAgents {
             herdr,
             start: RefCell::default(),
             await_human: RefCell::default(),
+            end_human_wait: RefCell::default(),
             settle: RefCell::default(),
             cancel: RefCell::default(),
             waited_seconds: RefCell::default(),
@@ -60,6 +65,11 @@ impl FakeAgents {
     /// Answer Agents::await_human with f, in place of the herdr's, which does nothing.
     pub fn replace_await_human(&self, f: impl Fn(&RunState, &str, Waiting) + 'static) {
         *self.await_human.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Answer Agents::end_human_wait with f, in place of the herdr's, which does nothing.
+    pub fn replace_end_human_wait(&self, f: impl Fn(&RunState, &str) + 'static) {
+        *self.end_human_wait.borrow_mut() = Some(Box::new(f));
     }
 
     /// Answer Agents::settle with f, in place of the herdr's, which does nothing.
@@ -128,6 +138,12 @@ impl Agents for FakeAgents {
         match &*self.await_human.borrow() {
             Some(f) => f(run, role, why),
             None => self.herdr.await_human(run, role, why),
+        }
+    }
+    fn end_human_wait(&self, run: &RunState, role: &str) {
+        match &*self.end_human_wait.borrow() {
+            Some(f) => f(run, role),
+            None => self.herdr.end_human_wait(run, role),
         }
     }
     fn whereabouts(&self, run: &RunState, role: &str) -> String {

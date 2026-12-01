@@ -246,6 +246,15 @@ impl Connection {
         self.shared.journal.write("waiting", json!({"why": why}));
     }
 
+    /// Take the run as no longer waiting on the human's message (await_human), journaled as `wait_ended`, unless it
+    /// does not already.
+    pub(super) fn end_human_wait(&self) {
+        let mut state = self.shared.lock();
+        if state.waiting.take().is_some() {
+            self.shared.journal.write("wait_ended", json!({}));
+        }
+    }
+
     /// Write prompt id, which Shared::begin_prompt began, to the agent: text in session. Errors: it cannot be
     /// written, and the prompt is forgotten.
     fn send_prompt(&self, id: u64, session: &str, text: &str) -> Result<(), OrchestratorError> {
