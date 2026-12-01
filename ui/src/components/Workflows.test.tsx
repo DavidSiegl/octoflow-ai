@@ -309,6 +309,24 @@ describe("the workflows dialog", () => {
     expect(posts(edit, "/workflow/save")[1]).toMatchObject({ name: "mine", definition: settings });
   });
 
+  it("ticks Runs watch as the workflow's watch_pr, and saves it only while ticked", async () => {
+    const workflows = workflowAnswers();
+    changeAnswer(workflows, "tdd", { definition: { ...definitionIn(workflows, "tdd"), watch_pr: true } });
+    const edit: FakeEdit = { workflows };
+    const dialog = await openWorkflows(edit);
+    fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Edit…" }));
+    const form = await editor();
+    const watch = within(form).getByLabelText("Runs watch their pull request until merged and built");
+    expect(watch).toBeChecked();
+    fireEvent.click(watch);
+    await waitFor(() => expect(lastSent(edit)).not.toHaveProperty("watch_pr"));
+    fireEvent.click(watch);
+    await waitFor(() => expect(lastSent(edit).watch_pr).toBe(true));
+    fireEvent.click(await saveable(form));
+    await waitFor(() => expect(posts(edit, "/workflow/save")).toHaveLength(1));
+    expect(posts(edit, "/workflow/save")[0]?.definition).toMatchObject({ watch_pr: true });
+  });
+
   it("leaves proof_command out while no step is a verdict step, and writes it again once one is", async () => {
     const workflows = workflowAnswers();
     changeAnswer(workflows, "default", { definition: { ...DEFAULT_DEFINITION, proof_command: "pytest {proofs}" } });

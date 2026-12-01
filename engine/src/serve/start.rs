@@ -81,11 +81,24 @@ pub struct RunRequest {
     pub no_pr: bool,
     /// --worktree.
     pub worktree: bool,
+    /// Whether the run watches its pull request until merged and built: Some(true) is --watch-pr, Some(false)
+    /// --no-watch-pr, None the workflow's watch_pr. Never Some(true) with no_pr.
+    pub watch_pr: Option<bool>,
 }
 
 /// The body's fields, as the doc comment of RunRequest::parse gives them.
-const FIELDS: [&str; 9] =
-    ["task", "workflow", "agent", "model", "role_agents", "role_models", "permission_mode", "no_pr", "worktree"];
+const FIELDS: [&str; 10] = [
+    "task",
+    "workflow",
+    "agent",
+    "model",
+    "role_agents",
+    "role_models",
+    "permission_mode",
+    "no_pr",
+    "worktree",
+    "watch_pr",
+];
 
 /// The permission modes a run started from serve may ask for, by Claude Code's names as `run --permission-mode`
 /// takes them, in the order the app offers them. `run` itself takes any name; serve takes only these four, the ones
@@ -93,14 +106,15 @@ const FIELDS: [&str; 9] =
 pub const PERMISSION_MODES: [&str; 4] = ["default", "acceptEdits", "plan", "bypassPermissions"];
 
 impl RunRequest {
-    /// The run body asks for: a JSON object with "task", a string that is not empty, and any of "workflow", "agent"
-    /// and "model", each a string that is not empty, "agent" a harness kind; "role_agents" and "role_models", each an
+    /// The run body asks for: a JSON object with "task", a string that is not empty, and any of "workflow", "agent" and
+    /// "model", each a string that is not empty, "agent" a harness kind; "role_agents" and "role_models", each an
     /// object of role to harness kind or to model, each role and model not empty and a role without `=`;
-    /// "permission_mode", one of PERMISSION_MODES; and "no_pr" and "worktree", each a boolean; null for any of them
-    /// but "task" is leaving it out. Errors: why the body is not so, in words a client can show, naming the first
-    /// field that is wrong in FIELDS' order; for a kind that is not a harness, the refusal of crate::harness::harness,
-    /// as the CLI's --agent gives it, after the field and the role for one of role_agents (`role_agents build: agent
-    /// vim is not a harness …`).
+    /// "permission_mode", one of PERMISSION_MODES; "no_pr", "worktree" and "watch_pr", each a boolean, watch_pr not
+    /// true with no_pr true, as a run without a pull request has none to watch; null for any of them but "task" is
+    /// leaving it out. Errors: why the body is not so, in words a client can show, naming the first field that is wrong
+    /// in FIELDS' order; for a kind that is not a harness, the refusal of crate::harness::harness, as the CLI's --agent
+    /// gives it, after the field and the role for one of role_agents
+    /// (`role_agents build: agent vim is not a harness …`).
     pub fn parse(body: &[u8]) -> Result<RunRequest, String> {
         let Some(fields) = super::json_object(body) else { return Err("the body must be a JSON object".to_string()) };
         if let Some(unknown) = fields.keys().find(|k| !FIELDS.contains(&k.as_str())) {
@@ -139,6 +153,16 @@ impl RunRequest {
             Some(Value::String(mode)) if PERMISSION_MODES.contains(&mode.as_str()) => Some(mode.clone()),
             Some(_) => return Err(format!("permission_mode must be one of {}", PERMISSION_MODES.join(", "))),
         };
+        let no_pr = flag("no_pr")?;
+        let worktree = flag("worktree")?;
+        let watch_pr = match given("watch_pr") {
+            None => None,
+            Some(Value::Bool(true)) if no_pr => {
+                return Err("watch_pr cannot be true with no_pr: a run without a pull request has none to watch".into())
+            }
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => return Err("watch_pr must be true or false".to_string()),
+        };
         Ok(RunRequest {
             task,
             workflow,
@@ -147,8 +171,9 @@ impl RunRequest {
             role_agents,
             role_models,
             permission_mode,
-            no_pr: flag("no_pr")?,
-            worktree: flag("worktree")?,
+            no_pr,
+            worktree,
+            watch_pr,
         })
     }
 
@@ -169,7 +194,13 @@ impl RunRequest {
         }
         argv.extend(self.role_agents.iter().map(|(role, kind)| format!("--role-agent={role}={kind}")));
         argv.extend(self.role_models.iter().map(|(role, model)| format!("--role-model={role}={model}")));
-        for (on, flag) in [(self.no_pr, "--no-pr"), (self.worktree, "--worktree")] {
+        let switches = [
+            (self.no_pr, "--no-pr"),
+            (self.worktree, "--worktree"),
+            (self.watch_pr == Some(true), "--watch-pr"),
+            (self.watch_pr == Some(false), "--no-watch-pr"),
+        ];
+        for (on, flag) in switches {
             if on {
                 argv.push(flag.to_string());
             }
@@ -180,18 +211,25 @@ impl RunRequest {
 }
 
 /// What GET /workflows answers: {"workflows", "agents", "permission_modes"}. workflows is each workflow
-/// `run --workflow` offers from config (workflow_names), in that order, as {"name", "description", "roles"}, roles
-/// being each of its roles in pane order as {"role", "label", "agent", "model"}: the harness the role runs in unless
-/// the run names another, its workflow's or DEFAULT_HARNESS, and its workflow's model, null for the harness's own; one
-/// that does not load, as a workflow file may not, is {"name", "error"} instead, its error as `run --workflow` would
-/// give it (named_workflow). agents is HARNESS_NAMES, permission_modes PERMISSION_MODES. The workflows are worded by
-/// the built-in prompts, which change no role, harness or model. Errors: the workflows directory cannot be listed.
+/// `run --workflow` offers from config (workflow_names), in that order, as
+/// {"name", "description", "watch_pr", "roles"}, watch_pr whether its runs watch their pull request unless the run says
+/// otherwise (Pipeline::watch_pr), roles being each of its roles in pane order as {"role", "label", "agent", "model"}:
+/// the harness the role runs in unless the run names another, its workflow's or DEFAULT_HARNESS, and its workflow's
+/// model, null for the harness's own; one that does not load, as a workflow file may not, is {"name", "error"} instead,
+/// its error as `run --workflow` would give it (named_workflow). agents is HARNESS_NAMES, permission_modes
+/// PERMISSION_MODES. The workflows are worded by the built-in prompts, which change no role, harness or model. Errors:
+/// the workflows directory cannot be listed.
 pub fn offered_workflows(config: &ConfigDir) -> Result<Value, OrchestratorError> {
     let built_in = Prompts::default();
     let mut workflows = vec![];
     for name in workflow_names(config)? {
         let entry = match named_workflow(config, &name, &built_in) {
-            Ok(pipeline) => json!({"name": name, "description": pipeline.description(), "roles": roles(&pipeline)}),
+            Ok(pipeline) => json!({
+                "name": name,
+                "description": pipeline.description(),
+                "watch_pr": pipeline.watch_pr(),
+                "roles": roles(&pipeline),
+            }),
             Err(e) => json!({"name": name, "error": e.0}),
         };
         workflows.push(entry);

@@ -1,4 +1,4 @@
-//! The watch of a --watch-pr run (docs/design.md, "Watching the pull request"): after publish, phase watch polls the
+//! The watch of a run that watches its pull request (docs/design.md, "Watching the pull request"): after publish, phase watch polls the
 //! run's pull request until it is merged and its merge commit's checks pass, and fails the run on what would stop it
 //! getting there; a failing check or a conflict with the base it first has the Builder fix, in a fix round, up to
 //! RunState::max_watch_fixes times.

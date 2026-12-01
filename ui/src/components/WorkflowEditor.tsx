@@ -53,12 +53,14 @@ type DraftStep = {
  * (README, "Your own workflows"), set by hand in the file. A save writes them back as they were read, but for
  * proof_command while no step is a verdict step: the engine refuses a proof command with no proofs to run, and the
  * editor has no field to clear it, so it is left out until a step loops back again. */
-type Kept = Omit<WorkflowDefinition, "description" | "roles" | "steps">;
+type Kept = Omit<WorkflowDefinition, "description" | "watch_pr" | "roles" | "steps">;
 
 /** A workflow as the form holds it: every field as its widget holds it, and kept, the fields it has none for. */
 interface Draft {
   name: string;
   description: string;
+  /** Whether the workflow's runs watch their pull request (WorkflowDefinition.watch_pr). */
+  watchPr: boolean;
   kept: Kept;
   roles: DraftRole[];
   steps: DraftStep[];
@@ -83,7 +85,7 @@ function newStep(id: string, role: number): DraftStep {
 /** definition under name, as the form holds it. A step's role that the definition's roles lack, which a definition
  * read from the server never has, gets a row of its own. */
 function draftOf(name: string, definition: WorkflowDefinition): Draft {
-  const { description, roles: definedRoles, steps: definedSteps, ...kept } = definition;
+  const { description, watch_pr: watchPr, roles: definedRoles, steps: definedSteps, ...kept } = definition;
   const roles = Object.entries(definedRoles).map(([key, r]) => ({
     row: nextRow(),
     key,
@@ -111,6 +113,7 @@ function draftOf(name: string, definition: WorkflowDefinition): Draft {
   return {
     name,
     description: description ?? "",
+    watchPr: watchPr === true,
     kept,
     roles,
     steps,
@@ -141,6 +144,7 @@ function definitionOf(draft: Draft): WorkflowDefinition {
     ...optional("description", draft.description),
     ...budget,
     ...(verdictStep ? optional("proof_command", proof_command) : {}),
+    ...(draft.watchPr ? { watch_pr: true } : {}),
     roles: Object.fromEntries(
       draft.roles.map((r) => [r.key, { label: r.label, ...optional("agent", r.agent), ...optional("model", r.model) }]),
     ),
@@ -185,13 +189,14 @@ interface Props {
   onClose: () => void;
 }
 
-/** An editor of a workflow file, over the window: its name (for a copy) and description; its roles, each with its label,
- * agent and model; and its steps, each with every field. The diff budget and proof command it does not show, and a save
- * keeps them as the file set them. The server checks the definition a moment after each change, and Save is enabled
- * only while its last check of what the form holds found no problem. A save names the file's text the editor opened, so
- * that the server refuses it when the file changed since, which Reload answers, or was removed, which Save as a new
- * file answers; a hand-written file is rewritten only after a confirmation. A built-in workflow opens read-only, with
- * Duplicate… in place of Save. Every confirmation is a dialog of its own, in front. */
+/** An editor of a workflow file, over the window: its name (for a copy), its description and whether its runs watch
+ * their pull request; its roles, each with its label, agent and model; and its steps, each with every field. The diff
+ * budget and proof command it does not show, and a save keeps them as the file set them. The server checks the
+ * definition a moment after each change, and Save is enabled only while its last check of what the form holds found no
+ * problem. A save names the file's text the editor opened, so that the server refuses it when the file changed since,
+ * which Reload answers, or was removed, which Save as a new file answers; a hand-written file is rewritten only after
+ * a confirmation. A built-in workflow opens read-only, with Duplicate… in place of Save. Every confirmation is a dialog
+ * of its own, in front. */
 export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props) {
   // The workflow as read; null while it is, or a load that failed: the server's error, or a file that does not load.
   const [opened, setOpened] = useState<Opened | null>(null);
@@ -385,6 +390,10 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
           <label>
             Description
             <input value={draft.description} onChange={(e) => edit({ description: e.target.value })} autoFocus={nameFixed && !readOnly} />
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={draft.watchPr} onChange={(e) => edit({ watchPr: e.target.checked })} />
+            Runs watch their pull request until merged and built
           </label>
 
           <h3>Roles</h3>

@@ -1449,6 +1449,21 @@ fn a_workflow_that_cannot_take_a_spec_fails_before_any_run() {
 }
 
 #[test]
+fn max_watch_fixes_without_a_watch_fails_before_anything_is_touched_dry_run_too() {
+    let d = Drain::new();
+    d.sweepable();
+    d.spec("a", &ready("A"));
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let flags: Vec<&str> = ["--max-watch-fixes", "2"].iter().chain(extra).copied().collect();
+        let r = d.drain(vec![], &flags);
+        assert_eq!(r.status, EXIT_ERROR, "{extra:?}");
+        assert!(r.err.contains("--max-watch-fixes applies only to a run that watches its pull request"), "{}", r.err);
+    }
+    assert!(!d.swept());
+    assert_eq!(d.header("a"), (some(SPEC_READY), None, None));
+}
+
+#[test]
 fn a_missing_dir_is_an_error() {
     let d = Drain::new();
     let nosuch = format!("{}/nosuch", d.dir());

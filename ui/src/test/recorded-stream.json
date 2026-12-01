@@ -81,6 +81,7 @@
      },
      "nothing_to_publish": false,
      "watch": null,
+     "watch_words": null,
      "turns": [
       {
        "step": "spec",
@@ -246,6 +247,7 @@
      "pr": null,
      "nothing_to_publish": false,
      "watch": null,
+     "watch_words": null,
      "turns": [
       {
        "step": "spec",
@@ -342,6 +344,7 @@
      "pr": null,
      "nothing_to_publish": false,
      "watch": null,
+     "watch_words": null,
      "turns": [
       {
        "step": "spec",
@@ -463,6 +466,7 @@
      "pr": null,
      "nothing_to_publish": false,
      "watch": null,
+     "watch_words": null,
      "turns": [
       {
        "step": "spec",
@@ -607,6 +611,7 @@
      "pr": null,
      "nothing_to_publish": false,
      "watch": null,
+     "watch_words": null,
      "turns": [
       {
        "step": "spec",

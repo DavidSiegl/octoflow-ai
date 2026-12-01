@@ -26,7 +26,7 @@ use crate::workflow_file::{load_workflow_file, named_workflow};
 /// it is bound to world's agent backend (Agents::bind).
 ///
 /// Errors: as load_prompts; the workflow cannot be found or loaded, or with spec has no step to start at; a
-/// --role-model or --role-agent names a role the workflow lacks; no run id can be made.
+/// --role-model or --role-agent names a role the workflow lacks; as watches_pr; no run id can be made.
 pub fn new_state(
     args: &RunArgs,
     cwd: &str,
@@ -62,14 +62,30 @@ pub fn new_state(
     state.models = merged(pipeline.models(), role_models(s, pipeline.roles())?);
     state.next_harnesses = merged(pipeline.agents(), role_agents(s, pipeline.roles())?);
     state.pull_request = !args.no_pr;
-    // parse_args refuses --watch-pr with --no-pr.
-    state.watch_pr = args.starts.watch_pr;
+    state.watch_pr = watches_pr(args, &pipeline)?;
     // Its path from the start, so round 0 creates the worktree there.
     state.worktree = args.starts.worktree.then(|| format!("{cwd}/{WORKTREES_DIR}/{}", state.key()));
     state.quality_gate = if args.starts.quality_gate { QualityGate::local() } else { QualityGate::Never };
     state.max_quality_rounds = s.max_quality_rounds.map_or(DEFAULT_MAX_QUALITY_ROUNDS, saturating_u32);
     state.max_watch_fixes = s.max_watch_fixes.map_or(DEFAULT_MAX_WATCH_FIXES, saturating_u32);
     Ok((state, pipeline))
+}
+
+/// Whether a run of args, of workflow pipeline, watches its pull request: --watch-pr or the workflow's watch_pr asks
+/// it to, --no-watch-pr does not stop it, and it opens one (parse_args refuses --watch-pr with --no-pr). Errors:
+/// --max-watch-fixes is given to a run that will not watch, which run and drain refuse before they change anything.
+pub(super) fn watches_pr(args: &RunArgs, pipeline: &Pipeline) -> Result<bool, OrchestratorError> {
+    let starts = &args.starts;
+    let watches = !args.no_pr && !starts.no_watch_pr && (starts.watch_pr || pipeline.watch_pr());
+    if watches || args.settings.max_watch_fixes.is_none() {
+        return Ok(watches);
+    }
+    let remedy = if args.no_pr {
+        ", and a --no-pr run opens none"
+    } else {
+        ": give --watch-pr, or a workflow with watch_pr = true"
+    };
+    Err(OrchestratorError(format!("--max-watch-fixes applies only to a run that watches its pull request{remedy}")))
 }
 
 /// The workflow run's --workflow-file or --workflow names, worded by prompts.

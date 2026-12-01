@@ -127,8 +127,11 @@ pub struct Starts {
     /// --quality-gate local: the run's Builder turns are judged by the local quality gate (crate::local_gate).
     pub quality_gate: bool,
     /// --watch-pr: once its pull request is open, the run watches it until it is merged and its merge commit's checks
-    /// pass (RunState::watch_pr).
+    /// pass (RunState::watch_pr), whatever the workflow's watch_pr says.
     pub watch_pr: bool,
+    /// --no-watch-pr: the run does not watch its pull request, whatever the workflow's watch_pr says. With neither
+    /// flag, the workflow's watch_pr decides.
+    pub no_watch_pr: bool,
 }
 
 /// `run`'s flags and arguments.
@@ -679,6 +682,7 @@ fn starts(m: &ArgMatches) -> Starts {
         worktree: m.get_flag("worktree"),
         quality_gate: m.contains_id("quality-gate"),
         watch_pr: m.get_flag("watch-pr"),
+        no_watch_pr: m.get_flag("no-watch-pr"),
     }
 }
 
@@ -712,7 +716,11 @@ fn starts_args(config: &ConfigDir) -> Vec<Arg> {
              back to the Builder: `local`, the only value since the Jenkins gate was removed in 0.72.0, runs the \
              release the run's base pins in ci/gate.pin here, on Linux x86_64, as you and with no sandbox",
         ),
-        watch_pr_arg(),
+        watch_pr_arg().conflicts_with("no-watch-pr"),
+        Arg::new("no-watch-pr")
+            .long("no-watch-pr")
+            .action(ArgAction::SetTrue)
+            .help("Do not watch the pull request, though the workflow's watch_pr = true asks to"),
     ]
 }
 
@@ -790,8 +798,8 @@ fn check_spec_args(matches: &ArgMatches, p: &mut clap::Command) -> Result<(), cl
 
 /// A usage error for flag values the parser cannot rule out: --machine without --cwd, a --max-rounds or
 /// --max-quality-rounds below 1, a run or drain given --max-quality-rounds without --quality-gate, and a resume given
-/// it with --no-quality-gate; a --max-watch-fixes below 0, given to a run or drain without --watch-pr, or to a resume
-/// with --no-watch-pr.
+/// it with --no-quality-gate; a --max-watch-fixes below 0, or given with --no-watch-pr. Whether a run or drain without
+/// --watch-pr watches is the workflow's to say, so new_state checks --max-watch-fixes against it.
 ///
 /// A flag command does not take is not checked.
 fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), clap::Error> {
@@ -799,9 +807,10 @@ fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), cla
     if command.target().is_some_and(|t| t.machine.is_some() && t.cwd.is_none()) {
         return error(p, "--cwd is required with --machine");
     }
+    // A run or drain watches when its workflow says so, which only new_state knows: taken here as watching.
     let (quality_gate, no_quality_gate, watch_pr, no_watch_pr) = match command {
-        Command::Run(a) => (a.starts.quality_gate, false, a.starts.watch_pr, false),
-        Command::Drain(a) => (a.run.starts.quality_gate, false, a.run.starts.watch_pr, false),
+        Command::Run(a) => (a.starts.quality_gate, false, true, a.starts.no_watch_pr),
+        Command::Drain(a) => (a.run.starts.quality_gate, false, true, a.run.starts.no_watch_pr),
         Command::Resume(a) => (a.quality_gate, a.no_quality_gate, a.watch_pr, a.no_watch_pr),
         _ => (false, false, false, false),
     };

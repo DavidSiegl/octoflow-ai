@@ -185,6 +185,9 @@ export interface RunRecord {
    * watch, and before its first look; a failed watch keeps the stage it last saw. "fixing" while a fix round answers
    * a failing check or a conflict, from a server of 0.112.0 or later. Absent from a server before 0.111.0. */
   watch?: "checks_pending" | "awaiting_merge" | "merge_building" | "fixing" | null;
+  /** watch as `show` words it, a fix round with its cause and number ("fixing failing check build (round 1 of 3)");
+   * null where watch is. Absent from a server before 0.113.0. */
+  watch_words?: string | null;
   turns: Turn[];
   resume_command: string | null;
   /** Whether a resume would take the run up and find something left to do: a stale run, one stopped as interrupted or
@@ -274,8 +277,11 @@ export interface OfferedRole {
 
 /** A workflow a run can be started with, by the name `run --workflow` takes; one whose file does not load has the
  * error `run --workflow` would give in place of its description and roles. description is empty when the workflow
- * has none. */
-export type OfferedWorkflow = { name: string; description: string; roles: OfferedRole[] } | { name: string; error: string };
+ * has none. watch_pr: whether its runs watch their pull request unless the run says otherwise; absent from a server
+ * before 0.113.0. */
+export type OfferedWorkflow =
+  | { name: string; description: string; watch_pr?: boolean; roles: OfferedRole[] }
+  | { name: string; error: string };
 
 /** What a run can be started with: the workflows, in the order `octoflow workflows` lists them, the
  * harnesses an agent can run in, and the permission modes, by Claude Code's names, a run can give every role. */
@@ -302,6 +308,9 @@ export interface RunRequest {
   permission_mode?: string;
   no_pr: boolean;
   worktree: boolean;
+  /** --watch-pr for true, --no-watch-pr for false; null or left out, the workflow's watch_pr decides. Never true with
+   * no_pr. */
+  watch_pr?: boolean | null;
 }
 
 /** One run a sweep of POST /close looked at, as `close --all` would: its outcome "closed" (for a dry run: would be
@@ -374,6 +383,8 @@ export const STEP_FLAG_HELP: Record<(typeof STEP_FLAGS)[number], string> = {
  * proof command. */
 export interface WorkflowDefinition {
   description?: string;
+  /** Whether its runs watch their pull request until merged and built unless a run says otherwise; absent for false. */
+  watch_pr?: boolean;
   max_files?: number;
   max_lines?: number;
   proof_command?: string;

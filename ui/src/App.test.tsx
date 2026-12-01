@@ -1426,6 +1426,37 @@ describe("the run form", () => {
     });
   });
 
+  it("ticks Watch as the workflow says, sends what the user ticks, and disables it with No pull request", async () => {
+    const start: FakeStart = {};
+    const { form } = await openForm(start);
+    const watch = within(form).getByLabelText("Watch the pull request until merged and built");
+    expect(watch).not.toBeChecked();
+    fireEvent.change(within(form).getByLabelText("Workflow"), { target: { value: "tdd" } });
+    expect(watch).toBeChecked();
+    fireEvent.click(watch);
+    expect(watch).not.toBeChecked();
+    // Picking a workflow again gives the box back to it.
+    fireEvent.change(within(form).getByLabelText("Workflow"), { target: { value: "default" } });
+    fireEvent.change(within(form).getByLabelText("Workflow"), { target: { value: "tdd" } });
+    expect(watch).toBeChecked();
+    fireEvent.click(within(form).getByLabelText("No pull request"));
+    expect(watch).toBeDisabled();
+    expect(watch).not.toBeChecked();
+    fireEvent.click(within(form).getByLabelText("No pull request"));
+    expect(watch).toBeEnabled();
+    fireEvent.click(watch);
+    typeTask(form, "Add a rate limiter");
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(start.requests).toHaveLength(1));
+    expect(start.requests?.[0]?.body).toMatchObject({ workflow: "tdd", no_pr: false, watch_pr: false });
+  });
+
+  it("offers no Watch box when the server does not say the workflow's watch_pr, as one before 0.113.0", async () => {
+    const workflows = OPTIONS.workflows.map((w) => ("roles" in w ? { name: w.name, description: w.description, roles: w.roles } : w));
+    const { form } = await openForm({ options: { ...OPTIONS, workflows } });
+    expect(within(form).queryByLabelText("Watch the pull request until merged and built")).not.toBeInTheDocument();
+  });
+
   it("disables Start without a task", async () => {
     const { form } = await openForm();
     const startButton = within(form).getByRole("button", { name: "Start" });

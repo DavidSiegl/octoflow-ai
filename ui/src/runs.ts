@@ -266,8 +266,8 @@ export function progress(record: RunRecord): Stage[] {
 }
 
 /** How the run is doing, as `list` words it (engine/src/cli/listing.rs, run_outcome): its whole error, verdict, or
- * health with a ticking beat, then its closing once closed; a running run by its health even where `list` words its
- * watch, "watching: <stage>". age is the heartbeat's, in seconds (heartbeatAge). */
+ * health with a ticking beat, a running run watching its pull request as "watching: <RunRecord.watch_words>" in the
+ * health's place, then its closing once closed. age is the heartbeat's, in seconds (heartbeatAge). */
 export function outcome(record: RunRecord, age: number): string {
   return outcomeWith(record, age, record.error);
 }
@@ -282,12 +282,13 @@ export function outcomeLine(record: RunRecord, age: number): string {
 
 /** outcome, with error in the place of the record's. */
 function outcomeWith(record: RunRecord, age: number, error: string | null): string {
+  const driven = record.health === "running" && record.watch_words ? `watching: ${record.watch_words}` : record.health;
   const was =
     error ? `error: ${error}`
     : record.health === null ? finishedVerdict(record)
     // Stale by its beat, but closed: resume refuses it, so its health is not worth showing.
     : record.closed ? ""
-    : `${record.health}, beat ${formatAge(age)} ago`;
+    : `${driven}, beat ${formatAge(age)} ago`;
   if (!record.closed) {
     return was;
   }

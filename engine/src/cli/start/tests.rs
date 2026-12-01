@@ -509,6 +509,31 @@ fn a_new_run_of_a_workflow_file_or_a_named_one() {
     assert!(e.0.starts_with("--role-agent names role spec"), "{e}");
 }
 
+#[test]
+fn a_workflow_s_watch_pr_is_the_run_s_unless_a_flag_says_otherwise() {
+    let (f, d) = (Fixture::new(vec![]), TempDir::new());
+    let file = d.join("watching.toml");
+    std::fs::write(&file, format!("watch_pr = true\n{}", workflow_toml(&quick()))).unwrap();
+    let config = ConfigDir::at(&d.path());
+    let world = connected(&f, &config);
+    let watches = |flags: &[&str]| {
+        let flags: Vec<&str> = ["--workflow-file", file.as_str()].iter().chain(flags).copied().collect();
+        new_state(&run_args(&flags, &config), "/proj", None, &world).map(|(state, _)| state.watch_pr)
+    };
+    assert!(watches(&["t"]).unwrap());
+    assert!(!watches(&["--no-watch-pr", "t"]).unwrap());
+    // A --no-pr run has no pull request to watch.
+    assert!(!watches(&["--no-pr", "t"]).unwrap());
+    assert!(watches(&["--max-watch-fixes", "1", "t"]).unwrap());
+    let e = watches(&["--no-pr", "--max-watch-fixes", "1", "t"]).unwrap_err();
+    assert_eq!(
+        e.0,
+        "--max-watch-fixes applies only to a run that watches its pull request, and a --no-pr run opens none"
+    );
+    let e = new_state(&run_args(&["--max-watch-fixes", "1", "t"], &config), "/proj", None, &world).unwrap_err();
+    assert!(e.0.contains("give --watch-pr, or a workflow with watch_pr = true"), "{e}");
+}
+
 // -- resumed_state -------------------------------------------------------------------------------------------------
 
 #[test]

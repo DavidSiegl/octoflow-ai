@@ -71,7 +71,8 @@ pub struct RunState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_to_publish: bool,
     /// Whether the run, once its pull request is open, watches it until it is merged and its merge commit's checks
-    /// pass (Workflow::watch), as --watch-pr asks. Only a run with pull_request has it. Saved only when true.
+    /// pass (Workflow::watch), as --watch-pr or the workflow's watch_pr asks (cli::start::watches_pr). Only a run with
+    /// pull_request has it. Saved only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub watch_pr: bool,
     /// Where the watch last found the pull request on its way: None before its first poll found it so, once it ended

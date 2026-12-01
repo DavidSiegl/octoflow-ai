@@ -409,7 +409,8 @@ a line per run.
 
 ## Watching the pull request
 
-A run started with `--watch-pr` (or resumed with it) does not end when its pull request opens. It goes on to phase
+A run started with `--watch-pr`, or of a workflow whose file says `watch_pr = true` and started without
+`--no-watch-pr` (or a run resumed with `--watch-pr`), does not end when its pull request opens. It goes on to phase
 `watch` and looks at the pull request every 60 seconds, keeping its heartbeat, until one of these:
 
 - merged, and every check run and status on the merge commit passed: the run ends done, as any run does, and you are
@@ -424,7 +425,8 @@ A run started with `--watch-pr` (or resumed with it) does not end when its pull 
   merged change is not reverted.
 
 `state.json` keeps where the watch got (`watch`: `checks_pending`, `awaiting_merge`, `merge_building` or `fixing`), which
-`list`, `show` and the app's run record show. A failed or interrupted watch is resumed with `resume`, which looks
+`list`, `show` and the app's run record show, a fix round with what it answers and its number ("fixing failing check
+build (round 1 of 3)"). A failed or interrupted watch is resumed with `resume`, which looks
 again from where the pull request is then; it does not publish again, as that would switch the checkout back to the
 branch you may have moved on from. `resume --no-watch-pr` ends a watching run done. A `gh` that fails is logged and
 asked again at the next look; one missing or logged out, or a pull request URL it cannot be asked about, fails the run,

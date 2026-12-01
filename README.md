@@ -150,20 +150,21 @@ first time when a browser downloaded it, as it does the binary.
   tooltip and the run's detail) and its pull request, which a click opens in your browser. Closed runs are left out
   until "Show closed runs" is checked, and then dimmed. In a window narrower than about 1000 px, the round and role
   show under the progress rather than in columns of their own.
-- **New run:** "New run…" above the overview asks for the task, the workflow (`default` unless you pick another,
-  with its description; "Edit…" under it opens the workflow editor, described under Workflows below, on it, and
-  "New…" on a copy of `default`; the form waits while the editor is open, and then picks the workflow saved, if it
-  loads), an agent and a model for the whole run (the workflow's own unless you pick them), one row per role of the
-  workflow for its own agent and model (each `--role-agent` and `--role-model`, with what an empty
-  one falls back to shown greyed; a role the next workflow you pick also has keeps its row's values), a permission
-  mode for every role (`default`, `acceptEdits`, `plan` or `bypassPermissions`, given as `--permission-mode`;
-  `default` unless you pick another, so every harness asks before it runs a command), and two boxes: "No pull
-  request", off as on the CLI, and "Separate worktree", on, so that runs started side by side do not share the
-  checkout. Start runs `octoflow run` with them in the background, on this computer, its agents its own child
-  processes speaking the [Agent Client Protocol](https://agentclientprotocol.com), and the app then opens the run.
-  The run outlives the app, and its output goes to `run.log` in its run directory. A run that fails before it
-  starts, such as one the checkout already holds, shows that log's last lines in the form. The app does not run pi
-  yet, and refuses opencode under `default` and `acceptEdits`, where it would not ask before it runs a command.
+- **New run:** "New run…" above the overview asks for the task, the workflow (`default` unless you pick another, with
+  its description; "Edit…" under it opens the workflow editor, described under Workflows below, on it, and "New…" on a
+  copy of `default`; the form waits while the editor is open, and then picks the workflow saved, if it loads), an agent
+  and a model for the whole run (the workflow's own unless you pick them), one row per role of the workflow for its own
+  agent and model (each `--role-agent` and `--role-model`, with what an empty one falls back to shown greyed; a role the
+  next workflow you pick also has keeps its row's values), a permission mode for every role (`default`, `acceptEdits`,
+  `plan` or `bypassPermissions`, given as `--permission-mode`; `default` unless you pick another, so every harness asks
+  before it runs a command), and three boxes: "No pull request", off as on the CLI, "Separate worktree", on, so that
+  runs started side by side do not share the checkout, and "Watch the pull request until merged and built" (`--watch-pr`
+  or `--no-watch-pr`), as the workflow's `watch_pr` says until you tick it, and off with No pull request. Start runs
+  `octoflow run` with them in the background, on this computer, its agents its own child processes speaking the [Agent
+  Client Protocol](https://agentclientprotocol.com), and the app then opens the run. The run outlives the app, and its
+  output goes to `run.log` in its run directory. A run that fails before it starts, such as one the checkout already
+  holds, shows that log's last lines in the form. The app does not run pi yet, and refuses opencode under `default` and
+  `acceptEdits`, where it would not ask before it runs a command.
 - **Clean up runs:** "Clean up runs…" above the overview shows what `octoflow close --all` would do to each
   run: the workspace, refs, worktree and branch it would close, delete or keep, the uncommitted changes that would
   go with a failed run's worktree, and why a run that is still running is skipped. "Clean up N runs" closes the
@@ -190,8 +191,10 @@ first time when a browser downloaded it, as it does the binary.
   the run's turns, newest first; above it, the run's pull request as `#N`, which a click opens. Under the map, the files
   in the run's directory written for you, the newest or the one you pick shown, Markdown rendered, updated as they are
   written; the orchestrator's own files (journals, run.log and the like) are listed apart, folded, as plain text. A
-  running run has a Stop button, which stops it as Ctrl-C stops a CLI run, without asking. A run that stopped, failed
-  or lost its orchestrator has a Resume button, which continues each agent's saved session.
+  running run watching its pull request says where the watch is in its status line, such as "fixing failing check
+  build (round 1 of 3)", and counts as running in the overview until the watch ends. A running run has a Stop
+  button, which stops it as Ctrl-C stops a CLI run, without asking. A run that stopped, failed or lost its
+  orchestrator has a Resume button, which continues each agent's saved session.
 - **Agents:** a tab for each role the run has started, showing its agent's conversation: what it says, its thoughts
   (collapsed), its tool calls, and its permission requests, each answered with a button. While the run waits on you
   (the interview, a blocked report's question) the tab has a box for your message. A run the app started in herdr
@@ -365,9 +368,9 @@ project only when given `--cwd`.
 | `--workflow-file FILE` | `run` and `drain`: like `--workflow`, for the workflow file at `FILE`. |
 | `--spec FILE` | `run` only: skip the interview. `FILE` is read on this machine, a relative path from the current directory, not `--cwd`. It becomes the first step's handoff file, and the run starts at the step after it. Without a task, the task is the spec's first line, when that is a level-one heading, or else `FILE`'s name. Needs a workflow whose first step writes the spec, such as `default` or `product-team`. Later steps that wait for you, such as `design`'s direction and acceptance, still do. |
 | `--no-pr` | `run` only: leave the change uncommitted and the workspace open instead of opening a pull request. Works outside git. |
-| `--watch-pr` | `run`, `drain` and `resume`: once the pull request is open, keep the run going, looking at it every minute, until it is merged and its merge commit's checks pass, then end it done. A failing check or a conflict with the base the Builder fixes in a worktree of its own, committing and pushing on top; the run fails past `--max-watch-fixes`, or when the pull request is closed unmerged or the merge commit's checks fail. `resume` watches again from where the pull request is then. Not with `--no-pr`; see [Watching the pull request](docs/design.md#watching-the-pull-request). |
-| `--max-watch-fixes N` | With `--watch-pr`: fix rounds the watch may take before a failing check or a conflict fails the run (default 3); `0` fails it at the first. |
-| `--no-watch-pr` | `resume` only: stop watching the run's pull request; a run in its watch ends done. |
+| `--watch-pr` | `run`, `drain` and `resume`: once the pull request is open, keep the run going, looking at it every minute, until it is merged and its merge commit's checks pass, then end it done. A failing check or a conflict with the base the Builder fixes in a worktree of its own, committing and pushing on top; the run fails past `--max-watch-fixes`, or when the pull request is closed unmerged or the merge commit's checks fail. `resume` watches again from where the pull request is then. A workflow whose file says `watch_pr = true` ([Your own workflows](#your-own-workflows)) watches without it. Not with `--no-pr`; see [Watching the pull request](docs/design.md#watching-the-pull-request). |
+| `--max-watch-fixes N` | For a run that watches its pull request (`--watch-pr`, or its workflow's `watch_pr`): fix rounds the watch may take before a failing check or a conflict fails the run (default 3); `0` fails it at the first. |
+| `--no-watch-pr` | `run` and `drain`: don't watch the pull request though the workflow's `watch_pr` says to. `resume`: stop watching the run's pull request; a run in its watch ends done. |
 | `--worktree` | `run` and `drain`: work in a git worktree of the run's own; see [Worktree runs](#worktree-runs). |
 | `--quality-gate local` | `run`, `drain` and `resume`: after each Builder turn, have the quality gate judge the change: the octoflow-gate release the run's base pins in `ci/gate.pin`, cached in `~/.cache/octoflow/gate/`, run on a checkout of the change, with the project's tests run as you and with no sandbox. `local` is the flag's only value; the Jenkins job names it took before 0.72.0 are refused. |
 | `--no-quality-gate` | `resume` only: turn the run's quality gate off for good. |
@@ -623,6 +626,8 @@ names: more than one when a step that waits on you was asked after another's req
 step `X`, `{X_path}`, `{prev_X_path}` and `{earlier_X_paths}`; write a literal brace as `{{` or `}}`. A placeholder
 is its name alone, with no conversion, format spec, attribute or index. The file is checked when it loads, and a run
 saves its workflow, so editing the file does not change a run already started.
+A top-level `watch_pr = true` has the workflow's runs watch their pull request until it is merged and built, as
+`--watch-pr` does, unless one is started with `--no-watch-pr` or `--no-pr`.
 The desktop app's workflow editor writes these same files, in canonical form: every step written out, with no
 comments and no `use` lines, a `use` step's text taken from the built-in prompts, not your prompt files. It keeps
 `proof_command` and the diff budget `max_files` and `max_lines` ([quality gate](docs/quality-gate.md)) as the file
