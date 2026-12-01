@@ -14,7 +14,7 @@ use crate::harness::{harness, SessionLog};
 use crate::json::ValueExt;
 use crate::paths::file_name;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 mod process;
 mod saved_runs;
@@ -224,8 +224,8 @@ pub enum WatchedPr {
     /// Open. conflicting: Some once GitHub found that it does not merge cleanly into its base, with the files that
     /// conflict as git merge-tree finds them from origin's branches, sorted; empty when they cannot be told (a git
     /// older than 2.38, or origin's branches merging cleanly now). None while it merges cleanly or GitHub has not
-    /// worked that out yet. checks: those of its head commit.
-    Open { conflicting: Option<Vec<String>>, checks: Vec<Check> },
+    /// worked that out yet. head: its head commit (full id), which checks are those of.
+    Open { head: String, conflicting: Option<Vec<String>>, checks: Vec<Check> },
     /// Merged as commit (its full id), at merged_at, in seconds since the epoch. checks: those of commit, empty
     /// while none has reported on it yet.
     Merged { commit: String, merged_at: i64, checks: Vec<Check> },
@@ -241,6 +241,20 @@ pub struct Check {
     pub outcome: CheckOutcome,
     /// The page that says more of it; None when GitHub gives none.
     pub url: Option<String>,
+}
+
+/// A check of a pull request's head that failed, with what GitHub says of why (Host::failed_checks).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedCheck {
+    /// The check run's name, or the status's context.
+    pub name: String,
+    /// The page that says more of it; None when GitHub gives none.
+    pub url: Option<String>,
+    /// What the CI that set a status said of it; None for a check run, and for a status that says nothing.
+    pub description: Option<String>,
+    /// For a GitHub Actions job: the end of its failed steps' log, at most FAILED_LOG_LINES lines, or, where gh could
+    /// not give it, why. None for a check of any other CI, which has no log GitHub can give.
+    pub log: Option<String>,
 }
 
 /// Where a check stands. A check run that completed as SUCCESS, NEUTRAL or SKIPPED, and a status of SUCCESS, passed;
@@ -541,24 +555,99 @@ pub trait Host {
     /// and the working tree as they were. Errors: the fetch fails, or the merge fails without a conflict.
     fn merge_upstream(&self, cwd: &str, branch: &str) -> Result<Vec<String>, OrchestratorError> {
         let upstream = self.fetch(cwd, branch)?;
-        if git_test(self, cwd, &["merge-base", "--is-ancestor", &upstream, "HEAD"])? {
+        let conflicts = self.start_merge(cwd, &upstream)?;
+        if !conflicts.is_empty() {
+            self.abort_merge(cwd)?;
+        }
+        Ok(conflicts)
+    }
+
+    /// Merge upstream, a commit or ref, into HEAD with a merge commit, and return the files that conflict. Nothing is
+    /// merged when HEAD already holds it. A conflicting merge is left in progress, its conflicting files holding git's
+    /// markers, for whoever resolves them to commit, or for abort_merge; a merge already in progress, as an earlier
+    /// call left it, is taken as this one, and its files not yet resolved (staged) returned. Errors: the merge fails
+    /// without a conflict, which leaves HEAD and the working tree as they were.
+    fn start_merge(&self, cwd: &str, upstream: &str) -> Result<Vec<String>, OrchestratorError> {
+        let unmerged = || Ok(nul_separated(&git_diff(self, cwd, &["--name-only", "-z", "--diff-filter=U"])?));
+        if self.merging(cwd)? {
+            return unmerged();
+        }
+        if git_test(self, cwd, &["merge-base", "--is-ancestor", upstream, "HEAD"])? {
             return Ok(vec![]);
         }
-        let merge = self.git_run(cwd, &["merge", "--no-edit", "--quiet", &upstream], DEFAULT_TIMEOUT)?;
+        let merge = self.git_run(cwd, &["merge", "--no-edit", "--quiet", upstream], DEFAULT_TIMEOUT)?;
         if merge.status == 0 {
             return Ok(vec![]);
         }
-        let conflicts = nul_separated(&git_diff(self, cwd, &["--name-only", "-z", "--diff-filter=U"])?);
-        self.abort_merge(cwd)?;
+        let conflicts = unmerged()?;
         if conflicts.is_empty() {
+            self.abort_merge(cwd)?;
             return Err(OrchestratorError(format!("git merge {upstream} failed in {cwd}: {}", merge.stderr.trim())));
         }
         Ok(conflicts)
     }
 
+    /// Whether a merge is in progress in cwd: one that conflicted, neither committed nor aborted yet.
+    fn merging(&self, cwd: &str) -> Result<bool, OrchestratorError> {
+        git_test(self, cwd, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+    }
+
+    /// The files staged in cwd's index that hold conflict markers none of sides has, as a merge's resolution that
+    /// missed some leaves, sorted: lines `git diff --check` flags against every one of sides (renames followed), in
+    /// a file where at least one of them opens or closes a conflict (`<<<<<<<` or `>>>>>>>`, or longer, as a
+    /// `conflict-marker-size` attribute makes them). A marker-like line one of sides has at that place, and a file
+    /// whose only such lines are rows of `=`, as a document's heading underline, are not ones. sides are commits the
+    /// staged tree may take lines from, as a merge's sides; empty when sides is. Errors: git cannot be run, or a `git
+    /// diff --check` or `git grep` fails, as for a commit this clone lacks.
+    fn staged_conflict_markers(&self, cwd: &str, sides: &[&str]) -> Result<Vec<String>, OrchestratorError> {
+        // (file, line) of each line git diff --check flags against one side; it exits non-zero when it flags anything.
+        let flagged = |side: &str| -> Result<BTreeSet<(String, String)>, OrchestratorError> {
+            let args =
+                ["-c", "core.quotePath=false", "diff", "--no-relative", "--cached", "--find-renames", "--check", side];
+            let diff = self.git_run(cwd, &args, DEFAULT_TIMEOUT)?;
+            if diff.status != 0 && diff.stdout.is_empty() {
+                return Err(OrchestratorError(format!(
+                    "git diff --check {side} failed in {cwd}: {}",
+                    diff.stderr.trim()
+                )));
+            }
+            let marked = diff.stdout.lines().filter_map(|l| l.strip_suffix(": leftover conflict marker"));
+            Ok(marked.filter_map(|l| l.rsplit_once(':')).map(|(path, n)| (path.to_string(), n.to_string())).collect())
+        };
+        let Some((first, rest)) = sides.split_first() else { return Ok(vec![]) };
+        let mut marked = flagged(first)?;
+        for side in rest {
+            let flagged = flagged(side)?;
+            marked.retain(|line| flagged.contains(line));
+        }
+        if marked.is_empty() {
+            return Ok(vec![]);
+        }
+        // The staged lines that open or close a conflict, each as file NUL line NUL text; git grep exits 1 for none.
+        let args = ["-c", "core.quotePath=false", "grep", "--cached", "--full-name", "-n", "-z", "-I", "-E"];
+        let grep = self.git_run(cwd, &[&args[..], &["^(<{7,}|>{7,})([[:space:]]|$)"]].concat(), DEFAULT_TIMEOUT)?;
+        if grep.status > 1 {
+            return Err(OrchestratorError(format!(
+                "git grep for conflict markers failed in {cwd}: {}",
+                grep.stderr.trim()
+            )));
+        }
+        let ends: BTreeSet<(String, String)> = grep
+            .stdout
+            .lines()
+            .filter_map(|l| {
+                let mut fields = l.splitn(3, '\0');
+                Some((fields.next()?.to_string(), fields.next()?.to_string()))
+            })
+            .collect();
+        let files: BTreeSet<String> =
+            marked.into_iter().filter(|line| ends.contains(line)).map(|(path, _)| path).collect();
+        Ok(files.into_iter().collect())
+    }
+
     /// Abort a merge in progress, if there is one; true when there was.
     fn abort_merge(&self, cwd: &str) -> Result<bool, OrchestratorError> {
-        if !git_test(self, cwd, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])? {
+        if !self.merging(cwd)? {
             return Ok(false);
         }
         self.git(cwd, &["merge", "--abort"])?;
@@ -877,6 +966,27 @@ pub trait Host {
         self.git(cwd, &["worktree", "add", "--detach", path, commit]).map(drop)
     }
 
+    /// Check branch out in a new worktree of cwd's repository at path, the local branch first brought to origin's:
+    /// fetched, then made there when there is no local branch, or moved there when the local one is behind it; a local
+    /// branch with commits origin's lacks is kept as it is. Errors: the fetch fails; the local branch and origin's
+    /// have diverged; git refuses the worktree, as for a path already taken or a branch checked out elsewhere.
+    fn add_branch_worktree(&self, cwd: &str, path: &str, branch: &str) -> Result<(), OrchestratorError> {
+        let upstream = self.fetch(cwd, branch)?;
+        if let Some(local) = self.branch_commit(cwd, branch)? {
+            if !git_test(self, cwd, &["merge-base", "--is-ancestor", &upstream, &local])? {
+                if !git_test(self, cwd, &["merge-base", "--is-ancestor", &local, &upstream])? {
+                    return Err(OrchestratorError(format!(
+                        "{branch} and {upstream} have diverged in {cwd}; reconcile them first"
+                    )));
+                }
+                self.git(cwd, &["branch", "--quiet", "--force", branch, &upstream])?;
+            }
+        } else {
+            self.git(cwd, &["branch", "--quiet", branch, &upstream])?;
+        }
+        self.git(cwd, &["worktree", "add", "--quiet", path, branch]).map(drop)
+    }
+
     /// Whether cwd's repository has a remote named origin: git names its URL. Any exit of git's but 0 counts as
     /// none, as outside a repository. Errors: git cannot be run, or runs out of time (run's).
     fn has_origin(&self, cwd: &str) -> Result<bool, OrchestratorError> {
@@ -1016,7 +1126,7 @@ pub trait Host {
     /// request's on a GitHub host (https://HOST/OWNER/REPO/pull/N); GhError::Failed when it fails otherwise or prints
     /// what is not that, or a fetch or git merge-tree fails.
     fn watched_pr(&self, cwd: &str, url: &str) -> Result<WatchedPr, GhError> {
-        let fields = "state,mergeable,statusCheckRollup,mergeCommit,mergedAt,baseRefName,headRefName";
+        let fields = "state,mergeable,statusCheckRollup,mergeCommit,mergedAt,baseRefName,headRefName,headRefOid";
         let (pr, out) = pr_view(self, cwd, url, fields)?;
         let (mut watched, branches) = pr_fields(url, &out, read_watched_pr(&pr))?;
         match (&mut watched, branches) {
@@ -1027,6 +1137,42 @@ pub trait Host {
             _ => {}
         }
         Ok(watched)
+    }
+
+    /// The checks of head, a commit of the pull request at url, that failed, in the order GitHub lists them, each
+    /// with what GitHub says of why (FailedCheck): one gh api graphql query, as for a merge commit's checks, and for
+    /// each GitHub Actions job, a check whose URL is https://HOST/OWNER/REPO/actions/runs/RUN/job/JOB, a `gh run view
+    /// --log-failed` of that job. A log gh fails to give does not fail the call: its FailedCheck says why instead.
+    /// Errors: as the query's, GhError::Unusable for a url that is not https://HOST/OWNER/REPO/pull/N.
+    fn failed_checks(&self, cwd: &str, url: &str, head: &str) -> Result<Vec<FailedCheck>, GhError> {
+        let nodes = rollup_nodes(self, cwd, url, head, "its head")?;
+        let mut failed = vec![];
+        for node in nodes {
+            // Only a StatusContext has a description; the query asks a CheckRun for none.
+            let description = || -> Result<Option<String>, String> {
+                match subscript(&node, "__typename")?.as_str() {
+                    Some("StatusContext") => Ok(optional_text(&node, "description")?.map(String::from)),
+                    _ => Ok(None),
+                }
+            };
+            let parsed = check(&node).and_then(|c| Ok((c, description()?)));
+            let (check, description) = parsed.map_err(|why| {
+                GhError::Failed(OrchestratorError(format!("gh api graphql for the checks of {head} printed {why}")))
+            })?;
+            if check.outcome != CheckOutcome::Failed {
+                continue;
+            }
+            let log = check.url.as_deref().and_then(actions_job).map(|(repo, run, job)| {
+                let args = ["run", "view", run, "--job", job, "--log-failed", "--repo", &repo];
+                match self.gh_run(cwd, &args).and_then(|proc| checked(self, &[&["gh"][..], &args].concat(), proc)) {
+                    Ok(out) => log_tail(&out),
+                    Err(e) => format!("(gh could not give the log: {e})"),
+                }
+            });
+            let description = description.filter(|said| !said.is_empty());
+            failed.push(FailedCheck { name: check.name, url: check.url, description, log });
+        }
+        Ok(failed)
     }
 
     /// Make body the description of the pull request at url, with gh.
@@ -1576,23 +1722,44 @@ fn conflicting_files<H: Host + ?Sized>(host: &H, cwd: &str, base: &str, head: &s
     }
 }
 
-/// The GraphQL query commit_checks sends: the check runs and statuses of commit $oid of $owner/$repo, each node in
-/// the shape gh pr view gives a pull request's statusCheckRollup, so that checks reads both. The first 100 only, as
-/// GitHub pages the rest; a merge commit with more is judged by those.
+/// How many lines of a failed GitHub Actions job's log FailedCheck::log keeps, from its end.
+pub const FAILED_LOG_LINES: usize = 200;
+
+/// The GraphQL query rollup_nodes sends: the check runs and statuses of commit $oid of $owner/$repo, each node in
+/// the shape gh pr view gives a pull request's statusCheckRollup, so that check reads both, with a status's
+/// description, which gh pr view leaves out. The first 100 only, as GitHub pages the rest; a commit with more is
+/// judged by those.
 const COMMIT_CHECKS_QUERY: &str = "query($owner: String!, $repo: String!, $oid: GitObjectID!) { \
      repository(owner: $owner, name: $repo) { object(oid: $oid) { ... on Commit { statusCheckRollup { \
      contexts(first: 100) { nodes { __typename \
      ... on CheckRun { name status conclusion detailsUrl } \
-     ... on StatusContext { context state targetUrl } } } } } } } }";
+     ... on StatusContext { context state targetUrl description } } } } } } } }";
 
 /// The check runs and statuses on commit, the merge commit of the pull request at url, as GitHub's GraphQL API gives
-/// them through gh; empty while none has reported. Errors: as gh_json's, GhError::Unusable for a url that is not
-/// https://HOST/OWNER/REPO/pull/N, and GhError::Failed for a reply that is not the commit's checks.
+/// them through gh; empty while none has reported. Errors: as rollup_nodes', and GhError::Failed for a node that is not
+/// a check.
 fn commit_checks<H: Host + ?Sized>(host: &H, cwd: &str, url: &str, commit: &str) -> Result<Vec<Check>, GhError> {
+    let nodes = rollup_nodes(host, cwd, url, commit, "its merge commit")?;
+    nodes.iter().map(check).collect::<Result<_, _>>().map_err(|why| {
+        GhError::Failed(OrchestratorError(format!("gh api graphql for the checks of {commit} printed {why}")))
+    })
+}
+
+/// The nodes of commit's statusCheckRollup, a commit of the pull request at url, named to the human as whose says
+/// ("its merge commit"), from one COMMIT_CHECKS_QUERY through gh; empty while no check has reported on it. Each is a
+/// CheckRun or a StatusContext as check reads them, unchecked. Errors: as gh_json's, GhError::Unusable for a url that
+/// is not https://HOST/OWNER/REPO/pull/N, and GhError::Failed for a reply that is not the commit's checks.
+fn rollup_nodes<H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    url: &str,
+    commit: &str,
+    whose: &str,
+) -> Result<Vec<Value>, GhError> {
     let Some((gh_host, owner, repo)) = pr_repo(url) else {
         return Err(GhError::Unusable(OrchestratorError(format!(
-            "{url} is not a pull request's URL, https://HOST/OWNER/REPO/pull/N, so the checks of its merge commit \
-             cannot be asked for"
+            "{url} is not a pull request's URL, https://HOST/OWNER/REPO/pull/N, so the checks of {whose} cannot be \
+             asked for"
         ))));
     };
     let (query, owner, repo, oid) = (
@@ -1608,10 +1775,41 @@ fn commit_checks<H: Host + ?Sized>(host: &H, cwd: &str, url: &str, commit: &str)
         let object = subscript(subscript(subscript(&reply, "data")?, "repository")?, "object")?;
         match subscript(object, "statusCheckRollup")? {
             Value::Null => Ok(vec![]),
-            rollup => checks(subscript(subscript(rollup, "contexts")?, "nodes")?),
+            rollup => match subscript(subscript(rollup, "contexts")?, "nodes")? {
+                Value::Array(nodes) => Ok(nodes.clone()),
+                other => Err(format!("{} where an array of checks belongs", other.kind())),
+            },
         }
     })();
     parsed.map_err(|why| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim()))))
+}
+
+/// The repository, as HOST/OWNER/REPO, and the run and job ids of a GitHub Actions job's page at url,
+/// https://HOST/OWNER/REPO/actions/runs/RUN/job/JOB; None for a URL of another shape.
+fn actions_job(url: &str) -> Option<(String, &str, &str)> {
+    let parts: Vec<&str> = url.strip_prefix("https://")?.split(['?', '#']).next()?.split('/').collect();
+    let number = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
+    match parts[..] {
+        [gh_host, owner, repo, "actions", "runs", run, "job", job]
+            if [gh_host, owner, repo].iter().all(|part| !part.is_empty()) && number(run) && number(job) =>
+        {
+            Some((format!("{gh_host}/{owner}/{repo}"), run, job))
+        }
+        _ => None,
+    }
+}
+
+/// The end of log, a job's failed steps' log: its last FAILED_LOG_LINES lines, with a first line saying how many
+/// were cut when there were more.
+fn log_tail(log: &str) -> String {
+    let lines: Vec<&str> = log.trim_end().lines().collect();
+    let cut = lines.len().saturating_sub(FAILED_LOG_LINES);
+    let tail = lines[cut..].join("\n");
+    if cut == 0 {
+        tail
+    } else {
+        format!("({cut} earlier lines left out)\n{tail}")
+    }
 }
 
 /// The GitHub host, owner and repository of the pull request at url, https://HOST/OWNER/REPO/pull/N; None for a url
@@ -1684,8 +1882,8 @@ type BaseAndHead<'a> = (&'a str, &'a str);
 
 /// A watched pull request as gh pr view's fields pr give it (Host::watched_pr), without what is read apart: a merged
 /// one's checks are left empty, for its merge commit's, and a conflicting one's files empty, with its base and head
-/// branches given beside it for them. None for a state, or a mergeable, it does not know; an error names a field that
-/// does not read.
+/// branches given beside it for them. None for a state, or a mergeable, it does not know, or an open one's headRefOid
+/// that is no commit id; an error names a field that does not read.
 fn read_watched_pr(pr: &Value) -> Result<Option<(WatchedPr, Option<BaseAndHead<'_>>)>, String> {
     let Some(state) = subscript(pr, "state")?.as_str() else { return Ok(None) };
     match state {
@@ -1693,12 +1891,16 @@ fn read_watched_pr(pr: &Value) -> Result<Option<(WatchedPr, Option<BaseAndHead<'
             let mergeable = subscript(pr, "mergeable")?.as_str();
             let known = ["MERGEABLE", "CONFLICTING", "UNKNOWN"];
             let Some(mergeable) = mergeable.filter(|m| known.contains(m)) else { return Ok(None) };
+            let Some(head) = subscript(pr, "headRefOid")?.as_str().filter(|c| is_commit_id(c)) else {
+                return Ok(None);
+            };
+            let head = head.to_string();
             let checks = checks(subscript(pr, "statusCheckRollup")?)?;
             if mergeable != "CONFLICTING" {
-                return Ok(Some((WatchedPr::Open { conflicting: None, checks }, None)));
+                return Ok(Some((WatchedPr::Open { head, conflicting: None, checks }, None)));
             }
             let branches = (branch_name(pr, "baseRefName")?, branch_name(pr, "headRefName")?);
-            Ok(Some((WatchedPr::Open { conflicting: Some(vec![]), checks }, Some(branches))))
+            Ok(Some((WatchedPr::Open { head, conflicting: Some(vec![]), checks }, Some(branches))))
         }
         "MERGED" => {
             let commit = subscript(subscript(pr, "mergeCommit")?, "oid")?;

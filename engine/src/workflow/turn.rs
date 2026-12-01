@@ -11,6 +11,7 @@ use crate::handoff::{parse_blocked, parse_verdict};
 use crate::harness::harness;
 use crate::json::Object;
 use crate::paths::{file_name, split_extension};
+use crate::pipeline::QUALITY;
 use crate::prompts::Prompt;
 use crate::state::{AgentRecord, AgentStart, Blocked, RunState, TurnRecord};
 use crate::timestamp::iso_utc;
@@ -568,14 +569,15 @@ impl Workflow<'_> {
         )))
     }
 
-    /// An open record of the current phase's turn that writes file: the current step's, or with no step of the phase,
-    /// a quality analysis, which runs no agent. started is None when the turn's start is not known.
+    /// An open record of the current phase's turn that the role takes, writing file: a step's, a fix round's in phase
+    /// watch, or a quality analysis (role QUALITY), which runs no agent. started is None when the turn's start is not
+    /// known.
     pub(super) fn turn_record(&self, role: &str, file: &str, started: Option<i64>) -> TurnRecord {
         let s = &self.state;
         let step = self.pipeline.step(&s.phase);
-        let (harness, model, unoffered_model, session) = match step {
-            None => (None, None, None, None),
-            Some(_) => {
+        let (harness, model, unoffered_model, session) = match role {
+            QUALITY => (None, None, None, None),
+            _ => {
                 let agent = s.agents.get(role);
                 let ran = s.model_ran_on(role);
                 let (model, unoffered) = (ran.model.map(String::from), ran.unoffered.map(String::from));

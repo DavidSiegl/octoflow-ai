@@ -1109,8 +1109,9 @@ impl<'a> Workflow<'a> {
             if self.state.pull_request {
                 self.switch_to_branch()?;
             }
-            // Only here, before the first editing step and after the base branch was fast-forwarded: every later
-            // step, resumed or not, diffs against this base, even if the human commits the Builder's work meanwhile.
+            // Here, before the first editing step and after the base branch was fast-forwarded: every later step,
+            // resumed or not, diffs against this base, even if the human commits the Builder's work meanwhile. Only a
+            // watch's fix round moves it later (watch.rs, fix_round).
             self.state.base = self.host.git_head(self.state.work_dir())?;
             n = 1;
         }
@@ -1214,8 +1215,10 @@ impl<'a> Workflow<'a> {
             let quality = self.gate_evidence(self.state.round)?;
             self.commit_change(&wd, &title, &quality)?;
             let leaks = self.state.leaks_path("publish");
+            let base = self.state.base.clone();
+            let base = base.ok_or_else(|| OrchestratorError("a publish before the run has a base".into()))?;
             // Scanned before the merge too, so that rewriting the run's commits never has to undo a merge.
-            self.rewrite_on_leak(|host, base, branch| {
+            self.rewrite_on_leak(&base, |host, base, branch| {
                 host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished, &leaks)
             })?;
             // The base moved on while the run built and reviewed. A conflict is left to the human: the branch is
@@ -1230,7 +1233,7 @@ impl<'a> Workflow<'a> {
                     s.conflicts.join(", ")
                 ));
             }
-            self.rewrite_on_leak(|host, base, branch| host.push_branch(&wd, branch, base, &leaks))?;
+            self.rewrite_on_leak(&base, |host, base, branch| host.push_branch(&wd, branch, base, &leaks))?;
             let report = self.last_text(pipeline.last_edit(), self.state.round)?;
             let n = self.state.round;
             let reviews: Vec<(String, String)> =
@@ -1345,25 +1348,37 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
-    /// push(host, base, branch), a scan of the run's branch, or its push, at publish. A secret found becomes the
-    /// error that ends the run, still in phase publish: the commit holding the secret is already on the local branch,
-    /// so fixing the working tree is not enough, and the error says how to rewrite it before a resume.
+    /// push(host, base, branch), a scan of the run's branch, or its push, of the commits it has beyond base: at
+    /// publish the run's base, in a fix round of the watch the head the round started from. A secret found becomes
+    /// the error that ends the run, still in its phase: the commit holding the secret is already on the local branch,
+    /// so fixing the working tree is not enough, and the error says how to rewrite it before a resume, which for a
+    /// fix round is an amend of its one commit.
     fn rewrite_on_leak(
         &self,
+        base: &str,
         push: impl FnOnce(&dyn Host, &str, &str) -> Result<(), PushError>,
     ) -> Result<(), OrchestratorError> {
         let s = &self.state;
-        let (Some(base), Some(branch)) = (&s.base, &s.branch) else {
-            return Err(OrchestratorError("a publish before the run has a base and a branch".into()));
+        let Some(branch) = &s.branch else {
+            return Err(OrchestratorError(format!("a push in phase {} before the run has a branch", s.phase)));
         };
         match push(self.host, base, branch) {
             Ok(()) => Ok(()),
             Err(PushError::Failed(e)) => Err(e),
+            // A fix round makes one commit on base, for a conflict a merge, which a reset would undo, so that the
+            // resume would merge again onto the staged resolution; amending it keeps the merge.
+            Err(PushError::Leaks(e)) if s.phase == WATCH => Err(OrchestratorError(format!(
+                "{e}\nThat commit is on {branch} in {} and not on {REMOTE}. Remove the secret from the files there, \
+                 amend the fix round's commit with `git commit --amend --all --no-edit`, and resume the run: it stays \
+                 in phase {WATCH} and pushes again.",
+                s.work_dir()
+            ))),
             Err(PushError::Leaks(e)) => Err(OrchestratorError(format!(
                 "{e}\nThose commits are on {branch} in {} and not on {REMOTE}. Rewrite them without the secret, for \
                  example with `git reset --soft {base}` there, remove it from the files, and resume the run: it stays \
-                 in phase {PUBLISH} and commits again.",
-                s.work_dir()
+                 in phase {} and commits again.",
+                s.work_dir(),
+                s.phase
             ))),
         }
     }

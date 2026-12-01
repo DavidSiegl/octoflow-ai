@@ -415,14 +415,15 @@ A run started with `--watch-pr` (or resumed with it) does not end when its pull 
 - merged, and every check run and status on the merge commit passed: the run ends done, as any run does, and you are
   told. A merge commit no check reports on within 10 minutes of the merge is taken to have none, as in a repository
   that builds only pull requests;
-- a check of the pull request failed, or it conflicts with its base: the run fails naming the check and its URL, or
-  the base to merge and the files that conflict. GitHub does not list those, and publishing removed the run's
-  worktree, so the watch fetches the base and head branches into your checkout and asks `git merge-tree`, which leaves
-  the working tree alone; with a git older than 2.38 it names the base only;
+- a check of the pull request failed, or it conflicts with its base: the Builder fixes it in a fix round (below), up
+  to `--max-watch-fixes` times (default 3); past that the run fails naming the check and its URL, or the base to
+  merge and the files that conflict, and the causes of the rounds taken. GitHub does not list the files, so the watch
+  fetches the base and head branches into your checkout and asks `git merge-tree`, which leaves the working tree
+  alone; with a git older than 2.38 it names the base only;
 - closed without being merged, or a check of the merge commit failed: the run fails saying which, with the URL. A
   merged change is not reverted.
 
-`state.json` keeps where the watch got (`watch`: `checks_pending`, `awaiting_merge` or `merge_building`), which
+`state.json` keeps where the watch got (`watch`: `checks_pending`, `awaiting_merge`, `merge_building` or `fixing`), which
 `list`, `show` and the app's run record show. A failed or interrupted watch is resumed with `resume`, which looks
 again from where the pull request is then; it does not publish again, as that would switch the checkout back to the
 branch you may have moved on from. `resume --no-watch-pr` ends a watching run done. A `gh` that fails is logged and
@@ -439,8 +440,42 @@ come, into the layer that only reads. The merge commit's checks come from one Gr
 shape of `gh pr view`'s `statusCheckRollup`, so one parser reads the pull request's checks and the merge commit's,
 where the REST API would take two calls in two shapes.
 
-A watch holds no working tree, so a run in phase `watch` does not stop another run from starting in the same
-checkout.
+**Fix rounds.** A fix round works in a git worktree of the run's branch, checked out at `origin`'s: the run's own
+worktree, or for a run in the project's checkout `.octoflow-ai/worktrees/<key>`, which becomes the run's worktree from
+then on. The human's checkout is never touched, so a run in phase `watch` still does not stop another run from
+starting there; the alternative, counting a watching run as live in its checkout while it may still fix, would hold
+the checkout for as long as a review takes. The run's agents are closed and opened again in the tree, and closed at
+the end of the round.
+
+For failed checks, the last editing step's role gets `CI_FIX_PROMPT` and `watch-fix-<k>-checks.md`, which lists each
+failed check with its URL, its CI's description and, for a GitHub Actions job, the end of `gh run view --log-failed`;
+another CI's log GitHub does not have, and the file says so. A round ends with no turn when GitHub no longer lists a
+failed check of its head, as after a check was run again. For a conflict, the watch fetches the base, merges it in, and
+the role gets `CONFLICT_FIX_PROMPT` with the files to resolve; a merge that conflicts in nothing takes no turn. The
+quality gate judges the change and not what main brought in: a conflict round moves the run's base to the base branch's
+commit it merges, and with the gate a checks round moves it to the merge-base of the branch and the base branch, which
+publish may have merged in. With the gate, the round's result is judged as further quality rounds of the run's last
+round and answered with `QUALITY_FIX_PROMPT`, up to `--max-quality-rounds`, as in the steps. Then what changed is
+committed on top, scanned for secrets from the head the round started from, and pushed, never forced. Before the commit,
+the round checks what its turns left, as a role may break its prompt's rules: a tree no longer on the run's branch, or
+files staged for the push holding conflict markers stops the run in phase `watch` for the human to put right. A
+marker line is one that none of the commits the round could take it from has at that place: the round's head, the
+base's commit, a merge in progress's other side, and what each merge the round committed brought in, its parents but
+the first, which is the round's own. A secret found stops it there too, the error saying to amend the round's one
+commit, as a reset, publish's advice, would undo a conflict round's merge. The fix turns are the run's turns, in its
+summary and metrics.
+
+`state.json` records each round as it starts (`watch_fixes`: the head it answers, its cause, and once it ends how: the
+commit it pushed, changed nothing, or dropped), so a resume finishes a round under way while the pull request is still
+open at that head, each part taken again only if not done yet: its files not written, its merge not made or not
+committed. A pull request merged, closed or pushed to since drops the round: its worktree is removed, never forced, and
+the run's branch moved back to the head the round answered, so a commit it never pushed cannot leave the branch diverged
+from `origin`'s. A worktree holding changes stays, since it may hold a resolution the human was sent to finish; a later
+round resets a clean tree left at another commit to the head it answers, and stops for the human at one with changes. A
+head a round already answered is not answered twice: the watch waits for the checks of the pushed head, and a round that
+changed nothing fails the run at the next look that still finds the failure. A dropped round answered nothing, so a head
+that fails again gets a round of its own. Every round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails
+the run at the first failure, as a watch did before it had fix rounds.
 
 ## Draining specs
 

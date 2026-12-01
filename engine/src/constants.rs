@@ -95,6 +95,8 @@ pub const NO_QUESTION: &str = "(no question given)";
 
 /// The quality gate. Requests time out below STALE_SECONDS, so a hung one cannot make a live run look stale.
 pub const DEFAULT_MAX_QUALITY_ROUNDS: u32 = 3;
+/// Fix rounds a watched pull request may take (--max-watch-fixes) when none is given.
+pub const DEFAULT_MAX_WATCH_FIXES: u32 = 3;
 /// A workflow's max_files and max_lines when it sets none (Pipeline).
 pub const DEFAULT_MAX_FILES: i64 = 15;
 pub const DEFAULT_MAX_LINES: i64 = 600;

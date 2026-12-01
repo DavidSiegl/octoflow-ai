@@ -369,14 +369,14 @@ fn read_failure_raises() {
 
 /// A gh on PATH that writes its arguments, its working directory and its input beside itself, and prints what the
 /// file `prints-SUBCOMMAND` there holds (SUBCOMMAND its first argument, as `prints-api`), or with none the file
-/// `prints`, exiting with the status the file `status` holds.
+/// `prints`, exiting with the status the file `status-SUBCOMMAND` holds, or with none the file `status`.
 fn fake_gh(bin: &str) {
     tool(
         bin,
         "gh",
         "#!/bin/sh\nd=$(dirname \"$0\")\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done > \"$d/gh-argv\"\n\
          pwd > \"$d/gh-cwd\"\ncat > \"$d/gh-input\"\ncat \"$d/prints-$1\" 2>/dev/null || cat \"$d/prints\" 2>/dev/null\n\
-         cat \"$d/says\" >&2 2>/dev/null\nexit $(cat \"$d/status\" 2>/dev/null || echo 0)\n",
+         cat \"$d/says\" >&2 2>/dev/null\nexit $(cat \"$d/status-$1\" 2>/dev/null || cat \"$d/status\" 2>/dev/null || echo 0)\n",
     );
 }
 
@@ -1422,6 +1422,14 @@ fn check(name: &str, outcome: CheckOutcome, url: Option<&str>) -> Check {
     Check { name: name.into(), outcome, url: url.map(String::from) }
 }
 
+/// The head commit of the open pull request open_pr prints.
+const HEAD: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+/// What gh pr view prints of an open pull request whose head is HEAD, with fields, JSON object members, after.
+fn open_pr(fields: &str) -> String {
+    format!("{{\"state\": \"OPEN\", \"headRefOid\": \"{HEAD}\", {fields}}}")
+}
+
 #[test]
 fn watched_open_pr() {
     use CheckOutcome::{Failed, Passed, Pending};
@@ -1439,8 +1447,7 @@ fn watched_open_pr() {
         status_context("broken", "ERROR", "null"),
         status_context("red", "FAILURE", "null"),
     ];
-    let pr =
-        format!("{{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": [{}]}}", nodes.join(", "));
+    let pr = open_pr(&format!("\"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": [{}]", nodes.join(", ")));
     let (host, bin) = gh_host(&pr, "", 0);
     let watched = host.watched_pr("/", URL).unwrap();
     let checks = vec![
@@ -1457,17 +1464,93 @@ fn watched_open_pr() {
         check("broken", Failed, None),
         check("red", Failed, None),
     ];
-    assert_eq!(watched, WatchedPr::Open { conflicting: None, checks });
+    assert_eq!(watched, WatchedPr::Open { head: HEAD.into(), conflicting: None, checks });
     assert_eq!(
         gh_argv(&bin.path()),
-        ["pr", "view", URL, "--json", "state,mergeable,statusCheckRollup,mergeCommit,mergedAt,baseRefName,headRefName"]
+        [
+            "pr",
+            "view",
+            URL,
+            "--json",
+            "state,mergeable,statusCheckRollup,mergeCommit,mergedAt,baseRefName,headRefName,headRefOid"
+        ]
     );
     // GitHub not having worked out whether it merges is not a conflict.
-    let pr = "{\"state\": \"OPEN\", \"mergeable\": \"UNKNOWN\", \"statusCheckRollup\": []}";
-    let (host, _bin) = gh_host(pr, "", 0);
-    assert_eq!(host.watched_pr("/", URL).unwrap(), WatchedPr::Open { conflicting: None, checks: vec![] });
+    let pr = open_pr("\"mergeable\": \"UNKNOWN\", \"statusCheckRollup\": []");
+    let (host, _bin) = gh_host(&pr, "", 0);
+    let unknown = host.watched_pr("/", URL).unwrap();
+    assert_eq!(unknown, WatchedPr::Open { head: HEAD.into(), conflicting: None, checks: vec![] });
     let (host, _bin) = gh_host("{\"state\": \"CLOSED\"}", "", 0);
     assert_eq!(host.watched_pr("/", URL).unwrap(), WatchedPr::Closed);
+}
+
+#[test]
+fn failed_checks_give_a_status_s_description_and_an_actions_job_s_log() {
+    let head = "d".repeat(40);
+    let job = "https://github.com/o/r/actions/runs/11/job/22";
+    let nodes = [
+        check_run("lint", "COMPLETED", "SUCCESS"),
+        check_run("jenkins", "COMPLETED", "FAILURE"),
+        format!(
+            "{{\"__typename\": \"CheckRun\", \"name\": \"test\", \"status\": \"COMPLETED\", \"conclusion\": \
+             \"FAILURE\", \"detailsUrl\": \"{job}\"}}"
+        ),
+        "{\"__typename\": \"StatusContext\", \"context\": \"sonar\", \"state\": \"FAILURE\", \"targetUrl\": null, \
+         \"description\": \"Quality gate failed\"}"
+            .to_string(),
+    ];
+    let (host, bin) = gh_host("", "", 0);
+    put(&bin.join("prints-api"), &commit_reply(Some(&nodes)));
+    let log: Vec<String> = (1..=FAILED_LOG_LINES + 5).map(|i| format!("line {i}")).collect();
+    put(&bin.join("prints-run"), &log.join("\n"));
+    let failed = host.failed_checks("/", URL, &head).unwrap();
+    let tail = format!("(5 earlier lines left out)\n{}", log[5..].join("\n"));
+    assert_eq!(
+        failed,
+        [
+            FailedCheck {
+                name: "jenkins".into(),
+                url: Some("https://ci/jenkins".into()),
+                description: None,
+                log: None
+            },
+            FailedCheck { name: "test".into(), url: Some(job.into()), description: None, log: Some(tail) },
+            FailedCheck { name: "sonar".into(), url: None, description: Some("Quality gate failed".into()), log: None },
+        ]
+    );
+    // The last gh call was the job's log.
+    assert_eq!(gh_argv(&bin.path()), ["run", "view", "11", "--job", "22", "--log-failed", "--repo", "github.com/o/r"]);
+    // A log gh cannot give says why, and fails nothing.
+    put(&bin.join("says"), "HTTP 410: log expired");
+    put(&bin.join("status-run"), "1");
+    let failed = host.failed_checks("/", URL, &head).unwrap();
+    let log = failed[1].log.as_deref().unwrap_or_default();
+    assert!(log.starts_with("(gh could not give the log: ") && log.contains("HTTP 410: log expired"), "{log}");
+    // gh failing at the query: a failure the caller asks again after.
+    put(&bin.join("status"), "1");
+    assert!(matches!(host.failed_checks("/", URL, &head), Err(GhError::Failed(_))));
+}
+
+#[test]
+fn an_actions_job_is_told_by_its_url() {
+    assert_eq!(
+        actions_job("https://github.com/o/r/actions/runs/11/job/22?pr=7"),
+        Some(("github.com/o/r".to_string(), "11", "22"))
+    );
+    for other in [
+        "https://ci/build",
+        "https://github.com/o/r/actions/runs/11",
+        "https://github.com/o/r/actions/runs/x/job/22",
+        "http://github.com/o/r/actions/runs/11/job/22",
+        "https://github.com//r/actions/runs/11/job/22",
+    ] {
+        assert_eq!(actions_job(other), None, "{other}");
+    }
+}
+
+#[test]
+fn a_short_log_is_kept_whole() {
+    assert_eq!(log_tail("a\nb\n\n"), "a\nb");
 }
 
 #[test]
@@ -1500,22 +1583,26 @@ fn watched_pr_unexpected_output() {
     let not_a_state = ", not a pull request's state";
     for (bad, why) in [
         ("{\"state\": \"DRAFT\"}".to_string(), not_a_state),
-        ("{\"state\": \"OPEN\", \"mergeable\": \"BLOCKED\", \"statusCheckRollup\": []}".to_string(), not_a_state),
-        ("{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\"}".to_string(), ": \"statusCheckRollup\" is missing"),
+        (open_pr("\"mergeable\": \"BLOCKED\", \"statusCheckRollup\": []"), not_a_state),
+        (open_pr("\"mergeable\": \"MERGEABLE\""), ": \"statusCheckRollup\" is missing"),
         (
-            "{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": {}}".to_string(),
+            "{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": []}".to_string(),
+            ": \"headRefOid\" is missing",
+        ),
+        (open_pr("\"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": []").replace(HEAD, "main"), not_a_state),
+        (
+            open_pr("\"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": {}"),
             ": object where an array of checks belongs",
         ),
         (
-            format!(
-                "{{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": [{}]}}",
+            open_pr(&format!(
+                "\"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": [{}]",
                 status_context("x", "WEIRD", "null")
-            ),
+            )),
             ": a status in state \"WEIRD\"",
         ),
         (
-            "{\"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": [{\"__typename\": \"Bot\"}]}"
-                .to_string(),
+            open_pr("\"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": [{\"__typename\": \"Bot\"}]"),
             ": a check of type \"Bot\"",
         ),
         (merged.replace(&commit, "main"), not_a_state),
@@ -1884,27 +1971,33 @@ fn a_conflicting_pull_request_names_the_files_its_branches_conflict_in() {
     let bin = TempDir::new();
     fake_gh(&bin.path());
     let pr = |base: &str| {
-        format!(
-            "{{\"state\": \"OPEN\", \"mergeable\": \"CONFLICTING\", \"statusCheckRollup\": [], \
-             \"baseRefName\": \"{base}\", \"headRefName\": \"feature\"}}"
-        )
+        open_pr(&format!(
+            "\"mergeable\": \"CONFLICTING\", \"statusCheckRollup\": [], \"baseRefName\": \"{base}\", \
+             \"headRefName\": \"feature\""
+        ))
     };
     put(&bin.join("prints"), &pr("main"));
     let host = host_with_tools(&bin.path());
     let files = vec!["app.py".to_string(), "lib.py".to_string()];
-    assert_eq!(host.watched_pr(&c.a, URL).unwrap(), WatchedPr::Open { conflicting: Some(files), checks: vec![] });
+    assert_eq!(
+        host.watched_pr(&c.a, URL).unwrap(),
+        WatchedPr::Open { head: HEAD.into(), conflicting: Some(files), checks: vec![] }
+    );
     // Only origin's branches were fetched: the checkout is as it was.
     assert_eq!((c.head(&c.a), c.sh(&["git", "-C", &c.a, "status", "--porcelain"])), (main, String::new()));
 
     // GitHub's answer older than origin's branches, which merge cleanly now.
     put(&bin.join("prints"), &pr("feature"));
-    assert_eq!(host.watched_pr(&c.a, URL).unwrap(), WatchedPr::Open { conflicting: Some(vec![]), checks: vec![] });
+    assert_eq!(
+        host.watched_pr(&c.a, URL).unwrap(),
+        WatchedPr::Open { head: HEAD.into(), conflicting: Some(vec![]), checks: vec![] }
+    );
 
     // A base origin lacks: a failure the next look tries again.
     put(&bin.join("prints"), &pr("gone"));
     assert!(matches!(host.watched_pr(&c.a, URL), Err(GhError::Failed(_))));
     // No branch name.
-    put(&bin.join("prints"), "{\"state\": \"OPEN\", \"mergeable\": \"CONFLICTING\", \"statusCheckRollup\": []}");
+    put(&bin.join("prints"), &open_pr("\"mergeable\": \"CONFLICTING\", \"statusCheckRollup\": []"));
     let e = OrchestratorError::from(host.watched_pr(&c.a, URL).unwrap_err());
     assert!(e.0.ends_with("\"baseRefName\" is missing"), "{e}");
 }
@@ -1918,6 +2011,98 @@ fn conflicting_merge_is_aborted_and_reported() {
     assert_eq!(c.head(&c.a), mine);
     assert_eq!(c.sh(&["git", "-C", &c.a, "status", "--porcelain"]), "");
     assert!(!c.host.abort_merge(&c.a).unwrap());
+}
+
+#[test]
+fn a_conflicting_start_merge_stays_in_progress_and_is_taken_up_again() {
+    let c = Clones::new();
+    c.feature_branch();
+    let mine = c.commit(&c.a, "lib.py", "mine\n");
+    c.push_from_b("app.py", "one\ntheirs\n");
+    c.push_from_b("lib.py", "theirs\n");
+    let upstream = c.host.fetch(&c.a, "main").unwrap();
+    assert_eq!(c.host.start_merge(&c.a, &upstream).unwrap(), ["app.py", "lib.py"]);
+    assert!(c.host.merging(&c.a).unwrap());
+    // One file resolved and staged: a second call merges nothing anew and gives the one left.
+    c.put("app.py", Some("one\nboth\n"));
+    c.sh(&["git", "-C", &c.a, "add", "app.py"]);
+    assert_eq!(c.host.start_merge(&c.a, &upstream).unwrap(), ["lib.py"]);
+    assert_eq!(c.head(&c.a), mine);
+    assert!(c.host.abort_merge(&c.a).unwrap());
+    assert!(!c.host.merging(&c.a).unwrap());
+}
+
+#[test]
+fn staged_conflict_markers_are_those_a_resolution_left_and_not_a_sides() {
+    let c = Clones::new();
+    c.feature_branch();
+    c.commit(&c.a, "lib.py", "mine\n");
+    let markers = |sides: &[&str]| c.host.staged_conflict_markers(&c.a, sides).unwrap();
+    assert!(markers(&["HEAD"]).is_empty());
+    c.push_from_b("app.py", "one\ntheirs\n");
+    c.push_from_b("lib.py", "theirs\n");
+    // A row of seven = that main brings in cleanly is the document's, not a marker left.
+    c.push_from_b("notes.md", "Title\n=======\n");
+    let upstream = c.host.fetch(&c.a, "main").unwrap();
+    assert_eq!(c.host.start_merge(&c.a, &upstream).unwrap(), ["app.py", "lib.py"]);
+    let add_all = || c.sh(&["git", "-C", &c.a, "add", "--all"]);
+    add_all();
+    assert_eq!(markers(&["HEAD", "MERGE_HEAD"]), ["app.py", "lib.py"]);
+    // app.py resolved; lib.py's markers left in, the merge committed so.
+    c.put("app.py", Some("one\nboth\n"));
+    add_all();
+    c.sh(&["git", "-C", &c.a, "commit", "--quiet", "--no-edit"]);
+    assert_eq!(markers(&["HEAD^1", "HEAD^2"]), ["lib.py"]);
+    // Moved by a plain mv, the file is judged under its new name.
+    c.sh(&["mv", &format!("{}/lib.py", c.a), &format!("{}/util.py", c.a)]);
+    add_all();
+    assert_eq!(markers(&["HEAD^1", "HEAD^2"]), ["util.py"]);
+    // Resolved, and a new document with a heading underlined by seven =: nothing left.
+    c.put("util.py", Some("both\n"));
+    c.put("guide.md", Some("Guide\n=======\n"));
+    add_all();
+    assert!(markers(&["HEAD^1", "HEAD^2"]).is_empty());
+    // A file whose conflict-marker-size attribute makes its markers longer than seven.
+    c.put(".gitattributes", Some("wide.txt conflict-marker-size=9\n"));
+    c.put("wide.txt", Some("<<<<<<<<< HEAD\nmine\n=========\ntheirs\n>>>>>>>>> main\n"));
+    add_all();
+    assert_eq!(markers(&["HEAD^1", "HEAD^2"]), ["wide.txt"]);
+    assert!(markers(&[]).is_empty());
+}
+
+#[test]
+fn add_branch_worktree_brings_the_branch_to_origins() {
+    let c = Clones::new();
+    let pushed = c.pushed_run_branch();
+    let branch = "orchestrator/x-a1b2c3";
+    let tree = |name: &str| format!("{}/{name}", c.dir());
+    let head_of = |path: &str| c.head(path);
+    let remove = |path: &str| c.sh(&["git", "-C", &c.a, "worktree", "remove", "--force", path]);
+
+    // No local branch: made at origin's.
+    c.sh(&["git", "-C", &c.a, "branch", "--quiet", "-D", branch]);
+    c.host.add_branch_worktree(&c.a, &tree("t1"), branch).unwrap();
+    assert_eq!(head_of(&tree("t1")), pushed);
+    assert_eq!(c.sh(&["git", "-C", &tree("t1"), "branch", "--show-current"]).trim(), branch);
+    // Origin's moved on from elsewhere: the local branch, behind, is moved there.
+    let ahead = c.commit(&tree("t1"), "y.py", "y\n");
+    c.sh(&["git", "-C", &tree("t1"), "push", "--quiet", "origin", branch]);
+    c.sh(&["git", "-C", &tree("t1"), "reset", "--quiet", "--hard", &pushed]);
+    remove(&tree("t1"));
+    c.host.add_branch_worktree(&c.a, &tree("t2"), branch).unwrap();
+    assert_eq!(head_of(&tree("t2")), ahead);
+    // A local commit origin lacks is kept.
+    let local = c.commit(&tree("t2"), "z.py", "z\n");
+    remove(&tree("t2"));
+    c.host.add_branch_worktree(&c.a, &tree("t3"), branch).unwrap();
+    assert_eq!(head_of(&tree("t3")), local);
+    // Diverged: refused, no worktree made.
+    c.sh(&["git", "-C", &tree("t3"), "reset", "--quiet", "--hard", &pushed]);
+    c.commit(&tree("t3"), "w.py", "w\n");
+    remove(&tree("t3"));
+    let e = c.host.add_branch_worktree(&c.a, &tree("t4"), branch).unwrap_err();
+    assert!(e.0.starts_with(&format!("{branch} and origin/{branch} have diverged")), "{e}");
+    assert!(!c.host.is_worktree(&c.a, &tree("t4")).unwrap());
 }
 
 #[test]
