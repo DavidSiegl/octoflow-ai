@@ -596,9 +596,9 @@ pub trait Host {
     /// missed some leaves, sorted: lines `git diff --check` flags against every one of sides (renames followed), in
     /// a file where at least one of them opens or closes a conflict (`<<<<<<<` or `>>>>>>>`, or longer, as a
     /// `conflict-marker-size` attribute makes them). A marker-like line one of sides has at that place, and a file
-    /// whose only such lines are rows of `=`, as a document's heading underline, are not ones. sides are commits the staged tree may take lines from, as a merge's sides; empty when
-    /// sides is. Errors: git cannot be run, or a `git diff --check` or `git grep` fails, as for a commit this clone
-    /// lacks.
+    /// whose only such lines are rows of `=`, as a document's heading underline, are not ones. sides are commits the
+    /// staged tree may take lines from, as a merge's sides; empty when sides is. Errors: git cannot be run, or a `git
+    /// diff --check` or `git grep` fails, as for a commit this clone lacks.
     fn staged_conflict_markers(&self, cwd: &str, sides: &[&str]) -> Result<Vec<String>, OrchestratorError> {
         // (file, line) of each line git diff --check flags against one side; it exits non-zero when it flags anything.
         let flagged = |side: &str| -> Result<BTreeSet<(String, String)>, OrchestratorError> {

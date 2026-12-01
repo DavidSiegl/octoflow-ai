@@ -458,10 +458,12 @@ publish may have merged in. With the gate, the round's result is judged as furth
 round and answered with `QUALITY_FIX_PROMPT`, up to `--max-quality-rounds`, as in the steps. Then what changed is
 committed on top, scanned for secrets from the head the round started from, and pushed, never forced. Before the commit,
 the round checks what its turns left, as a role may break its prompt's rules: a tree no longer on the run's branch, or
-files staged for the push holding conflict markers that neither the round's head nor any side of a merge it made has,
-stops the run in phase `watch` for the human to put right. A secret found stops it there
-too, the error saying to amend the round's one commit, as a reset, publish's advice, would undo a conflict round's
-merge. The fix turns are the run's turns, in its summary and metrics.
+files staged for the push holding conflict markers stops the run in phase `watch` for the human to put right. A
+marker line is one that none of the commits the round could take it from has at that place: the round's head, the
+base's commit, a merge in progress's other side, and what each merge the round committed brought in, its parents but
+the first, which is the round's own. A secret found stops it there too, the error saying to amend the round's one
+commit, as a reset, publish's advice, would undo a conflict round's merge. The fix turns are the run's turns, in its
+summary and metrics.
 
 `state.json` records each round as it starts (`watch_fixes`: the head it answers, its cause, and once it ends how: the
 commit it pushed, changed nothing, or dropped), so a resume finishes a round under way while the pull request is still
