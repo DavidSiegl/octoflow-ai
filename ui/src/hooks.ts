@@ -1,6 +1,8 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { UserAttentionType } from "@tauri-apps/api/window";
 import { EVENT_KINDS, type Api, type Project, type RunEvent } from "./api";
-import { applyEvent, NO_RUNS, relisting, type RunsState } from "./runs";
+import type { AppWindow } from "./components/CloseGuard";
+import { applyEvent, askLine, NO_RUNS, placedId, relisting, type PlacedAsk, type RunsState } from "./runs";
 
 type Action = { type: "reset" } | { type: "open" } | { type: "event"; event: RunEvent; at: number };
 
@@ -279,4 +281,49 @@ export function usePreviewedSweep<Run>(api: Api, project: Project, calls: SweepC
     );
   };
   return { preview, applied, previewed, apply };
+}
+
+/** Tell the desktop of each new ask among asks while appWindow does not have the focus: ask the taskbar for the user's
+ * attention, and show a system notification per ask, "Run <key> needs you" over its askLine, unless the user refused
+ * them (a refusal is no error; the attention is asked for all the same). An ask is new the first render asks holds
+ * it, unless it is in view then (PlacedAsk.inView); it is told of then or never, so one that came while the window had
+ * the focus, or that Later put off, never is. An ask that leaves asks is forgotten, so a later one with its id is new.
+ * Notifications go through the web view's Notification API, which the Tauri shell's notification plugin makes send
+ * the system's; where the window cannot say whether it has the focus, as in a browser, nothing is told. */
+export function useAskNotices(asks: PlacedAsk[], appWindow: AppWindow) {
+  // The ids (placedId) of the asks asks held at the last render.
+  const known = useRef<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    const fresh = asks.filter((placed) => !known.current.has(placedId(placed)) && !placed.inView);
+    known.current = new Set(asks.map(placedId));
+    if (fresh.length > 0) {
+      tellDesktop(fresh, appWindow).catch((error: unknown) => console.warn("could not tell the desktop of an ask:", error));
+    }
+  });
+}
+
+async function tellDesktop(fresh: PlacedAsk[], appWindow: AppWindow): Promise<void> {
+  if (await appWindow.isFocused()) {
+    return;
+  }
+  const told = await Promise.allSettled([appWindow.requestUserAttention(UserAttentionType.Informational), notify(fresh)]);
+  for (const outcome of told) {
+    if (outcome.status === "rejected") {
+      console.warn("could not tell the desktop of an ask:", outcome.reason);
+    }
+  }
+}
+
+// Show a notification per ask of fresh, once the user allows them; asks them first if they have not said.
+async function notify(fresh: PlacedAsk[]): Promise<void> {
+  if (typeof Notification === "undefined") {
+    return;
+  }
+  const allowed = Notification.permission === "default" ? await Notification.requestPermission() : Notification.permission;
+  if (allowed !== "granted") {
+    return;
+  }
+  for (const { ask } of fresh) {
+    new Notification(`Run ${ask.record.key} needs you`, { body: askLine(ask) });
+  }
 }

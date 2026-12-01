@@ -1,20 +1,9 @@
 import { useState } from "react";
-import { type Api, HttpError, type Project } from "../api";
+import { type Api, HttpError } from "../api";
 import { useTypingFocus } from "../hooks";
-import type { Ask } from "../runs";
+import { placedId as idOf, type PlacedAsk } from "../runs";
 import { MessageBox } from "./Conversation";
 import { Dialog, useOpenDialogs } from "./Dialog";
-
-/** An ask (runAsks) of a run in an open project's tab. */
-export interface PlacedAsk {
-  ask: Ask;
-  project: Project;
-  /** The key of the project's tab (tabKey). */
-  tab: string;
-  /** Whether the user is looking at the conversation that answers it: its run's detail, in the active tab, with its
-   * agent's tab chosen. Such an ask counts as shown, and the dialog leaves it out. */
-  inView: boolean;
-}
 
 interface Props {
   api: Api;
@@ -182,9 +171,4 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
       </footer>
     </Dialog>
   );
-}
-
-/** placed's id across the open projects: its tab's and its ask's. */
-function idOf(placed: PlacedAsk): string {
-  return `${placed.tab}\n${placed.ask.id}`;
 }

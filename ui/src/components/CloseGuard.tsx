@@ -1,16 +1,23 @@
+import type { UserAttentionType } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api, Project, StoppedRun } from "../api";
 import type { UnsavedWork } from "../unsaved";
 import { Dialog } from "./Dialog";
 
-/** What the app needs of its window: to hear that the user asked to close it, and to close it. Tauri's Window is one
- * (main.tsx). */
+/** What the app needs of its window: to hear that the user asked to close it, to close it, and, to tell of a run that
+ * needs the user (useAskNotices), whether it has the focus and to ask the taskbar for the user's attention. Tauri's
+ * Window is one (main.tsx). */
 export interface AppWindow {
   /** Call handler each time the user asks to close the window, then close it unless handler called preventDefault
    * before its promise settled; resolves to a function that stops calling it. */
   onCloseRequested(handler: (event: { preventDefault(): void }) => Promise<void>): Promise<() => void>;
   /** Close the window, without asking handler again; the app exits with it. */
   destroy(): Promise<void>;
+  /** Whether the window has the system's focus. */
+  isFocused(): Promise<boolean>;
+  /** Ask the system to draw the user to the window, as the taskbar entry's highlight; null stops asking. A window that
+   * has the focus draws nothing. */
+  requestUserAttention(kind: UserAttentionType | null): Promise<void>;
 }
 
 /** How long, in milliseconds, a close waits to learn whether the open projects' runs are running before it closes

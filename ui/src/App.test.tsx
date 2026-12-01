@@ -5,7 +5,7 @@ import { App } from "./App";
 import { AGENT_POLL_MS } from "./components/AgentPanes";
 import { INSTALL_POLL_MS } from "./components/SetupDialog";
 import type { AdapterInstall, RoleAsks } from "./api";
-import { CONNECTION, fakeMediaQuery, FakeWindow, FakeEventSource, OPTIONS, RECORDED, stubServer, type FakeAnswers, type FakeClose, type FakeForget, type FakeResume, type FakeSetup, type FakeStart } from "./test/fakes";
+import { CONNECTION, fakeMediaQuery, FakeWindow, FakeEventSource, OPTIONS, RECORDED, stubServer, FakeNotification, type FakeAnswers, type FakeClose, type FakeForget, type FakeResume, type FakeSetup, type FakeStart } from "./test/fakes";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -1924,9 +1924,9 @@ describe("the needs-you dialog", () => {
   const permission = (request: number, title = "cargo test") => ({ request, title, options: [ALLOW, REJECT] });
 
   /** The app on a server that answers the dialog's posts as answers says, its stream showing the finished run DONE. */
-  async function openNeedsYou(answers: FakeAnswers = {}) {
+  async function openNeedsYou(answers: FakeAnswers = {}, appWindow = new FakeWindow()) {
     stubServer({}, {}, {}, {}, {}, {}, {}, {}, {}, answers);
-    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    render(<App connect={connect} appWindow={appWindow} />);
     await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
     const source = FakeEventSource.last;
     act(() => source.replay("the stream opened"));
@@ -2081,6 +2081,57 @@ describe("the needs-you dialog", () => {
     expect(dialog).toHaveTextContent("The build agent is blocked and asks: should the limit be per client or global?");
     expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Open run", "Later"]);
     expect(within(dialog).queryByRole("textbox")).toBeNull();
+  });
+
+  describe("on the desktop", () => {
+    const ask = [{ role: "build", permissions: [permission(1)], waiting: null }];
+
+    beforeEach(() => {
+      FakeNotification.reset();
+      vi.stubGlobal("Notification", FakeNotification);
+    });
+
+    it("notifies once and asks for attention for an ask that comes while the window is not focused", async () => {
+      const appWindow = new FakeWindow();
+      appWindow.focused = false;
+      const source = await openNeedsYou({}, appWindow);
+      emitAsks(source, ask);
+      await waitFor(() => expect(appWindow.attention).toBe(1));
+      expect(FakeNotification.shown.map(({ title, body }) => ({ title, body }))).toEqual([
+        { title: NEEDS_YOU, body: "The build agent asks to run cargo test." },
+      ]);
+
+      emitAsks(source, ask);
+      fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Later" }));
+      emitAsks(source, ask);
+      await act(async () => {});
+      expect(appWindow.attention).toBe(1);
+      expect(FakeNotification.shown).toHaveLength(1);
+    });
+
+    it("tells nothing of an ask that came while the window was focused, even once it is not", async () => {
+      const appWindow = new FakeWindow();
+      const source = await openNeedsYou({}, appWindow);
+      emitAsks(source, ask);
+      await act(async () => {});
+      appWindow.focused = false;
+      emitAsks(source, ask);
+      await act(async () => {});
+      expect(appWindow.attention).toBe(0);
+      expect(FakeNotification.shown).toEqual([]);
+    });
+
+    it("asks for notifications first, and asks for attention though they are refused", async () => {
+      FakeNotification.reset("default", "denied");
+      const appWindow = new FakeWindow();
+      appWindow.focused = false;
+      const source = await openNeedsYou({}, appWindow);
+      emitAsks(source, ask);
+      await waitFor(() => expect(appWindow.attention).toBe(1));
+      await act(async () => {});
+      expect(FakeNotification.permission).toBe("denied");
+      expect(FakeNotification.shown).toEqual([]);
+    });
   });
 
   it("shows the wait of an acp run whose record has no asks, as from an older server", async () => {

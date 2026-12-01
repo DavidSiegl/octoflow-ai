@@ -5,7 +5,7 @@ import { About } from "./components/About";
 import { CleanUpDialog } from "./components/CleanUpDialog";
 import { CloseGuard, type AppWindow } from "./components/CloseGuard";
 import { ForgetDialog } from "./components/ForgetDialog";
-import { NeedsYouDialog, type PlacedAsk } from "./components/NeedsYouDialog";
+import { NeedsYouDialog } from "./components/NeedsYouDialog";
 import { RunDetail, type RunDetailView } from "./components/RunDetail";
 import { RunForm } from "./components/RunForm";
 import { OpenProjectDialog } from "./components/OpenProjectDialog";
@@ -14,9 +14,9 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { SetupDialog } from "./components/SetupDialog";
 import { Tabs } from "./components/Tabs";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
-import { focusOnShow, focusRunButton, runButton, useMediaQuery, useRunStream } from "./hooks";
+import { focusOnShow, focusRunButton, runButton, useAskNotices, useMediaQuery, useRunStream } from "./hooks";
 import { useProjectTabs, tabLabel } from "./projectTabs";
-import { type Ask, runAsks, runGroups, runsNewestFirst, shownAgent } from "./runs";
+import { type Ask, type PlacedAsk, runAsks, runGroups, runsNewestFirst, shownAgent } from "./runs";
 import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
 
 /** The app: the top bar (the logo and name, which open About, then Workflows… and Settings…), a tab for each open
@@ -72,6 +72,7 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
       }),
     )
     .sort((a, b) => a.ask.record.id.localeCompare(b.ask.record.id));
+  useAskNotices(asks, appWindow);
   const [opening, setOpening] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);

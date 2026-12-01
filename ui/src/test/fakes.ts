@@ -230,10 +230,13 @@ export interface FakeAnswers {
 }
 
 /** A window the test asks to close as its user would (requestClose); `destroyed` is true once it closed. destroy
- * rejects with `destroyError` when it is set. */
+ * rejects with `destroyError` when it is set. It has the focus while `focused` is true, and counts in `attention` the
+ * calls asking for the user's attention. */
 export class FakeWindow implements AppWindow {
   destroyed = false;
   destroyError: string | null = null;
+  focused = true;
+  attention = 0;
   private handlers: ((event: { preventDefault(): void }) => Promise<void>)[] = [];
 
   onCloseRequested(handler: (event: { preventDefault(): void }) => Promise<void>): Promise<() => void> {
@@ -241,6 +244,15 @@ export class FakeWindow implements AppWindow {
     return Promise.resolve(() => {
       this.handlers = this.handlers.filter((h) => h !== handler);
     });
+  }
+
+  isFocused(): Promise<boolean> {
+    return Promise.resolve(this.focused);
+  }
+
+  requestUserAttention(): Promise<void> {
+    this.attention += 1;
+    return Promise.resolve();
   }
 
   destroy(): Promise<void> {
@@ -494,4 +506,32 @@ export function fakeMediaQuery(matches: boolean) {
       listeners.forEach((listener) => listener());
     },
   };
+}
+
+/** A stand-in for the web view's Notification, for vi.stubGlobal: `permission` is what the user said (granted unless
+ * set), `asked` what requestPermission answers when it is "default"; `shown` holds each notification made. */
+export class FakeNotification {
+  static permission: NotificationPermission = "granted";
+  static asked: NotificationPermission = "granted";
+  static shown: FakeNotification[] = [];
+  readonly body: string | undefined;
+
+  static reset(permission: NotificationPermission = "granted", asked: NotificationPermission = "granted") {
+    FakeNotification.permission = permission;
+    FakeNotification.asked = asked;
+    FakeNotification.shown = [];
+  }
+
+  static requestPermission(): Promise<NotificationPermission> {
+    FakeNotification.permission = FakeNotification.asked;
+    return Promise.resolve(FakeNotification.asked);
+  }
+
+  constructor(
+    readonly title: string,
+    options?: NotificationOptions,
+  ) {
+    this.body = options?.body;
+    FakeNotification.shown.push(this);
+  }
 }
