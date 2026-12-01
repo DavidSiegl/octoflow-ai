@@ -2037,24 +2037,25 @@ fn conflict_markers_are_those_a_resolution_left_and_not_a_sides() {
     let c = Clones::new();
     c.feature_branch();
     c.commit(&c.a, "lib.py", "mine\n");
-    assert!(c.host.conflict_markers(&c.a, "HEAD", "HEAD").unwrap().is_empty());
+    assert!(c.host.conflict_markers(&c.a, &["HEAD", "HEAD"], None).unwrap().is_empty());
     c.push_from_b("app.py", "one\ntheirs\n");
     c.push_from_b("lib.py", "theirs\n");
     // A row of seven = that main brings in cleanly is the document's, not a marker left.
     c.push_from_b("notes.md", "Title\n=======\n");
     let upstream = c.host.fetch(&c.a, "main").unwrap();
     assert_eq!(c.host.start_merge(&c.a, &upstream).unwrap(), ["app.py", "lib.py"]);
-    let markers = |ours: &str, theirs: &str| c.host.conflict_markers(&c.a, ours, theirs).unwrap();
-    assert_eq!(markers("HEAD", "MERGE_HEAD"), ["app.py", "lib.py"]);
+    let markers = |sides: &[&str], of| c.host.conflict_markers(&c.a, sides, of).unwrap();
+    assert_eq!(markers(&["HEAD", "MERGE_HEAD"], None), ["app.py", "lib.py"]);
     // app.py resolved; lib.py staged with its markers still in, as `git add --all` would.
     c.put("app.py", Some("one\nboth\n"));
     c.sh(&["git", "-C", &c.a, "add", "app.py", "lib.py"]);
-    assert_eq!(markers("HEAD", "MERGE_HEAD"), ["lib.py"]);
-    // Committed so, the merge still holds them, told against its two parents.
+    assert_eq!(markers(&["HEAD", "MERGE_HEAD"], None), ["lib.py"]);
+    // Committed so, the merge commit holds them against its two parents, whatever the working tree holds after it.
     c.sh(&["git", "-C", &c.a, "commit", "--quiet", "--no-edit"]);
-    assert_eq!(markers("HEAD^1", "HEAD^2"), ["lib.py"]);
     c.put("lib.py", Some("both\n"));
-    assert!(markers("HEAD^1", "HEAD^2").is_empty());
+    assert_eq!(markers(&["HEAD^1", "HEAD^2"], Some("HEAD")), ["lib.py"]);
+    assert!(markers(&["HEAD^1", "HEAD^2"], None).is_empty());
+    assert!(markers(&[], None).is_empty());
 }
 
 #[test]

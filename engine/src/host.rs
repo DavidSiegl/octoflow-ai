@@ -592,14 +592,16 @@ pub trait Host {
         git_test(self, cwd, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
     }
 
-    /// The files of cwd's working tree, a merge of theirs into ours in progress or committed, that hold a line of
-    /// conflict markers neither commit has, as a resolution that missed one leaves, sorted; a marker-like line that
-    /// came in from either side, such as a row of seven `=` in a document, is not one. Empty when there is none.
+    /// The files of commit of, or of cwd's working tree for None, that hold a line of conflict markers none of sides
+    /// has, as a merge's resolution that missed one leaves, sorted: sides are the merge's sides, as HEAD and
+    /// MERGE_HEAD for a merge in progress or a committed merge's parents. A marker-like line that came in from any
+    /// side, such as a row of seven `=` in a document, is not one. Empty when there is none, or sides is empty.
     /// Errors: git cannot be run, or a `git diff --check` fails, as for a commit this clone lacks.
-    fn conflict_markers(&self, cwd: &str, ours: &str, theirs: &str) -> Result<Vec<String>, OrchestratorError> {
+    fn conflict_markers(&self, cwd: &str, sides: &[&str], of: Option<&str>) -> Result<Vec<String>, OrchestratorError> {
         // The files git diff --check flags against one side; it exits non-zero when it flags anything.
         let flagged = |side: &str| -> Result<BTreeSet<String>, OrchestratorError> {
-            let args = ["-c", "core.quotePath=false", "diff", "--no-relative", "--check", side];
+            let mut args = vec!["-c", "core.quotePath=false", "diff", "--no-relative", "--check", side];
+            args.extend(of);
             let diff = self.git_run(cwd, &args, DEFAULT_TIMEOUT)?;
             if diff.status != 0 && diff.stdout.is_empty() {
                 return Err(OrchestratorError(format!(
@@ -610,8 +612,13 @@ pub trait Host {
             let marked = diff.stdout.lines().filter_map(|l| l.strip_suffix(": leftover conflict marker"));
             Ok(marked.filter_map(|l| l.rsplit_once(':')).map(|(path, _line)| path.to_string()).collect())
         };
-        let ours = flagged(ours)?;
-        Ok(flagged(theirs)?.intersection(&ours).cloned().collect())
+        let Some((first, rest)) = sides.split_first() else { return Ok(vec![]) };
+        let mut marked = flagged(first)?;
+        for side in rest {
+            let flagged = flagged(side)?;
+            marked.retain(|path| flagged.contains(path));
+        }
+        Ok(marked.into_iter().collect())
     }
 
     /// Abort a merge in progress, if there is one; true when there was.

@@ -125,9 +125,8 @@ impl<'a> Workflow<'a> {
     /// a head GitHub lists no failed check of any more (one run again, say) ends at once, dropped.
     ///
     /// The run's base (RunState::base) moves to where the change leaves the base branch: for a conflict round, the
-    /// base's commit it merges; with the gate, for a checks round, the
-    /// merge-base of the branch and origin's base, which publish may have merged in. The gate judges the change from
-    /// there.
+    /// base's commit it merges; with the gate, for a checks round, the merge-base of the branch and origin's base,
+    /// which publish may have merged in. The gate judges the change from there.
     ///
     /// Errors: gitleaks or, with the gate, its tools cannot run here; the worktree cannot be opened; gh cannot be used
     /// for the checks (GhError::Unusable); a turn's, a quality round's or git's errors; a merge that still holds
@@ -376,19 +375,34 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
-    /// The files of the fix tree wd that hold a line of conflict markers a merge of the round's left, sorted: for each
-    /// merge in progress there or among the commits since head, the round's head, those Host::conflict_markers flags
-    /// against head and against what that merge brought in. Errors: git's.
-    fn left_markers(&self, wd: &str, head: &str) -> Result<Vec<String>, OrchestratorError> {
-        // Each line: a merge commit, then its parents; the ones after the first are what it brought in.
-        let merges = self.host.git(wd, &["rev-list", "--merges", "--parents", &format!("{head}..HEAD")])?;
-        let mut theirs: Vec<&str> = merges.lines().flat_map(|line| line.split_whitespace().skip(2)).collect();
-        if self.host.merging(wd)? {
-            theirs.push("MERGE_HEAD");
-        }
+    /// The files holding conflict markers a merge of fix round fix's left in the fix tree wd, sorted. Each merge is
+    /// judged against its own sides (Host::conflict_markers): the working tree, for a conflict round against fix.head
+    /// and the base's commit it merged (RunState::base), which holds even after a `git reset` dropped the merge but
+    /// kept its markers, and for a merge in progress in a checks round against HEAD and MERGE_HEAD; and each merge
+    /// committed on the branch's own line since fix.head (first parents only, so not the base's own merges it brought
+    /// in), by its commit against its parents. Errors: git's; a conflict round with no base.
+    fn left_markers(&self, wd: &str, fix: &WatchFix) -> Outcome<Vec<String>> {
         let mut marked = BTreeSet::new();
-        for side in theirs {
-            marked.extend(self.host.conflict_markers(wd, head, side)?);
+        let tree_sides = match fix.cause {
+            FixCause::Conflict(_) => {
+                let base =
+                    self.state.base.clone().ok_or_else(|| OrchestratorError("a conflict round with no base".into()))?;
+                vec![fix.head.clone(), base]
+            }
+            FixCause::Checks(_) if self.host.merging(wd)? => vec!["HEAD".to_string(), "MERGE_HEAD".to_string()],
+            FixCause::Checks(_) => vec![],
+        };
+        let tree_sides: Vec<&str> = tree_sides.iter().map(String::as_str).collect();
+        marked.extend(self.host.conflict_markers(wd, &tree_sides, None)?);
+        let range = format!("{}..HEAD", fix.head);
+        // Each line: a merge commit, then its parents.
+        let merges = self.host.git(wd, &["rev-list", "--first-parent", "--merges", "--parents", &range])?;
+        for line in merges.lines() {
+            let mut commits = line.split_whitespace();
+            if let Some(merge) = commits.next() {
+                let parents: Vec<&str> = commits.collect();
+                marked.extend(self.host.conflict_markers(wd, &parents, Some(merge))?);
+            }
         }
         Ok(marked.into_iter().collect())
     }
@@ -404,7 +418,7 @@ impl<'a> Workflow<'a> {
         // The role may have broken its prompt's rules in its turn: switched branches, or merged and committed.
         self.on_run_branch(&wd, &branch)?;
         let merging = self.host.merging(&wd)?;
-        let marked = self.left_markers(&wd, &fix.head)?;
+        let marked = self.left_markers(&wd, fix)?;
         if !marked.is_empty() {
             return Err(Stopped::Failed(OrchestratorError(format!(
                 "fix round {k} left conflict markers in {} in {wd}; resolve them there and resume the run: it stays \

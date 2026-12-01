@@ -618,10 +618,12 @@ fn a_committed_merge_that_still_holds_conflict_markers_is_not_pushed() {
     f.host.state().ancestors.insert((PUBLISHED.into(), "merged".into()));
     f.host.state().markers = vec!["a.rs".into()];
     f.host.state().merges = vec![format!("merged {PUBLISHED} base")];
+    f.host.state().merges_since = PUBLISHED.into();
     let failed = f.workflow(f.as_saved()).run().unwrap_err();
     assert!(failed.to_string().starts_with(&format!("fix round 1 left conflict markers in a.rs in {}", fix_tree(&f))));
     assert!(pushes(&f).is_empty());
-    let checked = strings(&["-c", "core.quotePath=false", "diff", "--no-relative", "--check", "base"]);
+    // The merge commit, against each of its parents.
+    let checked = strings(&["-c", "core.quotePath=false", "diff", "--no-relative", "--check", "base", "merged"]);
     assert!(git_calls(&f).contains(&checked), "{:?}", git_calls(&f));
 }
 
@@ -666,6 +668,40 @@ fn a_merge_a_checks_round_started_itself_and_left_with_markers_is_not_pushed() {
         "{message}"
     );
     assert_eq!(pushes(&f).len(), 1);
+    // Judged against the merge's own sides, not the round's head.
+    let checked = strings(&["-c", "core.quotePath=false", "diff", "--no-relative", "--check", "MERGE_HEAD"]);
+    assert!(git_calls(&f).contains(&checked), "{:?}", git_calls(&f));
+}
+
+#[test]
+fn a_conflict_rounds_markers_are_caught_after_its_merge_was_reset_away() {
+    let f = watching(vec![Ok(conflicting(&["a.rs"]))]);
+    let (host, before) = (Rc::clone(&f.host), Rc::clone(&f.host));
+    f.host.state().before_git = Some(Box::new(move |_, args| {
+        if args.starts_with(&["worktree", "add", "--quiet"]) {
+            let mut h = before.state();
+            h.upstream = Some("moved".into());
+            h.conflicts = vec!["a.rs".into()];
+        }
+    }));
+    let mut turn = fix_turn(&f, 1);
+    f.play(
+        "build",
+        vec![Box::new(move |prompt, state, h| {
+            // A plain `git reset` in the turn: no merge in progress any more, a.rs's markers left in the tree.
+            let mut fake = host.state();
+            fake.merge_head = false;
+            fake.markers = vec!["a.rs".into()];
+            drop(fake);
+            turn(prompt, state, h)
+        })],
+    );
+    let (message, _) = failed_watch(&f);
+    assert!(
+        message.starts_with(&format!("fix round 1 left conflict markers in a.rs in {}", fix_tree(&f))),
+        "{message}"
+    );
+    assert_eq!(pushes(&f).len(), 1);
 }
 
 #[test]
@@ -680,6 +716,7 @@ fn a_merge_a_checks_round_committed_itself_with_markers_is_not_pushed() {
             let mut fake = host.state();
             fake.head = Some("merged".into());
             fake.merges = vec![format!("merged {PUBLISHED} base")];
+            fake.merges_since = PUBLISHED.into();
             fake.markers = vec!["a.rs".into()];
             drop(fake);
             turn(prompt, state, h)

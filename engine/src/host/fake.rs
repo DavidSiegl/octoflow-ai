@@ -193,9 +193,11 @@ pub(crate) struct FakeState {
     /// The files of the working tree holding conflict markers neither side of a merge has: `git diff --check`
     /// against any commit flags them.
     pub markers: Vec<String>,
-    /// The merge commits `rev-list --merges --parents` lists, whatever range it is asked for: each the commit, then
-    /// its parents, space-separated.
+    /// The merge commits `rev-list --first-parent --merges --parents <range>` lists, for the range merges_since..HEAD
+    /// only (none for another): each the commit, then its parents, space-separated.
     pub merges: Vec<String>,
+    /// The commit merges lists the merges since.
+    pub merges_since: String,
     /// (parent, message) of each snapshot, whose commit is snap<n>.
     pub snapshots: Vec<(String, String)>,
     /// origin's branches, by name, with their commit: those `push --set-upstream` created, which `ls-remote` reads.
@@ -349,6 +351,7 @@ impl FakeHost {
                 merge_head: false,
                 markers: vec![],
                 merges: vec![],
+                merges_since: String::new(),
                 snapshots: vec![],
                 remote: IndexMap::new(),
                 list_remote_error: None,
@@ -558,7 +561,7 @@ impl FakeState {
                 }
                 return ok(&self.conflicts.iter().map(|f| format!("{f}\0")).collect::<String>());
             }
-            ["-c", "core.quotePath=false", "diff", "--no-relative", "--check", _] => {
+            ["-c", "core.quotePath=false", "diff", "--no-relative", "--check", ..] => {
                 let flagged: String =
                     self.markers.iter().map(|f| format!("{f}:1: leftover conflict marker\n")).collect();
                 return Completed::new(if flagged.is_empty() { 0 } else { 2 }, &flagged, "");
@@ -575,7 +578,10 @@ impl FakeState {
                 let b = git_ref.strip_prefix("refs/remotes/origin/").unwrap_or(git_ref);
                 self.tracking.remove(b);
             }
-            ["rev-list", "--merges", "--parents", _] => {
+            ["rev-list", "--first-parent", "--merges", "--parents", range] => {
+                if *range != format!("{}..HEAD", self.merges_since) {
+                    return ok("");
+                }
                 return ok(&self.merges.iter().map(|m| format!("{m}\n")).collect::<String>());
             }
             ["rev-list", "--count", commits] => {
