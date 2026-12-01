@@ -1,26 +1,44 @@
-//! The watch of a --watch-pr run (workflow/watch.rs): each way it ends, a resume in the middle of it, a Ctrl-C between
-//! two looks, and a run without the flag left as it was. The fake host plays the pull request's life
+//! The watch of a --watch-pr run (workflow/watch.rs): each way it ends, its fix rounds, a resume in the middle of it, a
+//! Ctrl-C between two looks, and a run without the flag left as it was. The fake host plays the pull request's life
 //! (FakeState::watched); the reading of gh's answers is host/tests.rs's.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use super::pull_request::rounds;
+use super::pull_request::{git_calls, BRANCH};
 use super::*;
-use crate::host::{Check, CheckOutcome, GhError, WatchedPr};
+use crate::constants::WORKTREES_DIR;
+use crate::host::fake::SCANNED;
+use crate::host::{Check, CheckOutcome, FailedCheck, GhError, WatchedPr};
 use crate::pipeline::WATCH;
-use crate::state::WatchStage;
+use crate::quality::Leak;
+use crate::state::{FixCause, WatchFix, WatchStage};
 use crate::workflow::watch::{judge, Judged};
 
 const URL: &str = "https://github.com/o/r/pull/7";
 const MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+/// The pull request's head as publish pushed it: the fake's HEAD after the run's one commit.
+const PUBLISHED: &str = "abc123+commit";
 
 fn check(name: &str, outcome: CheckOutcome) -> Check {
     Check { name: name.into(), outcome, url: Some(format!("https://ci/{name}")) }
 }
 
+/// Open at head PUBLISHED, its one check build at outcome.
 fn open(outcome: CheckOutcome) -> WatchedPr {
-    WatchedPr::Open { conflicting: None, checks: vec![check("build", outcome)] }
+    open_at(PUBLISHED, outcome)
+}
+
+/// Open at head, its one check build at outcome.
+fn open_at(head: &str, outcome: CheckOutcome) -> WatchedPr {
+    WatchedPr::Open { head: head.into(), conflicting: None, checks: vec![check("build", outcome)] }
+}
+
+/// Open at head PUBLISHED and conflicting with its base in files.
+fn conflicting(files: &[&str]) -> WatchedPr {
+    let files = files.iter().map(|f| f.to_string()).collect();
+    WatchedPr::Open { head: PUBLISHED.into(), conflicting: Some(files), checks: vec![] }
 }
 
 /// Merged at merged_at, its merge commit's one check build at outcome, or with none.
@@ -36,6 +54,13 @@ fn watching(answers: Vec<Result<WatchedPr, GhError>>) -> Fixture {
     state.watch_pr = true;
     let f = Fixture::on(Rc::new(FakeHost::default()), state, rounds(&[APPROVE]));
     f.host.state().watched.insert(URL.into(), VecDeque::from(answers));
+    f
+}
+
+/// watching, with --max-watch-fixes 0: a failing check or a conflict fails the run at once.
+fn unfixed(answers: Vec<Result<WatchedPr, GhError>>) -> Fixture {
+    let mut f = watching(answers);
+    f.state.max_watch_fixes = 0;
     f
 }
 
@@ -105,7 +130,7 @@ fn failed_watch(f: &Fixture) -> (String, Object) {
 
 #[test]
 fn a_failing_check_fails_the_run_naming_it() {
-    let f = watching(vec![Ok(open(CheckOutcome::Pending)), Ok(open(CheckOutcome::Failed))]);
+    let f = unfixed(vec![Ok(open(CheckOutcome::Pending)), Ok(open(CheckOutcome::Failed))]);
     let (message, saved) = failed_watch(&f);
     assert_eq!(message, format!("pull request {URL} failed check build (https://ci/build)"));
     // The stage it last saw.
@@ -114,13 +139,12 @@ fn a_failing_check_fails_the_run_naming_it() {
 
 #[test]
 fn a_conflict_fails_the_run_naming_the_base_and_the_files() {
-    let files = vec!["a.rs".to_string(), "b.rs".to_string()];
-    let f = watching(vec![Ok(WatchedPr::Open { conflicting: Some(files), checks: vec![] })]);
+    let f = unfixed(vec![Ok(conflicting(&["a.rs", "b.rs"]))]);
     let (message, _) = failed_watch(&f);
     let fix = "merge main into its branch and push, then resume the run";
     assert_eq!(message, format!("pull request {URL} conflicts with main in a.rs, b.rs; {fix}"));
     // Files git could not tell.
-    let f = watching(vec![Ok(WatchedPr::Open { conflicting: Some(vec![]), checks: vec![] })]);
+    let f = unfixed(vec![Ok(conflicting(&[]))]);
     let (message, _) = failed_watch(&f);
     assert_eq!(message, format!("pull request {URL} conflicts with main; {fix}"));
 }
@@ -199,7 +223,7 @@ fn a_resumed_watch_looks_again_without_publishing() {
     state.watch = Some(WatchStage::AwaitingMerge);
     state.verdict = Some(APPROVE.into());
     state.base_branch = Some("main".into());
-    state.branch = Some(super::pull_request::BRANCH.into());
+    state.branch = Some(BRANCH.into());
     state.pr_url = Some(URL.into());
     state.error = Some("interrupted".into());
     // The human has moved on to another branch since; the watch leaves the checkout be.
@@ -227,10 +251,253 @@ fn without_the_flag_nothing_is_watched_and_state_json_has_no_watch() {
     assert!(!f.told.lines().iter().any(|line| line.contains("watching")));
 }
 
+// -- fix rounds --------------------------------------------------------------------------------------------------
+
+/// The pull request's head once fix round 1 pushed its commit on PUBLISHED.
+const FIXED: &str = "abc123+commit+commit";
+
+/// The worktree a fix round of the fixture's run works in.
+fn fix_tree(f: &Fixture) -> String {
+    format!("/proj/{WORKTREES_DIR}/{}", f.state.key())
+}
+
+/// The Builder's turn of fix round k: it changes fixed.py in the fix tree and reports in watch-fix-<k>.md.
+fn fix_turn(f: &Fixture, k: usize) -> Turn {
+    let (tree, dir) = (fix_tree(f), f.state.dir());
+    Box::new(move |_, _, host| {
+        host.write(&format!("{tree}/fixed.py"), &format!("fix {k}"), false).expect("the fake host writes");
+        host.write(&format!("{dir}/watch-fix-{k}.md"), &format!("fixed {k}"), false).expect("the fake host writes");
+        "done".to_string()
+    })
+}
+
+/// The Builder's turn of fix round k that writes its report and changes nothing.
+fn idle_fix_turn(f: &Fixture, k: usize) -> Turn {
+    let dir = f.state.dir();
+    writes(move |_| format!("{dir}/watch-fix-{k}.md"), "nothing to fix", "done")
+}
+
+/// The failed check build of PUBLISHED, a GitHub Actions job, as failed_checks gives it.
+fn failed_build() -> FailedCheck {
+    FailedCheck {
+        name: "build".into(),
+        url: Some("https://github.com/o/r/actions/runs/1/job/2".into()),
+        description: None,
+        log: Some("error[E0308]: mismatched types".into()),
+    }
+}
+
+/// The pushes the run made, each git push's arguments.
+fn pushes(f: &Fixture) -> Vec<Vec<String>> {
+    f.host.state().git_calls.iter().filter(|c| c[0] == "push").cloned().collect()
+}
+
+#[test]
+fn a_failing_check_is_fixed_pushed_and_the_watch_goes_on_to_done() {
+    use CheckOutcome::{Failed, Passed, Pending};
+    let mut answers = vec![Ok(open(Failed)), Ok(open_at(FIXED, Pending)), Ok(open_at(FIXED, Passed))];
+    answers.extend([Ok(merged(0, Some(Passed)))]);
+    let f = watching(answers);
+    f.host.state().failed_checks.insert(PUBLISHED.into(), vec![failed_build()]);
+    let prompts = seen();
+    f.play("build", vec![recording(fix_turn(&f, 1), &prompts)]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    let (dir, tree) = (f.state.dir(), fix_tree(&f));
+
+    // The Builder was pointed at the checks file, which holds the job's log.
+    let checks_path = format!("{dir}/watch-fix-1-checks.md");
+    assert!(prompts.borrow()[0].contains(&checks_path), "{:?}", prompts.borrow());
+    let checks = f.host.state().files[&checks_path].clone();
+    assert!(checks.contains("## build") && checks.contains("error[E0308]: mismatched types"), "{checks}");
+
+    // In a worktree of the run's branch, committed on top and pushed plainly, never forced.
+    let calls = git_calls(&f);
+    assert!(calls.contains(&strings(&["worktree", "add", "--quiet", &tree, BRANCH])), "{calls:?}");
+    let body = format!("Fix round 1 of run {RUN_ID}.");
+    assert!(calls.contains(&strings(&["commit", "--quiet", "-m", "Fix failing check build", "-m", &body])));
+    let push = strings(&["push", "--quiet", "--set-upstream", "origin", BRANCH]);
+    assert_eq!(pushes(&f), [push.clone(), push]);
+    assert!(calls.iter().flatten().all(|arg| !arg.starts_with("--force")), "{calls:?}");
+    assert!(!f.host.state().worktrees.contains_key(&tree));
+
+    let saved = f.saved();
+    assert_eq!(text(&saved, "phase"), Some("done".into()));
+    let fixes = saved["watch_fixes"].as_array().expect("watch_fixes saved").clone();
+    assert_eq!(fixes.len(), 1);
+    assert_eq!((fixes[0]["head"].as_str(), fixes[0]["pushed"].as_str()), (Some(PUBLISHED), Some(FIXED)));
+    assert_eq!(fixes[0]["cause"], serde_json::json!({"checks": ["build"]}));
+    // The fix turn counts among the run's turns.
+    let turns = saved["turns"].as_array().expect("turns saved");
+    assert!(turns.iter().any(|t| t["file"] == "watch-fix-1.md" && t["role"] == "build"), "{turns:?}");
+    assert!(
+        watch_log(&f).contains(&format!("{URL}: fixing failing check build (round 1 of 3)")),
+        "{:?}",
+        watch_log(&f)
+    );
+    assert!(f.told.lines().contains(&format!("fix round 1 pushed {FIXED} to {URL}")));
+}
+
+#[test]
+fn a_conflict_is_merged_resolved_and_pushed() {
+    use CheckOutcome::Passed;
+    let f = watching(vec![Ok(conflicting(&["a.rs"])), Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))]);
+    let prompts = seen();
+    f.play("build", vec![recording(fix_turn(&f, 1), &prompts)]);
+    let tree = fix_tree(&f);
+    // The base moves on, conflicting, once publish has merged it: as the fix tree is added.
+    let host = Rc::clone(&f.host);
+    f.host.state().before_git = Some(Box::new(move |_, args| {
+        if args.starts_with(&["worktree", "add", "--quiet"]) {
+            let mut h = host.state();
+            h.upstream = Some("moved".into());
+            h.conflicts = vec!["a.rs".into()];
+        }
+    }));
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    assert!(prompts.borrow()[0].contains("a.rs") && prompts.borrow()[0].contains("merge is in progress"));
+    let calls: Vec<(String, Vec<String>)> = f.host.state().git_log.clone();
+    let in_tree: Vec<&Vec<String>> = calls.iter().filter(|(cwd, _)| *cwd == tree).map(|(_, args)| args).collect();
+    assert!(in_tree.iter().any(|args| args[0] == "merge" && args[1] == "--no-edit"), "{in_tree:?}");
+    let title = format!("Merge origin/main into {BRANCH}");
+    assert!(in_tree.iter().any(|args| args.starts_with(&strings(&["commit", "--quiet", "-m", &title]))), "{in_tree:?}");
+    assert_eq!(pushes(&f).len(), 2);
+    assert!(!f.host.state().merge_head);
+    let saved = f.saved();
+    assert_eq!(saved["watch_fixes"][0]["cause"], serde_json::json!({"conflict": ["a.rs"]}));
+    assert_eq!(text(&saved, "phase"), Some("done".into()));
+}
+
+#[test]
+fn past_the_limit_the_run_fails_naming_the_fixes_taken() {
+    use CheckOutcome::Failed;
+    let mut f = watching(vec![Ok(open(Failed)), Ok(open_at(FIXED, Failed))]);
+    f.state.max_watch_fixes = 1;
+    f.play("build", vec![fix_turn(&f, 1)]);
+    let (message, saved) = failed_watch(&f);
+    assert_eq!(
+        message,
+        format!(
+            "pull request {URL} failed check build (https://ci/build); the fix round taken was for failing check build"
+        )
+    );
+    assert_eq!(saved["watch_fixes"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn a_head_already_fixed_waits_for_the_checks_of_the_push() {
+    use CheckOutcome::{Failed, Passed};
+    // GitHub still shows the old head failing after the push, then the new one.
+    let answers = vec![Ok(open(Failed)), Ok(open(Failed)), Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))];
+    let f = watching(answers);
+    f.play("build", vec![fix_turn(&f, 1)]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    assert_eq!(f.saved()["watch_fixes"].as_array().map(Vec::len), Some(1));
+    assert_eq!(pushes(&f).len(), 2);
+}
+
+#[test]
+fn a_fix_round_that_changed_nothing_fails_the_run_at_the_next_look() {
+    let f = watching(vec![Ok(open(CheckOutcome::Failed))]);
+    f.play("build", vec![idle_fix_turn(&f, 1)]);
+    let (message, saved) = failed_watch(&f);
+    assert_eq!(
+        message,
+        format!(
+            "pull request {URL} still has failing check build: fix round 1, for failing check build, changed nothing; \
+             fix it by hand and push, then resume the run"
+        )
+    );
+    assert_eq!(saved["watch_fixes"][0]["pushed"].as_str(), Some(PUBLISHED));
+    // Only publish pushed.
+    assert_eq!(pushes(&f).len(), 1);
+    assert!(f.told.lines().contains(&"fix round 1 changed nothing".to_string()));
+}
+
+#[test]
+fn a_secret_in_the_fix_stops_the_push_in_phase_watch() {
+    let f = watching(vec![Ok(open(CheckOutcome::Failed))]);
+    let host = Rc::clone(&f.host);
+    let mut turn = fix_turn(&f, 1);
+    f.play(
+        "build",
+        vec![Box::new(move |prompt, state, h| {
+            host.state().leaks = vec![Leak {
+                rule: "github-pat".into(),
+                file: "fixed.py".into(),
+                line: 1,
+                commit: SCANNED.into(),
+                fingerprint: "x:fixed.py:github-pat:1".into(),
+            }];
+            turn(prompt, state, h)
+        })],
+    );
+    let (message, _) = failed_watch(&f);
+    assert!(message.contains(&format!("git reset --soft {PUBLISHED}")), "{message}");
+    assert!(message.contains("it stays in phase watch and commits again"), "{message}");
+    assert_eq!(pushes(&f).len(), 1);
+}
+
+#[test]
+fn a_resume_mid_fix_finishes_the_round_before_looking_again() {
+    let mut state = saved_run(WATCH, 1, FULL);
+    state.pull_request = true;
+    state.watch_pr = true;
+    state.watch = Some(WatchStage::Fixing);
+    state.verdict = Some(APPROVE.into());
+    state.base_branch = Some("main".into());
+    state.branch = Some(BRANCH.into());
+    state.pr_url = Some(URL.into());
+    state.error = Some("interrupted".into());
+    state.watch_fixes = vec![WatchFix {
+        head: PUBLISHED.into(),
+        cause: FixCause::Checks(vec!["build".into()]),
+        quality_round_before: 0,
+        pushed: None,
+        unknown: Object::new(),
+    }];
+    let host = Rc::new(FakeHost::new(Some(PUBLISHED), "main"));
+    let f = Fixture::resume(host, state, vec![], &[], &[]);
+    // The checks file the round wrote before it was stopped.
+    f.put(&format!("{}/watch-fix-1-checks.md", f.state.dir()), "# Failed checks");
+    f.play("build", vec![fix_turn(&f, 1)]);
+    f.host.state().watched.insert(URL.into(), VecDeque::from([Ok(merged(0, Some(CheckOutcome::Passed)))]));
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    assert_eq!(pushes(&f), [strings(&["push", "--quiet", "--set-upstream", "origin", BRANCH])]);
+    assert_eq!(f.host.state().watch_calls, [URL]);
+    assert_eq!(f.saved()["watch_fixes"][0]["pushed"].as_str(), Some(FIXED));
+}
+
+#[test]
+fn with_the_gate_a_fix_is_judged_and_a_failure_answered_before_the_push() {
+    use CheckOutcome::{Failed, Passed};
+    let f = watching(vec![Ok(open(Failed)), Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))]).gated();
+    // The round's own gate passes; the fix's first quality round fails, its second passes.
+    f.judging(vec![green(), red(), green()]);
+    let (dir, prompts) = (f.state.dir(), seen());
+    let answer = writes(move |_| format!("{dir}/watch-fix-1-1.md"), "answered", "done");
+    f.play("build", vec![fix_turn(&f, 1), recording(answer, &prompts)]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    assert!(f.quality_file(1, 2).starts_with("GATE: ERROR"));
+    assert!(f.quality_file(1, 3).starts_with("GATE: OK"));
+    assert!(prompts.borrow()[0].contains(&f.state.quality_path(1, 2)), "{:?}", prompts.borrow());
+    let saved = f.saved();
+    assert_eq!(saved["quality_round"], 3);
+    assert_eq!(saved["watch_fixes"][0]["quality_round_before"], 1);
+    assert_eq!(pushes(&f).len(), 2);
+}
+
+#[test]
+fn a_watch_that_fixed_nothing_saves_no_fix_fields() {
+    let f = watching(to_built());
+    f.workflow(RunSettings::default()).run().unwrap();
+    let saved = f.saved();
+    assert_eq!((saved.get("max_watch_fixes"), saved.get("watch_fixes")), (None, None));
+}
+
 // -- judge -------------------------------------------------------------------------------------------------------
 
 fn judged(pr: WatchedPr, now: i64) -> Judged {
-    judge(&pr, URL, "main", now)
+    judge(&pr, URL, "main", now, &[], 0)
 }
 
 #[test]
@@ -243,7 +510,7 @@ fn a_failure_outweighs_checks_still_running_and_each_failed_one_is_named() {
         check("build", Passed),
     ];
     assert_eq!(
-        judged(WatchedPr::Open { conflicting: None, checks }, 0),
+        judged(WatchedPr::Open { head: PUBLISHED.into(), conflicting: None, checks }, 0),
         Judged::Failed(format!("pull request {URL} failed checks test (https://ci/test), sonar"))
     );
 }
@@ -251,7 +518,7 @@ fn a_failure_outweighs_checks_still_running_and_each_failed_one_is_named() {
 #[test]
 fn an_open_pull_request_with_no_check_waits_for_the_merge() {
     assert_eq!(
-        judged(WatchedPr::Open { conflicting: None, checks: vec![] }, 0),
+        judged(WatchedPr::Open { head: PUBLISHED.into(), conflicting: None, checks: vec![] }, 0),
         Judged::Wait(WatchStage::AwaitingMerge)
     );
 }

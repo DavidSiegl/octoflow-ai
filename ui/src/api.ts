@@ -182,9 +182,9 @@ export interface RunRecord {
    * from a server before 0.103.0. */
   nothing_to_publish?: boolean;
   /** Where the watch of a --watch-pr run last found its pull request on its way to merged and built: null outside the
-   * watch, and before its first look; a failed watch keeps the stage it last saw. Absent from a server before
-   * 0.111.0. */
-  watch?: "checks_pending" | "awaiting_merge" | "merge_building" | null;
+   * watch, and before its first look; a failed watch keeps the stage it last saw. "fixing" while a fix round answers
+   * a failing check or a conflict, from a server of 0.112.0 or later. Absent from a server before 0.111.0. */
+  watch?: "checks_pending" | "awaiting_merge" | "merge_building" | "fixing" | null;
   turns: Turn[];
   resume_command: string | null;
   /** Whether a resume would take the run up and find something left to do: a stale run, one stopped as interrupted or

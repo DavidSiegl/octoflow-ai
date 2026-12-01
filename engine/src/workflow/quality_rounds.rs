@@ -72,7 +72,7 @@ impl<'a> Workflow<'a> {
     /// may be, from a release before 0.72.0. A quality file already written is taken as it is.
     ///
     /// Errors: judged_snapshot's; the quality file does not start with a GATE line; a file or saving fails.
-    fn quality(&mut self, n: u32, q: u32) -> Outcome<&'static str> {
+    pub(super) fn quality(&mut self, n: u32, q: u32) -> Outcome<&'static str> {
         let path = self.state.quality_path(n, q);
         let file = file_name(&path).to_string();
         let (text, judged, written) = match self.host.read(&path)? {

@@ -6,7 +6,9 @@ use indexmap::IndexMap;
 use super::args::{ResumeArgs, RunArgs, Settings};
 use super::resume_check::resume_gate;
 use super::Connected;
-use crate::constants::{DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_TURN_TIMEOUT, WORKTREES_DIR};
+use crate::constants::{
+    DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_WATCH_FIXES, DEFAULT_TURN_TIMEOUT, WORKTREES_DIR,
+};
 use crate::error::OrchestratorError;
 use crate::harness::harness;
 use crate::json::Object;
@@ -66,6 +68,7 @@ pub fn new_state(
     state.worktree = args.starts.worktree.then(|| format!("{cwd}/{WORKTREES_DIR}/{}", state.key()));
     state.quality_gate = if args.starts.quality_gate { QualityGate::local() } else { QualityGate::Never };
     state.max_quality_rounds = s.max_quality_rounds.map_or(DEFAULT_MAX_QUALITY_ROUNDS, saturating_u32);
+    state.max_watch_fixes = s.max_watch_fixes.map_or(DEFAULT_MAX_WATCH_FIXES, saturating_u32);
     Ok((state, pipeline))
 }
 
@@ -168,7 +171,8 @@ pub fn resumed_state(
 ///
 /// Errors: no run or several match args.run_ref; resume_gate's, with args' --acp and --force; it is past the round
 /// limit it would have; a --role-model or --role-agent names a role its workflow lacks; its quality round limit
-/// does not hold (resume_quality_limit); or --watch-pr is given for a --no-pr run.
+/// does not hold (resume_quality_limit); --watch-pr is given for a --no-pr run; or --max-watch-fixes for a run that
+/// does not watch its pull request.
 pub fn resumable_state(
     runs: &[SavedRun],
     args: &ResumeArgs,
@@ -222,6 +226,15 @@ pub fn resumable_state(
     } else if args.no_watch_pr {
         state.watch_pr = false;
         state.watch = None;
+    }
+    if let Some(n) = s.max_watch_fixes {
+        if !state.watch_pr {
+            return Err(OrchestratorError(format!(
+                "run {} does not watch its pull request, so --max-watch-fixes does not apply; add --watch-pr",
+                state.run_id
+            )));
+        }
+        state.max_watch_fixes = saturating_u32(n);
     }
     // The herdr this resume addresses: the saved one may name the same herdr reached another way.
     state.machine = args.target.machine.clone();

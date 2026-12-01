@@ -160,6 +160,28 @@ pub const QUALITY_FIX_PROMPT: &str = concat!(
     "in the same shape as before, answering each numbered issue and finding to weigh by its number.",
 );
 
+/// To the Builder in a fix round of the watch (workflow/watch.rs), for checks of the open pull request that failed:
+/// {checks_path} lists each with its URL and what its CI said, a GitHub Actions job's failed log among it.
+pub const CI_FIX_PROMPT: &str = concat!(
+    "The pull request of this change is open, and checks of it failed; {checks_path} lists each failed check with ",
+    "its URL and, where GitHub has them, the CI's description and the end of a GitHub Actions job's failed log. ",
+    "For a check with neither, open its URL if you can reach it. Find why each failed, and fix the change in this ",
+    "working tree, a checkout of the pull request's branch, so that the checks pass. Re-run the verification. ",
+    "Do not commit, push or switch branches. As your last step, write a report to {report_path} in a single write: ",
+    "what failed, why, and what you changed.",
+);
+
+/// To the Builder in a fix round of the watch, for an open pull request that conflicts with its base: the merge of
+/// {base_branch} is in progress in the working tree, {files} holding git's conflict markers.
+pub const CONFLICT_FIX_PROMPT: &str = concat!(
+    "The pull request of this change is open, and it conflicts with {base_branch}. {base_branch} has been merged into ",
+    "this working tree, a checkout of the pull request's branch, and the merge is in progress: {files} hold git's ",
+    "conflict markers. Resolve each conflict, keeping what both sides meant, so that no marker is left, and check ",
+    "that the merged change still builds and passes its verification. Do not commit, abort the merge, push or ",
+    "switch branches. As your last step, write a report to {report_path} in a single write: each conflict and how ",
+    "you resolved it.",
+);
+
 /// The sentence that ends each of the notes below: the gate judges Rust by the change's own clippy configuration, and
 /// lists an edit to it in the quality file without failing it, so the Reviewer is the one to judge such a loosening.
 macro_rules! config_edits_sentence {
@@ -282,6 +304,8 @@ prompts! {
     RebuildNote => REBUILD_NOTE,
     RereviewNote => REREVIEW_NOTE,
     QualityFixPrompt => QUALITY_FIX_PROMPT,
+    CiFixPrompt => CI_FIX_PROMPT,
+    ConflictFixPrompt => CONFLICT_FIX_PROMPT,
     QualityPassedNote => QUALITY_PASSED_NOTE,
     QualityUnresolvedNote => QUALITY_UNRESOLVED_NOTE,
     QualityStuckNote => QUALITY_STUCK_NOTE,

@@ -349,14 +349,16 @@ fn base_already_merged_is_not_merged_again() {
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
     let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", BRANCH]);
-    // Then the branch's commit is read, for the secret scan before the push.
+    // The merge asks whether one is already in progress, as a fix round's resume needs (Host::start_merge), then
+    // finds the base in HEAD; then the branch's commit is read, for the secret scan before the push.
     let branch_ref = format!("refs/heads/{BRANCH}");
     let before = [
         strings(FETCH),
+        strings(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]),
         strings(&["merge-base", "--is-ancestor", "origin/main", "HEAD"]),
         strings(&["rev-parse", "--verify", &branch_ref]),
     ];
-    assert_eq!(calls[push - 3..push], before);
+    assert_eq!(calls[push - 4..push], before);
     assert!(!calls.contains(&strings(MERGE)));
 }
 

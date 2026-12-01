@@ -3,7 +3,8 @@
 use indexmap::IndexMap;
 
 use crate::constants::{
-    DEFAULT_HARNESS, DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_TURN_TIMEOUT, LOCAL_REFS_PREFIX, RUNS_DIR,
+    DEFAULT_HARNESS, DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_WATCH_FIXES, DEFAULT_TURN_TIMEOUT,
+    LOCAL_REFS_PREFIX, RUNS_DIR,
 };
 use crate::error::OrchestratorError;
 use crate::herdr::HerdrServer;
@@ -29,7 +30,8 @@ pub const NOTHING_TO_PUBLISH: &str = "none: nothing tracked changed since the ba
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
-/// release lacks, and nothing_to_publish and watch_pr, saved only when true; a missing Option is None. The engine's
+/// release lacks, nothing_to_publish and watch_pr, saved only when true, and max_watch_fixes and watch_fixes, saved only
+/// when not at their defaults; a missing Option is None. The engine's
 /// own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored, ProofRun), each keeping the
 /// keys it does not know, so a record a later release wrote is written back as it was read, and one that does not
 /// read as its type makes the whole state unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which
@@ -76,6 +78,14 @@ pub struct RunState {
     /// done, and outside phase watch. A watch that failed keeps the stage it last saw. Saved only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<WatchStage>,
+    /// How many fix rounds the watch may take (--max-watch-fixes): a failing check or a conflict it finds once that
+    /// many have ended fails the run. Saved only when not DEFAULT_MAX_WATCH_FIXES, which a state without it reads as.
+    #[serde(default = "default_max_watch_fixes", skip_serializing_if = "is_default_max_watch_fixes")]
+    pub max_watch_fixes: u32,
+    /// The watch's fix rounds, in order, the kth one's files watch-fix-<k>*; the last one under way while its pushed
+    /// is None. Saved only when not empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watch_fixes: Vec<WatchFix>,
     /// The run's verdict: CHANGES_REQUESTED from a verdict step's request for changes on, APPROVE once the last
     /// verdict step approved a round (Workflow::take_turn); so while a round is between verdict steps it is still the
     /// verdict of the round before. Every earlier verdict step approved that round too, except in round max_rounds,
@@ -197,6 +207,8 @@ pub enum WatchStage {
     AwaitingMerge,
     /// Merged, with a check of its merge commit still running, or none reported yet.
     MergeBuilding,
+    /// Open, and the Builder fixing a failing check or a conflict, in the last of RunState::watch_fixes.
+    Fixing,
 }
 
 impl WatchStage {
@@ -206,8 +218,66 @@ impl WatchStage {
             WatchStage::ChecksPending => "checks pending",
             WatchStage::AwaitingMerge => "waiting for the merge",
             WatchStage::MergeBuilding => "merge commit building",
+            WatchStage::Fixing => "fixing",
         }
     }
+}
+
+/// One fix round of the watch (RunState::watch_fixes), as Workflow::watch records it when the round starts. Saved with
+/// these fields in this order, then the fields this engine does not know.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchFix {
+    /// The pull request's head commit, full id, whose failing checks or conflict the round answers.
+    pub head: String,
+    /// The failing checks or the conflict head showed.
+    pub cause: FixCause,
+    /// The run's quality_round when the round started: the round's own quality rounds, with the gate, are the ones
+    /// after it.
+    pub quality_round_before: u32,
+    /// Where the round left the branch once it ended: the commit it pushed, or head itself for a round that changed
+    /// nothing. None while the round is under way.
+    pub pushed: Option<String>,
+    /// The fields of the record this engine does not know, as read, written after its own.
+    #[serde(flatten)]
+    pub unknown: Object,
+}
+
+impl WatchFix {
+    /// Whether the round ended without changing the branch, so head still fails as it did.
+    pub fn changed_nothing(&self) -> bool {
+        self.pushed.as_deref() == Some(self.head.as_str())
+    }
+}
+
+/// What a fix round of the watch answers (WatchFix::cause). Saved as {"checks": [...]} or {"conflict": [...]}.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixCause {
+    /// The head's checks that failed, by name.
+    Checks(Vec<String>),
+    /// A conflict with the base branch, in these files, sorted; empty where they could not be told.
+    Conflict(Vec<String>),
+}
+
+impl FixCause {
+    /// The cause as the run's log and errors word it: "failing check build", "failing checks build, test", "a conflict
+    /// with the base in a.rs" or "a conflict with the base".
+    pub fn words(&self) -> String {
+        match self {
+            FixCause::Checks(names) if names.len() == 1 => format!("failing check {}", names[0]),
+            FixCause::Checks(names) => format!("failing checks {}", names.join(", ")),
+            FixCause::Conflict(files) if files.is_empty() => "a conflict with the base".to_string(),
+            FixCause::Conflict(files) => format!("a conflict with the base in {}", files.join(", ")),
+        }
+    }
+}
+
+fn default_max_watch_fixes() -> u32 {
+    DEFAULT_MAX_WATCH_FIXES
+}
+
+fn is_default_max_watch_fixes(n: &u32) -> bool {
+    *n == DEFAULT_MAX_WATCH_FIXES
 }
 
 /// One verdict a verdict step gave (RunState::verdicts).
@@ -739,6 +809,8 @@ impl RunState {
             nothing_to_publish: false,
             watch_pr: false,
             watch: None,
+            max_watch_fixes: DEFAULT_MAX_WATCH_FIXES,
+            watch_fixes: Vec::new(),
             verdict: None,
             verdicts: Vec::new(),
             conflicts: Vec::new(),
@@ -952,6 +1024,20 @@ impl RunState {
     /// The run directory, in the project's checkout.
     pub fn dir(&self) -> String {
         run_dir(&self.cwd, &self.run_id)
+    }
+
+    /// Where the watch is (watch), as `list`, `show` and the run's log word it: the stage's words, for
+    /// WatchStage::Fixing with the round, "fixing (round 2 of 3)". None outside a stage.
+    pub fn watch_words(&self) -> Option<String> {
+        match self.watch? {
+            WatchStage::Fixing => Some(format!(
+                "fixing {} (round {} of {})",
+                self.watch_fixes.last().map_or(String::new(), |fix| fix.cause.words()),
+                self.watch_fixes.len(),
+                self.max_watch_fixes
+            )),
+            stage => Some(stage.words().to_string()),
+        }
     }
 
     /// Where the agents work and the run's git steps run: its worktree, or else the project's checkout.
@@ -1235,12 +1321,14 @@ fn blank_fields() -> Object {
     let Value::Object(mut fields) = RunState::new("", "", "").to_json() else {
         unreachable!("a run state is an object")
     };
-    // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, watch_pr and
-    // watch.
+    // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, watch_pr,
+    // watch, max_watch_fixes and watch_fixes.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
     fields.insert("watch_pr".into(), Value::Bool(false));
     fields.insert("watch".into(), Value::Null);
+    fields.insert("max_watch_fixes".into(), Value::from(DEFAULT_MAX_WATCH_FIXES));
+    fields.insert("watch_fixes".into(), Value::Array(vec![]));
     fields
 }
 

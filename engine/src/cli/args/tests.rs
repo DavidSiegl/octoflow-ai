@@ -135,6 +135,8 @@ fn watch_pr_on_run_drain_and_resume() {
     assert_eq!((args.watch_pr, args.no_watch_pr), (true, false));
     let args = resume(&["a1b2c3", "--no-watch-pr"]);
     assert_eq!((args.watch_pr, args.no_watch_pr), (false, true));
+    assert_eq!(run(&["--watch-pr", "--max-watch-fixes", "0", "t"]).settings.max_watch_fixes, Some(0));
+    assert_eq!(resume(&["a1b2c3", "--max-watch-fixes", "5"]).settings.max_watch_fixes, Some(5));
 }
 
 #[test]
@@ -174,6 +176,10 @@ fn usage_errors_exit_2_naming_the_problem() {
         (&["run", "--machine", "box", "t"], "--cwd is required with --machine"),
         (&["resume", "a1b2c3", "--machine", "box", "--cwd", ""], "--cwd is required with --machine"),
         (&["run", "--max-rounds", "0", "t"], "--max-rounds must be at least 1"),
+        (&["run", "--watch-pr", "--max-watch-fixes", "-1", "t"], "--max-watch-fixes must be at least 0"),
+        (&["run", "--max-watch-fixes", "2", "t"], "--max-watch-fixes needs --watch-pr"),
+        (&["drain", "--max-watch-fixes", "2", "dir"], "--max-watch-fixes needs --watch-pr"),
+        (&["resume", "a1b2c3", "--no-watch-pr", "--max-watch-fixes", "2"], "does not apply with --no-watch-pr"),
         (&["resume", "a1b2c3", "--max-rounds", "-1"], "--max-rounds must be at least 1"),
         (
             &["run", "--max-quality-rounds", "0", "--quality-gate", "local", "t"],

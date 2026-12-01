@@ -16,8 +16,8 @@ use crate::cli::drain::{
 };
 use crate::cli::listing::RUN_RECORD_VERSION;
 use crate::constants::{
-    CLOSED_BRANCH_GRACE, DEFAULT_HARNESS, DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_TURN_TIMEOUT,
-    EXIT_ERROR, EXIT_WAITING, HARNESS_NAMES, METRICS_FILE, PROGRAM, REMOTE, ROLE_LABELS,
+    CLOSED_BRANCH_GRACE, DEFAULT_HARNESS, DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_WATCH_FIXES,
+    DEFAULT_TURN_TIMEOUT, EXIT_ERROR, EXIT_WAITING, HARNESS_NAMES, METRICS_FILE, PROGRAM, REMOTE, ROLE_LABELS,
 };
 use crate::env::ConfigDir;
 use crate::harness::harness;
@@ -110,6 +110,8 @@ pub struct Settings {
     pub role_agent: Vec<(String, String)>,
     /// --max-quality-rounds: analyses per round with the quality gate.
     pub max_quality_rounds: Option<i64>,
+    /// --max-watch-fixes: fix rounds the watch of a --watch-pr run may take (RunState::max_watch_fixes).
+    pub max_watch_fixes: Option<i64>,
 }
 
 /// What a new run is started with, which a resumed one keeps: its workflow, where it works and its quality gate.
@@ -655,6 +657,16 @@ fn settings_args() -> Vec<Arg> {
                 "With --quality-gate: quality gate analyses per review round before the Reviewer gets the change anyway \
                  (default {DEFAULT_MAX_QUALITY_ROUNDS})"
             )),
+        Arg::new("max-watch-fixes")
+            .long("max-watch-fixes")
+            .value_name("N")
+            .value_parser(number())
+            .allow_negative_numbers(true)
+            .help(format!(
+                "With --watch-pr: times the watch has the Builder fix a failing check or a conflict with the base, \
+                 committing and pushing on top, before such a failure fails the run; 0 fails it at the first \
+                 (default {DEFAULT_MAX_WATCH_FIXES})"
+            )),
     ]);
     args
 }
@@ -708,8 +720,9 @@ fn starts_args(config: &ConfigDir) -> Vec<Arg> {
 fn watch_pr_arg() -> Arg {
     Arg::new("watch-pr").long("watch-pr").action(ArgAction::SetTrue).help(
         "Once the pull request is open, keep the run going until it is merged and its merge commit's checks pass, \
-         looking every minute, and end it done then; fail it when a check fails, the pull request conflicts or is \
-         closed unmerged, or the merge commit's checks fail. A failed watch is resumed with resume",
+         looking every minute, and end it done then. A failing check or a conflict with the base the Builder fixes, \
+         in a worktree of its own, up to --max-watch-fixes times; past that, or when the pull request is closed \
+         unmerged or the merge commit's checks fail, the run fails. A failed watch is resumed with resume",
     )
 }
 
@@ -777,7 +790,8 @@ fn check_spec_args(matches: &ArgMatches, p: &mut clap::Command) -> Result<(), cl
 
 /// A usage error for flag values the parser cannot rule out: --machine without --cwd, a --max-rounds or
 /// --max-quality-rounds below 1, a run or drain given --max-quality-rounds without --quality-gate, and a resume given
-/// it with --no-quality-gate.
+/// it with --no-quality-gate; a --max-watch-fixes below 0, given to a run or drain without --watch-pr, or to a resume
+/// with --no-watch-pr.
 ///
 /// A flag command does not take is not checked.
 fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), clap::Error> {
@@ -785,11 +799,11 @@ fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), cla
     if command.target().is_some_and(|t| t.machine.is_some() && t.cwd.is_none()) {
         return error(p, "--cwd is required with --machine");
     }
-    let (quality_gate, no_quality_gate) = match command {
-        Command::Run(a) => (a.starts.quality_gate, false),
-        Command::Drain(a) => (a.run.starts.quality_gate, false),
-        Command::Resume(a) => (a.quality_gate, a.no_quality_gate),
-        _ => (false, false),
+    let (quality_gate, no_quality_gate, watch_pr, no_watch_pr) = match command {
+        Command::Run(a) => (a.starts.quality_gate, false, a.starts.watch_pr, false),
+        Command::Drain(a) => (a.run.starts.quality_gate, false, a.run.starts.watch_pr, false),
+        Command::Resume(a) => (a.quality_gate, a.no_quality_gate, a.watch_pr, a.no_watch_pr),
+        _ => (false, false, false, false),
     };
     let unset = Settings::default();
     let settings = command.settings().unwrap_or(&unset);
@@ -805,6 +819,17 @@ fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), cla
         }
         if no_quality_gate {
             return error(p, "--max-quality-rounds does not apply with --no-quality-gate");
+        }
+    }
+    if let Some(n) = settings.max_watch_fixes {
+        if n < 0 {
+            return error(p, "--max-watch-fixes must be at least 0");
+        }
+        if matches!(command, Command::Run(_) | Command::Drain(_)) && !watch_pr {
+            return error(p, "--max-watch-fixes needs --watch-pr");
+        }
+        if no_watch_pr {
+            return error(p, "--max-watch-fixes does not apply with --no-watch-pr");
         }
     }
     Ok(())
@@ -846,6 +871,7 @@ fn settings(m: &ArgMatches) -> Settings {
         agent: string(m, "agent"),
         role_agent: pairs("role-agent"),
         max_quality_rounds: m.get_one::<i64>("max-quality-rounds").copied(),
+        max_watch_fixes: m.get_one::<i64>("max-watch-fixes").copied(),
     }
 }
 

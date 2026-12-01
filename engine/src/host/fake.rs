@@ -9,8 +9,8 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use super::{
-    ChangedFile, Completed, Exec, ExecError, GhError, Host, PutBack, RestoreError, RunFileText, RunScope, Scanned,
-    WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
+    ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, PutBack, RestoreError, RunFileText, RunScope,
+    Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
 };
 use crate::constants::WORKTREES_DIR;
 use crate::error::OrchestratorError;
@@ -231,6 +231,8 @@ pub(crate) struct FakeState {
     pub watched: HashMap<String, VecDeque<Result<WatchedPr, GhError>>>,
     /// The URL of each watched_pr call, in order.
     pub watch_calls: Vec<String>,
+    /// What failed_checks answers, by the head commit asked about; a commit not here has none.
+    pub failed_checks: HashMap<String, Vec<FailedCheck>>,
     /// The stderr of a failing `git worktree remove`.
     pub remove_error: Option<String>,
     /// The error of a `git worktree remove` that cannot be run to its end, as an interrupt or a timeout gives.
@@ -357,6 +359,7 @@ impl FakeHost {
                 pr_edits: vec![],
                 watched: HashMap::new(),
                 watch_calls: vec![],
+                failed_checks: HashMap::new(),
                 remove_error: None,
                 remove_unrun: None,
                 gh_calls: vec![],
@@ -491,13 +494,19 @@ impl FakeState {
                 Some(ok(&(porcelain(&self.changed_in(cwd)) + &listed)))
             }
             ["commit", "--quiet", "-m", _, "-m", _, trailers @ ..] if trailer_args(trailers) => {
-                let changed = self.changed_in(cwd);
-                self.changed.retain(|p| !changed.contains(p));
-                self.commit_head();
+                self.commit(cwd);
                 Some(ok(""))
             }
             _ => None,
         }
+    }
+
+    /// A commit in cwd, the checkout or a linked worktree, of every change there, concluding a merge in progress.
+    fn commit(&mut self, cwd: &str) {
+        let changed = self.changed_in(cwd);
+        self.changed.retain(|p| !changed.contains(p));
+        self.merge_head = false;
+        self.commit_head();
     }
 
     /// HEAD moved on by a commit.
@@ -520,17 +529,13 @@ impl FakeState {
             ["symbolic-ref", "--quiet", "HEAD"] => return ok(&format!("refs/heads/{}\n", self.branch)),
             args if args == GIT_STATUS_ARGS => return ok(&porcelain(&self.changed_in(cwd))),
             ["switch", "-c", name] | ["switch", "--quiet", name] => self.branch = name.to_string(),
-            ["commit", "--quiet", "-m", _, "-m", _, trailers @ ..] if trailer_args(trailers) => {
-                let changed = self.changed_in(cwd);
-                self.changed.retain(|p| !changed.contains(p));
-                self.commit_head();
-            }
+            ["commit", "--quiet", "-m", _, "-m", _, trailers @ ..] if trailer_args(trailers) => self.commit(cwd),
             ["worktree", ..] => return self.git_worktree(args),
             ["fetch", "--quiet", "origin", _] if self.fetch_error.is_some() && fails(&mut self.fetch_failures_left) => {
                 return Completed::new(128, "", self.fetch_error.as_deref().unwrap_or_default());
             }
             ["merge-base", "--is-ancestor", commit, of] => return self.git_is_ancestor(commit, of),
-            ["merge", ..] => return self.git_merge(args),
+            ["merge", ..] => return self.git_merge(cwd, args),
             ["-c", "core.quotePath=false", "diff", "--no-relative", "--name-only", "-z", "--diff-filter=U"] => {
                 if !self.merge_head {
                     return ok("");
@@ -587,7 +592,8 @@ impl FakeState {
     }
 
     /// `git rev-parse` in the checkout: the branch checked out, whether a merge is in progress, a local branch's
-    /// commit, quietly or failing as git does for no such branch, or whether this clone has a commit.
+    /// commit, quietly or failing as git does for no such branch, whether this clone has a commit, or the commit
+    /// another ref names, played as the ref's own name.
     fn git_rev_parse(&self, args: &[&str]) -> Completed {
         match args {
             ["rev-parse", "--abbrev-ref", "HEAD"] => ok(&format!("{}\n", self.branch)),
@@ -608,6 +614,9 @@ impl FakeState {
                 let commit = &object[..object.len() - "^{commit}".len()];
                 status(if self.missing_commits.contains(commit) { 1 } else { 0 })
             }
+            ["rev-parse", "--verify", object] if object.ends_with("^{commit}") => {
+                ok(&format!("{}\n", &object[..object.len() - "^{commit}".len()]))
+            }
             _ => unplayed(args),
         }
     }
@@ -624,10 +633,10 @@ impl FakeState {
         status(if is { 0 } else { 1 })
     }
 
-    /// `git merge` of upstream: a fast-forward to upstream, which fails once the branches diverged; a merge, which
-    /// stops with a merge in progress and the conflicted files changed when there are conflicts; or the abort of a
-    /// merge in progress.
-    fn git_merge(&mut self, args: &[&str]) -> Completed {
+    /// `git merge` of upstream in cwd: a fast-forward to upstream, which fails once the branches diverged; a merge,
+    /// which stops with a merge in progress and the conflicted files under cwd changed when there are conflicts; or
+    /// the abort of a merge in progress.
+    fn git_merge(&mut self, cwd: &str, args: &[&str]) -> Completed {
         match args {
             ["merge", "--ff-only", "--quiet", _] => {
                 if self.diverged {
@@ -641,7 +650,7 @@ impl FakeState {
                 if let Some(first) = self.conflicts.first() {
                     let said = format!("CONFLICT (content): Merge conflict in {first}");
                     self.merge_head = true;
-                    self.changed.extend(self.conflicted_paths());
+                    self.changed.extend(self.conflicted_paths(cwd));
                     return Completed::new(1, &said, "");
                 }
                 let upstream = self.upstream.take();
@@ -649,7 +658,7 @@ impl FakeState {
             }
             ["merge", "--abort"] => {
                 self.merge_head = false;
-                for f in self.conflicted_paths() {
+                for f in self.conflicted_paths(cwd) {
                     self.changed.remove(&f);
                 }
             }
@@ -658,18 +667,21 @@ impl FakeState {
         ok("")
     }
 
-    /// The paths of the files a merge of upstream conflicts in, in the checkout.
-    fn conflicted_paths(&self) -> Vec<String> {
-        self.conflicts.iter().map(|f| format!("/proj/{f}")).collect()
+    /// The paths of the files a merge of upstream conflicts in, in cwd, the checkout or a linked worktree.
+    fn conflicted_paths(&self, cwd: &str) -> Vec<String> {
+        self.conflicts.iter().map(|f| format!("{cwd}/{f}")).collect()
     }
 
-    /// `git worktree`: a detached worktree added; one removed, with the changes under it, which fails with remove_error
+    /// `git worktree`: a detached worktree added, or one with a branch checked out; one removed, with the changes under it, which fails with remove_error
     /// when that is set; the vanished ones forgotten; or the porcelain list of the checkout and each linked worktree, a
     /// vanished one marked prunable.
     fn git_worktree(&mut self, args: &[&str]) -> Completed {
         match args {
             ["worktree", "add", "--detach", path, _] => {
                 self.worktrees.insert(path.to_string(), "HEAD".to_string());
+            }
+            ["worktree", "add", "--quiet", path, branch] => {
+                self.worktrees.insert(path.to_string(), branch.to_string());
             }
             ["worktree", "remove", path] | ["worktree", "remove", "--force", path] => {
                 if let Some(error) = &self.remove_error {
@@ -1131,6 +1143,17 @@ impl Host for FakeHost {
         let opened = OpenedPr { base: base.into(), head: head.into(), title: title.into(), body: body.into(), draft };
         self.state().prs.push(opened);
         Ok("https://github.com/o/r/pull/7".to_string())
+    }
+
+    /// branch checked out in a worktree at path, as the `git worktree add` that ends the real one, which git_calls
+    /// records: the fetch and the local branch's move to origin's before it are not played.
+    fn add_branch_worktree(&self, cwd: &str, path: &str, branch: &str) -> Result<(), OrchestratorError> {
+        self.git(cwd, &["worktree", "add", "--quiet", path, branch]).map(drop)
+    }
+
+    /// What FakeState::failed_checks holds for head.
+    fn failed_checks(&self, _cwd: &str, _url: &str, head: &str) -> Result<Vec<FailedCheck>, GhError> {
+        Ok(self.state().failed_checks.get(head).cloned().unwrap_or_default())
     }
 
     fn watched_pr(&self, _cwd: &str, url: &str) -> Result<WatchedPr, GhError> {

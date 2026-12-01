@@ -73,6 +73,7 @@ fn every_constant_is_the_value_texts_json_records() {
         BLOCKED,
         NO_QUESTION,
         DEFAULT_MAX_QUALITY_ROUNDS,
+        DEFAULT_MAX_WATCH_FIXES,
         DEFAULT_MAX_FILES,
         DEFAULT_MAX_LINES,
         BUDGET_KEYS,

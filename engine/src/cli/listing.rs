@@ -481,7 +481,7 @@ pub fn show_run(world: &Connected, cwd: &str, run_ref: &str, target: &[String]) 
         ("cleanup", s.branch_cleanup.clone()),
         ("quality", quality_gate_line(s)),
         ("conflicts", Some(s.conflicts.join(", "))),
-        ("watch", s.watch.map(|stage| stage.words().to_string())),
+        ("watch", s.watch_words()),
         ("workspace", Some(s.workspace_id.clone())),
         ("closed", s.closed.clone()),
     ];

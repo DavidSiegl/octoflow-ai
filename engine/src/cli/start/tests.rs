@@ -91,6 +91,21 @@ fn resume_turns_the_watch_on_and_off() {
 }
 
 #[test]
+fn resume_sets_the_fix_limit_of_a_watching_run_alone() {
+    let watching = [("pull_request", Value::Bool(true)), ("watch_pr", Value::Bool(true))];
+    assert_eq!(resumable(&[], &saved_settings(&watching)).unwrap().max_watch_fixes, 3);
+    assert_eq!(resumable(&["--max-watch-fixes", "1"], &saved_settings(&watching)).unwrap().max_watch_fixes, 1);
+    let more = [("pull_request", Value::Bool(true))];
+    let state = resumable(&["--watch-pr", "--max-watch-fixes", "0"], &saved_settings(&more)).unwrap();
+    assert_eq!((state.watch_pr, state.max_watch_fixes), (true, 0));
+    let e = resumable(&["--max-watch-fixes", "1"], &saved_settings(&more)).unwrap_err();
+    assert_eq!(
+        e.0,
+        "run 20260929-120000-a1b2c3 does not watch its pull request, so --max-watch-fixes does not apply; add --watch-pr"
+    );
+}
+
+#[test]
 fn a_failed_watch_is_resumable() {
     let mut state = saved_run("watch", 1, &["spec", "build", "review"]);
     (state.pull_request, state.watch_pr, state.pr_url) = (true, true, Some("https://github.com/o/r/pull/7".into()));
@@ -423,6 +438,9 @@ fn a_new_run_takes_the_defaults_and_the_flags() {
     assert_eq!(state.worktree, Some(format!("/proj/.octoflow-ai/worktrees/{}", state.key())));
     let (state, _) = new_state(&run_args(&["--watch-pr", "t"], &config), "/proj", None, &world).unwrap();
     assert!(state.watch_pr && state.pull_request);
+    assert_eq!(state.max_watch_fixes, 3);
+    let flags = ["--watch-pr", "--max-watch-fixes", "1", "t"];
+    assert_eq!(new_state(&run_args(&flags, &config), "/proj", None, &world).unwrap().0.max_watch_fixes, 1);
     // A timeout of 0 is no limit, and a negative one is taken as 0.
     for given in ["0", "-5"] {
         let (state, _) = new_state(&run_args(&["--timeout", given, "t"], &config), "/proj", None, &world).unwrap();
