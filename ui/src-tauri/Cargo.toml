@@ -20,9 +20,9 @@ tauri = { version = "2", features = [] }
 octoflow-engine = { path = "../../engine" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# The system's folder dialog, in which the window picks the project folder (ProjectBar); the capability lets it only
-# open one (capabilities/default.json), through its command (ProjectBar says why not its npm package). It brings
-# tauri-plugin-fs and rfd. Approved by the user for gui-review/03, 2026-11-28.
+# The system's folder dialog, in which the window picks the project folder (OpenProjectDialog); the capability lets it
+# only open one (capabilities/default.json), through its command (OpenProjectDialog says why not its npm package). It
+# brings tauri-plugin-fs and rfd. Approved by the user for gui-review/03, 2026-11-28.
 tauri-plugin-dialog = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]

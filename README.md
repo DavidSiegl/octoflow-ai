@@ -137,8 +137,9 @@ engine after it. `octoflow --version` says which release it is.
 
 ### Desktop app
 
-A desktop app shows your runs: one project's runs, their handoff files and their agents, live. It starts new
-ones and closes those no longer running, and of a running run it changes nothing but what you type to its agents.
+A desktop app shows your runs: each open project's runs in a tab of its own, their handoff files and their agents,
+live. It starts new ones and closes those no longer running, and of a running run it changes nothing but what you
+type to its agents.
 It is a Tauri 2 app in [`ui/`](ui). Each release has it
 for Linux x86_64, as `octoflow-desktop-linux-x86_64.deb` and `.AppImage`, and for Apple Silicon macOS, as
 `octoflow-desktop-macos-arm64.dmg`, each with its `.sha256`. The app is the orchestrator too, so it needs no
@@ -202,16 +203,18 @@ first time when a browser downloaded it, as it does the binary.
   such a run resumes from the CLI.
 - **About:** the logo and name at the top open it: the release version, the copyright and the license, with links to
   this repository, its releases, Ko-fi, and the third-party licenses the app bundles, each opened in your browser.
-- **Project bar:** a project folder on this computer; running agents on another machine is the CLI's `--machine`.
-  The app reopens the project you opened last.
-- **Setup:** "Check setup…" shows what the app's runs need for the open project, with the fix for each problem:
-  each harness's command on `PATH` and answering the protocol, a codex login (as codex reports it, in its `auth.json`
-  or the OS keyring, or an API key in `CODEX_API_KEY` or `OPENAI_API_KEY`, which a codex run logs in with), git, gh,
-  gitleaks and the quality gate. claude and codex run through an ACP adapter, which the dialog offers to install
-  (several hundred MB each, in octoflow's data directory); the install goes on when the dialog closes, and shows
-  again when it opens. It opens by itself when the app starts, until you have closed it once with everything a run
-  needs present. Its "Set up the quality gate" button does what `doctor --setup-gate` does, without a pin.
-- **Settings:** "Settings…" in the top bar sets what closing the window does with the open project's runs still
+- **Projects:** a tab for each open project folder on this computer; running agents on another machine is the CLI's
+  `--machine`. "+" opens another, or goes to its tab when it is open; × closes a tab and leaves its runs running. A
+  tab in the background stays live, with its chosen run, and a mark with how many of its open runs need you. The app
+  reopens the tabs open when it last closed, but for a folder it can no longer read.
+- **Setup:** "Check setup…", beside New run…, shows what the app's runs need for the project, with the fix for each
+  problem: each harness's command on `PATH` and answering the protocol, a codex login (as codex reports it, in its
+  `auth.json` or the OS keyring, or an API key in `CODEX_API_KEY` or `OPENAI_API_KEY`, which a codex run logs in with),
+  git, gh, gitleaks and the quality gate. claude and codex run through an ACP adapter, which the dialog offers to
+  install (several hundred MB each, in octoflow's data directory); the install goes on when the dialog closes, and shows
+  again when it opens. It opens by itself when the app starts, until you have closed it once with everything a run needs
+  present, for the tab shown. Its "Set up the quality gate" button does what `doctor --setup-gate` does, without a pin.
+- **Settings:** "Settings…" in the top bar sets what closing the window does with the open projects' runs still
   running: ask each time (the default), keep them running, or stop them. Asked, "Keep running" leaves them running
   without the app, and "Stop all" stops each as Ctrl-C stops a CLI run, for Resume to continue; "Don't ask again"
   saves the answer as the setting. Closing the window with a workflow's changes unsaved or a task typed into New run

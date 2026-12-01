@@ -133,8 +133,8 @@ a {
   color: var(--accent);
 }
 
-/* The project switcher, the logo and name, then the app's actions, in three columns: the outer two share what the logo
- * leaves, so the logo stands at the window's centre however wide either side's content is. */
+/* The logo and name, then the app's actions, in the second and third of three columns: the outer two share what the
+ * logo leaves, so the logo stands at the window's centre however wide the actions are. */
 .top-bar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -148,6 +148,7 @@ a {
 /* The logo and name as one button, which opens About. The name hangs off the logo's right, out of the button's width,
  * so that the grid centres the logo itself; the right column's actions sit at its far end, clear of it. */
 .app-badge {
+  grid-column: 2;
   position: relative;
   display: flex;
   padding: 0;
@@ -179,32 +180,71 @@ a {
   font-weight: 600;
 }
 
-/* The open project, a button that opens its form (.project-bar): the folder's name over its path, each cut short with
- * an ellipsis where the column is narrower, so that the logo keeps the centre. */
-.project-switcher {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-self: start;
-  max-width: 100%;
-  text-align: left;
+/* A tab for each open project, its × after it, then "+", on one row under the top bar; the active project's runs below,
+ * across the row. Past the window's width the tabs shrink to a few letters each, then the strip scrolls, so that "+"
+ * stays in view. */
+.projects {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: center;
 }
 
-.project-switcher span {
-  max-width: 100%;
+.projects > [role="tabpanel"] {
+  grid-column: 1 / -1;
+}
+
+.projects > [role="tablist"] {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--raised);
+  margin-bottom: 12px;
+}
+
+.projects > .open-project {
+  align-self: start;
+}
+
+.projects > [role="tablist"] > [role="tab"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 5em;
+  max-width: 16em;
+  border-radius: 4px 0 0 4px;
+}
+
+.projects > [role="tablist"] > [role="tab"][aria-selected="true"] {
+  border-color: var(--accent);
+}
+
+.projects .tab-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.project-name {
-  font-weight: 600;
+/* A tab's ×, joined to its tab's right edge. */
+.tab-close {
+  flex: none;
+  margin-right: 6px;
+  border-left: none;
+  border-radius: 0 4px 4px 0;
 }
 
-.project-path {
-  color: var(--text-muted);
-  font-family: ui-monospace, monospace;
+/* How many of a project's open runs need the user, in the colour of the list's Needs you. White on --warn is 6.5:1
+ * in the light theme, navy-dark on amber 9.3:1 in the dark. */
+.needs-you-mark {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 8px;
   font-size: 12px;
+  font-weight: 600;
+  color: var(--sunken);
+  background: var(--warn);
 }
 
 /* The top bar's Workflows… and Settings…, at the end of the bar. */
