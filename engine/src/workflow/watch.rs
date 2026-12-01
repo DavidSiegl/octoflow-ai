@@ -35,15 +35,10 @@ pub(super) enum Judged {
 }
 
 impl<'a> Workflow<'a> {
-    /// Watch the run's pull request, at pr_url, in phase watch, looking every POLL_SECONDS until judge finds it done
-    /// or failed; each stage it passes is saved as RunState::watch and logged, and the heartbeat kept between looks. A
-    /// look that gh fails is logged and taken again at the next poll; one that no later look can get past
-    /// (GhError::Unusable: gh missing or logged out, a URL gh cannot be asked about) fails the run. A look that judge
-    /// answers with a fix starts a fix round (fix_round), recorded in RunState::watch_fixes first, so that a resume
-    /// finds it under way and finishes it before looking again.
+    /// Watch the run's pull request, at pr_url, in phase watch, looking every POLL_SECONDS (look) until judge finds it
+    /// done or failed, the heartbeat kept between looks.
     ///
-    /// Errors: the run fails as judge says, or gh cannot be used; fix_round's; Interrupted at a Ctrl-C during a poll;
-    /// saving fails.
+    /// Errors: look's; Interrupted at a Ctrl-C during a poll; saving fails.
     pub(super) fn watch(&mut self) -> Outcome<()> {
         let url = self.state.pr_url.clone().unwrap_or_default();
         if self.state.phase != WATCH {
@@ -52,54 +47,66 @@ impl<'a> Workflow<'a> {
             self.human.log(&format!("watching {url} until it is merged and its merge commit's checks pass"));
         }
         let base = self.state.base_branch.clone().unwrap_or_else(|| "its base branch".to_string());
-        loop {
-            if self.state.watch_fixes.last().is_some_and(|fix| fix.pushed.is_none()) {
-                self.fix_round(&url)?;
-            } else {
-                let s = &self.state;
-                match self.host.watched_pr(&s.cwd, &url) {
-                    Ok(pr) => {
-                        match judge(&pr, &url, &base, self.clocks.wall() as i64, &s.watch_fixes, s.max_watch_fixes) {
-                            Judged::Done => {
-                                self.state.watch = None;
-                                self.human.log(&format!("{url} is merged and its merge commit's checks passed"));
-                                return Ok(());
-                            }
-                            Judged::Failed(why) => return Err(Stopped::Failed(OrchestratorError(why))),
-                            Judged::Wait(stage) if self.state.watch != Some(stage) => {
-                                self.state.watch = Some(stage);
-                                self.save()?;
-                                self.human.log(&format!("{url}: {}", stage.words()));
-                            }
-                            Judged::Wait(_) => {}
-                            Judged::Fix { head, cause } => {
-                                let quality_round_before = self.state.quality_round;
-                                let fix = WatchFix {
-                                    head,
-                                    cause,
-                                    quality_round_before,
-                                    pushed: None,
-                                    unknown: Object::new(),
-                                };
-                                self.state.watch_fixes.push(fix);
-                                self.state.watch = Some(WatchStage::Fixing);
-                                self.save()?;
-                                self.human.log(&format!("{url}: {}", self.state.watch_words().unwrap_or_default()));
-                                self.fix_round(&url)?;
-                            }
-                        }
-                    }
-                    Err(GhError::Unusable(e)) => {
-                        return Err(Stopped::Failed(OrchestratorError(format!("cannot watch {url}: {e}"))));
-                    }
-                    Err(GhError::Failed(e)) => {
-                        self.human.log(&format!("could not read {url}, looking again in {POLL_SECONDS} s: {e}"));
-                    }
-                }
-            }
+        while !self.look(&url, &base)? {
             self.pause(POLL_SECONDS)?;
             self.heartbeat()?;
         }
+        Ok(())
+    }
+
+    /// One look at the pull request at url, into base, and what it calls for; true once it is done. A fix round an
+    /// earlier orchestrator left unpushed is finished first while the pull request's head is still the one it
+    /// answers, and otherwise given up (end_fix_round), as what it answered has moved on. Then judge decides: each
+    /// stage it passes is saved as RunState::watch and logged, and a fix it asks for is recorded in
+    /// RunState::watch_fixes and taken (fix_round). A look gh fails is logged and taken again at the next poll.
+    ///
+    /// Errors: the run fails as judge says, or gh cannot be used (GhError::Unusable: gh missing or logged out, a URL
+    /// gh cannot be asked about); fix_round's and end_fix_round's; saving fails.
+    fn look(&mut self, url: &str, base: &str) -> Outcome<bool> {
+        let pr = match self.host.watched_pr(&self.state.cwd, url) {
+            Ok(pr) => pr,
+            Err(GhError::Unusable(e)) => {
+                return Err(Stopped::Failed(OrchestratorError(format!("cannot watch {url}: {e}"))));
+            }
+            Err(GhError::Failed(e)) => {
+                self.human.log(&format!("could not read {url}, looking again in {POLL_SECONDS} s: {e}"));
+                return Ok(false);
+            }
+        };
+        if let Some(fix) = self.state.watch_fixes.last().filter(|fix| fix.pushed.is_none()).cloned() {
+            if matches!(&pr, WatchedPr::Open { head, .. } if *head == fix.head) {
+                self.fix_round(url)?;
+                return Ok(false);
+            }
+            let k = self.state.watch_fixes.len();
+            let said = format!("gave up fix round {k}: {url} is no longer open at {}", fix.head);
+            self.end_fix_round(fix.head, &said, true)?;
+        }
+        let s = &self.state;
+        match judge(&pr, url, base, self.clocks.wall() as i64, &s.watch_fixes, s.max_watch_fixes) {
+            Judged::Done => {
+                self.state.watch = None;
+                self.human.log(&format!("{url} is merged and its merge commit's checks passed"));
+                return Ok(true);
+            }
+            Judged::Failed(why) => return Err(Stopped::Failed(OrchestratorError(why))),
+            Judged::Wait(stage) if self.state.watch != Some(stage) => {
+                self.state.watch = Some(stage);
+                self.save()?;
+                self.human.log(&format!("{url}: {}", stage.words()));
+            }
+            Judged::Wait(_) => {}
+            Judged::Fix { head, cause } => {
+                let quality_round_before = self.state.quality_round;
+                let fix = WatchFix { head, cause, quality_round_before, pushed: None, unknown: Object::new() };
+                self.state.watch_fixes.push(fix);
+                self.state.watch = Some(WatchStage::Fixing);
+                self.save()?;
+                self.human.log(&format!("{url}: {}", self.state.watch_words().unwrap_or_default()));
+                self.fix_round(url)?;
+            }
+        }
+        Ok(false)
     }
 
     /// Fix round k, the last of RunState::watch_fixes, for the pull request at url: in a worktree of the run's branch
@@ -107,14 +114,21 @@ impl<'a> Workflow<'a> {
     /// failing checks or the merge's conflicts, writing watch-fix-<k>.md; with the quality gate, judge the result
     /// as a quality round (numbered on from WatchFix::quality_round_before) and have the role answer each one it
     /// fails, writing watch-fix-<k>-<a>.md for answer a, up to max_quality_rounds analyses or until it is stuck, as
-    /// in the steps; then commit what changed on top, scan it for secrets and push it, never forced, and record the
-    /// pushed commit as WatchFix::pushed, the worktree removed and the agents closed. A round that changed nothing
-    /// records the head it started from. Every part is taken again only if not done yet, by the files it left, so a
-    /// resume finishes the round. A merge that conflicts in nothing takes no turn.
+    /// in the steps; then commit what changed on top, scan it for secrets and push it, never forced, and end the
+    /// round (end_fix_round) at the pushed commit. A round that changed nothing ends at the head it started from.
+    ///
+    /// Every part is taken again only if not done yet, by the files it left and the branch's state, so a resume
+    /// finishes the round: a merge in progress is the round's, its turn owed until its report is written; a merge
+    /// already committed is not made again. A merge that conflicts in nothing takes no turn, and a checks round of
+    /// a head GitHub lists no failed check of any more (one run again, say) ends at once.
+    ///
+    /// The gate judges the change from where it leaves the base: a conflict round from the base's commit it merges,
+    /// a checks round from the merge-base of the branch and origin's base, which publish may have merged in.
     ///
     /// Errors: gitleaks or, with the gate, its tools cannot run here; the worktree cannot be opened; gh cannot be used
-    /// for the checks (GhError::Unusable); a turn's, a quality round's or git's errors; a secret in the round's
-    /// commits, which stay local, the error saying how to rewrite them; saving fails.
+    /// for the checks (GhError::Unusable); a turn's, a quality round's or git's errors; a merge that still holds
+    /// conflict markers, and a secret in the round's commits, both left local, the error saying what to do before a
+    /// resume; saving fails.
     fn fix_round(&mut self, url: &str) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
         let fix = self.state.watch_fixes[k - 1].clone();
@@ -129,28 +143,45 @@ impl<'a> Workflow<'a> {
         let dir = self.state.dir();
         let report_path = format!("{dir}/watch-fix-{k}.md");
         let text = match &fix.cause {
-            FixCause::Conflict(_) => {
-                let upstream = self.reaching_origin(|| self.host.fetch(&wd, &base_branch))?;
-                if !self.host.merging(&wd)? {
-                    // The gate then judges the change against the base it is merged with, not the one it started from.
-                    let base = self.host.git(&wd, &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")])?;
-                    self.state.base = Some(base.trim().to_string());
-                    self.save()?;
-                }
-                let conflicts = self.host.start_merge(&wd, &upstream)?;
-                if conflicts.is_empty() && self.host.read(&report_path)?.is_none() {
+            FixCause::Conflict(files) => {
+                let resumed = self.host.merging(&wd)?;
+                if !resumed && self.host.git_head(&wd)?.as_deref() != Some(fix.head.as_str()) {
+                    // The round's merge is committed, by an earlier orchestrator, or by the human after a leak.
                     None
                 } else {
-                    let files = conflicts.join(", ");
-                    let values =
-                        [("base_branch", base_branch.as_str()), ("files", &files), ("report_path", &report_path)];
-                    Some(self.prompts.fill(Prompt::ConflictFixPrompt, &values)?)
+                    let upstream = self.reaching_origin(|| self.host.fetch(&wd, &base_branch))?;
+                    if !resumed {
+                        let base = self.host.git(&wd, &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")])?;
+                        self.set_base(base.trim())?;
+                    }
+                    let conflicts = self.host.start_merge(&wd, &upstream)?;
+                    if conflicts.is_empty() && !resumed {
+                        None
+                    } else {
+                        // Resumed, the files resolved and staged are no longer listed; then the look's list names them.
+                        let listed = if conflicts.is_empty() { files } else { &conflicts };
+                        let files = match listed.join(", ") {
+                            f if f.is_empty() => "the files the merge conflicted in".to_string(),
+                            f => f,
+                        };
+                        let values =
+                            [("base_branch", base_branch.as_str()), ("files", &files), ("report_path", &report_path)];
+                        Some(self.prompts.fill(Prompt::ConflictFixPrompt, &values)?)
+                    }
                 }
             }
             FixCause::Checks(_) => {
+                let upstream = self.reaching_origin(|| self.host.fetch(&wd, &base_branch))?;
+                let base = self.host.git(&wd, &["merge-base", "HEAD", &upstream])?;
+                self.set_base(base.trim())?;
                 let checks_path = format!("{dir}/watch-fix-{k}-checks.md");
                 if self.host.read(&checks_path)?.is_none() {
                     let failed = self.failed_checks(url, &fix.head)?;
+                    if failed.is_empty() {
+                        let said =
+                            format!("fix round {k} ended: GitHub lists no failed check of {} any more", fix.head);
+                        return self.end_fix_round(fix.head.clone(), &said, false);
+                    }
                     self.host.write(&checks_path, &checks_file(&fix.head, &failed), false)?;
                 }
                 let values = [("checks_path", checks_path.as_str()), ("report_path", &report_path)];
@@ -164,15 +195,44 @@ impl<'a> Workflow<'a> {
             }
         }
         let pushed = self.push_fix(k, &fix)?;
-        self.state.watch_fixes[k - 1].pushed = Some(pushed.clone());
-        self.save()?;
-        if pushed == fix.head {
-            self.human.log(&format!("fix round {k} changed nothing"));
+        let said = if pushed == fix.head {
+            format!("fix round {k} changed nothing")
         } else {
-            self.human.log(&format!("fix round {k} pushed {pushed} to {url}"));
+            format!("fix round {k} pushed {pushed} to {url}")
+        };
+        self.end_fix_round(pushed, &said, false)
+    }
+
+    /// RunState::base set to base, the commit the quality gate judges the change from, saved when it changed.
+    fn set_base(&mut self, base: &str) -> Outcome<()> {
+        if self.state.base.as_deref() != Some(base) {
+            self.state.base = Some(base.to_string());
+            self.save()?;
         }
-        self.leave_work_dir()?;
+        Ok(())
+    }
+
+    /// End the last fix round, leaving the run's branch at pushed (WatchFix::pushed; its head when it changed nothing
+    /// or was given up): record and log it as said, remove the round's worktree and close the agents. With discard
+    /// the worktree goes with --force, and whatever the round left there unpushed with it; without, a worktree git
+    /// will not remove is logged and left. The round still counts toward max_watch_fixes. Errors: saving fails, or
+    /// the worktree cannot be asked about.
+    fn end_fix_round(&mut self, pushed: String, said: &str, discard: bool) -> Outcome<()> {
+        if let Some(fix) = self.state.watch_fixes.last_mut() {
+            fix.pushed = Some(pushed);
+        }
+        self.save()?;
+        self.human.log(said);
         self.agents.close(&self.state, self.human);
+        let s = &self.state;
+        if let Some(tree) = s.worktree.as_deref() {
+            if self.host.is_worktree(&s.cwd, tree)? {
+                match self.host.remove_worktree(&s.cwd, tree, discard) {
+                    Ok(()) => self.human.log(&format!("removed worktree {tree}")),
+                    Err(e) => self.human.log(&format!("could not remove worktree {tree}: {e}")),
+                }
+            }
+        }
         Ok(())
     }
 
@@ -262,10 +322,20 @@ impl<'a> Workflow<'a> {
 
     /// Commit what fix round k, fix, changed in the fix tree on top of its branch, a merge in progress concluded with
     /// it, and push the branch, scanned for secrets first as publish does (rewrite_on_leak); returns the branch's
-    /// commit, fix.head when nothing changed. Errors: git's; a secret found, which leaves the commit unpushed.
+    /// commit, fix.head when nothing changed. Errors: git's; a merge in progress whose files still hold conflict
+    /// markers (Host::conflict_markers), which is left uncommitted for the human to finish; a secret found, which
+    /// leaves the commit unpushed.
     fn push_fix(&mut self, k: usize, fix: &WatchFix) -> Outcome<String> {
         let wd = self.state.work_dir().to_string();
         let merging = self.host.merging(&wd)?;
+        let marked = self.host.conflict_markers(&wd)?;
+        if !marked.is_empty() {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "fix round {k} left conflict markers in {} in {wd}; resolve them there, without committing, and \
+                 resume the run: it stays in phase {WATCH} and commits the merge then",
+                marked.join(", ")
+            ))));
+        }
         if merging || !git_status(self.host, &wd)?.trim().is_empty() {
             let (title, body) = match &fix.cause {
                 FixCause::Conflict(_) => {
@@ -296,9 +366,6 @@ impl<'a> Workflow<'a> {
 /// URL, its CI's description and a GitHub Actions job's failed log, as GitHub gave them.
 fn checks_file(head: &str, failed: &[FailedCheck]) -> String {
     let mut text = format!("# Failed checks of {head}\n");
-    if failed.is_empty() {
-        text.push_str("\nGitHub lists no failed check of this commit any more; it may have been run again.\n");
-    }
     for check in failed {
         text.push_str(&format!("\n## {}\n\n", check.name));
         text.push_str(&format!("URL: {}\n", check.url.as_deref().unwrap_or("(none given)")));

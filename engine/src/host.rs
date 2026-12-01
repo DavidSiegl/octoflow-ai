@@ -14,7 +14,7 @@ use crate::harness::{harness, SessionLog};
 use crate::json::ValueExt;
 use crate::paths::file_name;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 mod process;
 mod saved_runs;
@@ -592,6 +592,31 @@ pub trait Host {
         git_test(self, cwd, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
     }
 
+    /// The files of the merge in progress in cwd that hold a line of conflict markers neither side of the merge has,
+    /// as a resolution that missed one leaves, sorted; a marker-like line that came in from either side, such as a
+    /// row of seven `=` in a document, is not one. Empty when there is none, or no merge is in progress. Errors: git
+    /// cannot be run, or a `git diff --check` fails.
+    fn conflict_markers(&self, cwd: &str) -> Result<Vec<String>, OrchestratorError> {
+        if !self.merging(cwd)? {
+            return Ok(vec![]);
+        }
+        // The files git diff --check flags against one side; it exits non-zero when it flags anything.
+        let flagged = |side: &str| -> Result<BTreeSet<String>, OrchestratorError> {
+            let args = ["-c", "core.quotePath=false", "diff", "--no-relative", "--check", side];
+            let diff = self.git_run(cwd, &args, DEFAULT_TIMEOUT)?;
+            if diff.status != 0 && diff.stdout.is_empty() {
+                return Err(OrchestratorError(format!(
+                    "git diff --check {side} failed in {cwd}: {}",
+                    diff.stderr.trim()
+                )));
+            }
+            let marked = diff.stdout.lines().filter_map(|l| l.strip_suffix(": leftover conflict marker"));
+            Ok(marked.filter_map(|l| l.rsplit_once(':')).map(|(path, _line)| path.to_string()).collect())
+        };
+        let ours = flagged("HEAD")?;
+        Ok(flagged("MERGE_HEAD")?.intersection(&ours).cloned().collect())
+    }
+
     /// Abort a merge in progress, if there is one; true when there was.
     fn abort_merge(&self, cwd: &str) -> Result<bool, OrchestratorError> {
         if !self.merging(cwd)? {
@@ -1092,7 +1117,7 @@ pub trait Host {
     /// --log-failed` of that job. A log gh fails to give does not fail the call: its FailedCheck says why instead.
     /// Errors: as the query's, GhError::Unusable for a url that is not https://HOST/OWNER/REPO/pull/N.
     fn failed_checks(&self, cwd: &str, url: &str, head: &str) -> Result<Vec<FailedCheck>, GhError> {
-        let nodes = rollup_nodes(self, cwd, url, head, "its checks")?;
+        let nodes = rollup_nodes(self, cwd, url, head, "its head")?;
         let mut failed = vec![];
         for node in nodes {
             // Only a StatusContext has a description; the query asks a CheckRun for none.
@@ -1692,7 +1717,7 @@ fn commit_checks<H: Host + ?Sized>(host: &H, cwd: &str, url: &str, commit: &str)
     })
 }
 
-/// The nodes of commit's statusCheckRollup, a commit of the pull request at url that whose names to the human ("its
+/// The nodes of commit's statusCheckRollup, a commit of the pull request at url, which whose names to the human ("its
 /// merge commit"), from one COMMIT_CHECKS_QUERY through gh; empty while no check has reported on it. Each is a
 /// CheckRun or a StatusContext as check reads them, unchecked. Errors: as gh_json's, GhError::Unusable for a url that
 /// is not https://HOST/OWNER/REPO/pull/N, and GhError::Failed for a reply that is not the commit's checks.

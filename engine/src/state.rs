@@ -1027,15 +1027,20 @@ impl RunState {
     }
 
     /// Where the watch is (watch), as `list`, `show` and the run's log word it: the stage's words, for
-    /// WatchStage::Fixing with the round, "fixing (round 2 of 3)". None outside a stage.
+    /// WatchStage::Fixing with what the round answers and its number, "fixing failing check build (round 2 of 3)", or
+    /// "(round 3, past the limit of 1)" for a round a resume lowered --max-watch-fixes under. None outside a stage.
     pub fn watch_words(&self) -> Option<String> {
         match self.watch? {
-            WatchStage::Fixing => Some(format!(
-                "fixing {} (round {} of {})",
-                self.watch_fixes.last().map_or(String::new(), |fix| fix.cause.words()),
-                self.watch_fixes.len(),
-                self.max_watch_fixes
-            )),
+            WatchStage::Fixing => {
+                let (k, max) = (self.watch_fixes.len(), self.max_watch_fixes);
+                let round = if k <= max as usize {
+                    format!("round {k} of {max}")
+                } else {
+                    format!("round {k}, past the limit of {max}")
+                };
+                let cause = self.watch_fixes.last().map_or(String::new(), |fix| fix.cause.words());
+                Some(format!("fixing {cause} ({round})"))
+            }
             stage => Some(stage.words().to_string()),
         }
     }

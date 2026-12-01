@@ -2033,6 +2033,27 @@ fn a_conflicting_start_merge_stays_in_progress_and_is_taken_up_again() {
 }
 
 #[test]
+fn conflict_markers_are_those_a_resolution_left_and_not_a_sides() {
+    let c = Clones::new();
+    c.feature_branch();
+    c.commit(&c.a, "lib.py", "mine\n");
+    assert!(c.host.conflict_markers(&c.a).unwrap().is_empty());
+    c.push_from_b("app.py", "one\ntheirs\n");
+    c.push_from_b("lib.py", "theirs\n");
+    // A row of seven = that main brings in cleanly is the document's, not a marker left.
+    c.push_from_b("notes.md", "Title\n=======\n");
+    let upstream = c.host.fetch(&c.a, "main").unwrap();
+    assert_eq!(c.host.start_merge(&c.a, &upstream).unwrap(), ["app.py", "lib.py"]);
+    assert_eq!(c.host.conflict_markers(&c.a).unwrap(), ["app.py", "lib.py"]);
+    // app.py resolved; lib.py staged with its markers still in, as `git add --all` would.
+    c.put("app.py", Some("one\nboth\n"));
+    c.sh(&["git", "-C", &c.a, "add", "app.py", "lib.py"]);
+    assert_eq!(c.host.conflict_markers(&c.a).unwrap(), ["lib.py"]);
+    c.put("lib.py", Some("both\n"));
+    assert!(c.host.conflict_markers(&c.a).unwrap().is_empty());
+}
+
+#[test]
 fn add_branch_worktree_brings_the_branch_to_origins() {
     let c = Clones::new();
     let pushed = c.pushed_run_branch();

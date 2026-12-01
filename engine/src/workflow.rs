@@ -1350,7 +1350,8 @@ impl<'a> Workflow<'a> {
     /// push(host, base, branch), a scan of the run's branch, or its push, of the commits it has beyond base: at
     /// publish the run's base, in a fix round of the watch the head the round started from. A secret found becomes
     /// the error that ends the run, still in its phase: the commit holding the secret is already on the local branch,
-    /// so fixing the working tree is not enough, and the error says how to rewrite it before a resume.
+    /// so fixing the working tree is not enough, and the error says how to rewrite it before a resume, which for a
+    /// fix round is an amend of its one commit.
     fn rewrite_on_leak(
         &self,
         base: &str,
@@ -1363,6 +1364,14 @@ impl<'a> Workflow<'a> {
         match push(self.host, base, branch) {
             Ok(()) => Ok(()),
             Err(PushError::Failed(e)) => Err(e),
+            // A fix round makes one commit on base, for a conflict a merge, which a reset would undo, so that the
+            // resume would merge again onto the staged resolution; amending it keeps the merge.
+            Err(PushError::Leaks(e)) if s.phase == WATCH => Err(OrchestratorError(format!(
+                "{e}\nThat commit is on {branch} in {} and not on {REMOTE}. Remove the secret from the files there, \
+                 amend the fix round's commit with `git commit --amend --all --no-edit`, and resume the run: it stays \
+                 in phase {WATCH} and pushes again.",
+                s.work_dir()
+            ))),
             Err(PushError::Leaks(e)) => Err(OrchestratorError(format!(
                 "{e}\nThose commits are on {branch} in {} and not on {REMOTE}. Rewrite them without the secret, for \
                  example with `git reset --soft {base}` there, remove it from the files, and resume the run: it stays \

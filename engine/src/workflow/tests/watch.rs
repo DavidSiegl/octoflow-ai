@@ -48,12 +48,13 @@ fn merged(merged_at: i64, outcome: Option<CheckOutcome>) -> WatchedPr {
 }
 
 /// A new --watch-pr run of the default workflow, approved in round 1, whose pull request answers each look as answers
-/// says in turn, the last one from then on.
+/// says in turn, the last one from then on, and whose published head failed check build (failed_build).
 fn watching(answers: Vec<Result<WatchedPr, GhError>>) -> Fixture {
     let mut state = new_state();
     state.watch_pr = true;
     let f = Fixture::on(Rc::new(FakeHost::default()), state, rounds(&[APPROVE]));
     f.host.state().watched.insert(URL.into(), VecDeque::from(answers));
+    f.host.state().failed_checks.insert(PUBLISHED.into(), vec![failed_build()]);
     f
 }
 
@@ -298,7 +299,6 @@ fn a_failing_check_is_fixed_pushed_and_the_watch_goes_on_to_done() {
     let mut answers = vec![Ok(open(Failed)), Ok(open_at(FIXED, Pending)), Ok(open_at(FIXED, Passed))];
     answers.extend([Ok(merged(0, Some(Passed)))]);
     let f = watching(answers);
-    f.host.state().failed_checks.insert(PUBLISHED.into(), vec![failed_build()]);
     let prompts = seen();
     f.play("build", vec![recording(fix_turn(&f, 1), &prompts)]);
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
@@ -414,6 +414,30 @@ fn a_fix_round_that_changed_nothing_fails_the_run_at_the_next_look() {
 }
 
 #[test]
+fn a_check_no_longer_failing_when_the_round_asks_takes_no_turn() {
+    use CheckOutcome::{Failed, Passed};
+    let f = watching(vec![Ok(open(Failed)), Ok(open(Passed)), Ok(merged(0, Some(Passed)))]);
+    f.host.state().failed_checks.clear();
+    // No turn is played: one would fail the run.
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    assert_eq!(pushes(&f).len(), 1);
+    let message = format!("fix round 1 ended: GitHub lists no failed check of {PUBLISHED} any more");
+    assert!(f.told.lines().contains(&message), "{:?}", f.told.lines());
+    assert_eq!(f.saved()["watch_fixes"][0]["pushed"].as_str(), Some(PUBLISHED));
+}
+
+#[test]
+fn a_checks_round_judges_the_change_from_the_merge_base_with_origins_base() {
+    use CheckOutcome::{Failed, Passed};
+    let f = watching(vec![Ok(open(Failed)), Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))]);
+    f.play("build", vec![fix_turn(&f, 1)]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    assert!(git_calls(&f).contains(&strings(&["merge-base", "HEAD", "origin/main"])), "{:?}", git_calls(&f));
+    // The fake plays the merge-base as origin's base itself.
+    assert_eq!(text(&f.saved(), "base"), Some("origin/main".into()));
+}
+
+#[test]
 fn a_secret_in_the_fix_stops_the_push_in_phase_watch() {
     let f = watching(vec![Ok(open(CheckOutcome::Failed))]);
     let host = Rc::clone(&f.host);
@@ -432,13 +456,15 @@ fn a_secret_in_the_fix_stops_the_push_in_phase_watch() {
         })],
     );
     let (message, _) = failed_watch(&f);
-    assert!(message.contains(&format!("git reset --soft {PUBLISHED}")), "{message}");
-    assert!(message.contains("it stays in phase watch and commits again"), "{message}");
+    // Amended, not reset: a reset would undo a conflict round's merge.
+    assert!(message.contains("git commit --amend --all --no-edit"), "{message}");
+    assert!(message.contains("it stays in phase watch and pushes again"), "{message}");
     assert_eq!(pushes(&f).len(), 1);
 }
 
-#[test]
-fn a_resume_mid_fix_finishes_the_round_before_looking_again() {
+/// A --watch-pr run interrupted in fix round 1, for cause, on head PUBLISHED, unpushed; its pull request answers
+/// each look as answers says. With tree, the round's fix tree is still there, as the run's worktree.
+fn mid_fix(cause: FixCause, answers: Vec<Result<WatchedPr, GhError>>, tree: bool) -> Fixture {
     let mut state = saved_run(WATCH, 1, FULL);
     state.pull_request = true;
     state.watch_pr = true;
@@ -448,23 +474,94 @@ fn a_resume_mid_fix_finishes_the_round_before_looking_again() {
     state.branch = Some(BRANCH.into());
     state.pr_url = Some(URL.into());
     state.error = Some("interrupted".into());
-    state.watch_fixes = vec![WatchFix {
-        head: PUBLISHED.into(),
-        cause: FixCause::Checks(vec!["build".into()]),
-        quality_round_before: 0,
-        pushed: None,
-        unknown: Object::new(),
-    }];
+    state.watch_fixes =
+        vec![WatchFix { head: PUBLISHED.into(), cause, quality_round_before: 0, pushed: None, unknown: Object::new() }];
     let host = Rc::new(FakeHost::new(Some(PUBLISHED), "main"));
+    let path = format!("/proj/{WORKTREES_DIR}/{}", state.key());
+    if tree {
+        state.worktree = Some(path.clone());
+        host.state().worktrees.insert(path, BRANCH.into());
+    }
     let f = Fixture::resume(host, state, vec![], &[], &[]);
+    f.host.state().watched.insert(URL.into(), VecDeque::from(answers));
+    f.host.state().failed_checks.insert(PUBLISHED.into(), vec![failed_build()]);
+    f
+}
+
+#[test]
+fn a_resume_mid_fix_finishes_the_round_while_the_head_is_the_one_it_answers() {
+    let answers = vec![Ok(open(CheckOutcome::Failed)), Ok(merged(0, Some(CheckOutcome::Passed)))];
+    let f = mid_fix(FixCause::Checks(vec!["build".into()]), answers, false);
     // The checks file the round wrote before it was stopped.
     f.put(&format!("{}/watch-fix-1-checks.md", f.state.dir()), "# Failed checks");
     f.play("build", vec![fix_turn(&f, 1)]);
-    f.host.state().watched.insert(URL.into(), VecDeque::from([Ok(merged(0, Some(CheckOutcome::Passed)))]));
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     assert_eq!(pushes(&f), [strings(&["push", "--quiet", "--set-upstream", "origin", BRANCH])]);
-    assert_eq!(f.host.state().watch_calls, [URL]);
+    assert_eq!(f.host.state().watch_calls, [URL, URL]);
     assert_eq!(f.saved()["watch_fixes"][0]["pushed"].as_str(), Some(FIXED));
+}
+
+#[test]
+fn a_resume_mid_fix_of_a_pull_request_merged_since_gives_the_round_up() {
+    let f = mid_fix(FixCause::Checks(vec!["build".into()]), vec![Ok(merged(0, Some(CheckOutcome::Passed)))], true);
+    // No turn is played: one would fail the run.
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    assert!(pushes(&f).is_empty());
+    let tree = fix_tree(&f);
+    assert!(git_calls(&f).contains(&strings(&["worktree", "remove", "--force", &tree])), "{:?}", git_calls(&f));
+    assert!(f.told.lines().contains(&format!("gave up fix round 1: {URL} is no longer open at {PUBLISHED}")));
+    let saved = f.saved();
+    assert_eq!(saved["watch_fixes"][0]["pushed"].as_str(), Some(PUBLISHED));
+    assert_eq!(text(&saved, "phase"), Some("done".into()));
+}
+
+#[test]
+fn a_resumed_conflict_round_with_every_file_staged_still_takes_its_turn() {
+    use CheckOutcome::Passed;
+    let answers = vec![Ok(conflicting(&["a.rs"])), Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))];
+    let f = mid_fix(FixCause::Conflict(vec!["a.rs".into()]), answers, true);
+    // The merge is in progress with nothing left unmerged, its report not written.
+    f.host.state().merge_head = true;
+    let prompts = seen();
+    f.play("build", vec![recording(fix_turn(&f, 1), &prompts)]);
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    assert!(prompts.borrow()[0].contains("a.rs hold git's conflict markers"), "{:?}", prompts.borrow());
+    // The merge is the round's own: not started again.
+    assert!(!git_calls(&f).iter().any(|c| c[0] == "merge"), "{:?}", git_calls(&f));
+    assert_eq!(pushes(&f).len(), 1);
+}
+
+#[test]
+fn a_resumed_conflict_round_whose_merge_is_committed_merges_nothing_again() {
+    use CheckOutcome::Passed;
+    let answers = vec![Ok(conflicting(&["a.rs"])), Ok(open_at("merged", Passed)), Ok(merged(0, Some(Passed)))];
+    let f = mid_fix(FixCause::Conflict(vec!["a.rs".into()]), answers, true);
+    f.host.state().head = Some("merged".into());
+    // No turn is played: one would fail the run.
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    let calls = git_calls(&f);
+    assert!(!calls.iter().any(|c| c[0] == "merge" || c[0] == "fetch"), "{calls:?}");
+    assert_eq!(pushes(&f).len(), 1);
+    assert_eq!(f.saved()["watch_fixes"][0]["pushed"].as_str(), Some("merged"));
+}
+
+#[test]
+fn a_conflict_resolution_that_left_markers_is_neither_committed_nor_pushed() {
+    let f = mid_fix(FixCause::Conflict(vec!["a.rs".into(), "b.rs".into()]), vec![Ok(conflicting(&["a.rs"]))], true);
+    f.host.state().merge_head = true;
+    f.host.state().markers = vec!["b.rs".into()];
+    f.put(&format!("{}/watch-fix-1.md", f.state.dir()), "resolved");
+    let failed = f.workflow(f.as_saved()).run().unwrap_err();
+    let tree = fix_tree(&f);
+    assert_eq!(
+        failed.to_string(),
+        format!(
+            "fix round 1 left conflict markers in b.rs in {tree}; resolve them there, without committing, and resume \
+             the run: it stays in phase watch and commits the merge then"
+        )
+    );
+    assert!(!git_calls(&f).iter().any(|c| c[0] == "commit" || c[0] == "push"), "{:?}", git_calls(&f));
+    assert!(f.host.state().merge_head);
 }
 
 #[test]

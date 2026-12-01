@@ -190,6 +190,9 @@ pub(crate) struct FakeState {
     pub conflicts: Vec<String>,
     /// A merge is in progress, as one that conflicted and was never aborted leaves it.
     pub merge_head: bool,
+    /// The files of a merge in progress still holding conflict markers neither side has, as `git diff --check`
+    /// against HEAD and against MERGE_HEAD both flag them.
+    pub markers: Vec<String>,
     /// (parent, message) of each snapshot, whose commit is snap<n>.
     pub snapshots: Vec<(String, String)>,
     /// origin's branches, by name, with their commit: those `push --set-upstream` created, which `ls-remote` reads.
@@ -341,6 +344,7 @@ impl FakeHost {
                 diverged: false,
                 conflicts: vec![],
                 merge_head: false,
+                markers: vec![],
                 snapshots: vec![],
                 remote: IndexMap::new(),
                 list_remote_error: None,
@@ -535,12 +539,19 @@ impl FakeState {
                 return Completed::new(128, "", self.fetch_error.as_deref().unwrap_or_default());
             }
             ["merge-base", "--is-ancestor", commit, of] => return self.git_is_ancestor(commit, of),
+            // Played as the base's commit itself, as for a branch that holds origin's base, as publish leaves it.
+            ["merge-base", "HEAD", upstream] => return ok(&format!("{upstream}\n")),
             ["merge", ..] => return self.git_merge(cwd, args),
             ["-c", "core.quotePath=false", "diff", "--no-relative", "--name-only", "-z", "--diff-filter=U"] => {
                 if !self.merge_head {
                     return ok("");
                 }
                 return ok(&self.conflicts.iter().map(|f| format!("{f}\0")).collect::<String>());
+            }
+            ["-c", "core.quotePath=false", "diff", "--no-relative", "--check", "HEAD" | "MERGE_HEAD"] => {
+                let flagged: String =
+                    self.markers.iter().map(|f| format!("{f}:1: leftover conflict marker\n")).collect();
+                return Completed::new(if flagged.is_empty() { 0 } else { 2 }, &flagged, "");
             }
             ["push", ..] => return self.git_push(args),
             ["ls-remote", ..] => return self.git_ls_remote(args),

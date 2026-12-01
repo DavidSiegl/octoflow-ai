@@ -217,6 +217,21 @@ fn the_watch_is_saved_only_by_a_run_that_has_one() {
 }
 
 #[test]
+fn a_fix_round_is_worded_with_its_cause_and_number_past_a_lowered_limit_too() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    assert_eq!(state.watch_words(), None);
+    state.watch = Some(WatchStage::Fixing);
+    let fix =
+        |cause| WatchFix { head: "h".into(), cause, quality_round_before: 0, pushed: None, unknown: Object::new() };
+    state.watch_fixes = vec![fix(FixCause::Conflict(vec![])), fix(FixCause::Checks(vec!["build".into()]))];
+    state.max_watch_fixes = 3;
+    assert_eq!(state.watch_words().as_deref(), Some("fixing failing check build (round 2 of 3)"));
+    // A resume lowered --max-watch-fixes under the round it finishes.
+    state.max_watch_fixes = 1;
+    assert_eq!(state.watch_words().as_deref(), Some("fixing failing check build (round 2, past the limit of 1)"));
+}
+
+#[test]
 fn a_missing_option_is_none() {
     let state = RunState::from_text(&saved_with(&[("error", None), ("owner", None), ("herdr_server", None)])).unwrap();
     assert_eq!((state.error, state.owner, state.herdr_server), (None, None, None));

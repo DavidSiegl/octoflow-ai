@@ -51,11 +51,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   as the human being needed while the workflow waits on another role.
   What would close it: when a role's turn ends, clear the connection's wait and journal its end (a new kind, which
   the journal's readers skip until taught it, `asks` and `pendingWait` both), before gui-needs-you/02 builds on it.
-- **`list` and the app's run record show a fix round only as "fixing".** watch-pr/02: `show` prints which failure a
-  fix round answers and its number of `--max-watch-fixes` (`RunState::watch_words`), but `list` (`status_text`,
-  `engine/src/cli/listing.rs`) and the run record carry `RunRecord::watch`, a `WatchStage`, so they say "watching:
-  fixing". What would close it: the run record carries the round and its cause beside the stage; the watch-pr spec's
-  ticket 03 (the app's watch display) is where to decide its shape.
+- **`list` and the app's run record show a fix round only as "fixing".** watch-pr/02, review 407 (F8): the spec has
+  `list` word it "fixing (round k of N)". `show` prints what a fix round answers and its number of
+  `--max-watch-fixes` (`RunState::watch_words`), but `list` (`driven_outcome`, `engine/src/cli/listing.rs`) and the
+  run record carry only `RunRecord::watch`, a `WatchStage`, so they say "watching: fixing". What would close it: the
+  run record carries the round, its limit and its cause beside the stage, and `list` and the app word them; a new
+  record key re-records serve's and the app's recordings, so it goes with watch-pr ticket 03, which shows the watch
+  in the app and lists it in its Do.
 - **A Windows build of the desktop app would warn of dead code.** Review 398 (F7): `Launch` (`ui/src-tauri/src/lib.rs`)
   is built on every platform, but its `run_program` is `cfg(any(test, unix))` and `runtime`'s one caller,
   `Cli::enter`, is `cfg(unix)`, so on Windows `runtime` and the launches' `appimage` fields go unread. Nothing builds
