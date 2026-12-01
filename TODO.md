@@ -62,11 +62,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   407 round 6. `left_markers` (`engine/src/workflow/watch.rs`) judges the working tree against one pair of sides, and
   two departures from the fix prompts slip past it. (F24) A conflict round whose role commits its merge and then merges
   a newer base has its tree judged against the first base, so a marker-like line the newer base brought in cleanly,
-  such as a setext `=======`, stops the run, and the human cannot resolve it. (Not recorded) A checks round whose role
-  merges, gets conflicts and runs `git reset` keeps the markers in the tree with no MERGE_HEAD and no merge commit, so
-  nothing judges them and they are committed and pushed. What would close both: judge the tree against the sides of the
-  round's last merge, found from the reflog or by recording each merge the round makes, rather than from the round's
-  cause. The user chose to defer both (2026-12-01).
+  such as a setext `=======`, stops the run, and the human cannot resolve it; the same holds for a committed merge's
+  check, which judges the tree against that merge's parents, in either kind of round. (Not recorded) A checks round
+  whose role merges, gets conflicts and runs `git reset` keeps the markers in the tree with no MERGE_HEAD and no merge
+  commit, so nothing judges them and they are committed and pushed. What would close both: judge the tree against the
+  sides of the round's last merge, found from the reflog or by recording each merge the round makes, rather than from
+  the round's cause. The user chose to defer both (2026-12-01).
 - **A Windows build of the desktop app would warn of dead code.** Review 398 (F7): `Launch` (`ui/src-tauri/src/lib.rs`)
   is built on every platform, but its `run_program` is `cfg(any(test, unix))` and `runtime`'s one caller,
   `Cli::enter`, is `cfg(unix)`, so on Windows `runtime` and the launches' `appimage` fields go unread. Nothing builds

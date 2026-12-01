@@ -752,6 +752,33 @@ fn a_merge_a_checks_round_committed_itself_with_markers_is_not_pushed() {
 }
 
 #[test]
+fn a_committed_merges_markers_are_caught_in_a_file_the_role_renamed_after() {
+    let f = watching(vec![Ok(open(CheckOutcome::Failed))]);
+    let host = Rc::clone(&f.host);
+    let mut turn = fix_turn(&f, 1);
+    f.play(
+        "build",
+        vec![Box::new(move |prompt, state, h| {
+            // The role commits a merge with a.rs half resolved, then renames a.rs to b.rs.
+            let mut fake = host.state();
+            fake.head = Some("merged".into());
+            fake.merges = vec![format!("merged {PUBLISHED} base")];
+            fake.merges_since = PUBLISHED.into();
+            fake.committed_markers = vec!["a.rs".into()];
+            fake.markers = vec!["b.rs".into()];
+            drop(fake);
+            turn(prompt, state, h)
+        })],
+    );
+    let (message, _) = failed_watch(&f);
+    assert!(
+        message.starts_with(&format!("fix round 1 left conflict markers in b.rs in {}", fix_tree(&f))),
+        "{message}"
+    );
+    assert_eq!(pushes(&f).len(), 1);
+}
+
+#[test]
 fn a_role_that_left_the_runs_branch_in_its_turn_stops_the_run_unpushed() {
     let f = watching(vec![Ok(open(CheckOutcome::Failed))]);
     let (host, tree) = (Rc::clone(&f.host), fix_tree(&f));
