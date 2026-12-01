@@ -222,6 +222,9 @@ pub struct PipelineSettings {
     /// does. With it, each proof the proof step (Pipeline::proof_step) writes in proofs_dir with a review that
     /// requests changes is run, and the review gains the outcomes (Workflow::judge_proofs). None runs none.
     pub proof_command: Option<String>,
+    /// Whether a run of the workflow watches its pull request once it is open (RunState::watch_pr), unless run or
+    /// drain is given --watch-pr or --no-watch-pr, or the run opens no pull request.
+    pub watch_pr: bool,
 }
 
 impl Default for PipelineSettings {
@@ -233,6 +236,7 @@ impl Default for PipelineSettings {
             max_files: DEFAULT_MAX_FILES,
             max_lines: DEFAULT_MAX_LINES,
             proof_command: None,
+            watch_pr: false,
         }
     }
 }
@@ -648,6 +652,10 @@ impl Pipeline {
 
     pub fn proof_command(&self) -> Option<&str> {
         self.settings.proof_command.as_deref()
+    }
+
+    pub fn watch_pr(&self) -> bool {
+        self.settings.watch_pr
     }
 }
 

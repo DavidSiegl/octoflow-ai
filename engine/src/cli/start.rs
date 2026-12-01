@@ -26,7 +26,9 @@ use crate::workflow_file::{load_workflow_file, named_workflow};
 /// it is bound to world's agent backend (Agents::bind).
 ///
 /// Errors: as load_prompts; the workflow cannot be found or loaded, or with spec has no step to start at; a
-/// --role-model or --role-agent names a role the workflow lacks; no run id can be made.
+/// --role-model or --role-agent names a role the workflow lacks; --max-watch-fixes is given to a run that will not
+/// watch, as neither --watch-pr nor the workflow's watch_pr asks it to, or it opens no pull request; no run id can be
+/// made.
 pub fn new_state(
     args: &RunArgs,
     cwd: &str,
@@ -62,8 +64,15 @@ pub fn new_state(
     state.models = merged(pipeline.models(), role_models(s, pipeline.roles())?);
     state.next_harnesses = merged(pipeline.agents(), role_agents(s, pipeline.roles())?);
     state.pull_request = !args.no_pr;
-    // parse_args refuses --watch-pr with --no-pr.
-    state.watch_pr = args.starts.watch_pr;
+    // parse_args refuses --watch-pr with --no-pr, and a workflow's watch_pr has nothing to watch there.
+    state.watch_pr = state.pull_request && !args.starts.no_watch_pr && (args.starts.watch_pr || pipeline.watch_pr());
+    if s.max_watch_fixes.is_some() && !state.watch_pr {
+        return Err(OrchestratorError(
+            "--max-watch-fixes applies only to a run that watches its pull request: give --watch-pr, or a workflow \
+             with watch_pr = true"
+                .into(),
+        ));
+    }
     // Its path from the start, so round 0 creates the worktree there.
     state.worktree = args.starts.worktree.then(|| format!("{cwd}/{WORKTREES_DIR}/{}", state.key()));
     state.quality_gate = if args.starts.quality_gate { QualityGate::local() } else { QualityGate::Never };

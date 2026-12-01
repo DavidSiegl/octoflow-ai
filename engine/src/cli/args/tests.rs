@@ -51,6 +51,7 @@ fn a_run_with_nothing_but_its_task_has_every_flag_unset() {
         worktree: false,
         quality_gate: false,
         watch_pr: false,
+        no_watch_pr: false,
     };
     assert_eq!(args.starts, starts);
 }
@@ -127,6 +128,10 @@ fn every_flag_of_run() {
 fn watch_pr_on_run_drain_and_resume() {
     assert!(run(&["--watch-pr", "t"]).starts.watch_pr);
     assert!(!run(&["t"]).starts.watch_pr);
+    let starts = run(&["--no-watch-pr", "t"]).starts;
+    assert_eq!((starts.watch_pr, starts.no_watch_pr), (false, true));
+    // Whether the run watches, and so takes the limit, is its workflow's to say: new_state checks it.
+    assert_eq!(run(&["--max-watch-fixes", "2", "t"]).settings.max_watch_fixes, Some(2));
     match parse(&["drain", "--watch-pr"]) {
         Ok(Command::Drain(args)) => assert!(args.run.starts.watch_pr),
         other => panic!("{other:?}"),
@@ -177,8 +182,8 @@ fn usage_errors_exit_2_naming_the_problem() {
         (&["resume", "a1b2c3", "--machine", "box", "--cwd", ""], "--cwd is required with --machine"),
         (&["run", "--max-rounds", "0", "t"], "--max-rounds must be at least 1"),
         (&["run", "--watch-pr", "--max-watch-fixes", "-1", "t"], "--max-watch-fixes must be at least 0"),
-        (&["run", "--max-watch-fixes", "2", "t"], "--max-watch-fixes needs --watch-pr"),
-        (&["drain", "--max-watch-fixes", "2", "dir"], "--max-watch-fixes needs --watch-pr"),
+        (&["run", "--no-watch-pr", "--max-watch-fixes", "2", "t"], "does not apply with --no-watch-pr"),
+        (&["drain", "--no-watch-pr", "--max-watch-fixes", "2", "dir"], "does not apply with --no-watch-pr"),
         (&["resume", "a1b2c3", "--no-watch-pr", "--max-watch-fixes", "2"], "does not apply with --no-watch-pr"),
         (&["resume", "a1b2c3", "--max-rounds", "-1"], "--max-rounds must be at least 1"),
         (
@@ -224,6 +229,7 @@ fn usage_errors_exit_2_naming_the_problem() {
         (&["resume", "a1b2c3", "--quality-gate", "local", "--no-quality-gate"], "--no-quality-gate"),
         (&["run", "--no-pr", "--watch-pr", "t"], "--watch-pr"),
         (&["resume", "a1b2c3", "--watch-pr", "--no-watch-pr"], "--no-watch-pr"),
+        (&["run", "--watch-pr", "--no-watch-pr", "t"], "--no-watch-pr"),
         (&["resume"], "RUN"),
         (&["list", "--pr-state"], "--pr-state needs --json"),
         (&["show"], "RUN"),

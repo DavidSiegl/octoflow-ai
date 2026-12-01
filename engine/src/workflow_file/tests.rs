@@ -563,6 +563,27 @@ again = "Again, with tests in {proofs_dir}; write {review_path}."
     );
 }
 
+#[test]
+fn watch_pr_in_a_file() {
+    let watching = replaced(&quick(), |s| s.watch_pr = true).unwrap();
+    let text = workflow_toml(&watching);
+    assert!(text.lines().any(|line| line == "watch_pr = true"));
+    let read = parse_workflow("quick", &toml(&text), &built_in()).unwrap();
+    assert!(read.watch_pr());
+    assert_eq!(read, watching);
+    assert_eq!(workflow_definition(&watching)["watch_pr"], Value::from(true));
+    assert!(!workflow_toml(&quick()).contains("watch_pr"));
+    assert!(workflow_definition(&quick()).get("watch_pr").is_none());
+    let Value::Object(mut definition) = workflow_definition(&quick()) else { panic!("an object") };
+    definition.insert("watch_pr".into(), Value::from(false));
+    assert!(!parse_workflow("off", &Value::Object(definition.clone()), &built_in()).unwrap().watch_pr());
+    definition.insert("watch_pr".into(), Value::from("yes"));
+    assert_eq!(
+        parse_workflow("bad", &Value::Object(definition), &built_in()).unwrap_err(),
+        "watch_pr must be true or false"
+    );
+}
+
 // -- Editing a workflow: read_workflow, check_workflow, save_workflow, delete_workflow -------------------------------
 
 /// A workflow file of default's steps by use, with a comment: a workflow not in canonical form.
