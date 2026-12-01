@@ -2033,29 +2033,36 @@ fn a_conflicting_start_merge_stays_in_progress_and_is_taken_up_again() {
 }
 
 #[test]
-fn conflict_markers_are_those_a_resolution_left_and_not_a_sides() {
+fn staged_conflict_markers_are_those_a_resolution_left_and_not_a_sides() {
     let c = Clones::new();
     c.feature_branch();
     c.commit(&c.a, "lib.py", "mine\n");
-    assert!(c.host.conflict_markers(&c.a, &["HEAD", "HEAD"], None).unwrap().is_empty());
+    let markers = |sides: &[&str]| c.host.staged_conflict_markers(&c.a, sides).unwrap();
+    assert!(markers(&["HEAD"]).is_empty());
     c.push_from_b("app.py", "one\ntheirs\n");
     c.push_from_b("lib.py", "theirs\n");
     // A row of seven = that main brings in cleanly is the document's, not a marker left.
     c.push_from_b("notes.md", "Title\n=======\n");
     let upstream = c.host.fetch(&c.a, "main").unwrap();
     assert_eq!(c.host.start_merge(&c.a, &upstream).unwrap(), ["app.py", "lib.py"]);
-    let markers = |sides: &[&str], of| c.host.conflict_markers(&c.a, sides, of).unwrap();
-    assert_eq!(markers(&["HEAD", "MERGE_HEAD"], None), ["app.py", "lib.py"]);
-    // app.py resolved; lib.py staged with its markers still in, as `git add --all` would.
+    let add_all = || c.sh(&["git", "-C", &c.a, "add", "--all"]);
+    add_all();
+    assert_eq!(markers(&["HEAD", "MERGE_HEAD"]), ["app.py", "lib.py"]);
+    // app.py resolved; lib.py's markers left in, the merge committed so.
     c.put("app.py", Some("one\nboth\n"));
-    c.sh(&["git", "-C", &c.a, "add", "app.py", "lib.py"]);
-    assert_eq!(markers(&["HEAD", "MERGE_HEAD"], None), ["lib.py"]);
-    // Committed so, the merge commit holds them against its two parents, whatever the working tree holds after it.
+    add_all();
     c.sh(&["git", "-C", &c.a, "commit", "--quiet", "--no-edit"]);
-    c.put("lib.py", Some("both\n"));
-    assert_eq!(markers(&["HEAD^1", "HEAD^2"], Some("HEAD")), ["lib.py"]);
-    assert!(markers(&["HEAD^1", "HEAD^2"], None).is_empty());
-    assert!(markers(&[], None).is_empty());
+    assert_eq!(markers(&["HEAD^1", "HEAD^2"]), ["lib.py"]);
+    // Moved by a plain mv, the file is judged under its new name.
+    c.sh(&["mv", &format!("{}/lib.py", c.a), &format!("{}/util.py", c.a)]);
+    add_all();
+    assert_eq!(markers(&["HEAD^1", "HEAD^2"]), ["util.py"]);
+    // Resolved, and a new document with a heading underlined by seven =: nothing left.
+    c.put("util.py", Some("both\n"));
+    c.put("guide.md", Some("Guide\n=======\n"));
+    add_all();
+    assert!(markers(&["HEAD^1", "HEAD^2"]).is_empty());
+    assert!(markers(&[]).is_empty());
 }
 
 #[test]

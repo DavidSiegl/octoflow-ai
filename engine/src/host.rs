@@ -592,16 +592,18 @@ pub trait Host {
         git_test(self, cwd, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
     }
 
-    /// The files of commit of, or of cwd's working tree for None, that hold a line of conflict markers none of sides
-    /// has, as a merge's resolution that missed one leaves, sorted: sides are the merge's sides, as HEAD and
-    /// MERGE_HEAD for a merge in progress or a committed merge's parents. A marker-like line that came in from any
-    /// side, such as a row of seven `=` in a document, is not one. Empty when there is none, or sides is empty.
-    /// Errors: git cannot be run, or a `git diff --check` fails, as for a commit this clone lacks.
-    fn conflict_markers(&self, cwd: &str, sides: &[&str], of: Option<&str>) -> Result<Vec<String>, OrchestratorError> {
-        // The files git diff --check flags against one side; it exits non-zero when it flags anything.
-        let flagged = |side: &str| -> Result<BTreeSet<String>, OrchestratorError> {
-            let mut args = vec!["-c", "core.quotePath=false", "diff", "--no-relative", "--check", side];
-            args.extend(of);
+    /// The files staged in cwd's index that hold conflict markers none of sides has, as a merge's resolution that
+    /// missed some leaves, sorted: lines `git diff --check` flags against every one of sides (renames followed), in
+    /// a file where at least one of them opens or closes a conflict (`<<<<<<<` or `>>>>>>>`). A marker-like line one
+    /// of sides has at that place, and a file whose only such lines are rows of seven `=`, as a document's heading
+    /// underline, are not ones. sides are commits the staged tree may take lines from, as a merge's sides; empty when
+    /// sides is. Errors: git cannot be run, or a `git diff --check` or `git grep` fails, as for a commit this clone
+    /// lacks.
+    fn staged_conflict_markers(&self, cwd: &str, sides: &[&str]) -> Result<Vec<String>, OrchestratorError> {
+        // (file, line) of each line git diff --check flags against one side; it exits non-zero when it flags anything.
+        let flagged = |side: &str| -> Result<BTreeSet<(String, String)>, OrchestratorError> {
+            let args =
+                ["-c", "core.quotePath=false", "diff", "--no-relative", "--cached", "--find-renames", "--check", side];
             let diff = self.git_run(cwd, &args, DEFAULT_TIMEOUT)?;
             if diff.status != 0 && diff.stdout.is_empty() {
                 return Err(OrchestratorError(format!(
@@ -610,15 +612,37 @@ pub trait Host {
                 )));
             }
             let marked = diff.stdout.lines().filter_map(|l| l.strip_suffix(": leftover conflict marker"));
-            Ok(marked.filter_map(|l| l.rsplit_once(':')).map(|(path, _line)| path.to_string()).collect())
+            Ok(marked.filter_map(|l| l.rsplit_once(':')).map(|(path, n)| (path.to_string(), n.to_string())).collect())
         };
         let Some((first, rest)) = sides.split_first() else { return Ok(vec![]) };
         let mut marked = flagged(first)?;
         for side in rest {
             let flagged = flagged(side)?;
-            marked.retain(|path| flagged.contains(path));
+            marked.retain(|line| flagged.contains(line));
         }
-        Ok(marked.into_iter().collect())
+        if marked.is_empty() {
+            return Ok(vec![]);
+        }
+        // The staged lines that open or close a conflict, each as file NUL line NUL text; git grep exits 1 for none.
+        let args = ["-c", "core.quotePath=false", "grep", "--cached", "--full-name", "-n", "-z", "-I", "-E"];
+        let grep = self.git_run(cwd, &[&args[..], &["^(<{7}|>{7})( |$)"]].concat(), DEFAULT_TIMEOUT)?;
+        if grep.status > 1 {
+            return Err(OrchestratorError(format!(
+                "git grep for conflict markers failed in {cwd}: {}",
+                grep.stderr.trim()
+            )));
+        }
+        let ends: BTreeSet<(String, String)> = grep
+            .stdout
+            .lines()
+            .filter_map(|l| {
+                let mut fields = l.splitn(3, '\0');
+                Some((fields.next()?.to_string(), fields.next()?.to_string()))
+            })
+            .collect();
+        let files: BTreeSet<String> =
+            marked.into_iter().filter(|line| ends.contains(line)).map(|(path, _)| path).collect();
+        Ok(files.into_iter().collect())
     }
 
     /// Abort a merge in progress, if there is one; true when there was.

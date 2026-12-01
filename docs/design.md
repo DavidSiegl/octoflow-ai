@@ -458,8 +458,8 @@ publish may have merged in. With the gate, the round's result is judged as furth
 round and answered with `QUALITY_FIX_PROMPT`, up to `--max-quality-rounds`, as in the steps. Then what changed is
 committed on top, scanned for secrets from the head the round started from, and pushed, never forced. Before the commit,
 the round checks what its turns left, as a role may break its prompt's rules: a tree no longer on the run's branch, or
-files holding conflict markers that neither the round's head nor what a merge brought in has, for any merge in progress
-or among the round's commits, stops the run in phase `watch` for the human to put right. A secret found stops it there
+files staged for the push holding conflict markers that neither the round's head nor any side of a merge it made has,
+stops the run in phase `watch` for the human to put right. A secret found stops it there
 too, the error saying to amend the round's one commit, as a reset, publish's advice, would undo a conflict round's
 merge. The fix turns are the run's turns, in its summary and metrics.
 

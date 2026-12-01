@@ -375,55 +375,40 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
-    /// The files holding conflict markers a merge of fix round fix's left in the fix tree wd, sorted. Each merge is
-    /// judged against its own sides (Host::conflict_markers): the working tree, for a conflict round against fix.head
-    /// and the base's commit it merged (RunState::base), which holds even after a `git reset` dropped the merge but
-    /// kept its markers, and for a merge in progress in a checks round against HEAD and MERGE_HEAD; and each merge
-    /// committed on the branch's own line since fix.head (first parents only, so not the base's own merges it brought
-    /// in), by its commit against its parents: one that holds markers gives the files the working tree still holds
-    /// markers in against those parents, under whatever names they have now, so the human resolving them in the
-    /// tree, as the stop says, clears them, and push_fix commits that on top.
-    /// Errors: git's; a conflict round with no base.
+    /// The files staged in the fix tree wd holding conflict markers that fix round fix's turn left, sorted
+    /// (Host::staged_conflict_markers): judged against every commit the staged tree may take a line from, so that
+    /// a marker-like line one of them brought in is not one: fix.head; the base's commit a conflict round merged
+    /// (RunState::base); MERGE_HEAD, while a merge is in progress; and the parents of each merge committed on the
+    /// branch's own line since fix.head (first parents only, so not the base's own merges it brought in). However
+    /// the turn merged, reset, committed or renamed, what is judged is what push_fix would commit and push.
+    /// Errors: git's.
     fn left_markers(&self, wd: &str, fix: &WatchFix) -> Outcome<Vec<String>> {
-        let mut marked = BTreeSet::new();
-        let tree_sides = match fix.cause {
-            FixCause::Conflict(_) => {
-                let base =
-                    self.state.base.clone().ok_or_else(|| OrchestratorError("a conflict round with no base".into()))?;
-                vec![fix.head.clone(), base]
-            }
-            FixCause::Checks(_) if self.host.merging(wd)? => vec!["HEAD".to_string(), "MERGE_HEAD".to_string()],
-            FixCause::Checks(_) => vec![],
-        };
-        let tree_sides: Vec<&str> = tree_sides.iter().map(String::as_str).collect();
-        marked.extend(self.host.conflict_markers(wd, &tree_sides, None)?);
+        let mut sides = BTreeSet::from([fix.head.clone()]);
+        sides.extend(self.state.base.clone());
+        if self.host.merging(wd)? {
+            sides.insert("MERGE_HEAD".to_string());
+        }
         let range = format!("{}..HEAD", fix.head);
         // Each line: a merge commit, then its parents.
         let merges = self.host.git(wd, &["rev-list", "--first-parent", "--merges", "--parents", &range])?;
-        for line in merges.lines() {
-            let mut commits = line.split_whitespace();
-            if let Some(merge) = commits.next() {
-                let parents: Vec<&str> = commits.collect();
-                let committed = self.host.conflict_markers(wd, &parents, Some(merge))?;
-                if !committed.is_empty() {
-                    marked.extend(self.host.conflict_markers(wd, &parents, None)?);
-                }
-            }
-        }
-        Ok(marked.into_iter().collect())
+        sides.extend(merges.lines().flat_map(|line| line.split_whitespace().skip(1).map(str::to_string)));
+        let sides: Vec<&str> = sides.iter().map(String::as_str).collect();
+        Ok(self.host.staged_conflict_markers(wd, &sides)?)
     }
 
     /// Commit what fix round k, fix, changed in the fix tree on top of its branch, a merge in progress concluded with
     /// it, and push the branch, scanned for secrets first as publish does (rewrite_on_leak); returns the branch's
     /// commit, fix.head when nothing changed. Errors: git's; the tree no longer on the run's branch (on_run_branch);
-    /// conflict markers a merge of the round's left (left_markers), for the human to resolve; a secret found, which
-    /// leaves the commit unpushed.
+    /// conflict markers the round's turn left (left_markers), for the human to resolve, the round's changes left
+    /// staged; a secret found, which leaves the commit unpushed.
     fn push_fix(&mut self, k: usize, fix: &WatchFix) -> Outcome<String> {
         let wd = self.state.work_dir().to_string();
         let branch = self.state.branch.clone().unwrap_or_default();
         // The role may have broken its prompt's rules in its turn: switched branches, or merged and committed.
         self.on_run_branch(&wd, &branch)?;
         let merging = self.host.merging(&wd)?;
+        // Staged first, so that what is judged is what is committed, renamed and new files included.
+        self.host.git(&wd, &["add", "--all"])?;
         let marked = self.left_markers(&wd, fix)?;
         if !marked.is_empty() {
             return Err(Stopped::Failed(OrchestratorError(format!(
@@ -438,7 +423,6 @@ impl<'a> Workflow<'a> {
                 FixCause::Conflict(_) if merging => format!("Merge {REMOTE}/{} into {branch}", self.base_branch()?),
                 cause => format!("Fix {}", cause.words()),
             };
-            self.host.git(&wd, &["add", "--all"])?;
             self.host.git(&wd, &["commit", "--quiet", "-m", &title, "-m", &body])?;
         }
         let head = self.host.git_head(&wd)?.unwrap_or_default();

@@ -617,15 +617,17 @@ fn a_committed_merge_that_still_holds_conflict_markers_is_not_pushed() {
     f.host.state().head = Some("merged".into());
     f.host.state().ancestors.insert((PUBLISHED.into(), "merged".into()));
     f.host.state().markers = vec!["a.rs".into()];
-    f.host.state().committed_markers = vec!["a.rs".into()];
-    f.host.state().merges = vec![format!("merged {PUBLISHED} base")];
+    f.host.state().merges = vec![format!("merged {PUBLISHED} newer")];
     f.host.state().merges_since = PUBLISHED.into();
     let failed = f.workflow(f.as_saved()).run().unwrap_err();
     assert!(failed.to_string().starts_with(&format!("fix round 1 left conflict markers in a.rs in {}", fix_tree(&f))));
     assert!(pushes(&f).is_empty());
-    // The merge commit, against each of its parents.
-    let checked = strings(&["-c", "core.quotePath=false", "diff", "--no-relative", "--check", "base", "merged"]);
-    assert!(git_calls(&f).contains(&checked), "{:?}", git_calls(&f));
+    // The staged tree, against each parent of the committed merge too.
+    let checked = |side: &str| {
+        strings(&["-c", "core.quotePath=false", "diff", "--no-relative", "--cached", "--find-renames", "--check", side])
+    };
+    assert!(git_calls(&f).contains(&checked("newer")), "{:?}", git_calls(&f));
+    assert!(git_calls(&f).contains(&checked(PUBLISHED)), "{:?}", git_calls(&f));
 }
 
 #[test]
@@ -639,7 +641,6 @@ fn a_committed_merges_markers_resolved_in_the_tree_are_committed_on_top_and_push
     f.host.state().merges = vec![format!("merged {PUBLISHED} base")];
     f.host.state().merges_since = PUBLISHED.into();
     // The merge commit still holds a.rs's markers; the human resolved them in the tree, as the stop told them to.
-    f.host.state().committed_markers = vec!["a.rs".into()];
     f.host.state().changed.insert(format!("{}/a.rs", fix_tree(&f)));
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     assert!(git_calls(&f).iter().any(|c| c[0] == "commit"), "{:?}", git_calls(&f));
@@ -688,8 +689,17 @@ fn a_merge_a_checks_round_started_itself_and_left_with_markers_is_not_pushed() {
         "{message}"
     );
     assert_eq!(pushes(&f).len(), 1);
-    // Judged against the merge's own sides, not the round's head.
-    let checked = strings(&["-c", "core.quotePath=false", "diff", "--no-relative", "--check", "MERGE_HEAD"]);
+    // Judged against the merge's side too.
+    let checked = strings(&[
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--no-relative",
+        "--cached",
+        "--find-renames",
+        "--check",
+        "MERGE_HEAD",
+    ]);
     assert!(git_calls(&f).contains(&checked), "{:?}", git_calls(&f));
 }
 
@@ -725,6 +735,28 @@ fn a_conflict_rounds_markers_are_caught_after_its_merge_was_reset_away() {
 }
 
 #[test]
+fn a_checks_rounds_markers_are_caught_after_its_merge_was_reset_away() {
+    let f = watching(vec![Ok(open(CheckOutcome::Failed))]);
+    let host = Rc::clone(&f.host);
+    let mut turn = fix_turn(&f, 1);
+    f.play(
+        "build",
+        vec![Box::new(move |prompt, state, h| {
+            // The role merges origin's base in, then a plain `git reset`: no merge in progress or committed, a.rs's
+            // markers left in the tree.
+            host.state().markers = vec!["a.rs".into()];
+            turn(prompt, state, h)
+        })],
+    );
+    let (message, _) = failed_watch(&f);
+    assert!(
+        message.starts_with(&format!("fix round 1 left conflict markers in a.rs in {}", fix_tree(&f))),
+        "{message}"
+    );
+    assert_eq!(pushes(&f).len(), 1);
+}
+
+#[test]
 fn a_merge_a_checks_round_committed_itself_with_markers_is_not_pushed() {
     let f = watching(vec![Ok(open(CheckOutcome::Failed))]);
     let host = Rc::clone(&f.host);
@@ -738,7 +770,6 @@ fn a_merge_a_checks_round_committed_itself_with_markers_is_not_pushed() {
             fake.merges = vec![format!("merged {PUBLISHED} base")];
             fake.merges_since = PUBLISHED.into();
             fake.markers = vec!["a.rs".into()];
-            fake.committed_markers = vec!["a.rs".into()];
             drop(fake);
             turn(prompt, state, h)
         })],
@@ -764,7 +795,6 @@ fn a_committed_merges_markers_are_caught_in_a_file_the_role_renamed_after() {
             fake.head = Some("merged".into());
             fake.merges = vec![format!("merged {PUBLISHED} base")];
             fake.merges_since = PUBLISHED.into();
-            fake.committed_markers = vec!["a.rs".into()];
             fake.markers = vec!["b.rs".into()];
             drop(fake);
             turn(prompt, state, h)
