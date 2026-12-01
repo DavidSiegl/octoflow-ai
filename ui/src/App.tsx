@@ -191,7 +191,7 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
         {workflowsOpen && <WorkflowsDialog api={api} onClose={() => setWorkflowsOpen(false)} />}
         {aboutOpen && <About version={connection.version} onClose={() => setAboutOpen(false)} />}
         {settingsOpen && <SettingsDialog api={api} onClose={() => setSettingsOpen(false)} />}
-        <CloseGuard api={api} project={project} appWindow={appWindow} unsaved={unsaved} />
+        <CloseGuard api={api} projects={[project]} appWindow={appWindow} unsaved={unsaved} />
       </main>
     </UnsavedWorkContext>
   );

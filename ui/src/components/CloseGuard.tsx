@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api, Project, StoppedRun } from "../api";
 import type { UnsavedWork } from "../unsaved";
 import { Dialog } from "./Dialog";
@@ -13,38 +13,45 @@ export interface AppWindow {
   destroy(): Promise<void>;
 }
 
-/** How long, in milliseconds, a close waits to learn whether the open project's runs are running before it closes
+/** How long, in milliseconds, a close waits to learn whether the open projects' runs are running before it closes
  * anyway, as it does when the server cannot be asked, and how long the close dialog waits for its choice to be saved
  * before acting on it: the window cannot close while it waits. */
 export const CLOSE_CHECK_WAIT = 5000;
 
+/** Runs of one project, as the close dialog lists them: never an empty runs. */
+interface Listed {
+  project: Project;
+  runs: StoppedRun[];
+}
+
 /** Where the close dialog is: asking whether to drop the unsaved work (UnsavedWork.list) there was when the window
  * was asked to close; checking which runs are running, once that work is dropped or when there was none, the window
- * inert meanwhile; asking about the runs running then; stopping them; or failed, with the runs that did not stop, or
- * a sentence saying why nothing could be stopped or the window closed. */
+ * inert meanwhile; asking about the runs running then, by project; stopping the projects asked about; or failed, with
+ * the runs that did not stop, by project, or a sentence saying why the window did not close. */
 type Closing =
   | { step: "unsaved"; unsaved: string[] }
   | { step: "checking" }
-  | { step: "ask"; running: StoppedRun[] }
-  | { step: "stopping"; running: StoppedRun[] }
-  | { step: "failed"; failed: StoppedRun[] | string };
+  | { step: "ask"; running: Listed[] }
+  | { step: "stopping"; running: Listed[] }
+  | { step: "failed"; failed: Listed[] | string };
 
-/** Guards the window's close while unsaved holds work or the open project has "acp" runs running (Api.previewStop).
- * With unsaved work it first asks whether to drop it. With runs running it asks whether to keep them running or stop
- * them, unless a choice was saved with "Don't ask again" (Api.closeChoice), and then closes the window. Either
- * question can be left with Stay open or Escape, which keeps the window, its work and its runs as they were. It asks
- * nothing about runs when the choice is to keep them running, when no run is running, and when the server cannot say
- * within CLOSE_CHECK_WAIT (of each project opened while it checks), since it could not stop a run either. Asked to
- * close again while it checks, asks or stops, it carries on with that. A run keeps running whether or not the app
- * does. */
+/** Guards the window's close while unsaved holds work or one of projects, those open, has "acp" runs running
+ * (Api.previewStop); a project with no folder (cwd "") has none. With unsaved work it first asks whether to drop it.
+ * With runs running it asks whether to keep them running or stop them, listing them under their projects, unless a
+ * choice was saved with "Don't ask again" (Api.closeChoice), and then closes the window. Stop all stops the projects
+ * it listed, whatever is open by then. Either question can be left with Stay open or Escape, which keeps the window,
+ * its work and its runs as they were. It asks nothing about runs when the choice is to keep them running, when no run
+ * is running, and when the server cannot say within CLOSE_CHECK_WAIT (of the projects open when it says), since it
+ * could not stop a run either; a project the server cannot answer for in that time is left out. Asked to close again
+ * while it checks, asks or stops, it carries on with that. A run keeps running whether or not the app does. */
 export function CloseGuard({
   api,
-  project,
+  projects,
   appWindow,
   unsaved,
 }: {
   api: Api;
-  project: Project;
+  projects: Project[];
   appWindow: AppWindow;
   unsaved: UnsavedWork;
 }) {
@@ -54,34 +61,46 @@ export function CloseGuard({
   // Every step is entered through moveTo, which sets both.
   const closingNow = useRef<Closing | null>(null);
   // The props of the latest render, for the close handler and the runs check, which outlive the render they were made
-  // in: a close asked for in one project's time is answered for the project open when the answer comes.
-  const props = useRef({ api, project, unsaved });
+  // in: a close asked for while some projects were open is answered for those open when the answer comes.
+  const props = useRef({ api, projects, unsaved });
   useEffect(() => {
-    props.current = { api, project, unsaved };
+    props.current = { api, projects, unsaved };
   });
   const moveTo = useCallback((next: Closing | null) => {
     closingNow.current = next;
     setClosing(next);
   }, []);
 
-  // The question about the runs the open project has running now, or null to close without one; asked again of a
-  // project opened while the server was asked about the one before.
+  // The question about the runs the open projects have running now, or null to close without one; asked again when
+  // the projects open changed while the server was asked.
   const runsQuestion = useCallback(async (): Promise<Closing | null> => {
     for (;;) {
-      const { api, project } = props.current;
+      const { api, projects } = props.current;
+      const asked = projects.filter((p) => p.cwd);
       let question: Closing | null = null;
-      if (project.cwd) {
+      if (asked.length > 0) {
+        // Each answer gets what is left of the one CLOSE_CHECK_WAIT, so a project whose check never settles is left
+        // out on its own rather than taking the others' answers with it.
+        const deadline = Date.now() + CLOSE_CHECK_WAIT;
         const query = async (): Promise<Closing | null> => {
-          const choice = await api.closeChoice();
+          const choice = await withDeadline(api.closeChoice(), CLOSE_CHECK_WAIT);
           if (choice === "keep") {
             return null;
           }
-          const running = await api.previewStop(project);
+          const answers = await Promise.all(
+            asked.map((project) =>
+              withDeadline(api.previewStop(project), deadline - Date.now()).then(
+                (runs) => ({ project, runs }),
+                () => ({ project, runs: [] }),
+              ),
+            ),
+          );
+          const running = answers.filter((listed) => listed.runs.length > 0);
           return running.length === 0 ? null : { step: choice === "stop" ? "stopping" : "ask", running };
         };
-        question = await withDeadline(query(), CLOSE_CHECK_WAIT).catch(() => null);
+        question = await query().catch(() => null);
       }
-      if (props.current.project === project) {
+      if (sameProjects(props.current.projects, projects)) {
         return question;
       }
     }
@@ -134,42 +153,54 @@ export function CloseGuard({
     };
   }, [appWindow, check, moveTo]);
 
-  // A saved "stop" goes straight to stopping, as does Stop all.
-  const stopping = closing?.step === "stopping";
+  // A saved "stop" goes straight to stopping, as does Stop all: each project listed is stopped, in parallel. A project
+  // whose stop the server refuses has each of its listed runs fail with why.
+  const stopping = closing?.step === "stopping" ? closing.running : null;
   useEffect(() => {
     if (!stopping) {
       return;
     }
     let current = true;
-    api.stopRuns(project).then(
-      (stopped) => {
-        if (!current) {
-          return;
-        }
-        const failed = stopped.filter((r) => r.error !== null);
-        if (failed.length === 0) {
-          close();
-        } else {
-          moveTo({ step: "failed", failed });
-        }
-      },
-      (error: Error) => current && moveTo({ step: "failed", failed: `Could not stop the runs: ${error.message}` }),
+    const stops = stopping.map(({ project, runs }) =>
+      api.stopRuns(project).then(
+        (outcomes) => ({ project, runs: outcomes.filter((r) => r.error !== null) }),
+        (error: Error) => ({ project, runs: runs.map((r) => ({ run: r.run, error: `could not be stopped: ${error.message}` })) }),
+      ),
     );
+    void Promise.all(stops).then((unstopped) => {
+      if (!current) {
+        return;
+      }
+      const failed = unstopped.filter((listed) => listed.runs.length > 0);
+      if (failed.length === 0) {
+        close();
+      } else {
+        moveTo({ step: "failed", failed });
+      }
+    });
     return () => {
       current = false;
     };
-  }, [stopping, api, project, close, moveTo]);
+  }, [stopping, api, close, moveTo]);
 
   const stay = useCallback(() => moveTo(null), [moveTo]);
   if (!closing) {
     return null;
   }
+  // The project a dialog names under its title: the one open, or the one it lists runs of; none for several.
+  const listed =
+    closing.step === "ask" || closing.step === "stopping"
+      ? closing.running
+      : closing.step === "failed" && typeof closing.failed !== "string"
+        ? closing.failed
+        : null;
+  const shown = listed ? only(listed)?.project : only(projects);
   if (closing.step === "unsaved") {
     return <UnsavedDialog unsaved={closing.unsaved} onStay={stay} onDiscard={discard} />;
   }
   if (closing.step === "checking") {
     return (
-      <Dialog label="closing" title="Close the app?" project={project} className="close-app">
+      <Dialog label="closing" title="Close the app?" project={shown} className="close-app">
         <p className="loading">Looking for runs still running…</p>
       </Dialog>
     );
@@ -178,7 +209,7 @@ export function CloseGuard({
     return (
       <AskDialog
         api={api}
-        project={project}
+        project={shown}
         running={closing.running}
         onStay={stay}
         onKeep={close}
@@ -190,22 +221,26 @@ export function CloseGuard({
     <Dialog
       label="stopping runs"
       title="Stopping runs"
-      project={project}
+      project={shown}
       className="close-app"
       onEscape={closing.step === "failed" ? stay : undefined}
     >
       {closing.step === "stopping" ? (
-        <p className="loading">Stopping {count(closing.running.length)}…</p>
+        <p className="loading">Stopping {count(runCount(closing.running))}…</p>
       ) : typeof closing.failed === "string" ? (
         <p className="problem">{closing.failed}</p>
       ) : (
-        <ul className="checks">
-          {closing.failed.map((r) => (
-            <li key={r.run} data-state="missing">
-              <span className="check-name">{r.run}</span> {r.error}
-            </li>
-          ))}
-        </ul>
+        <ByProject listed={closing.failed}>
+          {(runs) => (
+            <ul className="checks">
+              {runs.map((r) => (
+                <li key={r.run} data-state="missing">
+                  <span className="check-name">{r.run}</span> {r.error}
+                </li>
+              ))}
+            </ul>
+          )}
+        </ByProject>
       )}
       {closing.step === "failed" && (
         <footer>
@@ -257,13 +292,14 @@ function AskDialog({
   onStop,
 }: {
   api: Api;
-  project: Project;
-  running: StoppedRun[];
+  project: Project | undefined;
+  running: Listed[];
   onStay: () => void;
   onKeep: () => void;
   onStop: () => void;
 }) {
   const [remember, setRemember] = useState(false);
+  const lone = only(running);
   // True once Stop all or Keep running was clicked: the dialog is acting on that choice, and takes no other.
   const [chosen, setChosen] = useState(false);
   const choose = (choice: "keep" | "stop", then: () => void) => {
@@ -282,9 +318,12 @@ function AskDialog({
       onEscape={chosen ? undefined : onStay}
     >
       <p>
-        {count(running.length)} {running.length === 1 ? "is" : "are"} running: {running.map((r) => r.run).join(", ")}.
+        {lone
+          ? `${count(lone.runs.length)} ${lone.runs.length === 1 ? "is" : "are"} running: ${names(lone.runs)}.`
+          : `${count(runCount(running))} are running.`}{" "}
         They go on without the app, and show here again when it opens; or stop them now, to resume later.
       </p>
+      {!lone && <ByProject listed={running}>{(runs) => <p>{names(runs)}</p>}</ByProject>}
       <label className="check">
         <input type="checkbox" checked={remember} disabled={chosen} onChange={(e) => setRemember(e.target.checked)} />
         Don't ask again
@@ -302,6 +341,41 @@ function AskDialog({
       </footer>
     </Dialog>
   );
+}
+
+/** Each of listed's projects as content gives its runs: under a heading naming the project's folder, unless there is
+ * one project, which the dialog names under its title. */
+function ByProject({ listed, children }: { listed: Listed[]; children: (runs: StoppedRun[]) => ReactNode }) {
+  const lone = only(listed);
+  if (lone) {
+    return children(lone.runs);
+  }
+  return listed.map(({ project, runs }) => (
+    <section key={project.cwd} className="close-project">
+      <h3>{project.cwd}</h3>
+      {children(runs)}
+    </section>
+  ));
+}
+
+/** Whether a and b are the same projects, in the same order: the same folders. */
+function sameProjects(a: Project[], b: Project[]): boolean {
+  return a.length === b.length && a.every((p, i) => p.cwd === b[i]?.cwd);
+}
+
+/** The one item of items, or undefined when there are none or several. */
+function only<T>(items: T[]): T | undefined {
+  return items.length === 1 ? items[0] : undefined;
+}
+
+/** The ids of runs, comma-separated. */
+function names(runs: StoppedRun[]): string {
+  return runs.map((r) => r.run).join(", ");
+}
+
+/** How many runs listed holds. */
+function runCount(listed: Listed[]): number {
+  return listed.reduce((n, { runs }) => n + runs.length, 0);
 }
 
 /** promise's value, or a rejection once ms milliseconds pass before it settles. */

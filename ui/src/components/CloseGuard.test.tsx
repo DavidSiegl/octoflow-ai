@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../App";
-import { CLOSE_CHECK_WAIT } from "./CloseGuard";
+import type { Api, Project, StoppedRun } from "../api";
+import { UnsavedWork } from "../unsaved";
+import { CLOSE_CHECK_WAIT, CloseGuard } from "./CloseGuard";
 import { CONNECTION, FakeEventSource, FakeWindow, stubServer, type FakeStop } from "../test/fakes";
 
 const invoke = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
@@ -349,7 +351,8 @@ describe("closing the app", () => {
     stop.error = "cannot read the runs";
     release();
     const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
-    expect(await within(dialog).findByText("Could not stop the runs: cannot read the runs")).toBeInTheDocument();
+    // Each run it listed, as the server stopped none of them.
+    expect(await within(dialog).findByRole("listitem")).toHaveTextContent(`${RUN} could not be stopped: cannot read the runs`);
     expect(win.destroyed).toBe(false);
   });
 });
@@ -412,5 +415,99 @@ describe("the settings", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Settings…" }));
     const dialog = screen.getByRole("dialog", { name: "settings" });
     expect(await within(dialog).findByText("Could not read the setting: permission denied")).toBeInTheDocument();
+  });
+});
+
+const HERE: Project = { cwd: "/work/here" };
+const THERE: Project = { cwd: "/work/there" };
+const LATER: Project = { cwd: "/work/later" };
+
+/** An Api for CloseGuard alone, whose projects have running the runs `running` lists by folder, none for one not
+ * listed; a dry run of a folder `unanswered` lists rejects or never settles, as it says. Each stop resolves to that
+ * project's runs, stopped, and adds its folder to `stopped`. Close choices are "ask", saved nowhere. */
+function fakeApi(running: Record<string, string[]>, unanswered: Record<string, "rejects" | "hangs"> = {}) {
+  const stopped: string[] = [];
+  const runsOf = (project: Project): StoppedRun[] => (running[project.cwd] ?? []).map((run) => ({ run, error: null }));
+  const api = {
+    closeChoice: () => Promise.resolve("ask"),
+    saveCloseChoice: () => Promise.resolve(),
+    previewStop: (project: Project) => {
+      switch (unanswered[project.cwd]) {
+        case "rejects":
+          return Promise.reject(new Error("no server"));
+        case "hangs":
+          return new Promise<StoppedRun[]>(() => {});
+        default:
+          return Promise.resolve(runsOf(project));
+      }
+    },
+    stopRuns: (project: Project) => {
+      stopped.push(project.cwd);
+      return Promise.resolve(runsOf(project));
+    },
+  } as unknown as Api;
+  return { api, stopped };
+}
+
+describe("closing the app with several projects open", () => {
+  it("lists each project's runs under its folder, and Stop all stops each", async () => {
+    const { api, stopped } = fakeApi({ [HERE.cwd]: [RUN], [THERE.cwd]: [OTHER] });
+    const win = new FakeWindow();
+    render(<CloseGuard api={api} projects={[HERE, THERE]} appWindow={win} unsaved={new UnsavedWork()} />);
+    await close(win);
+    const dialog = screen.getByRole("dialog", { name: "close the app" });
+    expect(dialog).toHaveTextContent("2 runs are running.");
+    expect(within(dialog).getByRole("heading", { name: HERE.cwd }).parentElement).toHaveTextContent(RUN);
+    expect(within(dialog).getByRole("heading", { name: THERE.cwd }).parentElement).toHaveTextContent(OTHER);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop all" }));
+    await waitFor(() => expect(win.destroyed).toBe(true));
+    expect(stopped.sort()).toEqual([HERE.cwd, THERE.cwd]);
+  });
+
+  it("stops on Stop all the projects it listed, not one opened while it asked", async () => {
+    const { api, stopped } = fakeApi({ [HERE.cwd]: [RUN], [LATER.cwd]: [OTHER] });
+    const win = new FakeWindow();
+    const unsaved = new UnsavedWork();
+    const { rerender } = render(<CloseGuard api={api} projects={[HERE]} appWindow={win} unsaved={unsaved} />);
+    await close(win);
+    const dialog = screen.getByRole("dialog", { name: "close the app" });
+    expect(dialog).toHaveTextContent(`1 run is running: ${RUN}.`);
+
+    rerender(<CloseGuard api={api} projects={[LATER]} appWindow={win} unsaved={unsaved} />);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop all" }));
+    await waitFor(() => expect(win.destroyed).toBe(true));
+    expect(stopped).toEqual([HERE.cwd]);
+  });
+
+  it("asks about one project's runs when the other's cannot be checked", async () => {
+    const { api } = fakeApi({ [HERE.cwd]: [RUN], [THERE.cwd]: [OTHER] }, { [THERE.cwd]: "rejects" });
+    const win = new FakeWindow();
+    render(<CloseGuard api={api} projects={[HERE, THERE]} appWindow={win} unsaved={new UnsavedWork()} />);
+    await close(win);
+    const dialog = screen.getByRole("dialog", { name: "close the app" });
+    // One project listed: its runs as with one open, without a heading.
+    expect(dialog).toHaveTextContent(`1 run is running: ${RUN}.`);
+    expect(within(dialog).queryByRole("heading", { level: 3 })).not.toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent(OTHER);
+    expect(win.destroyed).toBe(false);
+  });
+
+  it("asks about one project's runs when the other's check is not answered within CLOSE_CHECK_WAIT", async () => {
+    const { api } = fakeApi({ [HERE.cwd]: [RUN], [THERE.cwd]: [OTHER] }, { [THERE.cwd]: "hangs" });
+    const win = new FakeWindow();
+    render(<CloseGuard api={api} projects={[HERE, THERE]} appWindow={win} unsaved={new UnsavedWork()} />);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await act(async () => {
+        const closing = win.requestClose();
+        await vi.advanceTimersByTimeAsync(CLOSE_CHECK_WAIT);
+        await closing;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(screen.getByRole("dialog", { name: "close the app" })).toHaveTextContent(`1 run is running: ${RUN}.`);
+    expect(win.destroyed).toBe(false);
   });
 });

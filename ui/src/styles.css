@@ -1100,6 +1100,13 @@ ul.files time {
   font-family: ui-monospace, monospace;
 }
 
+/* A project's folder over its runs in the close dialog, when it lists runs of several projects. */
+.close-project h3 {
+  margin: 8px 0 0;
+  font-size: inherit;
+  font-family: ui-monospace, monospace;
+}
+
 ul.checks {
   list-style: none;
   padding: 0;

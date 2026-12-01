@@ -120,11 +120,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   took it as the overview showed. While the server reports a problem with the project, New run… is disabled and takes
   no focus, so closing the detail of a run the overview does not list (a closed one, with closed runs hidden) leaves
   it on body. What would close it: fall back to the first enabled control of the overview.
-- **Stop all in the close dialog stops the project open now, not the one it listed.** Review 365 (round 5): the
-  stopping effect in `ui/src/components/CloseGuard.tsx` stops the current render's `project` and runs again when it
-  changes. A project committed while the ask dialog lists project A's runs (an open-folder pick already pending) makes
-  Stop all stop project B's runs, never shown, and drops A's result. What would close it: keep the project in the
-  `ask` and `stopping` steps and stop that one.
 - **Nothing tests that the shell's navigation guard and folder dialog are wired in.** Review 356 (F5): only the
   pure `in_app` (`ui/src-tauri/src/lib.rs`) is tested; were `.plugin(stay_in_app)` dropped from `run`, or the origin
   taken from the wrong config, every test would still pass, and the dev-url branch of `webview_origin` is untested
