@@ -26,7 +26,7 @@ use crate::json::ValueExt;
 use crate::local_gate;
 use crate::package_index::PackageIndexes;
 use crate::paths::file_name;
-use crate::pipeline::{Pipeline, Step, DONE, PUBLISH, QUALITY};
+use crate::pipeline::{past_the_steps, Pipeline, Step, DONE, PUBLISH, QUALITY, WATCH};
 use crate::prompts::Prompts;
 use crate::proofs::PROOF_TIMEOUT;
 use crate::pull_request::{
@@ -50,6 +50,7 @@ mod quality_rounds;
 mod step_prompt;
 mod system;
 mod turn;
+mod watch;
 
 pub use gate_switch::{check_gate_mid_run, turn_quality_gate_off, turn_quality_gate_on};
 pub(crate) use origin::{origin_unreachable, reaching_origin};
@@ -447,8 +448,8 @@ impl<'a> Workflow<'a> {
     fn walk_to_the_end(&mut self) -> Outcome<()> {
         self.claim()?;
         self.check_start()?;
-        // Publishing needs no agent, so a resume there opens no workspace only to close it.
-        if self.state.phase != PUBLISH {
+        // Publishing and watching need no agent, so a resume there opens no workspace only to close it.
+        if !past_the_steps(&self.state.phase) {
             self.prepare()?;
         }
         self.walk()?;
@@ -456,8 +457,13 @@ impl<'a> Workflow<'a> {
             let passed = self.gate_passed(self.state.round)?;
             self.state.verdict = Some(if passed { FINISHED } else { QUALITY_GATE_FAILED }.to_string());
         }
-        if self.state.pull_request {
+        // Not again once watching: publish would switch the project's checkout back to the base branch, which the
+        // human may have moved on from since.
+        if self.state.pull_request && self.state.phase != WATCH {
             self.publish()?;
+        }
+        if self.state.watch_pr && self.state.pr_url.as_deref().is_some_and(|url| !url.is_empty()) {
+            self.watch()?;
         }
         self.clean_up_locks();
         self.check_interrupt()
@@ -466,7 +472,7 @@ impl<'a> Workflow<'a> {
     fn check_phase(&self) -> Result<(), OrchestratorError> {
         let (s, p) = (&self.state, &self.pipeline);
         let known = p.steps().iter().any(|st| st.id == s.phase)
-            || s.phase == PUBLISH
+            || past_the_steps(&s.phase)
             || (s.phase == QUALITY && p.gated().is_some());
         if known {
             return Ok(());
@@ -481,6 +487,10 @@ impl<'a> Workflow<'a> {
 
     /// Fail before the next turn if the run could not finish.
     fn check_start(&mut self) -> Outcome<()> {
+        // A watch reads the pull request alone: it needs neither the working tree nor the tools the steps did.
+        if self.state.phase == WATCH {
+            return Ok(());
+        }
         self.check_alone()?;
         // Round 0: the run has not reached its first editing step, so it has no base or branch yet.
         if self.state.round == 0 {
@@ -593,7 +603,8 @@ impl<'a> Workflow<'a> {
 
     /// Fail if another run in this checkout is live: the two would share one working tree.
     ///
-    /// A worktree run shares no working tree, neither with another worktree run nor with the run in the checkout.
+    /// A worktree run shares no working tree, neither with another worktree run nor with the run in the checkout, and a
+    /// run in phase watch holds none.
     /// After claim, so of two runs that start together each sees the other's state.json and both stop, rather than
     /// both going on.
     fn check_alone(&self) -> Result<(), OrchestratorError> {
@@ -604,7 +615,7 @@ impl<'a> Workflow<'a> {
         for run in self.other_runs()? {
             // As far as it reads: a run another release drives shares the checkout too.
             let other = run.shown();
-            if other.worktree.as_deref().is_some_and(|w| !w.is_empty()) {
+            if other.worktree.as_deref().is_some_and(|w| !w.is_empty()) || other.phase == WATCH {
                 continue;
             }
             if let Some(Health::Running(why)) = run.health(self.machine) {
@@ -880,7 +891,7 @@ impl<'a> Workflow<'a> {
     /// Whether the run has the quality gate and may yet judge a snapshot with it: it is not publishing, after its
     /// last turn.
     fn gate_ahead(&self) -> bool {
-        self.state.quality_gate.is_on() && self.state.phase != PUBLISH
+        self.state.quality_gate.is_on() && !past_the_steps(&self.state.phase)
     }
 
     /// Fail if the rest of the run needs gitleaks and it cannot run here (Host::check_gitleaks): a run that will push
@@ -981,7 +992,7 @@ impl<'a> Workflow<'a> {
 
     /// Take the turn of the current step and of each one after it, looping back as the verdict says.
     fn walk(&mut self) -> Outcome<()> {
-        if self.state.phase == PUBLISH {
+        if past_the_steps(&self.state.phase) {
             return Ok(());
         }
         if self.state.round == 0 {

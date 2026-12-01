@@ -80,6 +80,7 @@
       "error": null
      },
      "nothing_to_publish": false,
+     "watch": null,
      "turns": [
       {
        "step": "spec",
@@ -244,6 +245,7 @@
      "worktree": null,
      "pr": null,
      "nothing_to_publish": false,
+     "watch": null,
      "turns": [
       {
        "step": "spec",
@@ -339,6 +341,7 @@
      "worktree": null,
      "pr": null,
      "nothing_to_publish": false,
+     "watch": null,
      "turns": [
       {
        "step": "spec",
@@ -459,6 +462,7 @@
      "worktree": null,
      "pr": null,
      "nothing_to_publish": false,
+     "watch": null,
      "turns": [
       {
        "step": "spec",
@@ -602,6 +606,7 @@
      "worktree": null,
      "pr": null,
      "nothing_to_publish": false,
+     "watch": null,
      "turns": [
       {
        "step": "spec",

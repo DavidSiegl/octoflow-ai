@@ -616,6 +616,18 @@ fn a_blocked_spec_waits_for_its_blockers_pull_request() {
 }
 
 #[test]
+fn a_watched_run_marks_its_spec_done_so_what_it_blocks_runs_in_the_same_drain() {
+    let d = Drain::new();
+    d.spec("a", &ready("First"));
+    d.spec("b", &spec_text("Second", Some(SPEC_READY), &["Blocked by: a"]));
+    let r = d.drain(vec![approved(PR_A, &[]), approved(PR_B, &[])], &["--watch-pr"]);
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert_eq!(d.tasks(), ["First", "Second"]);
+    assert_eq!(d.status_pr("a"), (some(SPEC_DONE), some(PR_A)));
+    assert_eq!(d.status_pr("b"), (some(SPEC_DONE), some(PR_B)));
+}
+
+#[test]
 fn the_next_drain_follows_the_blockers_pull_request() {
     let cases: [(&str, bool, i32, &str, &str); 3] = [
         ("MERGED", true, 0, SPEC_DONE, SPEC_IN_REVIEW),

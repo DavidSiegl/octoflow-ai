@@ -14,10 +14,17 @@ use crate::paths::split_extension;
 use crate::prompts::template::{fill, parse, placeholders, Piece};
 use crate::prompts::{Prompt, Prompts};
 
-/// Run phases that are no step's: the quality loop after a quality-gated step's turn, and the run's last two.
+/// Run phases that are no step's: the quality loop after a quality-gated step's turn, and the run's last three, past
+/// its steps (past_the_steps): publish, then watch for a --watch-pr run (Workflow::watch), then done.
 pub const QUALITY: &str = "quality";
 pub const PUBLISH: &str = "publish";
+pub const WATCH: &str = "watch";
 pub const DONE: &str = "done";
+
+/// Whether phase is one after a run's last step, which runs no turn and starts no agent: publish, watch or done.
+pub fn past_the_steps(phase: &str) -> bool {
+    [PUBLISH, WATCH, DONE].contains(&phase)
+}
 
 /// The placeholders a step's prompts may use besides the per-step paths (see Step).
 pub const PROMPT_FIELDS: [&str; 9] =
@@ -359,7 +366,7 @@ impl Pipeline {
                 return Some(format!("duplicate {kind} {dup}"));
             }
         }
-        [QUALITY, PUBLISH, DONE]
+        [QUALITY, PUBLISH, WATCH, DONE]
             .iter()
             .filter(|phase| ids.contains(phase))
             .min()
@@ -527,11 +534,11 @@ impl Pipeline {
 
     /// The roles whose agents a run in phase may still start: those of the steps from the phase's on, and of every
     /// step a verdict step among them can loop back to, with the steps between. The quality phase is the gated step's;
-    /// publish and done, past the last step, start none; a phase the workflow has no step of gives every role, as a
+    /// the phases past_the_steps start none; a phase the workflow has no step of gives every role, as a
     /// run there has not shown which steps are behind it.
     pub fn roles_from(&self, phase: &str) -> BTreeSet<&str> {
         let at = match phase {
-            PUBLISH | DONE => Some(self.steps.len()),
+            phase if past_the_steps(phase) => Some(self.steps.len()),
             QUALITY => self.gated().and_then(|gated| self.index_of(&gated.id)),
             step_id => self.index_of(step_id),
         };

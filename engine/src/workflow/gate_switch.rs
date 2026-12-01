@@ -7,7 +7,7 @@ use super::Human;
 use crate::error::OrchestratorError;
 use crate::host::{Host, Scanned};
 use crate::paths::file_name;
-use crate::pipeline::{Pipeline, Step, DONE, PUBLISH, QUALITY};
+use crate::pipeline::{past_the_steps, Pipeline, Step, DONE, PUBLISH, QUALITY};
 use crate::state::LOCAL_GATE;
 use crate::state::{QualityGate, RunState};
 
@@ -71,7 +71,7 @@ pub fn check_gate_mid_run(state: &RunState, host: &dyn Host) -> Result<(), Orche
 /// which needs nothing done; an error saying why not otherwise (turn_quality_gate_on).
 fn gate_can_start<'p>(state: &RunState, pipeline: &'p Pipeline) -> Result<Option<&'p Step>, OrchestratorError> {
     let s = state;
-    let why = if s.phase == DONE || s.phase == PUBLISH {
+    let why = if past_the_steps(&s.phase) {
         format!("is in phase {}, past its last turn", s.phase)
     } else if s.quality_gate.is_on() {
         return Ok(None);

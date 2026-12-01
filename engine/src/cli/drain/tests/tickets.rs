@@ -483,3 +483,16 @@ fn an_unreadable_ticket_holds_its_spec_for_the_human_and_the_other_specs_drain()
     assert_eq!(r.status, EXIT_ERROR);
     assert!(r.err.starts_with(&format!("error: spec file {} is not UTF-8 text", d.path("s"))), "{}", r.err);
 }
+
+#[test]
+fn a_watched_runs_ticket_is_resolved_with_its_pull_request() {
+    let d = Drain::new();
+    d.spec("s", &ready("Spec"));
+    d.ticket("s", "01-first", &ready_ticket("First"));
+    d.ticket("s", "02-second", &spec_text("Second", Some(SPEC_READY), &["Blocked by: 01"]));
+    let r = d.drain(vec![approved(PR_A, &[]), approved(PR_B, &[])], &["--watch-pr"]);
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert_eq!(d.tasks(), ["First", "Second"]);
+    assert_eq!(d.ticket_header("s", "01-first").0, resolved(1));
+    assert_eq!(d.ticket_header("s", "02-second").0, resolved(2));
+}

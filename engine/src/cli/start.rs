@@ -60,6 +60,8 @@ pub fn new_state(
     state.models = merged(pipeline.models(), role_models(s, pipeline.roles())?);
     state.next_harnesses = merged(pipeline.agents(), role_agents(s, pipeline.roles())?);
     state.pull_request = !args.no_pr;
+    // parse_args refuses --watch-pr with --no-pr.
+    state.watch_pr = args.starts.watch_pr;
     // Its path from the start, so round 0 creates the worktree there.
     state.worktree = args.starts.worktree.then(|| format!("{cwd}/{WORKTREES_DIR}/{}", state.key()));
     state.quality_gate = if args.starts.quality_gate { QualityGate::local() } else { QualityGate::Never };
@@ -165,8 +167,8 @@ pub fn resumed_state(
 /// and prompts it saved.
 ///
 /// Errors: no run or several match args.run_ref; resume_gate's, with args' --acp and --force; it is past the round
-/// limit it would have; a --role-model or --role-agent names a role its workflow lacks; or its quality round limit
-/// does not hold (resume_quality_limit).
+/// limit it would have; a --role-model or --role-agent names a role its workflow lacks; its quality round limit
+/// does not hold (resume_quality_limit); or --watch-pr is given for a --no-pr run.
 pub fn resumable_state(
     runs: &[SavedRun],
     args: &ResumeArgs,
@@ -209,6 +211,18 @@ pub fn resumable_state(
         )));
     }
     resume_quality_limit(&mut state, &pipeline, args)?;
+    if args.watch_pr {
+        if !state.pull_request {
+            return Err(OrchestratorError(format!(
+                "run {} is a --no-pr run, so it has no pull request to watch",
+                state.run_id
+            )));
+        }
+        state.watch_pr = true;
+    } else if args.no_watch_pr {
+        state.watch_pr = false;
+        state.watch = None;
+    }
     // The herdr this resume addresses: the saved one may name the same herdr reached another way.
     state.machine = args.target.machine.clone();
     Ok((state, pipeline))

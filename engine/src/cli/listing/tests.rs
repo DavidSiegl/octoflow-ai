@@ -27,7 +27,7 @@ const SHOW_DIR: &str = "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3";
 const JOB: &str = "Octoflow-AI/octoflow-ai-quality";
 
 /// The keys of a run record, in the order run_record gives them.
-const RUN_RECORD_KEYS: [&str; 28] = [
+const RUN_RECORD_KEYS: [&str; 29] = [
     "id",
     "key",
     "task",
@@ -53,6 +53,7 @@ const RUN_RECORD_KEYS: [&str; 28] = [
     "worktree",
     "pr",
     "nothing_to_publish",
+    "watch",
     "turns",
     "resume_command",
     "resumable",
@@ -266,6 +267,23 @@ fn nothing_to_publish_says_whether_the_run_found_nothing_to_publish() {
     assert_eq!(key(&record(&run("done"), 40, true, &[]), "nothing_to_publish"), Value::from(false));
     let state = with(run("done"), &[("nothing_to_publish", Value::from(true))]);
     assert_eq!(key(&record(&state, 40, true, &[]), "nothing_to_publish"), Value::from(true));
+}
+
+#[test]
+fn a_watching_run_says_where_its_pull_request_is() {
+    assert_eq!(key(&record(&mine(), 40, true, &[]), "watch"), Value::Null);
+    let watching =
+        with(run("watch"), &[("owner", me()), ("watch_pr", Value::Bool(true)), ("watch", "awaiting_merge".into())]);
+    assert_eq!(key(&record(&watching, 40, true, &[]), "watch"), Value::from("awaiting_merge"));
+    let failed =
+        with(run("watch"), &[("watch", "checks_pending".into()), ("error", "pull request failed check build".into())]);
+    assert_eq!(
+        listed(&[(40, watching), (1_000_000, failed)], &[]),
+        [
+            "20260930-070000-c0ffee  watch    round 1  watching: waiting for the merge",
+            "20260930-070000-c0ffee  watch    round 1  error: pull request failed check build",
+        ]
+    );
 }
 
 #[test]
@@ -817,6 +835,14 @@ fn branch_pull_request_and_conflicts() {
 fn a_run_with_nothing_to_publish_says_so_where_its_pull_request_would_be() {
     let out = shown(&[show_state(&[("pr_url", Value::Null), ("nothing_to_publish", Value::from(true))])]);
     assert!(out.contains(&format!("\npr         {NOTHING_TO_PUBLISH}\n")), "{out}");
+}
+
+#[test]
+fn a_watched_pull_request_shows_its_stage() {
+    let watching = show_state(&[("pr_url", Value::from(PR_URL)), ("watch", Value::from("merge_building"))]);
+    let out = shown(&[watching]);
+    assert!(out.contains("\nwatch      merge commit building\n"), "{out}");
+    assert!(!has_line(&shown(&[show_state(&[])]), "watch"));
 }
 
 #[test]

@@ -77,6 +77,29 @@ fn saved_settings(more: &[(&str, Value)]) -> Object {
 }
 
 #[test]
+fn resume_turns_the_watch_on_and_off() {
+    let state = resumable(&["--watch-pr"], &saved_settings(&[("pull_request", Value::Bool(true))])).unwrap();
+    assert!(state.watch_pr);
+    let watching =
+        [("pull_request", Value::Bool(true)), ("watch_pr", Value::Bool(true)), ("watch", "awaiting_merge".into())];
+    let state = resumable(&[], &saved_settings(&watching)).unwrap();
+    assert_eq!((state.watch_pr, state.watch), (true, Some(crate::state::WatchStage::AwaitingMerge)));
+    let state = resumable(&["--no-watch-pr"], &saved_settings(&watching)).unwrap();
+    assert_eq!((state.watch_pr, state.watch), (false, None));
+    let e = resumable(&["--watch-pr"], &saved_settings(&[])).unwrap_err();
+    assert_eq!(e.0, "run 20260929-120000-a1b2c3 is a --no-pr run, so it has no pull request to watch");
+}
+
+#[test]
+fn a_failed_watch_is_resumable() {
+    let mut state = saved_run("watch", 1, &["spec", "build", "review"]);
+    (state.pull_request, state.watch_pr, state.pr_url) = (true, true, Some("https://github.com/o/r/pull/7".into()));
+    state.error = Some("pull request https://github.com/o/r/pull/7 failed check build".into());
+    let state = resumable(&[], &saved_with(&state, &[])).unwrap();
+    assert_eq!(state.phase, "watch");
+}
+
+#[test]
 fn saved_settings_are_kept() {
     let state = resumable(&[], &saved_settings(&[])).unwrap();
     assert_eq!((state.max_rounds, state.turn_timeout, state.permission_mode.as_deref()), (3, 600, Some("auto")));
@@ -356,6 +379,7 @@ fn a_new_run_takes_the_defaults_and_the_flags() {
         (true, &None, &QualityGate::Never, &None)
     );
     assert!(state.models.is_empty() && state.next_harnesses.is_empty() && state.prompt_overrides.is_empty());
+    assert!(!state.watch_pr);
     let id = &state.run_id;
     assert!(id.len() == 22 && id.as_bytes()[8] == b'-' && id.as_bytes()[15] == b'-', "{id}");
     assert!(id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'), "{id}");
@@ -397,6 +421,8 @@ fn a_new_run_takes_the_defaults_and_the_flags() {
     assert_eq!(dumps(&state.next_harnesses), r#"{"spec":"agy","build":"codex","review":"codex"}"#);
     assert_eq!((state.pull_request, &state.quality_gate), (false, &QualityGate::local()));
     assert_eq!(state.worktree, Some(format!("/proj/.octoflow-ai/worktrees/{}", state.key())));
+    let (state, _) = new_state(&run_args(&["--watch-pr", "t"], &config), "/proj", None, &world).unwrap();
+    assert!(state.watch_pr && state.pull_request);
     // A timeout of 0 is no limit, and a negative one is taken as 0.
     for given in ["0", "-5"] {
         let (state, _) = new_state(&run_args(&["--timeout", given, "t"], &config), "/proj", None, &world).unwrap();

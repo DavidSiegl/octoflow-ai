@@ -1,7 +1,7 @@
 //! FakeHost, the machine the Workflow tests run on: an in-memory filesystem and git checkout.
 
 use std::cell::{RefCell, RefMut};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -9,8 +9,8 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use super::{
-    ChangedFile, Completed, Exec, ExecError, Host, PutBack, RestoreError, RunFileText, RunScope, Scanned,
-    GIT_STATUS_ARGS, ORIGIN_READ,
+    ChangedFile, Completed, Exec, ExecError, GhError, Host, PutBack, RestoreError, RunFileText, RunScope, Scanned,
+    WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
 };
 use crate::constants::WORKTREES_DIR;
 use crate::error::OrchestratorError;
@@ -226,6 +226,11 @@ pub(crate) struct FakeState {
     pub pull_requests: HashMap<String, FakePr>,
     /// Each edit of a pull request, in order.
     pub pr_edits: Vec<PrEdit>,
+    /// What watched_pr answers, by URL: each call takes the first answer while more than one is left, and the last
+    /// answers every call from then on. A URL not here panics the test.
+    pub watched: HashMap<String, VecDeque<Result<WatchedPr, GhError>>>,
+    /// The URL of each watched_pr call, in order.
+    pub watch_calls: Vec<String>,
     /// The stderr of a failing `git worktree remove`.
     pub remove_error: Option<String>,
     /// The error of a `git worktree remove` that cannot be run to its end, as an interrupt or a timeout gives.
@@ -350,6 +355,8 @@ impl FakeHost {
                 missing_commits: HashSet::new(),
                 pull_requests: HashMap::new(),
                 pr_edits: vec![],
+                watched: HashMap::new(),
+                watch_calls: vec![],
                 remove_error: None,
                 remove_unrun: None,
                 gh_calls: vec![],
@@ -1124,6 +1131,14 @@ impl Host for FakeHost {
         let opened = OpenedPr { base: base.into(), head: head.into(), title: title.into(), body: body.into(), draft };
         self.state().prs.push(opened);
         Ok("https://github.com/o/r/pull/7".to_string())
+    }
+
+    fn watched_pr(&self, _cwd: &str, url: &str) -> Result<WatchedPr, GhError> {
+        let mut s = self.state();
+        s.watch_calls.push(url.to_string());
+        let answers = s.watched.get_mut(url).unwrap_or_else(|| panic!("FakeHost watches no pull request {url}"));
+        let answer = if answers.len() > 1 { answers.pop_front() } else { answers.front().cloned() };
+        answer.unwrap_or_else(|| panic!("FakeHost has no answer left for {url}"))
     }
 
     fn edit_pr_body(&self, _cwd: &str, url: &str, body: &str) -> Result<(), OrchestratorError> {

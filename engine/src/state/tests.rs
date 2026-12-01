@@ -204,6 +204,19 @@ fn a_format_that_is_not_its_backend_s_is_refused() {
 }
 
 #[test]
+fn the_watch_is_saved_only_by_a_run_that_has_one() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    let text = state.to_text();
+    assert!(!text.contains("\"watch"), "{text}");
+    state.watch_pr = true;
+    state.watch = Some(WatchStage::MergeBuilding);
+    let text = state.to_text();
+    assert!(text.contains("\"watch_pr\":true,\"watch\":\"merge_building\""), "{text}");
+    let read = RunState::from_text(&text).unwrap();
+    assert_eq!((read.watch_pr, read.watch), (true, Some(WatchStage::MergeBuilding)));
+}
+
+#[test]
 fn a_missing_option_is_none() {
     let state = RunState::from_text(&saved_with(&[("error", None), ("owner", None), ("herdr_server", None)])).unwrap();
     assert_eq!((state.error, state.owner, state.herdr_server), (None, None, None));
