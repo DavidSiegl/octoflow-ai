@@ -90,8 +90,11 @@ pub struct RunRecord {
     /// Whether the run succeeded with nothing tracked changed since its base, and so opened no pull request
     /// (RunState::nothing_to_publish).
     pub nothing_to_publish: bool,
-    /// Where the watch of a --watch-pr run last found its pull request, as saved (RunState::watch); None outside it.
+    /// Where the watch of a run watching its pull request last found it, as saved (RunState::watch); None outside it.
     pub watch: Option<WatchStage>,
+    /// watch as `show` words it (RunState::watch_words), with a fix round's cause and number, for a list or a status
+    /// line to print as it is; None where watch is.
+    pub watch_words: Option<String>,
     /// The turn records as saved; empty for a run saved before them.
     pub turns: Turns,
     /// The command that resumes a stale run that is not closed; None otherwise, and for an "acp" run, which the app
@@ -277,6 +280,7 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
         pr: pr.map(|url| PrRecord { url: url.to_string(), state: None, error: None }),
         nothing_to_publish: s.nothing_to_publish,
         watch: s.watch,
+        watch_words: s.watch_words(),
         turns: s.turns.clone(),
         resume_command,
         resumable: resumable(run, machine).is_ok(),
@@ -371,11 +375,11 @@ fn set(text: &Option<String>) -> Option<String> {
 }
 
 /// The outcome of a record whose run has health, and is not closed: "blocked", with the question it is blocked on and
-/// its pane when known; for a running one watching its pull request, "watching: " and the stage; else its health and
-/// why, with the command that resumes it when it has one.
+/// its pane when known; for a running one watching its pull request, "watching: " and where the watch is
+/// (RunRecord::watch_words); else its health and why, with the command that resumes it when it has one.
 fn driven_outcome(record: &RunRecord, health: &Health) -> String {
-    if let (Health::Running(_), Some(stage)) = (health, record.watch) {
-        return format!("watching: {}", stage.words());
+    if let (Health::Running(_), Some(words)) = (health, &record.watch_words) {
+        return format!("watching: {words}");
     }
     if let Some(Waiting { reason: WaitReason::Blocked, detail }) = &record.waiting {
         let mut blocked = WaitReason::Blocked.name().to_string();

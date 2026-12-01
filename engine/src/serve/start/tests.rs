@@ -14,7 +14,8 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
 fn a_body_with_only_its_task_leaves_every_flag_to_run() {
     assert_eq!(parsed(r#"{"task": "t"}"#), Ok(RunRequest { task: "t".into(), ..RunRequest::default() }));
     let nulls = r#"{"task": "t", "workflow": null, "agent": null, "model": null, "role_agents": null,
-                    "role_models": null, "permission_mode": null, "no_pr": null, "worktree": null}"#;
+                    "role_models": null, "permission_mode": null, "no_pr": null, "worktree": null,
+                    "watch_pr": null}"#;
     assert_eq!(parsed(nulls), Ok(RunRequest { task: "t".into(), ..RunRequest::default() }));
 }
 
@@ -22,7 +23,7 @@ fn a_body_with_only_its_task_leaves_every_flag_to_run() {
 fn every_field_of_a_body() {
     let body = r#"{"task": "t", "workflow": "quick", "agent": "pi", "model": "m",
                    "role_agents": {"review": "codex", "build": "agy"}, "role_models": {"spec": "s"},
-                   "permission_mode": "acceptEdits", "no_pr": true, "worktree": false}"#;
+                   "permission_mode": "acceptEdits", "no_pr": false, "worktree": false, "watch_pr": true}"#;
     let expected = RunRequest {
         task: "t".into(),
         workflow: Some("quick".into()),
@@ -31,8 +32,9 @@ fn every_field_of_a_body() {
         role_agents: pairs(&[("review", "codex"), ("build", "agy")]),
         role_models: pairs(&[("spec", "s")]),
         permission_mode: Some("acceptEdits".into()),
-        no_pr: true,
+        no_pr: false,
         worktree: false,
+        watch_pr: Some(true),
     };
     assert_eq!(parsed(body), Ok(expected));
 }
@@ -63,6 +65,8 @@ fn a_body_of_another_shape_is_refused_naming_what_is_wrong() {
         (r#"{"task": "t", "agent": "vim"}"#, "agent vim is not a harness this orchestrator supports; it takes agy, claude, codex, opencode, pi"),
         (r#"{"task": "t", "agent": "gemini"}"#, "agent gemini is not a harness this orchestrator supports any more; agy replaced it"),
         (r#"{"task": "t", "no_pr": "yes"}"#, "no_pr must be true or false"),
+        (r#"{"task": "t", "watch_pr": "yes"}"#, "watch_pr must be true or false"),
+        (r#"{"task": "t", "no_pr": true, "watch_pr": true}"#, "watch_pr cannot be true with no_pr: a run without a pull request has none to watch"),
         (r#"{"task": "t", "role_agents": {"build": "vim"}}"#, "role_agents build: agent vim is not a harness this orchestrator supports; it takes agy, claude, codex, opencode, pi"),
         (r#"{"task": "t", "role_agents": {"build": "gemini"}}"#, "role_agents build: agent gemini is not a harness this orchestrator supports any more; agy replaced it"),
         // Of several wrong fields, the first in the fields' order.
@@ -75,7 +79,7 @@ fn a_body_of_another_shape_is_refused_naming_what_is_wrong() {
         (r#"{"task": "t", "no_pr": 1, "permission_mode": "yes"}"#, "permission_mode must be one of default, acceptEdits, plan, bypassPermissions"),
         (r#"{"task": "t\u0000"}"#, "the body's strings must hold no NUL character, which no command's argument can"),
         (r#"{"task": "t", "role_models": {"b\u0000": "m"}}"#, "the body's strings must hold no NUL character, which no command's argument can"),
-        (r#"{"task": "t", "spec": "/s.md"}"#,"unknown field \"spec\"; the fields are task, workflow, agent, model, role_agents, role_models, permission_mode, no_pr, worktree"),
+        (r#"{"task": "t", "spec": "/s.md"}"#,"unknown field \"spec\"; the fields are task, workflow, agent, model, role_agents, role_models, permission_mode, no_pr, worktree, watch_pr"),
     ];
     for (body, why) in cases {
         assert_eq!(parsed(body), Err(why.to_string()), "{body}");
@@ -100,6 +104,7 @@ fn the_command_is_run_with_the_id_the_target_and_each_flag_as_one_word_then_the_
         permission_mode: Some("plan".into()),
         no_pr: true,
         worktree: true,
+        watch_pr: Some(false),
     };
     assert_eq!(
         request.argv("o", "i", &[]),
@@ -115,10 +120,23 @@ fn the_command_is_run_with_the_id_the_target_and_each_flag_as_one_word_then_the_
             "--role-model=b=x=y",
             "--no-pr",
             "--worktree",
+            "--no-watch-pr",
             "--",
             "t"
         ]
     );
+}
+
+#[test]
+fn a_body_s_watch_pr_is_the_run_s_watch_flag_and_null_leaves_it_to_the_workflow() {
+    let argv = |watch_pr| {
+        let request = RunRequest { task: "t".into(), watch_pr, ..RunRequest::default() };
+        request.argv("o", "i", &[])[3..].to_vec()
+    };
+    assert_eq!(argv(Some(true)), ["--watch-pr", "--", "t"]);
+    assert_eq!(argv(Some(false)), ["--no-watch-pr", "--", "t"]);
+    assert_eq!(argv(None), ["--", "t"]);
+    assert_eq!(parsed(r#"{"task": "t", "no_pr": true, "watch_pr": false}"#).map(|r| r.watch_pr), Ok(Some(false)));
 }
 
 #[test]
@@ -131,14 +149,16 @@ fn run_reads_the_command_back_as_the_request() {
         role_agents: pairs(&[("build", "codex")]),
         role_models: pairs(&[("review", "x=y")]),
         permission_mode: Some("bypassPermissions".into()),
-        no_pr: true,
+        no_pr: false,
         worktree: true,
+        watch_pr: Some(true),
     };
     let argv = request.argv("octoflow", "20261103-120000-abcdef", &["--cwd".to_string(), "/p".to_string()]);
     let parsed = crate::cli::parse_args(argv[1..].iter().map(std::ffi::OsString::from), &ConfigDir::at("/nowhere"));
     let Ok(crate::cli::Command::Run(args)) = parsed else { panic!("not a run: {parsed:?}") };
     assert_eq!((args.task.as_deref(), args.run_id.as_deref()), (Some("--x"), Some("20261103-120000-abcdef")));
-    assert_eq!((args.no_pr, args.starts.worktree, args.starts.workflow.as_str()), (true, true, "default"));
+    assert_eq!((args.no_pr, args.starts.worktree, args.starts.workflow.as_str()), (false, true, "default"));
+    assert_eq!((args.starts.watch_pr, args.starts.no_watch_pr), (true, false));
     assert_eq!((args.settings.agent.as_deref(), args.settings.model.as_deref()), (Some("pi"), Some("-m")));
     assert_eq!(
         (args.settings.role_agent, args.settings.role_model),

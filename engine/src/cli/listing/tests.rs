@@ -27,7 +27,7 @@ const SHOW_DIR: &str = "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3";
 const JOB: &str = "Octoflow-AI/octoflow-ai-quality";
 
 /// The keys of a run record, in the order run_record gives them.
-const RUN_RECORD_KEYS: [&str; 29] = [
+const RUN_RECORD_KEYS: [&str; 30] = [
     "id",
     "key",
     "task",
@@ -54,6 +54,7 @@ const RUN_RECORD_KEYS: [&str; 29] = [
     "pr",
     "nothing_to_publish",
     "watch",
+    "watch_words",
     "turns",
     "resume_command",
     "resumable",
@@ -275,12 +276,23 @@ fn a_watching_run_says_where_its_pull_request_is() {
     let watching =
         with(run("watch"), &[("owner", me()), ("watch_pr", Value::Bool(true)), ("watch", "awaiting_merge".into())]);
     assert_eq!(key(&record(&watching, 40, true, &[]), "watch"), Value::from("awaiting_merge"));
+    assert_eq!(key(&record(&watching, 40, true, &[]), "watch_words"), Value::from("waiting for the merge"));
+    let fix = json(r#"[{"head": "h", "cause": {"checks": ["build"]}, "quality_round_before": 0, "ended": null}]"#);
+    let fixing = with(
+        run("watch"),
+        &[("owner", me()), ("watch_pr", Value::Bool(true)), ("watch", "fixing".into()), ("watch_fixes", fix)],
+    );
+    assert_eq!(
+        key(&record(&fixing, 40, true, &[]), "watch_words"),
+        Value::from("fixing failing check build (round 1 of 3)")
+    );
     let failed =
         with(run("watch"), &[("watch", "checks_pending".into()), ("error", "pull request failed check build".into())]);
     assert_eq!(
-        listed(&[(40, watching), (1_000_000, failed)], &[]),
+        listed(&[(40, watching), (40, fixing), (1_000_000, failed)], &[]),
         [
             "20260930-070000-c0ffee  watch    round 1  watching: waiting for the merge",
+            "20260930-070000-c0ffee  watch    round 1  watching: fixing failing check build (round 1 of 3)",
             "20260930-070000-c0ffee  watch    round 1  error: pull request failed check build",
         ]
     );

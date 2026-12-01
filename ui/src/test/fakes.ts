@@ -138,6 +138,7 @@ export const OPTIONS: RunOptions = {
     {
       name: "tdd",
       description: "Tests first, then the code.",
+      watch_pr: true,
       roles: [
         { role: "test", label: "Test Writer", agent: "claude", model: null },
         { role: "build", label: "Builder", agent: "claude", model: "sonnet" },

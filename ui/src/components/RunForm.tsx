@@ -48,10 +48,11 @@ function setByRole(choices: Map<string, RoleChoice>, roles: OfferedRole[], field
 const MODE_NOTES = new Map([["plan", "agents write nothing, so the run stops at its first handoff"]]);
 
 /** A form for a new run in project: its task, workflow, agent and model, an agent and a model for each role of the
- * workflow, the permission mode of every role, and whether it opens a pull request and runs in a worktree of its own. Under the workflow, Edit… and
- * New… open the workflow editor on the one picked or on a copy of the default one; the form waits while it is open,
- * and after a save reads the workflows again and picks the one saved, where it loads. Start starts it; an error the
- * server answers stays in the form, with what was entered, until the next Start. */
+ * workflow, the permission mode of every role, whether it opens a pull request and runs in a worktree of its own, and
+ * whether it watches its pull request until merged and built, as its workflow says unless the user says otherwise.
+ * Under the workflow, Edit… and New… open the workflow editor on the one picked or on a copy of the default one; the
+ * form waits while it is open, and after a save reads the workflows again and picks the one saved, where it loads.
+ * Start starts it; an error the server answers stays in the form, with what was entered, until the next Start. */
 export function RunForm({ api, project, onStarted, onClose }: Props) {
   // What /workflows gave, the error that kept it from giving it, or null until it answers.
   const [offered, setOffered] = useState<{ options: RunOptions } | { error: string } | null>(null);
@@ -70,6 +71,9 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   const [permissionMode, setPermissionMode] = useState(DEFAULT_PERMISSION_MODE);
   const [noPr, setNoPr] = useState(false);
   const [worktree, setWorktree] = useState(true);
+  // Whether the run watches its pull request, as the user set it; null until they do, and again after each pick of a
+  // workflow: then the workflow's watch_pr decides, in the box and in the run, as `run` takes it without a flag.
+  const [watchOverride, setWatchOverride] = useState<boolean | null>(null);
   // True from Start until the server answers: the form can then be neither changed, sent again nor closed.
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -78,6 +82,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   // Pick workflow name among workflows, keeping the rows of the roles it shares with the one picked before.
   function pickAmong(workflows: OfferedWorkflow[] | undefined, name: string) {
     setPicked(name);
+    setWatchOverride(null);
     const shared = new Set(rolesOf(workflows, name).map((r) => r.role));
     setChoices((old) => new Map([...old].filter(([role]) => shared.has(role))));
   }
@@ -124,6 +129,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   }
   const chosen = options?.workflows.find((w) => w.name === workflow);
   const roles = rolesOf(options?.workflows, workflow);
+  const watches = !noPr && (watchOverride ?? Boolean(chosen && "watch_pr" in chosen && chosen.watch_pr));
   const pick = (name: string) => pickAmong(options?.workflows, name);
   const onSaved = (name: string) => {
     setEditing(null);
@@ -168,6 +174,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
       permission_mode: permissionMode,
       no_pr: noPr,
       worktree,
+      watch_pr: noPr ? undefined : (watchOverride ?? undefined),
     };
     api.startRun(project, request).then(onStarted, (error: Error) => {
       setStarting(false);
@@ -274,6 +281,10 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
             <label className="check">
               <input type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
               Separate worktree
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={watches} disabled={noPr} onChange={(e) => setWatchOverride(e.target.checked)} />
+              Watch the pull request until merged and built
             </label>
           </fieldset>
           {starting && <p className="loading">Starting the run…</p>}

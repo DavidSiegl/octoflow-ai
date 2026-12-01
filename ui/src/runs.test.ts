@@ -133,6 +133,8 @@ describe("runGroups", () => {
   const finished = entry("06", { health: null, phase: "done", verdict: "APPROVE" });
   const closed = entry("07", { health: null, phase: "done", closed: "workspace closed" });
   const closedFailed = entry("08", { error: "boom", health: null, closed: "workspace closed" });
+  const watching = entry("09", { phase: "watch", watch: "awaiting_merge", watch_words: "waiting for the merge" });
+  const watchFailed = entry("10", { phase: "watch", health: null, error: "pull request failed check build" });
   const names = (groups: ReturnType<typeof runGroups>) => groups.map((g) => [g.name, g.runs.map((e) => e.record.key)]);
 
   it("puts the failed, waiting and stale runs under Needs you, then the running, then the rest, in the given order", () => {
@@ -141,6 +143,13 @@ describe("runGroups", () => {
       ["Needs you", ["04", "03", "02", "01"]],
       ["Running", ["05"]],
       ["Finished", ["06"]],
+    ]);
+  });
+
+  it("puts a run watching its pull request under Running, and one whose watch failed under Needs you", () => {
+    expect(names(runGroups([watching, watchFailed], false))).toEqual([
+      ["Needs you", ["10"]],
+      ["Running", ["09"]],
     ]);
   });
 
@@ -224,6 +233,12 @@ describe("wording", () => {
     expect(outcome(record({ health: "stale" }), 400)).toBe("stale, beat 6m ago");
     expect(outcome(record({ health: null, verdict: "APPROVE" }), 0)).toBe("APPROVE");
     expect(outcome(record({ error: "boom" }), 0)).toBe("error: boom");
+  });
+
+  it("words a running run watching its pull request by where the watch is", () => {
+    const fixing = { phase: "watch", watch: "fixing", watch_words: "fixing failing check build (round 1 of 3)" } as const;
+    expect(outcome(record(fixing), 12)).toBe("watching: fixing failing check build (round 1 of 3), beat 12s ago");
+    expect(outcome(record({ ...fixing, health: "stale" }), 400)).toBe("stale, beat 6m ago");
   });
 
   it("words a closed run's outcome as list does: what it was, then its closing, and no health once stale", () => {

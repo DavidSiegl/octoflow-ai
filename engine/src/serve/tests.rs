@@ -2013,7 +2013,7 @@ fn workflows_are_the_configuration_s_with_their_roles_and_the_harnesses() {
     let d = TempDir::new();
     std::fs::create_dir_all(d.join("workflows")).unwrap();
     let solo =
-        "description = \"one builder\"\n[roles]\nbuild = { label = \"Solo\", agent = \"codex\", model = \"o3\" }\n\
+        "description = \"one builder\"\nwatch_pr = true\n[roles]\nbuild = { label = \"Solo\", agent = \"codex\", model = \"o3\" }\n\
                 [[steps]]\nid = \"build\"\nfile = \"build.md\"\nprompt = \"Build {task} in {cwd}; report to {path}.\"\n\
                 edits = true\n";
     std::fs::write(d.join("workflows/solo.toml"), solo).unwrap();
@@ -2040,7 +2040,11 @@ fn workflows_are_the_configuration_s_with_their_roles_and_the_harnesses() {
     ]);
     assert_eq!(named("default")["roles"], roles);
     let solo = named("solo");
-    assert_eq!(solo["description"], "one builder", "{solo}");
+    assert_eq!(
+        (solo["description"].clone(), solo["watch_pr"].clone()),
+        (Value::from("one builder"), Value::from(true))
+    );
+    assert_eq!(named("default")["watch_pr"], false);
     assert_eq!(solo["roles"], serde_json::json!([{"role": "build", "label": "Solo", "agent": "codex", "model": "o3"}]));
     let broken = named("broken");
     let broken_file = d.join("workflows/broken.toml");

@@ -189,6 +189,23 @@ describe("the run detail", () => {
     expect(screen.queryByText(/^No pull request:/)).not.toBeInTheDocument();
   });
 
+  it("shows where the watch of a run watching its pull request is in its status line", () => {
+    const api = {
+      fileText: async () => "",
+      agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
+    } as unknown as Api;
+    const watching = {
+      ...record(),
+      pull_request: true,
+      phase: "watch",
+      role: null,
+      watch: "fixing",
+      watch_words: "fixing failing check build (round 1 of 3)",
+    } as const;
+    render(<RunDetail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: watching, receivedAt: NOW, files: [] }} onClose={() => {}} />);
+    expect(screen.getByText(/^watching: fixing failing check build \(round 1 of 3\), beat/)).toBeInTheDocument();
+  });
+
   describe("Stop", () => {
     /** The detail of r, its Api's server answering POST /stop as answer does, and every other request with an empty
      * answer. Gives each /stop request's URL and body, and the detail's unmount. */
