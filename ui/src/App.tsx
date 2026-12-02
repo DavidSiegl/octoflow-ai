@@ -94,7 +94,12 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
       current = false;
     };
   }, [api, startedWithProject]);
-  const open = (project: Project) => {
+  // The dialog is the active tab's: once none is left, whether set by the check's answer after the last tab closed
+  // or left by a dialog open then, it does not wait to open over the next project, which the user has not asked.
+  if (settingUp && !active) {
+    setSettingUp(false);
+  }
+  const open =(project: Project) => {
     setOpening(false);
     projects.open(project);
   };

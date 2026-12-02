@@ -1291,6 +1291,18 @@ describe("the setup dialog", () => {
     expect(setupCalls(fetch)).toHaveLength(0);
   });
 
+  it("does not open by itself once every tab was closed before the server answered, nor when a project opens later", async () => {
+    let answer = () => {};
+    const fetch = await openWith({ checked: false, checkedHeld: new Promise((resolve) => (answer = resolve)), report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
+    await waitFor(() => expect(fetch.mock.calls.some(([url]) => new URL(url as string).pathname === "/setup/checked")).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "Close /home/me/proj" }));
+    await act(async () => answer());
+    await openProject("~/proj");
+    expect(projectTab("proj")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument();
+    expect(setupCalls(fetch)).toHaveLength(0);
+  });
+
   it("opens from Check setup…, among the project's actions, for the open project", async () => {
     const fetch = await openWith({ checked: true, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
     fireEvent.click(screen.getByRole("button", { name: "Check setup…" }));
