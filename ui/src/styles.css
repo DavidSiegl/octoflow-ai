@@ -758,6 +758,10 @@ ol.progress {
   opacity: 0.5;
   transform-box: fill-box;
   transform-origin: center;
+}
+
+/* The map moves only while its run runs and motion is not reduced (RunMap's `moving`), its halo with the rest. */
+.run-map svg.moving .station .halo {
   animation: run-map-halo 2.4s ease-in-out infinite;
 }
 
@@ -865,12 +869,6 @@ ol.progress {
 
 .run-map .feed .length {
   text-align: right;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .run-map .station .halo {
-    animation: none;
-  }
 }
 
 .detail header {

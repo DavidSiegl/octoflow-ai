@@ -20,7 +20,7 @@ export function RunMap({ record }: Props) {
   const waiting = record.waiting && record.waiting.reason !== "stale" ? record.waiting.reason : null;
   const arms = armSlots(stages.length).map((slot) => {
     const stage = slot.stage === null ? null : (stages[slot.stage] ?? null);
-    return { ...slot, stage, motion: armMotion(stage?.state ?? null, stale) };
+    return { ...slot, stage, motion: armMotion(stage?.state ?? null) };
   });
   const working = arms.find((arm) => arm.stage?.state === "current");
   // The animation reads the latest render's arms each frame, so a new record changes the motion without restarting it.
@@ -33,9 +33,8 @@ export function RunMap({ record }: Props) {
         const suckers = [...(path?.parentElement?.querySelectorAll("circle[data-sucker]") ?? [])];
         return { angle: arm.angle, motion: arm.motion, path, suckers };
       }),
-      working: working && !stale ? [working.angle, working.motion] : null,
+      working: working ? [working.angle, working.motion] : null,
       back: waiting !== null,
-      bob: !stale,
       head: map?.querySelector("g[data-head]") ?? null,
       pulses: [...(map?.querySelectorAll("circle[data-pulse]") ?? [])],
     };
@@ -106,7 +105,7 @@ export function RunMap({ record }: Props) {
         viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`}
         role="list"
         aria-label="stages"
-        className={stale ? "stale" : undefined}
+        className={[stale && "stale", moving && "moving"].filter(Boolean).join(" ") || undefined}
       >
         <defs>
           <radialGradient id="run-map-glow">
@@ -213,13 +212,12 @@ export function RunMap({ record }: Props) {
 
 /** What the animation draws, as of the latest render: each arm by its angle and motion, left to right, with its
  * outline and suckers (null and [] before the map is mounted); the working arm, which carries the pulses, or null when
- * none works or the run is stale; whether the pulses run back to the head, the run waiting on the human; whether the
- * head bobs, as it does unless the run is stale; and the head and pulse elements. */
+ * none works; whether the pulses run back to the head, the run waiting on the human; and the head, which bobs, and
+ * pulse elements. */
 interface Scene {
   arms: { angle: number; motion: ArmMotion; path: SVGPathElement | null; suckers: Element[] }[];
   working: [number, ArmMotion] | null;
   back: boolean;
-  bob: boolean;
   head: Element | null;
   pulses: Element[];
 }
@@ -233,11 +231,11 @@ interface ArmMotion {
 }
 
 /** How the arm of a stage in state (null for a spare arm) lies and moves: a spare arm curls short, a stage to do
- * hangs a little short, and the working arm sways the most; a stale run's arms barely move. */
-function armMotion(state: StageState | null, stale: boolean): ArmMotion {
+ * hangs a little short, and the working arm sways the most. */
+function armMotion(state: StageState | null): ArmMotion {
   const reach = state === null ? 105 : state === "todo" ? 198 : 230;
   const curl = state === null ? 46 : state === "todo" ? 14 : 0;
-  const swing = stale ? 1.5 : state === "current" ? 9 : state === null ? 6 : 3;
+  const swing = state === "current" ? 9 : state === null ? 6 : 3;
   return { pose: { reach, curl, sway: 0 }, sway: swing, period: state === "current" ? 380 : 900, phase: reach + curl };
 }
 
@@ -257,7 +255,7 @@ function drawBody(scene: Scene, time: number) {
       sucker.setAttribute("cy", at?.y.toFixed(1) ?? "0");
     });
   });
-  const bob = scene.bob ? (Math.sin(time / 700) * 2.5).toFixed(2) : "0";
+  const bob = (Math.sin(time / 700) * 2.5).toFixed(2);
   scene.head?.setAttribute("transform", `translate(0 ${bob})`);
 }
 

@@ -285,10 +285,13 @@ describe("RunMap", () => {
     const ended = record({ health: null, phase: "done", role: null, verdict: "APPROVE" });
     const { container, rerender } = render(<RunMap record={ended} />);
     expect(request).not.toHaveBeenCalled();
+    expect(container.querySelector("svg")).not.toHaveClass("moving");
     const resting = [...container.querySelectorAll("path[data-arm]")].map((path) => path.getAttribute("d"));
 
     rerender(<RunMap record={record()} />);
     expect(request).toHaveBeenCalledTimes(1);
+    // The working station's halo pulses in CSS while the svg is moving.
+    expect(container.querySelector("svg")).toHaveClass("moving");
     expect(container.querySelector("[data-pulse]")).not.toBeNull();
     const draw = request.mock.calls[0]?.[0] as unknown as FrameRequestCallback;
     // How far the head bobs below its rest, in viewBox units, as the animation last drew it.
@@ -298,6 +301,7 @@ describe("RunMap", () => {
 
     rerender(<RunMap record={ended} />);
     expect(cancel).toHaveBeenCalledWith(5);
+    expect(container.querySelector("svg")).not.toHaveClass("moving");
     expect(container.querySelector("[data-pulse]")).toBeNull();
     expect(bob()).toBe(0);
     expect([...container.querySelectorAll("path[data-arm]")].map((path) => path.getAttribute("d"))).toEqual(resting);
