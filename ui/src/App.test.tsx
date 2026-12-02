@@ -408,6 +408,29 @@ describe("the runs overview", () => {
     expect(screen.getByRole("button", { name: "New run…" })).toBeEnabled();
   });
 
+  it("clears a refused stream's problem as soon as the project is opened again, before the new stream opens", async () => {
+    const { source } = await openApp();
+    source.readyState = FakeEventSource.CLOSED;
+    act(() => source.emit("error"));
+    expect(await screen.findByText(/open the project again to retry$/)).toBeInTheDocument();
+
+    await openProject("~/proj");
+    expect(FakeEventSource.last).not.toBe(source);
+    expect(screen.queryByText(/open the project again to retry$/)).toBeNull();
+    expect(screen.getByRole("button", { name: "New run…" })).toBeEnabled();
+  });
+
+  it("drops, at a problem of a project opened again, the runs its new stream has not told of, not the closed one's", async () => {
+    const { source } = await openApp();
+    const running = recordThrough(RUN, "the spec was written and the build started");
+    act(() => source.emit("open"));
+    act(() => source.emit("record", { run: RUN, record: running }));
+
+    await openProject("~/proj");
+    act(() => FakeEventSource.last.emit("problem", { error: "ssh: connection refused" }));
+    expect(listed(RUN)).toBeNull();
+  });
+
   it("opens a project saved with a machine here, saying once that machines are the command line's", async () => {
     localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "~/remote", machine: "devbox" }));
     await openApp();
