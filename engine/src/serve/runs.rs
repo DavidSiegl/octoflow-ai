@@ -644,8 +644,6 @@ impl<'p> RunWatch<'p> {
                     (files, settled)
                 }
             };
-            // A running run's record is sent again at each save of its state.json, though nothing but its age
-            // changed, as the client ages a run from the record it last got.
             let saved_again = !finished && old.is_some_and(|old| old.saved_at != saved_at);
             if !same_record || saved_again {
                 events.push(Event::new("record", [("run", id.clone()), ("record", record.to_json())]));
