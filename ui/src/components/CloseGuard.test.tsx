@@ -287,6 +287,29 @@ describe("closing the app", () => {
     expect(win.destroyed).toBe(true);
   });
 
+  it("offers Close anyway once a stop has not been answered within CLOSE_CHECK_WAIT", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], held: new Promise<void>(() => {}) };
+    const win = await openApp(stop);
+    await close(win);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+      const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
+      expect(within(dialog).queryByRole("button", { name: "Close anyway" })).not.toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CLOSE_CHECK_WAIT);
+      });
+      expect(dialog).toHaveTextContent("Stopping 1 run…");
+      const closeAnyway = within(dialog).getByRole("button", { name: "Close anyway" });
+      expect(closeAnyway).toHaveFocus();
+      fireEvent.click(closeAnyway);
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(win.destroyed).toBe(true));
+    expect(stop.stops).toBe(1);
+  });
+
   it("carries on with a stop when asked to close again meanwhile", async () => {
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));

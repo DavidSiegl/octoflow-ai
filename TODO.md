@@ -134,7 +134,8 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   WorkflowsDialog while a delete is (`ui/src/components/WorkflowsDialog.tsx`), SettingsDialog while a pick is saved,
   Escape too, RunForm while a run starts, CleanUpDialog, ForgetDialog and SetupDialog while they act. Each is modal
   (Dialog makes the rest inert), so a request that hangs keeps the user in it until the app restarts. CloseGuard
-  alone bounds its requests (CLOSE_CHECK_WAIT). What would close it: a bound on the UI's requests to the sidecar,
+  is the exception: it bounds its checks and saves by CLOSE_CHECK_WAIT, and leaves its stop unbounded but offers
+  Close anyway once CLOSE_CHECK_WAIT has passed. What would close it: a bound on the UI's requests to the sidecar,
   ending in a failure each dialog already shows, or a way out of each that leaves the request to finish unseen.
 - **The guards against a second resume or permission answer are lost when their component remounts.** Review 360
   (F2, F4): ResumeButton's `clickedOn` (`ui/src/components/RunDetail.tsx`) and Conversation's `answering`

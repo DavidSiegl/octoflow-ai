@@ -21,8 +21,9 @@ export interface AppWindow {
 }
 
 /** How long, in milliseconds, a close waits to learn whether the open projects' runs are running before it closes
- * anyway, as it does when the server cannot be asked, and how long the close dialog waits for its choice to be saved
- * before acting on it: the window cannot close while it waits. */
+ * anyway, as it does when the server cannot be asked, how long the close dialog waits for its choice to be saved
+ * before acting on it, and how long a stop goes unanswered before the window offers to close without it: the window
+ * cannot close while it waits. */
 export const CLOSE_CHECK_WAIT = 5000;
 
 /** Runs of one project, as the close dialog lists them: never an empty runs. */
@@ -49,8 +50,10 @@ type Closing =
  * it listed, whatever is open by then. Either question can be left with Stay open or Escape, which keeps the window,
  * its work and its runs as they were. It asks nothing about runs when the choice is to keep them running, when no run
  * is running, and when the server cannot say within CLOSE_CHECK_WAIT (of the projects open when it says), since it
- * could not stop a run either; a project the server cannot answer for in that time is left out. Asked to close again
- * while it checks, asks or stops, it carries on with that. A run keeps running whether or not the app does. */
+ * could not stop a run either; a project the server cannot answer for in that time is left out. A stop not answered
+ * within CLOSE_CHECK_WAIT, which a run's release can take longer than, goes on with Close anyway offered, which closes
+ * the window without waiting for it. Asked to close again while it checks, asks or stops, it carries on with that. A
+ * run keeps running whether or not the app does. */
 export function CloseGuard({
   api,
   projects,
@@ -233,7 +236,10 @@ export function CloseGuard({
       onEscape={closing.step === "failed" ? stay : undefined}
     >
       {closing.step === "stopping" ? (
-        <p className="loading">Stopping {count(runCount(closing.running))}…</p>
+        <>
+          <p className="loading">Stopping {count(runCount(closing.running))}…</p>
+          <CloseWhenLate onClose={close} />
+        </>
       ) : typeof closing.failed === "string" ? (
         <p className="problem">{closing.failed}</p>
       ) : (
@@ -260,6 +266,25 @@ export function CloseGuard({
         </footer>
       )}
     </Dialog>
+  );
+}
+
+/** Nothing until CLOSE_CHECK_WAIT has passed since it was first rendered, then "Close anyway" (focused), which calls
+ * onClose. */
+function CloseWhenLate({ onClose }: { onClose: () => void }) {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setLate(true), CLOSE_CHECK_WAIT);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    late && (
+      <footer>
+        <button type="button" onClick={onClose} autoFocus>
+          Close anyway
+        </button>
+      </footer>
+    )
   );
 }
 
