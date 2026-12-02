@@ -1,8 +1,8 @@
 //! The desktop shell: a window over the orchestrator's `serve`, and the orchestrator itself, whose engine it links
 //! (`octoflow_engine`). Started with arguments, the app is the orchestrator's CLI: see `cli`. Started with none, it
-//! opens its window and starts itself, as `serve`, as its sidecar, which it kills when it exits. The webview talks to
-//! the sidecar's server over HTTP; the shell hands it the server's address and token, through the `server` command,
-//! and opens links outside the app, through `open_outside`.
+//! opens its window and starts itself, as `serve`, as its sidecar, which it stops when it exits and which ends with it
+//! however it ends. The webview talks to the sidecar's server over HTTP; the shell hands it the server's address and
+//! token, through the `server` command, and opens links outside the app, through `open_outside`.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader};
@@ -453,9 +453,18 @@ struct Connection {
     version: &'static str,
 }
 
+/// How long the sidecar is given to start and print its first line (`spawn`). Starting reads no more than the app's
+/// configuration and binds a port, but the user's directory it enters may be on a slow network mount.
+const SIDECAR_START: Duration = Duration::from_secs(15);
+
+/// How long `Sidecar::stop` gives the sidecar to stop after SIGTERM before it kills it: serve then stops the commands
+/// it runs, an ACP adapter's install among them, which a kill would leave running.
+const SIDECAR_STOP: Duration = Duration::from_secs(2);
+
 /// The sidecar: its process while it runs, and how to reach it, or why it could not be started.
 struct Sidecar {
-    /// None once it has been stopped, or when it never started.
+    /// None once it has been stopped, or when it never started. Its standard input is a pipe nothing writes to, held
+    /// here so that the sidecar stops when the app's process ends without stopping it (`spawn`).
     child: Mutex<Option<Child>>,
     connection: Result<Connection, String>,
 }
@@ -476,12 +485,12 @@ impl Sidecar {
         }
     }
 
-    /// Start program's `serve`, answering requests from origin, and read the server's first line; project is the one
-    /// the window opens first. The sidecar inherits the app's environment and directory, and takes the user's shell
-    /// itself, as the CLI does (`Cli::enter`). A sidecar that cannot be started, or prints no such line, keeps the
-    /// reason as its connection.
+    /// Start program's `serve`, answering requests from origin, and read the server's first line within
+    /// SIDECAR_START (`spawn`); project is the one the window opens first. The sidecar inherits the app's environment
+    /// and directory, and takes the user's shell itself, as the CLI does (`Cli::enter`). A sidecar that cannot be
+    /// started, or prints no such line in time, keeps the reason as its connection.
     fn start(program: &Path, origin: &str, project: Option<String>) -> Sidecar {
-        match spawn(program, origin) {
+        match spawn(program, origin, SIDECAR_START) {
             Ok((child, served)) => {
                 let version = octoflow_engine::VERSION;
                 let connection = Connection { url: served.url, token: served.token, project, version };
@@ -491,35 +500,73 @@ impl Sidecar {
         }
     }
 
-    /// Kill the sidecar and wait for it; nothing when it is not running.
+    /// Stop the sidecar and wait for it: SIGTERM, so that serve stops the commands it runs, then SIGKILL when it is
+    /// still running SIDECAR_STOP later; nothing when it is not running. Says on the app's standard error when it had
+    /// to kill it.
     fn stop(&self) {
         let mut child = self.child.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(mut child) = child.take() {
-            // It may have exited already, which is what killing it is for.
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        let Some(mut child) = child.take() else { return };
+        let pid = child.id();
+        // A sidecar already gone cannot be signalled, nor need it be; any other failure is settled by the kill below.
+        #[cfg(unix)]
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), nix::sys::signal::Signal::SIGTERM);
+        let asked = Instant::now();
+        let why = loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if asked.elapsed() < SIDECAR_STOP => std::thread::sleep(Duration::from_millis(20)),
+                Ok(None) => break format!("it still runs {SIDECAR_STOP:?} after SIGTERM"),
+                Err(e) => break format!("cannot tell whether it stopped: {e}"),
+            }
+        };
+        eprintln!("octoflow: serve {pid} is killed: {why}");
+        // It may have exited since, which is what killing it is for.
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
-/// The started sidecar, program's `serve` answering origin, and its first line; Err with why, the sidecar killed,
-/// when it cannot be started or that line is not `serve`'s: what the sidecar wrote to its standard error, as `serve`
-/// and the CLI say why they refuse (`Cli::run`), else what it printed instead. A started sidecar's standard error goes
-/// on to the app's.
-fn spawn(program: &Path, origin: &str) -> Result<(Child, Served), String> {
+/// The started sidecar, program's `serve` answering origin, and its first line, read within answer_within; Err with
+/// why, the sidecar killed: it cannot be started; it prints no line within answer_within, which says so, the sidecar
+/// left to be reaped in the background as it may not die at once (a process waiting on a hung network mount); or that
+/// line is not `serve`'s, with what the sidecar wrote to its standard error, as `serve` and the CLI say why they refuse
+/// (`Cli::run`), else what it printed instead. A started sidecar's standard error goes on to the app's, and its
+/// standard input is a pipe nothing writes to, which ends when its Child is dropped or the app's process ends, however
+/// it ends: serve then stops (`stop_when_stdin_closes` in the engine's serve.rs).
+fn spawn(program: &Path, origin: &str, answer_within: Duration) -> Result<(Child, Served), String> {
     let mut child = Command::new(program)
         .args(["serve", "--origin", origin])
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
-    let mut line = String::new();
     let read = match child.stdout.take() {
-        Some(stdout) => BufReader::new(stdout).read_line(&mut line).map_err(|e| e.to_string()),
+        Some(stdout) => {
+            // On a thread of its own, which a sidecar that never prints leaves blocked until the sidecar dies.
+            let (sender, line) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let read = BufReader::new(stdout).read_line(&mut line).map(|_| line);
+                // The receiver gone, after answer_within, the line is wanted no more.
+                let _ = sender.send(read.map_err(|e| e.to_string()));
+            });
+            match line.recv_timeout(answer_within) {
+                Ok(read) => read,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // It may have exited since, which is what killing it is for; what the reaper fails to wait for is
+                    // lost to no one.
+                    let _ = child.kill();
+                    std::thread::spawn(move || child.wait());
+                    return Err(format!("{} serve did not answer within {answer_within:?}", program.display()));
+                }
+                // Only a reader that panicked sends nothing.
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("its first line was lost".to_string()),
+            }
+        }
         None => Err("its standard output is not a pipe".to_string()),
     };
-    let served = read.and_then(|_| {
+    let served = read.and_then(|line| {
         serde_json::from_str::<Served>(&line)
             .map_err(|e| format!("{} serve printed {:?}, not its address: {e}", program.display(), line.trim()))
     });

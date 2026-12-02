@@ -147,6 +147,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `plugin:dialog|open`, which its tests mock; the by-hand check in the packaged app was not run. What would close it:
   a test that builds the app with Tauri's mock runtime (`tauri::test`), asks its webview to navigate to another
   origin, and invokes `plugin:dialog|open` through its IPC to see that the command is known and allowed.
+- **A sidecar that writes more than a pipe's worth to standard error before its first line is refused.** `spawn`
+  (`ui/src-tauri/src/lib.rs`) reads the sidecar's standard error only after its first line, or after killing it, so a
+  serve that writes more than the pipe holds (64 KiB on Linux) first blocks until `SIDECAR_START` passes, and the app
+  shows "did not answer" (gui-review-2/07 bounded what used to freeze the window). serve writes at most a line or two
+  there before its address today. What would close it: a reader of standard error started with the sidecar, keeping
+  what it read for the reason and passing the rest on to the app's.
 - **A dialog whose request is never answered cannot be left.** Review 361 (F2): the app's requests to its sidecar
   serve have no deadline (`ui/src/api.ts`), and its dialogs disable Close while their own request is pending:
   WorkflowsDialog while a delete is (`ui/src/components/WorkflowsDialog.tsx`), SettingsDialog while a pick is saved,

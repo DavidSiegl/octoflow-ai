@@ -354,9 +354,69 @@ fn serves_the_engine_s_serve_and_stops() {
     assert_eq!(connection.project.as_deref(), Some("/home/u/proj"));
     let pid = sidecar.child.lock().unwrap().as_ref().expect("a child").id();
     assert!(exists(pid));
+    let started = Instant::now();
     sidecar.stop();
+    // Within the time SIGTERM is given: serve stopped by it, its commands with it, and was not killed.
+    assert!(started.elapsed() < SIDECAR_STOP, "serve took {:?} to stop", started.elapsed());
     assert!(!exists(pid), "serve {pid} is still there");
     sidecar.stop();
+}
+
+/// A started fake sidecar: program at dir's `octoflow`, which runs script after printing serve's first line.
+#[cfg(unix)]
+fn fake_sidecar(dir: &Path, script: &str) -> Sidecar {
+    let program = dir.join("octoflow");
+    let line = "echo '{\"url\": \"http://127.0.0.1:9\", \"token\": \"t\"}'";
+    put_executable(&program, &format!("#!/bin/sh\n{script}\n{line}\nwhile :; do sleep 0.1; done\n"));
+    let sidecar = Sidecar::start(&program, "tauri://localhost", None);
+    assert!(sidecar.connection.is_ok(), "{:?}", sidecar.connection.as_ref().err());
+    sidecar
+}
+
+#[test]
+#[cfg(unix)]
+fn stop_asks_the_sidecar_to_stop_with_sigterm_and_waits_for_it() {
+    let dir = scratch_dir();
+    let signalled = dir.path().join("signalled");
+    // sh runs the trap once the sleep in its loop is over, within 0.1 s.
+    let sidecar = fake_sidecar(dir.path(), &format!("trap 'echo TERM > {}; exit 0' TERM", signalled.display()));
+    let started = Instant::now();
+    sidecar.stop();
+    assert!(started.elapsed() < SIDECAR_STOP, "stop took {:?}", started.elapsed());
+    assert_eq!(std::fs::read_to_string(&signalled).ok().as_deref(), Some("TERM\n"));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_sidecar_that_ignores_sigterm_is_killed_once_its_time_is_up() {
+    let dir = scratch_dir();
+    let sidecar = fake_sidecar(dir.path(), "trap '' TERM");
+    let pid = sidecar.child.lock().unwrap().as_ref().expect("a child").id();
+    let started = Instant::now();
+    sidecar.stop();
+    let took = started.elapsed();
+    assert!(took >= SIDECAR_STOP && took < SIDECAR_STOP + Duration::from_secs(1), "stop took {took:?}");
+    assert!(!exists(pid), "the sidecar {pid} is still there");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_sidecar_that_does_not_answer_in_time_is_killed_and_named_so() {
+    let dir = scratch_dir();
+    let program = dir.path().join("octoflow");
+    let pid_file = dir.path().join("pid");
+    put_executable(&program, &format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", pid_file.display()));
+    let within = Duration::from_millis(500);
+    let started = Instant::now();
+    let reason = spawn(&program, "tauri://localhost", within).err().expect("an error");
+    assert!(started.elapsed() < within + Duration::from_secs(1), "spawn took {:?}", started.elapsed());
+    assert_eq!(reason, format!("{} serve did not answer within 500ms", program.display()));
+    let pid: u32 = std::fs::read_to_string(&pid_file).expect("the pid").trim().parse().expect("a pid");
+    // Killed, and reaped in the background.
+    while exists(pid) {
+        assert!(started.elapsed() < Duration::from_secs(5), "the sidecar {pid} is still there");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -756,6 +816,50 @@ fn a_cli_gets_sigterm_when_its_appimage_runtime_dies() {
         Command::new("kill").arg(cli.to_string()).status().expect("kill runs");
     }
     assert!(!left, "the CLI still runs 2 s after its runtime died");
+}
+
+/// Set, to the orchestrator's path, for the process `serve_ends_when_the_app_dies_unannounced` starts: that process
+/// stands in for the app, starting the orchestrator's serve as its sidecar.
+#[cfg(target_os = "linux")]
+const SIDECAR_STAND_IN: &str = "OCTOFLOW_UI_TEST_SIDECAR_STAND_IN";
+
+#[test]
+#[cfg(target_os = "linux")]
+fn serve_ends_when_the_app_dies_unannounced() {
+    // The stand-in for the app: a run of this test with SIDECAR_STAND_IN set, which starts serve as its sidecar,
+    // prints `serve <pid>`, and waits to be killed.
+    if let Some(orchestrator) = std::env::var_os(SIDECAR_STAND_IN) {
+        let sidecar = Sidecar::start(Path::new(&orchestrator), "tauri://localhost", None);
+        let pid = sidecar.child.lock().unwrap().as_ref().map(Child::id);
+        println!("serve {}", pid.expect("serve started"));
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    let test = std::env::current_exe().expect("the test binary");
+    let mut app = Command::new(test)
+        .args(["tests::serve_ends_when_the_app_dies_unannounced", "--exact", "--nocapture", "--test-threads=1"])
+        .env(SIDECAR_STAND_IN, built_orchestrator())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the stand-in runs");
+    // After libtest's own output, which puts the test's name on the pid's line.
+    let out = BufReader::new(app.stdout.take().expect("the stand-in's output"));
+    let mut lines = out.lines().map(|line| line.expect("the stand-in's output read"));
+    let pid = |line: String| line.split_once("serve ").and_then(|(_, pid)| pid.parse().ok());
+    let serve: u32 = lines.find_map(pid).expect("the stand-in prints serve's pid");
+    // As at a crash, an OOM kill or a logout's SIGKILL: no RunEvent::Exit, so no Sidecar::stop.
+    app.kill().expect("the stand-in killed");
+    app.wait().expect("the stand-in waited for");
+    let died = Instant::now();
+    while running(serve) && died.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let left = running(serve);
+    if left {
+        Command::new("kill").args(["-9", &serve.to_string()]).status().expect("kill runs");
+    }
+    assert!(!left, "serve {serve} still runs 10 s after the app died");
 }
 
 #[test]

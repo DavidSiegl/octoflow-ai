@@ -551,7 +551,8 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
             "Serve the runs of any project on this machine: the run records list --json prints, each run's files \
              and their contents, and a stream of events as they change; message a run's agents and answer what they \
              ask; and start or resume a run, in the background, its agents over ACP. Prints one JSON line, {\"url\": ..., \"token\": ...}, then serves on a \
-             free port of 127.0.0.1 until SIGINT or SIGTERM, and exits 0. Every request needs the token.",
+             free port of 127.0.0.1 until SIGINT or SIGTERM, or until its standard input, when a pipe or a socket, \
+             closes, and exits 0. Every request needs the token.",
         )
         .arg(Arg::new("origin").long("origin").value_name("ORIGIN").action(ArgAction::Append).help(
             "Also answer requests from this origin, such as the desktop app's webview, tauri://localhost; repeatable",
