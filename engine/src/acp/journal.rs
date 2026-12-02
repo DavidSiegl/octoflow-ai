@@ -107,7 +107,8 @@ pub struct OpenPermission {
 /// `permission` with no `answered` of its `request` after it (by the human or by a stop) and no `exited` since; and the
 /// last `waiting` that no `prompt`, `wait_ended` or `exited` followed. A new `session` line ends what the session before asked, as
 /// the agent it was asked by is gone. A line that does not read is passed over, as replay passes over it. The app's
-/// conversation tells the wait the same way (pendingWait, ui/src/components/Conversation.tsx): the two must agree.
+/// conversation tells the open permissions and the wait the same way (permissionEnds and pendingWait,
+/// ui/src/components/Conversation.tsx): the two must agree.
 /// Errors: as replay's, the journal's version when it is not PROTOCOL.
 pub fn asks(text: &str) -> Result<Asks, Option<u64>> {
     let mut asks = Asks::default();
