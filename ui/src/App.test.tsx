@@ -408,6 +408,29 @@ describe("the runs overview", () => {
     expect(screen.getByRole("button", { name: "New run…" })).toBeEnabled();
   });
 
+  it("clears a refused stream's problem as soon as the project is opened again, before the new stream opens", async () => {
+    const { source } = await openApp();
+    source.readyState = FakeEventSource.CLOSED;
+    act(() => source.emit("error"));
+    expect(await screen.findByText(/open the project again to retry$/)).toBeInTheDocument();
+
+    await openProject("~/proj");
+    expect(FakeEventSource.last).not.toBe(source);
+    expect(screen.queryByText(/open the project again to retry$/)).toBeNull();
+    expect(screen.getByRole("button", { name: "New run…" })).toBeEnabled();
+  });
+
+  it("drops, at a problem of a project opened again, the runs its new stream has not told of, not the closed one's", async () => {
+    const { source } = await openApp();
+    const running = recordThrough(RUN, "the spec was written and the build started");
+    act(() => source.emit("open"));
+    act(() => source.emit("record", { run: RUN, record: running }));
+
+    await openProject("~/proj");
+    act(() => FakeEventSource.last.emit("problem", { error: "ssh: connection refused" }));
+    expect(listed(RUN)).toBeNull();
+  });
+
   it("opens a project saved with a machine here, saying once that machines are the command line's", async () => {
     localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "~/remote", machine: "devbox" }));
     await openApp();
@@ -2018,6 +2041,33 @@ describe("the needs-you dialog", () => {
     expect(needsYou()).toHaveTextContent("The build agent asks to run git push");
     fireEvent.keyDown(window, { key: "Escape" });
     expect(needsYou()).toBeNull();
+  });
+
+  it("stays closed for an ask put off with Later once its project is opened again, the run shown keeping its typed message", async () => {
+    stubServer({}, { spec: "> done\n" });
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    const source = FakeEventSource.last;
+    const agents = [
+      { role: "spec", name: "spec-c0ffee", kind: "claude" },
+      { role: "build", name: "build-c0ffee", kind: "codex" },
+    ];
+    const blocked = { ...recordThrough(RUN, "the Builder blocked"), agents };
+    act(() => source.emit("record", { run: RUN, record: blocked }));
+    fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Later" }));
+    fireEvent.click(runButton(RUN));
+    showAgents();
+    fireEvent.click(screen.getByRole("tab", { name: "spec" }));
+    fireEvent.change(await screen.findByLabelText("Message to the spec agent"), { target: { value: "per client" } });
+
+    await openProject("~/proj");
+    const again = FakeEventSource.last;
+    expect(again).not.toBe(source);
+    act(() => again.emit("open"));
+    act(() => again.emit("record", { run: RUN, record: blocked }));
+    act(() => again.emit("listed", {}));
+    expect(needsYou()).toBeNull();
+    expect(screen.getByLabelText("Message to the spec agent")).toHaveValue("per client");
   });
 
   it("sends a message to an agent that waits for one", async () => {

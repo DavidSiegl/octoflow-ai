@@ -21,8 +21,9 @@ export interface AppWindow {
 }
 
 /** How long, in milliseconds, a close waits to learn whether the open projects' runs are running before it closes
- * anyway, as it does when the server cannot be asked, and how long the close dialog waits for its choice to be saved
- * before acting on it: the window cannot close while it waits. */
+ * anyway, as it does when the server cannot be asked, how long the close dialog waits for its choice to be saved
+ * before acting on it, and how long a stop goes unanswered before the window offers to close without it: the window
+ * cannot close while it waits. */
 export const CLOSE_CHECK_WAIT = 5000;
 
 /** Runs of one project, as the close dialog lists them: never an empty runs. */
@@ -33,13 +34,14 @@ interface Listed {
 
 /** Where the close dialog is: asking whether to drop the unsaved work (UnsavedWork.list) there was when the window
  * was asked to close; checking which runs are running, once that work is dropped or when there was none, the window
- * inert meanwhile; asking about the runs running then, by project; stopping the projects asked about; or failed, with
- * the runs that did not stop, by project, or a sentence saying why the window did not close. */
+ * inert meanwhile; asking about the runs running then, by project; stopping the projects asked about, with a sentence
+ * saying why the window did not close when Close anyway could not close it; or failed, with the runs that did not
+ * stop, by project, or a sentence saying why the window did not close. */
 type Closing =
   | { step: "unsaved"; unsaved: string[] }
   | { step: "checking" }
   | { step: "ask"; running: Listed[] }
-  | { step: "stopping"; running: Listed[] }
+  | { step: "stopping"; running: Listed[]; problem?: string }
   | { step: "failed"; failed: Listed[] | string };
 
 /** Guards the window's close while unsaved holds work or one of projects, those open, has "acp" runs running
@@ -49,8 +51,10 @@ type Closing =
  * it listed, whatever is open by then. Either question can be left with Stay open or Escape, which keeps the window,
  * its work and its runs as they were. It asks nothing about runs when the choice is to keep them running, when no run
  * is running, and when the server cannot say within CLOSE_CHECK_WAIT (of the projects open when it says), since it
- * could not stop a run either; a project the server cannot answer for in that time is left out. Asked to close again
- * while it checks, asks or stops, it carries on with that. A run keeps running whether or not the app does. */
+ * could not stop a run either; a project the server cannot answer for in that time is left out. A stop not answered
+ * within CLOSE_CHECK_WAIT, which a run's release can take longer than, goes on with Close anyway offered, which closes
+ * the window without waiting for it. Asked to close again while it checks, asks or stops, it carries on with that. A
+ * run keeps running whether or not the app does. */
 export function CloseGuard({
   api,
   projects,
@@ -73,6 +77,9 @@ export function CloseGuard({
   useEffect(() => {
     props.current = { api, projects, unsaved };
   });
+  // True while the stopping step's stops are sent and not all answered: a close that fails meanwhile leaves them
+  // under way, to be acted on as they end.
+  const stopPending = useRef(false);
   const moveTo = useCallback((next: Closing | null) => {
     closingNow.current = next;
     setClosing(next);
@@ -113,9 +120,14 @@ export function CloseGuard({
     }
   }, []);
 
+  // A stop under way when the window could not close goes on, to be acted on as it ends, and the window says why
+  // beside it: the step keeps its running list, the one the stop effect started on, so it is not stopped again.
   const close = useCallback(() => {
     appWindow.destroy().catch((error: Error) => {
-      moveTo({ step: "failed", failed: `Could not close the window: ${error.message}` });
+      const problem = `Could not close the window: ${error.message}`;
+      const now = closingNow.current;
+      const stopGoesOn = stopPending.current && now?.step === "stopping";
+      moveTo(stopGoesOn ? { ...now, problem } : { step: "failed", failed: problem });
     });
   }, [appWindow, moveTo]);
 
@@ -168,6 +180,7 @@ export function CloseGuard({
       return;
     }
     let current = true;
+    stopPending.current = true;
     const stops = stopping.map(({ project, runs }) =>
       api.stopRuns(project).then(
         (outcomes) => ({ project, runs: outcomes.filter((r) => r.error !== null) }),
@@ -178,6 +191,7 @@ export function CloseGuard({
       if (!current) {
         return;
       }
+      stopPending.current = false;
       const failed = unstopped.filter((listed) => listed.runs.length > 0);
       if (failed.length === 0) {
         close();
@@ -187,6 +201,7 @@ export function CloseGuard({
     });
     return () => {
       current = false;
+      stopPending.current = false;
     };
   }, [stopping, api, close, moveTo]);
 
@@ -233,7 +248,11 @@ export function CloseGuard({
       onEscape={closing.step === "failed" ? stay : undefined}
     >
       {closing.step === "stopping" ? (
-        <p className="loading">Stopping {count(runCount(closing.running))}…</p>
+        <>
+          <p className="loading">Stopping {count(runCount(closing.running))}…</p>
+          {closing.problem && <p className="problem">{closing.problem}</p>}
+          <CloseWhenLate onClose={close} />
+        </>
       ) : typeof closing.failed === "string" ? (
         <p className="problem">{closing.failed}</p>
       ) : (
@@ -260,6 +279,32 @@ export function CloseGuard({
         </footer>
       )}
     </Dialog>
+  );
+}
+
+/** Nothing until CLOSE_CHECK_WAIT has passed since it was first rendered, then "Close anyway", which calls onClose,
+ * saying what closing leaves running. The button does not take the focus: it comes unasked, so a key pressed as it
+ * came would close the window. */
+function CloseWhenLate({ onClose }: { onClose: () => void }) {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setLate(true), CLOSE_CHECK_WAIT);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    late && (
+      <>
+        <p>
+          The server has not answered yet. Closing now leaves running each run it has not stopped, to stop or resume when
+          the app opens again.
+        </p>
+        <footer>
+          <button type="button" onClick={onClose}>
+            Close anyway
+          </button>
+        </footer>
+      </>
+    )
   );
 }
 
