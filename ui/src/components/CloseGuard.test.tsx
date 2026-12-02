@@ -300,12 +300,42 @@ describe("closing the app", () => {
         await vi.advanceTimersByTimeAsync(CLOSE_CHECK_WAIT);
       });
       expect(dialog).toHaveTextContent("Stopping 1 run…");
+      expect(dialog).toHaveTextContent("Closing now leaves running each run it has not stopped");
+      // It came without being asked for, so it does not take the focus: a key meant for something else would close.
       const closeAnyway = within(dialog).getByRole("button", { name: "Close anyway" });
-      expect(closeAnyway).toHaveFocus();
+      expect(closeAnyway).not.toHaveFocus();
       fireEvent.click(closeAnyway);
     } finally {
       vi.useRealTimers();
     }
+    await waitFor(() => expect(win.destroyed).toBe(true));
+    expect(stop.stops).toBe(1);
+  });
+
+  it("goes on with a stop when Close anyway could not close the window, acting on its outcome", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], held };
+    const win = await openApp(stop);
+    await close(win);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+      await screen.findByRole("dialog", { name: "stopping runs" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CLOSE_CHECK_WAIT);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    win.destroyError = "the window is gone";
+    fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
+    const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
+    await within(dialog).findByText("Could not close the window: the window is gone");
+    expect(dialog).toHaveTextContent("Stopping 1 run…");
+    expect(within(dialog).queryByRole("button", { name: "Stay open" })).not.toBeInTheDocument();
+    win.destroyError = null;
+    release();
     await waitFor(() => expect(win.destroyed).toBe(true));
     expect(stop.stops).toBe(1);
   });

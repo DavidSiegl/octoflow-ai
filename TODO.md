@@ -137,6 +137,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   is the exception: it bounds its checks and saves by CLOSE_CHECK_WAIT, and leaves its stop unbounded but offers
   Close anyway once CLOSE_CHECK_WAIT has passed. What would close it: a bound on the UI's requests to the sidecar,
   ending in a failure each dialog already shows, or a way out of each that leaves the request to finish unseen.
+- **CloseGuard's Close anyway can close twice.** Review 414 (F3): clicking Close anyway does not disable it or leave
+  the step it is in (`ui/src/components/CloseGuard.tsx`, the stopping and failed steps), so it can be clicked again,
+  and a stop that settles while `destroy()` is pending calls `close()` again or replaces the dialog with the failed
+  list; the likely harm is a second destroy, or a brief "Could not close the window". What would close it: a closing
+  flag that disables both Close anyway buttons and makes a settling stop leave the window to the destroy under way.
 - **The guards against a second resume or permission answer are lost when their component remounts.** Review 360
   (F2, F4): ResumeButton's `clickedOn` (`ui/src/components/RunDetail.tsx`) and Conversation's `answering`
   (`ui/src/components/Conversation.tsx`) are component state. Leaving a run with ‹ Runs and coming back, or switching

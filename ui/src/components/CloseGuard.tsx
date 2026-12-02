@@ -34,13 +34,14 @@ interface Listed {
 
 /** Where the close dialog is: asking whether to drop the unsaved work (UnsavedWork.list) there was when the window
  * was asked to close; checking which runs are running, once that work is dropped or when there was none, the window
- * inert meanwhile; asking about the runs running then, by project; stopping the projects asked about; or failed, with
- * the runs that did not stop, by project, or a sentence saying why the window did not close. */
+ * inert meanwhile; asking about the runs running then, by project; stopping the projects asked about, with a sentence
+ * saying why the window did not close when Close anyway could not close it; or failed, with the runs that did not
+ * stop, by project, or a sentence saying why the window did not close. */
 type Closing =
   | { step: "unsaved"; unsaved: string[] }
   | { step: "checking" }
   | { step: "ask"; running: Listed[] }
-  | { step: "stopping"; running: Listed[] }
+  | { step: "stopping"; running: Listed[]; problem?: string }
   | { step: "failed"; failed: Listed[] | string };
 
 /** Guards the window's close while unsaved holds work or one of projects, those open, has "acp" runs running
@@ -116,9 +117,13 @@ export function CloseGuard({
     }
   }, []);
 
+  // A stop under way when the window could not close goes on, to be acted on as it ends, and the window says why
+  // beside it: the step keeps its running list, the one the stop effect started on, so it is not stopped again.
   const close = useCallback(() => {
     appWindow.destroy().catch((error: Error) => {
-      moveTo({ step: "failed", failed: `Could not close the window: ${error.message}` });
+      const problem = `Could not close the window: ${error.message}`;
+      const now = closingNow.current;
+      moveTo(now?.step === "stopping" ? { ...now, problem } : { step: "failed", failed: problem });
     });
   }, [appWindow, moveTo]);
 
@@ -238,6 +243,7 @@ export function CloseGuard({
       {closing.step === "stopping" ? (
         <>
           <p className="loading">Stopping {count(runCount(closing.running))}…</p>
+          {closing.problem && <p className="problem">{closing.problem}</p>}
           <CloseWhenLate onClose={close} />
         </>
       ) : typeof closing.failed === "string" ? (
@@ -269,8 +275,9 @@ export function CloseGuard({
   );
 }
 
-/** Nothing until CLOSE_CHECK_WAIT has passed since it was first rendered, then "Close anyway" (focused), which calls
- * onClose. */
+/** Nothing until CLOSE_CHECK_WAIT has passed since it was first rendered, then "Close anyway", which calls onClose,
+ * saying what closing leaves running. The button does not take the focus: it comes unasked, so a key pressed as it
+ * came would close the window. */
 function CloseWhenLate({ onClose }: { onClose: () => void }) {
   const [late, setLate] = useState(false);
   useEffect(() => {
@@ -279,11 +286,17 @@ function CloseWhenLate({ onClose }: { onClose: () => void }) {
   }, []);
   return (
     late && (
-      <footer>
-        <button type="button" onClick={onClose} autoFocus>
-          Close anyway
-        </button>
-      </footer>
+      <>
+        <p>
+          The server has not answered yet. Closing now leaves running each run it has not stopped, to stop or resume when
+          the app opens again.
+        </p>
+        <footer>
+          <button type="button" onClick={onClose}>
+            Close anyway
+          </button>
+        </footer>
+      </>
     )
   );
 }
