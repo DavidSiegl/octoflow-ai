@@ -30,8 +30,8 @@ function reduce(state: RunsState, action: Action): RunsState {
  * the one before would show until its listed. A dropped stream, which the EventSource reconnects, shows as the state's
  * problem until it does, every run staying shown meanwhile (connectionLost). A stream the server refused, as for a
  * project folder it cannot open, is closed for good: its problem is then the server's reason (Api.runsProblem), which
- * drops the runs as the server's problem event does, or the lost connection when the server cannot be asked; nothing
- * reconnects it but opening the project again.
+ * drops the runs as the server's problem event does; when the server gives none, or cannot be asked, the runs stay as
+ * at a dropped stream. Nothing reconnects it but opening the project again.
  */
 export function useRunStream(api: Api, project: Project): RunsState {
   const [state, dispatch] = useReducer(reduce, NO_RUNS);
@@ -47,13 +47,16 @@ export function useRunStream(api: Api, project: Project): RunsState {
         dispatch({ type: "lost", problem: "lost the connection to the orchestrator; retrying" });
         return;
       }
+      const retry = "; open the project again to retry";
       api.runsProblem(project).then(
-        (why) => {
-          const error = `${why ?? "the orchestrator closed the project's event stream"}; open the project again to retry`;
-          dispatchCurrent({ type: "event", event: { kind: "problem", error }, at: Date.now() });
-        },
+        (why) =>
+          dispatchCurrent(
+            why === null
+              ? { type: "lost", problem: `the orchestrator closed the project's event stream${retry}` }
+              : { type: "event", event: { kind: "problem", error: `${why}${retry}` }, at: Date.now() },
+          ),
         (error: Error) =>
-          dispatchCurrent({ type: "lost", problem: `lost the connection to the orchestrator: ${error.message}` }),
+          dispatchCurrent({ type: "lost", problem: `lost the connection to the orchestrator: ${error.message}${retry}` }),
       );
     });
     for (const kind of EVENT_KINDS) {

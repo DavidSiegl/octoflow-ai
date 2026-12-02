@@ -123,7 +123,19 @@ describe("a run stream", () => {
     act(() => source.close());
     act(() => source.emit("error"));
     await waitFor(() =>
-      expect(result.current.problem).toBe("lost the connection to the orchestrator: connection refused"));
+      expect(result.current.problem).toBe(
+        "lost the connection to the orchestrator: connection refused; open the project again to retry",
+      ));
+    expect(Object.keys(result.current.runs).sort()).toEqual(["a", "b"]);
+  });
+
+  it("keeps every run when it is closed though the server gives no reason", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([]), { status: 200 })));
+    const { result, source } = relistingStream();
+    act(() => source.close());
+    act(() => source.emit("error"));
+    await waitFor(() =>
+      expect(result.current.problem).toBe("the orchestrator closed the project's event stream; open the project again to retry"));
     expect(Object.keys(result.current.runs).sort()).toEqual(["a", "b"]);
   });
 
