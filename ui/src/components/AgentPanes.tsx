@@ -46,7 +46,8 @@ export function AgentPanes({ api, project, record, chosen, onChoose }: Props) {
   const tabs = agents.map((a) => ({ key: a.role, label: a.role, title: `${a.name} (${a.kind})` }));
   return (
     // The section names the agents; the tablist inside it, named again, would be heard twice.
-    <section className="agents" aria-label="agents">
+    // data-agent-tabs is what focusChosenAgent (hooks.ts) finds the agents' tabs by.
+    <section className="agents" aria-label="agents" data-agent-tabs>
       {/* Only the shown agent's panel holds its pane, so that only it is read; keyed by the agent, so another one
        * starts from nothing read and nothing typed. */}
       <Tabs

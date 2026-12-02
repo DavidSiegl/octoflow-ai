@@ -57,7 +57,8 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
     </ul>
   );
   return (
-    <section className="detail" aria-label={`run ${record.key}`}>
+    // data-run-detail and the tabs as the section's children are what focusChosenAgent (hooks.ts) finds.
+    <section className="detail" aria-label={`run ${record.key}`} data-run-detail>
       <header>
         {onClose && (
           // Focused as the view opens, the first control in it.
