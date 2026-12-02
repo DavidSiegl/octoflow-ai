@@ -94,6 +94,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   with the problem line around it) and the focus falls to body; Dialog restores focus only when a dialog closes. What
   would close it: move the focus to a control that stays (the question's Cancel, the form's first field) or keep the
   button mounted, disabled, while the check runs.
+- **A refused answer in the needs-you dialog leaves the focus on nothing.** Review 420 (F4): in
+  `ui/src/components/NeedsYouDialog.tsx` the option clicked is disabled while its answer goes, which drops the focus
+  to body, and an answer refused for another reason than a 409 gives it back to nothing (a taken one gives it to
+  Later); its problem line is `role="status"`, not a `Failure`, which gui-review-2/14 made of the failed submits it
+  listed. What would close it: make the refused answer a `Failure` (`ui/src/components/Failure.tsx`), which takes
+  the focus fallen to the page, with a test that focuses the option before clicking.
 - **A test that steps fake time with a running run's map on screen pays for every animation frame.**
   ui-test-timeout-flake/01: `RunMap`'s `requestAnimationFrame` loop (`ui/src/components/RunMap.tsx`), which runs only
   while the run runs (gui-review-2/11), draws about 60 frames per faked second, and
