@@ -126,6 +126,18 @@ describe("the conversation of an agent over ACP", () => {
     expect(screen.getByRole("status")).toHaveTextContent(announced === "" ? /^$/ : announced);
   });
 
+  it("shows a permission its agent exited from unanswered as closed, with nothing to click and its ask not announced", async () => {
+    const exited = [...session(null), event(11, { kind: "exited" })];
+    const { api } = fakeApi([{ session_start: 1, events: exited, answerable: true }]);
+    const list = show(api);
+    const permission = await within(list).findByRole("group", { name: "permission 1" });
+
+    expect(within(permission).getByText("Not answered: the agent exited")).toBeInTheDocument();
+    expect(within(permission).queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).not.toHaveTextContent("asks to run");
+    expect(screen.getByRole("status")).toHaveTextContent("The agent exited");
+  });
+
   it("sends one answer to a request clicked twice, or on two of its options", async () => {
     const { api, settle } = fakeApi([{ session_start: 1, events: session(null), answerable: true }]);
     const list = show(api);
