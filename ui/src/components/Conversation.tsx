@@ -55,6 +55,8 @@ export function Conversation({ api, project, record, role }: Props) {
     () => ({ ends: permissionEnds(events), waiting: pendingWait(events), shown: items(events) }),
     [events],
   );
+  // Walks every item, so it too is left out of a keystroke's render.
+  const asked = useMemo(() => askedOfYou(shown, ends, waiting, answerable), [shown, ends, waiting, answerable]);
   const settle = useCallback(
     (sent: Promise<void>) =>
       sent.then(
@@ -103,7 +105,7 @@ export function Conversation({ api, project, record, role }: Props) {
       )}
       {/* Mounted, empty, while the agent asks nothing, so that a screen reader announces what it asks as it comes. */}
       <p className="visually-hidden" role="status">
-        {askedOfYou(shown, ends, waiting, answerable)}
+        {asked}
       </p>
       <ol ref={list} aria-label={`what the ${role} agent did`}>
         {shown.map((item) => (
