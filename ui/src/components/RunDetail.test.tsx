@@ -166,6 +166,28 @@ describe("the run detail", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
+  it("reads no newer version of the file on show while the Agents tab is shown, and reads it once the files are chosen again", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const fileText = vi.fn(async () => "# The spec\n");
+    const api = { fileText, agentEvents: async () => ({ session_start: null, events: [], answerable: false }) } as unknown as Api;
+    const entry = (size: number) => ({ record: record(), receivedAt: NOW, files: [{ name: "spec.md", mtime: 1, size }] });
+    const { rerender } = render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry(10)} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Agents · 1" }));
+    rerender(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry(20)} />);
+    rerender(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry(30)} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fileText).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Handoff files · 1" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fileText).toHaveBeenCalledTimes(2);
+  });
+
   it("shows the handoff files first, and switches between its tabs with the arrow keys", () => {
     const api = {
       fileText: async () => "",

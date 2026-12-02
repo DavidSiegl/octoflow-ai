@@ -147,9 +147,10 @@ function AgentPane({ api, project, record, agent, visible }: { api: Api; project
 }
 
 /** The last AGENT_LINES lines of what record's run's agent of role shows, read now and again as readsAgain says while
- * visible, one read at a time; nothing is read while it is not, and what was read stays. A 404 means the agent has exited, or never was; reading on would only have the server
- * spawn herdr to say so again. text keeps the last read that succeeded, and problem says why the last one failed, null
- * once one succeeds; exited is true while the last read answered 404. refresh reads again at once. */
+ * visible, one read at a time; nothing is read while it is not, and what was read stays. A 404 means the agent has
+ * exited, or never was; reading on would only have the server spawn herdr to say so again. text keeps the last read
+ * that succeeded, and problem says why the last one failed, null once one succeeds; exited is true while the last
+ * read answered 404. refresh reads again at once. */
 function useAgentText(api: Api, project: Project, record: RunRecord, role: string, visible: boolean) {
   const [text, setText] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);

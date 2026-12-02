@@ -57,6 +57,16 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   reads run.log or an agent's `.acp.log` of several MB whole, at most once per `ORCHESTRATOR_FILE_REFETCH_MS`, while it
   grows. What would close it: a `lines` (or byte offset) query on `/file`, as `/agent` has, and the view asking only
   for the tail of an orchestrator's file.
+- **A finished run's agent view keeps a passing failure until its tab is shown again.** Review 424 (F3): "a finished
+  run's agent view that hits one transient failure (5xx, 408, 429, network) keeps the error and never reads again on
+  its own": `readsAgain` (`ui/src/runs.ts`) reads a failure again only while something drives the run, as ticket 09
+  asked, and a finished run's record does not change; leaving the Agents tab and coming back reads again. What would
+  close it: a "Read again" button beside the problem, or a few spaced retries for a run nothing drives.
+- **A conversation shown again offers what it held until its first read lands.** Review 424 (F4): "on showing the
+  Agents tab again, the last read's `answerable` and permission buttons stay clickable until the first new read
+  returns"; a click on a request answered meanwhile is refused with 409 `already_answered`, which is shown. The window
+  is one read's round trip (`useConversation`, `ui/src/components/Conversation.tsx`). What would close it: disable
+  the answers from the moment the view is shown again until that read lands.
 - **The app words a finished run's verdict by a copy of the engine's rule.** `finishedVerdict` (`ui/src/runs.ts`)
   repeats `outcome_verdict` (`engine/src/cli/listing.rs`): a non-APPROVE verdict from a run judged by several steps
   names the last step. A change to one passes every test of the other. Left when the run record became typed

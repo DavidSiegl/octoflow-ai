@@ -34,11 +34,11 @@ function pendingReads() {
 describe("the handoff file on show", () => {
   it("keeps the text it shows while a newer version of the file is read, then shows the newer", async () => {
     const { api, reads, settle } = pendingReads();
-    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} />);
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} visible />);
     await settle(0, "# First draft");
     expect(screen.getByRole("heading", { name: "First draft" })).toBeInTheDocument();
 
-    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 2, size: 10 }} />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 2, size: 10 }} visible />);
     expect(reads).toHaveLength(2);
     expect(screen.queryByText(/Loading/)).toBeNull();
     expect(screen.getByRole("heading", { name: "First draft" })).toBeInTheDocument();
@@ -50,11 +50,11 @@ describe("the handoff file on show", () => {
   it("reads the file again when its size changes within the second of its mtime", async () => {
     const { api, reads, settle } = pendingReads();
     const file = { name: "spec.md", mtime: 1, size: 7 };
-    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={file} />);
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={file} visible />);
     // The first read caught the agent's write partway.
     await settle(0, "# First");
 
-    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ ...file, size: 14 }} />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ ...file, size: 14 }} visible />);
     expect(reads).toHaveLength(2);
     await settle(1, "# First draft");
     expect(screen.getByRole("heading", { name: "First draft" })).toBeInTheDocument();
@@ -64,7 +64,7 @@ describe("the handoff file on show", () => {
     vi.useFakeTimers();
     const { api, reads, settle } = pendingReads();
     const log = (size: number) => ({ name: "run.log", mtime: size, size });
-    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={log(1)} />);
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={log(1)} visible />);
     await settle(0, "line 1");
 
     // The log grows every second for three bounds; each read answers at once.
@@ -72,7 +72,7 @@ describe("the handoff file on show", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1000);
       });
-      rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={log(1 + second)} />);
+      rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={log(1 + second)} visible />);
       const last = reads.length - 1;
       if (last > 0) {
         await settle(last, `line ${second}`);
@@ -88,21 +88,83 @@ describe("the handoff file on show", () => {
     expect(screen.getByText("the end")).toBeInTheDocument();
   });
 
+  it("shows the answer of a read that outlasts the bound, though a later read started while it was under way", async () => {
+    vi.useFakeTimers();
+    const { api, reads, settle } = pendingReads();
+    const log = (size: number) => ({ name: "run.log", mtime: size, size });
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={log(1)} visible />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={log(2)} visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ORCHESTRATOR_FILE_REFETCH_MS);
+    });
+    expect(reads).toHaveLength(2);
+
+    await settle(0, "the first read");
+    expect(screen.getByText("the first read")).toBeInTheDocument();
+    await settle(1, "the second read");
+    expect(screen.getByText("the second read")).toBeInTheDocument();
+  });
+
+  it("shows no older answer over a newer one", async () => {
+    vi.useFakeTimers();
+    const { api, settle } = pendingReads();
+    const log = (size: number) => ({ name: "run.log", mtime: size, size });
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={log(1)} visible />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={log(2)} visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ORCHESTRATOR_FILE_REFETCH_MS);
+    });
+    await settle(1, "the second read");
+    await settle(0, "the first read");
+    expect(screen.getByText("the second read")).toBeInTheDocument();
+  });
+
+  it("is not put off by a clock set back since the last read", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse("2026-12-02T12:00:00Z"));
+    const { api, reads } = pendingReads();
+    const log = (size: number) => ({ name: "run.log", mtime: size, size });
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={log(1)} visible />);
+    vi.setSystemTime(Date.parse("2026-12-02T11:00:00Z"));
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={log(2)} visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ORCHESTRATOR_FILE_REFETCH_MS);
+    });
+    expect(reads).toHaveLength(2);
+  });
+
+  it("reads nothing while hidden, and once shown only a version it has not read", async () => {
+    const { api, names, settle } = pendingReads();
+    const spec = (size: number) => ({ name: "spec.md", mtime: 1, size });
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={spec(10)} visible={false} />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec(20)} visible={false} />);
+    expect(names).toEqual([]);
+
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec(20)} visible />);
+    expect(names).toEqual(["spec.md"]);
+    await settle(0, "# The spec");
+
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec(20)} visible={false} />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec(20)} visible />);
+    expect(names).toEqual(["spec.md"]);
+    expect(screen.getByRole("heading", { name: "The spec" })).toBeInTheDocument();
+  });
+
   it("reads a handoff file again at once whenever it changes", () => {
     vi.useFakeTimers();
     const { api, reads } = pendingReads();
-    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} />);
-    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 20 }} />);
-    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 30 }} />);
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} visible />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 20 }} visible />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 30 }} visible />);
     expect(reads).toHaveLength(3);
   });
 
   it("shows another file chosen as loading until it arrives, never the last file's text", async () => {
     const { api, names, settle } = pendingReads();
-    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} />);
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} visible />);
     await settle(0, "# The spec");
 
-    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "plan.md", mtime: 1, size: 10 }} />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "plan.md", mtime: 1, size: 10 }} visible />);
     expect(names).toEqual(["spec.md", "plan.md"]);
     expect(screen.getByText("Loading plan.md…")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "The spec" })).toBeNull();
@@ -113,10 +175,10 @@ describe("the handoff file on show", () => {
 
   it("shows the error of a failed read of a newer version", async () => {
     const { api, settle } = pendingReads();
-    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} />);
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} visible />);
     await settle(0, "# First draft");
 
-    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 2, size: 10 }} />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 2, size: 10 }} visible />);
     await settle(1, new Error("spec.md: no such file"));
     expect(screen.getByText("spec.md: no such file")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "First draft" })).toBeNull();
@@ -124,7 +186,7 @@ describe("the handoff file on show", () => {
 
   it("opens an https link outside the app and follows no other link", async () => {
     const { api, settle } = pendingReads();
-    render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "summary.md", mtime: 1, size: 10 }} />);
+    render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "summary.md", mtime: 1, size: 10 }} visible />);
     await settle(0, '[the PR](https://github.com/o/r/pull/1 "PR 1"), [the spec](spec.md), [a page](http://example.com)');
 
     expect(screen.queryAllByRole("link")).toHaveLength(0);

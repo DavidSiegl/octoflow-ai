@@ -86,8 +86,8 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
         )}
       </header>
       <RunMap record={record} />
-      {/* Both tabs' panels stay mounted, so going to the files and back keeps the agent chosen and a reply typed; the
-       * agents are read only while theirs is shown. */}
+      {/* Both tabs' panels stay mounted, so going to the files and back keeps the agent chosen and a reply typed; each
+       * reads only while it is shown. */}
       <Tabs
         tabs={[
           { key: "files", label: `Handoff files · ${handoffs.length}` },
@@ -117,7 +117,7 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
                 )}
               </div>
               {file ? (
-                <RunFileView api={api} project={project} run={record.id} file={file} />
+                <RunFileView api={api} project={project} run={record.id} file={file} visible={view.tab === "files"} />
               ) : (
                 <p className="empty">{files ? "No handoff file yet." : "Loading…"}</p>
               )}

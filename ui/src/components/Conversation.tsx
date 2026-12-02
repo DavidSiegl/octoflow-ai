@@ -406,9 +406,10 @@ function pendingWait(events: AgentEvent[]): string | null {
 }
 
 /** The current session of the events of record's run's agent of role, read now and again as readsAgain says while
- * visible, one read at a time, nothing while it is not, each asking only for the events after the last one held; a session that started since
- * replaces them all. start is the session's start, as the server numbers it, null before the first read. answerable
- * is the last read's; problem says why the last read failed, null once one succeeds. refresh reads again at once. */
+ * visible, one read at a time, nothing while it is not, each asking only for the events after the last one held; a
+ * session that started since replaces them all. start is the session's start, as the server numbers it, null before
+ * the first read. answerable is the last read's; problem says why the last read failed, null once one succeeds.
+ * refresh reads again at once. */
 function useConversation(api: Api, project: Project, record: RunRecord, role: string, visible: boolean) {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [start, setStart] = useState<number | null>(null);
