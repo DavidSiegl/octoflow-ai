@@ -835,22 +835,34 @@ fn serve_ends_when_the_app_dies_unannounced() {
         std::thread::sleep(Duration::from_secs(60));
         return;
     }
+    /// The stand-in, killed and waited for when dropped, so that a failure before the test kills it leaves it, and
+    /// with it the serve it started, running no longer.
+    struct StandIn(Child);
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            // One already killed and waited for is gone, which is all this is for.
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
     let test = std::env::current_exe().expect("the test binary");
-    let mut app = Command::new(test)
-        .args(["tests::serve_ends_when_the_app_dies_unannounced", "--exact", "--nocapture", "--test-threads=1"])
-        .env(SIDECAR_STAND_IN, built_orchestrator())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("the stand-in runs");
+    let mut app = StandIn(
+        Command::new(test)
+            .args(["tests::serve_ends_when_the_app_dies_unannounced", "--exact", "--nocapture", "--test-threads=1"])
+            .env(SIDECAR_STAND_IN, built_orchestrator())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the stand-in runs"),
+    );
     // After libtest's own output, which puts the test's name on the pid's line.
-    let out = BufReader::new(app.stdout.take().expect("the stand-in's output"));
+    let out = BufReader::new(app.0.stdout.take().expect("the stand-in's output"));
     let mut lines = out.lines().map(|line| line.expect("the stand-in's output read"));
     let pid = |line: String| line.split_once("serve ").and_then(|(_, pid)| pid.parse().ok());
     let serve: u32 = lines.find_map(pid).expect("the stand-in prints serve's pid");
     // As at a crash, an OOM kill or a logout's SIGKILL: no RunEvent::Exit, so no Sidecar::stop.
-    app.kill().expect("the stand-in killed");
-    app.wait().expect("the stand-in waited for");
+    app.0.kill().expect("the stand-in killed");
+    app.0.wait().expect("the stand-in waited for");
     let died = Instant::now();
     while running(serve) && died.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(50));

@@ -457,8 +457,9 @@ struct Connection {
 /// configuration and binds a port, but the user's directory it enters may be on a slow network mount.
 const SIDECAR_START: Duration = Duration::from_secs(15);
 
-/// How long `Sidecar::stop` gives the sidecar to stop after SIGTERM before it kills it: serve then stops the commands
-/// it runs, an ACP adapter's install among them, which a kill would leave running.
+/// How long `Sidecar::stop` gives the sidecar to stop after SIGTERM before it kills it: SIGTERM has serve ask the
+/// commands it runs to stop, an ACP adapter's install among them, which a kill would not. serve exits without waiting
+/// for them to have stopped, so one slow to stop can still outlive it (TODO.md).
 const SIDECAR_STOP: Duration = Duration::from_secs(2);
 
 /// The sidecar: its process while it runs, and how to reach it, or why it could not be started.
@@ -500,8 +501,8 @@ impl Sidecar {
         }
     }
 
-    /// Stop the sidecar and wait for it: SIGTERM, so that serve stops the commands it runs, then SIGKILL when it is
-    /// still running SIDECAR_STOP later; nothing when it is not running. Says on the app's standard error when it had
+    /// Stop the sidecar and wait for it: SIGTERM, so that serve asks the commands it runs to stop (SIDECAR_STOP), then
+    /// SIGKILL when it is still running SIDECAR_STOP later; nothing when it is not running. Says on the app's standard error when it had
     /// to kill it.
     fn stop(&self) {
         let mut child = self.child.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -532,10 +533,10 @@ impl Sidecar {
 /// line is not `serve`'s, with what the sidecar wrote to its standard error, as `serve` and the CLI say why they refuse
 /// (`Cli::run`), else what it printed instead. A started sidecar's standard error goes on to the app's, and its
 /// standard input is a pipe nothing writes to, which ends when its Child is dropped or the app's process ends, however
-/// it ends: serve then stops (`stop_when_stdin_closes` in the engine's serve.rs).
+/// it ends: serve, given --until-stdin-closes, then stops (`stop_when_stdin_closes` in the engine's serve.rs).
 fn spawn(program: &Path, origin: &str, answer_within: Duration) -> Result<(Child, Served), String> {
     let mut child = Command::new(program)
-        .args(["serve", "--origin", origin])
+        .args(["serve", "--until-stdin-closes", "--origin", origin])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

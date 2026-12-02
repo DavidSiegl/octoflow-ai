@@ -238,9 +238,9 @@ Builder ⇄ Reviewer, and an Implementer ⇄ Reviewer whose gated step writes `i
 each request to a thread of its own (`respond`: the Security checks below, a CORS preflight, and the reply sent; an
 admitted request's `Route`, parsed once from its method and path, is answered by `Endpoints::answer`, which knows no
 HTTP and gives JSON or the event stream to send); prints `{"url", "token"}` as one line; and serves until SIGINT or
-SIGTERM, or until its standard input, when that is a pipe or a socket, closes (`stop_when_stdin_closes`, which sends
-serve SIGTERM: how the desktop app's sidecar ends with the app), then returns 0. `crate::cli::main` runs it before it
-starts the other commands' signal handling, and `serve_command` blocks SIGINT and SIGTERM and waits for them itself,
+SIGTERM, or, given the hidden `--until-stdin-closes`, until its standard input closes (`stop_when_stdin_closes`, which
+sends serve SIGTERM: how the desktop app's sidecar ends with the app), then returns 0. `crate::cli::main` runs it before
+it starts the other commands' signal handling, and `serve_command` blocks SIGINT and SIGTERM and waits for them itself,
 so that SIGHUP keeps its default. Stopping the `RunServer` (dropping it) ends every event stream and raises the
 `Interrupt` its projects' `ProcessHost`s run their commands by, so a poll an SSH round trip holds up ends too. Like
 `doctor`, it needs no herdr pane. It reads the projects' files and writes none but the local quality gate's, by
@@ -352,9 +352,9 @@ browser, at a far smaller download.
 
 - **Shell.** `src-tauri/src/lib.rs` links the engine (`octoflow-engine`), so the app's executable, `octoflow`
   (`mainBinaryName` in `tauri.conf.json`), is the orchestrator too. In `setup` it starts its sidecar,
-  `Sidecar::of_app`: its own executable as `serve --origin <the webview's origin>`, which is the CLI below. It
-  reads the first line and keeps the URL, the token and the project, or why it failed, which is what the sidecar
-  wrote to standard error when it wrote anything, for the `server` command; the project is the checkout the app
+  `Sidecar::of_app`: its own executable as `serve --until-stdin-closes --origin <the webview's origin>`, which is the
+  CLI below. It reads the first line and keeps the URL, the token and the project, or why it failed, which is what the
+  sidecar wrote to standard error when it wrote anything, for the `server` command; the project is the checkout the app
   was built in for a development build (`tauri dev`), null otherwise. That `Connection` also carries the release
   version, the engine's `octoflow_engine::VERSION`, which `--version` prints too. With no checkout and no project
   open when it last closed, the frontend asks for a project folder. It stops the sidecar on `RunEvent::Exit`, with

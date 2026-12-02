@@ -397,15 +397,14 @@ fn serve_with_a_closed_stdout_ends_naming_why() {
 }
 
 #[test]
-fn serve_stops_when_the_pipe_or_socket_it_reads_from_closes() {
+fn serve_until_stdin_closes_stops_when_the_pipe_or_socket_it_reads_from_closes() {
     // As the desktop app's sidecar, whose standard input is a pipe the app holds until it exits, however it exits; a
-    // socket is what Node gives a child for a pipe. The other serve tests start it with standard input from /dev/null,
-    // which keeps it serving.
+    // socket is what Node gives a child for a pipe.
     use std::io::Read;
     use std::os::fd::OwnedFd;
     for kind in ["pipe", "socket"] {
         let dir = Dir::new(&format!("serve-stdin-{kind}"));
-        let mut command = program(&dir, &["serve"], None);
+        let mut command = program(&dir, &["serve", "--until-stdin-closes"], None);
         // The socket's end this test holds, closed with the pipe's below; a pipe's is the child's stdin.
         let ours = if kind == "pipe" {
             command.stdin(Stdio::piped());
@@ -432,6 +431,21 @@ fn serve_stops_when_the_pipe_or_socket_it_reads_from_closes() {
         assert_eq!(ended.code(), Some(0), "{kind}: {ended:?}: {err}");
         assert_eq!(err, "", "{kind}");
     }
+}
+
+#[test]
+fn serve_keeps_serving_when_its_standard_input_closes_unless_asked() {
+    // As `ssh -n host octoflow serve` or `true | octoflow serve`, whose standard input is a pipe already at its end.
+    let dir = Dir::new("serve-stdin-ignored");
+    let mut command = program(&dir, &["serve"], None);
+    command.stdin(Stdio::piped());
+    let mut serving = Serving::start_as(command);
+    drop(serving.child.stdin.take());
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(serving.child.try_wait().expect("serve is waited for"), None, "serve stopped");
+    assert_eq!(serving.get(&format!("/runs?cwd={}", encoded(dir.path()))).0, 200);
+    let (ended, _, err) = serving.stop(Signal::SIGTERM);
+    assert_eq!(ended.code(), Some(0), "{ended:?}: {err}");
 }
 
 #[test]

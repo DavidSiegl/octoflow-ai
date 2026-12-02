@@ -503,6 +503,7 @@ fn serve_takes_each_origin_given() {
     let serve = |origins: &[&str]| Command::Serve {
         origins: origins.iter().map(|o| o.to_string()).collect(),
         run_program: None,
+        until_stdin_closes: false,
     };
     assert_eq!(parse(&["serve"]).unwrap(), serve(&[]));
     let both = parse(&["serve", "--origin", "tauri://localhost", "--origin=http://localhost:1420"]).unwrap();
@@ -520,12 +521,22 @@ fn serve_takes_the_program_its_runs_start_by() {
     let expected = Command::Serve {
         origins: vec!["tauri://localhost".to_string()],
         run_program: Some("/home/u/Octoflow.AppImage".to_string()),
+        until_stdin_closes: false,
     };
     assert_eq!(given.unwrap(), expected);
     assert_eq!(parse(&["serve", "--run-program"]).unwrap_err().exit_code(), 2);
     assert_eq!(parse(&["serve", "--run-program="]).unwrap_err().exit_code(), 2);
     let help = parse(&["serve", "--help"]).unwrap_err().to_string();
     assert!(!help.contains("--run-program"), "the app's flag is hidden:\n{help}");
+}
+
+#[test]
+fn serve_stops_at_the_end_of_its_standard_input_only_when_asked() {
+    let asked = parse(&["serve", "--until-stdin-closes", "--origin", "tauri://localhost"]).unwrap();
+    assert!(matches!(asked, Command::Serve { until_stdin_closes: true, .. }), "{asked:?}");
+    assert!(matches!(parse(&["serve"]).unwrap(), Command::Serve { until_stdin_closes: false, .. }));
+    let help = parse(&["serve", "--help"]).unwrap_err().to_string();
+    assert!(!help.contains("--until-stdin-closes"), "the app's flag is hidden:\n{help}");
 }
 
 // -- How the help reads ----------------------------------------------------------------------------------------------
