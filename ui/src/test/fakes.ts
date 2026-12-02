@@ -122,6 +122,8 @@ export interface FakeSetup {
   adaptersError?: string;
   /** When given, /setup takes the report as it is when asked but answers only once this settles. */
   reportHeld?: Promise<void>;
+  /** When given, GET /setup/checked answers only once this settles, with checked as it is then. */
+  checkedHeld?: Promise<void>;
 }
 
 /** The workflows a stubbed server offers unless told otherwise: `default`, `tdd`, and `broken`, which does not load.
@@ -391,6 +393,7 @@ export function stubServer(
       return answer(200, { checked: true });
     }
     if (pathname === "/setup/checked") {
+      await setup.checkedHeld;
       return answer(200, { checked: setup.checked ?? true });
     }
     if (pathname === "/workflows") {
