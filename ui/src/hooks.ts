@@ -3,15 +3,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { UserAttentionType } from "@tauri-apps/api/window";
 import { EVENT_KINDS, type Api, type Project, type RunEvent } from "./api";
 import type { AppWindow } from "./components/CloseGuard";
-import { applyEvent, askLine, NO_RUNS, placedId, relisting, type PlacedAsk, type RunsState } from "./runs";
+import { applyEvent, askLine, connectionLost, NO_RUNS, placedId, relisting, type PlacedAsk, type RunsState } from "./runs";
 
-/** relist: a stream starts, or the EventSource (re)opens it; either way it tells of every run again (relisting). */
-type Action = { type: "relist" } | { type: "event"; event: RunEvent; at: number };
+/** relist: a stream starts, or the EventSource (re)opens it; either way it tells of every run again (relisting). lost:
+ * the connection to the server failed, problem saying how (connectionLost); the server's own problem is an event. */
+type Action = { type: "relist" } | { type: "lost"; problem: string } | { type: "event"; event: RunEvent; at: number };
 
 function reduce(state: RunsState, action: Action): RunsState {
   switch (action.type) {
     case "relist":
       return relisting(state);
+    case "lost":
+      return connectionLost(state, action.problem);
     case "event":
       return applyEvent(state, action.event, action.at);
   }
@@ -22,31 +25,35 @@ function reduce(state: RunsState, action: Action): RunsState {
  * The stream starts with every run's record and files, then `listed`, also after the EventSource reconnects. A project
  * starts from no runs. A new stream, whether the EventSource reconnects or api or project is given anew (the same
  * folder opened again), keeps the runs shown, so that an open run's detail stays mounted, until listed drops those the
- * new stream did not tell of (RunsState.relisted), or a problem does; a stream given anew clears the problem of the one
- * before it at once. A project of another folder needs a component of its own (a React key), or the runs of the one
- * before would show until its listed. A dropped stream, which the EventSource reconnects, shows as the state's problem
- * until it does. A stream the server refused, as for a project folder it cannot open, is closed for good: its problem
- * is then the server's reason (Api.runsProblem), and nothing reconnects it but opening the project again.
+ * new stream did not tell of (RunsState.relisted), or the server's problem does; a stream given anew clears the problem
+ * of the one before it at once. A project of another folder needs a component of its own (a React key), or the runs of
+ * the one before would show until its listed. A dropped stream, which the EventSource reconnects, shows as the state's
+ * problem until it does, every run staying shown meanwhile (connectionLost). A stream the server refused, as for a
+ * project folder it cannot open, is closed for good: its problem is then the server's reason (Api.runsProblem), which
+ * drops the runs as the server's problem event does, or the lost connection when the server cannot be asked; nothing
+ * reconnects it but opening the project again.
  */
 export function useRunStream(api: Api, project: Project): RunsState {
   const [state, dispatch] = useReducer(reduce, NO_RUNS);
   useEffect(() => {
     let current = true;
-    // A problem to show, unless the effect has been cleaned up since: the server's reason arrives after a request.
-    const problem = (error: string) =>
-      current && dispatch({ type: "event", event: { kind: "problem", error }, at: Date.now() });
+    // dispatch, unless the effect has been cleaned up since: for what arrives after a request.
+    const dispatchCurrent = (action: Action) => current && dispatch(action);
     dispatch({ type: "relist" });
     const source = new EventSource(api.eventsUrl(project));
     source.addEventListener("open", () => dispatch({ type: "relist" }));
     source.addEventListener("error", () => {
       if (source.readyState !== EventSource.CLOSED) {
-        problem("lost the connection to the orchestrator; retrying");
+        dispatch({ type: "lost", problem: "lost the connection to the orchestrator; retrying" });
         return;
       }
       api.runsProblem(project).then(
-        (why) =>
-          problem(`${why ?? "the orchestrator closed the project's event stream"}; open the project again to retry`),
-        (error: Error) => problem(`lost the connection to the orchestrator: ${error.message}`),
+        (why) => {
+          const error = `${why ?? "the orchestrator closed the project's event stream"}; open the project again to retry`;
+          dispatchCurrent({ type: "event", event: { kind: "problem", error }, at: Date.now() });
+        },
+        (error: Error) =>
+          dispatchCurrent({ type: "lost", problem: `lost the connection to the orchestrator: ${error.message}` }),
       );
     });
     for (const kind of EVENT_KINDS) {

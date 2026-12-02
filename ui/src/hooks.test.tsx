@@ -1,8 +1,8 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { Api, type Project } from "./api";
-import { type SweepCalls, usePreviewedSweep } from "./hooks";
-import { CONNECTION } from "./test/fakes";
+import { type SweepCalls, usePreviewedSweep, useRunStream } from "./hooks";
+import { CONNECTION, FakeEventSource } from "./test/fakes";
 
 const API = new Api(CONNECTION);
 const PROJECT: Project = { cwd: "/home/me/proj" };
@@ -88,5 +88,51 @@ describe("a previewed sweep", () => {
     await act(async () => previews[2]?.resolve(["fresh"]));
     await waitFor(() => expect(result.current.previewed).toEqual(["fresh"]));
     expect(calls.preview).toHaveBeenLastCalledWith(API, { cwd: "/home/me/third" });
+  });
+});
+
+describe("a run stream", () => {
+  /** A run stream that has listed the runs a and b, then reopened and told of a alone again. */
+  function relistingStream() {
+    FakeEventSource.opened = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const hook = renderHook(() => useRunStream(API, PROJECT));
+    const source = FakeEventSource.last;
+    const record = (id: string) => ({ id, key: id, task: "t", health: "running", turns: [] });
+    act(() => {
+      source.emit("open");
+      source.emit("record", { run: "a", record: record("a") });
+      source.emit("record", { run: "b", record: record("b") });
+      source.emit("listed", {});
+      source.emit("open");
+      source.emit("record", { run: "a", record: record("a") });
+    });
+    return { ...hook, source };
+  }
+
+  it("keeps every run when the connection drops while it relists, saying it retries", () => {
+    const { result, source } = relistingStream();
+    act(() => source.emit("error"));
+    expect(Object.keys(result.current.runs).sort()).toEqual(["a", "b"]);
+    expect(result.current.problem).toBe("lost the connection to the orchestrator; retrying");
+  });
+
+  it("keeps every run when it is closed and the server cannot be asked why", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("connection refused"))));
+    const { result, source } = relistingStream();
+    act(() => source.close());
+    act(() => source.emit("error"));
+    await waitFor(() =>
+      expect(result.current.problem).toBe("lost the connection to the orchestrator: connection refused"));
+    expect(Object.keys(result.current.runs).sort()).toEqual(["a", "b"]);
+  });
+
+  it("drops, when it is closed for the server's reason, the runs it has not told of again", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "no such folder" }), { status: 404 })));
+    const { result, source } = relistingStream();
+    act(() => source.close());
+    act(() => source.emit("error"));
+    await waitFor(() => expect(result.current.problem).toBe("no such folder; open the project again to retry"));
+    expect(Object.keys(result.current.runs)).toEqual(["a"]);
   });
 });

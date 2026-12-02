@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunRecord, Step, Turn } from "./api";
 import {
-  applyEvent, blockedLine, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, outcomeLine, prLabel, roundAndRole,
+  applyEvent, blockedLine, connectionLost, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, outcomeLine, prLabel, relisting, roundAndRole,
   progress, runAsks, runGroups, runTag, shownAgent, type RunEntry,
 } from "./runs";
 
@@ -338,5 +338,27 @@ describe("applyEvent", () => {
 
   it("ignores files of a run it does not know", () => {
     expect(applyEvent(NO_RUNS, { kind: "files", run: "gone", files: [] }, 0)).toBe(NO_RUNS);
+  });
+
+  it("drops, at the server's problem during a relist, the runs the new stream has not told of", () => {
+    let state = applyEvent(NO_RUNS, { kind: "record", run: "a", record: record() }, 0);
+    state = applyEvent(state, { kind: "record", run: "b", record: record() }, 0);
+    state = relisting(state);
+    state = applyEvent(state, { kind: "record", run: "a", record: record() }, 0);
+    state = applyEvent(state, { kind: "problem", error: "ssh: connection refused" }, 0);
+    expect(Object.keys(state.runs)).toEqual(["a"]);
+    expect(state.problem).toBe("ssh: connection refused");
+  });
+});
+
+describe("connectionLost", () => {
+  it("keeps every run, during a relist too, and says why", () => {
+    let state = applyEvent(NO_RUNS, { kind: "record", run: "a", record: record() }, 0);
+    state = applyEvent(state, { kind: "record", run: "b", record: record() }, 0);
+    state = relisting(state);
+    state = applyEvent(state, { kind: "record", run: "a", record: record() }, 0);
+    state = connectionLost(state, "lost the connection");
+    expect(Object.keys(state.runs).sort()).toEqual(["a", "b"]);
+    expect(state.problem).toBe("lost the connection");
   });
 });
