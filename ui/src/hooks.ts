@@ -5,12 +5,10 @@ import { EVENT_KINDS, type Api, type Project, type RunEvent } from "./api";
 import type { AppWindow } from "./components/CloseGuard";
 import { applyEvent, askLine, NO_RUNS, placedId, relisting, type PlacedAsk, type RunsState } from "./runs";
 
-type Action = { type: "reset" } | { type: "open" } | { type: "event"; event: RunEvent; at: number };
+type Action = { type: "open" } | { type: "event"; event: RunEvent; at: number };
 
 function reduce(state: RunsState, action: Action): RunsState {
   switch (action.type) {
-    case "reset":
-      return NO_RUNS;
     case "open":
       return relisting(state);
     case "event":
@@ -20,12 +18,14 @@ function reduce(state: RunsState, action: Action): RunsState {
 
 /** The project's runs, kept up to date by the server's event stream for as long as the component is mounted.
  *
- * The stream starts with every run's record and files, then `listed`, also after the EventSource reconnects. A
- * project starts from no runs; a reconnect keeps the runs shown, so that an open run's detail stays mounted, until
- * listed drops those the new stream did not tell of (RunsState.relisted), or a problem does. A dropped stream, which
- * the EventSource reconnects, shows as the state's problem until it does. A stream the server refused, as for a
- * project folder it cannot open, is closed for good: its problem is then the server's reason (Api.runsProblem), and
- * nothing reconnects it but opening the project again.
+ * The stream starts with every run's record and files, then `listed`, also after the EventSource reconnects. A project
+ * starts from no runs; a new stream, whether the EventSource reconnects or project is given again for the same folder,
+ * keeps the runs shown, so that an open run's detail stays mounted, until listed drops those the new stream did not
+ * tell of (RunsState.relisted), or a problem does. A project of another folder needs a component of its own (a React
+ * key), or its runs would show with the other's. A dropped stream, which the EventSource reconnects, shows as the
+ * state's problem until it does. A stream the server refused, as for a project folder it cannot open, is closed for
+ * good: its problem is then the server's reason (Api.runsProblem), and nothing reconnects it but opening the project
+ * again.
  */
 export function useRunStream(api: Api, project: Project): RunsState {
   const [state, dispatch] = useReducer(reduce, NO_RUNS);
@@ -34,7 +34,6 @@ export function useRunStream(api: Api, project: Project): RunsState {
     // A problem to show, unless the effect has been cleaned up since: the server's reason arrives after a request.
     const problem = (error: string) =>
       current && dispatch({ type: "event", event: { kind: "problem", error }, at: Date.now() });
-    dispatch({ type: "reset" });
     const source = new EventSource(api.eventsUrl(project));
     source.addEventListener("open", () => dispatch({ type: "open" }));
     source.addEventListener("error", () => {

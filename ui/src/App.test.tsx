@@ -1998,6 +1998,33 @@ describe("the needs-you dialog", () => {
     expect(needsYou()).toBeNull();
   });
 
+  it("stays closed for an ask put off with Later once its project is opened again, the run shown keeping its typed message", async () => {
+    stubServer({}, { spec: "> done\n" });
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    const source = FakeEventSource.last;
+    const agents = [
+      { role: "spec", name: "spec-c0ffee", kind: "claude" },
+      { role: "build", name: "build-c0ffee", kind: "codex" },
+    ];
+    const blocked = { ...recordThrough(RUN, "the Builder blocked"), agents };
+    act(() => source.emit("record", { run: RUN, record: blocked }));
+    fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Later" }));
+    fireEvent.click(runButton(RUN));
+    showAgents();
+    fireEvent.click(screen.getByRole("tab", { name: "spec" }));
+    fireEvent.change(await screen.findByLabelText("Message to the spec agent"), { target: { value: "per client" } });
+
+    await openProject("~/proj");
+    const again = FakeEventSource.last;
+    expect(again).not.toBe(source);
+    act(() => again.emit("open"));
+    act(() => again.emit("record", { run: RUN, record: blocked }));
+    act(() => again.emit("listed", {}));
+    expect(needsYou()).toBeNull();
+    expect(screen.getByLabelText("Message to the spec agent")).toHaveValue("per client");
+  });
+
   it("sends a message to an agent that waits for one", async () => {
     const answers: FakeAnswers = {};
     const source = await openNeedsYou(answers);
