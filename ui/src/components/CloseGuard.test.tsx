@@ -146,7 +146,9 @@ describe("closing the app", () => {
     await close(win);
     fireEvent.click(screen.getByRole("button", { name: "Discard and close" }));
     expect(win.destroyed).toBe(false);
-    fireEvent.click(await screen.findByRole("button", { name: "Keep running" }));
+    // The question about the runs replaces the one about unsaved work, and the one saying it is looking for them.
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Close the app?" })).toHaveTextContent(`1 run is running: ${RUN}.`));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Close the app?" })).getByRole("button", { name: "Keep running" }));
     await waitFor(() => expect(win.destroyed).toBe(true));
   });
 

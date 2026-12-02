@@ -705,7 +705,7 @@ describe("the run form's Edit… and New…", () => {
     const form = await openForm({});
     fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "a task" } });
     fireEvent.click(within(form).getByRole("button", { name: "Edit…" }));
-    await screen.findByRole("dialog", { name: "default" });
+    await screen.findByRole("dialog", { name: "default (built in, read-only)" });
     expect(within(form).getByLabelText("Task")).toBeDisabled();
     expect(within(form).getByRole("button", { name: "Start" })).toBeDisabled();
     expect(within(form).getByRole("button", { name: "Cancel" })).toBeDisabled();
@@ -765,9 +765,9 @@ describe("the run form's Edit… and New…", () => {
     const edit: FakeEdit = {};
     const form = await openForm({}, edit);
     fireEvent.click(within(form).getByRole("button", { name: "Edit…" }));
-    const editor = await screen.findByRole("dialog", { name: "default" });
+    const editor = await screen.findByRole("dialog", { name: "default (built in, read-only)" });
     fireEvent.click(await within(editor).findByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog", { name: "default" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "default (built in, read-only)" })).not.toBeInTheDocument();
     expect(within(form).getByLabelText("Workflow")).toHaveValue("default");
     expect(posts(edit, "/workflow/save")).toEqual([]);
   });
