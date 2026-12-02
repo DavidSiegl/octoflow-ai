@@ -403,10 +403,13 @@ function finishedVerdict(record: RunRecord): string {
 }
 
 /** Whether an agent's pane or conversation (components/AgentPanes.tsx, Conversation.tsx) reads record's run again
- * AGENT_POLL_MS after a read: after one that answered (failure null), while something drives the run (health not
- * null), since nothing else changes what a finished or cut-short run's agents show; after a failure, unless it is a
- * 404, which reading again will not change while the record stays as it is. Both read over at once whenever the run's
- * record changes, as it does when the engine starts an agent again under the same name. */
+ * AGENT_POLL_MS after a read: only while something drives the run (health not null: a stale run's agents can still
+ * be at work), since nothing else changes what a finished or cut-short run's agents show; and never after a 4xx other
+ * than 408 or 429 (a 404 for an agent that has exited, a 409 for a journal of another version, a 400 or 403), which
+ * reading again will not change while the record stays as it is. A 5xx, a 408, a 429 or a network failure (failure
+ * not an HttpError) can pass, so is read again as an answer is. Both read over at once whenever the run's record
+ * changes, as it does when the engine starts an agent again under the same name, and whenever they are shown again. */
 export function readsAgain(record: RunRecord, failure: Error | null): boolean {
-  return failure === null ? record.health !== null : !(failure instanceof HttpError && failure.status === 404);
+  const lasting = failure instanceof HttpError && failure.status >= 400 && failure.status < 500 && failure.status !== 408 && failure.status !== 429;
+  return !lasting && record.health !== null;
 }

@@ -52,6 +52,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   NeedsYouDialog's `drafts` (`ui/src/components/NeedsYouDialog.tsx`), kept across Later while the ask stands, nor a
   run's Conversation message box (`message` in `ui/src/components/Conversation.tsx`) is guarded: closing the window
   drops the text without asking, on purpose.
+- **A growing log on show is read whole every few seconds.** gui-review-2 ticket 09: serve's `/file`
+  (`engine/src/serve.rs`, `ProjectRead::File`) answers the whole file, so `RunFileView` (`ui/src/components/RunFileView.tsx`)
+  reads run.log or an agent's `.acp.log` of several MB whole, at most once per `ORCHESTRATOR_FILE_REFETCH_MS`, while it
+  grows. What would close it: a `lines` (or byte offset) query on `/file`, as `/agent` has, and the view asking only
+  for the tail of an orchestrator's file.
 - **The app words a finished run's verdict by a copy of the engine's rule.** `finishedVerdict` (`ui/src/runs.ts`)
   repeats `outcome_verdict` (`engine/src/cli/listing.rs`): a non-APPROVE verdict from a run judged by several steps
   names the last step. A change to one passes every test of the other. Left when the run record became typed

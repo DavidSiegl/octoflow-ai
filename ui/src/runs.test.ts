@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { RunRecord, Step, Turn } from "./api";
+import { HttpError, type RunRecord, type Step, type Turn } from "./api";
 import {
-  applyEvent, blockedLine, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, outcomeLine, prLabel, roundAndRole,
+  applyEvent, blockedLine, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, outcomeLine, prLabel, readsAgain, roundAndRole,
   progress, runAsks, runGroups, runTag, shownAgent, type RunEntry,
 } from "./runs";
 
@@ -234,6 +234,28 @@ describe("isOrchestratorFile", () => {
     const human = ["spec.md", "build-1.md", "summary.md", "design.txt", "build.waiting", "locked-build-1.md.diff", "leaks.md"];
     expect(own.filter((name) => !isOrchestratorFile(name))).toEqual([]);
     expect(human.filter(isOrchestratorFile)).toEqual([]);
+  });
+});
+
+describe("readsAgain", () => {
+  const running = { health: "running" } as RunRecord;
+  const stale = { health: "stale" } as RunRecord;
+  const finished = { health: null } as RunRecord;
+
+  it("reads again after an answer while something drives the run", () => {
+    expect([running, stale, finished].map((r) => readsAgain(r, null))).toEqual([true, true, false]);
+  });
+
+  it("never reads again after a 4xx that waiting will not change, whatever the run's health", () => {
+    for (const status of [400, 403, 404, 409]) {
+      expect([running, stale, finished].map((r) => readsAgain(r, new HttpError(status, "no")))).toEqual([false, false, false]);
+    }
+  });
+
+  it("reads again after a timeout, a throttle, a 5xx or a network error only while something drives the run", () => {
+    for (const failure of [new HttpError(408, "slow"), new HttpError(429, "too often"), new HttpError(502, "down"), new TypeError("Failed to fetch")]) {
+      expect([running, stale, finished].map((r) => readsAgain(r, failure))).toEqual([true, true, false]);
+    }
   });
 });
 

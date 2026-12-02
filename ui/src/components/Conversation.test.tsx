@@ -58,7 +58,7 @@ function fakeApi(sessions: Session[], refused?: string) {
 
 /** Render the spec agent's conversation of RECORD's run; returns its list. */
 function show(api: Api) {
-  render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" />);
+  render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
   return screen.getByRole("list", { name: "what the spec agent did" });
 }
 
@@ -331,7 +331,7 @@ describe("the conversation of an agent over ACP", () => {
       .mockRejectedValueOnce(new HttpError(404, "no journal of the spec agent"))
       .mockResolvedValue({ session_start: 1, events: [], answerable: true });
     const api = { agentEvents } as unknown as Api;
-    const { rerender } = render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" />);
+    const { rerender } = render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
     const list = screen.getByRole("list", { name: "what the spec agent did" });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -344,7 +344,7 @@ describe("the conversation of an agent over ACP", () => {
     expect(screen.getByText("no journal of the spec agent")).toBeInTheDocument();
 
     // The engine started the agent again: the run's record changed.
-    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD }} role="spec" />);
+    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD }} role="spec" visible />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -352,7 +352,29 @@ describe("the conversation of an agent over ACP", () => {
     expect(screen.queryByText("no journal of the spec agent")).not.toBeInTheDocument();
   });
 
-  it("reads a run nothing drives until a read answers, and again when its record changes", async () => {
+  it("does not read again a 409 or other lasting 4xx until the run's record changes", async () => {
+    vi.useFakeTimers();
+    const agentEvents = vi
+      .fn()
+      .mockResolvedValueOnce({ session_start: 1, events: session(null), answerable: true })
+      .mockRejectedValueOnce(new HttpError(409, "the spec agent's journal is of another version"))
+      .mockResolvedValue({ session_start: 1, events: [], answerable: true });
+    const api = { agentEvents } as unknown as Api;
+    const { rerender } = render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * AGENT_POLL_MS);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("the spec agent's journal is of another version")).toBeInTheDocument();
+
+    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD }} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads a run nothing drives once, a failed read too, and again when its record changes or it is shown again", async () => {
     vi.useFakeTimers();
     const finished = { ...RECORD, health: null } as RunRecord;
     const agentEvents = vi
@@ -360,18 +382,57 @@ describe("the conversation of an agent over ACP", () => {
       .mockRejectedValueOnce(new HttpError(502, "the project cannot be reached"))
       .mockResolvedValue({ session_start: 1, events: session(null), answerable: false });
     const api = { agentEvents } as unknown as Api;
-    const { rerender } = render(<Conversation api={api} project={PROJECT} record={finished} role="spec" />);
+    const { rerender } = render(<Conversation api={api} project={PROJECT} record={finished} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * AGENT_POLL_MS);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("the project cannot be reached")).toBeInTheDocument();
+
+    // Hidden, as on the Handoff files tab, and shown again.
+    rerender(<Conversation api={api} project={PROJECT} record={finished} role="spec" visible={false} />);
+    rerender(<Conversation api={api} project={PROJECT} record={finished} role="spec" visible />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5 * AGENT_POLL_MS);
     });
     expect(agentEvents).toHaveBeenCalledTimes(2);
     expect(screen.getByText("Which limit?")).toBeInTheDocument();
 
-    rerender(<Conversation api={api} project={PROJECT} record={{ ...finished, health: "running" }} role="spec" />);
+    rerender(<Conversation api={api} project={PROJECT} record={{ ...finished, health: "running" }} role="spec" visible />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(AGENT_POLL_MS);
     });
     expect(agentEvents.mock.calls.map((c) => c[3])).toEqual([0, 0, 10, 10]);
+  });
+
+  it("reads nothing while hidden, keeps what it holds, and reads on once shown", async () => {
+    vi.useFakeTimers();
+    const { api, agentEvents } = fakeApi([{ session_start: 1, events: session(null), answerable: true }]);
+    const { rerender } = render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible={false} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * AGENT_POLL_MS);
+    });
+    expect(agentEvents).not.toHaveBeenCalled();
+
+    rerender(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Which limit?")).toBeInTheDocument();
+
+    rerender(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible={false} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * AGENT_POLL_MS);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Which limit?")).toBeInTheDocument();
+
+    rerender(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentEvents.mock.calls.map((c) => c[3])).toEqual([0, 10]);
   });
 
   it("follows its end while the reader is there, stays where they scrolled up to, and leaves the page where it is", async () => {

@@ -28,15 +28,18 @@ interface Props {
   project: Project;
   record: RunRecord;
   role: string;
+  /** Whether the conversation is on show, rather than mounted in a hidden panel: nothing is read while it is false,
+   * and it is read on from what it holds once it is true. */
+  visible: boolean;
 }
 
-/** The current session of record's run's agent of role over ACP, read again as readsAgain says while shown: what the
+/** The current session of record's run's agent of role over ACP, read again as readsAgain says while visible: what the
  * agent says and thinks (thoughts collapsed), its tool calls with their status, its permission requests with a button
  * per option, and, while the run waits on the human's message to it, a box to send one. Nothing can be answered while
  * the run is not running. */
-export function Conversation({ api, project, record, role }: Props) {
+export function Conversation({ api, project, record, role, visible }: Props) {
   const run = record.id;
-  const { start, events, answerable, problem, refresh } = useConversation(api, project, record, role);
+  const { start, events, answerable, problem, refresh } = useConversation(api, project, record, role, visible);
   const [sendProblem, setSendProblem] = useState<string | null>(null);
   // The permission requests, by their journal number (unique within the journal), answered from here and not refused:
   // their buttons stay disabled until the journal ends it (permissionEnds), so that one request gets one answer.
@@ -403,10 +406,10 @@ function pendingWait(events: AgentEvent[]): string | null {
 }
 
 /** The current session of the events of record's run's agent of role, read now and again as readsAgain says while
- * mounted, one read at a time, each asking only for the events after the last one held; a session that started since
+ * visible, one read at a time, nothing while it is not, each asking only for the events after the last one held; a session that started since
  * replaces them all. start is the session's start, as the server numbers it, null before the first read. answerable
  * is the last read's; problem says why the last read failed, null once one succeeds. refresh reads again at once. */
-function useConversation(api: Api, project: Project, record: RunRecord, role: string) {
+function useConversation(api: Api, project: Project, record: RunRecord, role: string, visible: boolean) {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [start, setStart] = useState<number | null>(null);
   const [answerable, setAnswerable] = useState(false);
@@ -415,6 +418,9 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
   // What the reads so far hold: the session's start and its last event's seq, which the next read goes on from.
   const held = useRef<{ start: number | null; seq: number }>({ start: null, seq: 0 });
   useEffect(() => {
+    if (!visible) {
+      return;
+    }
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = () => {
@@ -451,6 +457,6 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
       current = false;
       clearTimeout(timer);
     };
-  }, [api, project, record, role, reads]);
+  }, [api, project, record, role, reads, visible]);
   return { start, events, answerable, problem, refresh: () => setReads((n) => n + 1) };
 }

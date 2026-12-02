@@ -7,9 +7,9 @@ import { AGENT_POLL_MS, AgentPanes } from "./AgentPanes";
 const PROJECT = { cwd: "/home/me/proj", machine: "" };
 
 /** AgentPanes, its chosen agent kept as the user chooses, as RunDetail keeps it. */
-function Panes(props: Omit<ComponentProps<typeof AgentPanes>, "chosen" | "onChoose">) {
+function Panes(props: Omit<ComponentProps<typeof AgentPanes>, "chosen" | "onChoose" | "visible">) {
   const [chosen, setChosen] = useState<string | null>(null);
-  return <AgentPanes {...props} chosen={chosen} onChoose={setChosen} />;
+  return <AgentPanes {...props} visible chosen={chosen} onChoose={setChosen} />;
 }
 
 describe("the herdr pane of an agent", () => {
@@ -209,7 +209,7 @@ describe("the herdr pane of an agent that has exited", () => {
 });
 
 describe("the herdr pane of an agent of a run nothing drives", () => {
-  it("is read until a read answers", async () => {
+  it("is read once, a failed read too, and again once its record changes", async () => {
     vi.useFakeTimers();
     const agentText = vi.fn().mockRejectedValueOnce(new HttpError(502, "herdr did not answer")).mockResolvedValue("done");
     const record = {
@@ -219,11 +219,18 @@ describe("the herdr pane of an agent of a run nothing drives", () => {
       health: null,
       agents: [{ role: "build", name: "build-1", kind: "claude" }],
     } as unknown as RunRecord;
-    render(<Panes api={{ agentText } as unknown as Api} project={PROJECT} record={record} />);
+    const api = { agentText } as unknown as Api;
+    const { rerender } = render(<Panes api={api} project={PROJECT} record={record} />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3 * AGENT_POLL_MS);
     });
+    expect(agentText).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("herdr did not answer")).toBeInTheDocument();
 
+    rerender(<Panes api={api} project={PROJECT} record={{ ...record }} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * AGENT_POLL_MS);
+    });
     expect(agentText).toHaveBeenCalledTimes(2);
     expect(screen.getByLabelText("what the build agent shows")).toHaveTextContent("done");
   });

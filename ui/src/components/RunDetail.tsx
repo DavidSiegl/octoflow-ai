@@ -86,7 +86,8 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
         )}
       </header>
       <RunMap record={record} />
-      {/* Both tabs' panels stay mounted, so going to the files and back keeps the agent chosen and a reply typed. */}
+      {/* Both tabs' panels stay mounted, so going to the files and back keeps the agent chosen and a reply typed; the
+       * agents are read only while theirs is shown. */}
       <Tabs
         tabs={[
           { key: "files", label: `Handoff files · ${handoffs.length}` },
@@ -102,6 +103,7 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
               record={record}
               chosen={view.agent}
               onChoose={(agent) => onView({ ...view, agent })}
+              visible={view.tab === "agents"}
             />
           ) : (
             <div className="files-and-file">

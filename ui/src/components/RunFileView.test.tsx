@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Api } from "../api";
-import { RunFileView } from "./RunFileView";
+import { ORCHESTRATOR_FILE_REFETCH_MS, RunFileView } from "./RunFileView";
 
 const invoke = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -58,6 +58,43 @@ describe("the handoff file on show", () => {
     expect(reads).toHaveLength(2);
     await settle(1, "# First draft");
     expect(screen.getByRole("heading", { name: "First draft" })).toBeInTheDocument();
+  });
+
+  it("reads a growing file of the orchestrator's again at most once per ORCHESTRATOR_FILE_REFETCH_MS, the newest version", async () => {
+    vi.useFakeTimers();
+    const { api, reads, settle } = pendingReads();
+    const log = (size: number) => ({ name: "run.log", mtime: size, size });
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={log(1)} />);
+    await settle(0, "line 1");
+
+    // The log grows every second for three bounds; each read answers at once.
+    for (let second = 1; second <= (3 * ORCHESTRATOR_FILE_REFETCH_MS) / 1000; second++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={log(1 + second)} />);
+      const last = reads.length - 1;
+      if (last > 0) {
+        await settle(last, `line ${second}`);
+      }
+    }
+    expect(reads.length).toBeLessThanOrEqual(1 + 3);
+
+    // Once the log stops growing, the version last seen is read within the bound.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ORCHESTRATOR_FILE_REFETCH_MS);
+    });
+    await settle(reads.length - 1, "the end");
+    expect(screen.getByText("the end")).toBeInTheDocument();
+  });
+
+  it("reads a handoff file again at once whenever it changes", () => {
+    vi.useFakeTimers();
+    const { api, reads } = pendingReads();
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 20 }} />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 30 }} />);
+    expect(reads).toHaveLength(3);
   });
 
   it("shows another file chosen as loading until it arrives, never the last file's text", async () => {
