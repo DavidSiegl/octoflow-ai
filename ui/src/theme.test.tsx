@@ -11,7 +11,7 @@ async function openSettings(): Promise<HTMLElement> {
   stubServer({}, {});
   render(<App connect={() => Promise.resolve(CONNECTION)} appWindow={new FakeWindow()} />);
   fireEvent.click(await screen.findByRole("button", { name: "Settings…" }));
-  return screen.getByRole("dialog", { name: "settings" });
+  return screen.getByRole("dialog", { name: "Settings" });
 }
 
 // The theme the window shows: what styles.css's :root[data-theme] rules read, "system" for none.
@@ -66,7 +66,7 @@ describe("the theme", () => {
     await waitFor(() => expect(dialog).toHaveTextContent("The theme is not saved for the next start: the quota is exceeded"));
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     fireEvent.click(screen.getByRole("button", { name: "Settings…" }));
-    const again = screen.getByRole("dialog", { name: "settings" });
+    const again = screen.getByRole("dialog", { name: "Settings" });
     expect(within(again).getByRole("radio", { name: "Always dark" })).toBeChecked();
   });
 });

@@ -79,7 +79,7 @@ export function OpenProjectDialog({ near, onOpen, onClose }: Props) {
     }
   };
   return (
-    <Dialog label="project" title="Open a project" className="project-dialog" onEscape={close}>
+    <Dialog title="Open a project" className="project-dialog" onEscape={close}>
       <form className="project-bar" onSubmit={submit}>
         <label>
           Project folder

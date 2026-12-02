@@ -188,7 +188,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   const cancel = () => (task.trim() === "" ? onClose() : setDiscarding(true));
   return (
     <>
-      <Dialog label="new run" title="New run" project={project} className="run-form" onEscape={starting ? undefined : cancel}>
+      <Dialog title="New run" project={project} className="run-form" onEscape={starting ? undefined : cancel}>
         <form onSubmit={submit}>
           <fieldset disabled={starting || editing !== null}>
             <label>
@@ -306,7 +306,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
         </form>
       </Dialog>
       {discarding && (
-        <Dialog label="discard task" title="Discard the task?" className="confirm" onEscape={() => setDiscarding(false)}>
+        <Dialog title="Discard the task?" className="confirm" onEscape={() => setDiscarding(false)}>
           <p>The task typed is not kept once the form closes.</p>
           <footer>
             <button type="button" onClick={() => setDiscarding(false)} autoFocus>

@@ -222,7 +222,7 @@ export function CloseGuard({
   }
   if (closing.step === "checking") {
     return (
-      <Dialog label="closing" title="Close the app?" project={shown} className="close-app">
+      <Dialog title="Close the app?" project={shown} className="close-app">
         <p className="loading">Looking for runs still running…</p>
       </Dialog>
     );
@@ -241,7 +241,6 @@ export function CloseGuard({
   }
   return (
     <Dialog
-      label="stopping runs"
       title="Stopping runs"
       project={shown}
       className="close-app"
@@ -311,7 +310,7 @@ function CloseWhenLate({ onClose }: { onClose: () => void }) {
 /** What closing the window would drop, with "Stay open" (focused, and Escape) or "Discard and close". */
 function UnsavedDialog({ unsaved, onStay, onDiscard }: { unsaved: string[]; onStay: () => void; onDiscard: () => void }) {
   return (
-    <Dialog label="unsaved work" title="Close the app?" className="close-app" onEscape={onStay}>
+    <Dialog title="Close the app?" className="close-app" onEscape={onStay}>
       <p>Closing the app drops what is not saved:</p>
       <ul>
         {unsaved.map((what, i) => (
@@ -363,7 +362,6 @@ function AskDialog({
   };
   return (
     <Dialog
-      label="close the app"
       title="Close the app?"
       project={project}
       className="close-app"

@@ -272,7 +272,6 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   if (unloaded !== null || !opened || !draft || !definition) {
     return (
       <Dialog
-        label="workflow"
         title={"edit" in opening ? opening.edit : `Copy of ${opening.copy}`}
         className="workflow-editor"
         onEscape={onClose}
@@ -369,7 +368,6 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   return (
     <>
       <Dialog
-        label="workflow"
         title={readOnly ? `${draft.name} (built in, read-only)` : draft.name || "New workflow"}
         className="workflow-editor"
         onEscape={saving ? undefined : close}
@@ -603,7 +601,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
         </footer>
       </Dialog>
       {asking === "hand-written" && opened.file && (
-        <Dialog label="rewrite hand-written file" title="Rewrite a hand-written file?" className="confirm" onEscape={() => setAsking(null)}>
+        <Dialog title="Rewrite a hand-written file?" className="confirm" onEscape={() => setAsking(null)}>
           <p>
             {opened.file.path} was written by hand; saving rewrites it without its comments, and its <code>use</code> lines
             become the steps they name, with the built-in prompts&apos; text.
@@ -619,7 +617,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
         </Dialog>
       )}
       {asking === "close" && (
-        <Dialog label="unsaved changes" title="Unsaved changes" className="confirm" onEscape={() => setAsking(null)}>
+        <Dialog title="Unsaved changes" className="confirm" onEscape={() => setAsking(null)}>
           <p>{draft.name || "The new workflow"} has changes that are not saved.</p>
           {!canSave && (
             <div className="problem">
@@ -648,7 +646,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
         </Dialog>
       )}
       {asking === "reload" && opened.file && (
-        <Dialog label="reload workflow" title="Reload the workflow?" className="confirm" onEscape={() => setAsking(null)}>
+        <Dialog title="Reload the workflow?" className="confirm" onEscape={() => setAsking(null)}>
           <p>Reading {opened.file.path} again discards the changes made here.</p>
           <footer>
             <button type="button" onClick={() => setAsking(null)} autoFocus>
