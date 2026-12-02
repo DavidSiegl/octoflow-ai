@@ -10,12 +10,13 @@ interface Props {
 
 /** The run as an octopus: the head is the run, each stage of its progress an arm ending in a station, left to right,
  * with its verdict steps' loops drawn below; then a line on what runs now and the run's turns, newest first. Moves
- * unless the viewer prefers reduced motion, and says everything at rest. */
+ * while the run runs, unless the viewer prefers reduced motion, and says everything at rest. */
 export function RunMap({ record }: Props) {
   const stages = progress(record);
   const svg = useRef<SVGSVGElement>(null);
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const stale = record.health === "stale";
+  const moving = record.health === "running" && !reduced;
   const waiting = record.waiting && record.waiting.reason !== "stale" ? record.waiting.reason : null;
   const arms = armSlots(stages.length).map((slot) => {
     const stage = slot.stage === null ? null : (stages[slot.stage] ?? null);
@@ -40,8 +41,13 @@ export function RunMap({ record }: Props) {
     };
   });
 
+  // The animation draws over what React rendered, so a map that stops moving is drawn once more at rest (time 0),
+  // as it renders: a frame drawn before the stop would otherwise stay.
   useEffect(() => {
-    if (reduced) {
+    if (!moving) {
+      if (scene.current) {
+        drawBody(scene.current, 0);
+      }
       return;
     }
     let frame = requestAnimationFrame(function draw(time) {
@@ -50,17 +56,7 @@ export function RunMap({ record }: Props) {
       if (!current) {
         return;
       }
-      current.arms.forEach(({ angle, motion, path, suckers }) => {
-        const shape = armShape(angle, motion, time);
-        path?.setAttribute("d", shape.outline);
-        suckers.forEach((sucker, k) => {
-          const at = shape.suckers[k];
-          sucker.setAttribute("cx", at?.x.toFixed(1) ?? "0");
-          sucker.setAttribute("cy", at?.y.toFixed(1) ?? "0");
-        });
-      });
-      const bob = current.bob ? (Math.sin(time / 700) * 2.5).toFixed(2) : "0";
-      current.head?.setAttribute("transform", `translate(0 ${bob})`);
+      drawBody(current, time);
       const { pulses, working, back } = current;
       pulses.forEach((pulse, k) => {
         if (!working) {
@@ -76,7 +72,7 @@ export function RunMap({ record }: Props) {
       });
     });
     return () => cancelAnimationFrame(frame);
-  }, [reduced]);
+  }, [moving]);
 
   const stationAt = (stage: Stage) => {
     const arm = arms.find((a) => a.stage === stage);
@@ -193,7 +189,7 @@ export function RunMap({ record }: Props) {
             room={textRoom(tips, wants, i)}
           />
         ))}
-        {!reduced && working && !stale && (
+        {moving && working && (
           <g aria-hidden="true" className={`pulses ${waiting ? "back" : ""}`}>
             {[0, 1, 2].map((k) => (
               <circle key={k} data-pulse="" r={4} cx={HEAD.x} cy={HEAD.y} opacity={0} />
@@ -248,6 +244,21 @@ function armMotion(state: StageState | null, stale: boolean): ArmMotion {
 /** An arm's sway at time (ms); 0 at time 0, so the first frame is the arm at rest. */
 function sway(motion: ArmMotion, time: number): number {
   return time === 0 ? 0 : Math.sin(time / motion.period + motion.phase) * motion.sway;
+}
+
+/** Draw scene's arms and head as they are at time (ms of the animation's clock; 0 is at rest), over the DOM. */
+function drawBody(scene: Scene, time: number) {
+  scene.arms.forEach(({ angle, motion, path, suckers }) => {
+    const shape = armShape(angle, motion, time);
+    path?.setAttribute("d", shape.outline);
+    suckers.forEach((sucker, k) => {
+      const at = shape.suckers[k];
+      sucker.setAttribute("cx", at?.x.toFixed(1) ?? "0");
+      sucker.setAttribute("cy", at?.y.toFixed(1) ?? "0");
+    });
+  });
+  const bob = scene.bob ? (Math.sin(time / 700) * 2.5).toFixed(2) : "0";
+  scene.head?.setAttribute("transform", `translate(0 ${bob})`);
 }
 
 /** The arm at angle as drawn at time: its outline, and the six suckers a resting arm shows along it. */

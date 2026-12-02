@@ -277,6 +277,39 @@ describe("RunMap", () => {
     expect(stations()).toHaveLength(5);
   });
 
+  it("animates only while the run runs, and comes to rest when it stops", () => {
+    const request = vi.fn<(draw: FrameRequestCallback) => number>(() => 5);
+    const cancel = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", request);
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    const ended = record({ health: null, phase: "done", role: null, verdict: "APPROVE" });
+    const { container, rerender } = render(<RunMap record={ended} />);
+    expect(request).not.toHaveBeenCalled();
+    const resting = [...container.querySelectorAll("path[data-arm]")].map((path) => path.getAttribute("d"));
+
+    rerender(<RunMap record={record()} />);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-pulse]")).not.toBeNull();
+    const draw = request.mock.calls[0]?.[0] as unknown as FrameRequestCallback;
+    // How far the head bobs below its rest, in viewBox units, as the animation last drew it.
+    const bob = () => Number(/translate\(0 (\S+)\)/.exec(container.querySelector("g[data-head]")?.getAttribute("transform") ?? "")?.[1] ?? 0);
+    act(() => draw(1234));
+    expect(bob()).not.toBe(0);
+
+    rerender(<RunMap record={ended} />);
+    expect(cancel).toHaveBeenCalledWith(5);
+    expect(container.querySelector("[data-pulse]")).toBeNull();
+    expect(bob()).toBe(0);
+    expect([...container.querySelectorAll("path[data-arm]")].map((path) => path.getAttribute("d"))).toEqual(resting);
+  });
+
+  it("does not animate a stale run, which nothing drives", () => {
+    const request = vi.fn(() => 6);
+    vi.stubGlobal("requestAnimationFrame", request);
+    render(<RunMap record={record({ health: "stale" })} />);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("stops moving when the viewer turns on reduced motion while it shows", () => {
     const cancel = vi.fn();
     vi.stubGlobal("requestAnimationFrame", vi.fn(() => 9));
