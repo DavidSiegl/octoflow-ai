@@ -239,7 +239,8 @@ function ProjectTabLabel({ name, needing }: { name: string; needing: number }) {
  * setup… calls onCheckSetup. onNeedsYou is called with how many open runs need the user, the list's Needs you group
  * (runGroups), and onAsks with what they ask of the user (runAsks), whenever that changes, and once as the component
  * mounts. view is the run shown in detail and what its detail shows; onView is called with what the user chooses
- * instead. */
+ * instead. project may be given anew for the same folder, but a mount shows one folder for its life (useRunStream):
+ * Tabs keys each panel by its tab's key. */
 function ProjectRuns({
   api,
   project,
