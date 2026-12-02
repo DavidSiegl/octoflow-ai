@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { type Api, DEFAULT_WORKFLOW, type EditableWorkflow, type RunOptions } from "../api";
 import { Dialog } from "./Dialog";
-import { type Opening, WorkflowEditor } from "./WorkflowEditor";
 import { Failure } from "./Failure";
+import { type Opening, WorkflowEditor } from "./WorkflowEditor";
 
 /** A workflow of the list, as GET /workflow read it, or the error that kept it from being read; undefined while it
  * is. */

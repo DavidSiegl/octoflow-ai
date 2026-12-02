@@ -565,10 +565,16 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
             </div>
           )}
         </fieldset>
-        {!readOnly && problem !== null && (
-          <div className="problem" role="status">
-            <pre>{problem}</pre>
-            {checkAgainButton}
+        {/* Mounted, empty, while the definition checks clean, so that a screen reader says the first problem too: a
+         * status region is read as its content changes, not as it is inserted holding it. */}
+        {!readOnly && (
+          <div className={problem !== null ? "problem" : undefined} role="status">
+            {problem !== null && (
+              <>
+                <pre>{problem}</pre>
+                {checkAgainButton}
+              </>
+            )}
           </div>
         )}
         {saving && <p className="loading">Saving…</p>}

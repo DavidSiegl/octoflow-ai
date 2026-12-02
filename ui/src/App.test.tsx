@@ -1339,7 +1339,7 @@ describe("the setup dialog", () => {
   it("shows an answer to /setup that is not JSON as an error", async () => {
     await openWith({ checked: false, reportText: "" });
     const dialog = await screen.findByRole("dialog", { name: "setup" });
-    expect(await within(dialog).findByText("the answer is not JSON")).toBeInTheDocument();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("the answer is not JSON");
   });
 
   it("does not write the marker when a required check failed", async () => {
@@ -1390,7 +1390,7 @@ describe("the setup dialog", () => {
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     fireEvent.click(within(dialog).getByRole("button", { name: "Set up the quality gate" }));
     const gate = await within(dialog).findByRole("region", { name: "Quality gate" });
-    expect(await within(gate).findByText("/home/me/proj is in no git checkout")).toBeInTheDocument();
+    expect(await within(gate).findByRole("alert")).toHaveTextContent("/home/me/proj is in no git checkout");
   });
 
   it("offers no install of an ACP adapter for app runs in herdr", async () => {
@@ -1719,8 +1719,13 @@ describe("the run form", () => {
     act(() => start.focus());
     fireEvent.click(start);
     await within(form).findByText("Starting the run…");
-    // A webview drops the focus of a button that becomes disabled; jsdom keeps it, so the test drops it.
-    act(() => start.blur());
+    // A webview drops the focus of a button that becomes disabled; jsdom keeps it, and does nothing on blur() of a
+    // disabled element, so the test drops it by focusing a button it then takes out of the page.
+    expect(start).toBeDisabled();
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    act(() => elsewhere.focus());
+    elsewhere.remove();
+    expect(document.activeElement).toBe(document.body);
     await act(async () => release());
     const alert = await within(form).findByRole("alert");
     expect(alert).toHaveTextContent("no workflow nope");

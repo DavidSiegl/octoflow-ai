@@ -101,7 +101,8 @@ function ThemeChoice() {
           </label>
         ))}
       </fieldset>
-      {problem && <Failure>{problem}</Failure>}
+      {/* Keyed by the theme picked, so that a pick that fails as the one before did is a new alert, said again. */}
+      {problem && <Failure key={theme}>{problem}</Failure>}
     </>
   );
 }

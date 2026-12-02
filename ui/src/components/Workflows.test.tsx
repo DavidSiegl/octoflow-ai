@@ -538,6 +538,7 @@ describe("the workflows dialog", () => {
     await openWorkflows({ problem: ({ definition }) => (definition.description === "Bad." ? "the description is bad" : null) });
     fireEvent.click(within(entry(screen.getByRole("dialog", { name: "workflows" }), "tdd")).getByRole("button", { name: "Edit…" }));
     const form = await editor();
+    expect(within(form).getByRole("status")).toBeEmptyDOMElement();
     type(form, "Description", "Bad.");
     await within(form).findByText("the description is bad");
     // Checked as the user types, so said when the reader pauses, not at once.

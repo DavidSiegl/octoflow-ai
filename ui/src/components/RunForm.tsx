@@ -2,8 +2,8 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { type Api, DEFAULT_PERMISSION_MODE, DEFAULT_WORKFLOW, type OfferedRole, type OfferedWorkflow, type Project, type RunOptions } from "../api";
 import { useUnsaved } from "../unsaved";
 import { Dialog } from "./Dialog";
-import { type Opening, WorkflowEditor } from "./WorkflowEditor";
 import { Failure } from "./Failure";
+import { type Opening, WorkflowEditor } from "./WorkflowEditor";
 
 interface Props {
   api: Api;
