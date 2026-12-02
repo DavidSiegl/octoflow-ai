@@ -11,6 +11,7 @@ import {
 } from "../api";
 import { useUnsaved } from "../unsaved";
 import { Dialog } from "./Dialog";
+import { Failure } from "./Failure";
 
 /** How long after the last change the editor asks the server to check the definition, in milliseconds. */
 export const CHECK_DELAY_MS = 300;
@@ -565,14 +566,14 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
           )}
         </fieldset>
         {!readOnly && problem !== null && (
-          <div className="problem">
+          <div className="problem" role="status">
             <pre>{problem}</pre>
             {checkAgainButton}
           </div>
         )}
         {saving && <p className="loading">Saving…</p>}
         {failure && (
-          <div className="problem">
+          <Failure>
             <pre>{failure.message}</pre>
             {failure.file === "changed" && opened.file && (
               <button type="button" onClick={() => setAsking("reload")}>
@@ -584,7 +585,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
                 Save as a new file
               </button>
             )}
-          </div>
+          </Failure>
         )}
         <footer>
           {/* Focused when no field can be: the workflow is built in. */}

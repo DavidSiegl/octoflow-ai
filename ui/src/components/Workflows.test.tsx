@@ -220,7 +220,7 @@ describe("the workflows dialog", () => {
   it("shows a new workflow's name that is taken, with no Reload", async () => {
     const form = await newMine({ save: { status: 409, body: { error: "workflow mine exists already" } } });
     fireEvent.click(within(form).getByRole("button", { name: "Save" }));
-    expect(await within(form).findByText("workflow mine exists already")).toBeInTheDocument();
+    expect(await within(form).findByRole("alert")).toHaveTextContent("workflow mine exists already");
     expect(within(form).queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
   });
 
@@ -487,7 +487,7 @@ describe("the workflows dialog", () => {
     const dialog = await openWorkflows(edit);
     fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
-    expect(await within(dialog).findByText("tdd.toml changed since it was read")).toBeInTheDocument();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("tdd.toml changed since it was read");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "New…" }));
     const form = await editor();
@@ -540,6 +540,9 @@ describe("the workflows dialog", () => {
     const form = await editor();
     type(form, "Description", "Bad.");
     await within(form).findByText("the description is bad");
+    // Checked as the user types, so said when the reader pauses, not at once.
+    expect(within(form).getByRole("status")).toHaveTextContent("the description is bad");
+    expect(within(form).queryByRole("alert")).not.toBeInTheDocument();
     fireEvent.click(within(form).getByRole("button", { name: "Close" }));
     const ask = screen.getByRole("dialog", { name: "unsaved changes" });
     expect(within(ask).getByText("It cannot be saved:")).toBeInTheDocument();

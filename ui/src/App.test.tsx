@@ -1358,7 +1358,7 @@ describe("the setup dialog", () => {
     const dialog = await screen.findByRole("dialog", { name: "setup" });
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    expect(await within(dialog).findByText(/Could not record that setup was checked: cannot write \/cfg\/setup-checked/)).toBeInTheDocument();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/Could not record that setup was checked: cannot write \/cfg\/setup-checked/);
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -1708,6 +1708,23 @@ describe("the run form", () => {
     await act(async () => release());
     expect(await within(form).findByText("no workflow nope")).toBeInTheDocument();
     expect(reachable(projectTab("proj"))).toBe(false);
+  });
+
+  it("announces why a start failed, and leaves the focus at the message once the disabled Start lost it", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { form } = await openForm({ held, runStatus: 422, runBody: { error: "no workflow nope", run: RUN } });
+    typeTask(form, "Add a rate limiter");
+    const start = within(form).getByRole("button", { name: "Start" });
+    act(() => start.focus());
+    fireEvent.click(start);
+    await within(form).findByText("Starting the run…");
+    // A webview drops the focus of a button that becomes disabled; jsdom keeps it, so the test drops it.
+    act(() => start.blur());
+    await act(async () => release());
+    const alert = await within(form).findByRole("alert");
+    expect(alert).toHaveTextContent("no workflow nope");
+    expect(alert).toHaveFocus();
   });
 
   it("says a run is not listed yet, and opens it once it is", async () => {

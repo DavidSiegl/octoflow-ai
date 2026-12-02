@@ -3,6 +3,7 @@ import { type Api, DEFAULT_PERMISSION_MODE, DEFAULT_WORKFLOW, type OfferedRole, 
 import { useUnsaved } from "../unsaved";
 import { Dialog } from "./Dialog";
 import { type Opening, WorkflowEditor } from "./WorkflowEditor";
+import { Failure } from "./Failure";
 
 interface Props {
   api: Api;
@@ -294,7 +295,11 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
             )}
           </fieldset>
           {starting && <p className="loading">Starting the run…</p>}
-          {problem !== null && <pre className="problem">{problem}</pre>}
+          {problem !== null && (
+            <Failure>
+              <pre>{problem}</pre>
+            </Failure>
+          )}
           <footer>
             <button type="button" onClick={cancel} disabled={starting || editing !== null}>
               Cancel

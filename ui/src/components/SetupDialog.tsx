@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AdapterInstall, Api, GateFile, Project, SetupCheck, SetupReport } from "../api";
 import { Dialog } from "./Dialog";
+import { Failure } from "./Failure";
 
 interface Props {
   api: Api;
@@ -163,7 +164,7 @@ export function SetupDialog({ api, project, onClose }: Props) {
   return (
     <Dialog label="setup" title="Setup" project={project} className="setup" onEscape={marking ? undefined : close}>
       {outcome === null && <p className="loading">Checking…</p>}
-      {outcome && "error" in outcome && <p className="problem">{outcome.error}</p>}
+      {outcome && "error" in outcome && <Failure>{outcome.error}</Failure>}
       {outcome &&
         "report" in outcome &&
         LEVELS.map(({ level, heading }) => (
@@ -173,7 +174,7 @@ export function SetupDialog({ api, project, onClose }: Props) {
       {adapters.map((a) => (
         <AdapterInstallation key={a.agent} adapter={a} busy={busy(a)} />
       ))}
-      {markError !== null && <p className="problem">Could not record that setup was checked: {markError}</p>}
+      {markError !== null && <Failure>Could not record that setup was checked: {markError}</Failure>}
       <footer>
         <button type="button" onClick={() => setRound((r) => r + 1)} disabled={outcome === null || marking}>
           Check again
@@ -229,7 +230,7 @@ function GateSetup({ outcome }: { outcome: GateOutcome }) {
     <section aria-label="Quality gate">
       <h3>Quality gate</h3>
       {outcome === null && <p className="loading">Setting up…</p>}
-      {outcome && "error" in outcome && <p className="problem">{outcome.error}</p>}
+      {outcome && "error" in outcome && <Failure>{outcome.error}</Failure>}
       {outcome && "files" in outcome && (
         <>
           <ul className="checks">

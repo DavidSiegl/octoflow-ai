@@ -84,7 +84,7 @@ describe("the open project dialog's Choose…", () => {
     openForm("/p");
     fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
 
-    expect(await screen.findByText("Could not show the folder dialog: dialog.open not allowed")).toHaveClass("problem");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not show the folder dialog: dialog.open not allowed");
     expectDialogAt("/p");
     fireEvent.change(screen.getByLabelText("Project folder"), { target: { value: "/q" } });
     expect(screen.getByRole("button", { name: "Open" })).toBeEnabled();
