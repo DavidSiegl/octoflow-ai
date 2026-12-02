@@ -39,7 +39,7 @@ export function Conversation({ api, project, record, role }: Props) {
   const { start, events, answerable, problem, refresh } = useConversation(api, project, record, role);
   const [sendProblem, setSendProblem] = useState<string | null>(null);
   // The permission requests, by their journal number (unique within the journal), answered from here and not refused:
-  // their buttons stay disabled until the journal's `answered` replaces them, so that one request gets one answer.
+  // their buttons stay disabled until the journal ends it (permissionEnds), so that one request gets one answer.
   const [answering, setAnswering] = useState<ReadonlySet<number>>(new Set());
   // The message being typed to the agent, not yet sent, and the session it was typed in, by its start: kept here, so
   // that it outlives the box, which shows only while the run waits and is answerable. A new session starts empty.
@@ -49,12 +49,7 @@ export function Conversation({ api, project, record, role }: Props) {
   const [sending, setSending] = useState(false);
   const list = useFollowEnd<HTMLOListElement>(events, start);
 
-  const answers = new Map<number, { option: string; by: string }>();
-  for (const e of events) {
-    if (e.kind === "answered") {
-      answers.set(e.request, { option: e.option, by: e.by });
-    }
-  }
+  const ends = permissionEnds(events);
   const waiting = pendingWait(events);
   const shown = items(events);
   const settle = (sent: Promise<void>) =>
@@ -91,14 +86,14 @@ export function Conversation({ api, project, record, role }: Props) {
       )}
       {/* Mounted, empty, while the agent asks nothing, so that a screen reader announces what it asks as it comes. */}
       <p className="visually-hidden" role="status">
-        {askedOfYou(shown, answers, waiting, answerable)}
+        {askedOfYou(shown, ends, waiting, answerable)}
       </p>
       <ol ref={list} aria-label={`what the ${role} agent did`}>
         {shown.map((item) => (
           <li key={item.key} className={`item ${item.kind}`}>
             <ItemView
               item={item}
-              answer={item.kind === "permission" ? answers.get(item.request) : undefined}
+              end={item.kind === "permission" ? ends.get(item.request) : undefined}
               answerable={answerable && !(item.kind === "permission" && answering.has(item.request))}
               onAnswer={(request, option) => {
                 setAnswering((before) => new Set(before).add(request));
@@ -127,16 +122,16 @@ export function Conversation({ api, project, record, role }: Props) {
   );
 }
 
-/** One item of the conversation. answer is a permission's, once answered; answerable is whether its options can be
- * clicked. */
+/** One item of the conversation. end is a permission's, once it ended (see permissionEnds); answerable is whether its
+ * options can be clicked while it is open. */
 function ItemView({
   item,
-  answer,
+  end,
   answerable,
   onAnswer,
 }: {
   item: Item;
-  answer: { option: string; by: string } | undefined;
+  end: PermissionEnd | undefined;
   answerable: boolean;
   onAnswer: (request: number, option: string) => void;
 }) {
@@ -166,16 +161,13 @@ function ItemView({
     case "tool":
       return <ToolCall call={item.call} />;
     case "permission": {
-      const chosen = answer && item.options.find((o) => o.optionId === answer.option);
       return (
         <div className="permission" role="group" aria-label={`permission ${item.request}`}>
           <p>
             The agent asks to run <strong>{item.call?.title ?? "a tool"}</strong>
           </p>
-          {answer ? (
-            <p className="answered">
-              {answer.by === "stop" ? "Cancelled when the run stopped" : `Answered: ${chosen?.name ?? answer.option}`}
-            </p>
+          {end ? (
+            <p className="answered">{endedLine(end, item.options)}</p>
           ) : (
             <div className="options">
               {item.options.map((o) => (
@@ -205,12 +197,25 @@ function exitedLine(error: string | null): string {
   return error ? `The agent failed: ${error}` : "The agent exited";
 }
 
-/** What the conversation, its items shown and its permissions' answers by request, asks of the human now, for a
- * screen reader: while answerable, the last permission request not answered, else what the message box says while the
- * agent waits on a message (waiting, pendingWait's why); else the agent's exit, when that is the last item; else "". */
-function askedOfYou(shown: Item[], answers: Map<number, unknown>, waiting: string | null, answerable: boolean): string {
+/** The line telling how a permission whose options were options ended. */
+function endedLine(end: PermissionEnd, options: AcpPermissionOption[]): string {
+  switch (end.by) {
+    case "exit":
+      return "Not answered: the agent exited";
+    case "stop":
+      return "Cancelled when the run stopped";
+    case "human":
+      return `Answered: ${options.find((o) => o.optionId === end.option)?.name ?? end.option}`;
+  }
+}
+
+/** What the conversation, its items shown and its permissions' ends by request (permissionEnds), asks of the human
+ * now, for a screen reader: while answerable, the last permission request still open, else what the message box says
+ * while the agent waits on a message (waiting, pendingWait's why); else the agent's exit, when that is the last item;
+ * else "". */
+function askedOfYou(shown: Item[], ends: Map<number, PermissionEnd>, waiting: string | null, answerable: boolean): string {
   if (answerable) {
-    const asking = shown.filter((item) => item.kind === "permission" && !answers.has(item.request)).at(-1);
+    const asking = shown.filter((item) => item.kind === "permission" && !ends.has(item.request)).at(-1);
     if (asking?.kind === "permission") {
       return `The agent asks to run ${asking.call?.title ?? "a tool"}.`;
     }
@@ -352,6 +357,33 @@ function chunkKind(sessionUpdate: string): "text" | "thought" | "prompt" | null 
 /** call without its undefined and null fields: what a tool_call_update changes. */
 function defined(call: AcpToolCall): Partial<AcpToolCall> {
   return Object.fromEntries(Object.entries(call).filter(([, v]) => v !== undefined && v !== null));
+}
+
+/** How a permission request ended: answered by the human with option, or cancelled by a stop (the journal's
+ * `answered`, its by and option); or closed unanswered as the agent it was asked by is gone ("exit": an `exited`, or a
+ * new `session`). */
+type PermissionEnd = { by: "human" | "stop"; option: string } | { by: "exit" };
+
+/** How each permission request of the session's events has ended, by its request; a request with no entry is open,
+ * and can be answered. A request ends at the first `answered` of it, or, unanswered, at the next `exited` or `session`
+ * line. The server tells a run record's open permissions the same way (`asks` in engine/src/acp/journal.rs): the two
+ * must agree. */
+function permissionEnds(events: AgentEvent[]): Map<number, PermissionEnd> {
+  const ends = new Map<number, PermissionEnd>();
+  const open = new Set<number>();
+  for (const e of events) {
+    if (e.kind === "permission") {
+      open.add(e.request);
+    } else if (e.kind === "answered" && open.delete(e.request)) {
+      ends.set(e.request, { by: e.by, option: e.option });
+    } else if (e.kind === "exited" || e.kind === "session") {
+      for (const request of open) {
+        ends.set(request, { by: "exit" });
+      }
+      open.clear();
+    }
+  }
+  return ends;
 }
 
 /** Why the run waits on the human's message to the agent, from the session's events: the last `waiting` that no
