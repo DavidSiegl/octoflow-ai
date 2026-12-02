@@ -77,14 +77,14 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
   const setView = (key: string, view: RunView) => changeTab(key, (state) => ({ ...state, view }));
   // The asks of the open tabs, oldest run first.
   const asks: PlacedAsk[] = tabs
-    .flatMap((tab) =>
-      stateOf(tab.key).asks.map((ask) => {
-        const { view } = stateOf(tab.key);
+    .flatMap((tab) => {
+      const { asks: asked, view } = stateOf(tab.key);
+      return asked.map((ask) => {
         const detail = tab.key === active?.key && view.run === ask.record.id && view.tab === "agents";
         const inView = detail && shownAgent(ask.record, view.agent)?.role === ask.role;
         return { ask, project: tab.project, tab: tab.key, inView };
-      }),
-    )
+      });
+    })
     .sort((a, b) => a.ask.record.id.localeCompare(b.ask.record.id));
   useAskNotices(asks, appWindow);
   const [opening, setOpening] = useState(false);
