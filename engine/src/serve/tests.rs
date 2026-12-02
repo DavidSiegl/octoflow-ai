@@ -2871,8 +2871,9 @@ fn an_agent_without_a_journal_is_404_and_a_journal_of_another_version_409() {
 
 /// Listen on a socket in /tmp, recorded in dir as a run's orchestrator records its own, and answer each connection's
 /// hello, then its one command with replies' answer to it: what a run over ACP does for serve. Returns the commands
-/// it was sent. The socket is in /tmp, not dir, whose path may be too long for a socket address (as on Jenkins); it is
-/// left there for the system's cleaning of /tmp.
+/// it was sent, each recorded there before its reply is written, so a caller that has the reply finds the command.
+/// The socket is in /tmp, not dir, whose path may be too long for a socket address (as on Jenkins); it is left there
+/// for the system's cleaning of /tmp.
 fn run_socket(dir: &str, replies: fn(&Value) -> Value) -> Arc<Mutex<Vec<Value>>> {
     use std::io::Write;
     use std::os::unix::net::UnixListener;
@@ -2890,8 +2891,9 @@ fn run_socket(dir: &str, replies: fn(&Value) -> Value) -> Arc<Mutex<Vec<Value>>>
             writeln!(out, "{}", json!({"hello": {"protocol": acp::PROTOCOL, "engine": "0", "run": "r"}})).unwrap();
             let Some(Ok(line)) = lines.next() else { continue };
             let command: Value = serde_json::from_str(&line).unwrap();
-            writeln!(out, "{}", replies(&command)).unwrap();
+            let reply = replies(&command);
             seen.lock().unwrap().push(command);
+            writeln!(out, "{reply}").unwrap();
         }
     });
     sent
