@@ -297,6 +297,28 @@ describe("the conversation of an agent over ACP", () => {
     expect(screen.getByLabelText("Message to the spec agent")).toHaveValue("");
   });
 
+  it("reads its events again only when they change, not at each keystroke in the message box", async () => {
+    const events = session("interview");
+    // How often the conversation has looked at an event since the count was last reset: each derivation of what it
+    // shows walks every event.
+    let looks = 0;
+    const watched = events.map((e) => {
+      const { kind, ...rest } = e;
+      return Object.defineProperty(rest, "kind", { enumerable: true, get: () => (looks++, kind) }) as AgentEvent;
+    });
+    const { api } = fakeApi([{ session_start: 1, events: watched, answerable: true }]);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    expect(looks).toBeGreaterThan(0);
+
+    looks = 0;
+    fireEvent.change(box, { target: { value: "p" } });
+    fireEvent.change(box, { target: { value: "pe" } });
+
+    expect(box).toHaveValue("pe");
+    expect(looks).toBe(0);
+  });
+
   it("reads on from the last event held, and starts over when a new session starts", async () => {
     vi.useFakeTimers();
     const resumed = [
