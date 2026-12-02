@@ -77,6 +77,9 @@ export function CloseGuard({
   useEffect(() => {
     props.current = { api, projects, unsaved };
   });
+  // True while the stopping step's stops are sent and not all answered: a close that fails meanwhile leaves them
+  // under way, to be acted on as they end.
+  const stopPending = useRef(false);
   const moveTo = useCallback((next: Closing | null) => {
     closingNow.current = next;
     setClosing(next);
@@ -123,7 +126,8 @@ export function CloseGuard({
     appWindow.destroy().catch((error: Error) => {
       const problem = `Could not close the window: ${error.message}`;
       const now = closingNow.current;
-      moveTo(now?.step === "stopping" ? { ...now, problem } : { step: "failed", failed: problem });
+      const stopGoesOn = stopPending.current && now?.step === "stopping";
+      moveTo(stopGoesOn ? { ...now, problem } : { step: "failed", failed: problem });
     });
   }, [appWindow, moveTo]);
 
@@ -176,6 +180,7 @@ export function CloseGuard({
       return;
     }
     let current = true;
+    stopPending.current = true;
     const stops = stopping.map(({ project, runs }) =>
       api.stopRuns(project).then(
         (outcomes) => ({ project, runs: outcomes.filter((r) => r.error !== null) }),
@@ -186,6 +191,7 @@ export function CloseGuard({
       if (!current) {
         return;
       }
+      stopPending.current = false;
       const failed = unstopped.filter((listed) => listed.runs.length > 0);
       if (failed.length === 0) {
         close();
@@ -195,6 +201,7 @@ export function CloseGuard({
     });
     return () => {
       current = false;
+      stopPending.current = false;
     };
   }, [stopping, api, close, moveTo]);
 

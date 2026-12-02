@@ -367,6 +367,20 @@ describe("closing the app", () => {
     expect(within(dialog).getByRole("button", { name: "Stay open" })).toHaveFocus();
   });
 
+  it("shows why the window could not be closed once every run stopped, and stays open as asked", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }] };
+    const win = await openApp(stop);
+    win.destroyError = "the window is gone";
+    await close(win);
+    fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+    const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
+    await within(dialog).findByText("Could not close the window: the window is gone");
+    expect(dialog).not.toHaveTextContent("Stopping 1 run");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stay open" }));
+    expect(screen.queryByRole("dialog", { name: "stopping runs" })).not.toBeInTheDocument();
+    expect(stop.stops).toBe(1);
+  });
+
   it("shows a run that did not stop, and stays open or closes anyway as asked", async () => {
     const stop: FakeStop = {
       running: [{ run: RUN, error: null }, { run: OTHER, error: null }],
