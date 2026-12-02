@@ -1291,16 +1291,47 @@ describe("the setup dialog", () => {
     expect(setupCalls(fetch)).toHaveLength(0);
   });
 
-  it("does not open by itself once every tab was closed before the server answered, nor when a project opens later", async () => {
+  // The server's answer to GET /setup/checked, held until settled, and given time to reach App.
+  async function heldCheck() {
     let answer = () => {};
-    const fetch = await openWith({ checked: false, checkedHeld: new Promise((resolve) => (answer = resolve)), report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
+    const setup: FakeSetup = { checked: false, checkedHeld: new Promise((resolve) => (answer = resolve)), report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } };
+    const fetch = await openWith(setup);
     await waitFor(() => expect(fetch.mock.calls.some(([url]) => new URL(url as string).pathname === "/setup/checked")).toBe(true));
+    const settle = () => act(async () => {
+      answer();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    return { fetch, settle };
+  }
+
+  it("does not open by itself once the start's tab was closed before the server answered, nor when a project opens later", async () => {
+    const { fetch, settle } = await heldCheck();
     fireEvent.click(screen.getByRole("button", { name: "Close /home/me/proj" }));
-    await act(async () => answer());
+    await settle();
     await openProject("~/proj");
     expect(projectTab("proj")).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument();
     expect(setupCalls(fetch)).toHaveLength(0);
+  });
+
+  it("does not open by itself over a project opened again after the start's tab closed, before the server answered", async () => {
+    const { fetch, settle } = await heldCheck();
+    fireEvent.click(screen.getByRole("button", { name: "Close /home/me/proj" }));
+    await openProject("~/proj");
+    await settle();
+    expect(projectTab("proj")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument();
+    expect(setupCalls(fetch)).toHaveLength(0);
+  });
+
+  it("closes with the tab it checks, and does not open again when a project opens", async () => {
+    await openWith({ checked: true, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
+    fireEvent.click(screen.getByRole("button", { name: "Check setup…" }));
+    await screen.findByRole("dialog", { name: "setup" });
+    fireEvent.click(screen.getByRole("button", { name: "Close /home/me/proj" }));
+    expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument();
+    await openProject("~/proj");
+    expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument();
   });
 
   it("opens from Check setup…, among the project's actions, for the open project", async () => {
