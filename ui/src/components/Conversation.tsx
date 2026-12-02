@@ -361,13 +361,14 @@ function defined(call: AcpToolCall): Partial<AcpToolCall> {
 
 /** How a permission request ended: answered by the human with option, or cancelled by a stop (the journal's
  * `answered`, its by and option); or closed unanswered as the agent it was asked by is gone ("exit": an `exited`, or a
- * new `session`). */
+ * new `session`). An `answered` journaled after the exit, as a later stop's can be, does not change "exit". */
 type PermissionEnd = { by: "human" | "stop"; option: string } | { by: "exit" };
 
-/** How each permission request of the session's events has ended, by its request; a request with no entry is open,
- * and can be answered. A request ends at the first `answered` of it, or, unanswered, at the next `exited` or `session`
- * line. The server tells a run record's open permissions the same way (`asks` in engine/src/acp/journal.rs): the two
- * must agree. */
+/** How each permission request of events has ended, by its request; a request with no entry is open, and can be
+ * answered. A request ends at the first `answered` of it, or, unanswered, at the next `exited` or `session` line. The
+ * server tells a run record's open permissions the same way (`asks` in engine/src/acp/journal.rs): the two must agree.
+ * A conversation's events are one session's, so a `session` line ends nothing there; it is honoured anyway so that the
+ * rule stays `asks`'s whatever events hold. */
 function permissionEnds(events: AgentEvent[]): Map<number, PermissionEnd> {
   const ends = new Map<number, PermissionEnd>();
   const open = new Set<number>();
