@@ -497,12 +497,15 @@ describe("the workflows dialog", () => {
     await waitFor(() => expect(within(dialog).queryByText("cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied")).not.toBeInTheDocument());
   });
 
-  it("clears a failed delete's reason once a later delete is confirmed", async () => {
+  it("keeps the list through a failed delete that is not of a stale list, and clears its reason once a later delete is confirmed", async () => {
     const edit: FakeEdit = { remove: { status: 500, body: { error: "cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied" } } };
     const dialog = await openWorkflows(edit);
     fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
     expect(await within(dialog).findByText("cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied")).toBeInTheDocument();
+    // A failure that is not of a stale list leaves the list as it was read.
+    expect(within(dialog).queryAllByText("Reading…")).toEqual([]);
+    expect(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" })).toBeInTheDocument();
 
     edit.remove = undefined;
     fireEvent.click(within(entry(dialog, "broken")).getByRole("button", { name: "Delete…" }));
@@ -519,7 +522,7 @@ describe("the workflows dialog", () => {
     fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
     expect(await within(dialog).findByText(/changed since it was read/)).toHaveTextContent(
-      "/cfg/workflows/tdd.toml changed since it was read The list was read again, with the file as it is now.",
+      "/cfg/workflows/tdd.toml changed since it was read The workflows are read again, to show the file as it is now.",
     );
 
     edit.remove = undefined;
@@ -528,7 +531,6 @@ describe("the workflows dialog", () => {
     await waitFor(() => expect(posts(edit, "/workflow/delete").at(-1)).toEqual({ name: "tdd", base: "new text" }));
   });
 
-  // 410 when the file went after the server found it, 404 when before.
   it.each([410, 404])("reads the list again after a delete refused because the file was removed (%i), which drops it", async (status) => {
     const workflows = workflowAnswers();
     const edit: FakeEdit = { workflows, remove: { status, body: { error: "/cfg/workflows/tdd.toml was removed since it was read" } } };
@@ -539,7 +541,7 @@ describe("the workflows dialog", () => {
     fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
     expect(await within(dialog).findByText(/was removed since it was read/)).toHaveTextContent(
-      "/cfg/workflows/tdd.toml was removed since it was read The list was read again, without it.",
+      "/cfg/workflows/tdd.toml was removed since it was read The workflows are read again, to drop it.",
     );
     await waitFor(() => expect(within(dialog).queryByRole("listitem", { name: "workflow tdd" })).not.toBeInTheDocument());
     expect(entry(dialog, "default")).toBeInTheDocument();

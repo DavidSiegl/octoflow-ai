@@ -75,15 +75,15 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
       },
       (error: Error) => {
         settled();
-        // A delete refused because the list is stale, the file having changed (409) or gone (410, or 404 when it
-        // went before the server looked), would be refused again from the same list: it is read again.
+        // A delete refused because the list is stale (deleteWorkflow's 409, 410 and 404) would be refused again from
+        // the same list, so it is read again.
         const status = error instanceof HttpError ? error.status : null;
-        // How the list read again shows the file, or null for a failure the list being read again would not change.
-        const relisted = status === 409 ? "with the file as it is now" : status === 404 || status === 410 ? "without it" : null;
+        // What reading the list again is for, or null for a failure it would not change.
+        const relisted = status === 409 ? "to show the file as it is now" : status === 404 || status === 410 ? "to drop it" : null;
         if (relisted === null) {
           setFailure(error.message);
         } else {
-          setFailure(`${error.message}\nThe list was read again, ${relisted}.`);
+          setFailure(`${error.message}\nThe workflows are read again, ${relisted}.`);
           reread();
         }
       },
