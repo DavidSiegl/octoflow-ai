@@ -214,6 +214,14 @@ export function focusRunButton(run: string): void {
   runButton(run)?.focus();
 }
 
+/** Focus the tab of the agent chosen in the run detail the active project's tab shows, while it shows one with agents;
+ * else leave the focus be. */
+export function focusChosenAgent(): void {
+  document
+    .querySelector<HTMLElement>('.projects > [role="tabpanel"]:not([hidden]) section.agents [role="tab"][aria-selected="true"]')
+    ?.focus();
+}
+
 /** The button that opens run in the overview's list (RunsOverview's, marked data-opens-run); null while the list is
  * not drawn or does not show the run. */
 export function runButton(run: string): HTMLButtonElement | null {
