@@ -502,8 +502,8 @@ impl Sidecar {
     }
 
     /// Stop the sidecar and wait for it: SIGTERM, so that serve asks the commands it runs to stop (SIDECAR_STOP), then
-    /// SIGKILL when it is still running SIDECAR_STOP later; nothing when it is not running. Says on the app's standard error when it had
-    /// to kill it.
+    /// SIGKILL when it is still running SIDECAR_STOP later; nothing when it is not running. Says on the app's standard
+    /// error when it had to kill it.
     fn stop(&self) {
         let mut child = self.child.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(mut child) = child.take() else { return };
