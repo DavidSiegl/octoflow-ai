@@ -192,7 +192,7 @@ describe("the open project dialog", () => {
     await waitFor(() => expect(onOpen).toHaveBeenLastCalledWith({ cwd: "~" }));
   });
 
-  it("refuses a relative folder, saying why, and opens nothing", () => {
+  it("refuses a relative folder, saying why until the field changes, and opens nothing", () => {
     homeDir.mockClear();
     const onOpen = vi.fn();
     const form = openForm("/p", onOpen);
@@ -200,11 +200,12 @@ describe("the open project dialog", () => {
       fireEvent.change(within(form).getByLabelText("Project folder"), { target: { value: typed } });
       fireEvent.click(within(form).getByRole("button", { name: "Open" }));
 
-      expect(within(form).getByRole("alert")).toHaveTextContent(/^Give the folder's path from \/ or ~/);
+      expect(within(form).getByRole("alert")).toHaveTextContent(/^Give the folder's path from \/ or ~\//);
       expect(onOpen).not.toHaveBeenCalled();
       expect(homeDir).not.toHaveBeenCalled();
     }
     fireEvent.change(within(form).getByLabelText("Project folder"), { target: { value: "/q" } });
+    expect(within(form).queryByRole("alert")).not.toBeInTheDocument();
     fireEvent.click(within(form).getByRole("button", { name: "Open" }));
     expect(onOpen).toHaveBeenCalledWith({ cwd: "/q" });
   });

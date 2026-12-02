@@ -44,7 +44,7 @@ async function withHome(cwd: string): Promise<string> {
  * popover, and the macOS web view has it only from Safari 17. */
 export function OpenProjectDialog({ near, onOpen, onClose }: Props) {
   const [cwd, setCwd] = useState("");
-  // What the form says went wrong with the last Open or Choose…; null when nothing has.
+  // What the form says went wrong with the last Open or Choose…; null when nothing has, or the field has changed since.
   const [problem, setProblem] = useState<string | null>(null);
   // What the form waits for before it opens a project: "pick" while the folder dialog is open, "home" while a typed
   // folder's `~` waits for the home directory, null when it waits for nothing. On Linux the folder dialog is not modal
@@ -69,7 +69,7 @@ export function OpenProjectDialog({ near, onOpen, onClose }: Props) {
     if (typed.startsWith("/")) {
       onOpen({ cwd: typed });
     } else if (!fromHome(typed)) {
-      setProblem(`Give the folder's path from / or ~: "${typed}" is relative.`);
+      setProblem(`Give the folder's path from / or ~/, not as "${typed}".`);
     } else {
       setWaiting("home");
       withHome(typed)
@@ -109,7 +109,10 @@ export function OpenProjectDialog({ near, onOpen, onClose }: Props) {
       <form className="project-bar" onSubmit={submit}>
         <label>
           Project folder
-          <input value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~/GitHub/myproject" autoFocus />
+          <input value={cwd} onChange={(e) => {
+              setCwd(e.target.value);
+              setProblem(null);
+            }} placeholder="~/GitHub/myproject" autoFocus />
         </label>
         <button type="submit" disabled={!cwd.trim() || waiting !== null}>
           Open

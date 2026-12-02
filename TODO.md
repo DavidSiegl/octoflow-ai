@@ -89,6 +89,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   and the checkout's fallback give absolute folders, so only a `~/x` restored from an older app's
   `orchestrator.project` is spelt otherwise. What would close it: expand `~` in a restored project too, once the
   home directory is known (Tauri gives it asynchronously), merging the duplicates.
+- **A relative folder an older app saved still reopens.** Review 421 (raised, not recorded): OpenProjectDialog now
+  refuses a typed folder that is neither from `/` nor from `~`, but `restore` (`ui/src/projectTabs.ts`) reopens what
+  earlier builds saved in `orchestrator.projects` as spelt, and the engine resolves a relative one against its own
+  working directory, which depends on how the app was started. What would close it: drop or flag a restored project
+  that is relative, saying which, rather than opening it.
 - **Check again leaves the focus on nothing.** Review 374 (F2): `checkAgain` in
   `ui/src/components/WorkflowEditor.tsx` clears the check, so the Check again button pressed unmounts (in the form,
   with the problem line around it) and the focus falls to body; Dialog restores focus only when a dialog closes. What
