@@ -7,8 +7,8 @@ import { CONNECTION, FakeWindow, DEFAULT_DEFINITION, FakeEventSource, OPTIONS, s
 const connect = () => Promise.resolve(CONNECTION);
 
 /** The app with the Workflows dialog open, each entry read; the dialog. */
-async function openWorkflows(edit: FakeEdit = {}): Promise<HTMLElement> {
-  stubServer({}, {}, {}, {}, {}, edit);
+async function openWorkflows(edit: FakeEdit = {}, start: FakeStart = {}): Promise<HTMLElement> {
+  stubServer({}, {}, {}, start, {}, edit);
   render(<App connect={connect} appWindow={new FakeWindow()} />);
   await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
   fireEvent.click(screen.getByRole("button", { name: "Workflows…" }));
@@ -220,7 +220,7 @@ describe("the workflows dialog", () => {
   it("shows a new workflow's name that is taken, with no Reload", async () => {
     const form = await newMine({ save: { status: 409, body: { error: "workflow mine exists already" } } });
     fireEvent.click(within(form).getByRole("button", { name: "Save" }));
-    expect(await within(form).findByText("workflow mine exists already")).toBeInTheDocument();
+    expect(await within(form).findByRole("alert")).toHaveTextContent("workflow mine exists already");
     expect(within(form).queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
   });
 
@@ -483,32 +483,68 @@ describe("the workflows dialog", () => {
   });
 
   it("clears a failed delete's reason once a workflow is saved", async () => {
-    const edit: FakeEdit = { remove: { status: 409, body: { error: "tdd.toml changed since it was read" } } };
+    const edit: FakeEdit = { remove: { status: 500, body: { error: "cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied" } } };
     const dialog = await openWorkflows(edit);
     fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
-    expect(await within(dialog).findByText("tdd.toml changed since it was read")).toBeInTheDocument();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "New…" }));
     const form = await editor();
     type(form, "Name", "mine");
     fireEvent.click(await saveable(form));
 
-    await waitFor(() => expect(within(dialog).queryByText("tdd.toml changed since it was read")).not.toBeInTheDocument());
+    await waitFor(() => expect(within(dialog).queryByText("cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied")).not.toBeInTheDocument());
   });
 
-  it("clears a failed delete's reason once a later delete is confirmed", async () => {
-    const edit: FakeEdit = { remove: { status: 409, body: { error: "tdd.toml changed since it was read" } } };
+  it("keeps the list through a failed delete that is not of a stale list, and clears its reason once a later delete is confirmed", async () => {
+    const edit: FakeEdit = { remove: { status: 500, body: { error: "cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied" } } };
     const dialog = await openWorkflows(edit);
     fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
-    expect(await within(dialog).findByText("tdd.toml changed since it was read")).toBeInTheDocument();
+    expect(await within(dialog).findByText("cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied")).toBeInTheDocument();
+    // A failure that is not of a stale list leaves the list as it was read.
+    expect(within(dialog).queryAllByText("Reading…")).toEqual([]);
+    expect(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" })).toBeInTheDocument();
 
     edit.remove = undefined;
     fireEvent.click(within(entry(dialog, "broken")).getByRole("button", { name: "Delete…" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
-    expect(within(dialog).queryByText("tdd.toml changed since it was read")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied")).not.toBeInTheDocument();
     await waitFor(() => expect(posts(edit, "/workflow/delete")).toHaveLength(2));
+  });
+
+  it("reads the list again after a delete refused because the file changed, and Delete… then sends its new text", async () => {
+    const workflows = workflowAnswers();
+    const edit: FakeEdit = { workflows, remove: { status: 409, body: { error: "/cfg/workflows/tdd.toml changed since it was read" } } };
+    const dialog = await openWorkflows(edit);
+    changeAnswer(workflows, "tdd", { text: "new text" });
+    fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
+    expect(await within(dialog).findByText(/changed since it was read/)).toHaveTextContent(
+      "/cfg/workflows/tdd.toml changed since it was read The workflows are read again, to show the file as it is now.",
+    );
+
+    edit.remove = undefined;
+    fireEvent.click(await within(entry(dialog, "tdd")).findByRole("button", { name: "Delete…" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(posts(edit, "/workflow/delete").at(-1)).toEqual({ name: "tdd", base: "new text" }));
+  });
+
+  it.each([410, 404])("reads the list again after a delete refused because the file was removed (%i), which drops it", async (status) => {
+    const workflows = workflowAnswers();
+    const edit: FakeEdit = { workflows, remove: { status, body: { error: "/cfg/workflows/tdd.toml was removed since it was read" } } };
+    const start: FakeStart = {};
+    const dialog = await openWorkflows(edit, start);
+    start.options = { ...OPTIONS, workflows: OPTIONS.workflows.filter(({ name }) => name !== "tdd") };
+    delete workflows.tdd;
+    fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
+    expect(await within(dialog).findByText(/was removed since it was read/)).toHaveTextContent(
+      "/cfg/workflows/tdd.toml was removed since it was read The workflows are read again, to drop it.",
+    );
+    await waitFor(() => expect(within(dialog).queryByRole("listitem", { name: "workflow tdd" })).not.toBeInTheDocument());
+    expect(entry(dialog, "default")).toBeInTheDocument();
   });
 
   it("deletes nothing when the confirmation is cancelled", async () => {
@@ -538,8 +574,12 @@ describe("the workflows dialog", () => {
     await openWorkflows({ problem: ({ definition }) => (definition.description === "Bad." ? "the description is bad" : null) });
     fireEvent.click(within(entry(screen.getByRole("dialog", { name: "workflows" }), "tdd")).getByRole("button", { name: "Edit…" }));
     const form = await editor();
+    expect(within(form).getByRole("status")).toBeEmptyDOMElement();
     type(form, "Description", "Bad.");
     await within(form).findByText("the description is bad");
+    // Checked as the user types, so said when the reader pauses, not at once.
+    expect(within(form).getByRole("status")).toHaveTextContent("the description is bad");
+    expect(within(form).queryByRole("alert")).not.toBeInTheDocument();
     fireEvent.click(within(form).getByRole("button", { name: "Close" }));
     const ask = screen.getByRole("dialog", { name: "unsaved changes" });
     expect(within(ask).getByText("It cannot be saved:")).toBeInTheDocument();

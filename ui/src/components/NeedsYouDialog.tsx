@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { type Api, HttpError } from "../api";
 import { useTypingFocus } from "../hooks";
 import { placedId, type PlacedAsk } from "../runs";
@@ -9,12 +9,14 @@ interface Props {
   api: Api;
   /** What the open projects' runs ask of the user now, oldest first. */
   asks: PlacedAsk[];
-  /** Called with an ask whose Open run is clicked: show its run's detail with its agent's tab chosen. */
+  /** Called with an ask whose Open run is clicked: show its run's detail with its agent's tab chosen. The dialog has
+   * already closed itself when it is called, so a render the caller forces then (flushSync) leaves the window no
+   * longer inert. */
   onOpenRun: (placed: PlacedAsk) => void;
 }
 
-/** How an answer from the dialog went, until its ask leaves the list: under way, taken (said says what was sent, or
- * that another answer came first), or refused for another reason (problem). */
+/** How an answer from the dialog went, until its ask leaves the list: under way, done with (said, a sentence, says
+ * what was sent, or, on a 409, that the agent no longer waits for it), or refused for another reason (problem). */
 type Answer = { state: "sending" } | { state: "taken"; said: string } | { state: "failed"; problem: string };
 
 /** The dialog that asks the user for what a run waits on, over whatever the window shows: one ask of asks at a time,
@@ -24,9 +26,10 @@ type Answer = { state: "sending" } | { state: "taken"; said: string } | { state:
  * It opens for an ask neither it nor the user's view (inView) has shown, unless another dialog is open or the user is
  * typing in a field, and then once neither holds, showing that ask; an ask shown, then, opens it no more while it
  * stands, but stays among the N for when another opens it. An ask in view is left out. While open it shows the same ask until that one leaves asks, then the oldest
- * left, and closes when none is. An ask answered here shows how the answer went until the run's record drops it; an
- * answer that another one beat (409, as from the conversation) shows "Already answered". A message typed here is
- * kept, by ask, while the ask stands. All the dialog holds of an ask goes once it leaves asks, so that a later ask
+ * left, and closes when none is. An ask answered here shows how the answer went until the run's record drops it; a 409
+ * (Api.answerPermission, Api.messageAgent) ends it too, saying the agent no longer waits for it. Once an answer has
+ * ended so, the focus goes to Later, unless the user has put it elsewhere meanwhile, as the options or the message box
+ * that held it are gone. A message typed here is kept, by ask, while the ask stands. All the dialog holds of an ask goes once it leaves asks, so that a later ask
  * with the same id, such as a role's next wait for a message, is a new one. */
 export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   // The asks of asks that have been shown, in the dialog or in view, by placedId: they open it no more.
@@ -38,6 +41,7 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   const [drafts, setDrafts] = useState<ReadonlyMap<string, string>>(new Map());
   const dialogsOpen = useOpenDialogs();
   const typing = useTypingFocus();
+  const later = useRef<HTMLButtonElement>(null);
 
   const listed = asks.filter((placed) => !placed.inView);
   const unseen = listed.filter((placed) => !counted.has(placedId(placed)));
@@ -61,6 +65,16 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   if (shown && placedId(shown) !== current) {
     setCurrent(placedId(shown));
   }
+  const shownTaken = shown !== undefined && answers.get(placedId(shown))?.state === "taken";
+  // Later is mounted before the answer is taken, so its autoFocus, which covers an ask shown already taken, does not
+  // apply when the options or the message box holding the focus unmount. The focus is on <body> then, or already
+  // since sending disabled the option clicked; anywhere else, the user has put it there. A layout effect, so that the
+  // focus moves in the commit that unmounts them, not some time after it.
+  useLayoutEffect(() => {
+    if (shownTaken && document.activeElement === document.body) {
+      later.current?.focus();
+    }
+  }, [shownTaken]);
   if (!shown) {
     return null;
   }
@@ -68,6 +82,8 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   const id = placedId(shown);
   const { ask, project } = shown;
   const answer = answers.get(id);
+  const role = ask.role ?? "";
+  const agent = ask.role ? `The ${ask.role} agent` : "The agent";
   const settle = (to: Answer) => setAnswers((before) => new Map(before).set(id, to));
   // Sends what sending sends, said once taken, and calls taken then.
   const send = (sending: Promise<void>, said: string, taken?: () => void) => {
@@ -80,14 +96,12 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
       (error: Error) =>
         settle(
           error instanceof HttpError && error.status === 409
-            ? { state: "taken", said: "Already answered" }
+            ? { state: "taken", said: `${agent} no longer waits for ${ask.kind === "message" ? "a message" : "this answer"}.` }
             : { state: "failed", problem: error.message },
         ),
     );
   };
   const close = () => setOpen(false);
-  const role = ask.role ?? "";
-  const agent = ask.role ? `The ${ask.role} agent` : "The agent";
   const title = `Run ${ask.record.key} needs you`;
   const sending = answer?.state === "sending";
   const taken = answer?.state === "taken";
@@ -112,7 +126,7 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
                   type="button"
                   disabled={sending}
                   onClick={() =>
-                    send(api.answerPermission(project, ask.record.id, role, ask.request, option.optionId), `Answered: ${option.name}`)
+                    send(api.answerPermission(project, ask.record.id, role, ask.request, option.optionId), `${agent} has your answer: ${option.name}.`)
                   }
                 >
                   {option.name}
@@ -122,27 +136,24 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
           )}
         </div>
       )}
-      {ask.kind === "message" &&
-        (taken ? (
-          <p>{agent}</p>
-        ) : (
-          <MessageBox
-            role={role}
-            why={ask.why}
-            draft={drafts.get(id) ?? ""}
-            sending={sending}
-            autoFocus
-            onDraft={(text) => setDrafts((before) => new Map(before).set(id, text))}
-            onSend={() => {
-              const text = drafts.get(id) ?? "";
-              if (text.trim() && !sending) {
-                send(api.messageAgent(project, ask.record.id, role, text), "Sent", () =>
-                  setDrafts((before) => new Map(before).set(id, "")),
-                );
-              }
-            }}
-          />
-        ))}
+      {ask.kind === "message" && !taken && (
+        <MessageBox
+          role={role}
+          why={ask.why}
+          draft={drafts.get(id) ?? ""}
+          sending={sending}
+          autoFocus
+          onDraft={(text) => setDrafts((before) => new Map(before).set(id, text))}
+          onSend={() => {
+            const text = drafts.get(id) ?? "";
+            if (text.trim() && !sending) {
+              send(api.messageAgent(project, ask.record.id, role, text), `${agent} has your message.`, () =>
+                setDrafts((before) => new Map(before).set(id, "")),
+              );
+            }
+          }}
+        />
+      )}
       {ask.kind === "waiting" && (
         <p>
           {ask.reason === "blocked"
@@ -165,7 +176,7 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
         >
           Open run
         </button>
-        <button type="button" onClick={close} autoFocus={ask.kind !== "message" || taken}>
+        <button ref={later} type="button" onClick={close} autoFocus={ask.kind !== "message" || taken}>
           Later
         </button>
       </footer>

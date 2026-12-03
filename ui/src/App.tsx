@@ -14,7 +14,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { SetupDialog } from "./components/SetupDialog";
 import { Tabs } from "./components/Tabs";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
-import { focusOnShow, focusRunButton, runButton, useAskNotices, useMediaQuery, useRunStream } from "./hooks";
+import { focusChosenAgent, focusOnShow, focusRunButton, runButton, useAskNotices, useMediaQuery, useRunStream } from "./hooks";
 import { useProjectTabs, tabLabel } from "./projectTabs";
 import { type Ask, type PlacedAsk, runAsks, runGroups, runsNewestFirst, shownAgent } from "./runs";
 import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
@@ -88,26 +88,35 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
     .sort((a, b) => a.ask.record.id.localeCompare(b.ask.record.id));
   useAskNotices(asks, appWindow);
   const [opening, setOpening] = useState(false);
-  const [settingUp, setSettingUp] = useState(false);
+  // The tab, by tabKey, whose project the setup dialog checks; null while the dialog is closed. It shows while that
+  // tab is the active one, and closing the tab closes it.
+  const [setupTab, setSetupTab] = useState<string | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [workflowsOpen, setWorkflowsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // On start, with a project, the setup dialog opens by itself, for the active one only, unless the server says it
-  // need not (setupChecked). When the server cannot tell, the dialog stays closed: "Check setup…" still opens it.
-  const [startedWithProject] = useState(active !== null);
+  // On start, with a project, the setup dialog opens by itself for the tab active then, unless the server says it
+  // need not (setupChecked) or that tab is closed before it answers: a project opened later, even the same one again,
+  // was not there at start. When the server cannot tell, the dialog stays closed: "Check setup…" still opens it.
+  // startTab is the tab the answer may open it for; null with no project at start, or once that tab closed.
+  const startTab = useRef(active?.key ?? null);
   useEffect(() => {
-    if (!startedWithProject) {
+    if (startTab.current === null) {
       return;
     }
     let current = true;
     api.setupChecked().then(
-      (checked) => current && !checked && setSettingUp(true),
+      (checked) => {
+        const tab = startTab.current;
+        if (current && !checked && tab !== null) {
+          setSetupTab(tab);
+        }
+      },
       () => {},
     );
     return () => {
       current = false;
     };
-  }, [api, startedWithProject]);
+  }, [api]);
   const open = (project: Project) => {
     setOpening(false);
     projects.open(project);
@@ -158,6 +167,10 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
               onChoose={projects.choose}
               onClose={(key) => {
                 projects.close(key);
+                if (startTab.current === key) {
+                  startTab.current = null;
+                }
+                setSetupTab((tab) => (tab === key ? null : tab));
                 setTabStates((now) => Object.fromEntries(Object.entries(now).filter(([tab]) => tab !== key)));
               }}
               end={
@@ -176,7 +189,7 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
                       onAsks={(asks) => changeTab(key, (state) => (sameAsks(state.asks, asks) ? state : { ...state, asks }))}
                       view={stateOf(key).view}
                       onView={(view) => setView(key, view)}
-                      onCheckSetup={() => setSettingUp(true)}
+                      onCheckSetup={() => setSetupTab(key)}
                     />
                   )
                 );
@@ -186,19 +199,17 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
         ) : (
           <Backdrop>
             <p>Open a project folder to see its runs.</p>
-            <button type="button" className="primary" onClick={() => setOpening(true)}>
+            <button type="button" className="primary" onClick={() => setOpening(true)} ref={focusOnShow}>
               Open a project…
             </button>
           </Backdrop>
         )}
         {opening && <OpenProjectDialog near={active?.project.cwd ?? ""} onOpen={open} onClose={() => setOpening(false)} />}
-        {settingUp && active && (
-          // Keyed by the project, so that a dialog left open across a change of project checks the new one.
+        {active && setupTab === active.key && (
           <SetupDialog
-            key={`setup:${active.key}`}
             api={api}
             project={active.project}
-            onClose={() => setSettingUp(false)}
+            onClose={() => setSetupTab(null)}
           />
         )}
         {workflowsOpen && <WorkflowsDialog api={api} onClose={() => setWorkflowsOpen(false)} />}
@@ -208,8 +219,13 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
           api={api}
           asks={asks}
           onOpenRun={({ ask, tab }) => {
-            projects.choose(tab);
-            setView(tab, { run: ask.record.id, tab: "agents", agent: ask.role });
+            // Rendered at once, closing the dialog with it, so that the run's agent is there to take the focus, rather
+            // than the dialog's opener, which may be in the tab just hidden.
+            flushSync(() => {
+              projects.choose(tab);
+              setView(tab, { run: ask.record.id, tab: "agents", agent: ask.role });
+            });
+            focusChosenAgent();
           }}
         />
         <CloseGuard api={api} projects={tabs.map((t) => t.project)} appWindow={appWindow} unsaved={unsaved} />

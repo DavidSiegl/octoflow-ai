@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Api, CloseChoice } from "../api";
 import { chooseTheme, shownTheme, type Theme } from "../theme";
 import { Dialog } from "./Dialog";
+import { Failure } from "./Failure";
 
 const CHOICES: { choice: CloseChoice; label: string }[] = [
   { choice: "ask", label: "Ask each time" },
@@ -64,7 +65,7 @@ export function SettingsDialog({ api, onClose }: { api: Api; onClose: () => void
         ))}
       </fieldset>
       {saving && <p className="loading">Saving…</p>}
-      {problem && <p className="problem">{problem}</p>}
+      {problem && <Failure>{problem}</Failure>}
       <ThemeChoice />
       <footer>
         <button type="button" onClick={onClose} disabled={saving} autoFocus>
@@ -100,7 +101,8 @@ function ThemeChoice() {
           </label>
         ))}
       </fieldset>
-      {problem && <p className="problem">{problem}</p>}
+      {/* Keyed by the theme picked, so that a pick that fails as the one before did is a new alert, said again. */}
+      {problem && <Failure key={theme}>{problem}</Failure>}
     </>
   );
 }

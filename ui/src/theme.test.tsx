@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { CONNECTION, FakeWindow, stubServer } from "./test/fakes";
@@ -63,7 +63,12 @@ describe("the theme", () => {
     fireEvent.click(within(dialog).getByRole("radio", { name: "Always dark" }));
     expect(shown()).toBe("dark");
     expect(within(dialog).getByRole("radio", { name: "Always dark" })).toBeChecked();
-    await waitFor(() => expect(dialog).toHaveTextContent("The theme is not saved for the next start: the quota is exceeded"));
+    const failure = await within(dialog).findByRole("alert");
+    expect(failure).toHaveTextContent("The theme is not saved for the next start: the quota is exceeded");
+    // A second pick that fails alike is said again: a new alert, not the old one left as it was.
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Always light" }));
+    expect(within(dialog).getByRole("alert")).not.toBe(failure);
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Always dark" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     fireEvent.click(screen.getByRole("button", { name: "Settings…" }));
     const again = screen.getByRole("dialog", { name: "settings" });

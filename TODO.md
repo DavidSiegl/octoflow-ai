@@ -42,6 +42,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **Some failures after a press are still silent markup, not a Failure.** Review 430 (F4): ticket 14 made the
+  failures it listed `Failure` (`ui/src/components/Failure.tsx`, role="alert"), but a failed Stop
+  (`RunDetail.tsx`, whose button is disabled while stopping, so the focus falls to the page as with Start), a failed
+  adapter install (`SetupDialog.tsx`), a failed send (`Conversation.tsx`, `AgentPanes.tsx`) and a failed close
+  (`CloseGuard.tsx`) keep a plain `<p className="problem">`, which a screen reader does not say.
+  What would close it: make each a `Failure`, with a test that finds it by role.
 - **A Windows build of the desktop app would warn of dead code.** Review 398 (F7): `Launch` (`ui/src-tauri/src/lib.rs`)
   is built on every platform, but its `run_program` is `cfg(any(test, unix))` and `runtime`'s one caller,
   `Cli::enter`, is `cfg(unix)`, so on Windows `runtime` and the launches' `appimage` fields go unread. Nothing builds
@@ -83,13 +89,25 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   and the checkout's fallback give absolute folders, so only a `~/x` restored from an older app's
   `orchestrator.project` is spelt otherwise. What would close it: expand `~` in a restored project too, once the
   home directory is known (Tauri gives it asynchronously), merging the duplicates.
+- **A relative folder an older app saved still reopens.** Review 421 (raised, not recorded): OpenProjectDialog now
+  refuses a typed folder that is neither from `/` nor from `~`, but `restore` (`ui/src/projectTabs.ts`) reopens what
+  earlier builds saved in `orchestrator.projects` as spelt, and the engine resolves a relative one against its own
+  working directory, which depends on how the app was started. What would close it: drop or flag a restored project
+  that is relative, saying which, rather than opening it.
 - **Check again leaves the focus on nothing.** Review 374 (F2): `checkAgain` in
   `ui/src/components/WorkflowEditor.tsx` clears the check, so the Check again button pressed unmounts (in the form,
   with the problem line around it) and the focus falls to body; Dialog restores focus only when a dialog closes. What
   would close it: move the focus to a control that stays (the question's Cancel, the form's first field) or keep the
   button mounted, disabled, while the check runs.
-- **A test that steps fake time with a run map on screen pays for every animation frame.** ui-test-timeout-flake/01:
-  `RunMap`'s `requestAnimationFrame` loop (`ui/src/components/RunMap.tsx`) draws about 60 frames per faked second, and
+- **A refused answer in the needs-you dialog leaves the focus on nothing.** Review 420 (F4): in
+  `ui/src/components/NeedsYouDialog.tsx` the option clicked is disabled while its answer goes, which drops the focus
+  to body, and an answer refused for another reason than a 409 gives it back to nothing (a taken one gives it to
+  Later); its problem line is `role="status"`, not a `Failure`, which gui-review-2/14 made of the failed submits it
+  listed. What would close it: make the refused answer a `Failure` (`ui/src/components/Failure.tsx`), which takes
+  the focus fallen to the page, with a test that focuses the option before clicking.
+- **A test that steps fake time with a running run's map on screen pays for every animation frame.**
+  ui-test-timeout-flake/01: `RunMap`'s `requestAnimationFrame` loop (`ui/src/components/RunMap.tsx`), which runs only
+  while the run runs (gui-review-2/11), draws about 60 frames per faked second, and
   `vi.advanceTimersByTimeAsync` yields to the event loop at each, so App.test.tsx's "stops reading an agent that has
   exited" steps about 1250 of them in its 20 s of fake time, and is the test a loaded machine slows most (the
   measurement: `ui/src/test/setup.ts`); the suite's raised timeouts cover it, the slowness stays. What would close
@@ -137,6 +155,24 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   is the exception: it bounds its checks and saves by CLOSE_CHECK_WAIT, and leaves its stop unbounded but offers
   Close anyway once CLOSE_CHECK_WAIT has passed. What would close it: a bound on the UI's requests to the sidecar,
   ending in a failure each dialog already shows, or a way out of each that leaves the request to finish unseen.
+- **A long path in the Workflows dialog's failure runs past the dialog's edge.** Review 419 (round 1, outside the
+  diff): WorkflowsDialog shows a failed delete's reason in a `<pre className="problem">`
+  (`ui/src/components/WorkflowsDialog.tsx`), but `ui/src/styles.css` gives `white-space: pre-wrap` only to
+  `.run-form pre.problem`, so the reason keeps its lines unbroken and a long file path widens past the dialog. What
+  would close it: a rule for `pre.problem` beyond the run form (`white-space: pre-wrap`, `overflow-wrap: anywhere`),
+  or one shared by every dialog's preformatted problem.
+- **Two deletes in flight in the Workflows dialog keep only the later one's failure.** Review 419 (round 1, outside
+  the diff): `confirmDelete` (`ui/src/components/WorkflowsDialog.tsx`) writes every failure to the one `failure`
+  slot and clears it when a delete starts, so a second Delete… confirmed while the first is pending drops or
+  overwrites the first's reason: a 409's "The workflows are read again, …" can be lost to the other delete's 500.
+  What would close it: failures kept by workflow name, shown beside each one or listed together, each cleared when
+  its own workflow's delete starts again.
+- **A message typed to an agent is not guarded when the app closes.** Decided against (the user's ruling,
+  2026-12-02, GitHub #807, `.scratch/gui-review-2/issues/19`): registering it with `useUnsaved` (`ui/src/unsaved.ts`)
+  as RunForm's task and WorkflowEditor's changes are, so that CloseGuard asks before dropping it. Neither
+  NeedsYouDialog's `drafts` (`ui/src/components/NeedsYouDialog.tsx`), kept across Later while the ask stands, nor a
+  run's Conversation message box (`message` in `ui/src/components/Conversation.tsx`) is guarded: closing the window
+  drops the text without asking, on purpose.
 - **CloseGuard's Close anyway can close twice.** Review 414 (F3): clicking Close anyway does not disable it or leave
   the step it is in (`ui/src/components/CloseGuard.tsx`, the stopping and failed steps), so it can be clicked again,
   and a stop that settles while `destroy()` is pending calls `close()` again or replaces the dialog with the failed

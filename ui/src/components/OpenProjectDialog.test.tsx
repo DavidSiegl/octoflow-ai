@@ -84,7 +84,7 @@ describe("the open project dialog's Choose…", () => {
     openForm("/p");
     fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
 
-    expect(await screen.findByText("Could not show the folder dialog: dialog.open not allowed")).toHaveClass("problem");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not show the folder dialog: dialog.open not allowed");
     expectDialogAt("/p");
     fireEvent.change(screen.getByLabelText("Project folder"), { target: { value: "/q" } });
     expect(screen.getByRole("button", { name: "Open" })).toBeEnabled();
@@ -190,5 +190,81 @@ describe("the open project dialog", () => {
     fireEvent.change(within(again).getByLabelText("Project folder"), { target: { value: "~" } });
     fireEvent.click(within(again).getByRole("button", { name: "Open" }));
     await waitFor(() => expect(onOpen).toHaveBeenLastCalledWith({ cwd: "~" }));
+  });
+
+  it("refuses a relative folder, saying why until the field changes, and opens nothing", () => {
+    homeDir.mockClear();
+    const onOpen = vi.fn();
+    const form = openForm("/p", onOpen);
+    for (const typed of ["myproject", "../x", "~me/x"]) {
+      fireEvent.change(within(form).getByLabelText("Project folder"), { target: { value: typed } });
+      fireEvent.click(within(form).getByRole("button", { name: "Open" }));
+
+      expect(within(form).getByRole("alert")).toHaveTextContent(/^Give the folder's path from \/ or ~\//);
+      expect(onOpen).not.toHaveBeenCalled();
+      expect(homeDir).not.toHaveBeenCalled();
+    }
+    fireEvent.change(within(form).getByLabelText("Project folder"), { target: { value: "/q" } });
+    expect(within(form).queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(within(form).getByRole("button", { name: "Open" }));
+    expect(onOpen).toHaveBeenCalledWith({ cwd: "/q" });
+  });
+});
+
+describe("the open project dialog while it expands a typed ~", () => {
+  /** Has the next homeDir wait until the returned function is called with the home directory. */
+  function holdHome(): (home: string) => Promise<void> {
+    let tell: (home: string) => void = () => {};
+    homeDir.mockImplementationOnce(() => new Promise((resolve) => (tell = resolve)));
+    return async (home) => act(async () => tell(home));
+  }
+
+  beforeEach(() => {
+    homeDir.mockClear();
+  });
+
+  it("opens the folder once, offering neither Open nor Choose… again until then", async () => {
+    const tellHome = holdHome();
+    const onOpen = vi.fn();
+    const form = openForm("/p", onOpen);
+    fireEvent.change(within(form).getByLabelText("Project folder"), { target: { value: "~/x" } });
+    const open = within(form).getByRole("button", { name: "Open" });
+    fireEvent.click(open);
+
+    expect(open).toBeDisabled();
+    expect(within(form).getByRole("button", { name: "Choose…" })).toBeDisabled();
+    fireEvent.submit(open);
+    await tellHome("/home/me");
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledWith({ cwd: "/home/me/x" });
+    expect(homeDir).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens nothing when Close is clicked before the home directory is told", async () => {
+    const tellHome = holdHome();
+    const onOpen = vi.fn();
+    const form = openForm("/p", onOpen);
+    fireEvent.change(within(form).getByLabelText("Project folder"), { target: { value: "~/x" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Open" }));
+    fireEvent.click(within(form).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
+    await tellHome("/home/me");
+
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing, not even as typed, on Escape before the home directory turns out unknown", async () => {
+    let fail: (error: Error) => void = () => {};
+    homeDir.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    const onOpen = vi.fn();
+    const form = openForm("/p", onOpen);
+    fireEvent.change(within(form).getByLabelText("Project folder"), { target: { value: "~" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Open" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
+    await act(async () => fail(new Error("no home")));
+
+    expect(onOpen).not.toHaveBeenCalled();
   });
 });
