@@ -82,7 +82,7 @@ export function RunMap({ record }: Props) {
     if (stage.loopTo === null || !target) {
       return [];
     }
-    const taken = (record.verdicts ?? []).some((v) => v.step === stage.step && v.verdict !== "APPROVE");
+    const taken = record.verdicts.some((v) => v.step === stage.step && v.verdict !== "APPROVE");
     return [{ from: stationAt(stage), to: stationAt(target), step: stage.step, loopTo: stage.loopTo, taken }];
   }).sort((a, b) => a.from.y - b.from.y);
   const loopFloor = Math.max(...loops.flatMap((loop) => [loop.from.y, loop.to.y])) + 62 + 40;
@@ -359,7 +359,7 @@ function Station({ stage, record, texts: { holder, harness, reason }, waiting, a
 }) {
   const radius = 27;
   const rounds = stage.kind === "step" ? new Set(stage.turns.map((turn) => turn.round)).size : 0;
-  const last = (record.verdicts ?? []).filter((v) => v.step === stage.step && stage.kind === "step").at(-1);
+  const last = record.verdicts.filter((v) => v.step === stage.step && stage.kind === "step").at(-1);
   const verdict = last?.verdict;
   const atRun = stage.state === "current" || stage.state === "failed";
   const drawn = last && (!atRun || last.round === record.round) ? last.verdict : undefined;

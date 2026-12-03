@@ -19,17 +19,16 @@ export interface Project {
   cwd: string;
 }
 
-/** One of the workflow's steps as the run record gives it. role_label, loop_to and quality_gated are absent from a
- * server before 0.71.0. */
+/** One of the workflow's steps as the run record gives it. */
 export interface Step {
   id: string;
   role: string;
   /** The workflow's label for the role, as its pane shows it. */
-  role_label?: string;
+  role_label: string;
   /** The step a CHANGES_REQUESTED sends the run back to; null for a step that gives no verdict. */
-  loop_to?: string | null;
+  loop_to: string | null;
   /** true when the quality loop follows, or followed, this step's turns in this run. */
-  quality_gated?: boolean;
+  quality_gated: boolean;
 }
 
 /** A role's agent that the run has started, by its herdr name and harness. */
@@ -149,18 +148,18 @@ export interface RunRecord {
   task: string;
   workflow: string;
   steps: Step[] | null;
-  /** Whether the run opens a pull request; absent from a server before 0.71.0. */
-  pull_request?: boolean;
+  /** Whether the run opens a pull request. */
+  pull_request: boolean;
   phase: string;
   round: number;
   quality_round: number | null;
   role: string | null;
   pane: string | null;
-  /** The agents the run has started, in the order it started them; absent from a server before 0.51.0. */
-  agents?: AgentRef[];
+  /** The agents the run has started, in the order it started them. */
+  agents: AgentRef[];
   /** Where its agents run: "acp" for a run whose agents the app reads from their journals and answers
-   * (Api.agentEvents), "herdr" for one in herdr panes; absent from a server before 0.93.2, which ran only herdr. */
-  backend?: "herdr" | "acp";
+   * (Api.agentEvents), "herdr" for one in herdr panes. */
+  backend: "herdr" | "acp";
   health: "running" | "stale" | null;
   health_reason: string | null;
   /** Seconds since state.json was written, when the server read it. */
@@ -169,32 +168,32 @@ export interface RunRecord {
    * none, and for a stale "acp" run, which the app resumes (Api.resumeRun). */
   waiting: { reason: "blocked" | "interview" | "stale"; detail: string | null } | null;
   /** What the agents of a running "acp" run ask of the human now, one entry per role that asks something, in the
-   * order of agents; [] for every other run. Absent from a server before 0.109.0, and from `octoflow list --json`. */
-  asks?: RoleAsks[];
+   * order of agents; [] for every other run. serve sends it; `octoflow list --json`, which the app does not read,
+   * leaves it out. */
+  asks: RoleAsks[];
   verdict: string | null;
-  /** Each verdict a verdict step gave, in the order given; absent from a server before 0.58.0. */
-  verdicts?: StepVerdict[];
+  /** Each verdict a verdict step gave, in the order given. */
+  verdicts: StepVerdict[];
   error: string | null;
   closed: string | null;
   branch: string | null;
   worktree: string | null;
   pr: { url: string; state: string | null; error: string | null } | null;
-  /** Whether the run succeeded with nothing tracked changed since its base, and so opened no pull request; absent
-   * from a server before 0.103.0. */
-  nothing_to_publish?: boolean;
+  /** Whether the run succeeded with nothing tracked changed since its base, and so opened no pull request. */
+  nothing_to_publish: boolean;
   /** Where the watch of a --watch-pr run last found its pull request on its way to merged and built: null outside the
    * watch, and before its first look; a failed watch keeps the stage it last saw. "fixing" while a fix round answers
-   * a failing check or a conflict, from a server of 0.112.0 or later. Absent from a server before 0.111.0. */
-  watch?: "checks_pending" | "awaiting_merge" | "merge_building" | "fixing" | null;
+   * a failing check or a conflict. */
+  watch: "checks_pending" | "awaiting_merge" | "merge_building" | "fixing" | null;
   /** watch as `show` words it, a fix round with its cause and number ("fixing failing check build (round 1 of 3)");
-   * null where watch is. Absent from a server before 0.113.0. */
-  watch_words?: string | null;
+   * null where watch is. */
+  watch_words: string | null;
   turns: Turn[];
   resume_command: string | null;
   /** Whether a resume would take the run up and find something left to do: a stale run, one stopped as interrupted or
    * with a failure, or a done one whose orchestrator stopped before releasing it. An "acp" run is resumed with
-   * Api.resumeRun; absent from a server before 0.93.3. */
-  resumable?: boolean;
+   * Api.resumeRun. */
+  resumable: boolean;
 }
 
 /** What one role's agent of a running "acp" run asks of the human (RunRecord.asks): each permission it asked for
@@ -278,10 +277,9 @@ export interface OfferedRole {
 
 /** A workflow a run can be started with, by the name `run --workflow` takes; one whose file does not load has the
  * error `run --workflow` would give in place of its description and roles. description is empty when the workflow
- * has none. watch_pr: whether its runs watch their pull request unless the run says otherwise; absent from a server
- * before 0.113.0. */
+ * has none. watch_pr: whether its runs watch their pull request unless the run says otherwise. */
 export type OfferedWorkflow =
-  | { name: string; description: string; watch_pr?: boolean; roles: OfferedRole[] }
+  | { name: string; description: string; watch_pr: boolean; roles: OfferedRole[] }
   | { name: string; error: string };
 
 /** What a run can be started with: the workflows, in the order `octoflow workflows` lists them, the

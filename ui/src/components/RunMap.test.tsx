@@ -28,9 +28,10 @@ function turn(step: string, round: number, file: string, start: number, end: num
 function record(overrides: Partial<RunRecord> = {}): RunRecord {
   return {
     id: "20261113-130000-fea142", key: "fea142", task: "t", workflow: "default", steps: STEPS, pull_request: true,
-    phase: "build", round: 2, quality_round: null, role: "build", pane: null, health: "running", health_reason: null,
-    heartbeat_age: 3, waiting: null, verdict: null, error: null, closed: null, branch: null, worktree: null, pr: null,
-    verdicts: [{ round: 1, step: "review", verdict: "CHANGES_REQUESTED" }],
+    phase: "build", round: 2, quality_round: null, role: "build", pane: null, agents: [], backend: "herdr",
+    health: "running", health_reason: null, heartbeat_age: 3, waiting: null, asks: [], verdict: null, error: null,
+    closed: null, branch: null, worktree: null, pr: null, nothing_to_publish: false, watch: null, watch_words: null,
+    resumable: false, verdicts: [{ round: 1, step: "review", verdict: "CHANGES_REQUESTED" }],
     turns: [
       turn("spec", 0, "spec.md", 3900, 3480, { human_paced: true }),
       turn("build", 1, "build-1.md", 3470, 2010),

@@ -1221,17 +1221,13 @@ describe("the agents", () => {
     const { agents, source } = await openAgents({});
     expect(await within(agents).findByText("the build agent has exited")).toBeInTheDocument();
 
-    // A run before its first agent, and one from a server before 0.51.0, whose records have no agents key: the
-    // recording has neither, every run in it having started an agent.
+    // A run before its first agent: the recording has none, every run in it having started an agent.
     const done = RECORDED[0]?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
-    const keyless = Object.fromEntries(Object.entries(done).filter(([key]) => key !== "agents"));
-    for (const record of [{ ...done, agents: [] }, keyless]) {
-      act(() => source.emit("record", { run: DONE, record }));
-      fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
-      fireEvent.click(row(DONE));
-      showAgents();
-      expect(within(screen.getByRole("region", { name: "agents" })).getByText("No agent has started yet.")).toBeInTheDocument();
-    }
+    act(() => source.emit("record", { run: DONE, record: { ...done, agents: [] } }));
+    fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
+    fireEvent.click(row(DONE));
+    showAgents();
+    expect(within(screen.getByRole("region", { name: "agents" })).getByText("No agent has started yet.")).toBeInTheDocument();
   });
 });
 
@@ -1717,12 +1713,6 @@ describe("the run form", () => {
     expect(start.requests?.[0]?.body).toMatchObject({ workflow: "tdd", no_pr: false, watch_pr: false });
   });
 
-  it("offers no Watch box when the server does not say the workflow's watch_pr, as one before 0.113.0", async () => {
-    const workflows = OPTIONS.workflows.map((w) => ("roles" in w ? { name: w.name, description: w.description, roles: w.roles } : w));
-    const { form } = await openForm({ options: { ...OPTIONS, workflows } });
-    expect(within(form).queryByLabelText("Watch the pull request until merged and built")).not.toBeInTheDocument();
-  });
-
   it("disables Start without a task", async () => {
     const { form } = await openForm();
     const startButton = within(form).getByRole("button", { name: "Start" });
@@ -1947,7 +1937,7 @@ describe("the run form", () => {
 
   it("starts a workflow with a role keyed like a member every object has", async () => {
     const roles = [{ role: "constructor", label: "Builder", agent: "claude", model: null }];
-    const start: FakeStart = { options: { ...OPTIONS, workflows: [{ name: "default", description: "", roles }] } };
+    const start: FakeStart = { options: { ...OPTIONS, workflows: [{ name: "default", description: "", watch_pr: false, roles }] } };
     const { form } = await openForm(start);
     typeTask(form, "Add a rate limiter");
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
@@ -2305,13 +2295,5 @@ describe("the needs-you dialog", () => {
       expect(appWindow.attention).toHaveLength(1);
       warn.mockRestore();
     });
-  });
-
-  it("shows the wait of an acp run whose record has no asks, as from an older server", async () => {
-    const source = await openNeedsYou();
-    const record: Record<string, unknown> = { ...recordThrough(RUN, "the Builder blocked"), backend: "acp" };
-    delete record.asks;
-    act(() => source.emit("record", { run: RUN, record }));
-    expect(needsYou()).toHaveTextContent("should the limit be per client or global?");
   });
 });

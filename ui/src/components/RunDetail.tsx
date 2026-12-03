@@ -90,7 +90,7 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
       <Tabs
         tabs={[
           { key: "files", label: `Handoff files · ${handoffs.length}` },
-          { key: "agents", label: `Agents · ${record.agents?.length ?? 0}` },
+          { key: "agents", label: `Agents · ${record.agents.length}` },
         ]}
         chosen={view.tab}
         onChoose={(tab) => onView({ ...view, tab })}

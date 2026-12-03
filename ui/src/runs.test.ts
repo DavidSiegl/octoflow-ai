@@ -5,22 +5,20 @@ import {
   progress, runAsks, runGroups, runTag, shownAgent, type RunEntry,
 } from "./runs";
 
-/** The default workflow's steps as a server since 0.71.0 gives them for a run with the quality gate. */
+/** The default workflow's steps as the server gives them for a run with the quality gate. */
 const STEPS: Step[] = [
   { id: "spec", role: "spec", role_label: "Spec Collector", loop_to: null, quality_gated: false },
   { id: "build", role: "build", role_label: "Builder", loop_to: null, quality_gated: true },
   { id: "review", role: "review", role_label: "Reviewer", loop_to: "build", quality_gated: false },
 ];
 
-/** The same steps as a server before 0.71.0 gives them. */
-const OLD_STEPS: Step[] = STEPS.map(({ id, role }) => ({ id, role }));
-
 function record(overrides: Partial<RunRecord> = {}): RunRecord {
   return {
     id: "20261024-140000-c0ffee", key: "c0ffee", task: "t", workflow: "default", steps: STEPS, pull_request: true,
-    phase: "build", round: 1, quality_round: null, role: "build", pane: null, health: "running",
-    health_reason: "beat 4s ago", heartbeat_age: 4, waiting: null, verdict: null, error: null, closed: null,
-    branch: null, worktree: null, pr: null, turns: [], resume_command: null, ...overrides,
+    phase: "build", round: 1, quality_round: null, role: "build", pane: null, agents: [], backend: "herdr",
+    health: "running", health_reason: "beat 4s ago", heartbeat_age: 4, waiting: null, asks: [], verdict: null,
+    verdicts: [], error: null, closed: null, branch: null, worktree: null, pr: null, nothing_to_publish: false,
+    watch: null, watch_words: null, turns: [], resume_command: null, resumable: false, ...overrides,
   };
 }
 
@@ -95,23 +93,6 @@ describe("progress", () => {
 
   it("marks a failed run's stage failed", () => {
     expect(states(record({ error: "boom" }))[1]).toEqual(["build", "failed"]);
-  });
-
-  it("shows a record from a server before 0.71.0 as far as it says", () => {
-    const old = (overrides: Partial<RunRecord>) => {
-      const r = record({ steps: OLD_STEPS, ...overrides });
-      delete r.pull_request;
-      return r;
-    };
-    expect(progress(old({})).map((s) => [s.label, s.state, s.roleLabel, s.loopTo])).toEqual([
-      ["spec", "done", "spec", null], ["build", "current", "build", null], ["review", "todo", "review", null],
-    ]);
-    expect(states(old({ phase: "quality", turns: [turn("spec"), turn("build")] }))).toEqual([
-      ["spec", "done"], ["build", "done"], ["quality", "current"], ["review", "todo"],
-    ]);
-    expect(states(old({ phase: "publish" }))).toEqual([
-      ["spec", "done"], ["build", "done"], ["review", "done"], ["publish", "current"],
-    ]);
   });
 
   it("shows only the phase of a workflow that could not be loaded", () => {
@@ -194,13 +175,13 @@ describe("runAsks", () => {
     ]);
   });
 
-  it("takes a wait from the record of a herdr run or one without asks, and none from an acp run's empty asks", () => {
-    const herdr = entry("01", { backend: "herdr", asks: [], waiting: { reason: "blocked", detail: "which client?" } });
-    const old = entry("02", { backend: "acp", role: "spec", waiting: { reason: "interview", detail: "spec" } });
-    const acp = entry("03", { backend: "acp", asks: [], waiting: { reason: "blocked", detail: "which client?" } });
+  it("takes a wait from the record of a herdr run, and none from an acp run's empty asks", () => {
+    const herdr = entry("01", { backend: "herdr", waiting: { reason: "blocked", detail: "which client?" } });
+    const interview = entry("02", { backend: "herdr", role: "spec", waiting: { reason: "interview", detail: "spec" } });
+    const acp = entry("03", { backend: "acp", waiting: { reason: "blocked", detail: "which client?" } });
     const stale = entry("04", { health: "stale", waiting: { reason: "stale", detail: null } });
 
-    expect(listed([herdr, old, acp, stale])).toEqual([
+    expect(listed([herdr, interview, acp, stale])).toEqual([
       ["01", "build", "blocked: which client?"],
       ["02", "spec", "interview: spec"],
     ]);

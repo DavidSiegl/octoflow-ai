@@ -98,7 +98,7 @@ export interface RunGroup {
  * interview, or its agents ask something of them (RunRecord.asks). */
 export function needsYou(record: RunRecord): boolean {
   const waits = record.waiting?.reason === "blocked" || record.waiting?.reason === "interview";
-  return Boolean(record.error) || record.health === "stale" || waits || (record.asks?.length ?? 0) > 0;
+  return Boolean(record.error) || record.health === "stale" || waits || record.asks.length > 0;
 }
 
 /** One thing an open run asks of the user, for the needs-you dialog (runAsks). role is the agent's that asks; null
@@ -108,8 +108,8 @@ export type Ask = { record: RunRecord; role: string | null; id: string } & (
   | { kind: "permission"; request: number; title: string | null; options: AcpPermissionOption[] }
   /** An ACP agent's wait for the user's message (Api.messageAgent), why a key of the conversation's WAITING_FOR. */
   | { kind: "message"; why: string }
-  /** A wait the app cannot answer in place, of a herdr run, or of a run whose record has no asks (from a server
-   * before 0.109.0): a blocked run's question or an interview's role, detail as RunRecord.waiting has it. */
+  /** A wait the app cannot answer in place, of a herdr run: a blocked run's question or an interview's role, detail
+   * as RunRecord.waiting has it. */
   | { kind: "waiting"; reason: "blocked" | "interview"; detail: string | null }
 );
 
@@ -146,10 +146,9 @@ export function askLine(ask: Ask): string {
 }
 
 /** What the open runs among runs ask of the user now, oldest run first, each run's asks in the order its record gives
- * its roles, a role's permission requests oldest first and then its wait for a message. An "acp" run whose record has
- * asks (RunRecord.asks) asks what they say, and nothing while they are empty, as while its blocked agent has not yet
- * gone idle to take the answer; a herdr run, or one without asks, that waits blocked or in an interview asks that,
- * once. Each ask's id is the run's, the role's and the request's or the wait's (with its question or role, detail),
+ * its roles, a role's permission requests oldest first and then its wait for a message. An "acp" run asks what its
+ * record's asks (RunRecord.asks) say, and nothing while they are empty, as while its blocked agent has not yet gone
+ * idle to take the answer; a herdr run that waits blocked or in an interview asks that, once. Each ask's id is the run's, the role's and the request's or the wait's (with its question or role, detail),
  * so it stays the same from one record of the run to the next while the ask stands, and is unique within a project. */
 export function runAsks(runs: RunEntry[]): Ask[] {
   const out: Ask[] = [];
@@ -159,7 +158,7 @@ export function runAsks(runs: RunEntry[]): Ask[] {
       continue;
     }
     const at = (role: string | null, what: string) => `${record.id}/${role ?? ""}/${what}`;
-    if (record.asks && record.backend === "acp") {
+    if (record.backend === "acp") {
       for (const { role, permissions, waiting } of record.asks) {
         for (const p of permissions) {
           out.push({ record, role, id: at(role, `permission ${p.request}`), kind: "permission", ...p });
@@ -183,7 +182,7 @@ export function runAsks(runs: RunEntry[]): Ask[] {
 /** The agent of record's run whose tab its Agents tab shows, given chosen, the role chosen there (null for none): that
  * role's agent, else the current role's, else the first started; undefined while it has started none. */
 export function shownAgent(record: RunRecord, chosen: string | null): AgentRef | undefined {
-  const agents = record.agents ?? [];
+  const { agents } = record;
   return agents.find((a) => a.role === chosen) ?? agents.find((a) => a.role === record.role) ?? agents[0];
 }
 
@@ -289,10 +288,9 @@ export interface Stage {
   step: string | null;
   /** The stage's name as the run words it: the step id, "quality", "publish", or the phase. */
   label: string;
-  /** The workflow's label for the step's role, the role itself from a server before 0.71.0; null but for a step. */
+  /** The workflow's label for the step's role; null but for a step. */
   roleLabel: string | null;
-  /** The step a CHANGES_REQUESTED from this step sends the run back to; null for a step that gives no verdict, and
-   * for every stage of a record from a server before 0.71.0. */
+  /** The step a CHANGES_REQUESTED from this step sends the run back to; null for a step that gives no verdict. */
   loopTo: string | null;
   /** The stage's turns, oldest first: a step's own turns, and for quality, the gate's analyses of that step's
    * turns. Empty for publish and phase. */
@@ -306,8 +304,7 @@ export interface Stage {
  *
  * The current stage is the phase's step; in quality, the quality stage after the step whose turn it judges, the last
  * one taken; in publish, publish. A run in watch (--watch-pr) is past every stage, as a done one. A failed run's
- * current stage is "failed". A record from a server before 0.71.0 does not say which steps are quality-gated or
- * whether the run publishes, so its quality and publish stages appear only while the run is in them. A workflow the server could not load has no steps, and its progress is its phase alone.
+ * current stage is "failed". A workflow the server could not load has no steps, and its progress is its phase alone.
  */
 export function progress(record: RunRecord): Stage[] {
   const current: StageState = record.error ? "failed" : "current";
@@ -329,15 +326,15 @@ export function progress(record: RunRecord): Stage[] {
   const stages: Omit<Stage, "state">[] = [];
   for (const step of record.steps) {
     stages.push({
-      kind: "step", step: step.id, label: step.id, roleLabel: step.role_label ?? step.role, loopTo: step.loop_to ?? null,
+      kind: "step", step: step.id, label: step.id, roleLabel: step.role_label, loopTo: step.loop_to,
       turns: record.turns.filter((turn) => turn.step === step.id),
     });
-    if (step.quality_gated || inQualityAfter === step.id) {
+    if (step.quality_gated) {
       const turns = record.turns.filter((turn) => judged.get(turn) === step.id);
       stages.push({ kind: "quality", step: step.id, label: "quality", roleLabel: null, loopTo: null, turns });
     }
   }
-  if (record.pull_request || record.phase === "publish") {
+  if (record.pull_request) {
     stages.push({ kind: "publish", step: null, label: "publish", roleLabel: null, loopTo: null, turns: [] });
   }
   const at =
@@ -394,7 +391,7 @@ export function blockedLine(detail: string | null): string {
  */
 function finishedVerdict(record: RunRecord): string {
   const verdict = record.verdict ?? "";
-  const verdicts = record.verdicts ?? [];
+  const { verdicts } = record;
   const judge = verdicts.at(-1);
   if (!judge || !verdict || verdict === "APPROVE" || verdicts.every((v) => v.step === judge.step)) {
     return verdict;
