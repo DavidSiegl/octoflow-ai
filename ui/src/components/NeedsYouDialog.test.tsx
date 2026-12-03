@@ -42,6 +42,15 @@ function show(api: Api, ask: Ask): HTMLElement {
   return screen.getByRole("dialog", { name: "Run c0ffee needs you" });
 }
 
+/** Drop the focus to the page, as a webview does when the button holding it becomes disabled. jsdom keeps the focus
+ * there, and does nothing on blur() of a disabled element, so this focuses a button it then takes out of the page. */
+function dropFocus() {
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  act(() => elsewhere.focus());
+  elsewhere.remove();
+  expect(document.activeElement).toBe(document.body);
+}
+
 describe("NeedsYouDialog", () => {
   it("moves the focus to Later once a permission's option is taken", async () => {
     const dialog = show(fakeApi(), PERMISSION);
@@ -102,17 +111,41 @@ describe("NeedsYouDialog", () => {
     const allow = within(dialog).getByRole("button", { name: "Allow" });
     act(() => allow.focus());
     fireEvent.click(allow);
-    // A webview drops the focus of a button that becomes disabled; jsdom keeps it, and does nothing on blur() of a
-    // disabled element, so the test drops it by focusing a button it then takes out of the page.
     expect(allow).toBeDisabled();
-    const elsewhere = document.body.appendChild(document.createElement("button"));
-    act(() => elsewhere.focus());
-    elsewhere.remove();
-    expect(document.activeElement).toBe(document.body);
+    dropFocus();
     await act(async () => release());
     const failure = await within(dialog).findByRole("alert");
     expect(failure).toHaveTextContent("the server is gone");
     expect(failure).toHaveFocus();
     expect(allow).toBeEnabled();
+  });
+
+  it("keeps the message, says why sending it was refused, and leaves the focus at the message", async () => {
+    let release = () => {};
+    const dialog = show(fakeApi(new Error("the server is gone"), new Promise((resolve) => (release = resolve))), MESSAGE);
+    fireEvent.change(within(dialog).getByLabelText("Message to the build agent"), { target: { value: "Go on" } });
+    const send = within(dialog).getByRole("button", { name: "Send" });
+    act(() => send.focus());
+    fireEvent.click(send);
+    expect(send).toBeDisabled();
+    dropFocus();
+    await act(async () => release());
+    const failure = await within(dialog).findByRole("alert");
+    expect(failure).toHaveTextContent("the server is gone");
+    expect(failure).toHaveFocus();
+    expect(within(dialog).getByLabelText("Message to the build agent")).toHaveValue("Go on");
+  });
+
+  it("leaves the focus where the user put it while an answer that is refused went", async () => {
+    let release = () => {};
+    const dialog = show(fakeApi(new Error("the server is gone"), new Promise((resolve) => (release = resolve))), PERMISSION);
+    const allow = within(dialog).getByRole("button", { name: "Allow" });
+    act(() => allow.focus());
+    fireEvent.click(allow);
+    const openRun = within(dialog).getByRole("button", { name: "Open run" });
+    act(() => openRun.focus());
+    await act(async () => release());
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("the server is gone");
+    expect(openRun).toHaveFocus();
   });
 });

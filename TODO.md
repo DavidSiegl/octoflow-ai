@@ -99,6 +99,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   with the problem line around it) and the focus falls to body; Dialog restores focus only when a dialog closes. What
   would close it: move the focus to a control that stays (the question's Cancel, the form's first field) or keep the
   button mounted, disabled, while the check runs.
+- **A refused answer in the needs-you dialog is announced again when its ask is shown again.** Review 453 (F2): in
+  `ui/src/components/NeedsYouDialog.tsx` a `failed` answer stays in `answers` until its ask leaves asks, and the
+  `Dialog` is keyed by the ask, so when the dialog moves to another ask and later falls back to this one, the
+  `Failure` mounts afresh with `role="alert"` and a screen reader says the refusal again though nothing new failed
+  (A's answer fails, Later, B opens the dialog and is answered, the dialog falls back to A). What would close it:
+  decide whether re-announcing is wanted; if not, drop a failed answer when the dialog moves off its ask.
 - **A test that steps fake time with a running run's map on screen pays for every animation frame.**
   ui-test-timeout-flake/01: `RunMap`'s `requestAnimationFrame` loop (`ui/src/components/RunMap.tsx`), which runs only
   while the run runs (gui-review-2/11), draws about 60 frames per faked second, and
