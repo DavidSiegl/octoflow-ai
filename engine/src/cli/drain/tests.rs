@@ -243,6 +243,8 @@ impl Drain {
                 let outcome = script.borrow_mut().pop_front().expect("a run scripted for each run drain starts");
                 let mut state = state;
                 let verdict = outcome(&mut state)?;
+                // As Workflow::ended: a run's verdict is its state's.
+                state.verdict = verdict.clone();
                 Ok(Ran { verdict, state, pipeline })
             };
         let command = self.cli.command(argv);

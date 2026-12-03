@@ -29,8 +29,8 @@ it cannot read as stale.
 _Avoid_: status, liveness
 
 **Run condition**:
-Where a Saved run stands, as one case, taken in this order: unreadable, closed, running, stale, failed or finished
-(and whether it succeeded); the case every command and the app act and word on. Running and stale are its Health.
+Where a Saved run stands, as one case, taken in this order: unreadable, closed, running, stale, failed or finished;
+the case every command and the app act and word on. Running and stale are its Health.
 Whether it waits on the human (blocked, an interview, an agent's ask) refines a running run and is not a condition.
 _Avoid_: status, state (that is the file)
 

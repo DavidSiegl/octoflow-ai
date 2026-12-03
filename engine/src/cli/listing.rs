@@ -11,7 +11,7 @@ use crate::constants::APPROVE;
 use crate::error::OrchestratorError;
 use crate::handoff::parse_verdict;
 use crate::pipeline::{workflow_shape, Pipeline, Step, QUALITY};
-use crate::runs::{Health, ThisMachine, STALE};
+use crate::runs::{Condition, Health, ThisMachine, STALE};
 use crate::state::LOCAL_GATE;
 use crate::state::{
     find_run, judged_by_several, run_dir, AgentRecord, Backend, QualityGate, RunState, SavedRun, StepVerdict,
@@ -236,10 +236,9 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
     let step = pipeline.as_ref().and_then(|p| p.step(&s.phase));
     let role = step.map(|st| st.role.clone());
     let health = run.health(machine);
-    let stale = matches!(health, Some(Health::Stale(_)));
     let running = matches!(health, Some(Health::Running(_)));
-    // resume refuses a run whose state.json it cannot read, and the CLI an app-managed one (RunState::app_managed).
-    let resumable_stale = stale && !s.is_closed() && unreadable.is_none();
+    // resume takes up only a readable, unclosed stale run, and the CLI no app-managed one (RunState::app_managed).
+    let resumable_stale = matches!(run.condition(machine), Condition::Stale { .. });
     let resume_command = (resumable_stale && !s.app_managed()).then(|| resume_command(&s.run_id, target));
     let last_turn = s.turns.iter().rev().find(|t| t.step == s.phase);
     let waiting = if let Some(blocked) = s.blocked.as_ref().filter(|_| running) {

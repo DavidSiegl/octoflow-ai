@@ -497,3 +497,17 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   paths put back by `restore_tree`, the more so on a loaded machine. Found by GitHub #684, whose test was shrunk
   instead. What would close it: writing the kept paths from a temporary index of ref (`read-tree`, then
   `checkout-index --stdin`), which looks each path up once, or a timeout that scales with the paths.
+- **A stale run's wait repeats its condition.** `run_record` (`engine/src/cli/listing.rs`) gives a resumable stale
+  run `waiting: {reason: "stale", detail: <resume command>}` (`WaitReason::Stale`), which says no more than its
+  stale condition (`Condition::Stale`, `engine/src/runs.rs`) and `resume_command` together. Kept (run-condition spec,
+  2026-12-03): removing it changes what a `list --json` key means. What would close it: dropping `WaitReason::Stale`
+  with `RUN_RECORD_VERSION` raised, once the record carries the condition and the app reads it.
+- **A run closed a moment ago still reads as running to the commands that ask only whether a run is driven.** close
+  writes `closed` into state.json (`Plan::close`, `engine/src/cli/close.rs`), so the closed run's heartbeat
+  reads as fresh and `RunState::health` says Running for at least `HEARTBEAT_SECONDS`, and up to `STALE_SECONDS`
+  for a run whose orchestrator is on another host or none. `Condition` puts Closed first, but
+  `Workflow::check_alone` (`engine/src/workflow.rs`), `prune::is_prune_candidate` (`engine/src/cli/prune.rs`) and
+  close's own `stop_running`/`await_release` still ask `health`: a new run in the same checkout is refused, and prune
+  skips the run's branch, until the beat goes late. Found by reading (run-condition 01, 2026-12-03), not reproduced.
+  What would close it: those callers asking whether the condition is Running (or an unreadable run's health), with a
+  test of a run closed while stale.
