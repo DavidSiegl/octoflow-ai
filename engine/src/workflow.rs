@@ -1181,9 +1181,9 @@ impl<'a> Workflow<'a> {
 
     /// Commit the change, merge the latest base into it, push its branch and open a pull request for it.
     ///
-    /// A run that succeeded (RunState::succeeded) without changing anything git tracks, as when its work is only in ignored
-    /// files, has nothing to publish: it opens no pull request and leaves its branch (drop_unpublished_branch). One
-    /// that did not succeed fails for it, keeping its branch.
+    /// A run that succeeded (RunState::succeeded) without changing anything git tracks, as when its work is only in
+    /// ignored files, has nothing to publish: it opens no pull request and leaves its branch
+    /// (drop_unpublished_branch). One that did not succeed fails for it, keeping its branch.
     ///
     /// Each step first checks whether an earlier orchestrator already took it, so a resume in this phase finishes the
     /// job instead of committing, merging or opening a second pull request.

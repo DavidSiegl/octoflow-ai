@@ -244,9 +244,10 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
     let step = pipeline.as_ref().and_then(|p| p.step(&s.phase));
     let role = step.map(|st| st.role.clone());
     let health = run.health(machine);
+    let condition = run.condition(machine);
     let running = matches!(health, Some(Health::Running(_)));
     // resume takes up only a readable, unclosed stale run, and the CLI no app-managed one (RunState::app_managed).
-    let resumable_stale = matches!(run.condition(machine), Condition::Stale { .. });
+    let resumable_stale = matches!(condition, Condition::Stale { .. });
     let resume_command = (resumable_stale && !s.app_managed()).then(|| resume_command(&s.run_id, target));
     let last_turn = s.turns.iter().rev().find(|t| t.step == s.phase);
     let waiting = if let Some(blocked) = s.blocked.as_ref().filter(|_| running) {
@@ -275,7 +276,7 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
         agents: agent_refs(&s.agents),
         backend: s.backend,
         health,
-        condition: run.condition(machine).name(),
+        condition: condition.name(),
         heartbeat_age: run.age(),
         waiting,
         asks: None,

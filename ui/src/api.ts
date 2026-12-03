@@ -181,8 +181,8 @@ export interface RunRecord {
   verdict: string | null;
   /** Each verdict a verdict step gave, in the order given. */
   verdicts: StepVerdict[];
-  /** verdict as `octoflow list` words it, naming the step that gave a verdict other than APPROVE when several verdict
-   * steps judged the run, as in "CHANGES_REQUESTED by accept"; null where verdict is. */
+  /** verdict as `octoflow list` words it, as in "CHANGES_REQUESTED by accept" (RunRecord::verdict_words in the engine's
+   * cli/listing.rs). */
   verdict_words: string | null;
   error: string | null;
   closed: string | null;

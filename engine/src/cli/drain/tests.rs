@@ -242,10 +242,9 @@ impl Drain {
                 self.commands.borrow_mut().push(commands.clone());
                 let outcome = script.borrow_mut().pop_front().expect("a run scripted for each run drain starts");
                 let mut state = state;
-                let verdict = outcome(&mut state)?;
                 // As Workflow::ended: a run's verdict is its state's.
-                state.verdict = verdict.clone();
-                Ok(Ran { verdict, state, pipeline })
+                state.verdict = outcome(&mut state)?;
+                Ok(Ran { state, pipeline })
             };
         let command = self.cli.command(argv);
         let ended = self.cli.with_workflow(&workflow as &RunWorkflow<'_>, |world| run_command(&command, world));

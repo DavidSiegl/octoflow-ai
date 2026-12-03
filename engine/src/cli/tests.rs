@@ -107,7 +107,7 @@ fn a_run_ends_with_its_verdict_and_its_pull_request() {
         panic!("a done run resumes to its verdict")
     };
     assert_eq!(
-        (ran.verdict.as_deref(), ran.state.pr_url.as_deref()),
+        (ran.state.verdict.as_deref(), ran.state.pr_url.as_deref()),
         (Some(APPROVE), Some("https://github.com/o/r/pull/7"))
     );
     assert_eq!(ran_status(Ok(ran), &command(&["resume", "a1b2c3"])), 0);
@@ -333,7 +333,7 @@ fn a_run_without_a_verdict_step_finishes_with_its_last_file() {
     let cli = configured(&d, &[("solo.toml", &workflow_toml(&crate::test_support::solo()))]);
     let ended =
         cli.played(&["--no-pr", "--workflow-file", &d.join("solo.toml"), "task"], vec![("build", vec![solo_turn()])]);
-    assert!(matches!(&ended, Ok(Ended::Ran(ran)) if ran.verdict.as_deref() == Some(FINISHED)));
+    assert!(matches!(&ended, Ok(Ended::Ran(ran)) if ran.state.verdict.as_deref() == Some(FINISHED)));
     assert_eq!(cli.status(ended, &["run", "task"]), 0);
     let out = cli.take_out();
     assert!(out.starts_with("FINISHED: /proj/.octoflow-ai/runs/") && out.ends_with("/build.md\n"), "{out}");

@@ -127,9 +127,8 @@ pub(super) enum Ended {
 
 /// How a run a Workflow drove ended, for the program's last line and exit status (finish).
 pub struct Ran {
-    /// What Workflow::run returned: the run's verdict; None when it ended without one.
-    pub verdict: Option<String>,
-    /// The run's state as the Workflow left it, at its end.
+    /// The run's state as the Workflow left it, at its end: its verdict among it (Workflow::ended saves what
+    /// Workflow::run returns).
     pub state: RunState,
     /// The run's workflow.
     pub pipeline: Pipeline,
@@ -508,8 +507,8 @@ pub fn run_workflow(
         commands: commands.clone(),
     };
     let mut workflow = Workflow::new(world.with, state, settings).map_err(Stopped::Failed)?;
-    let verdict = workflow.run()?;
-    Ok(Ran { verdict, state: workflow.state().clone(), pipeline })
+    workflow.run()?;
+    Ok(Ran { state: workflow.state().clone(), pipeline })
 }
 
 /// What error e means for main: the Ctrl-C when the interrupt is pending, since a command it stopped fails for it,

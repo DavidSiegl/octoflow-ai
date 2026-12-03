@@ -186,8 +186,9 @@ export function askLine(ask: Ask): string {
 /** What the open runs among runs ask of the user now, oldest run first, each run's asks in the order its record gives
  * its roles, a role's permission requests oldest first and then its wait for a message. An "acp" run asks what its
  * record's asks (RunRecord.asks) say, and nothing while they are empty, as while its blocked agent has not yet gone
- * idle to take the answer; a herdr run that waits blocked or in an interview asks that, once. Each ask's id is the run's, the role's and the request's or the wait's (with its question or role, detail),
- * so it stays the same from one record of the run to the next while the ask stands, and is unique within a project. */
+ * idle to take the answer; a herdr run that waits blocked or in an interview asks that, once. Each ask's id is the
+ * run's, the role's and the request's or the wait's (with its question or role, detail), so it stays the same from one
+ * record of the run to the next while the ask stands, and is unique within a project. */
 export function runAsks(runs: RunEntry[]): Ask[] {
   const out: Ask[] = [];
   const oldestFirst = [...runs].sort((a, b) => a.record.id.localeCompare(b.record.id));
@@ -371,7 +372,8 @@ export function progress(record: RunRecord): Stage[] {
 
 /** How the run is doing, as `list` words it (engine/src/cli/listing.rs, run_outcome): its whole error, worded verdict
  * (RunRecord.verdict_words), or health with a ticking beat, a running run watching its pull request as
- * "watching: <RunRecord.watch_words>" in the health's place, then its closing once closed. age is the heartbeat's, in seconds (heartbeatAge). */
+ * "watching: <RunRecord.watch_words>" in the health's place, then its closing once closed. age is the heartbeat's, in
+ * seconds (heartbeatAge). */
 export function outcome(record: RunRecord, age: number): string {
   return outcomeWith(record, age, record.error);
 }

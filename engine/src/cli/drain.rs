@@ -692,7 +692,7 @@ fn unfinished_run(
         Condition::Unreadable { problem, .. } => (format!("cannot be resumed: {problem}"), start_over),
         Condition::Failed(error) => (format!("failed: {error}"), resume()),
         Condition::Stale { why, .. } => (format!("is {STALE} ({why})"), resume()),
-        Condition::Finished { .. } => unreachable!("a readable done run is finished"),
+        Condition::Finished { .. } => unreachable!("unfinished_run is never given a readable done run"),
     }
 }
 
