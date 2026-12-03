@@ -3,6 +3,7 @@ import { homeDir } from "@tauri-apps/api/path";
 import { useState, type FormEvent } from "react";
 import type { Project } from "../api";
 import { Dialog } from "./Dialog";
+import { Failure } from "./Failure";
 
 interface Props {
   /** The folder Choose…'s folder dialog starts in, the active project's; "" for the home directory. */
@@ -91,7 +92,7 @@ export function OpenProjectDialog({ near, onOpen, onClose }: Props) {
         <button type="button" disabled={choosing} onClick={() => void choose()}>
           Choose…
         </button>
-        {failure && <span className="problem">Could not show the folder dialog: {failure}</span>}
+        {failure && <Failure>Could not show the folder dialog: {failure}</Failure>}
       </form>
       <footer>
         <button type="button" disabled={choosing} onClick={close}>
