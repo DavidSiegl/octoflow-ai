@@ -64,7 +64,8 @@ export function fromHome(cwd: string): boolean {
 /** cwd with its leading `~` replaced by home, the home directory's absolute path, with or without a trailing "/";
  * cwd itself when it does not start with `~` (fromHome). */
 export function withHome(cwd: string, home: string): string {
-  return fromHome(cwd) ? home.replace(/\/$/, "") + cwd.slice(1) : cwd;
+  // The home directory / gives "" for `~` once its "/" is dropped.
+  return fromHome(cwd) ? (home.replace(/\/$/, "") + cwd.slice(1)) || "/" : cwd;
 }
 
 /** The tabs open at the last start, kept from one start to the next as `ProjectTab.kept` says, and the operations on
