@@ -193,14 +193,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   and a stop that settles while `destroy()` is pending calls `close()` again or replaces the dialog with the failed
   list; the likely harm is a second destroy, or a brief "Could not close the window". What would close it: a closing
   flag that disables both Close anyway buttons and makes a settling stop leave the window to the destroy under way.
-- **The guards against a second resume or permission answer are lost when their component remounts.** Review 360
-  (F2, F4): ResumeButton's `clickedOn` (`ui/src/components/RunDetail.tsx`) and Conversation's `answering`
-  (`ui/src/components/Conversation.tsx`) are component state. Leaving a run with ‹ Runs and coming back, or switching
-  to another role's tab and back (AgentPanes keys Conversation by agent), shows Resume or the request's options
-  enabled again while the first is under way; after a 202 the server no longer holds the run's resume lock, so a
-  second resume ends the first one's agents. A second answer is refused with 409 `already_answered` and shown. What would close it: keep
-  both in App's state, keyed by project and run (and agent), or have the server refuse a resume while one it started
-  is still starting.
 - **A conversation can miss an ACP agent's journal for a turn.** Review 359: the engine saves a role's new agent into
   state.json (`engine/src/workflow/turn.rs`) before `Agents::start` opens its journal (`engine/src/acp.rs`), so a
   record that lists the agent can come first; the conversation's first read then answers 404, and it reads again
