@@ -452,10 +452,11 @@ describe("the runs overview", () => {
     expect(screen.queryByText(/^This project was opened on the machine/)).not.toBeInTheDocument();
   });
 
-  it("asks for a project when the orchestrator belongs to no checkout", async () => {
+  it("asks for a project when the orchestrator belongs to no checkout, with the focus on Open a project…", async () => {
     stubServer({});
     render(<App connect={() => Promise.resolve({ ...CONNECTION, project: null })} appWindow={new FakeWindow()} />);
     expect(await screen.findByText("Open a project folder to see its runs.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open a project…" })).toHaveFocus();
     expect(FakeEventSource.opened).toHaveLength(0);
     await openProject("~/proj");
     expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("/home/me/proj");
@@ -562,7 +563,7 @@ describe("the project tabs", () => {
     expect(tabNames()).toEqual(["again"]);
   });
 
-  it("has its tabs as the tabs pattern has them, Delete or Backspace closing the focused one and giving the focus to the tab shown next", async () => {
+  it("has its tabs as the tabs pattern has them, Delete or Backspace closing the focused one and giving the focus to the tab shown next, or with none left to Open a project…", async () => {
     await openApp();
     await openProject("~/other");
     act(() => projectTab("other").focus());
@@ -581,6 +582,7 @@ describe("the project tabs", () => {
 
     fireEvent.keyDown(projectTab("other"), { key: "Backspace" });
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open a project…" })).toHaveFocus();
   });
 
   it("reopens the tabs open at the last start, the one shown then shown, and drops one the server now refuses", async () => {
@@ -1314,6 +1316,49 @@ describe("the setup dialog", () => {
     expect(setupCalls(fetch)).toHaveLength(0);
   });
 
+  // The server's answer to GET /setup/checked, held until settled, and given time to reach App.
+  async function heldCheck() {
+    let answer = () => {};
+    const setup: FakeSetup = { checked: false, checkedHeld: new Promise((resolve) => (answer = resolve)), report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } };
+    const fetch = await openWith(setup);
+    await waitFor(() => expect(fetch.mock.calls.some(([url]) => new URL(url as string).pathname === "/setup/checked")).toBe(true));
+    const settle = () => act(async () => {
+      answer();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    return { fetch, settle };
+  }
+
+  it("does not open by itself once the start's tab was closed before the server answered, nor when a project opens later", async () => {
+    const { fetch, settle } = await heldCheck();
+    fireEvent.click(screen.getByRole("button", { name: "Close /home/me/proj" }));
+    await settle();
+    await openProject("~/proj");
+    expect(projectTab("proj")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument();
+    expect(setupCalls(fetch)).toHaveLength(0);
+  });
+
+  it("does not open by itself over a project opened again after the start's tab closed, before the server answered", async () => {
+    const { fetch, settle } = await heldCheck();
+    fireEvent.click(screen.getByRole("button", { name: "Close /home/me/proj" }));
+    await openProject("~/proj");
+    await settle();
+    expect(projectTab("proj")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument();
+    expect(setupCalls(fetch)).toHaveLength(0);
+  });
+
+  it("closes with the tab it checks, and does not open again when a project opens", async () => {
+    await openWith({ checked: true, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
+    fireEvent.click(screen.getByRole("button", { name: "Check setup…" }));
+    await screen.findByRole("dialog", { name: "setup" });
+    fireEvent.click(screen.getByRole("button", { name: "Close /home/me/proj" }));
+    expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument();
+    await openProject("~/proj");
+    expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument();
+  });
+
   it("opens from Check setup…, among the project's actions, for the open project", async () => {
     const fetch = await openWith({ checked: true, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
     fireEvent.click(screen.getByRole("button", { name: "Check setup…" }));
@@ -1362,7 +1407,7 @@ describe("the setup dialog", () => {
   it("shows an answer to /setup that is not JSON as an error", async () => {
     await openWith({ checked: false, reportText: "" });
     const dialog = await screen.findByRole("dialog", { name: "setup" });
-    expect(await within(dialog).findByText("the answer is not JSON")).toBeInTheDocument();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("the answer is not JSON");
   });
 
   it("does not write the marker when a required check failed", async () => {
@@ -1381,7 +1426,7 @@ describe("the setup dialog", () => {
     const dialog = await screen.findByRole("dialog", { name: "setup" });
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    expect(await within(dialog).findByText(/Could not record that setup was checked: cannot write \/cfg\/setup-checked/)).toBeInTheDocument();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/Could not record that setup was checked: cannot write \/cfg\/setup-checked/);
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -1413,7 +1458,7 @@ describe("the setup dialog", () => {
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     fireEvent.click(within(dialog).getByRole("button", { name: "Set up the quality gate" }));
     const gate = await within(dialog).findByRole("region", { name: "Quality gate" });
-    expect(await within(gate).findByText("/home/me/proj is in no git checkout")).toBeInTheDocument();
+    expect(await within(gate).findByRole("alert")).toHaveTextContent("/home/me/proj is in no git checkout");
   });
 
   it("offers no install of an ACP adapter for app runs in herdr", async () => {
@@ -1733,6 +1778,28 @@ describe("the run form", () => {
     expect(reachable(projectTab("proj"))).toBe(false);
   });
 
+  it("announces why a start failed, and leaves the focus at the message once the disabled Start lost it", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { form } = await openForm({ held, runStatus: 422, runBody: { error: "no workflow nope", run: RUN } });
+    typeTask(form, "Add a rate limiter");
+    const start = within(form).getByRole("button", { name: "Start" });
+    act(() => start.focus());
+    fireEvent.click(start);
+    await within(form).findByText("Starting the run…");
+    // A webview drops the focus of a button that becomes disabled; jsdom keeps it, and does nothing on blur() of a
+    // disabled element, so the test drops it by focusing a button it then takes out of the page.
+    expect(start).toBeDisabled();
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    act(() => elsewhere.focus());
+    elsewhere.remove();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => release());
+    const alert = await within(form).findByRole("alert");
+    expect(alert).toHaveTextContent("no workflow nope");
+    expect(alert).toHaveFocus();
+  });
+
   it("says a run is not listed yet, and opens it once it is", async () => {
     const { form, source } = await openForm({ runStatus: 202, runBody: { run: RUN, listed: false } });
     typeTask(form, "Add a rate limiter");
@@ -1991,7 +2058,7 @@ describe("the needs-you dialog", () => {
     const dialog = needsYou() as HTMLElement;
     expect(dialog).toHaveTextContent("1 of 2");
     fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
-    expect(await within(dialog).findByText("Answered: Allow")).toBeInTheDocument();
+    expect(await within(dialog).findByText("The build agent has your answer: Allow.")).toBeInTheDocument();
     expect(answers.posts).toEqual([{ path: "/agent/answer", run: RUN, role: "build", body: { request: 1, option: "allow" } }]);
 
     emitAsks(source, [{ role: "build", permissions: [second], waiting: null }]);
@@ -1999,11 +2066,11 @@ describe("the needs-you dialog", () => {
     expect(needsYou()).not.toHaveTextContent("of 2");
   });
 
-  it("says Already answered when another answer came first", async () => {
+  it("says the agent no longer waits for the answer when another answer came first", async () => {
     const source = await openNeedsYou({ status: 409, error: "the request was answered" });
     emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null }]);
     fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Reject" }));
-    expect(await within(needsYou() as HTMLElement).findByText("Already answered")).toBeInTheDocument();
+    expect(await within(needsYou() as HTMLElement).findByText("The build agent no longer waits for this answer.")).toBeInTheDocument();
   });
 
   it("closes on Later and on Escape, and opens again only for an ask it has not shown", async () => {
@@ -2057,7 +2124,7 @@ describe("the needs-you dialog", () => {
     expect(box).toHaveFocus();
     fireEvent.change(box, { target: { value: "Go on with the tests" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
-    expect(await within(dialog).findByText("Sent")).toBeInTheDocument();
+    expect(await within(dialog).findByText("The build agent has your message.")).toBeInTheDocument();
     expect(answers.posts).toEqual([{ path: "/agent/message", run: RUN, role: "build", body: { text: "Go on with the tests" } }]);
   });
 
@@ -2067,7 +2134,29 @@ describe("the needs-you dialog", () => {
     fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Open run" }));
     expect(needsYou()).toBeNull();
     const detail = screen.getByRole("region", { name: "run c0ffee" });
-    expect(within(detail).getByRole("tab", { name: "spec", selected: true })).toBeInTheDocument();
+    expect(within(detail).getByRole("tab", { name: "spec", selected: true })).toHaveFocus();
+  });
+
+  it("opens the run of an ask in another project's tab with the focus on its agent's tab", async () => {
+    const source = await openNeedsYou();
+    await openProject("~/other");
+    emitAsks(source, [{ role: "build", permissions: [], waiting: "idle" }]);
+    fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Open run" }));
+    expect(needsYou()).toBeNull();
+    expect(projectTab("proj")).toHaveAttribute("aria-selected", "true");
+    const detail = screen.getByRole("region", { name: "run c0ffee" });
+    expect(within(detail).getByRole("tab", { name: "build", selected: true })).toHaveFocus();
+  });
+
+  it("opens the run of a question in another project's tab with the focus on its Agents tab while it lists no agent", async () => {
+    const source = await openNeedsYou();
+    await openProject("~/other");
+    const blocked = recordThrough(RUN, "the Builder blocked");
+    const waiting = { reason: "blocked", detail: "may the bucket hold 50?" };
+    act(() => source.emit("record", { run: RUN, record: { ...blocked, agents: [], waiting } }));
+    fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Open run" }));
+    const detail = screen.getByRole("region", { name: "run c0ffee" });
+    expect(within(detail).getByRole("tab", { name: "Agents · 0", selected: true })).toHaveFocus();
   });
 
   it("does not open for an ask the user sees on its agent's tab, nor once they leave it, but does for a new one", async () => {
@@ -2094,7 +2183,7 @@ describe("the needs-you dialog", () => {
     const dialog = needsYou() as HTMLElement;
     fireEvent.change(within(dialog).getByLabelText("Message to the build agent"), { target: { value: "Go on" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
-    expect(await within(dialog).findByText("Sent")).toBeInTheDocument();
+    expect(await within(dialog).findByText("The build agent has your message.")).toBeInTheDocument();
     emitAsks(source, []);
     expect(needsYou()).toBeNull();
 
@@ -2161,6 +2250,19 @@ describe("the needs-you dialog", () => {
       await act(async () => {});
       expect(appWindow.attention).toHaveLength(1);
       expect(notified()).toHaveLength(1);
+    });
+
+    it("tells nothing again of a closed tab's ask once its project opens again asking nothing", async () => {
+      const { source } = await openUnfocused();
+      emitAsks(source, ask);
+      await waitFor(() => expect(notified()).toHaveLength(1));
+      fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Later" }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Close /home/me/proj" }));
+      await openProject("~/proj");
+      await act(async () => {});
+      expect(notified()).toHaveLength(1);
+      expect(needsYou()).toBeNull();
     });
 
     it("stops asking for attention once the window has the focus", async () => {

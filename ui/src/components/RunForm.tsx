@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { type Api, DEFAULT_PERMISSION_MODE, DEFAULT_WORKFLOW, type OfferedRole, type OfferedWorkflow, type Project, type RunOptions } from "../api";
 import { useUnsaved } from "../unsaved";
 import { Dialog } from "./Dialog";
+import { Failure } from "./Failure";
 import { type Opening, WorkflowEditor } from "./WorkflowEditor";
 
 interface Props {
@@ -294,7 +295,11 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
             )}
           </fieldset>
           {starting && <p className="loading">Starting the run…</p>}
-          {problem !== null && <pre className="problem">{problem}</pre>}
+          {problem !== null && (
+            <Failure>
+              <pre>{problem}</pre>
+            </Failure>
+          )}
           <footer>
             <button type="button" onClick={cancel} disabled={starting || editing !== null}>
               Cancel

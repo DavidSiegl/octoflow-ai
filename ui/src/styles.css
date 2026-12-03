@@ -285,6 +285,12 @@ a {
   color: var(--error);
 }
 
+/* A failure's text whose line breaks matter, a server's error over several lines, wrapped to the dialog's width. */
+.problem pre {
+  white-space: pre-wrap;
+  font-family: ui-monospace, monospace;
+}
+
 /* A run's error in its detail, with the line breaks it has (a `git status` list, a fetch's causes). */
 .status .error {
   white-space: pre-wrap;
@@ -758,6 +764,10 @@ ol.progress {
   opacity: 0.5;
   transform-box: fill-box;
   transform-origin: center;
+}
+
+/* The map moves only while its run runs and motion is not reduced (RunMap's `moving`), its halo with the rest. */
+.run-map svg.moving .station .halo {
   animation: run-map-halo 2.4s ease-in-out infinite;
 }
 
@@ -865,12 +875,6 @@ ol.progress {
 
 .run-map .feed .length {
   text-align: right;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .run-map .station .halo {
-    animation: none;
-  }
 }
 
 .detail header {
@@ -1395,11 +1399,6 @@ button.link:hover:not(:disabled) {
 .run-form .description {
   margin: 0;
   color: var(--text-muted);
-}
-
-.run-form pre.problem {
-  white-space: pre-wrap;
-  font-family: ui-monospace, monospace;
 }
 
 /* The workflows dialog's list: each workflow's name, file, description or error, and its actions. */

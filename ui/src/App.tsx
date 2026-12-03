@@ -14,7 +14,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { SetupDialog } from "./components/SetupDialog";
 import { Tabs } from "./components/Tabs";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
-import { focusOnShow, focusRunButton, runButton, useAskNotices, useMediaQuery, useRunStream } from "./hooks";
+import { focusChosenAgent, focusOnShow, focusRunButton, runButton, useAskNotices, useMediaQuery, useRunStream } from "./hooks";
 import { useProjectTabs, tabLabel } from "./projectTabs";
 import { type Ask, type PlacedAsk, runAsks, runGroups, runsNewestFirst, shownAgent } from "./runs";
 import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
@@ -47,53 +47,76 @@ type RunView = { run: string | null } & RunDetailView;
  * no agent chosen. */
 const NO_RUN_VIEW: RunView = { run: null, tab: "files", agent: null };
 
+/** What App holds of one open project's tab: what it shows, and, as its ProjectRuns last said, how many open runs
+ * need the user (runGroups' Needs you) and what they ask of the user (runAsks). */
+interface TabState {
+  view: RunView;
+  needing: number;
+  asks: Ask[];
+}
+
+/** A tab's state before its ProjectRuns has said anything: its runs shown, nothing asked. */
+const NEW_TAB: TabState = { view: NO_RUN_VIEW, needing: 0, asks: [] };
+
 function Connected({ connection, appWindow }: { connection: Connection; appWindow: AppWindow }) {
   const api = useMemo(() => new Api(connection), [connection]);
   const [unsaved] = useState(() => new UnsavedWork());
   const projects = useProjectTabs(api, connection.project);
   const { tabs, active, machineNote } = projects;
-  // How many open runs need the user in each tab's project, by tabKey, as its ProjectRuns last said; a closed tab's
-  // count stays until the project opens again and says anew.
-  const [needingByTab, setNeedingByTab] = useState<Record<string, number>>({});
-  // What the open runs ask of the user in each tab's project, by tabKey, as its ProjectRuns last said (runAsks).
-  const [asksByTab, setAsksByTab] = useState<Record<string, Ask[]>>({});
-  // What each open tab shows, by tabKey; a tab without an entry shows NO_RUN_VIEW.
-  const [views, setViews] = useState<Record<string, RunView>>({});
-  const viewOf = (key: string) => views[key] ?? NO_RUN_VIEW;
-  const setView = (key: string, view: RunView) => setViews((now) => ({ ...now, [key]: view }));
+  // Each open tab's state, by tabKey; a tab without an entry is NEW_TAB. Removed as the tab closes, so that a project
+  // opened again starts from nothing, not from what its closed tab last said.
+  const [tabStates, setTabStates] = useState<Record<string, TabState>>({});
+  const stateOf = (key: string) => tabStates[key] ?? NEW_TAB;
+  // Applies change to the state of the tab keyed key; a change that returns the state it was given renders nothing.
+  const changeTab = (key: string, change: (state: TabState) => TabState) =>
+    setTabStates((now) => {
+      const before = now[key] ?? NEW_TAB;
+      const after = change(before);
+      return after === before ? now : { ...now, [key]: after };
+    });
+  const setView = (key: string, view: RunView) => changeTab(key, (state) => ({ ...state, view }));
   // The asks of the open tabs, oldest run first.
   const asks: PlacedAsk[] = tabs
-    .flatMap((tab) =>
-      (asksByTab[tab.key] ?? []).map((ask) => {
-        const view = viewOf(tab.key);
+    .flatMap((tab) => {
+      const { asks: asked, view } = stateOf(tab.key);
+      return asked.map((ask) => {
         const detail = tab.key === active?.key && view.run === ask.record.id && view.tab === "agents";
         const inView = detail && shownAgent(ask.record, view.agent)?.role === ask.role;
         return { ask, project: tab.project, tab: tab.key, inView };
-      }),
-    )
+      });
+    })
     .sort((a, b) => a.ask.record.id.localeCompare(b.ask.record.id));
   useAskNotices(asks, appWindow);
   const [opening, setOpening] = useState(false);
-  const [settingUp, setSettingUp] = useState(false);
+  // The tab, by tabKey, whose project the setup dialog checks; null while the dialog is closed. It shows while that
+  // tab is the active one, and closing the tab closes it.
+  const [setupTab, setSetupTab] = useState<string | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [workflowsOpen, setWorkflowsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // On start, with a project, the setup dialog opens by itself, for the active one only, unless the server says it
-  // need not (setupChecked). When the server cannot tell, the dialog stays closed: "Check setup…" still opens it.
-  const [startedWithProject] = useState(active !== null);
+  // On start, with a project, the setup dialog opens by itself for the tab active then, unless the server says it
+  // need not (setupChecked) or that tab is closed before it answers: a project opened later, even the same one again,
+  // was not there at start. When the server cannot tell, the dialog stays closed: "Check setup…" still opens it.
+  // startTab is the tab the answer may open it for; null with no project at start, or once that tab closed.
+  const startTab = useRef(active?.key ?? null);
   useEffect(() => {
-    if (!startedWithProject) {
+    if (startTab.current === null) {
       return;
     }
     let current = true;
     api.setupChecked().then(
-      (checked) => current && !checked && setSettingUp(true),
+      (checked) => {
+        const tab = startTab.current;
+        if (current && !checked && tab !== null) {
+          setSetupTab(tab);
+        }
+      },
       () => {},
     );
     return () => {
       current = false;
     };
-  }, [api, startedWithProject]);
+  }, [api]);
   const open = (project: Project) => {
     setOpening(false);
     projects.open(project);
@@ -137,14 +160,18 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
             <Tabs
               tabs={tabs.map((tab) => ({
                 key: tab.key,
-                label: <ProjectTabLabel name={tabLabel(tab, tabs)} needing={needingByTab[tab.key] ?? 0} />,
+                label: <ProjectTabLabel name={tabLabel(tab, tabs)} needing={stateOf(tab.key).needing} />,
                 title: tab.project.cwd,
               }))}
               chosen={active.key}
               onChoose={projects.choose}
               onClose={(key) => {
                 projects.close(key);
-                setViews((now) => Object.fromEntries(Object.entries(now).filter(([tab]) => tab !== key)));
+                if (startTab.current === key) {
+                  startTab.current = null;
+                }
+                setSetupTab((tab) => (tab === key ? null : tab));
+                setTabStates((now) => Object.fromEntries(Object.entries(now).filter(([tab]) => tab !== key)));
               }}
               end={
                 <button type="button" className="open-project" aria-label="Open a project…" title="Open a project…" onClick={() => setOpening(true)}>
@@ -158,11 +185,11 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
                     <ProjectRuns
                       api={api}
                       project={tab.project}
-                      onNeedsYou={(count) => setNeedingByTab((now) => (now[key] === count ? now : { ...now, [key]: count }))}
-                      onAsks={(asked) => setAsksByTab((now) => (sameAsks(now[key], asked) ? now : { ...now, [key]: asked }))}
-                      view={viewOf(key)}
+                      onNeedsYou={(needing) => changeTab(key, (state) => (state.needing === needing ? state : { ...state, needing }))}
+                      onAsks={(asks) => changeTab(key, (state) => (sameAsks(state.asks, asks) ? state : { ...state, asks }))}
+                      view={stateOf(key).view}
                       onView={(view) => setView(key, view)}
-                      onCheckSetup={() => setSettingUp(true)}
+                      onCheckSetup={() => setSetupTab(key)}
                     />
                   )
                 );
@@ -172,19 +199,17 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
         ) : (
           <Backdrop>
             <p>Open a project folder to see its runs.</p>
-            <button type="button" className="primary" onClick={() => setOpening(true)}>
+            <button type="button" className="primary" onClick={() => setOpening(true)} ref={focusOnShow}>
               Open a project…
             </button>
           </Backdrop>
         )}
         {opening && <OpenProjectDialog near={active?.project.cwd ?? ""} onOpen={open} onClose={() => setOpening(false)} />}
-        {settingUp && active && (
-          // Keyed by the project, so that a dialog left open across a change of project checks the new one.
+        {active && setupTab === active.key && (
           <SetupDialog
-            key={`setup:${active.key}`}
             api={api}
             project={active.project}
-            onClose={() => setSettingUp(false)}
+            onClose={() => setSetupTab(null)}
           />
         )}
         {workflowsOpen && <WorkflowsDialog api={api} onClose={() => setWorkflowsOpen(false)} />}
@@ -194,8 +219,13 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
           api={api}
           asks={asks}
           onOpenRun={({ ask, tab }) => {
-            projects.choose(tab);
-            setView(tab, { run: ask.record.id, tab: "agents", agent: ask.role });
+            // Rendered at once, closing the dialog with it, so that the run's agent is there to take the focus, rather
+            // than the dialog's opener, which may be in the tab just hidden.
+            flushSync(() => {
+              projects.choose(tab);
+              setView(tab, { run: ask.record.id, tab: "agents", agent: ask.role });
+            });
+            focusChosenAgent();
           }}
         />
         <CloseGuard api={api} projects={tabs.map((t) => t.project)} appWindow={appWindow} unsaved={unsaved} />
@@ -204,13 +234,13 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
   );
 }
 
-/** Whether before, a tab's asks as Connected holds them (undefined for none yet), tells all that the app uses of after:
+/** Whether before, a tab's asks as Connected holds them, tells all that the app uses of after:
  * the same asks, of runs whose current role and agents are the same. Comparing no more, a tab's runs' heartbeats do
  * not render every tab again. */
-function sameAsks(before: Ask[] | undefined, after: Ask[]): boolean {
+function sameAsks(before: Ask[], after: Ask[]): boolean {
   const told = (asks: Ask[]) =>
     asks.map(({ id, record }) => `${id} ${record.role ?? ""} ${(record.agents ?? []).map((a) => a.role).join(",")}`).join("\n");
-  return before !== undefined && told(before) === told(after);
+  return told(before) === told(after);
 }
 
 /** A project tab's name, then, when needing is above 0, a mark with that count of its open runs that need the user. */

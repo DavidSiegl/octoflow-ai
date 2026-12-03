@@ -116,7 +116,9 @@ export function useFollowEnd<T extends HTMLElement>(content: unknown, origin?: u
  * end as useFollowEnd does; once the reader scrolls up, shown stays what it was, through every change of latest, until
  * they scroll back to the end, which shows latest. held is true while shown is not latest. toEnd scrolls the element
  * to its end and shows latest, as the reader's own scroll there would. ref goes on the element, which must be mounted
- * from the hook's first render to its last: the scroll listener is attached to it once. */
+ * from the hook's first render to its last: the scroll listener is attached to it once. latest must keep its identity
+ * from one render to the next until the content changes, as a string or a state value does: a value made anew each
+ * render counts as new content each time, and at the end shows it, rendering again without end. */
 export function useHeldWhileScrolledUp<T extends HTMLElement, C>(
   latest: C,
 ): { ref: RefObject<T | null>; shown: C; held: boolean; toEnd: () => void } {
@@ -213,6 +215,15 @@ export function focusOnShow(element: HTMLElement | null): void {
  * focus be. */
 export function focusRunButton(run: string): void {
   runButton(run)?.focus();
+}
+
+/** Focus the tab of the agent chosen in the run detail shown (RunDetail's, marked data-run-detail, in no hidden
+ * panel), or, while that run lists no agent, the detail's own chosen tab; with no run detail shown, leave the focus
+ * be. */
+export function focusChosenAgent(): void {
+  const detail = [...document.querySelectorAll<HTMLElement>("[data-run-detail]")].find((d) => !d.closest("[hidden]"));
+  const chosen = (within: string) => detail?.querySelector<HTMLElement>(`${within} [role="tab"][aria-selected="true"]`);
+  (chosen("[data-agent-tabs]") ?? chosen(':scope > [role="tablist"] >'))?.focus();
 }
 
 /** The button that opens run in the overview's list (RunsOverview's, marked data-opens-run); null while the list is

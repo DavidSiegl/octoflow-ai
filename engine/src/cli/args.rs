@@ -58,8 +58,9 @@ pub enum Command {
     Forget { target: Target, run_ref: Option<String>, dry_run: bool },
     /// `serve`: serve the runs of any project, and start new ones, over HTTP on 127.0.0.1, also answering origins,
     /// given with --origin, in their order; its runs start by run_program, the hidden --run-program, when given
-    /// (crate::serve::RunServer::start).
-    Serve { origins: Vec<String>, run_program: Option<String> },
+    /// (crate::serve::RunServer::start). until_stdin_closes, the hidden --until-stdin-closes, also stops it when its
+    /// standard input reaches its end (crate::serve::serve_command).
+    Serve { origins: Vec<String>, run_program: Option<String>, until_stdin_closes: bool },
 }
 
 /// A command about a project's runs.
@@ -305,6 +306,7 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
         Some(("serve", m)) => Command::Serve {
             origins: m.get_many::<String>("origin").into_iter().flatten().cloned().collect(),
             run_program: string(m, "run-program"),
+            until_stdin_closes: m.get_flag("until-stdin-closes"),
         },
         _ => unreachable!("clap requires one of the subcommands parser defines"),
     };
@@ -563,7 +565,9 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
                 .value_name("PATH")
                 .value_parser(clap::builder::NonEmptyStringValueParser::new())
                 .hide(true),
-        );
+        )
+        // The desktop app's: the pipe it gives as standard input ends when the app does, however the app ends.
+        .arg(Arg::new("until-stdin-closes").long("until-stdin-closes").action(ArgAction::SetTrue).hide(true));
     clap::Command::new(PROGRAM)
         .about(
             "Role-based handoff between agent sessions in herdr, each role in the harness of its choice; by default \

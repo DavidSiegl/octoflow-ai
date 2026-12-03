@@ -451,7 +451,7 @@ describe("the settings", () => {
     expect(within(dialog).getByRole("radio", { name: "Ask each time" })).toBeChecked();
     await act(async () => release());
 
-    expect(await within(dialog).findByText("Could not save the setting: disk full")).toBeInTheDocument();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not save the setting: disk full");
     expect(within(dialog).getByRole("radio", { name: "Stop them" })).toBeChecked();
     expect(stop.saves).toEqual(["ask"]);
   });
@@ -471,7 +471,7 @@ describe("the settings", () => {
     expect(screen.getByRole("dialog", { name: "settings" })).toBeInTheDocument();
     await act(async () => release());
 
-    expect(await within(dialog).findByText("Could not save the setting: disk full")).toBeInTheDocument();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not save the setting: disk full");
     expect(within(dialog).queryByText("Saving…")).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "settings" })).not.toBeInTheDocument();
