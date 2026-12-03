@@ -128,6 +128,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   Chromium, with no scrollbar, and says the web view's fonts and a scrollbar take more without saying how much; the
   660 px minimum (`ui/src-tauri/tauri.conf.json`) is meant to cover that. What would close it: screenshots of the
   packaged app at 660, 900 and 1280 px, and the minimum measured there written into that comment.
+- **A whitespace-only error is worded differently in the row and the detail.** Review 455 (F2, pre-existing): for a
+  record with `error: "\n"`, `outcomeLine` in `ui/src/runs.ts` trims the error to "" and words the run by its health
+  ("running, beat 12s ago", or "closed: workspace closed" once closed), while `outcome` takes the raw error as truthy
+  and Status in `ui/src/components/RunDetail.tsx` draws "error: \n" in coral; `needsYou` counts the run as failed too.
+  What would close it: one rule for what counts as an error (blank or not), applied by `outcome`, `outcomeLine`,
+  `needsYou` and Status alike, as the engine's `list` applies it.
 - **A run detail's file times don't move to a date at midnight.** Review 369 (N3): RunDetail reads `now` once per
   render and only Status ticks, so a finished run's detail left open past midnight still shows yesterday's files as a
   bare time of day. What would close it: have the files list read a clock that ticks once a day.
