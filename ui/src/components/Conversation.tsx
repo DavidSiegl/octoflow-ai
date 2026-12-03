@@ -38,6 +38,8 @@ interface Props {
 export function Conversation({ api, project, record, role }: Props) {
   const run = record.id;
   const { start, events, answerable, problem, refresh } = useConversation(api, project, record, role);
+  // Why the last message or permission answer was refused; null while one is under way and once one is taken, so that
+  // each refusal mounts its Failure anew, to be said and to take the focus.
   const [sendProblem, setSendProblem] = useState<string | null>(null);
   // The permission requests, by their journal number (unique within the journal), answered from here and not refused:
   // their buttons stay disabled until the journal ends it (permissionEnds), so that one request gets one answer.
@@ -53,10 +55,10 @@ export function Conversation({ api, project, record, role }: Props) {
   const ends = permissionEnds(events);
   const waiting = pendingWait(events);
   const shown = items(events);
-  const settle = (sent: Promise<void>) =>
-    sent.then(
+  const settle = (sent: Promise<void>) => {
+    setSendProblem(null);
+    return sent.then(
       () => {
-        setSendProblem(null);
         refresh();
         return true;
       },
@@ -66,6 +68,7 @@ export function Conversation({ api, project, record, role }: Props) {
         return false;
       },
     );
+  };
   const sendMessage = () => {
     if (!draft.trim() || sending) {
       return;

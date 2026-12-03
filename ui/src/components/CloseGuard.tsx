@@ -81,6 +81,9 @@ export function CloseGuard({
   // True while the stopping step's stops are sent and not all answered: a close that fails meanwhile leaves them
   // under way, to be acted on as they end.
   const stopPending = useRef(false);
+  // How many times the window has failed to close. It keys the failure shown, so that a close failing again with the
+  // same words mounts a new Failure, which a screen reader says again.
+  const failedCloses = useRef(0);
   const moveTo = useCallback((next: Closing | null) => {
     closingNow.current = next;
     setClosing(next);
@@ -126,6 +129,7 @@ export function CloseGuard({
   const close = useCallback(() => {
     appWindow.destroy().catch((error: Error) => {
       const problem = `Could not close the window: ${error.message}`;
+      failedCloses.current += 1;
       const now = closingNow.current;
       const stopGoesOn = stopPending.current && now?.step === "stopping";
       moveTo(stopGoesOn ? { ...now, problem } : { step: "failed", failed: problem });
@@ -251,11 +255,11 @@ export function CloseGuard({
       {closing.step === "stopping" ? (
         <>
           <p className="loading">Stopping {count(runCount(closing.running))}…</p>
-          {closing.problem && <Failure>{closing.problem}</Failure>}
+          {closing.problem && <Failure key={failedCloses.current}>{closing.problem}</Failure>}
           <CloseWhenLate onClose={close} />
         </>
       ) : typeof closing.failed === "string" ? (
-        <Failure>{closing.failed}</Failure>
+        <Failure key={failedCloses.current}>{closing.failed}</Failure>
       ) : (
         <ByProject listed={closing.failed}>
           {(runs) => (

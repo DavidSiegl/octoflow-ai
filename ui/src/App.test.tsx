@@ -1189,6 +1189,8 @@ describe("the agents", () => {
 
     fireEvent.submit(box);
     expect(posts()).toHaveLength(2);
+    // Gone while the send is tried again, so that a second failure is said and takes the focus anew.
+    expect(within(agents).queryByRole("alert")).toBeNull();
     await act(async () => answers[1]?.(new Response(JSON.stringify({ run: "r", role: "build" }), { status: 200 })));
     await waitFor(() => expect(box).toHaveValue(""));
   });

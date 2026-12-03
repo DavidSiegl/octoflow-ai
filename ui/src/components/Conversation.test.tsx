@@ -192,8 +192,8 @@ describe("the conversation of an agent over ACP", () => {
     await waitFor(() => expect(box).toHaveValue(""));
   });
 
-  it("keeps a message that was refused, and says why", async () => {
-    const { api } = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }], "not waiting");
+  it("keeps a message that was refused, and says why until it is sent again", async () => {
+    const { api, settle } = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }], "not waiting");
     show(api);
     const box = await screen.findByLabelText("Message to the spec agent");
 
@@ -202,6 +202,10 @@ describe("the conversation of an agent over ACP", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("not waiting");
     expect(box).toHaveValue("per client");
+    // Gone while the send is tried again, so that a second refusal is said and takes the focus anew.
+    settle.mockImplementation(() => new Promise<void>(() => {}));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("offers no box once the turn the run waited in is over", async () => {

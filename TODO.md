@@ -42,6 +42,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **Three more failures after a press are silent markup, not a Failure.** Review 451 (round 1, outside todo/128's
+  list): OutsideLink's "Could not open it" (`ui/src/components/OutsideLink.tsx`, a `<span className="problem">`) and a
+  sweep's error in CleanUpDialog and ForgetDialog (`SweepList`, a `<p className="problem">`) are not said by a screen
+  reader. What would close it: make each a `Failure` (OutsideLink's sits inline in a row, so it needs a place outside
+  the `<span>`), with a test that finds it by role.
 - **A Windows build of the desktop app would warn of dead code.** Review 398 (F7): `Launch` (`ui/src-tauri/src/lib.rs`)
   is built on every platform, but its `run_program` is `cfg(any(test, unix))` and `runtime`'s one caller,
   `Cli::enter`, is `cfg(unix)`, so on Windows `runtime` and the launches' `appimage` fields go unread. Nothing builds

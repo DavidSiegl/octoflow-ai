@@ -357,14 +357,19 @@ describe("closing the app", () => {
     expect(stop.stops).toBe(1);
   });
 
-  it("shows why the window could not be closed", async () => {
+  it("shows why the window could not be closed, anew each time it fails", async () => {
     const win = await openApp({ running: [{ run: RUN, error: null }] });
     win.destroyError = "the window is gone";
     await close(win);
     fireEvent.click(screen.getByRole("button", { name: "Keep running" }));
     const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
-    expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
+    const first = within(dialog).getByRole("alert");
+    expect(first).toHaveTextContent("Could not close the window: the window is gone");
     expect(within(dialog).getByRole("button", { name: "Stay open" })).toHaveFocus();
+    // The same words again: only a new alert element is said again by a screen reader.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close anyway" }));
+    await waitFor(() => expect(within(dialog).getByRole("alert")).not.toBe(first));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
   });
 
   it("shows why the window could not be closed once every run stopped, and stays open as asked", async () => {

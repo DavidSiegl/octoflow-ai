@@ -74,14 +74,16 @@ function AgentPane({ api, project, record, agent }: { api: Api; project: Project
   // True while the draft is being sent: it can be neither sent again nor changed until the send settles, so that one
   // Enter sends it once and success clears what was sent.
   const [sending, setSending] = useState(false);
+  // Why the last send or key press failed; null while one is under way and once one succeeds, so that each failure
+  // mounts its Failure anew, to be said and to take the focus.
   const [sendProblem, setSendProblem] = useState<string | null>(null);
   // Each read replaces the window of lines whole, so while the reader is scrolled up it would slide what they read.
   const { ref: screen, shown: screenText, held, toEnd } = useHeldWhileScrolledUp<HTMLPreElement, string | null>(text);
 
-  const type = (input: AgentInput) =>
-    api.typeInto(project, record.id, agent.role, input).then(
+  const type = (input: AgentInput) => {
+    setSendProblem(null);
+    return api.typeInto(project, record.id, agent.role, input).then(
       () => {
-        setSendProblem(null);
         // As a terminal does on input: the reader is to see what it brings, also if they had scrolled up.
         toEnd();
         refresh();
@@ -92,6 +94,7 @@ function AgentPane({ api, project, record, agent }: { api: Api; project: Project
         return false;
       },
     );
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (draft.trim() && !sending) {
