@@ -128,10 +128,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   Chromium, with no scrollbar, and says the web view's fonts and a scrollbar take more without saying how much; the
   660 px minimum (`ui/src-tauri/tauri.conf.json`) is meant to cover that. What would close it: screenshots of the
   packaged app at 660, 900 and 1280 px, and the minimum measured there written into that comment.
-- **A failed run's closing note is drawn in the error colour.** Review 369 (N1): Status in
-  `ui/src/components/RunDetail.tsx` wraps all of `outcome()` in the `problem error` span, so a failed run that was
-  closed shows its "; closed: …" in coral, as if part of the error. What would close it: render the error and the
-  closing as separate parts, which needs `outcome` in `ui/src/runs.ts` to hand them back apart.
 - **A run detail's file times don't move to a date at midnight.** Review 369 (N3): RunDetail reads `now` once per
   render and only Status ticks, so a finished run's detail left open past midnight still shows yesterday's files as a
   bare time of day. What would close it: have the files list read a clock that ticks once a day.

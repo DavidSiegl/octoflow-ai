@@ -274,7 +274,7 @@ describe("wording", () => {
   it("cuts a run's outcome to its error's first line, and leaves one of one line whole", () => {
     const failed = record({ error: "uncommitted changes:\n M a.rs\n M b.rs", closed: "workspace closed" });
     expect(outcomeLine(failed, 0)).toBe("error: uncommitted changes: …; closed: workspace closed");
-    expect(outcome(failed, 0)).toBe("error: uncommitted changes:\n M a.rs\n M b.rs; closed: workspace closed");
+    expect(outcome(failed, 0)).toEqual({ was: "error: uncommitted changes:\n M a.rs\n M b.rs", closing: "; closed: workspace closed" });
     expect(outcomeLine(record({ error: "boom" }), 0)).toBe("error: boom");
     expect(outcomeLine(record({ error: "\ngit fetch failed\n" }), 0)).toBe("error: git fetch failed");
     expect(outcomeLine(record({ error: "fetch failed:\r\ntimed out" }), 0)).toBe("error: fetch failed: …");
@@ -293,36 +293,40 @@ describe("wording", () => {
   });
 
   it("words the outcome", () => {
-    expect(outcome(record(), 12)).toBe("running, beat 12s ago");
-    expect(outcome(record({ health: "stale" }), 400)).toBe("stale, beat 6m ago");
-    expect(outcome(record({ health: null, verdict: "APPROVE" }), 0)).toBe("APPROVE");
-    expect(outcome(record({ error: "boom" }), 0)).toBe("error: boom");
+    expect(outcome(record(), 12)).toEqual({ was: "running, beat 12s ago", closing: "" });
+    expect(outcome(record({ health: "stale" }), 400)).toEqual({ was: "stale, beat 6m ago", closing: "" });
+    expect(outcome(record({ health: null, verdict: "APPROVE" }), 0)).toEqual({ was: "APPROVE", closing: "" });
+    expect(outcome(record({ error: "boom" }), 0)).toEqual({ was: "error: boom", closing: "" });
   });
 
   it("words a running run watching its pull request by where the watch is", () => {
     const fixing = { phase: "watch", watch: "fixing", watch_words: "fixing failing check build (round 1 of 3)" } as const;
-    expect(outcome(record(fixing), 12)).toBe("watching: fixing failing check build (round 1 of 3), beat 12s ago");
-    expect(outcome(record({ ...fixing, health: "stale" }), 400)).toBe("stale, beat 6m ago");
+    expect(outcome(record(fixing), 12).was).toBe("watching: fixing failing check build (round 1 of 3), beat 12s ago");
+    expect(outcome(record({ ...fixing, health: "stale" }), 400).was).toBe("stale, beat 6m ago");
   });
 
-  it("words a closed run's outcome as list does: what it was, then its closing, and no health once stale", () => {
-    expect(outcome(record({ error: "boom", closed: "workspace closed" }), 0)).toBe("error: boom; closed: workspace closed");
-    expect(outcome(record({ health: null, verdict: "APPROVE", closed: "refs deleted" }), 0)).toBe(
-      "APPROVE; closed: refs deleted",
-    );
-    expect(outcome(record({ health: "stale", closed: "workspace closed" }), 400)).toBe("closed: workspace closed");
+  it("words a closed run's outcome as list does: what it was, then its closing apart, and no health once stale", () => {
+    expect(outcome(record({ error: "boom", closed: "workspace closed" }), 0)).toEqual({
+      was: "error: boom", closing: "; closed: workspace closed",
+    });
+    expect(outcome(record({ health: null, verdict: "APPROVE", closed: "refs deleted" }), 0)).toEqual({
+      was: "APPROVE", closing: "; closed: refs deleted",
+    });
+    expect(outcome(record({ health: "stale", closed: "workspace closed" }), 400)).toEqual({
+      was: "", closing: "closed: workspace closed",
+    });
   });
 
   it("names the step whose verdict sent back a run judged by several verdict steps", () => {
     const v = (step: string, verdict: string) => ({ round: 1, step, verdict });
     const several = [v("review", "APPROVE"), v("accept", "CHANGES_REQUESTED")];
-    expect(outcome(record({ health: null, verdict: "CHANGES_REQUESTED", verdicts: several }), 0))
+    expect(outcome(record({ health: null, verdict: "CHANGES_REQUESTED", verdicts: several }), 0).was)
       .toBe("CHANGES_REQUESTED by accept");
-    expect(outcome(record({ health: null, verdict: "APPROVE", verdicts: [...several, v("accept", "APPROVE")] }), 0))
+    expect(outcome(record({ health: null, verdict: "APPROVE", verdicts: [...several, v("accept", "APPROVE")] }), 0).was)
       .toBe("APPROVE");
     const one = [v("review", "CHANGES_REQUESTED"), v("review", "CHANGES_REQUESTED")];
-    expect(outcome(record({ health: null, verdict: "CHANGES_REQUESTED", verdicts: one }), 0)).toBe("CHANGES_REQUESTED");
-    expect(outcome(record({ health: null, verdict: "CHANGES_REQUESTED" }), 0)).toBe("CHANGES_REQUESTED");
+    expect(outcome(record({ health: null, verdict: "CHANGES_REQUESTED", verdicts: one }), 0).was).toBe("CHANGES_REQUESTED");
+    expect(outcome(record({ health: null, verdict: "CHANGES_REQUESTED" }), 0).was).toBe("CHANGES_REQUESTED");
   });
 });
 

@@ -127,15 +127,18 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
   );
 }
 
-/** The run's round, role and outcome, its heartbeat aged to the clock, an error with its line breaks. The rest of the run detail changes only with
- * the run, so the clock's tick re-renders this line alone, not the octopus, the handoff file or the agents. */
+/** The run's round, role and outcome, its heartbeat aged to the clock, an error with its line breaks and in the error
+ * colour, its closing not. The rest of the run detail changes only with the run, so the clock's tick re-renders this
+ * line alone, not the octopus, the handoff file or the agents. */
 function Status({ entry }: { entry: RunEntry }) {
   const now = useNow();
   const { record } = entry;
+  const { was, closing } = outcome(record, heartbeatAge(entry, now));
   return (
     <p className="status">
       {roundAndRole(record).map((part) => `${part} · `)}
-      <span className={record.error ? "problem error" : undefined}>{outcome(record, heartbeatAge(entry, now))}</span>
+      <span className={record.error ? "problem error" : undefined}>{was}</span>
+      {closing}
     </p>
   );
 }
