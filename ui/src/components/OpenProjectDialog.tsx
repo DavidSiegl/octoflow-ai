@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";
 import { useRef, useState, type FormEvent } from "react";
 import type { Project } from "../api";
+import { fromHome, withHome } from "../projectTabs";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
 
@@ -15,19 +16,14 @@ interface Props {
   onClose: () => void;
 }
 
-/** True when cwd starts with `~`, the home directory. */
-function fromHome(cwd: string): boolean {
-  return cwd === "~" || cwd.startsWith("~/");
-}
-
 /** cwd with a leading `~` replaced by the home directory, which neither the system's folder dialog nor a tab's key
- * knows; the home directory for "". Rejects when the home directory cannot be told. */
-async function withHome(cwd: string): Promise<string> {
+ * knows; the home directory for "". Asks for the home directory only when cwd needs it; rejects when it cannot be
+ * told. */
+async function expandHome(cwd: string): Promise<string> {
   if (cwd !== "" && !fromHome(cwd)) {
     return cwd;
   }
-  const home = (await homeDir()).replace(/\/$/, "");
-  return home + cwd.slice(1);
+  return withHome(cwd || "~", await homeDir());
 }
 
 /** The form that opens a project, over the window: the project folder field, typed or pasted into, with Open, and
@@ -72,7 +68,7 @@ export function OpenProjectDialog({ near, onOpen, onClose }: Props) {
       setProblem(`Give the folder's path from / or ~/, not as "${typed}".`);
     } else {
       setWaiting("home");
-      withHome(typed)
+      expandHome(typed)
         .catch(() => typed)
         .then((expanded) => {
           if (!closed.current) {
@@ -88,7 +84,7 @@ export function OpenProjectDialog({ near, onOpen, onClose }: Props) {
     try {
       // The dialog plugin's own command, as its npm package's open() sends it; that package is not a dependency, as it
       // ships no license text the app's bundle could carry (ui/scripts/npm-licenses.js). null when cancelled.
-      const options = { directory: true, defaultPath: await withHome(near) };
+      const options = { directory: true, defaultPath: await expandHome(near) };
       const picked = await invoke<string | null>("plugin:dialog|open", { options });
       if (picked !== null) {
         onOpen({ cwd: picked });

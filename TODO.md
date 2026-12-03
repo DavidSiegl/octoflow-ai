@@ -84,16 +84,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   tabs. The WAI-ARIA tabs pattern has no closable tab, and a button cannot sit inside the tab's own button. What would
   close it: draw the × outside the tablist, laid over its tab's right edge, or wrap each tab and its × in a
   `role="presentation"` group, and check the result with axe and a screen reader.
-- **A project an older app saved with `~` and the same folder opened now take two tabs.** Review 409 (F3): `tabKey`
-  (`ui/src/projectTabs.ts`) tells folders apart as spelt. OpenProjectDialog expands `~` in what it opens, as Choose…
-  and the checkout's fallback give absolute folders, so only a `~/x` restored from an older app's
-  `orchestrator.project` is spelt otherwise. What would close it: expand `~` in a restored project too, once the
-  home directory is known (Tauri gives it asynchronously), merging the duplicates.
-- **A relative folder an older app saved still reopens.** Review 421 (raised, not recorded): OpenProjectDialog now
-  refuses a typed folder that is neither from `/` nor from `~`, but `restore` (`ui/src/projectTabs.ts`) reopens what
-  earlier builds saved in `orchestrator.projects` as spelt, and the engine resolves a relative one against its own
-  working directory, which depends on how the app was started. What would close it: drop or flag a restored project
-  that is relative, saying which, rather than opening it.
+- **OpenProjectDialog asks for the home directory the app already has.** todo/131: `App` (`ui/src/App.tsx`) now reads
+  the home directory before the projects open, for `useProjectTabs` to expand a restored `~`, but `OpenProjectDialog`
+  (`ui/src/components/OpenProjectDialog.tsx`) still asks Tauri for it at each Open of a `~` folder and Choose…, and
+  keeps a waiting state and a closed flag only for that answer. What would close it: pass the home directory App holds
+  to the dialog, dropping its "home" wait, and decide what a `~` folder opens as when the start could not tell it.
 - **Check again leaves the focus on nothing.** Review 374 (F2): `checkAgain` in
   `ui/src/components/WorkflowEditor.tsx` clears the check, so the Check again button pressed unmounts (in the form,
   with the problem line around it) and the focus falls to body; Dialog restores focus only when a dialog closes. What

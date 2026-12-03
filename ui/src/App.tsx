@@ -1,3 +1,4 @@
+import { homeDir } from "@tauri-apps/api/path";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Api, type Connection, type Project } from "./api";
@@ -23,18 +24,22 @@ import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
  * project, "+" opening another, and the active project's runs or one run in detail, every tab's kept live while hidden;
  * with no project open, a word on opening one. connect resolves to the sidecar's server, or rejects with why it could
  * not be started; appWindow is the window the app is in, whose close it guards while runs are running or typed work
- * is unsaved (CloseGuard). */
+ * is unsaved (CloseGuard). The projects open once both the server and the home directory are known, or the home
+ * directory is known not to be told (useProjectTabs). */
 export function App({ connect, appWindow }: { connect: () => Promise<Connection>; appWindow: AppWindow }) {
-  const [connection, setConnection] = useState<Connection | null>(null);
+  const [started, setStarted] = useState<{ connection: Connection; home: string | null } | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => {
-    connect().then(setConnection, (error: unknown) => setFailure(String(error)));
+    Promise.all([connect(), homeDir().catch(() => null)]).then(
+      ([connection, home]) => setStarted({ connection, home }),
+      (error: unknown) => setFailure(String(error)),
+    );
   }, [connect]);
   if (failure) {
     return <p className="problem">Could not start the orchestrator: {failure}</p>;
   }
-  return connection ? (
-    <Connected connection={connection} appWindow={appWindow} />
+  return started ? (
+    <Connected connection={started.connection} home={started.home} appWindow={appWindow} />
   ) : (
     <p className="loading">Starting the orchestrator…</p>
   );
@@ -58,11 +63,19 @@ interface TabState {
 /** A tab's state before its ProjectRuns has said anything: its runs shown, nothing asked. */
 const NEW_TAB: TabState = { view: NO_RUN_VIEW, needing: 0, asks: [] };
 
-function Connected({ connection, appWindow }: { connection: Connection; appWindow: AppWindow }) {
+function Connected({
+  connection,
+  home,
+  appWindow,
+}: {
+  connection: Connection;
+  home: string | null;
+  appWindow: AppWindow;
+}) {
   const api = useMemo(() => new Api(connection), [connection]);
   const [unsaved] = useState(() => new UnsavedWork());
-  const projects = useProjectTabs(api, connection.project);
-  const { tabs, active, machineNote } = projects;
+  const projects = useProjectTabs(api, connection.project, home);
+  const { tabs, active, note } = projects;
   // Each open tab's state, by tabKey; a tab without an entry is NEW_TAB. Removed as the tab closes, so that a project
   // opened again starts from nothing, not from what its closed tab last said.
   const [tabStates, setTabStates] = useState<Record<string, TabState>>({});
@@ -145,12 +158,23 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
             </button>
           </div>
         </header>
-        {machineNote !== null && (
+        {note !== null && (
           <p className="notice">
-            This project was opened on the machine {machineNote.machine}; the app now runs projects on this computer
-            only, and opens {machineNote.cwd} here. Remote machines are a feature of octoflow's command line:{" "}
-            <code>octoflow run --machine {machineNote.machine}</code>.{" "}
-            <button type="button" onClick={projects.dismissMachineNote}>
+            {note.kind === "machine" ? (
+              <>
+                This project was opened on the machine {note.machine}; the app now runs projects on this computer
+                only, and opens {note.cwd} here. Remote machines are a feature of octoflow's command line:{" "}
+                <code>octoflow run --machine {note.machine}</code>.
+              </>
+            ) : (
+              <>
+                An older app saved the project {note.cwds.length === 1 ? "folder" : "folders"}{" "}
+                {note.cwds.map((cwd) => `"${cwd}"`).join(", ")} without / or ~/ in front, so{" "}
+                {note.cwds.length === 1 ? "it is" : "they are"} not reopened; open{" "}
+                {note.cwds.length === 1 ? "it" : "them"} again by the full path.
+              </>
+            )}{" "}
+            <button type="button" onClick={projects.dismissNote}>
               Dismiss
             </button>
           </p>
