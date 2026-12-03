@@ -331,7 +331,7 @@ describe("closing the app", () => {
     win.destroyError = "the window is gone";
     fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
     const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
-    await within(dialog).findByText("Could not close the window: the window is gone");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
     expect(dialog).toHaveTextContent("Stopping 1 run…");
     expect(within(dialog).queryByRole("button", { name: "Stay open" })).not.toBeInTheDocument();
     win.destroyError = null;
@@ -363,7 +363,7 @@ describe("closing the app", () => {
     await close(win);
     fireEvent.click(screen.getByRole("button", { name: "Keep running" }));
     const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
-    expect(within(dialog).getByText("Could not close the window: the window is gone")).toBeInTheDocument();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
     expect(within(dialog).getByRole("button", { name: "Stay open" })).toHaveFocus();
   });
 
@@ -374,7 +374,7 @@ describe("closing the app", () => {
     await close(win);
     fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
     const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
-    await within(dialog).findByText("Could not close the window: the window is gone");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
     expect(dialog).not.toHaveTextContent("Stopping 1 run");
     fireEvent.click(within(dialog).getByRole("button", { name: "Stay open" }));
     expect(screen.queryByRole("dialog", { name: "stopping runs" })).not.toBeInTheDocument();

@@ -3,6 +3,7 @@ import { type AgentInput, type AgentRef, type Api, HttpError, type Project, type
 import { useHeldWhileScrolledUp } from "../hooks";
 import { readsAgain, shownAgent } from "../runs";
 import { Conversation } from "./Conversation";
+import { Failure } from "./Failure";
 import { Tabs } from "./Tabs";
 
 /** How often the shown agent's terminal is read again, in milliseconds. */
@@ -138,7 +139,7 @@ function AgentPane({ api, project, record, agent }: { api: Api; project: Project
           </button>
         ))}
       </form>
-      {sendProblem && <p className="problem">{sendProblem}</p>}
+      {sendProblem && <Failure>{sendProblem}</Failure>}
     </div>
   );
 }

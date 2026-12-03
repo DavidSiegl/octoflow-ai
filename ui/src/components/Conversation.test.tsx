@@ -171,7 +171,7 @@ describe("the conversation of an agent over ACP", () => {
 
     fireEvent.click(within(permission).getByRole("button", { name: "Deny" }));
 
-    expect(await screen.findByText("the run is not running")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("the run is not running");
     expect(within(permission).getByRole("button", { name: "Deny" })).toBeEnabled();
   });
 
@@ -200,7 +200,7 @@ describe("the conversation of an agent over ACP", () => {
     fireEvent.change(box, { target: { value: "per client" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
-    expect(await screen.findByText("not waiting")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("not waiting");
     expect(box).toHaveValue("per client");
   });
 

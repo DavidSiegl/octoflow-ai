@@ -3,6 +3,7 @@ import type { AcpPermissionOption, AcpToolCall, AgentEvent, Api, Project, RunRec
 import { useFollowEnd } from "../hooks";
 import { readsAgain } from "../runs";
 import { AGENT_POLL_MS } from "./AgentPanes";
+import { Failure } from "./Failure";
 
 /** What the conversation shows for the events of a session, in the order they came: chunks of one kind that follow
  * each other are one item, and a tool call's updates change the item its tool_call made. */
@@ -117,7 +118,7 @@ export function Conversation({ api, project, record, role }: Props) {
           onSend={sendMessage}
         />
       )}
-      {sendProblem && <p className="problem">{sendProblem}</p>}
+      {sendProblem && <Failure>{sendProblem}</Failure>}
     </div>
   );
 }
