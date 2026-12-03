@@ -77,23 +77,54 @@ pub type Connect = dyn Fn(&str, &Interrupt) -> Result<Reached, OrchestratorError
 
 /// The program's `serve`: start a RunServer that also answers origins, its setup marker and workflows in config, its
 /// runs started by run_program (None for its own; RunServer::start), print {"url", "token"} as one JSON line on
-/// standard output, and serve until SIGINT or SIGTERM; returns 0 then, the server stopped. Returns EXIT_ERROR, with
-/// one line on standard error, when no port can be bound, or when the line cannot be printed, as when whoever
-/// started serve has stopped reading its standard output: nobody could reach the server then. SIGHUP keeps its
-/// default, ending the process.
+/// standard output, and serve until SIGINT or SIGTERM, or, with until_stdin_closes, until its standard input reaches
+/// its end (`stop_when_stdin_closes`); returns 0 then, the server stopped. Returns EXIT_ERROR, with one line
+/// on standard error, when no port can be bound, or when the line cannot be printed, as when whoever started serve
+/// has stopped reading its standard output: nobody could reach the server then. SIGHUP keeps its default, ending the
+/// process.
 ///
 /// Must be called on the main thread before any other thread starts, as crate::interrupt::by_signals must, and
 /// instead of it: SIGINT and SIGTERM are blocked in every thread and waited for here, also when the process started
 /// with one ignored, which then stops serve too (Linux delivers a blocked signal that
 /// is ignored to sigwait; a BSD kernel, macOS's, discards it, so there serve does not stop at an ignored one).
-pub fn serve_command(origins: &[String], run_program: Option<String>, config: &ConfigDir) -> i32 {
+pub fn serve_command(
+    origins: &[String],
+    run_program: Option<String>,
+    until_stdin_closes: bool,
+    config: &ConfigDir,
+) -> i32 {
     let signals: SigSet = [Signal::SIGINT, Signal::SIGTERM].into_iter().collect();
     if let Err(e) = signals.thread_block() {
         eprintln!("error: cannot wait for SIGINT and SIGTERM: {e}");
         return EXIT_ERROR;
     }
+    // A serve that cannot watch its standard input still serves, until a signal stops it.
+    if until_stdin_closes {
+        if let Err(e) = stop_when_stdin_closes() {
+            eprintln!("warning: serve will not stop when its standard input closes: {}", os_error(&e, None));
+        }
+    }
     let started = RunServer::start(origins, run_program, Box::new(project_host), Setup::of(config), config.clone());
     serve(started, &mut io::stdout(), &mut io::stderr(), || signals.wait().map(drop).map_err(io::Error::from))
+}
+
+/// Send this process SIGTERM once its standard input reaches its end, on a thread of its own that reads and drops
+/// whatever comes. This is how the desktop app's sidecar ends with the app, however the app ends: the app gives serve
+/// a pipe it never writes to, whose last writer the kernel closes when the app's process goes (ui/src-tauri's
+/// `spawn`), and asks for this with --until-stdin-closes, as nobody else can tell that an end means the app is gone
+/// (`ssh -n` gives a command a standard input already at its end). A read that fails, rather than finding the end,
+/// sends nothing: it says why on standard error, and serve goes on until a signal stops it. Call it with SIGTERM
+/// blocked in this thread, which the new thread inherits, so that the signal reaches the thread that waits for it.
+/// Errors when standard input cannot be had, as when it is closed, or the thread cannot be started.
+fn stop_when_stdin_closes() -> io::Result<()> {
+    use std::os::fd::AsFd;
+    let mut stdin = std::fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    std::thread::Builder::new().name("stdin".into()).spawn(move || match io::copy(&mut stdin, &mut io::sink()) {
+        // To the process, not this thread, so that serve_command's wait takes it; kill cannot fail on its own pid.
+        Ok(_) => drop(nix::sys::signal::kill(nix::unistd::getpid(), Signal::SIGTERM)),
+        Err(e) => eprintln!("warning: serve will not stop when its standard input closes: {}", os_error(&e, None)),
+    })?;
+    Ok(())
 }
 
 /// serve_command's serving, given the started server: print its line on out, wait for until to return, and stop it;

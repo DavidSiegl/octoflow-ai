@@ -26,6 +26,12 @@ const NOT_IN_THE_PARSER: &[(&str, &str, Option<&str>, &str)] = &[
     ("roadmap.md", "resume", Some("--workflow"), "a planned feature, K"),
     ("architecture.md", "run", Some("--run-id"), "hidden from run's help: serve's, for the runs POST /run starts"),
     (
+        "architecture.md",
+        "serve",
+        Some("--until-stdin-closes"),
+        "hidden from serve's help: the desktop app's, so that its sidecar ends with it",
+    ),
+    (
         "design.md",
         "cargo",
         None,

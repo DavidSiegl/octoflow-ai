@@ -238,17 +238,19 @@ Builder ⇄ Reviewer, and an Implementer ⇄ Reviewer whose gated step writes `i
 each request to a thread of its own (`respond`: the Security checks below, a CORS preflight, and the reply sent; an
 admitted request's `Route`, parsed once from its method and path, is answered by `Endpoints::answer`, which knows no
 HTTP and gives JSON or the event stream to send); prints `{"url", "token"}` as one line; and serves until SIGINT or
-SIGTERM, then returns 0. `crate::cli::main` runs it before it starts the other commands' signal handling, and
-`serve_command` blocks SIGINT and SIGTERM and waits for them itself, so that SIGHUP keeps its default. Stopping the
-`RunServer` (dropping it) ends every event stream and raises the `Interrupt` its projects' `ProcessHost`s run their
-commands by, so a poll an SSH round trip holds up ends too. Like `doctor`, it needs no herdr pane. It reads the
-projects' files and writes none but the local quality gate's, by `POST /setup/gate` (`local_gate::set_up`); it installs
-the ACP adapters in the orchestrator's data directory, by `POST /setup/adapter` (`acp_adapter`); it changes otherwise
-only what a run's agent is given to read, by `/agent/input`, as the human would type it into the agent's pane; the
-desktop app's setup marker, `setup-checked-acp` in its configuration directory (`ConfigDir`), by `POST /setup/checked`,
-and its close choice, `close-choice` there, by `POST /close-choice`; the runs `POST /stop` stops, as a Ctrl-C would; the
-workflow files in that directory's `workflows`, by `POST /workflow/save` and `/workflow/delete`; and, by `POST /run` and
-`POST /resume`, which runs started, as the human would start one from a terminal.
+SIGTERM, or, given the hidden `--until-stdin-closes`, until its standard input closes (`stop_when_stdin_closes`, which
+sends serve SIGTERM: how the desktop app's sidecar ends with the app), then returns 0. `crate::cli::main` runs it before
+it starts the other commands' signal handling, and `serve_command` blocks SIGINT and SIGTERM and waits for them itself,
+so that SIGHUP keeps its default. Stopping the `RunServer` (dropping it) ends every event stream and raises the
+`Interrupt` its projects' `ProcessHost`s run their commands by, so a poll an SSH round trip holds up ends too. Like
+`doctor`, it needs no herdr pane. It reads the projects' files and writes none but the local quality gate's, by
+`POST /setup/gate` (`local_gate::set_up`); it installs the ACP adapters in the orchestrator's data directory, by
+`POST /setup/adapter` (`acp_adapter`); it changes otherwise only what a run's agent is given to read, by
+`/agent/input`, as the human would type it into the agent's pane; the desktop app's setup marker, `setup-checked-acp` in
+its configuration directory (`ConfigDir`), by `POST /setup/checked`, and its close choice, `close-choice` there, by
+`POST /close-choice`; the runs `POST /stop` stops, as a Ctrl-C would; the workflow files in that directory's
+`workflows`, by `POST /workflow/save` and `/workflow/delete`; and, by `POST /run` and `POST /resume`, which runs
+started, as the human would start one from a terminal.
 
 - **Projects.** Each request names its project by `cwd`, a directory on this machine: the app runs no project on
   another machine, which is the CLI's `--machine`. The server connects each once through `project_host`: the
@@ -350,12 +352,15 @@ browser, at a far smaller download.
 
 - **Shell.** `src-tauri/src/lib.rs` links the engine (`octoflow-engine`), so the app's executable, `octoflow`
   (`mainBinaryName` in `tauri.conf.json`), is the orchestrator too. In `setup` it starts its sidecar,
-  `Sidecar::of_app`: its own executable as `serve --origin <the webview's origin>`, which is the CLI below. It
-  reads the first line and keeps the URL, the token and the project, or why it failed, which is what the sidecar
-  wrote to standard error when it wrote anything, for the `server` command; the project is the checkout the app
+  `Sidecar::of_app`: its own executable as `serve --until-stdin-closes --origin <the webview's origin>`, which is the
+  CLI below. It reads the first line and keeps the URL, the token and the project, or why it failed, which is what the
+  sidecar wrote to standard error when it wrote anything, for the `server` command; the project is the checkout the app
   was built in for a development build (`tauri dev`), null otherwise. That `Connection` also carries the release
   version, the engine's `octoflow_engine::VERSION`, which `--version` prints too. With no checkout and no project
-  open when it last closed, the frontend asks for a project folder. It kills the sidecar on `RunEvent::Exit`. The webview's CSP
+  open when it last closed, the frontend asks for a project folder. It stops the sidecar on `RunEvent::Exit`, with
+  SIGTERM and, if it still runs `SIDECAR_STOP` later, SIGKILL (`Sidecar::stop`); the sidecar's standard input is a
+  pipe the app holds, so serve stops too when the app dies without that event. A sidecar that prints no first line
+  within `SIDECAR_START` is killed, and that is the `Connection`'s reason (`spawn`). The webview's CSP
   allows connections only to itself, Tauri's IPC and `http://127.0.0.1`. Every link that leaves the app, About's and
   each run's pull request, is an `OutsideLink` (`ui/src/components/OutsideLink.tsx`), which asks the shell's
   `open_outside` command for an `Outside`: an `https` page by its URL (anything else is refused) or a bundled license

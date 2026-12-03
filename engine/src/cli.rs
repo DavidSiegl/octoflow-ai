@@ -175,8 +175,8 @@ pub fn main(argv: impl IntoIterator<Item = OsString>) -> i32 {
             return e.exit_code();
         }
     };
-    if let Command::Serve { origins, run_program } = command {
-        return crate::serve::serve_command(&origins, run_program, &config);
+    if let Command::Serve { origins, run_program, until_stdin_closes } = command {
+        return crate::serve::serve_command(&origins, run_program, until_stdin_closes, &config);
     }
     let interrupt = &match crate::interrupt::by_signals() {
         Ok(interrupt) => interrupt,

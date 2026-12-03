@@ -147,6 +147,21 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `plugin:dialog|open`, which its tests mock; the by-hand check in the packaged app was not run. What would close it:
   a test that builds the app with Tauri's mock runtime (`tauri::test`), asks its webview to navigate to another
   origin, and invokes `plugin:dialog|open` through its IPC to see that the command is known and allowed.
+- **A sidecar that writes more than a pipe's worth to standard error before its first line is refused.** `spawn`
+  (`ui/src-tauri/src/lib.rs`) reads the sidecar's standard error only after its first line, or after killing it, so a
+  serve that writes more than the pipe holds (64 KiB on Linux) first blocks until `SIDECAR_START` passes, and the app
+  shows "did not answer" (gui-review-2/07 bounded what used to freeze the window). serve writes at most a line or two
+  there before its address today. What would close it: a reader of standard error started with the sidecar, keeping
+  what it read for the reason and passing the rest on to the app's.
+- **serve exits without waiting for the commands it runs to stop.** Review 422 (F3): `RunServer::drop`
+  (`engine/src/serve.rs`) raises `stopping` and joins only the dispatcher, and the process exits. An ACP adapter's
+  install runs on its own thread (`engine/src/serve/setup.rs`, `install_adapter`), its npm in its own process group,
+  stopped by `stop_group` (`engine/src/host/process.rs`): SIGINT, then SIGKILL after `INTERRUPT_GRACE_MS`. Whether the
+  SIGINT goes out before serve exits is a race, and the SIGKILL never runs once serve has exited, so an npm that does
+  not exit on SIGINT is left running; the app's `SIDECAR_STOP` (`ui/src-tauri/src/lib.rs`) gives serve the time, but
+  serve does not use it. gui-review-2/07's by-hand check "quitting during an ACP adapter install leaves no npm
+  running" holds only when the race goes one way. What would close it: RunServer's stop waiting, bounded within
+  `SIDECAR_STOP`, for in-flight commands, the install thread included, to finish `stop_group`.
 - **A dialog whose request is never answered cannot be left.** Review 361 (F2): the app's requests to its sidecar
   serve have no deadline (`ui/src/api.ts`), and its dialogs disable Close while their own request is pending:
   WorkflowsDialog while a delete is (`ui/src/components/WorkflowsDialog.tsx`), SettingsDialog while a pick is saved,
