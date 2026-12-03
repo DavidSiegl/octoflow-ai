@@ -2058,7 +2058,7 @@ describe("the needs-you dialog", () => {
     const dialog = needsYou() as HTMLElement;
     expect(dialog).toHaveTextContent("1 of 2");
     fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
-    expect(await within(dialog).findByText("Answered: Allow")).toBeInTheDocument();
+    expect(await within(dialog).findByText("The build agent has your answer: Allow.")).toBeInTheDocument();
     expect(answers.posts).toEqual([{ path: "/agent/answer", run: RUN, role: "build", body: { request: 1, option: "allow" } }]);
 
     emitAsks(source, [{ role: "build", permissions: [second], waiting: null }]);
@@ -2066,11 +2066,11 @@ describe("the needs-you dialog", () => {
     expect(needsYou()).not.toHaveTextContent("of 2");
   });
 
-  it("says Already answered when another answer came first", async () => {
+  it("says the agent no longer waits for the answer when another answer came first", async () => {
     const source = await openNeedsYou({ status: 409, error: "the request was answered" });
     emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null }]);
     fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Reject" }));
-    expect(await within(needsYou() as HTMLElement).findByText("Already answered")).toBeInTheDocument();
+    expect(await within(needsYou() as HTMLElement).findByText("The build agent no longer waits for this answer.")).toBeInTheDocument();
   });
 
   it("closes on Later and on Escape, and opens again only for an ask it has not shown", async () => {
@@ -2124,7 +2124,7 @@ describe("the needs-you dialog", () => {
     expect(box).toHaveFocus();
     fireEvent.change(box, { target: { value: "Go on with the tests" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
-    expect(await within(dialog).findByText("Sent")).toBeInTheDocument();
+    expect(await within(dialog).findByText("The build agent has your message.")).toBeInTheDocument();
     expect(answers.posts).toEqual([{ path: "/agent/message", run: RUN, role: "build", body: { text: "Go on with the tests" } }]);
   });
 
@@ -2183,7 +2183,7 @@ describe("the needs-you dialog", () => {
     const dialog = needsYou() as HTMLElement;
     fireEvent.change(within(dialog).getByLabelText("Message to the build agent"), { target: { value: "Go on" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
-    expect(await within(dialog).findByText("Sent")).toBeInTheDocument();
+    expect(await within(dialog).findByText("The build agent has your message.")).toBeInTheDocument();
     emitAsks(source, []);
     expect(needsYou()).toBeNull();
 
