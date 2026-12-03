@@ -96,10 +96,23 @@ describe("NeedsYouDialog", () => {
     expect(within(dialog).getByRole("button", { name: "Later" })).toHaveFocus();
   });
 
-  it("keeps the options, enabled, and says why when the answer is refused", async () => {
-    const dialog = show(fakeApi(new Error("the server is gone")), PERMISSION);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
-    expect(await within(dialog).findByText("the server is gone")).toHaveAttribute("role", "status");
-    expect(within(dialog).getByRole("button", { name: "Allow" })).toBeEnabled();
+  it("keeps the options, enabled, says why the answer was refused, and leaves the focus at the message", async () => {
+    let release = () => {};
+    const dialog = show(fakeApi(new Error("the server is gone"), new Promise((resolve) => (release = resolve))), PERMISSION);
+    const allow = within(dialog).getByRole("button", { name: "Allow" });
+    act(() => allow.focus());
+    fireEvent.click(allow);
+    // A webview drops the focus of a button that becomes disabled; jsdom keeps it, and does nothing on blur() of a
+    // disabled element, so the test drops it by focusing a button it then takes out of the page.
+    expect(allow).toBeDisabled();
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    act(() => elsewhere.focus());
+    elsewhere.remove();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => release());
+    const failure = await within(dialog).findByRole("alert");
+    expect(failure).toHaveTextContent("the server is gone");
+    expect(failure).toHaveFocus();
+    expect(allow).toBeEnabled();
   });
 });
