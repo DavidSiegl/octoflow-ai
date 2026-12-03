@@ -14,7 +14,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { SetupDialog } from "./components/SetupDialog";
 import { Tabs } from "./components/Tabs";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
-import { focusOnShow, focusRunButton, runButton, useAskNotices, useMediaQuery, useRunStream } from "./hooks";
+import { focusChosenAgent, focusOnShow, focusRunButton, runButton, useAskNotices, useMediaQuery, useRunStream } from "./hooks";
 import { useProjectTabs, tabLabel } from "./projectTabs";
 import { type Ask, type PlacedAsk, runAsks, runGroups, runsNewestFirst, shownAgent } from "./runs";
 import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
@@ -185,7 +185,7 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
         ) : (
           <Backdrop>
             <p>Open a project folder to see its runs.</p>
-            <button type="button" className="primary" onClick={() => setOpening(true)}>
+            <button type="button" className="primary" onClick={() => setOpening(true)} ref={focusOnShow}>
               Open a project…
             </button>
           </Backdrop>
@@ -205,8 +205,13 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
           api={api}
           asks={asks}
           onOpenRun={({ ask, tab }) => {
-            projects.choose(tab);
-            setView(tab, { run: ask.record.id, tab: "agents", agent: ask.role });
+            // Rendered at once, closing the dialog with it, so that the run's agent is there to take the focus, rather
+            // than the dialog's opener, which may be in the tab just hidden.
+            flushSync(() => {
+              projects.choose(tab);
+              setView(tab, { run: ask.record.id, tab: "agents", agent: ask.role });
+            });
+            focusChosenAgent();
           }}
         />
         <CloseGuard api={api} projects={tabs.map((t) => t.project)} appWindow={appWindow} unsaved={unsaved} />

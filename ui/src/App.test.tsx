@@ -452,10 +452,11 @@ describe("the runs overview", () => {
     expect(screen.queryByText(/^This project was opened on the machine/)).not.toBeInTheDocument();
   });
 
-  it("asks for a project when the orchestrator belongs to no checkout", async () => {
+  it("asks for a project when the orchestrator belongs to no checkout, with the focus on Open a project…", async () => {
     stubServer({});
     render(<App connect={() => Promise.resolve({ ...CONNECTION, project: null })} appWindow={new FakeWindow()} />);
     expect(await screen.findByText("Open a project folder to see its runs.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open a project…" })).toHaveFocus();
     expect(FakeEventSource.opened).toHaveLength(0);
     await openProject("~/proj");
     expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("/home/me/proj");
@@ -562,7 +563,7 @@ describe("the project tabs", () => {
     expect(tabNames()).toEqual(["again"]);
   });
 
-  it("has its tabs as the tabs pattern has them, Delete or Backspace closing the focused one and giving the focus to the tab shown next", async () => {
+  it("has its tabs as the tabs pattern has them, Delete or Backspace closing the focused one and giving the focus to the tab shown next, or with none left to Open a project…", async () => {
     await openApp();
     await openProject("~/other");
     act(() => projectTab("other").focus());
@@ -581,6 +582,7 @@ describe("the project tabs", () => {
 
     fireEvent.keyDown(projectTab("other"), { key: "Backspace" });
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open a project…" })).toHaveFocus();
   });
 
   it("reopens the tabs open at the last start, the one shown then shown, and drops one the server now refuses", async () => {
@@ -2132,7 +2134,29 @@ describe("the needs-you dialog", () => {
     fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Open run" }));
     expect(needsYou()).toBeNull();
     const detail = screen.getByRole("region", { name: "run c0ffee" });
-    expect(within(detail).getByRole("tab", { name: "spec", selected: true })).toBeInTheDocument();
+    expect(within(detail).getByRole("tab", { name: "spec", selected: true })).toHaveFocus();
+  });
+
+  it("opens the run of an ask in another project's tab with the focus on its agent's tab", async () => {
+    const source = await openNeedsYou();
+    await openProject("~/other");
+    emitAsks(source, [{ role: "build", permissions: [], waiting: "idle" }]);
+    fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Open run" }));
+    expect(needsYou()).toBeNull();
+    expect(projectTab("proj")).toHaveAttribute("aria-selected", "true");
+    const detail = screen.getByRole("region", { name: "run c0ffee" });
+    expect(within(detail).getByRole("tab", { name: "build", selected: true })).toHaveFocus();
+  });
+
+  it("opens the run of a question in another project's tab with the focus on its Agents tab while it lists no agent", async () => {
+    const source = await openNeedsYou();
+    await openProject("~/other");
+    const blocked = recordThrough(RUN, "the Builder blocked");
+    const waiting = { reason: "blocked", detail: "may the bucket hold 50?" };
+    act(() => source.emit("record", { run: RUN, record: { ...blocked, agents: [], waiting } }));
+    fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Open run" }));
+    const detail = screen.getByRole("region", { name: "run c0ffee" });
+    expect(within(detail).getByRole("tab", { name: "Agents · 0", selected: true })).toHaveFocus();
   });
 
   it("does not open for an ask the user sees on its agent's tab, nor once they leave it, but does for a new one", async () => {

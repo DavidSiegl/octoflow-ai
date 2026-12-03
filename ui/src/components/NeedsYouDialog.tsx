@@ -9,7 +9,9 @@ interface Props {
   api: Api;
   /** What the open projects' runs ask of the user now, oldest first. */
   asks: PlacedAsk[];
-  /** Called with an ask whose Open run is clicked: show its run's detail with its agent's tab chosen. */
+  /** Called with an ask whose Open run is clicked: show its run's detail with its agent's tab chosen. The dialog has
+   * already closed itself when it is called, so a render the caller forces then (flushSync) leaves the window no
+   * longer inert. */
   onOpenRun: (placed: PlacedAsk) => void;
 }
 
