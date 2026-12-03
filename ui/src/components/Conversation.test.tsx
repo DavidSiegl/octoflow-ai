@@ -98,17 +98,27 @@ describe("the conversation of an agent over ACP", () => {
 
   it("answers a permission by its option, and shows the answer the journal then holds", async () => {
     const answered = [...session(null), event(11, { kind: "answered", request: 1, option: "deny", by: "human" })];
-    const { api, settle } = fakeApi([
+    const { api, agentEvents, settle } = fakeApi([
       { session_start: 1, events: session(null), answerable: true },
       { session_start: 1, events: answered, answerable: true },
     ]);
+    // Frozen time: the second read must be the one the answer causes, not a poll, which on a loaded machine could land
+    // before the click and show the permission already answered, taking away the button the test clicks.
+    vi.useFakeTimers();
     const list = show(api);
-    const permission = await within(list).findByRole("group", { name: "permission 1" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const permission = within(list).getByRole("group", { name: "permission 1" });
 
     fireEvent.click(within(permission).getByRole("button", { name: "Deny" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
 
     expect(settle).toHaveBeenCalledWith(PROJECT, RUN, "spec", 1, "deny");
-    expect(await within(permission).findByText("Answered: Deny")).toBeInTheDocument();
+    expect(agentEvents).toHaveBeenCalledTimes(2);
+    expect(within(permission).getByText("Answered: Deny")).toBeInTheDocument();
     expect(within(permission).queryByRole("button")).not.toBeInTheDocument();
   });
 

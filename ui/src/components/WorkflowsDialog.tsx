@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { type Api, DEFAULT_WORKFLOW, type EditableWorkflow, type RunOptions } from "../api";
+import { type Api, DEFAULT_WORKFLOW, type EditableWorkflow, HttpError, type RunOptions } from "../api";
 import { Dialog } from "./Dialog";
 import { type Opening, WorkflowEditor } from "./WorkflowEditor";
 
@@ -18,7 +18,8 @@ interface DeleteTarget {
  * does not load, its path and error. New opens the editor on a copy of the default workflow, Duplicate on a copy of
  * the entry, and Edit on the entry itself (View for a built-in one, which is read-only). Delete removes an entry's
  * file after a confirmation naming it; while it does, the entry shows "Deleting…" and offers no action, and the dialog
- * cannot be closed, so that a failure is seen. The workflow saved last is marked. */
+ * cannot be closed, so that a failure is seen; one refused because the file changed or went since the list read it
+ * reads the list again. The workflow saved last is marked. */
 export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => void }) {
   // What /workflows gave, the error that kept it from giving it, or null until it answers.
   const [offered, setOffered] = useState<{ options: RunOptions } | { error: string } | null>(null);
@@ -74,7 +75,17 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
       },
       (error: Error) => {
         settled();
-        setFailure(error.message);
+        // A delete refused because the list is stale (deleteWorkflow's 409, 410 and 404) would be refused again from
+        // the same list, so it is read again.
+        const status = error instanceof HttpError ? error.status : null;
+        // What reading the list again is for, or null for a failure it would not change.
+        const relisted = status === 409 ? "to show the file as it is now" : status === 404 || status === 410 ? "to drop it" : null;
+        if (relisted === null) {
+          setFailure(error.message);
+        } else {
+          setFailure(`${error.message}\nThe workflows are read again, ${relisted}.`);
+          reread();
+        }
       },
     );
   };
