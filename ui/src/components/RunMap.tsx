@@ -15,8 +15,8 @@ export function RunMap({ record }: Props) {
   const stages = progress(record);
   const svg = useRef<SVGSVGElement>(null);
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
-  const stale = record.health === "stale";
-  const moving = record.health === "running" && !reduced;
+  const stale = record.condition === "stale";
+  const moving = runDriven(record) && !reduced;
   const waiting = record.waiting && record.waiting.reason !== "stale" ? record.waiting.reason : null;
   const arms = armSlots(stages.length).map((slot) => {
     const stage = slot.stage === null ? null : (stages[slot.stage] ?? null);
@@ -447,10 +447,10 @@ function turnStep(turn: Turn): string {
   return turn.quality_round ? `${turn.step} q${turn.quality_round}` : turn.step;
 }
 
-/** Whether something drives the run, so that a turn with no end is under way; in a stale run, or one nothing drives,
- * such a turn was cut short. */
+/** Whether something drives the run, so that a turn with no end is under way; in a stale run, a closed one or one
+ * nothing drives, such a turn was cut short. */
 function runDriven(record: RunRecord): boolean {
-  return record.health === "running" && !record.error;
+  return record.condition === "running";
 }
 
 /** nowLine of record, counted to the clock. The rest of the map changes only with the record, so the clock's tick
@@ -474,7 +474,7 @@ function nowLine(record: RunRecord, now: number): string {
     return record.phase;
   }
   if (!runDriven(record)) {
-    return `${turnStep(running)} · ${turnHolder(running)} · ${record.health ?? "stopped"}`;
+    return `${turnStep(running)} · ${turnHolder(running)} · ${record.condition === "stale" ? "stale" : "stopped"}`;
   }
   const age = (since: string | null) => formatAge(Math.max(0, Math.round((now - (since ? Date.parse(since) : now)) / 1000)));
   const doing = running.human_paced ? "waiting on you" : "running";

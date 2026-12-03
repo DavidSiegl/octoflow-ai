@@ -207,13 +207,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   only when the run's record changes next (`readsAgain`, `ui/src/runs.ts`), which may be when the turn is recorded.
   What would close it: open the journal before the agent is saved, or have the server answer an agent with no
   journal yet as an empty session rather than 404.
-- **The app words a finished run's verdict by a copy of the engine's rule.** `finishedVerdict` (`ui/src/runs.ts`)
-  repeats `outcome_verdict` (`engine/src/cli/listing.rs`): a non-APPROVE verdict from a run judged by several steps
-  names the last step. A change to one passes every test of the other. Left when the run record became typed
-  (`RunRecord`), as the app then still read servers that would not send a worded verdict; it reads only the `serve`
-  it starts from its own executable now, so a record key would retire the copy. What would close it: a record key
-  with the worded verdict, and the app using it. Kept by choice (the user's ruling, 2026-11-27, todo-tickets): not worth it while the two rules
-  rarely change.
 - **The desktop app as the terminal client too: what was decided against.** The app, started with arguments, is the CLI
   (`cli` in `ui/src-tauri/src/lib.rs`), and the plain CLI binaries stay released: 13 MB against the AppImage's 120 MB of
   WebKit, and they start without FUSE on headless machines and in CI. Decided against

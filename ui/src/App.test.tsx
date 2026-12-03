@@ -160,7 +160,7 @@ describe("the runs overview", () => {
     act(() => source.replay("the stream opened"));
     const batch = RECORDED.find((b) => b.after === "the stream opened");
     const done = batch?.events.find((e) => e.kind === "record" && e.run === DONE)?.record as Record<string, unknown>;
-    act(() => source.emit("record", { run: DONE, record: { ...done, error: "uncommitted changes:\n M a.rs\n M b.rs" } }));
+    act(() => source.emit("record", { run: DONE, record: { ...done, condition: "failed", error: "uncommitted changes:\n M a.rs\n M b.rs" } }));
     const cell = row(DONE).querySelector(".line");
     expect(cell).toHaveTextContent(/^error: uncommitted changes: …$/);
     expect(cell).toHaveAttribute("title", "error: uncommitted changes:\n M a.rs\n M b.rs");
@@ -284,11 +284,11 @@ describe("the runs overview", () => {
     act(() => source.emit("open"));
     const running = recordThrough(RUN, "the spec was written and the build started");
     const runs: Record<string, Record<string, unknown>> = {
-      "20261024-150000-000001": { error: "cargo test failed", health: null },
+      "20261024-150000-000001": { error: "cargo test failed", health: null, condition: "failed" },
       "20261024-150000-000002": { waiting: { reason: "blocked", detail: "per client?" } },
-      "20261024-150000-000003": { health: "stale", waiting: { reason: "stale", detail: null } },
+      "20261024-150000-000003": { health: "stale", condition: "stale", waiting: { reason: "stale", detail: null } },
       "20261024-150000-000004": {},
-      "20261024-150000-000005": { health: null, phase: "done", verdict: "APPROVE" },
+      "20261024-150000-000005": { health: null, condition: "finished", phase: "done", verdict: "APPROVE" },
     };
     act(() => {
       for (const [id, overrides] of Object.entries(runs)) {
@@ -495,7 +495,7 @@ describe("the project tabs", () => {
     expect(source.closed).toBe(false);
     const running = recordThrough(RUN, "the spec was written and the build started");
 
-    act(() => source.emit("record", { run: RUN, record: { ...running, error: "cargo test failed" } }));
+    act(() => source.emit("record", { run: RUN, record: { ...running, health: null, condition: "failed", error: "cargo test failed" } }));
     expect(projectTab("proj")).toHaveAccessibleName("proj 1 run needs you");
     expect(projectTab("other")).toHaveAccessibleName("other");
 
@@ -984,7 +984,7 @@ describe("resuming a run", () => {
     await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
     const source = FakeEventSource.last;
     const done = RECORDED[0]?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
-    act(() => source.emit("record", { run: DONE, record: { ...done, backend: "acp", resumable, error: "interrupted" } }));
+    act(() => source.emit("record", { run: DONE, record: { ...done, backend: "acp", resumable, condition: "failed", error: "interrupted" } }));
     fireEvent.click(row(DONE));
     return source;
   }
@@ -1003,7 +1003,7 @@ describe("resuming a run", () => {
     expect(screen.queryByText(/does not show it yet/)).not.toBeInTheDocument();
 
     const done = RECORDED[0]?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
-    act(() => source.emit("record", { run: DONE, record: { ...done, backend: "acp", resumable: true, error: "interrupted again" } }));
+    act(() => source.emit("record", { run: DONE, record: { ...done, backend: "acp", resumable: true, condition: "failed", error: "interrupted again" } }));
     expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled();
     expect(resume.requests).toEqual([{ cwd: CONNECTION.project, run: DONE }]);
   });
@@ -1016,7 +1016,7 @@ describe("resuming a run", () => {
     expect(screen.getByRole("button", { name: "Resuming…" })).toBeDisabled();
 
     const done = RECORDED[0]?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
-    act(() => source.emit("record", { run: DONE, record: { ...done, backend: "acp", resumable: true, error: "interrupted again" } }));
+    act(() => source.emit("record", { run: DONE, record: { ...done, backend: "acp", resumable: true, condition: "failed", error: "interrupted again" } }));
     expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled();
     expect(screen.queryByText(/does not show it yet/)).not.toBeInTheDocument();
   });

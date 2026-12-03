@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RunRecord, Step, Turn } from "./api";
 import {
   applyEvent, blockedLine, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, outcomeLine, prLabel, roundAndRole,
-  progress, runAsks, runGroups, runTag, shownAgent, type RunEntry,
+  progress, runAsks, runGroups, runLook, runTag, shownAgent, type RunEntry,
 } from "./runs";
 
 /** The default workflow's steps as the server gives them for a run with the quality gate. */
@@ -100,22 +100,45 @@ describe("progress", () => {
   });
 });
 
+describe("runLook", () => {
+  it("lists and colours a run by its condition, and a running one that waits on the user under Needs you", () => {
+    const looks: [string, Partial<RunRecord>, string, string][] = [
+      ["unreadable", { condition: "unreadable", health: null, error: "state.json: not JSON" }, "Needs you", "failed"],
+      ["failed", { condition: "failed", health: null, error: "boom" }, "Needs you", "failed"],
+      ["stale", { condition: "stale", health: "stale", waiting: { reason: "stale", detail: null } }, "Needs you", "waiting"],
+      ["running", { condition: "running" }, "Running", "running"],
+      ["blocked", { condition: "running", waiting: { reason: "blocked", detail: "which client?" } }, "Needs you", "waiting"],
+      ["interview", { condition: "running", waiting: { reason: "interview", detail: "spec" } }, "Needs you", "waiting"],
+      ["asking", { condition: "running", backend: "acp", asks: [{ role: "build", permissions: [], waiting: "idle" }] }, "Needs you", "waiting"],
+      ["finished", { condition: "finished", health: null, phase: "done", verdict: "APPROVE" }, "Finished", "finished"],
+      ["closed", { condition: "closed", health: null, closed: "workspace closed" }, "Closed", "finished"],
+    ];
+    expect(looks.map(([name, overrides]) => [name, runLook(record(overrides))]))
+      .toEqual(looks.map(([name, , group, dot]) => [name, { group, dot }]));
+  });
+
+  it("shows a run whose record has closed as closed, though its state reads no further than its closing", () => {
+    const closing = { condition: "unreadable", error: "state.json: unknown version", closed: "workspace closed" } as const;
+    expect(runLook(record(closing))).toEqual({ group: "Closed", dot: "finished" });
+  });
+});
+
 describe("runGroups", () => {
   const entry = (key: string, overrides: Partial<RunRecord> = {}): RunEntry => ({
     record: record({ id: `20261024-1400${key}-c0ffee`, key, ...overrides }),
     receivedAt: 0,
     files: null,
   });
-  const failed = entry("01", { error: "boom", health: null });
+  const failed = entry("01", { error: "boom", health: null, condition: "failed" });
   const blocked = entry("02", { waiting: { reason: "blocked", detail: "which client?" } });
   const interview = entry("03", { waiting: { reason: "interview", detail: "spec" } });
-  const stale = entry("04", { health: "stale", waiting: { reason: "stale", detail: null } });
+  const stale = entry("04", { health: "stale", condition: "stale", waiting: { reason: "stale", detail: null } });
   const running = entry("05");
-  const finished = entry("06", { health: null, phase: "done", verdict: "APPROVE" });
-  const closed = entry("07", { health: null, phase: "done", closed: "workspace closed" });
-  const closedFailed = entry("08", { error: "boom", health: null, closed: "workspace closed" });
+  const finished = entry("06", { health: null, condition: "finished", phase: "done", verdict: "APPROVE" });
+  const closed = entry("07", { health: null, condition: "closed", phase: "done", closed: "workspace closed" });
+  const closedFailed = entry("08", { error: "boom", health: null, condition: "closed", closed: "workspace closed" });
   const watching = entry("09", { phase: "watch", watch: "awaiting_merge", watch_words: "waiting for the merge" });
-  const watchFailed = entry("10", { phase: "watch", health: null, error: "pull request failed check build" });
+  const watchFailed = entry("10", { phase: "watch", health: null, condition: "failed", error: "pull request failed check build" });
   const asking = entry("11", { backend: "acp", asks: [{ role: "build", permissions: [], waiting: "idle" }] });
   const names = (groups: ReturnType<typeof runGroups>) => groups.map((g) => [g.name, g.runs.map((e) => e.record.key)]);
 
@@ -276,7 +299,7 @@ describe("wording", () => {
   it("words the outcome", () => {
     expect(outcome(record(), 12)).toBe("running, beat 12s ago");
     expect(outcome(record({ health: "stale" }), 400)).toBe("stale, beat 6m ago");
-    expect(outcome(record({ health: null, verdict: "APPROVE" }), 0)).toBe("APPROVE");
+    expect(outcome(record({ health: null, condition: "finished", verdict: "APPROVE", verdict_words: "APPROVE" }), 0)).toBe("APPROVE");
     expect(outcome(record({ error: "boom" }), 0)).toBe("error: boom");
   });
 
@@ -288,22 +311,17 @@ describe("wording", () => {
 
   it("words a closed run's outcome as list does: what it was, then its closing, and no health once stale", () => {
     expect(outcome(record({ error: "boom", closed: "workspace closed" }), 0)).toBe("error: boom; closed: workspace closed");
-    expect(outcome(record({ health: null, verdict: "APPROVE", closed: "refs deleted" }), 0)).toBe(
+    expect(outcome(record({ health: null, condition: "closed", verdict: "APPROVE", verdict_words: "APPROVE", closed: "refs deleted" }), 0)).toBe(
       "APPROVE; closed: refs deleted",
     );
     expect(outcome(record({ health: "stale", closed: "workspace closed" }), 400)).toBe("closed: workspace closed");
   });
 
-  it("names the step whose verdict sent back a run judged by several verdict steps", () => {
-    const v = (step: string, verdict: string) => ({ round: 1, step, verdict });
-    const several = [v("review", "APPROVE"), v("accept", "CHANGES_REQUESTED")];
-    expect(outcome(record({ health: null, verdict: "CHANGES_REQUESTED", verdicts: several }), 0))
-      .toBe("CHANGES_REQUESTED by accept");
-    expect(outcome(record({ health: null, verdict: "APPROVE", verdicts: [...several, v("accept", "APPROVE")] }), 0))
-      .toBe("APPROVE");
-    const one = [v("review", "CHANGES_REQUESTED"), v("review", "CHANGES_REQUESTED")];
-    expect(outcome(record({ health: null, verdict: "CHANGES_REQUESTED", verdicts: one }), 0)).toBe("CHANGES_REQUESTED");
-    expect(outcome(record({ health: null, verdict: "CHANGES_REQUESTED" }), 0)).toBe("CHANGES_REQUESTED");
+  it("words a finished run's verdict as the server words it, and nothing for one without a verdict", () => {
+    const several = [{ round: 1, step: "review", verdict: "APPROVE" }, { round: 1, step: "accept", verdict: "CHANGES_REQUESTED" }];
+    const sentBack = { verdict: "CHANGES_REQUESTED", verdicts: several, verdict_words: "CHANGES_REQUESTED by accept" };
+    expect(outcome(record({ health: null, condition: "finished", ...sentBack }), 0)).toBe("CHANGES_REQUESTED by accept");
+    expect(outcome(record({ health: null, condition: "finished" }), 0)).toBe("");
   });
 });
 

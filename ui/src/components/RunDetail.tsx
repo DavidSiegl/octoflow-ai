@@ -70,7 +70,7 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
         <p className="task">{record.task}</p>
         <Status entry={entry} />
         {record.waiting?.reason === "blocked" && <p className="blocked">{blockedLine(record.waiting.detail)}</p>}
-        {record.backend === "acp" && record.health === "running" && <StopButton api={api} project={project} run={record.id} />}
+        {record.backend === "acp" && record.condition === "running" && <StopButton api={api} project={project} run={record.id} />}
         {record.resumable && record.backend === "acp" && <ResumeButton api={api} project={project} record={record} />}
         {record.pr && (
           <p>
