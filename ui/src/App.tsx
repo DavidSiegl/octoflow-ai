@@ -228,7 +228,7 @@ function Connected({
             </button>
           </Backdrop>
         )}
-        {opening && <OpenProjectDialog near={active?.project.cwd ?? ""} onOpen={open} onClose={() => setOpening(false)} />}
+        {opening && <OpenProjectDialog near={active?.project.cwd ?? ""} home={home} onOpen={open} onClose={() => setOpening(false)} />}
         {active && setupTab === active.key && (
           <SetupDialog
             api={api}

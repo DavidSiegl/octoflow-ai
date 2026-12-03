@@ -84,11 +84,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   tabs. The WAI-ARIA tabs pattern has no closable tab, and a button cannot sit inside the tab's own button. What would
   close it: draw the × outside the tablist, laid over its tab's right edge, or wrap each tab and its × in a
   `role="presentation"` group, and check the result with axe and a screen reader.
-- **OpenProjectDialog asks for the home directory the app already has.** todo/131: `App` (`ui/src/App.tsx`) now reads
-  the home directory before the projects open, for `useProjectTabs` to expand a restored `~`, but `OpenProjectDialog`
-  (`ui/src/components/OpenProjectDialog.tsx`) still asks Tauri for it at each Open of a `~` folder and Choose…, and
-  keeps a waiting state and a closed flag only for that answer. What would close it: pass the home directory App holds
-  to the dialog, dropping its "home" wait, and decide what a `~` folder opens as when the start could not tell it.
+- **The app's start waits on the home directory with no bound.** Review 452 (F2): `App` (`ui/src/App.tsx`) shows the
+  projects once both `connect()` and `homeDir()` settle; a rejection becomes null, but a homeDir IPC that never
+  settles leaves the window on "Starting the orchestrator…" with the server up and no error. Before todo/131 only the
+  project dialog's Open and Choose… waited on it. Tauri's path plugin answers or rejects, so this is not seen. What
+  would close it: bound the wait (null after a second or so), if it is ever seen to hang.
 - **Check again leaves the focus on nothing.** Review 374 (F2): `checkAgain` in
   `ui/src/components/WorkflowEditor.tsx` clears the check, so the Check again button pressed unmounts (in the form,
   with the problem line around it) and the focus falls to body; Dialog restores focus only when a dialog closes. What
