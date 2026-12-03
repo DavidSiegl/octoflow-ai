@@ -103,7 +103,7 @@ describe("the conversation of an agent over ACP", () => {
       { session_start: 1, events: answered, answerable: true },
     ]);
     // Frozen time: the second read must be the one the answer causes, not a poll, which on a loaded machine could land
-    // before the click and answer the permission first.
+    // before the click and show the permission already answered, taking away the button the test clicks.
     vi.useFakeTimers();
     const list = show(api);
     await act(async () => {
