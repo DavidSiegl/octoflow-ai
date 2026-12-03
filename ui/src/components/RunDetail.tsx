@@ -212,7 +212,8 @@ function ResumeButton({ api, project, record }: { api: Api; project: Project; re
           <span className="note">
             {" "}
             The resume has started, but the run does not show it yet. If it never does, its log,{" "}
-            <code>.octoflow-ai/runs/{record.id}/run.log</code> in the project, shows why.
+            <code>.octoflow-ai/runs/{record.id}/run.log</code> in the project, shows why; until it takes the run up or
+            exits, another resume is refused.
           </span>{" "}
           <button type="button" onClick={() => setClickedOn(null)}>
             Stop waiting

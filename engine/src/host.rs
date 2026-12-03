@@ -21,7 +21,7 @@ mod saved_runs;
 mod scan;
 
 pub use process::ProcessHost;
-pub(crate) use process::{kill_group, own_group, run_process, spawn_detached, Detached, ProcessError};
+pub(crate) use process::{kill_group, own_group, run_process, spawn_detached, start_time, Detached, ProcessError};
 pub(crate) use saved_runs::run_states_in;
 pub use saved_runs::RunScope;
 pub use scan::{LeaksFound, Scanned};

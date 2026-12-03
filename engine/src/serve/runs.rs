@@ -445,18 +445,22 @@ impl ProjectRuns {
         let dir = self.dir(run_id)?;
         // A resume that panicked left nothing half-done: the next reads the run anew.
         let mut still_starting = self.resuming.lock().unwrap_or_else(PoisonError::into_inner);
+        let runs = self.saved_runs()?;
+        let run = app_run(&runs, run_id, "resume it with its command")?;
         let state = format!("{dir}/state.json");
         if let Some(earlier) = still_starting.get(run_id) {
             let now = self.host.read(&state)?;
             let taken_up = now.is_some() && now != earlier.before;
             if !taken_up && !earlier.process.exited() {
-                let why = format!("run {run_id} is still being resumed: an earlier resume has not taken it up yet");
+                let why = format!(
+                    "run {run_id} is still being resumed: an earlier resume, process {}, has not taken it up yet; its \
+                     log, {dir}/{START_LOG}, shows how far it got, and the run can be resumed again once it has exited",
+                    earlier.process.pid
+                );
                 return Err(RunReadError::Conflict(why));
             }
             still_starting.remove(run_id);
         }
-        let runs = self.saved_runs()?;
-        let run = app_run(&runs, run_id, "resume it with its command")?;
         let here = local_host();
         resumable(run, ThisMachine::new(&here, &*self.pid_alive)).map_err(|e| RunReadError::Conflict(e.0))?;
         let before = self.host.read(&state)?;

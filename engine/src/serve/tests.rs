@@ -2745,9 +2745,10 @@ fn a_resume_is_refused_while_one_whose_wait_ended_is_still_starting_and_not_once
     let project = detached_project(&tmp.path(), &stopping);
     let id = "20261120-000000-abcdef";
     save_app_run(&tmp.path(), id, |_| {});
-    // Neither takes the run up nor exits until after the wait: a resume the app is answered 202 for.
-    let resumes = format!("{}/resumes", tmp.path());
-    let program = run_program(&tmp.path(), &format!(r#"echo $$ >> "{resumes}"; exec sleep 1"#));
+    // Neither takes the run up nor exits until the test lets it, after the wait: a resume the app is answered 202 for.
+    let (resumes, go) = (format!("{}/resumes", tmp.path()), format!("{}/go", tmp.path()));
+    let script = format!(r#"echo $$ >> "{resumes}"; while [ ! -e "{go}" ]; do sleep 0.01; done"#);
+    let program = run_program(&tmp.path(), &script);
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_millis(100) };
 
     let first = project.resume(&program, id, wait, &stopping);
@@ -2758,13 +2759,15 @@ fn a_resume_is_refused_while_one_whose_wait_ended_is_still_starting_and_not_once
     assert!(why.starts_with(&format!("run {id} is still being resumed")), "{why}");
     let pids = std::fs::read_to_string(&resumes).unwrap();
     assert_eq!(pids.lines().count(), 1, "{pids}");
-    let first_process = crate::host::Detached { pid: pids.trim().parse().unwrap() };
+    let first_process = crate::host::Detached::of(pids.trim().parse().unwrap());
+    std::fs::write(&go, "").unwrap();
     let started = Instant::now();
     while !first_process.exited() {
         assert!(started.elapsed() < Duration::from_secs(10), "the first resume did not exit");
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(project.resume(&program, id, wait, &stopping), Ok(Started::Unlisted));
+    let third = project.resume(&program, id, wait, &stopping);
+    assert!(matches!(third, Ok(Started::Exited(_))), "{third:?}");
     assert_eq!(std::fs::read_to_string(&resumes).unwrap().lines().count(), 2);
 }
 
