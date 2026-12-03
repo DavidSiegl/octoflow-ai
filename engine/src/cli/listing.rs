@@ -21,7 +21,8 @@ use crate::summary::turn_lines;
 use serde::Serialize;
 use serde_json::Value;
 
-/// The version of the run records `list --json` prints, raised when a key is removed or changes its meaning.
+/// The version of the run records `list --json` prints, raised when a key is removed or changes its meaning; a key
+/// may be added without it.
 pub const RUN_RECORD_VERSION: i64 = 1;
 
 /// A run's saved state as `list --json` prints it and serve gives it, and as the run list and `show` word it
@@ -60,6 +61,9 @@ pub struct RunRecord {
     /// health_reason (Health::why).
     #[serde(flatten, serialize_with = "health_keys")]
     pub health: Option<Health>,
+    /// Where the run stands: the name of its case (crate::runs::Condition::name), which the app groups and colours it
+    /// by. Whether a running run waits on the human is waiting's and asks', not this.
+    pub condition: &'static str,
     /// Whole seconds since state.json was written.
     pub heartbeat_age: u64,
     /// What the run waits on the human for, else None.
@@ -76,6 +80,10 @@ pub struct RunRecord {
     pub verdict: Option<String>,
     /// Each verdict a verdict step gave, as saved (RunState::verdicts); empty for a run saved before them.
     pub verdicts: Vec<StepVerdict>,
+    /// verdict as `list` words it: a verdict other than APPROVE, of a run whose verdicts came from several verdict
+    /// steps (judged_by_several), names the step that gave it last, as in "CHANGES_REQUESTED by accept"; else the
+    /// verdict alone. None where verdict is, and for one saved as "".
+    pub verdict_words: Option<String>,
     /// As saved; but for a state.json this engine does not read, why not (SavedRun::problem), which tells what to do
     /// with the run.
     pub error: Option<String>,
@@ -267,11 +275,13 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
         agents: agent_refs(&s.agents),
         backend: s.backend,
         health,
+        condition: run.condition(machine).name(),
         heartbeat_age: run.age(),
         waiting,
         asks: None,
         verdict: s.verdict.clone(),
         verdicts: s.verdicts.clone(),
+        verdict_words: verdict_words(s.verdict.as_deref(), &s.verdicts),
         error: unreadable.map(String::from).or_else(|| s.error.clone()),
         closed: s.closed.clone(),
         branch: s.branch.clone(),
@@ -338,7 +348,7 @@ pub fn run_rows(runs: &[SavedRun], machine: ThisMachine, target: &[String]) -> V
         .collect()
 }
 
-/// A run record's outcome as `list` words it: its error, verdict (as outcome_verdict words it) or, for a run something
+/// A run record's outcome as `list` words it: its error, verdict (RunRecord::verdict_words) or, for a run something
 /// drives or drove, what driven_outcome says; then what it has besides, its closing, pull request and a workflow other
 /// than the default.
 pub fn run_outcome(record: &RunRecord) -> String {
@@ -353,7 +363,7 @@ pub fn run_outcome(record: &RunRecord) -> String {
             driven_outcome(record, health)
         }
     } else {
-        outcome_verdict(record)
+        record.verdict_words.clone().unwrap_or_default()
     };
     if let Some(closed) = closed {
         let closed = format!("closed: {closed}");
@@ -397,17 +407,13 @@ fn driven_outcome(record: &RunRecord, health: &Health) -> String {
     line
 }
 
-/// A run record's verdict as its outcome words it: "" without one. A verdict other than APPROVE, of a run whose
-/// verdicts came from several verdict steps (judged_by_several), names the step that gave it last, as in
-/// "CHANGES_REQUESTED by accept".
-fn outcome_verdict(record: &RunRecord) -> String {
-    let verdict = record.verdict.clone().unwrap_or_default();
-    match record.verdicts.last() {
-        Some(judge) if !verdict.is_empty() && verdict != APPROVE && judged_by_several(&record.verdicts) => {
-            format!("{verdict} by {}", judge.step)
-        }
-        _ => verdict,
-    }
+/// The verdict saved as verdict, of a run whose verdict steps gave verdicts, as RunRecord::verdict_words says.
+fn verdict_words(verdict: Option<&str>, verdicts: &[StepVerdict]) -> Option<String> {
+    let verdict = verdict.filter(|v| !v.is_empty())?;
+    Some(match verdicts.last() {
+        Some(judge) if verdict != APPROVE && judged_by_several(verdicts) => format!("{verdict} by {}", judge.step),
+        _ => verdict.to_string(),
+    })
 }
 
 /// A run record's round, and its quality round when it has one.

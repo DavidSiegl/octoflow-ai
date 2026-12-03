@@ -29,7 +29,8 @@ function record(overrides: Partial<RunRecord> = {}): RunRecord {
   return {
     id: "20261113-130000-fea142", key: "fea142", task: "t", workflow: "default", steps: STEPS, pull_request: true,
     phase: "build", round: 2, quality_round: null, role: "build", pane: null, agents: [], backend: "herdr",
-    health: "running", health_reason: null, heartbeat_age: 3, waiting: null, asks: [], verdict: null, error: null,
+    health: "running", health_reason: null, condition: "running", heartbeat_age: 3, waiting: null, asks: [], verdict: null,
+    verdict_words: null, error: null,
     closed: null, branch: null, worktree: null, pr: null, nothing_to_publish: false, watch: null, watch_words: null,
     resumable: false, verdicts: [{ round: 1, step: "review", verdict: "CHANGES_REQUESTED" }],
     turns: [

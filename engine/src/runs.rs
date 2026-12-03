@@ -64,6 +64,20 @@ pub enum Condition {
     Finished { ending_left: bool },
 }
 
+impl Condition {
+    /// The case's name, as the run record shows it: "unreadable", "closed", RUNNING, STALE, "failed" or "finished".
+    pub fn name(&self) -> &'static str {
+        match self {
+            Condition::Unreadable { .. } => "unreadable",
+            Condition::Closed(_) => "closed",
+            Condition::Running { .. } => RUNNING,
+            Condition::Stale { .. } => STALE,
+            Condition::Failed(_) => "failed",
+            Condition::Finished { .. } => "finished",
+        }
+    }
+}
+
 /// The machine a run's health is judged from: its name, which an owner record of an orchestrator on it holds
 /// (local_host), and whether a process of an id exists on it (pid_alive, which a test replaces).
 #[derive(Clone, Copy)]

@@ -16,8 +16,8 @@ function record(overrides: Partial<RunRecord> = {}): RunRecord {
   return {
     id: "20261024-140000-c0ffee", key: "c0ffee", task: "t", workflow: "default", steps: STEPS, pull_request: true,
     phase: "build", round: 1, quality_round: null, role: "build", pane: null, agents: [], backend: "herdr",
-    health: "running", health_reason: "beat 4s ago", heartbeat_age: 4, waiting: null, asks: [], verdict: null,
-    verdicts: [], error: null, closed: null, branch: null, worktree: null, pr: null, nothing_to_publish: false,
+    health: "running", health_reason: "beat 4s ago", condition: "running", heartbeat_age: 4, waiting: null, asks: [],
+    verdict: null, verdicts: [], verdict_words: null, error: null, closed: null, branch: null, worktree: null, pr: null, nothing_to_publish: false,
     watch: null, watch_words: null, turns: [], resume_command: null, resumable: false, ...overrides,
   };
 }

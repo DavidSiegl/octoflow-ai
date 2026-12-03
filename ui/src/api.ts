@@ -140,6 +140,10 @@ export interface StepVerdict {
   verdict: string;
 }
 
+/** Where a run stands (RunRecord.condition), each case taking precedence over those after it: Condition in the
+ * engine's runs.rs. */
+export type RunCondition = "unreadable" | "closed" | "running" | "stale" | "failed" | "finished";
+
 /** One run as `list --json` prints it (RunRecord in the engine's cli/listing.rs, whose fields say what each key holds);
  * null means the key does not apply. `recording.test.ts` holds the keys to what the server sends. */
 export interface RunRecord {
@@ -162,6 +166,9 @@ export interface RunRecord {
   backend: "herdr" | "acp";
   health: "running" | "stale" | null;
   health_reason: string | null;
+  /** Where the run stands, as one case (GLOSSARY.md's Run condition): whether a running one waits on the human is
+   * waiting's and asks', not this. */
+  condition: RunCondition;
   /** Seconds since state.json was written, when the server read it. */
   heartbeat_age: number;
   /** detail: a blocked run's question, an interview's role, a stale run's resume command; null when the run saved
@@ -174,6 +181,9 @@ export interface RunRecord {
   verdict: string | null;
   /** Each verdict a verdict step gave, in the order given. */
   verdicts: StepVerdict[];
+  /** verdict as `octoflow list` words it, naming the step that gave a verdict other than APPROVE when several verdict
+   * steps judged the run, as in "CHANGES_REQUESTED by accept"; null where verdict is. */
+  verdict_words: string | null;
   error: string | null;
   closed: string | null;
   branch: string | null;

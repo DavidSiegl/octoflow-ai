@@ -162,8 +162,8 @@ judged; `{findings}` names the verdict files that sent the run into the round, f
 than one when the last round's request went on to a human-paced step that requested changes too. A state saved
 before there were those records has none and loads all the same, its one verdict step taken to have judged every round.
 The first verdict step is the proof step (`Pipeline::proof_step`), the only one whose proofs
-`proof_command` runs. `list` names the step that sent a run back when several judged it (`run_outcome`), and
-`list --json` and serve's `/runs` carry the records as `verdicts`.
+`proof_command` runs. `list` names the step that sent a run back when several judged it (`RunRecord::verdict_words`), and
+`list --json` and serve's `/runs` carry the records as `verdicts` and those words as `verdict_words`.
 
 The quality-gated step is the one the gate follows: its answer to quality round Q inserts `-qQ` before its file's
 extension, other steps' prompts name its last report of the round, and `QUALITY_PASSED_NOTE` or
