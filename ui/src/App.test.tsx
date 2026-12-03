@@ -2252,6 +2252,19 @@ describe("the needs-you dialog", () => {
       expect(notified()).toHaveLength(1);
     });
 
+    it("tells nothing again of a closed tab's ask once its project opens again asking nothing", async () => {
+      const { source } = await openUnfocused();
+      emitAsks(source, ask);
+      await waitFor(() => expect(notified()).toHaveLength(1));
+      fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Later" }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Close /home/me/proj" }));
+      await openProject("~/proj");
+      await act(async () => {});
+      expect(notified()).toHaveLength(1);
+      expect(needsYou()).toBeNull();
+    });
+
     it("stops asking for attention once the window has the focus", async () => {
       const { appWindow, source } = await openUnfocused();
       emitAsks(source, ask);
