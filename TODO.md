@@ -42,6 +42,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **Some failures after a press are still silent markup, not a Failure.** Review 430 (F4): ticket 14 made the
+  failures it listed `Failure` (`ui/src/components/Failure.tsx`, role="alert"), but a failed Stop
+  (`RunDetail.tsx`, whose button is disabled while stopping, so the focus falls to the page as with Start), a failed
+  adapter install (`SetupDialog.tsx`), a failed send (`Conversation.tsx`, `AgentPanes.tsx`) and a failed close
+  (`CloseGuard.tsx`) keep a plain `<p className="problem">`, which a screen reader does not say.
+  What would close it: make each a `Failure`, with a test that finds it by role.
 - **A Windows build of the desktop app would warn of dead code.** Review 398 (F7): `Launch` (`ui/src-tauri/src/lib.rs`)
   is built on every platform, but its `run_program` is `cfg(any(test, unix))` and `runtime`'s one caller,
   `Cli::enter`, is `cfg(unix)`, so on Windows `runtime` and the launches' `appimage` fields go unread. Nothing builds

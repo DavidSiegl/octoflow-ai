@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { type Api, DEFAULT_WORKFLOW, type EditableWorkflow, HttpError, type RunOptions } from "../api";
 import { Dialog } from "./Dialog";
+import { Failure } from "./Failure";
 import { type Opening, WorkflowEditor } from "./WorkflowEditor";
 
 /** A workflow of the list, as GET /workflow read it, or the error that kept it from being read; undefined while it
@@ -115,7 +116,11 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
             ))}
           </ul>
         )}
-        {failure !== null && <pre className="problem">{failure}</pre>}
+        {failure !== null && (
+          <Failure>
+            <pre>{failure}</pre>
+          </Failure>
+        )}
         <footer>
           <button type="button" onClick={onClose} disabled={deleting.size > 0} autoFocus>
             Close
