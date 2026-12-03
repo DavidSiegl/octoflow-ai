@@ -459,7 +459,7 @@ const SIDECAR_START: Duration = Duration::from_secs(15);
 
 /// How long `Sidecar::stop` gives the sidecar to stop after SIGTERM before it kills it: SIGTERM has serve ask the
 /// commands it runs to stop, an ACP adapter's install among them, which a kill would not. serve exits without waiting
-/// for them to have stopped, so one slow to stop can still outlive it (TODO.md).
+/// for them to have stopped, so one slow to stop can still outlive it (todo/145, #844).
 const SIDECAR_STOP: Duration = Duration::from_secs(2);
 
 /// The sidecar: its process while it runs, and how to reach it, or why it could not be started.
