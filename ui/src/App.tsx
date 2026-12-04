@@ -314,7 +314,7 @@ function ProjectRuns({
     setSelected(run);
   };
   // Back to the overview, with the keyboard where it left: on the run's button while the list shows it, else on the
-  // list's first enabled control, which takes the focus as the list shows. Only here, not as the list shows: it also
+  // list's first enabled button, which takes the focus as the list shows. Only here, not as the list shows: it also
   // shows again as the Open / Closed toggle lists runs anew, and as a shown run is deleted, when the focus is elsewhere
   // or the run is gone.
   const closeDetail = (run: string) => {
@@ -325,15 +325,15 @@ function ProjectRuns({
   const column = useRef<HTMLDivElement | null>(null);
   const columnRef = useCallback((div: HTMLDivElement | null) => {
     column.current = div;
-    focusOnShow(firstEnabledControl(div));
+    focusOnShow(firstEnabledButton(div));
   }, []);
   // Beside the list, the pane's content changes under the focus as a run shows there or goes (deleted, or another
   // selected that is not listed yet); focus that went with it goes to the shown run's button in the list, or with none
-  // shown to the list's first enabled control.
+  // shown to the list's first enabled button.
   const shownRun = entry?.record.id;
   useEffect(() => {
     if (split) {
-      focusOnShow(shownRun ? runButton(shownRun) : firstEnabledControl(column.current));
+      focusOnShow(shownRun ? runButton(shownRun) : firstEnabledButton(column.current));
     }
   }, [split, shownRun]);
   const disabled = state.problem !== null;
@@ -351,8 +351,8 @@ function ProjectRuns({
   const list = (
     <>
       <div className="runs-actions">
-        {/* The first of these enabled takes the focus as the list shows (columnRef); closeDetail may move it on. Check
-         * setup… is never disabled, so one always is. */}
+        {/* The column's first enabled button, one of these as Check setup… is never disabled, takes the focus as the
+         * list shows (columnRef); closeDetail may move it on. */}
         <button type="button" className="primary" disabled={disabled} onClick={() => setFormOpen(true)}>
           New run…
         </button>
@@ -413,7 +413,7 @@ function ProjectRuns({
 }
 
 /** The first button in container that is not disabled, in document order; null with none, or no container. */
-function firstEnabledControl(container: HTMLElement | null): HTMLButtonElement | null {
+function firstEnabledButton(container: HTMLElement | null): HTMLButtonElement | null {
   return container?.querySelector<HTMLButtonElement>("button:enabled") ?? null;
 }
 

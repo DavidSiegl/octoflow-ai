@@ -42,6 +42,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **The runs list's focus falls to body in two more ways.** Review 464 (F2, F3), outside todo/138: in
+  `ui/src/App.tsx` (ProjectRuns), a problem that arrives while New run… has the focus disables it under the focus, and
+  Stop waiting removes itself with nothing taking the focus after it (the column stays mounted, so its ref does not
+  run). What would close it: when the focused control goes or is disabled, move the focus to the column's first
+  enabled button (`firstEnabledButton`), as the list does when it shows.
 - **A close guard that cannot listen tells only the console.** Review 433 (F3): when `onCloseRequested` rejects,
   CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
   the window then closes over unsaved work and runs running without asking. What would close it: a notice in the

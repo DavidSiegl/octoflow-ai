@@ -904,6 +904,20 @@ describe("the runs and the chosen run side by side", () => {
     expect(within(runsActions as HTMLElement).getByRole("button", { name: "New run…" })).toHaveFocus();
   });
 
+  it("gives the focus the pane had to the list's first enabled control when a problem drops the chosen run and disables New run…", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("a run started its interview"));
+    fireEvent.click(runButton(RUN));
+    screen.getByRole("tab", { name: /^Handoff files/ }).focus();
+
+    act(() => source.emit("open"));
+    act(() => source.emit("problem", { error: "ssh: connection refused" }));
+    expect(shownKey()).toBeNull();
+    const runsActions = document.querySelector<HTMLElement>(".run-column .runs-actions") as HTMLElement;
+    expect(within(runsActions).getByRole("button", { name: "New run…" })).toBeDisabled();
+    expect(within(runsActions).getByRole("button", { name: "Check setup…" })).toHaveFocus();
+  });
+
   it("waits in the pane for a run started while another is shown, opens it once listed, and gives it the focus the pane had", async () => {
     stubServer({}, {}, {}, { runStatus: 202, runBody: { run: RUN, listed: false } });
     render(<App connect={connect} appWindow={new FakeWindow()} />);
