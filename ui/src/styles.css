@@ -180,9 +180,9 @@ a {
   font-weight: 600;
 }
 
-/* A tab for each open project, its × at its right edge, then "+", on one row under the top bar; the active project's runs below,
- * across the row. Past the window's width the tabs shrink to a few letters each, then the strip scrolls, so that "+"
- * stays in view. */
+/* A tab for each open project, its × at its right edge, then "+", on one row under the top bar; the active project's
+ * runs below, across the row. Past the window's width the tabs shrink to a few letters each, then the strip scrolls,
+ * so that "+" stays in view. */
 .projects {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

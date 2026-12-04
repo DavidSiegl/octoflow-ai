@@ -574,14 +574,19 @@ describe("the project tabs", () => {
       if (el.classList.contains("tab-strip")) return new DOMRect(10, 0, 600, 40);
       return at < 0 ? new DOMRect() : new DOMRect(10 + shift + at * 150, 4, 100.5, 30);
     };
-    const resized: (() => void)[] = [];
+    // What the live observer watches, and what it calls as one of them resizes.
+    let observed: Element[] = [];
+    let resized = () => {};
     vi.stubGlobal(
       "ResizeObserver",
       class {
         constructor(callback: () => void) {
-          resized.push(callback);
+          resized = callback;
+          observed = [];
         }
-        observe() {}
+        observe(el: Element) {
+          observed.push(el);
+        }
         disconnect() {}
       },
     );
@@ -596,9 +601,10 @@ describe("the project tabs", () => {
       const closeOther = screen.getByRole("button", { name: "Close /home/me/other" });
       expect(tablist).not.toContainElement(closeOther);
       expect(closeOther.style).toMatchObject({ left: "250.5px", top: "4px", height: "30px" });
+      expect(observed).toEqual(screen.getAllByRole("tab"));
 
       shift = 20;
-      act(() => resized.forEach((callback) => callback()));
+      act(() => resized());
       expect(closeOther.style.left).toBe("270.5px");
       expect(screen.getByRole("button", { name: "Close /home/me/proj" }).style.left).toBe("120.5px");
     } finally {
