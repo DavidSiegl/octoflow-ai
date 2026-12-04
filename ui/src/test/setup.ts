@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, configure } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
+import { fakeMediaQuery } from "./fakes";
 
 // How long a test, a hook and a testing-library wait (waitFor, findBy) may take before failing on time: the one home
 // of the suite's timeouts, which tests use as they are, or add their own polling to (App.test.tsx's POLLED). The
@@ -19,6 +20,17 @@ configure({ asyncUtilTimeout: 5_000 });
 const { jsdom } = globalThis as unknown as { jsdom: { window: Window } };
 Object.defineProperty(globalThis, "localStorage", {
   value: jsdom.window.localStorage,
+  configurable: true,
+  writable: true,
+});
+
+// jsdom has no matchMedia. The tests get one that answers as for a viewer who prefers reduced motion, and matches
+// no other query: so a running run's map (RunMap) draws no animation frames, of which jsdom draws 60 a second on the
+// timers a test fakes, and a test that steps 20 s of fake time would step some 1250, yielding to the event loop at
+// each (todo/134). A test that looks at the animation, or at a layout a query picks, stubs its own (vi.stubGlobal,
+// undone after each test below).
+Object.defineProperty(globalThis, "matchMedia", {
+  value: (query: string) => fakeMediaQuery(query === "(prefers-reduced-motion: reduce)"),
   configurable: true,
   writable: true,
 });

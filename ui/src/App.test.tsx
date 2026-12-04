@@ -837,8 +837,8 @@ describe("the run detail", () => {
   });
 });
 
-// jsdom has no window.matchMedia, so useMediaQuery answers false and every other test sees the narrow layout, the list
-// and the detail in turn.
+// The tests' matchMedia (setup.ts) matches no width, so every other test sees the narrow layout, the list and the
+// detail in turn.
 describe("the runs and the chosen run side by side", () => {
   // The window's width, as the layout's query sees it: 1000 px or more until a test narrows it.
   let wide = fakeMediaQuery(true);

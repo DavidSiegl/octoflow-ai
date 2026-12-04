@@ -259,6 +259,7 @@ describe("RunMap", () => {
   });
 
   it("animates until unmounted, and not at all under reduced motion", () => {
+    vi.stubGlobal("matchMedia", () => fakeMediaQuery(false));
     const request = vi.fn(() => 7);
     const cancel = vi.fn();
     vi.stubGlobal("requestAnimationFrame", request);
@@ -278,6 +279,7 @@ describe("RunMap", () => {
   });
 
   it("animates only while the run runs, and comes to rest when it stops", () => {
+    vi.stubGlobal("matchMedia", () => fakeMediaQuery(false));
     const request = vi.fn<(draw: FrameRequestCallback) => number>(() => 5);
     const cancel = vi.fn();
     vi.stubGlobal("requestAnimationFrame", request);
@@ -308,6 +310,7 @@ describe("RunMap", () => {
   });
 
   it("does not animate a stale run, which nothing drives", () => {
+    vi.stubGlobal("matchMedia", () => fakeMediaQuery(false));
     const request = vi.fn(() => 6);
     vi.stubGlobal("requestAnimationFrame", request);
     render(<RunMap record={record({ health: "stale" })} />);
