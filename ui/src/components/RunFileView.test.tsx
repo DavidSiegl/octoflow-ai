@@ -101,4 +101,16 @@ describe("the handoff file on show", () => {
     expect(invoke).not.toHaveBeenCalled();
     expect(screen.getByText("the spec").title).toMatch(/^spec\.md \(not opened/);
   });
+
+  it("puts a table in a box of its own, which scrolls sideways and can be scrolled from the keyboard", async () => {
+    const { api, settle } = pendingReads();
+    render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "summary.md", mtime: 1, size: 10 }} />);
+    await settle(0, "## Turns\n\n| Turn | Agent |\n| --- | --- |\n| 1 | implementer |\n");
+
+    const table = screen.getByRole("table");
+    const box = table.parentElement;
+    expect(box).toHaveClass("table-scroll");
+    expect(box).toHaveAttribute("tabindex", "0");
+    expect(box?.children).toHaveLength(1);
+  });
 });

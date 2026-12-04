@@ -113,11 +113,10 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   measurement: `ui/src/test/setup.ts`); the suite's raised timeouts cover it, the slowness stays. What would close
   it: tests that do not look at the map stub out its animation (as reduced motion does) or fake only the timers they
   step (`toFake`).
-- **A wide Markdown table in a handoff file wraps word by word beside the runs list.** gui-split-view/03: in the
-  split layout (1000 px and wider) the run pane is the window less about 390 px, and `.files-and-file` in
-  `ui/src/styles.css` gives the file list its width first, so summary.md's Turns table, eight columns, breaks its
-  headers and cells mid-word in a 1280 px window (as it already did, full width, near 900 px). What would close it:
-  let `.markdown table` scroll sideways in its own box, or put the file list above the file when the pane is narrow.
+- **A code block in a handoff file scrolls sideways only with a mouse.** todo/135: `.markdown pre` in
+  `ui/src/styles.css` scrolls a long line in its own box, but the box cannot take the focus, so the keyboard cannot
+  scroll it (axe's scrollable-region-focusable); a table's box can (RunFileView's ScrollingTable). What would close
+  it: draw `pre` through react-markdown's `components` in a box with `tabIndex={0}`, as tables are.
 - **A handoff file's headings sit above the run detail's own in the heading outline.** Review 373 (pre-existing):
   `ui/src/components/RunFileView.tsx` renders a file's `# Title` as an `<h1>` inside the run detail, whose heading
   is the run id's `<h2>`, so a screen reader's heading list puts the file above the run it belongs to, though the

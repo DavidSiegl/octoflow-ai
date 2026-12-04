@@ -41,7 +41,18 @@ function isHttps(href: string) {
   }
 }
 
-const COMPONENTS: Components = { a: HandoffLink };
+/** A Markdown table in a box of its own that scrolls sideways (`.table-scroll`), so a table wider than the pane, such
+ * as summary.md's Turns, keeps its words whole rather than breaking them; the box takes the focus, so the arrow keys
+ * scroll it. */
+function ScrollingTable({ children }: ComponentProps<"table">) {
+  return (
+    <div className="table-scroll" tabIndex={0}>
+      <table>{children}</table>
+    </div>
+  );
+}
+
+const COMPONENTS: Components = { a: HandoffLink, table: ScrollingTable };
 
 /** A run's file rendered: a Markdown one (`.md`) as Markdown, raw HTML in it dropped and its links never followed in
  * the window (HandoffLink), any other as plain text; fetched again whenever its mtime or its size changes: the mtime
