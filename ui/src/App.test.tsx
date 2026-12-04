@@ -680,6 +680,19 @@ describe("the run detail", () => {
     expect(screen.getByRole("button", { name: "New run…" })).toHaveFocus();
   });
 
+  it("gives the focus to the overview's first enabled control as it closes when the overview does not list its run and New run… is disabled", async () => {
+    const { source } = await openApp();
+    act(() => source.replay(BUILDING));
+    fireEvent.click(runButton(RUN));
+    act(() => source.emit("record", { run: RUN, record: { ...recordThrough(RUN, BUILDING), closed: "workspace closed" } }));
+    act(() => source.emit("problem", { error: "ssh: connection refused" }));
+    fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
+    expect(listed(RUN)).toBeNull();
+    expect(screen.getByRole("button", { name: "New run…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Clean up runs…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Check setup…" })).toHaveFocus();
+  });
+
   it("renders the newest handoff file as Markdown, without its raw HTML", async () => {
     const { fetch, source } = await openApp({ "spec.md": SPEC });
     act(() => source.replay("the spec was written and the build started"));
