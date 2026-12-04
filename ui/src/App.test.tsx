@@ -566,31 +566,44 @@ describe("the project tabs", () => {
   it("has only its tabs in the tablist, each × laid over its tab's right edge from outside it, where the tabs are now", async () => {
     await openApp();
     await openProject("~/other");
-    // jsdom lays nothing out: each tab is placed by its name, 100 px wide, at a left that a resize moves.
+    // jsdom lays nothing out: the strip starts 10 px in, each tab is placed by its name, 100.5 px wide, at a left that
+    // a change of the tabs' size moves, as the observer each closable Tabs keeps reports.
     let shift = 0;
-    const box = (el: HTMLElement) => {
+    const box = (el: Element) => {
       const at = el.getAttribute("role") === "tab" ? ["proj", "other"].indexOf(el.querySelector(".tab-name")?.textContent ?? "") : -1;
-      return at < 0 ? null : { left: shift + at * 150, top: 4, width: 100, height: 30 };
+      if (el.classList.contains("tab-strip")) return new DOMRect(10, 0, 600, 40);
+      return at < 0 ? new DOMRect() : new DOMRect(10 + shift + at * 150, 4, 100.5, 30);
     };
-    const spies = (["offsetLeft", "offsetTop", "offsetWidth", "offsetHeight"] as const).map((side) =>
-      vi.spyOn(HTMLElement.prototype, side, "get").mockImplementation(function (this: HTMLElement) {
-        const b = box(this);
-        return b === null ? 0 : { offsetLeft: b.left, offsetTop: b.top, offsetWidth: b.width, offsetHeight: b.height }[side];
-      }),
+    const resized: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resized.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+      },
     );
-    act(() => window.dispatchEvent(new Event("resize")));
+    const rects = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return box(this);
+    });
+    try {
+      // Opening a third project subscribes a fresh observer, with the stub in place.
+      await openProject("~/third");
+      const tablist = screen.getByRole("tablist");
+      expect([...tablist.children].map((child) => child.getAttribute("role"))).toEqual(["tab", "tab", "tab"]);
+      const closeOther = screen.getByRole("button", { name: "Close /home/me/other" });
+      expect(tablist).not.toContainElement(closeOther);
+      expect(closeOther.style).toMatchObject({ left: "250.5px", top: "4px", height: "30px" });
 
-    const tablist = screen.getByRole("tablist");
-    expect([...tablist.children].map((child) => child.getAttribute("role"))).toEqual(["tab", "tab"]);
-    const closeOther = screen.getByRole("button", { name: "Close /home/me/other" });
-    expect(tablist).not.toContainElement(closeOther);
-    expect(closeOther.style).toMatchObject({ left: "250px", top: "4px", height: "30px" });
-
-    shift = 20;
-    act(() => window.dispatchEvent(new Event("resize")));
-    expect(closeOther.style.left).toBe("270px");
-    expect(screen.getByRole("button", { name: "Close /home/me/proj" }).style.left).toBe("120px");
-    spies.forEach((spy) => spy.mockRestore());
+      shift = 20;
+      act(() => resized.forEach((callback) => callback()));
+      expect(closeOther.style.left).toBe("270.5px");
+      expect(screen.getByRole("button", { name: "Close /home/me/proj" }).style.left).toBe("120.5px");
+    } finally {
+      rects.mockRestore();
+    }
   });
 
   it("has its tabs as the tabs pattern has them, Delete or Backspace closing the focused one and giving the focus to the tab shown next, or with none left to Open a project…", async () => {

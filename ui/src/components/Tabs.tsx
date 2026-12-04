@@ -40,27 +40,41 @@ export function Tabs<K extends string>({ tabs, chosen, onChoose, panel, onClose,
   const buttons = useRef(new Map<K, HTMLButtonElement>());
   // True from a close made while the focus was on the strip until the tab then chosen has it.
   const refocus = useRef(false);
+  // The element holding the tablist and the ×s, which the ×s are placed within; null without onClose.
+  const strip = useRef<HTMLDivElement>(null);
   // Where each closable tab's × goes, by key: the tab's right edge, top and height in px within the strip, as last
   // measured; a tab not yet measured has no entry.
   const [edges, setEdges] = useState<ReadonlyMap<K, Edge>>(new Map());
-  // Measured after every render, as a tab's label can change its width, and as the window resizes, which shrinks or
-  // widens the tabs. A measure that finds the edges as they were renders nothing.
+  // The tabs' keys in order, as one string: a tab added, closed or moved shifts the tabs after it without resizing any.
+  const order = JSON.stringify(tabs.map((t) => t.key));
+  const closable = onClose !== undefined;
+  // Measured when the tabs change order, and when any tab changes size: its label changed, or the strip narrowed or
+  // widened, by the window or a scrollbar, so that the tabs shrank or grew. A measure that finds the edges as they were
+  // renders nothing.
   useLayoutEffect(() => {
-    if (!onClose) {
+    const within = strip.current;
+    if (!within) {
       return;
     }
     const measure = () =>
       setEdges((before) => {
+        const box = within.getBoundingClientRect();
+        const left = box.left + within.clientLeft - within.scrollLeft;
+        const top = box.top + within.clientTop - within.scrollTop;
         const after = new Map<K, Edge>();
         for (const [key, b] of buttons.current) {
-          after.set(key, { left: b.offsetLeft + b.offsetWidth, top: b.offsetTop, height: b.offsetHeight });
+          const tab = b.getBoundingClientRect();
+          after.set(key, { left: tab.right - left, top: tab.top - top, height: tab.height });
         }
         return sameEdges(before, after) ? before : after;
       });
     measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  });
+    const observer = new ResizeObserver(measure);
+    for (const b of buttons.current.values()) {
+      observer.observe(b);
+    }
+    return () => observer.disconnect();
+  }, [order, closable]);
   useEffect(() => {
     if (refocus.current) {
       refocus.current = false;
@@ -121,7 +135,7 @@ export function Tabs<K extends string>({ tabs, chosen, onChoose, panel, onClose,
   return (
     <>
       {onClose ? (
-        <div className="tab-strip">
+        <div className="tab-strip" ref={strip}>
           {tablist}
           {tabs.map((t) => {
             const edge = edges.get(t.key);
@@ -154,8 +168,8 @@ export function Tabs<K extends string>({ tabs, chosen, onChoose, panel, onClose,
   );
 }
 
-/** Where a closable tab's × is laid: left is the tab's right edge, and top and height the tab's, in px from the
- * strip's padding edge. */
+/** Where a closable tab's × is laid: left is the tab's right edge, and top and height the tab's, in px (fractions
+ * kept, so the × meets a shrunk tab without a seam) from the strip's padding edge, as scrolled to its start. */
 interface Edge {
   left: number;
   top: number;

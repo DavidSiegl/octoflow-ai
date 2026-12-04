@@ -180,7 +180,7 @@ a {
   font-weight: 600;
 }
 
-/* A tab for each open project, its × after it, then "+", on one row under the top bar; the active project's runs below,
+/* A tab for each open project, its × at its right edge, then "+", on one row under the top bar; the active project's runs below,
  * across the row. Past the window's width the tabs shrink to a few letters each, then the strip scrolls, so that "+"
  * stays in view. */
 .projects {
@@ -194,11 +194,14 @@ a {
   grid-column: 1 / -1;
 }
 
-/* The project tabs and their ×s (Tabs), scrolled together; the ×s are placed within it. */
-.projects > .tab-strip {
+/* A closable Tabs' tablist and its ×s, scrolled together; the ×s are placed within it. */
+.tab-strip {
   --tab-close-width: 2em;
   position: relative;
   overflow-x: auto;
+}
+
+.projects > .tab-strip {
   padding-bottom: 8px;
   border-bottom: 1px solid var(--raised);
   margin-bottom: 12px;
@@ -227,6 +230,12 @@ a {
 
 .tab-strip > [role="tablist"] > [role="tab"][aria-selected="true"] {
   border-color: var(--accent);
+}
+
+/* Above the ×s, which Tabs positions and so would paint over the focus ring's right side. */
+.tab-strip > [role="tablist"] > [role="tab"]:focus-visible {
+  position: relative;
+  z-index: 1;
 }
 
 .projects .tab-name {
