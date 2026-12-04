@@ -989,6 +989,10 @@ ul.files time {
   margin: 8px 0;
 }
 
+.markdown .table-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
 /* No cell borders, only a rule under each row, the header's a shade stronger (.markdown th). */
 .markdown table {
   border-collapse: collapse;
@@ -1263,9 +1267,11 @@ button.link:hover:not(:disabled) {
   cursor: help;
 }
 
-/* An OutsideLink's failure wraps, also in a table cell that does not. */
+/* An OutsideLink's failure wraps, also in a table cell that does not, and breaks a long path or URL anywhere rather
+ * than widening the table (.markdown table keeps a cell's words whole). */
 .outside-link .problem {
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Wraps, so that a dialog with several action buttons, as the setup dialog, still fits its width. Stays in view at

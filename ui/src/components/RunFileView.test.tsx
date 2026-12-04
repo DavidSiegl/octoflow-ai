@@ -109,6 +109,7 @@ describe("the handoff file on show", () => {
 
     const table = screen.getByRole("table");
     const box = table.parentElement;
+    expect(box).toBe(screen.getByRole("region", { name: "Table" }));
     expect(box).toHaveClass("table-scroll");
     expect(box).toHaveAttribute("tabindex", "0");
     expect(box?.children).toHaveLength(1);

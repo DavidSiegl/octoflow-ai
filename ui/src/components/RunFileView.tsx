@@ -42,11 +42,12 @@ function isHttps(href: string) {
 }
 
 /** A Markdown table in a box of its own that scrolls sideways (`.table-scroll`), so a table wider than the pane, such
- * as summary.md's Turns, keeps its words whole rather than breaking them; the box takes the focus, so the arrow keys
- * scroll it. */
+ * as summary.md's Turns, keeps its words whole rather than breaking them. The box is a region named "Table" that
+ * takes the focus, so the arrow keys scroll it; a table narrow enough not to scroll is a Tab stop too, where they do
+ * nothing, as telling the two apart would mean measuring every table as the pane resizes. */
 function ScrollingTable({ children }: ComponentProps<"table">) {
   return (
-    <div className="table-scroll" tabIndex={0}>
+    <div className="table-scroll" role="region" aria-label="Table" tabIndex={0}>
       <table>{children}</table>
     </div>
   );
