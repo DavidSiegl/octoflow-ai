@@ -170,6 +170,10 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   is the exception: it bounds its checks and saves by CLOSE_CHECK_WAIT, and leaves its stop unbounded but offers
   Close anyway once CLOSE_CHECK_WAIT has passed. What would close it: a bound on the UI's requests to the sidecar,
   ending in a failure each dialog already shows, or a way out of each that leaves the request to finish unseen.
+- **A close guard that cannot listen tells only the console.** Review 433 (F3): when `onCloseRequested` rejects,
+  CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
+  the window then closes over unsaved work and runs running without asking. What would close it: a notice in the
+  window that closing is not guarded, from the same catch.
 - **A long path in the Workflows dialog's failure runs past the dialog's edge.** Review 419 (round 1, outside the
   diff): WorkflowsDialog shows a failed delete's reason in a `<pre className="problem">`
   (`ui/src/components/WorkflowsDialog.tsx`), but `ui/src/styles.css` gives `white-space: pre-wrap` only to
