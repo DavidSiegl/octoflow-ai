@@ -322,7 +322,8 @@ fn a_run_id_that_is_not_its_directory_name_is_its_directory_s_run_unreadable() {
     assert_eq!(kinds(&events), ["record", "files", "listed"]);
     let record = events[0].payload.get("record").unwrap();
     let error = format!(
-        "{}/state.json names run ../.., not {SERVE_ID}, its directory's; fix it, or remove {}",
+        "{}/state.json names run ../.., not {SERVE_ID}, its directory's; name the directory ../.. again if it was \
+         renamed, or remove {} if it is a copy",
         run_dir(),
         run_dir()
     );

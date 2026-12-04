@@ -61,6 +61,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   and FakeAgents (`engine/src/workflow/fixture/fake.rs`), which varies one Agents call per test.
   What would close it: once tests written against FakeAgents show which cases still need a whole run to reach, pull
   the lifecycle into a readiness module over Agents with tests of its own, or record here that FakeAgents was enough.
+- **A run directory whose name is not UTF-8 is skipped by a dry run and found gone by the close.** Review 457 (F2):
+  `parsed_run_states` (`engine/src/host/saved_runs.rs`) names such a directory with its bytes replaced, so runs/`x\xff`
+  is listed as the unreadable run `x\u{fffd}` (SavedRun::read, its state.json naming another run): `close --all
+  --dry-run` skips it with a problem naming `runs/x\u{fffd}`, a path that does not exist, while
+  `close --all` reads `run_state(cwd, "x\u{fffd}")` again and reports the run gone. It predates todo/142, where the dry
+  run planned x and the close found `runs/x` gone. What would close it: have the problem of a run whose directory's
+  name is not UTF-8 say so, and give a sweep's read at its turn the same answer, as a listing that keeps the
+  directory's bytes, or one that leaves such a directory out of every scope with one line saying why.
 - **A theme fixed in Settings does not reach the window's own title bar.** Review 375 (F7): `ui/src/theme.ts` sets
   the page's theme only; the Tauri window's decorations keep the system's, as `Window.setTheme` is never called
   (it would need `core:window:allow-set-theme` in the shell's capabilities). Unverified in the packaged app. What

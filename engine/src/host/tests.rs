@@ -494,7 +494,10 @@ fn bytes_that_are_not_utf_8_in_a_run_s_directory_name_or_state_json_fail_only_th
     listed.sort_by(|a, b| a.shown().run_id.cmp(&b.shown().run_id));
     // The directory, named with its bytes replaced, is not run x's, which state.json names.
     let (r, x) = (runs.display(), "x\u{fffd}");
-    let odd = format!("{r}/{x}/state.json names run x, not {x}, its directory's; fix it, or remove {r}/{x}");
+    let odd = format!(
+        "{r}/{x}/state.json names run x, not {x}, its directory's; name the directory x again if it was renamed, or \
+         remove {r}/{x} if it is a copy"
+    );
     assert_eq!((listed[0].shown().run_id.as_str(), listed[0].problem()), (x, Some(odd.as_str())));
     let y = format!("{}/y/state.json is not UTF-8 text; fix it, or remove {}/y", runs.display(), runs.display());
     assert_eq!((listed[1].shown().run_id.as_str(), listed[1].problem()), ("y", Some(y.as_str())));

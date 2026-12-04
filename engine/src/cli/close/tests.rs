@@ -978,8 +978,8 @@ fn a_copied_run_directory_is_skipped_as_unreadable_by_a_dry_run_and_the_close_al
     let text = c.cli.f.host.state().files[&close_state()].clone();
     c.cli.f.host.state().files.insert(format!("/proj/.octoflow-ai/runs/{copy}/state.json"), text);
     let problem = format!(
-        "/proj/.octoflow-ai/runs/{copy}/state.json names run {CLOSE_ID}, not {copy}, its directory's; fix it, or \
-         remove /proj/.octoflow-ai/runs/{copy}"
+        "/proj/.octoflow-ai/runs/{copy}/state.json names run {CLOSE_ID}, not {copy}, its directory's; name the \
+         directory {CLOSE_ID} again if it was renamed, or remove /proj/.octoflow-ai/runs/{copy} if it is a copy"
     );
     let (status, out) = c.close(&["--all", "--dry-run"]);
     assert_eq!(status, 0, "{out}");
