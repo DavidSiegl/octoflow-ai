@@ -431,10 +431,10 @@ describe("closing the app", () => {
     const win = await openApp(stop, new HeldWindow());
     await close(win);
     fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
-    const closeAnyway = await screen.findByRole("button", { name: "Close anyway" });
-    fireEvent.click(closeAnyway);
-    fireEvent.click(closeAnyway);
-    expect(closeAnyway).toBeDisabled();
+    fireEvent.click(await screen.findByRole("button", { name: "Close anyway" }));
+    // Queried again for each click: the buttons are mounted anew as the destroy starts.
+    fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
+    expect(screen.getByRole("button", { name: "Close anyway" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Stay open" })).toBeDisabled();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.getByRole("dialog", { name: "stopping runs" })).toBeInTheDocument();
@@ -468,9 +468,13 @@ describe("closing the app", () => {
 
   it.each(["succeeds", "fails"])("leaves the window to Close anyway's destroy when the stop then %s", async (outcome) => {
     let answer = () => {};
-    const held = new Promise<void>((resolve) => (answer = resolve));
-    const stop: FakeStop = { running: [{ run: RUN, error: null }], held };
-    const win = await openApp(stop, new HeldWindow());
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const api = {
+      ...fakeApi({ [HERE.cwd]: [RUN] }).api,
+      stopRuns: () => answered.then(() => [{ run: RUN, error: outcome === "fails" ? "still running" : null }]),
+    } as unknown as Api;
+    const win = new HeldWindow();
+    render(<CloseGuard api={api} projects={[HERE]} appWindow={win} unsaved={new UnsavedWork()} />);
     await close(win);
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -481,13 +485,11 @@ describe("closing the app", () => {
       vi.useRealTimers();
     }
     fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
-    if (outcome === "fails") {
-      stop.error = "cannot read the runs";
-    }
-    // The stop settles while the destroy is held: nothing on screen says when, so give it time to be acted on.
+    // The stop answers while the destroy is held. What the answer sets off is promises alone, with no timer or I/O in
+    // this Api, so it has all run by the time a timer of 0 ms fires.
     await act(async () => {
       answer();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     const dialog = screen.getByRole("dialog", { name: "stopping runs" });
     expect(dialog).toHaveTextContent("Stopping 1 run…");
@@ -497,6 +499,25 @@ describe("closing the app", () => {
     await act(async () => win.release());
     expect(win.destroyed).toBe(true);
     expect(win.destroys).toBe(1);
+  });
+
+  it("gives Stay open the focus back when Close anyway's destroy fails", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], stopped: [{ run: RUN, error: "still running" }] };
+    const win = await openApp(stop, new HeldWindow());
+    await close(win);
+    fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+    const closeAnyway = await screen.findByRole("button", { name: "Close anyway" });
+    // A browser moves the focus off Stay open as Close anyway disables it; jsdom leaves it there, and does not blur a
+    // disabled button, so the test moves it off first.
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.click(closeAnyway);
+    win.destroyError = "the window is gone";
+    await act(async () => win.release());
+    const dialog = screen.getByRole("dialog", { name: "stopping runs" });
+    await within(dialog).findByText("Could not close the window: the window is gone");
+    const stay = within(dialog).getByRole("button", { name: "Stay open" });
+    expect(stay).toBeEnabled();
+    expect(stay).toHaveFocus();
   });
 
   it("shows why the server could not stop the runs", async () => {

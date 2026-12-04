@@ -125,22 +125,27 @@ export function CloseGuard({
     }
   }, []);
 
-  // Destroys the window once, however often it is called before the destroy fails. A stop under way when the window
-  // could not close goes on, to be acted on as it ends, and the window says why beside it: the step keeps its running
-  // list, the one the stop effect started on, so it is not stopped again.
+  // Destroys the window, once while a close step is on screen however often it is called before the destroy fails;
+  // every caller has one on screen. A stop under way when the window could not close goes on, to be acted on as it
+  // ends, and the window says why beside it: the step keeps its running list, the one the stop effect started on, so
+  // it is not stopped again. The why of an earlier failed destroy goes as this one starts.
   const close = useCallback(() => {
-    const asked = closingNow.current;
-    if (asked?.destroying) {
+    const shownStep = closingNow.current;
+    if (shownStep?.destroying) {
       return;
     }
-    if (asked) {
-      moveTo({ ...asked, destroying: true });
+    if (shownStep) {
+      moveTo(
+        shownStep.step === "stopping"
+          ? { ...shownStep, problem: undefined, destroying: true }
+          : { ...shownStep, destroying: true },
+      );
     }
     appWindow.destroy().catch((error: Error) => {
       const problem = `Could not close the window: ${error.message}`;
-      const now = closingNow.current;
-      const stopGoesOn = stopPending.current && now?.step === "stopping";
-      moveTo(stopGoesOn ? { ...now, destroying: false, problem } : { step: "failed", failed: problem });
+      const failedStep = closingNow.current;
+      const stopGoesOn = stopPending.current && failedStep?.step === "stopping";
+      moveTo(stopGoesOn ? { ...failedStep, destroying: false, problem } : { step: "failed", failed: problem });
     });
   }, [appWindow, moveTo]);
 
@@ -273,7 +278,7 @@ export function CloseGuard({
         <>
           <p className="loading">Stopping {count(runCount(closing.running))}…</p>
           {closing.problem && <p className="problem">{closing.problem}</p>}
-          <CloseWhenLate onClose={close} closing={closing.destroying} />
+          <CloseWhenLate onClose={close} destroying={closing.destroying} />
         </>
       ) : typeof closing.failed === "string" ? (
         <p className="problem">{closing.failed}</p>
@@ -291,7 +296,9 @@ export function CloseGuard({
         </ByProject>
       )}
       {closing.step === "failed" && (
-        <footer>
+        // Mounted anew as a destroy starts and as it fails, so that Stay open takes back the focus that disabling the
+        // buttons dropped: the Dialog stays mounted, and autoFocus acts only on a mount.
+        <footer key={String(closing.destroying ?? false)}>
           <button type="button" disabled={closing.destroying} onClick={stay} autoFocus>
             Stay open
           </button>
@@ -305,9 +312,9 @@ export function CloseGuard({
 }
 
 /** Nothing until CLOSE_CHECK_WAIT has passed since it was first rendered, then "Close anyway", which calls onClose,
- * saying what closing leaves running; the button is disabled while closing is true, as the window is closing. The
+ * saying what closing leaves running; the button is disabled while destroying is true, as the window is closing. The
  * button does not take the focus: it comes unasked, so a key pressed as it came would close the window. */
-function CloseWhenLate({ onClose, closing }: { onClose: () => void; closing?: boolean }) {
+function CloseWhenLate({ onClose, destroying }: { onClose: () => void; destroying?: boolean }) {
   const [late, setLate] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setLate(true), CLOSE_CHECK_WAIT);
@@ -321,7 +328,7 @@ function CloseWhenLate({ onClose, closing }: { onClose: () => void; closing?: bo
           the app opens again.
         </p>
         <footer>
-          <button type="button" disabled={closing} onClick={onClose}>
+          <button type="button" disabled={destroying} onClick={onClose}>
             Close anyway
           </button>
         </footer>
