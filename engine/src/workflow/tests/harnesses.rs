@@ -374,3 +374,35 @@ fn opencode_s_config_is_exported_before_it_starts() {
     let exported_at = calls.iter().position(|c| *c == export).unwrap();
     assert!(at("spec-a1b2c3") < exported_at && exported_at < at("build-a1b2c3"), "{calls:?}");
 }
+
+#[test]
+fn an_acp_agent_s_journal_is_begun_before_the_run_s_record_lists_the_agent() {
+    // The app reads an agent's conversation from its journal as soon as state.json lists the agent (todo 149).
+    let tmp = crate::test_support::TempDir::new();
+    let mut state = new_state();
+    (state.backend, state.cwd) = (crate::state::Backend::Acp, tmp.path());
+    let f = Fixture::on(Rc::new(FakeHost::default()), state, approved());
+    let (dir, record) = (f.state.dir(), format!("{}/state.json", f.state.dir()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = format!("{dir}/{}", crate::acp::journal_name("spec"));
+    let found_at_save = Rc::new(std::cell::Cell::new(None));
+    let found = Rc::clone(&found_at_save);
+    // Stops the run at the save that first lists the agent, so that no agent is started.
+    f.host.state().before_write = Some(Box::new(move |path, text| {
+        let saved: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+        if path != record || saved["agents"].get("spec").is_none() {
+            return Ok(());
+        }
+        found.set(Some(std::fs::read_to_string(&journal).ok()));
+        Err(OrchestratorError(format!("{path}: stopped at the agent's save")))
+    }));
+    let acp = crate::acp::AcpAgents::new(&f.told, &f.interrupt);
+    // A --no-pr run, since the fake git counts the run's files outside /proj as the checkout's changes.
+    let mut wf = f.workflow(RunSettings { pull_request: false, ..RunSettings::default() });
+    wf.agents = &acp;
+
+    assert!(wf.run().is_err());
+
+    let at_save = found_at_save.take().expect("a save lists the spec's agent");
+    assert_eq!(at_save.as_deref(), Some(format!("{{\"journal\":{}}}\n", crate::acp::PROTOCOL).as_str()));
+}

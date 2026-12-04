@@ -272,7 +272,9 @@ impl Agents for AcpAgents<'_> {
         }
     }
 
-    /// The record names the agent `<role>-<run key>`, as herdr's, and places it nowhere.
+    /// The record names the agent `<role>-<run key>`, as herdr's, and places it nowhere. The role's journal is begun
+    /// first (Journal::open), so that a saved record never lists an agent whose conversation the app cannot read.
+    /// Errors: the journal cannot be read, created or begun.
     fn next_record(
         &self,
         run: &RunState,
@@ -280,6 +282,7 @@ impl Agents for AcpAgents<'_> {
         _order: &[String],
         harness: &str,
     ) -> Result<AgentRecord, AgentError> {
+        Journal::open(&format!("{}/{}", run.dir(), journal_name(role)))?;
         Ok(AgentRecord::new(&format!("{role}-{}", run.key()), "", harness))
     }
 
