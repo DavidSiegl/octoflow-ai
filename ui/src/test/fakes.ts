@@ -497,6 +497,13 @@ export function stubServer(
 
 /** A stand-in for a MediaQueryList, for a stubbed window.matchMedia: it matches as matches says until set changes that
  * and tells its "change" listeners. */
+/** The tests' matchMedia (setup.ts): a query answered as for a viewer who prefers reduced motion, and matching no
+ * other, as a width, so the narrow layout. A test that stubs matchMedia for one query answers the rest with it, so
+ * that a running run's map stays still. */
+export function quietMediaQuery(query: string) {
+  return fakeMediaQuery(query === "(prefers-reduced-motion: reduce)");
+}
+
 export function fakeMediaQuery(matches: boolean) {
   const listeners = new Set<() => void>();
   return {

@@ -6,7 +6,7 @@ import { App } from "./App";
 import { AGENT_POLL_MS } from "./components/AgentPanes";
 import { INSTALL_POLL_MS } from "./components/SetupDialog";
 import type { AdapterInstall, RoleAsks } from "./api";
-import { CONNECTION, fakeMediaQuery, FakeWindow, FakeEventSource, OPTIONS, RECORDED, stubServer, type FakeAnswers, type FakeClose, type FakeForget, type FakeResume, type FakeSetup, type FakeStart } from "./test/fakes";
+import { CONNECTION, fakeMediaQuery, FakeWindow, quietMediaQuery, FakeEventSource, OPTIONS, RECORDED, stubServer, type FakeAnswers, type FakeClose, type FakeForget, type FakeResume, type FakeSetup, type FakeStart } from "./test/fakes";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -844,7 +844,7 @@ describe("the runs and the chosen run side by side", () => {
   let wide = fakeMediaQuery(true);
   beforeEach(() => {
     wide = fakeMediaQuery(true);
-    vi.stubGlobal("matchMedia", (query: string) => (query === "(min-width: 1000px)" ? wide : fakeMediaQuery(false)));
+    vi.stubGlobal("matchMedia", (query: string) => (query === "(min-width: 1000px)" ? wide : quietMediaQuery(query)));
   });
 
   /** The detail pane's run, by the key its heading shows; null while the pane is empty. */
