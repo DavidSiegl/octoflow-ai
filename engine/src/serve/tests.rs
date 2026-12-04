@@ -813,6 +813,34 @@ fn an_install_whose_old_installs_cannot_be_removed_succeeds_with_a_warning() {
     assert_eq!((entry["installed"].clone(), entry["error"].clone()), (Value::Bool(true), Value::Null));
 }
 
+/// A stop waits for an install's npm that ignores SIGINT to be killed (stop_group's SIGKILL), so that it does not
+/// outlive serve, whose process exits once the RunServer is dropped (todo/145).
+#[test]
+fn a_stop_waits_for_an_install_whose_npm_ignores_sigint_to_be_killed() {
+    use nix::errno::Errno;
+    use nix::sys::signal::{kill, killpg};
+    use nix::unistd::Pid;
+    let fixture = crate::acp_adapter::tests::Fixture::new();
+    let installs = fixture.claude_installs(&[("FAKE_NPM_DEAF", "1")]);
+    let setup = Setup::new(Box::new(|_: &str, _: &Interrupt| vec![]), vec![installs], "/nowhere/setup-checked".into());
+    let served = Served::fake_with(&Arc::new(ServeHost::default()), &[], Options { setup, ..Options::default() });
+    assert_eq!(served.post("/setup/adapter?agent=claude", "").status, Some(202));
+    let recorded = fixture.record_path("pid");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let npm = loop {
+        if let Ok(pid) = std::fs::read_to_string(&recorded) {
+            break Pid::from_raw(pid.trim().parse().expect("a pid"));
+        }
+        assert!(Instant::now() < deadline, "npm never started");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    drop(served);
+
+    assert_eq!(kill(npm, None), Err(Errno::ESRCH), "npm runs on, or is not reaped, after serve stopped");
+    assert_eq!(killpg(npm, None), Err(Errno::ESRCH), "npm's process group outlives serve");
+}
+
 #[test]
 fn an_agent_without_an_adapter_is_400() {
     let data_home = Project::new();

@@ -20,12 +20,19 @@ const REGISTRY_URL: &str = "http://registry.test/";
 /// then writes the script of the package that --prefix's package.json depends on under --prefix, as `npm ci` would,
 /// and a file in --cache. As npm 10.9.9 does, it
 /// fails when --userconfig and --globalconfig name the same file ("double-loading config"). With FAKE_NPM_FAILS set it
-/// fails first, with FAKE_NPM_SLOW set it takes a second.
+/// fails first, with FAKE_NPM_SLOW set it takes a second. With FAKE_NPM_DEAF set it ignores SIGINT, records its pid in
+/// $FAKE_RECORD/pid, which is also its process group's id, and runs for a minute as that one process, so that only a
+/// SIGKILL ends it soon.
 const FAKE_NODE: &str = r#"#!/bin/sh
 echo "$@" > "$FAKE_RECORD/argv"
 env > "$FAKE_RECORD/env"
 [ -n "$FAKE_NPM_FAILS" ] && { echo "npm error boom" >&2; exit 1; }
 [ -n "$FAKE_NPM_SLOW" ] && sleep 1
+if [ -n "$FAKE_NPM_DEAF" ]; then
+  trap '' INT
+  echo $$ > "$FAKE_RECORD/pid.new" && mv "$FAKE_RECORD/pid.new" "$FAKE_RECORD/pid"
+  exec sleep 60
+fi
 while [ $# -gt 0 ]; do
   case "$1" in
   --prefix) prefix=$2 ;;
@@ -57,13 +64,13 @@ impl Http for FakeDist {
 }
 
 /// A test's directory: the data directory the installs go in, the fake npm's records, and the fake tarball.
-struct Fixture {
+pub(crate) struct Fixture {
     tmp: TempDir,
     tarball: Vec<u8>,
 }
 
 impl Fixture {
-    fn new() -> Fixture {
+    pub(crate) fn new() -> Fixture {
         let tmp = TempDir::new();
         std::fs::create_dir(tmp.join("record")).unwrap();
         Fixture { tarball: tarball(&tmp, NODE), tmp }
@@ -103,6 +110,18 @@ impl Fixture {
         (installs, dist)
     }
 
+    /// claude's installs of the fixture's tarball, as pinned, with extra in the environment: what a test outside this
+    /// module installs by.
+    pub(crate) fn claude_installs(&self, extra: &[(&str, &str)]) -> Installs {
+        let pins = self.pins(NODE, &sha256_of(&self.tarball), "0.5.0");
+        self.installs(pins, &[(NODE, &self.tarball)], extra).0
+    }
+
+    /// The path of what the fake npm records as name; nothing may be there yet.
+    pub(crate) fn record_path(&self, name: &str) -> String {
+        self.tmp.join(&format!("record/{name}"))
+    }
+
     /// claude's installs' directory.
     fn root(&self) -> String {
         self.root_of(Adapter::Claude)
@@ -130,7 +149,7 @@ impl Fixture {
 
     /// What the fake npm recorded as name.
     fn record(&self, name: &str) -> String {
-        std::fs::read_to_string(self.tmp.join(&format!("record/{name}"))).unwrap()
+        std::fs::read_to_string(self.record_path(name)).unwrap()
     }
 }
 

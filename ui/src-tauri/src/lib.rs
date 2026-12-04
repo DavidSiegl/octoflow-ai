@@ -457,10 +457,14 @@ struct Connection {
 /// configuration and binds a port, but the user's directory it enters may be on a slow network mount.
 const SIDECAR_START: Duration = Duration::from_secs(15);
 
-/// How long `Sidecar::stop` gives the sidecar to stop after SIGTERM before it kills it: SIGTERM has serve ask the
-/// commands it runs to stop, an ACP adapter's install among them, which a kill would not. serve exits without waiting
-/// for them to have stopped, so one slow to stop can still outlive it (todo/145, #844).
+/// How long `Sidecar::stop` gives the sidecar to stop after SIGTERM before it kills it: SIGTERM has serve stop the
+/// commands it runs, an ACP adapter's install among them, and wait for them to be gone, which a kill would not. Above
+/// serve's own wait for them (STOP_COMMANDS_WAIT), so that the app never kills serve while it waits.
 const SIDECAR_STOP: Duration = Duration::from_secs(2);
+const _: () = assert!(
+    octoflow_engine::serve::STOP_COMMANDS_WAIT.as_millis() < SIDECAR_STOP.as_millis(),
+    "serve's wait for its commands must end before the app kills serve"
+);
 
 /// The sidecar: its process while it runs, and how to reach it, or why it could not be started.
 struct Sidecar {

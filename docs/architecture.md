@@ -358,9 +358,11 @@ browser, at a far smaller download.
   was built in for a development build (`tauri dev`), null otherwise. That `Connection` also carries the release
   version, the engine's `octoflow_engine::VERSION`, which `--version` prints too. With no checkout and no project
   open when it last closed, the frontend asks for a project folder. It stops the sidecar on `RunEvent::Exit`, with
-  SIGTERM and, if it still runs `SIDECAR_STOP` later, SIGKILL (`Sidecar::stop`); the sidecar's standard input is a
-  pipe the app holds, so serve stops too when the app dies without that event. A sidecar that prints no first line
-  within `SIDECAR_START` is killed, and that is the `Connection`'s reason (`spawn`). The webview's CSP
+  SIGTERM and, if it still runs `SIDECAR_STOP` later, SIGKILL (`Sidecar::stop`); serve's stop waits, for less than
+  that (`STOP_COMMANDS_WAIT`), for the commands it runs, an adapter install's npm among them, to be gone, so that none
+  outlives it. The sidecar's standard input is a pipe the app holds, so serve stops too when the app dies without that
+  event. A sidecar that prints no first line within `SIDECAR_START` is killed, and that is the `Connection`'s reason
+  (`spawn`). The webview's CSP
   allows connections only to itself, Tauri's IPC and `http://127.0.0.1`. Every link that leaves the app, About's and
   each run's pull request, is an `OutsideLink` (`ui/src/components/OutsideLink.tsx`), which asks the shell's
   `open_outside` command for an `Outside`: an `https` page by its URL (anything else is refused) or a bundled license

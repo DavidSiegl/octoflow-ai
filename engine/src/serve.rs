@@ -56,6 +56,16 @@ pub const AGENT_LINES: (u32, u32) = (200, 2000);
 /// The most bytes of a POST's body serve reads; a longer one gets 413.
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 
+/// The longest a RunServer's stop waits for the commands it runs to be gone (its Drop): a command ignoring the SIGINT
+/// of the stop is killed INTERRUPT_GRACE_MS after it, and this leaves the rest for a loaded machine to reap it. It must
+/// stay below the desktop app's SIDECAR_STOP (ui/src-tauri/src/lib.rs, which asserts that), after which the app kills
+/// serve mid-wait.
+pub const STOP_COMMANDS_WAIT: Duration = Duration::from_secs(1);
+const _: () = assert!(
+    STOP_COMMANDS_WAIT.as_millis() >= 2 * crate::host::INTERRUPT_GRACE_MS as u128,
+    "a stop waits at least twice a command's grace"
+);
+
 /// A project on this machine as Connect reaches it. A run serve starts in it runs detached, its agents over ACP
 /// (ProjectRuns::start); the herdr it names is only for the runs started in herdr before, by the CLI or by an app
 /// before 0.94.0, whose agents' panes the agent tab still shows.
@@ -407,8 +417,10 @@ impl RunServer {
     }
 }
 
-/// Stops it: every event stream ends, the commands its projects' Hosts run are stopped, and no request is taken any
-/// more; a request being answered meanwhile may fail with 502.
+/// Stops it: every event stream ends, no request is taken any more, and the commands it runs (its projects' Hosts',
+/// its setup checks', an adapter's install's) are stopped, waited for up to STOP_COMMANDS_WAIT to be gone, so that
+/// none outlives a serve that exits next; a request being answered meanwhile may fail with 502. A stop with no command
+/// running does not wait.
 impl Drop for RunServer {
     fn drop(&mut self) {
         self.shared.endpoints.stopping.raise();
@@ -420,6 +432,7 @@ impl Drop for RunServer {
             // A dispatcher that panicked has nothing left to stop.
             let _ = dispatcher.join();
         }
+        self.shared.endpoints.stopping.wait_for_commands(STOP_COMMANDS_WAIT);
     }
 }
 
