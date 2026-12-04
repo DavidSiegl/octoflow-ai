@@ -438,7 +438,14 @@ export class HttpError extends Error {
   }
 }
 
-/** The server's endpoints for one connection. Their requests reject with an HttpError for an answer they cannot use. */
+/** How long, in milliseconds, a request to the server may go unanswered before it fails. Well past the longest the
+ * server itself waits before answering (a run's start or resume, 30 s; a stop, 60 s), so that only a server that hangs
+ * reaches it; then the dialog that waits on the request offers Close again. The server may still finish what was
+ * asked. */
+export const REQUEST_DEADLINE_MS = 5 * 60 * 1000;
+
+/** The server's endpoints for one connection. Their requests reject with an HttpError for an answer they cannot use,
+ * and with an Error when no answer comes, as when none has within REQUEST_DEADLINE_MS. */
 export class Api {
   constructor(private readonly connection: Connection) {}
 
@@ -790,11 +797,27 @@ export class Api {
   }
 
   /** The status and JSON body of a request of url, with the token and init, whatever the status; body undefined when
-   * it is not JSON, which an error answer may be. Rejects only when no answer comes. */
+   * it is not JSON, which an error answer may be. Rejects only when no answer comes, as when it has not, body
+   * included, within REQUEST_DEADLINE_MS: the request is then aborted. */
   private async request(url: string, init: RequestInit = {}): Promise<{ status: number; body: unknown }> {
     const headers = { ...init.headers, Authorization: `Bearer ${this.connection.token}` };
-    const response = await fetch(url, { ...init, headers });
-    return { status: response.status, body: await response.json().catch(() => undefined) };
+    const abort = new AbortController();
+    const answered = async () => {
+      const response = await fetch(url, { ...init, headers, signal: abort.signal });
+      return { status: response.status, body: await response.json().catch(() => undefined) };
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        abort.abort();
+        reject(new Error(`The server did not answer within ${REQUEST_DEADLINE_MS / 60_000} minutes; it may still finish what was asked.`));
+      }, REQUEST_DEADLINE_MS);
+    });
+    try {
+      return await Promise.race([answered(), late]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private url(path: string, project: Project, params: Record<string, string>): string {
