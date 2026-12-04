@@ -4,6 +4,19 @@ import { App } from "./App";
 import { CONNECTION, FakeWindow, stubServer } from "./test/fakes";
 import { showSavedTheme } from "./theme";
 
+// The window's own theme, the one its title bar is drawn in, as the page last set it: null for the system's.
+// setThemeError, when set, is what setting it fails with.
+const titleBar = vi.hoisted(() => ({ themes: [] as (string | null)[], setThemeError: null as string | null }));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    setTheme: (theme: string | null) => {
+      if (titleBar.setThemeError !== null) return Promise.reject(new Error(titleBar.setThemeError));
+      titleBar.themes.push(theme);
+      return Promise.resolve();
+    },
+  }),
+}));
+
 const root = document.documentElement;
 
 /** The app with Settings open; the dialog. */
@@ -18,6 +31,8 @@ async function openSettings(): Promise<HTMLElement> {
 const shown = () => root.dataset.theme ?? "system";
 
 afterEach(() => {
+  titleBar.themes = [];
+  titleBar.setThemeError = null;
   delete root.dataset.theme;
   localStorage.clear();
   vi.restoreAllMocks();
@@ -73,5 +88,25 @@ describe("the theme", () => {
     fireEvent.click(screen.getByRole("button", { name: "Settings…" }));
     const again = screen.getByRole("dialog", { name: "settings" });
     expect(within(again).getByRole("radio", { name: "Always dark" })).toBeChecked();
+  });
+
+  it("draws the window's title bar in the theme shown, the system's when the page follows the system", async () => {
+    localStorage.setItem("orchestrator.theme", JSON.stringify("dark"));
+    showSavedTheme();
+    expect(titleBar.themes).toEqual(["dark"]);
+    const dialog = await openSettings();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Always light" }));
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Follow the system" }));
+    expect(titleBar.themes).toEqual(["dark", "light", null]);
+  });
+
+  it("shows a theme in the page though the title bar cannot take it, and warns of that on the console", async () => {
+    titleBar.setThemeError = "not allowed";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dialog = await openSettings();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Always dark" }));
+    expect(shown()).toBe("dark");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith("could not draw the title bar in the theme:", expect.objectContaining({ message: "not allowed" })));
   });
 });

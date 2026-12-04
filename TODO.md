@@ -68,11 +68,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   reads `runs/Y` again and finds it gone, and with Y there too a dry run counts two to close where the close gives one
   closed and one already closed. What would close it: key the listing by directory and report a state.json naming
   another run as unreadable (as RunScope::Inside's lookup does), with a test of a copied run directory.
-- **A theme fixed in Settings does not reach the window's own title bar.** Review 375 (F7): `ui/src/theme.ts` sets
-  the page's theme only; the Tauri window's decorations keep the system's, as `Window.setTheme` is never called
-  (it would need `core:window:allow-set-theme` in the shell's capabilities). Unverified in the packaged app. What
-  would close it: call `setTheme` (null for the system's) where theme.ts shows a theme, and check the title bar by
-  hand on Linux and macOS.
 - **A fixed theme can paint in the system's for a frame at start.** Review 375 (F6): `showSavedTheme` runs in
   main.tsx's module script, after the stylesheet's `<link>`, so the web view may paint once in the system's theme
   first. The CSP (`script-src` from `default-src 'self'`) rules out an inline head script. Unverified in the
