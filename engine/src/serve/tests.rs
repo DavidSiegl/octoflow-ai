@@ -239,11 +239,12 @@ impl Answering {
     }
 }
 
-/// Dropping Answering stops its endpoints, as dropping a RunServer does, so that work a test started (an install,
-/// a run's start wait) ends with the test.
+/// Dropping Answering stops its endpoints, and waits for their commands, as dropping a RunServer does, so that work a
+/// test started (an install, a run's start wait) ends with the test.
 impl Drop for Answering {
     fn drop(&mut self) {
         self.endpoints.stopping.raise();
+        self.endpoints.stopping.wait_for_commands(STOP_COMMANDS_WAIT);
     }
 }
 
