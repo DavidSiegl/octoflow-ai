@@ -42,6 +42,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A run directory whose name is not UTF-8 is skipped by a dry run and found gone by the close.** Review 457 (F2):
+  `parsed_run_states` (`engine/src/host/saved_runs.rs`) names such a directory with its bytes replaced, so runs/`x\xff`
+  is listed as the unreadable run `x\u{fffd}` (SavedRun::read, its state.json naming another run): `close --all
+  --dry-run` skips it with a problem naming `runs/x\u{fffd}`, a path that does not exist, while
+  `close --all` reads `run_state(cwd, "x\u{fffd}")` again and reports the run gone. It predates todo/142, where the dry
+  run planned x and the close found `runs/x` gone. What would close it: have the problem of a run whose directory's
+  name is not UTF-8 say so, and give a sweep's read at its turn the same answer, as a listing that keeps the
+  directory's bytes, or one that leaves such a directory out of every scope with one line saying why.
 - **A close guard that cannot listen tells only the console.** Review 433 (F3): when `onCloseRequested` rejects,
   CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
   the window then closes over unsaved work and runs running without asking. What would close it: a notice in the

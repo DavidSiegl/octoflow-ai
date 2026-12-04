@@ -624,7 +624,7 @@ impl<'p> RunWatch<'p> {
         for run in self.project.saved_runs()? {
             let record = self.project.record(&run, machine);
             let saved_at = run.shown().heartbeat_at.clone();
-            // The run's id, or its directory's name for a state.json that names no run (SavedRun::read).
+            // The run's id, its directory's name (SavedRun::read).
             let run_id = record.id.clone();
             let id = Value::from(run_id.as_str());
             let key = record.settled();
