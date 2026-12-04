@@ -127,8 +127,8 @@ pub(super) enum Ended {
 
 /// How a run a Workflow drove ended, for the program's last line and exit status (finish).
 pub struct Ran {
-    /// The run's state as the Workflow left it, at its end: its verdict among it (Workflow::ended saves what
-    /// Workflow::run returns).
+    /// The run's state as the Workflow left it, at its end. Its verdict is the run's: Workflow::run returns this
+    /// state's verdict (Workflow::ended).
     pub state: RunState,
     /// The run's workflow.
     pub pipeline: Pipeline,
