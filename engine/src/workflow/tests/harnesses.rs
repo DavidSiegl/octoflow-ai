@@ -385,16 +385,18 @@ fn an_acp_agent_s_journal_is_begun_before_the_run_s_record_lists_the_agent() {
     let (dir, record) = (f.state.dir(), format!("{}/state.json", f.state.dir()));
     std::fs::create_dir_all(&dir).unwrap();
     let journal = format!("{dir}/{}", crate::acp::journal_name("spec"));
-    let found_at_save = Rc::new(std::cell::Cell::new(None));
+    let found_at_save = Rc::new(std::cell::OnceCell::new());
     let found = Rc::clone(&found_at_save);
-    // Stops the run at the save that first lists the agent, so that no agent is started.
+    // Reads the journal at the save that first lists the agent, and fails that save, so that no agent is started.
     f.host.state().before_write = Some(Box::new(move |path, text| {
         let saved: Value = serde_json::from_str(text).unwrap_or(Value::Null);
         if path != record || saved["agents"].get("spec").is_none() {
             return Ok(());
         }
-        found.set(Some(std::fs::read_to_string(&journal).ok()));
-        Err(OrchestratorError(format!("{path}: stopped at the agent's save")))
+        match found.set(std::fs::read_to_string(&journal).ok()) {
+            Ok(()) => Err(OrchestratorError(format!("{path}: stopped at the agent's save"))),
+            Err(_) => Ok(()),
+        }
     }));
     let acp = crate::acp::AcpAgents::new(&f.told, &f.interrupt);
     // A --no-pr run, since the fake git counts the run's files outside /proj as the checkout's changes.
@@ -403,6 +405,6 @@ fn an_acp_agent_s_journal_is_begun_before_the_run_s_record_lists_the_agent() {
 
     assert!(wf.run().is_err());
 
-    let at_save = found_at_save.take().expect("a save lists the spec's agent");
+    let at_save = found_at_save.get().expect("a save lists the spec's agent");
     assert_eq!(at_save.as_deref(), Some(format!("{{\"journal\":{}}}\n", crate::acp::PROTOCOL).as_str()));
 }
