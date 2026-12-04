@@ -374,8 +374,8 @@ browser, at a far smaller download.
   CLI too. Run without FUSE, the process its caller started is the AppImage's runtime, which stays the CLI's
   parent and passes on no signal: the CLI asks for SIGTERM when that parent dies (`stop_with_appimage_runtime`,
   prctl(2)'s parent-death signal), so whatever stops the runtime stops it by SIGTERM. On macOS, a lone `-psn_`
-  argument, which a Finder launch may pass, opens the window. Windows, which builds no app and no console, has no
-  CLI.
+  argument, which a Finder launch may pass, opens the window. The app is built for Linux and macOS only (`lib.rs`'s
+  crate doc).
 - **The user's shell.** Before the engine starts, `Cli::enter` makes the process's environment and directory
   `UserShell`'s (`UserShell::enter`), not the ones the app was started with; the sidecar, being the CLI, does so
   itself. Only an AppImage makes them differ: its `AppRun` points path lists, `PYTHONHOME` and GTK's variables

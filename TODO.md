@@ -48,11 +48,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   window that closing is not guarded, from the same catch.
 - **The desktop shell still carries code for a Windows build that is not meant to exist.** The app is built for
   Linux and macOS only (the user's ruling, 2026-12-03; `ui/src-tauri/src/lib.rs`'s crate doc), and todo/146 dropped
-  `main.rs`'s `windows_subsystem` line, but three remnants stay: `webview_origin`'s `cfg!(windows)` branch
-  (`ui/src-tauri/src/lib.rs`), the `[lib]` comment in `ui/src-tauri/Cargo.toml` that names Windows as the reason for
-  the `_lib` suffix, and the `cfg(unix)` gates on the CLI (`main.rs`, `Cli`, `Launch::run_program`) and on `nix`,
-  which only a non-unix target needs. What would close it: dropping the branch and the gates, and rewording the
-  comment, once someone decides the shell may stop compiling for Windows at all.
+  `main.rs`'s `windows_subsystem` line, but every other Windows or `cfg(unix)` conditional in `ui/src-tauri` stays,
+  among them `webview_origin`'s `cfg!(windows)` branch (`ui/src-tauri/src/lib.rs`), the `cfg(unix)` gates on the CLI
+  (`main.rs`, `Cli`, `Launch::run_program`), on the shell's tests (`ui/src-tauri/src/tests.rs`) and on `nix`
+  (`ui/src-tauri/Cargo.toml`), the `[lib]` comment there that names Windows as the reason for the `_lib` suffix, and
+  the `icons/icon.ico` bundle icon (`ui/src-tauri/tauri.conf.json`). What would close it: dropping the branch, the
+  gates and the icon, and rewording the comment, once someone decides the shell may stop compiling for Windows at all.
 - **A message typed to an agent is not guarded when the app closes.** Decided against (the user's ruling,
   2026-12-02, GitHub #807, `.scratch/gui-review-2/issues/19`): registering it with `useUnsaved` (`ui/src/unsaved.ts`)
   as RunForm's task and WorkflowEditor's changes are, so that CloseGuard asks before dropping it. Neither
