@@ -2772,6 +2772,47 @@ fn a_resume_is_refused_while_one_whose_wait_ended_is_still_starting_and_not_once
 }
 
 #[test]
+fn a_resume_finds_a_run_taken_up_by_a_still_starting_resume_just_after_it_read_the_runs_and_is_refused() {
+    let tmp = TempDir::new();
+    let stopping = Interrupt::new();
+    let id = "20261120-000000-abcdef";
+    // The run's state.json is the ServeHost's; its directory is on disk too, for the resume's log.
+    let host = Arc::new(ServeHost::default());
+    let console = Arc::new(FakeConsole::default());
+    let reached = Reached { host: host.clone(), dir: tmp.path(), console: console.clone(), places: console };
+    let project = ProjectRuns::new(reached, vec![]);
+    let dir = save_app_run(&tmp.path(), id, |_| {});
+    let state = format!("{dir}/state.json");
+    let interrupted = std::fs::read_to_string(&state).unwrap();
+    // What the resume saves once it has taken the run up: owned by a live process here, this test's.
+    let mut taken: Value = serde_json::from_str(&interrupted).unwrap();
+    taken["owner"] = object([
+        ("host", Value::from(crate::runs::local_host())),
+        ("pid", Value::from(i64::from(std::process::id()))),
+        ("started_at", Value::from("x")),
+    ]);
+    taken["error"] = Value::Null;
+    host.state().files.insert(state.clone(), interrupted);
+    let (resumes, go) = (format!("{}/resumes", tmp.path()), format!("{}/go", tmp.path()));
+    let script = format!(r#"echo $$ >> "{resumes}"; while [ ! -e "{go}" ]; do sleep 0.01; done"#);
+    let program = run_program(&tmp.path(), &script);
+    let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_millis(100) };
+    let first = project.resume(&program, id, wait, &stopping);
+    host.state().after_run_states_inside = Some(Box::new(move |files| {
+        files.files.insert(state, taken.to_string());
+    }));
+
+    let second = project.resume(&program, id, wait, &stopping);
+
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(first, Ok(Started::Unlisted));
+    let Err(RunReadError::Conflict(why)) = &second else { panic!("not a conflict: {second:?}") };
+    assert!(why.starts_with(&format!("run {id} looks alive")), "{why}");
+    let pids = std::fs::read_to_string(&resumes).unwrap();
+    assert_eq!(pids.lines().count(), 1, "{pids}");
+}
+
+#[test]
 fn a_resume_refuses_a_run_it_would_not_take_up_before_starting_anything() {
     let tmp = TempDir::new();
     let stopping = Interrupt::new();
