@@ -969,6 +969,34 @@ fn a_state_json_that_is_not_json_or_names_no_run_is_skipped_and_named_beside_a_r
 }
 
 #[test]
+fn a_copied_run_directory_is_skipped_as_unreadable_by_a_dry_run_and_the_close_alike() {
+    // A copy of a run's directory names the run it was copied from: listed under that run's id, a dry run planned the
+    // run twice where the close closed it once and found it already closed the second time (review 392).
+    let c = Close::new();
+    c.add(1_000_000, false, &[]);
+    let copy = "20261001-130000-c0ffee";
+    let text = c.cli.f.host.state().files[&close_state()].clone();
+    c.cli.f.host.state().files.insert(format!("/proj/.octoflow-ai/runs/{copy}/state.json"), text);
+    let problem = format!(
+        "/proj/.octoflow-ai/runs/{copy}/state.json names run {CLOSE_ID}, not {copy}, its directory's; fix it, or \
+         remove /proj/.octoflow-ai/runs/{copy}"
+    );
+    let (status, out) = c.close(&["--all", "--dry-run"]);
+    assert_eq!(status, 0, "{out}");
+    assert!(out.contains(&format!("would close run {CLOSE_ID}: ")), "{out}");
+    assert!(out.contains(&format!("skipped: {problem}\n")), "{out}");
+    assert!(out.ends_with("1 to close, 1 skipped, 0 already closed\n"), "{out}");
+    let (status, out) = c.close(&["--all"]);
+    assert_eq!(status, 0, "{out}");
+    assert!(out.contains(&format!("closed run {CLOSE_ID}: ")), "{out}");
+    assert!(out.contains(&format!("skipped: {problem}\n")), "{out}");
+    assert!(out.ends_with("1 closed, 1 skipped, 0 already closed\n"), "{out}");
+    // close names the copy by its directory, and refuses it with the same reason.
+    let e = c.cli.error(&["close", "--cwd", "/proj", copy]);
+    assert!(e.contains(&problem), "{e}");
+}
+
+#[test]
 fn an_unreadable_run_that_says_closed_is_skipped_not_counted_as_closed() {
     // As a release after this one could save it: closed is only acted on in a state this engine reads.
     let c = Close::new();

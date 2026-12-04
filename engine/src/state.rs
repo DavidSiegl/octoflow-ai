@@ -1220,8 +1220,8 @@ pub struct SavedRun {
     state: RunState,
     /// Why the state cannot be read, and what to do with it; None for a readable one.
     problem: Option<String>,
-    /// False when the state.json is not a JSON object with a run_id: no orchestrator of any release writes one, so
-    /// none drives it (SavedRun::health).
+    /// False when the state.json is not a JSON object with a run_id, or names another run than its directory's, as a
+    /// copy of a run's directory does: no orchestrator of any release writes one, so none drives it (SavedRun::health).
     pub(crate) names_run: bool,
     /// True when the run directory, looked at as its state.json was read, lacked summary.md or metrics.json, which a
     /// done run's ending writes (crate::workflow's ending_left); false also when nobody looked (lacking_ending_file).
@@ -1230,9 +1230,11 @@ pub struct SavedRun {
 
 impl SavedRun {
     /// The run in the directory run_dir, a path whose last component is the directory's name, whose state.json,
-    /// written age seconds ago, holds text. Unreadable when text is not UTF-8, not JSON, or not an object with a
-    /// run_id (a non-empty string), the problem naming the file, and the run named by its directory, as far as the
-    /// object reads; or when it is not of STATE_FORMAT or a field of it does not read (RunState::from_saved).
+    /// written age seconds ago, holds text. Unreadable when text is not UTF-8, not JSON, not an object with a run_id
+    /// (a non-empty string), or one whose run_id is not the directory's name, the problem naming the file, and the run
+    /// named by its directory, as far as the object reads; or when it is not of STATE_FORMAT or a field of it does not
+    /// read (RunState::from_saved). So a run is always the one its directory is named for, which is what a command
+    /// acting on it reads again.
     pub fn read(age: u64, run_dir: &str, text: &[u8]) -> SavedRun {
         let dir_name = run_dir.rsplit('/').next().unwrap_or(run_dir);
         let unreadable = |saved: &Object, what: String| {
@@ -1256,6 +1258,10 @@ impl SavedRun {
                 return unreadable(&fields, "is not a JSON object with a run_id".to_string());
             }
         };
+        let named = saved.get("run_id").and_then(Value::as_str).unwrap_or_default();
+        if named != dir_name {
+            return unreadable(&saved, format!("names run {named}, not {dir_name}, its directory's"));
+        }
         match RunState::from_saved(&saved) {
             Ok(state) => SavedRun { age, state, problem: None, names_run: true, lacks_ending_file: false },
             Err(e) => SavedRun {

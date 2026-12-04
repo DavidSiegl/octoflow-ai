@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::error::OrchestratorError;
 use crate::herdr::{AgentAddress, AgentConsole, HerdrError, HerdrServer, Workspaces};
 use crate::host::fake::memory_runs;
-use crate::host::{Exec, ExecError, Host, RunFile, RunFileText, RunScope};
+use crate::host::{Exec, ExecError, Host, RunFile, RunFileText};
 use crate::serve::Reached;
 use crate::state::SavedRun;
 
@@ -56,7 +56,7 @@ impl ServeHost {
             return Err(OrchestratorError(e.clone()));
         }
         let age = |dir: &str| s.ages.get(dir).copied().unwrap_or(0);
-        Ok(memory_runs::run_states(&s.files, age, cwd, RunScope::Inside, only))
+        Ok(memory_runs::run_states(&s.files, age, cwd, only))
     }
 }
 
