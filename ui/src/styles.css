@@ -109,8 +109,10 @@ button.danger:hover:not(:disabled) {
   filter: brightness(1.12);
 }
 
-/* Outline only, whatever the button's kind, and no pointer: a click does nothing. */
-button:disabled {
+/* Outline only, whatever the button's kind, and no pointer: a click does nothing. aria-disabled is for a button that
+ * keeps the focus while it does nothing (WorkflowEditor's Check again). */
+button:disabled,
+button[aria-disabled="true"] {
   color: var(--text-muted);
   background: transparent;
   cursor: default;

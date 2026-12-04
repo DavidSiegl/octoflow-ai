@@ -205,9 +205,10 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   const [draft, setDraft] = useState<Draft | null>(null);
   // The step whose fields show, by index into draft.steps.
   const [current, setCurrent] = useState(0);
-  // The server's last check, with the key (checkKey) of the draft it checked; failed when the check was rejected, by
-  // an error status of any kind or no answer at all, its problem then saying why, which Check again may get past.
-  const [check, setCheck] = useState<(WorkflowCheck & { key: string; failed: boolean }) | null>(null);
+  // The server's last check, with the key (checkKey) of the draft it checked and the count of Check again presses
+  // (rechecks) it was asked at; failed when the check was rejected, by an error status of any kind or no answer at
+  // all, its problem then saying why, which Check again may get past.
+  const [check, setCheck] = useState<(WorkflowCheck & { key: string; failed: boolean; round: number }) | null>(null);
   // How many times Check again was pressed: the check runs anew on each, for a draft that did not change.
   const [rechecks, setRechecks] = useState(0);
   const [asking, setAsking] = useState<Asking>(null);
@@ -250,9 +251,10 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
     let live = true;
     const timer = setTimeout(() => {
       api.checkWorkflow(draft.name, definition).then(
-        (found) => live && setCheck({ ...found, key: checkKey, failed: false }),
+        (found) => live && setCheck({ ...found, key: checkKey, failed: false, round: rechecks }),
         (error: Error) =>
-          live && setCheck({ problem: `could not check the workflow: ${error.message}`, placeholders: [], key: checkKey, failed: true }),
+          live &&
+          setCheck({ problem: `could not check the workflow: ${error.message}`, placeholders: [], key: checkKey, failed: true, round: rechecks }),
       );
     }, CHECK_DELAY_MS);
     return () => {
@@ -289,7 +291,10 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   }
 
   const readOnly = opened.builtIn;
-  const checked = check?.key === checkKey ? check : null;
+  // The check of the draft shown, failed, while the one Check again started since runs.
+  const failedBefore = check?.key === checkKey && check.failed ? check : null;
+  const rechecking = failedBefore !== null && failedBefore.round !== rechecks;
+  const checked = check?.key === checkKey && !rechecking ? check : null;
   const problem = localProblem ?? checked?.problem ?? null;
   const canSave = !readOnly && !saving && localProblem === null && checked !== null && checked.problem === null;
 
@@ -354,12 +359,10 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
     setOpened({ ...opened, file: null, initial: null });
     setFailure(null);
   };
-  const checkAgain = () => {
-    setCheck(null);
-    setRechecks((n) => n + 1);
-  };
-  const checkAgainButton = !readOnly && checked?.failed && (
-    <button type="button" onClick={checkAgain}>
+  // Mounted from a failed check until the next answer, so that the focus stays on it while the check it started runs;
+  // aria-disabled rather than disabled then, as a web view may move the focus off a button that becomes disabled.
+  const checkAgainButton = !readOnly && failedBefore !== null && (
+    <button type="button" aria-disabled={rechecking || undefined} onClick={() => rechecking || setRechecks((n) => n + 1)}>
       Check again
     </button>
   );
@@ -569,11 +572,18 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
          * status region is read as its content changes, not as it is inserted holding it. */}
         {!readOnly && (
           <div className={problem !== null ? "problem" : undefined} role="status">
-            {problem !== null && (
+            {problem !== null ? (
               <>
                 <pre>{problem}</pre>
                 {checkAgainButton}
               </>
+            ) : (
+              rechecking && (
+                <>
+                  <p className="loading">Checking again…</p>
+                  {checkAgainButton}
+                </>
+              )
             )}
           </div>
         )}
