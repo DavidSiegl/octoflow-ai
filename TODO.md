@@ -42,9 +42,9 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
-- **The focus is lost when a check started by Check again passes.** todo/132: in `ui/src/components/WorkflowEditor.tsx`
-  Check again stays mounted, holding the focus, while its check runs and after a failure, but a check that passes
-  clears the problem, and the button with it, in the form and in the unsaved-changes question, so the focus falls to
+- **The focus is lost when a check started by Check again answers.** todo/132: in `ui/src/components/WorkflowEditor.tsx`
+  Check again stays mounted, holding the focus, while its check runs and after a failure, but an answer, a pass or a
+  problem with the definition, unmounts it, in the form and in the unsaved-changes question, so the focus falls to
   body. What would close it: move the focus to a control that stays (the form's Save, the question's Save) when the
   button that had it goes.
 - **A close guard that cannot listen tells only the console.** Review 433 (F3): when `onCloseRequested` rejects,
