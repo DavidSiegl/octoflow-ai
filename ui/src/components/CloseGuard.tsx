@@ -57,7 +57,8 @@ type Closing = (
  * could not stop a run either; a project the server cannot answer for in that time is left out. A stop not answered
  * within CLOSE_CHECK_WAIT, which a run's release can take longer than, goes on with Close anyway offered, which closes
  * the window without waiting for it. Once it closes the window, by Close anyway or otherwise, the dialog takes nothing
- * more, and a stop ending meanwhile changes nothing, until the window is closed or says why it could not be. Asked to
+ * more, and a stop ending meanwhile changes nothing, until the window is closed or says why it could not be, which it
+ * does too when the window has not closed within CLOSE_CHECK_WAIT. Asked to
  * close again while it checks, asks or stops, it carries on with that. A
  * run keeps running whether or not the app does. */
 export function CloseGuard({
@@ -126,9 +127,11 @@ export function CloseGuard({
   }, []);
 
   // Destroys the window, once while a close step is on screen however often it is called before the destroy fails;
-  // every caller has one on screen. A stop under way when the window could not close goes on, to be acted on as it
-  // ends, and the window says why beside it: the step keeps its running list, the one the stop effect started on, so
-  // it is not stopped again. The why of an earlier failed destroy goes as this one starts.
+  // every caller has one on screen. A destroy not answered within CLOSE_CHECK_WAIT counts as failed, so a hung one
+  // cannot leave the dialog inert; should it answer later, the window still closes, as a destroy cannot be called off.
+  // A stop under way when the window could not close goes on, to be acted on as it ends, and the window says why
+  // beside it: the step keeps its running list, the one the stop effect started on, so it is not stopped again. The
+  // why of an earlier failed destroy goes as this one starts.
   const close = useCallback(() => {
     const shownStep = closingNow.current;
     if (shownStep?.destroying) {
@@ -141,7 +144,7 @@ export function CloseGuard({
           : { ...shownStep, destroying: true },
       );
     }
-    appWindow.destroy().catch((error: Error) => {
+    withDeadline(appWindow.destroy(), CLOSE_CHECK_WAIT).catch((error: Error) => {
       const problem = `Could not close the window: ${error.message}`;
       const failedStep = closingNow.current;
       const stopGoesOn = stopPending.current && failedStep?.step === "stopping";

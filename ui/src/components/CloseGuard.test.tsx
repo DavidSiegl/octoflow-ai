@@ -520,6 +520,29 @@ describe("closing the app", () => {
     expect(stay).toHaveFocus();
   });
 
+  it("gives Stay open back with why when Close anyway's destroy does not answer within CLOSE_CHECK_WAIT", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], stopped: [{ run: RUN, error: "still running" }] };
+    const win = await openApp(stop, new HeldWindow());
+    await close(win);
+    fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+    const closeAnyway = await screen.findByRole("button", { name: "Close anyway" });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(closeAnyway);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CLOSE_CHECK_WAIT);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    const dialog = screen.getByRole("dialog", { name: "stopping runs" });
+    expect(dialog).toHaveTextContent(`Could not close the window: no answer within ${CLOSE_CHECK_WAIT} ms`);
+    expect(within(dialog).getByRole("button", { name: "Stay open" })).toBeEnabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stay open" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(win.destroys).toBe(1);
+  });
+
   it("shows why the server could not stop the runs", async () => {
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
