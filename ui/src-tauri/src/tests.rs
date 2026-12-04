@@ -408,7 +408,7 @@ fn a_sidecar_that_does_not_answer_in_time_is_killed_and_named_so() {
     put_executable(&program, &format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", pid_file.display()));
     let within = Duration::from_millis(500);
     let started = Instant::now();
-    let reason = spawn(&program, "tauri://localhost", within).err().expect("an error");
+    let reason = spawn(&program, "tauri://localhost", within, Shared::default()).err().expect("an error");
     assert!(started.elapsed() < within + Duration::from_secs(1), "spawn took {:?}", started.elapsed());
     assert_eq!(reason, format!("{} serve did not answer within 500ms", program.display()));
     let pid: u32 = std::fs::read_to_string(&pid_file).expect("the pid").trim().parse().expect("a pid");
@@ -455,10 +455,61 @@ fn a_sidecar_that_writes_more_than_a_pipe_holds_to_stderr_before_its_first_line_
     let dir = scratch_dir();
     let line = "echo '{\"url\": \"http://127.0.0.1:9\", \"token\": \"t\"}'\nexec sleep 60";
     let program = noisy_sidecar(dir.path(), 4 * KEPT_STDERR, line);
-    let (mut child, served) = spawn(&program, "tauri://localhost", Duration::from_secs(10)).expect("it started");
+    let app = Shared::default();
+    let (mut child, served) =
+        spawn(&program, "tauri://localhost", Duration::from_secs(10), app.clone()).expect("it started");
+    assert_eq!(served.url, "http://127.0.0.1:9");
+    let noise = format!("{}\n", "x".repeat(4 * KEPT_STDERR));
+    let started = Instant::now();
+    while app.text() != noise {
+        assert!(started.elapsed() < Duration::from_secs(5), "{} of {} bytes went on", app.text().len(), noise.len());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// A destination for SidecarStderr that never takes a byte, as the app's standard error is when it is a pipe nobody
+/// reads or a terminal paused with Ctrl-S.
+struct Stuck;
+
+impl std::io::Write for Stuck {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        loop {
+            std::thread::park();
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_sidecar_starts_though_the_apps_standard_error_takes_nothing() {
+    let dir = scratch_dir();
+    let line = "echo '{\"url\": \"http://127.0.0.1:9\", \"token\": \"t\"}'\nexec sleep 60";
+    let program = noisy_sidecar(dir.path(), 4 * KEPT_STDERR, line);
+    let (mut child, served) = spawn(&program, "tauri://localhost", Duration::from_secs(10), Stuck).expect("it started");
     assert_eq!(served.url, "http://127.0.0.1:9");
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[test]
+#[cfg(unix)]
+fn a_sidecar_that_does_not_answer_in_time_has_what_it_said_passed_on() {
+    let dir = scratch_dir();
+    let program = dir.path().join("octoflow");
+    put_executable(&program, "#!/bin/sh\necho 'entering /mnt/gone' >&2\nexec sleep 60\n");
+    let app = Shared::default();
+    spawn(&program, "tauri://localhost", Duration::from_millis(500), app.clone()).err().expect("an error");
+    let started = Instant::now();
+    while app.text() != "entering /mnt/gone\n" {
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", app.text());
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -467,8 +518,13 @@ fn a_sidecar_that_writes_more_than_a_pipe_holds_and_refuses_gives_the_end_of_it_
     let dir = scratch_dir();
     let refusal = "echo 'octoflow: cannot start in /gone: it is not a directory' >&2\nexit 1";
     let program = noisy_sidecar(dir.path(), 4 * KEPT_STDERR, refusal);
-    let reason = spawn(&program, "tauri://localhost", Duration::from_secs(10)).err().expect("an error");
-    assert!(reason.ends_with("x\noctoflow: cannot start in /gone: it is not a directory"), "{}", &reason[..80]);
+    let reason =
+        spawn(&program, "tauri://localhost", Duration::from_secs(10), Shared::default()).err().expect("an error");
+    assert!(
+        reason.ends_with("x\noctoflow: cannot start in /gone: it is not a directory"),
+        "…{}",
+        &reason[reason.len().saturating_sub(80)..]
+    );
     assert!(reason.len() <= KEPT_STDERR, "{} bytes kept", reason.len());
 }
 
@@ -522,7 +578,23 @@ fn stderr_beyond_what_is_kept_goes_on_at_once_and_the_rest_is_what_was_said() {
     sidecar.write_all(text.as_bytes()).expect("written");
     drop(sidecar);
     assert_eq!(stderr.said(), text[10..]);
-    assert_eq!(app.text(), text[..10]);
+    let started = Instant::now();
+    while app.text() != text[..10] {
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", app.text());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn what_was_said_starts_at_a_whole_character_when_its_start_was_dropped() {
+    use std::io::Write;
+    let (from, mut sidecar) = std::io::pipe().expect("a pipe");
+    let stderr = SidecarStderr::read(from, Shared::default());
+    // KEPT_STDERR + 1 bytes, so the first byte dropped is the first of a two-byte character.
+    let text = format!("{}.", "é".repeat(KEPT_STDERR / 2));
+    sidecar.write_all(text.as_bytes()).expect("written");
+    drop(sidecar);
+    assert_eq!(stderr.said(), text["é".len()..]);
 }
 
 #[test]
