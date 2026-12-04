@@ -165,6 +165,11 @@ export function CloseGuard({
       }
       // Without a question, the window closes as the handler returns.
       moveTo(question);
+    }).catch((error: unknown) => {
+      console.warn("could not listen for the window's close, which now closes without asking about unsaved work or runs running:", error);
+      // Stands in for the unlisten the cleanup below calls: with none, that call would throw inside its .then and
+      // leave the rejection unhandled this catch is here to end.
+      return () => {};
     });
     return () => {
       mounted = false;
