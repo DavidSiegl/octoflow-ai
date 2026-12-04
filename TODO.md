@@ -60,6 +60,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   NeedsYouDialog's `drafts` (`ui/src/components/NeedsYouDialog.tsx`), kept across Later while the ask stands, nor a
   run's Conversation message box (`message` in `ui/src/components/Conversation.tsx`) is guarded: closing the window
   drops the text without asking, on purpose.
+- **The app can miss a herdr agent's text until the turn is recorded.** Review 460: the engine saves a role's new
+  agent into state.json (`engine/src/workflow/turn.rs`, `start`) before `Agents::start` creates the herdr agent
+  `<role>-<key>` the record names, so the app's read of its text in between gets herdr's `agent_not_found`, which
+  serve answers as 404 (`herdr_failure`, `engine/src/serve/runs.rs`), and `readsAgain` (`ui/src/runs.ts`) reads again
+  only when the run's record changes next. ACP runs open the journal before the save (todo 149). What would close it:
+  have serve answer a listed herdr agent not yet created as empty rather than 404, or create it before the save.
 - **The app words a finished run's verdict by a copy of the engine's rule.** `finishedVerdict` (`ui/src/runs.ts`)
   repeats `outcome_verdict` (`engine/src/cli/listing.rs`): a non-APPROVE verdict from a run judged by several steps
   names the last step. A change to one passes every test of the other. Left when the run record became typed
