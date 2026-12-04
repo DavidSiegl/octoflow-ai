@@ -645,9 +645,9 @@ export class Api {
    * resume started detached, each agent continuing its saved session. Resolves to true once the resume has taken the
    * run up, false when the server's 30 seconds of waiting for that passed first: the run's record may not show it
    * resumed yet, and a resume that exits after the wait never will. Rejects with the server's error message: status 404
-   * for no such run, 409 for a run that is not the app's or not resumable, 422 for a resume that exited before taking
-   * the run up, the message ending with its log's last lines, and 502 for a project it cannot reach or a resume that
-   * cannot be started. */
+   * for no such run, 409 for a run that is not the app's, not resumable, or still being resumed by a resume this
+   * resolved false for, 422 for a resume that exited before taking the run up, the message ending with its log's last
+   * lines, and 502 for a project it cannot reach or a resume that cannot be started. */
   async resumeRun(project: Project, run: string): Promise<boolean> {
     const body = (await this.json(this.url("/resume", project, { run }), { method: "POST" })) as { listed?: unknown };
     return body.listed !== false;

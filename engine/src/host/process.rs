@@ -389,13 +389,23 @@ fn unblock_signals(command: &mut Command) {
 pub(crate) struct Detached {
     /// Its pid.
     pub pid: i32,
+    /// When it started, as start_time gives it; None when it had exited before that could be told.
+    started: Option<String>,
 }
 
 impl Detached {
-    /// Whether it has exited: no process has its pid any more, or (on Linux) the one that has it is a zombie its new
-    /// parent has not reaped yet.
+    /// The process that has pid now, told apart from any that takes pid after it exits.
+    pub(crate) fn of(pid: i32) -> Detached {
+        Detached { pid, started: start_time(pid) }
+    }
+
+    /// Whether it has exited: no process has its pid any more, the one that has it started at another time (it took
+    /// the pid after this one exited), or (on Linux) it is a zombie its new parent has not reaped yet.
     pub(crate) fn exited(&self) -> bool {
         if nix::sys::signal::kill(Pid::from_raw(self.pid), None).is_err() {
+            return true;
+        }
+        if self.started.is_none() || start_time(self.pid) != self.started {
             return true;
         }
         #[cfg(target_os = "linux")]
@@ -462,7 +472,31 @@ pub(crate) fn spawn_detached(argv: &[String], cwd: &str, log: &str) -> Result<De
     let _ = middle.wait();
     let mut pid = [0u8; 4];
     pid_pipe.read_exact(&mut pid).map_err(|e| cannot(&format!("tell the pid of {program}"), e))?;
-    Ok(Detached { pid: i32::from_ne_bytes(pid) })
+    Ok(Detached::of(i32::from_ne_bytes(pid)))
+}
+
+/// When process pid started, as an opaque text that is equal for the same process and differs for another one that
+/// later takes its pid: on Linux, /proc's start time in clock ticks since boot (proc(5), stat's field 22); elsewhere,
+/// ps's `lstart`, to the second. None when the process does not exist or its start cannot be read.
+pub(crate) fn start_time(pid: i32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // The command name, field 2, is in parentheses and may hold spaces and parentheses itself; field 3 starts
+        // after the last ')'.
+        let (_, rest) = stat.rsplit_once(')')?;
+        rest.split_whitespace().nth(22 - 3).map(String::from)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let out = std::process::Command::new("ps")
+            .env("LC_ALL", "C")
+            .args(["-o", "lstart=", "-p", &pid.to_string()])
+            .output();
+        let out = out.ok().filter(|o| o.status.success())?;
+        let started = String::from_utf8(out.stdout).ok()?.trim().to_string();
+        (!started.is_empty()).then_some(started)
+    }
 }
 
 /// What one of a command's pipes ended with: its input written (Input), or one of its outputs read to the end, by

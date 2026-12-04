@@ -40,7 +40,13 @@ pub struct Files {
     pub run_files_inside_calls: usize,
     /// While set, what every read fails with (still recorded in reads).
     pub read_error: Option<String>,
+    /// While set, a change to the files that lands just after the next run_states_inside has read them, before any
+    /// other read; it is done once.
+    pub after_run_states_inside: Option<FilesChange>,
 }
+
+/// A change a test makes to a ServeHost's files.
+pub type FilesChange = Box<dyn FnOnce(&mut Files) + Send>;
 
 impl ServeHost {
     /// Its files, to read or change.
@@ -80,7 +86,12 @@ impl Host for ServeHost {
 
     fn run_states_inside(&self, cwd: &str) -> Result<Vec<SavedRun>, OrchestratorError> {
         self.state().run_states_inside_calls += 1;
-        self.runs_inside(cwd, None)
+        let runs = self.runs_inside(cwd, None);
+        let mut s = self.state();
+        if let Some(change) = s.after_run_states_inside.take() {
+            change(&mut s);
+        }
+        runs
     }
 
     fn run_state_inside(&self, cwd: &str, run_id: &str) -> Result<Option<SavedRun>, OrchestratorError> {
