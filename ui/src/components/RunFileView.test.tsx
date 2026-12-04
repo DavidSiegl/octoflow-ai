@@ -173,6 +173,22 @@ describe("the handoff file on show", () => {
     expect(screen.getByRole("heading", { name: "The plan" })).toBeInTheDocument();
   });
 
+  it("keeps a file's text on show when another file chosen and left again answers late", async () => {
+    const { api, names, settle } = pendingReads();
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} visible />);
+    await settle(0, "# The spec");
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "plan.md", mtime: 1, size: 10 }} visible />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} visible />);
+    expect(names).toEqual(["spec.md", "plan.md", "spec.md"]);
+
+    await settle(1, "# The plan");
+    expect(screen.queryByText(/Loading/)).toBeNull();
+    expect(screen.getByRole("heading", { name: "The spec" })).toBeInTheDocument();
+
+    await settle(2, "# The spec, read again");
+    expect(screen.getByRole("heading", { name: "The spec, read again" })).toBeInTheDocument();
+  });
+
   it("shows the error of a failed read of a newer version", async () => {
     const { api, settle } = pendingReads();
     const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} visible />);

@@ -74,7 +74,9 @@ export function RunFileView({ api, project, run, file, visible }: Props) {
   const fetched = useRef({ key: "", version: "", n: 0, at: 0 });
   // The number of the fetch whose answer is in loaded, 0 for none. An answer is shown only if it is of a later fetch,
   // so a fetch's answer is not dropped when another starts while it is under way: a file growing by the second whose
-  // fetch takes longer than ORCHESTRATOR_FILE_REFETCH_MS still shows anew once per fetch.
+  // fetch takes longer than ORCHESTRATOR_FILE_REFETCH_MS still shows anew once per fetch. It is also shown only if
+  // its file is still the one asked for: a file chosen and left again before its answer came would otherwise replace
+  // the text on show with "Loading…" until the file's own fetch answers.
   const shown = useRef(0);
   useEffect(() => {
     if (!visible || (fetched.current.key === wanted && fetched.current.version === version)) {
@@ -84,7 +86,7 @@ export function RunFileView({ api, project, run, file, visible }: Props) {
       const n = fetched.current.n + 1;
       fetched.current = { key: wanted, version, n, at: Date.now() };
       const show = (content: Loaded) => {
-        if (n > shown.current) {
+        if (n > shown.current && fetched.current.key === wanted) {
           shown.current = n;
           setLoaded({ key: wanted, content });
         }

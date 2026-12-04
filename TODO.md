@@ -62,6 +62,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   its own": `readsAgain` (`ui/src/runs.ts`) reads a failure again only while something drives the run, as ticket 09
   asked, and a finished run's record does not change; leaving the Agents tab and coming back reads again. What would
   close it: a "Read again" button beside the problem, or a few spaced retries for a run nothing drives.
+- **A file whose read failed is not read again when it is shown again.** gui-review-2 ticket 09: `RunFileView`
+  (`ui/src/components/RunFileView.tsx`) reads a version of a file once (its `fetched` ref keeps the file and version
+  last read), so a read that failed (a 5xx, a dropped connection) keeps its error on show, through hiding and showing
+  the view, until the file's mtime or size changes or another file is chosen and this one again. What would close
+  it: forget the version of a failed read, so that showing the view again reads it anew.
 - **A conversation shown again offers what it held until its first read lands.** Review 424 (F4): "on showing the
   Agents tab again, the last read's `answerable` and permission buttons stay clickable until the first new read
   returns"; a click on a request answered meanwhile is refused with 409 `already_answered`, which is shown. The window
