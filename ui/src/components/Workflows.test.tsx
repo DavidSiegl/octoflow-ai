@@ -511,7 +511,9 @@ describe("the workflows dialog", () => {
     edit.remove = undefined;
     fireEvent.click(within(entry(dialog, "broken")).getByRole("button", { name: "Delete…" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(posts(edit, "/workflow/delete")).toHaveLength(2));
+    // broken's delete answered and handled: the list is read again, without its Deleting….
+    await waitFor(() => expect(within(dialog).queryByText("Deleting…")).not.toBeInTheDocument());
+    expect(posts(edit, "/workflow/delete")).toHaveLength(2);
     expect(within(dialog).getByText(denied)).toBeInTheDocument();
 
     fireEvent.click(await within(entry(dialog, "tdd")).findByRole("button", { name: "Delete…" }));
@@ -533,9 +535,12 @@ describe("the workflows dialog", () => {
       fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
     }
     await act(async () => release());
-    const alert = await within(dialog).findByRole("alert");
-    await waitFor(() => expect(alert).toHaveTextContent(denied));
-    expect(alert).toHaveTextContent(`${changed} The workflows are read again, to show the file as it is now.`);
+    await waitFor(() => expect(within(dialog).getAllByRole("alert")).toHaveLength(2));
+    const [first, second] = within(dialog).getAllByRole("alert") as [HTMLElement, HTMLElement];
+    expect(within(first).getByText(/changed since it was read/)).toHaveTextContent(`${changed} The workflows are read again, to show the file as it is now.`);
+    expect(first).toHaveTextContent("Could not delete tdd:");
+    expect(within(second).getByText(denied)).toBeInTheDocument();
+    expect(second).toHaveTextContent("Could not delete broken:");
   });
 
   it("reads the list again after a delete refused because the file changed, and Delete… then sends its new text", async () => {

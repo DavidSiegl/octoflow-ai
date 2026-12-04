@@ -34,7 +34,8 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
   // The names of the workflows whose delete was confirmed and has not been answered.
   const [deleting, setDeleting] = useState<ReadonlySet<string>>(new Set());
   // Why each failed delete failed, by workflow name, in the order they failed: one stays until a save, or until its own
-  // workflow's delete is confirmed again.
+  // workflow's delete is confirmed again, so one whose workflow the list read again no longer offers (a 404 or 410)
+  // stays until a save.
   const [failures, setFailures] = useState<ReadonlyMap<string, string>>(new Map());
   useEffect(() => {
     let current = true;
@@ -120,13 +121,13 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
             ))}
           </ul>
         )}
-        {failures.size > 0 && (
-          <Failure>
-            {[...failures].map(([name, reason]) => (
-              <pre key={name}>{reason}</pre>
-            ))}
+        {/* One Failure each, naming its workflow, so that each is announced as it appears. */}
+        {[...failures].map(([name, reason]) => (
+          <Failure key={name}>
+            <p>Could not delete {name}:</p>
+            <pre>{reason}</pre>
           </Failure>
-        )}
+        ))}
         <footer>
           <button type="button" onClick={onClose} disabled={deleting.size > 0} autoFocus>
             Close
