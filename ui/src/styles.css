@@ -285,9 +285,11 @@ a {
   color: var(--error);
 }
 
-/* A failure's text whose line breaks matter, a server's error over several lines, wrapped to the dialog's width. */
+/* A failure's text whose line breaks matter, a server's error over several lines, wrapped to the dialog's width: at
+ * spaces, and inside a word too long for a line, such as a file path, rather than widening the dialog. */
 .problem pre {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-family: ui-monospace, monospace;
 }
 
