@@ -478,7 +478,7 @@ describe("the workflows dialog", () => {
       await act(() => vi.advanceTimersByTimeAsync(REQUEST_DEADLINE_MS - 1));
       expect(within(dialog).getByRole("button", { name: "Close" })).toBeDisabled();
       await act(() => vi.advanceTimersByTimeAsync(1));
-      expect(within(dialog).getByRole("alert")).toHaveTextContent("The server did not answer within 5 minutes");
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("The server did not answer within 15 minutes; it may still finish what was asked.");
       expect(within(dialog).getByRole("button", { name: "Close" })).toBeEnabled();
     } finally {
       vi.useRealTimers();

@@ -438,11 +438,23 @@ export class HttpError extends Error {
   }
 }
 
-/** How long, in milliseconds, a request to the server may go unanswered before it fails. Well past the longest the
- * server itself waits before answering (a run's start or resume, 30 s; a stop, 60 s), so that only a server that hangs
- * reaches it; then the dialog that waits on the request offers Close again. The server may still finish what was
- * asked. */
-export const REQUEST_DEADLINE_MS = 5 * 60 * 1000;
+/** How long, in milliseconds, a request to the server may go unanswered before it fails, so that a dialog waiting on a
+ * server that hangs offers Close again. Past what serve's own bounds let a request take: its setup checks (GET /setup)
+ * up to about 8 minutes on a stalled network (`gh auth status`'s 300 s, then five agent probes of 30 s), a stop 60 s
+ * with its runs' waits overlapping, a start or resume 30 s. A clean-up sweep is the exception: it stops each running
+ * run in turn, up to 60 s each, so a sweep of more than about 14 runs slow to stop can outlast it, while the server
+ * goes on. */
+export const REQUEST_DEADLINE_MS = 15 * 60 * 1000;
+
+/** promise's value, or a rejection with an Error saying message (by default that no answer came within ms) once ms
+ * milliseconds pass before it settles. promise itself is not cancelled. */
+export function withDeadline<T>(promise: Promise<T>, ms: number, message = `no answer within ${ms} ms`): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
 
 /** The server's endpoints for one connection. Their requests reject with an HttpError for an answer they cannot use,
  * and with an Error when no answer comes, as when none has within REQUEST_DEADLINE_MS. */
@@ -517,8 +529,8 @@ export class Api {
     });
   }
 
-  /** What the project needs for a run. The checks take a few seconds; a check that fails is part of the report, not a
-   * rejection. */
+  /** What the project needs for a run. The checks take a few seconds, up to about 8 minutes on a stalled network
+   * (REQUEST_DEADLINE_MS says why); a check that fails is part of the report, not a rejection. */
   async setupChecks(project: Project): Promise<SetupReport> {
     return this.json(this.url("/setup", project, {})) as Promise<SetupReport>;
   }
@@ -798,7 +810,8 @@ export class Api {
 
   /** The status and JSON body of a request of url, with the token and init, whatever the status; body undefined when
    * it is not JSON, which an error answer may be. Rejects only when no answer comes, as when it has not, body
-   * included, within REQUEST_DEADLINE_MS: the request is then aborted. */
+   * included, within REQUEST_DEADLINE_MS: the request is then aborted. A signal in init is replaced by request's own,
+   * not honoured. */
   private async request(url: string, init: RequestInit = {}): Promise<{ status: number; body: unknown }> {
     const headers = { ...init.headers, Authorization: `Bearer ${this.connection.token}` };
     const abort = new AbortController();
@@ -806,17 +819,13 @@ export class Api {
       const response = await fetch(url, { ...init, headers, signal: abort.signal });
       return { status: response.status, body: await response.json().catch(() => undefined) };
     };
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        abort.abort();
-        reject(new Error(`The server did not answer within ${REQUEST_DEADLINE_MS / 60_000} minutes; it may still finish what was asked.`));
-      }, REQUEST_DEADLINE_MS);
-    });
+    // A request that changes something may still be carried out after the deadline; a read has nothing to finish.
+    const unanswered = `The server did not answer within ${REQUEST_DEADLINE_MS / 60_000} minutes${init.method === "POST" ? "; it may still finish what was asked" : ""}.`;
     try {
-      return await Promise.race([answered(), late]);
+      return await withDeadline(answered(), REQUEST_DEADLINE_MS, unanswered);
     } finally {
-      clearTimeout(timer);
+      // Frees the connection of a request past the deadline; does nothing to one already answered and read.
+      abort.abort();
     }
   }
 
