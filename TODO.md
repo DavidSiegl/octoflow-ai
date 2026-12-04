@@ -42,6 +42,10 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A close guard that cannot listen tells only the console.** Review 433 (F3): when `onCloseRequested` rejects,
+  CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
+  the window then closes over unsaved work and runs running without asking. What would close it: a notice in the
+  window that closing is not guarded, from the same catch.
 - **A message typed to an agent is not guarded when the app closes.** Decided against (the user's ruling,
   2026-12-02, GitHub #807, `.scratch/gui-review-2/issues/19`): registering it with `useUnsaved` (`ui/src/unsaved.ts`)
   as RunForm's task and WorkflowEditor's changes are, so that CloseGuard asks before dropping it. Neither
