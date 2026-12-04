@@ -68,6 +68,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   reads `runs/Y` again and finds it gone, and with Y there too a dry run counts two to close where the close gives one
   closed and one already closed. What would close it: key the listing by directory and report a state.json naming
   another run as unreadable (as RunScope::Inside's lookup does), with a test of a copied run directory.
+- **The title bar stays in a fixed theme after Settings turns back to the system's.** todo/129: `ui/src/theme.ts`
+  never gives the window null, as on Linux tao takes it as light rather than the system's
+  (`set_gtk_application_prefer_dark_theme(theme == Some(Dark))`), so a title bar returned to "Follow the system"
+  keeps the last fixed theme until the next start, where the window begins in the system's. On Linux, tao's portal
+  listener also puts the system's back on the title bar when the system's scheme changes, over a fixed theme, until
+  the next pick. What would close it: a shell command that reads the system's scheme (the portal's color-scheme on
+  Linux) for theme.ts to pass, or null on the platforms that take it as the system's (macOS, Windows).
 - **A fixed theme can paint in the system's for a frame at start.** Review 375 (F6): `showSavedTheme` runs in
   main.tsx's module script, after the stylesheet's `<link>`, so the web view may paint once in the system's theme
   first. The CSP (`script-src` from `default-src 'self'`) rules out an inline head script. Unverified in the
