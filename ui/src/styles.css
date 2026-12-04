@@ -194,30 +194,38 @@ a {
   grid-column: 1 / -1;
 }
 
-.projects > [role="tablist"] {
-  display: flex;
-  align-items: center;
+/* The project tabs and their ×s (Tabs), scrolled together; the ×s are placed within it. */
+.projects > .tab-strip {
+  --tab-close-width: 2em;
+  position: relative;
   overflow-x: auto;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--raised);
   margin-bottom: 12px;
 }
 
+.tab-strip > [role="tablist"] {
+  display: flex;
+  align-items: center;
+}
+
 .projects > .open-project {
   align-self: start;
 }
 
-.projects > [role="tablist"] > [role="tab"] {
+/* Each tab leaves room on its right for its ×, which Tabs lays there. */
+.tab-strip > [role="tablist"] > [role="tab"] {
   display: flex;
   align-items: center;
   gap: 6px;
   flex: 0 1 auto;
   min-width: 5em;
   max-width: 16em;
+  margin-right: calc(var(--tab-close-width) + 6px);
   border-radius: 4px 0 0 4px;
 }
 
-.projects > [role="tablist"] > [role="tab"][aria-selected="true"] {
+.tab-strip > [role="tablist"] > [role="tab"][aria-selected="true"] {
   border-color: var(--accent);
 }
 
@@ -227,10 +235,11 @@ a {
   white-space: nowrap;
 }
 
-/* A tab's ×, joined to its tab's right edge. */
+/* A tab's ×, joined to its tab's right edge: Tabs sets its left, top and height from the tab's. */
 .tab-close {
-  flex: none;
-  margin-right: 6px;
+  position: absolute;
+  width: var(--tab-close-width);
+  padding: 0;
   border-left: none;
   border-radius: 0 4px 4px 0;
 }

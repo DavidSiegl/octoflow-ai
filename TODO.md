@@ -78,12 +78,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   first. The CSP (`script-src` from `default-src 'self'`) rules out an inline head script. Unverified in the
   packaged app. What would close it: a small classic script file in `ui/public/` loaded in the head, reading the
   same key, or the shell passing the theme in.
-- **A project tab's × is a button inside the tablist.** Review 409 (F8): `Tabs` (`ui/src/components/Tabs.tsx`)
-  draws each closable tab's × beside it in the `role="tablist"`, which should own only tabs (axe's
-  `aria-required-children`), so audit tools flag the project strip and some screen readers count the × among the
-  tabs. The WAI-ARIA tabs pattern has no closable tab, and a button cannot sit inside the tab's own button. What would
-  close it: draw the × outside the tablist, laid over its tab's right edge, or wrap each tab and its × in a
-  `role="presentation"` group, and check the result with axe and a screen reader.
 - **A project an older app saved with `~` and the same folder opened now take two tabs.** Review 409 (F3): `tabKey`
   (`ui/src/projectTabs.ts`) tells folders apart as spelt. OpenProjectDialog expands `~` in what it opens, as Choose…
   and the checkout's fallback give absolute folders, so only a `~/x` restored from an older app's

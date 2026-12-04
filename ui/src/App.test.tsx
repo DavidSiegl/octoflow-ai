@@ -563,6 +563,36 @@ describe("the project tabs", () => {
     expect(tabNames()).toEqual(["again"]);
   });
 
+  it("has only its tabs in the tablist, each × laid over its tab's right edge from outside it, where the tabs are now", async () => {
+    await openApp();
+    await openProject("~/other");
+    // jsdom lays nothing out: each tab is placed by its name, 100 px wide, at a left that a resize moves.
+    let shift = 0;
+    const box = (el: HTMLElement) => {
+      const at = el.getAttribute("role") === "tab" ? ["proj", "other"].indexOf(el.querySelector(".tab-name")?.textContent ?? "") : -1;
+      return at < 0 ? null : { left: shift + at * 150, top: 4, width: 100, height: 30 };
+    };
+    const spies = (["offsetLeft", "offsetTop", "offsetWidth", "offsetHeight"] as const).map((side) =>
+      vi.spyOn(HTMLElement.prototype, side, "get").mockImplementation(function (this: HTMLElement) {
+        const b = box(this);
+        return b === null ? 0 : { offsetLeft: b.left, offsetTop: b.top, offsetWidth: b.width, offsetHeight: b.height }[side];
+      }),
+    );
+    act(() => window.dispatchEvent(new Event("resize")));
+
+    const tablist = screen.getByRole("tablist");
+    expect([...tablist.children].map((child) => child.getAttribute("role"))).toEqual(["tab", "tab"]);
+    const closeOther = screen.getByRole("button", { name: "Close /home/me/other" });
+    expect(tablist).not.toContainElement(closeOther);
+    expect(closeOther.style).toMatchObject({ left: "250px", top: "4px", height: "30px" });
+
+    shift = 20;
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(closeOther.style.left).toBe("270px");
+    expect(screen.getByRole("button", { name: "Close /home/me/proj" }).style.left).toBe("120px");
+    spies.forEach((spy) => spy.mockRestore());
+  });
+
   it("has its tabs as the tabs pattern has them, Delete or Backspace closing the focused one and giving the focus to the tab shown next, or with none left to Open a project…", async () => {
     await openApp();
     await openProject("~/other");
