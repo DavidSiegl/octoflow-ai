@@ -440,6 +440,91 @@ fn a_sidecar_that_prints_something_else_is_named_with_what_it_printed() {
     assert!(reason.contains("serve printed \"hello\", not its address"), "{reason}");
 }
 
+/// A sidecar stand-in at dir's `octoflow` that writes `bytes` x's and a newline to its standard error, then runs rest.
+#[cfg(unix)]
+fn noisy_sidecar(dir: &Path, bytes: usize, rest: &str) -> PathBuf {
+    let program = dir.join("octoflow");
+    let noise = format!("head -c {bytes} /dev/zero | tr '\\0' x >&2\necho >&2");
+    put_executable(&program, &format!("#!/bin/sh\n{noise}\n{rest}\n"));
+    program
+}
+
+#[test]
+#[cfg(unix)]
+fn a_sidecar_that_writes_more_than_a_pipe_holds_to_stderr_before_its_first_line_starts() {
+    let dir = scratch_dir();
+    let line = "echo '{\"url\": \"http://127.0.0.1:9\", \"token\": \"t\"}'\nexec sleep 60";
+    let program = noisy_sidecar(dir.path(), 4 * KEPT_STDERR, line);
+    let (mut child, served) = spawn(&program, "tauri://localhost", Duration::from_secs(10)).expect("it started");
+    assert_eq!(served.url, "http://127.0.0.1:9");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+#[cfg(unix)]
+fn a_sidecar_that_writes_more_than_a_pipe_holds_and_refuses_gives_the_end_of_it_as_its_reason() {
+    let dir = scratch_dir();
+    let refusal = "echo 'octoflow: cannot start in /gone: it is not a directory' >&2\nexit 1";
+    let program = noisy_sidecar(dir.path(), 4 * KEPT_STDERR, refusal);
+    let reason = spawn(&program, "tauri://localhost", Duration::from_secs(10)).err().expect("an error");
+    assert!(reason.ends_with("x\noctoflow: cannot start in /gone: it is not a directory"), "{}", &reason[..80]);
+    assert!(reason.len() <= KEPT_STDERR, "{} bytes kept", reason.len());
+}
+
+/// A destination for SidecarStderr whose bytes the test can still read once the reader has it.
+#[derive(Clone, Default)]
+struct Shared(std::sync::Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Shared {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Shared {
+    /// What was written to it, as text.
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).expect("UTF-8")
+    }
+}
+
+#[test]
+fn stderr_is_kept_until_passed_on_and_then_goes_on_in_order() {
+    use std::io::Write;
+    let (from, mut sidecar) = std::io::pipe().expect("a pipe");
+    let app = Shared::default();
+    let stderr = SidecarStderr::read(from, app.clone());
+    sidecar.write_all(b"starting\n").expect("written");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(app.text(), "", "nothing goes on before the sidecar started");
+    stderr.pass_on();
+    sidecar.write_all(b"serving\n").expect("written");
+    let started = Instant::now();
+    while app.text() != "starting\nserving\n" {
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", app.text());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn stderr_beyond_what_is_kept_goes_on_at_once_and_the_rest_is_what_was_said() {
+    use std::io::Write;
+    let (from, mut sidecar) = std::io::pipe().expect("a pipe");
+    let app = Shared::default();
+    let stderr = SidecarStderr::read(from, app.clone());
+    let text: String = (0..KEPT_STDERR + 10).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+    sidecar.write_all(text.as_bytes()).expect("written");
+    drop(sidecar);
+    assert_eq!(stderr.said(), text[10..]);
+    assert_eq!(app.text(), text[..10]);
+}
+
 #[test]
 fn a_program_that_is_not_there_is_an_error() {
     let sidecar = Sidecar::start(Path::new("/nonexistent/octoflow"), "tauri://localhost", None);

@@ -530,10 +530,11 @@ impl Sidecar {
 /// The started sidecar, program's `serve` answering origin, and its first line, read within answer_within; Err with
 /// why, the sidecar killed: it cannot be started; it prints no line within answer_within, which says so, the sidecar
 /// left to be reaped in the background as it may not die at once (a process waiting on a hung network mount); or that
-/// line is not `serve`'s, with what the sidecar wrote to its standard error, as `serve` and the CLI say why they refuse
-/// (`Cli::run`), else what it printed instead. A started sidecar's standard error goes on to the app's, and its
-/// standard input is a pipe nothing writes to, which ends when its Child is dropped or the app's process ends, however
-/// it ends: serve, given --until-stdin-closes, then stops (`stop_when_stdin_closes` in the engine's serve.rs).
+/// line is not `serve`'s, with what the sidecar wrote to its standard error (`SidecarStderr::said`), as `serve` and the
+/// CLI say why they refuse (`Cli::run`), else what it printed instead. A started sidecar's standard error goes on to
+/// the app's, what it wrote before its first line included (`SidecarStderr::pass_on`), and its standard input is a
+/// pipe nothing writes to, which ends when its Child is dropped or the app's process ends, however it ends: serve,
+/// given --until-stdin-closes, then stops (`stop_when_stdin_closes` in the engine's serve.rs).
 fn spawn(program: &Path, origin: &str, answer_within: Duration) -> Result<(Child, Served), String> {
     let mut child = Command::new(program)
         .args(["serve", "--until-stdin-closes", "--origin", origin])
@@ -542,6 +543,7 @@ fn spawn(program: &Path, origin: &str, answer_within: Duration) -> Result<(Child
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+    let stderr = child.stderr.take().map(|stderr| SidecarStderr::read(stderr, std::io::stderr()));
     let read = match child.stdout.take() {
         Some(stdout) => {
             // On a thread of its own, which a sidecar that never prints leaves blocked until the sidecar dies.
@@ -571,27 +573,94 @@ fn spawn(program: &Path, origin: &str, answer_within: Duration) -> Result<(Child
         serde_json::from_str::<Served>(&line)
             .map_err(|e| format!("{} serve printed {:?}, not its address: {e}", program.display(), line.trim()))
     });
-    let stderr = child.stderr.take();
     match served {
         Ok(served) => {
-            // The forwarder ends when the sidecar does; what it fails to copy is lost to no one but the log.
-            if let Some(mut stderr) = stderr {
-                std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::stderr()));
+            if let Some(stderr) = stderr {
+                stderr.pass_on();
             }
             Ok((child, served))
         }
         Err(printed) => {
             let _ = child.kill();
             let _ = child.wait();
-            let mut said = String::new();
-            if let Some(mut stderr) = stderr {
-                // Read after the kill, so that it ends: a sidecar that started no process of its own holds the pipe
-                // alone. A failed read leaves what was read.
-                let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
-            }
-            let said = said.trim();
-            Err(if said.is_empty() { printed } else { said.to_string() })
+            let said = stderr.map(SidecarStderr::said).unwrap_or_default();
+            Err(if said.is_empty() { printed } else { said })
         }
+    }
+}
+
+/// How much of what a sidecar writes to its standard error before its first line `SidecarStderr` keeps for the reason
+/// it did not start, in bytes: the last ones, as much as a Linux pipe held when nothing read it until then.
+const KEPT_STDERR: usize = 64 * 1024;
+
+/// A sidecar's standard error, read from its start on a thread of its own, so that a sidecar writing more than its pipe
+/// holds before its first line is never blocked by it. Until it is passed on, the last KEPT_STDERR bytes read are kept
+/// for the reason the sidecar did not start, and what overflows them goes on at once; once passed on, all of it goes
+/// on as it is read. What reaches the destination is in the order the sidecar wrote it.
+struct SidecarStderr<W> {
+    shared: std::sync::Arc<Mutex<Destination<W>>>,
+    reader: std::thread::JoinHandle<()>,
+}
+
+/// Where SidecarStderr's reader puts what it reads, shared with whoever passes it on or asks what was said.
+struct Destination<W> {
+    /// What is kept for the reason, at most KEPT_STDERR bytes, oldest first; None once passed on.
+    kept: Option<std::collections::VecDeque<u8>>,
+    /// Where what is not kept goes: the app's standard error.
+    to: W,
+}
+
+impl<W: std::io::Write + Send + 'static> SidecarStderr<W> {
+    /// Start reading the sidecar's standard error, from, keeping or passing on what it reads to to (SidecarStderr),
+    /// until from ends or fails to read, which leaves the rest unread. Bytes to fails to take are dropped: they are
+    /// lost to no one but the log.
+    fn read(mut from: impl std::io::Read + Send + 'static, to: W) -> SidecarStderr<W> {
+        let shared = std::sync::Arc::new(Mutex::new(Destination { kept: Some(Default::default()), to }));
+        let reading = std::sync::Arc::clone(&shared);
+        let reader = std::thread::spawn(move || {
+            let mut buf = [0; 8192];
+            loop {
+                let n = match from.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                let mut dest = reading.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let Destination { kept, to } = &mut *dest;
+                match kept {
+                    Some(kept) => {
+                        kept.extend(&buf[..n]);
+                        let over = kept.len().saturating_sub(KEPT_STDERR);
+                        let _ = to.write_all(&kept.drain(..over).collect::<Vec<_>>());
+                    }
+                    None => {
+                        let _ = to.write_all(&buf[..n]);
+                    }
+                }
+            }
+        });
+        SidecarStderr { shared, reader }
+    }
+
+    /// The sidecar started: what was kept goes on to the destination now, and all the rest as it is read, until the
+    /// sidecar's standard error ends.
+    fn pass_on(self) {
+        let mut dest = self.shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(kept) = dest.kept.take() {
+            let _ = dest.to.write_all(&Vec::from(kept));
+        }
+    }
+
+    /// What was kept, as text with surrounding whitespace trimmed, once the sidecar's standard error has ended; empty
+    /// when it wrote nothing to it. Call it after the sidecar is gone: it waits for every process holding its standard
+    /// error to have closed it, which a sidecar that started no process of its own holds alone.
+    fn said(self) -> String {
+        // A reader that panicked leaves what it had kept.
+        let _ = self.reader.join();
+        let mut dest = self.shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let kept = Vec::from(dest.kept.take().unwrap_or_default());
+        String::from_utf8_lossy(&kept).trim().to_string()
     }
 }
 
