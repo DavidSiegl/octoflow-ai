@@ -42,6 +42,10 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A long path still widens the clean-up dialog and a run's error.** Review 465 (F2): todo/139 made `.problem pre`
+  break unbroken text, but `.checks pre.discarded` (a worktree's uncommitted paths, CleanUpDialog) and `.status .error`
+  (a run's error in its detail) in `ui/src/styles.css` wrap only at spaces, so one long path runs past the edge. What
+  would close it: `overflow-wrap: anywhere` on both, as on `.problem pre`.
 - **A close guard that cannot listen tells only the console.** Review 433 (F3): when `onCloseRequested` rejects,
   CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
   the window then closes over unsaved work and runs running without asking. What would close it: a notice in the
