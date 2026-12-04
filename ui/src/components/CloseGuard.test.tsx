@@ -12,13 +12,31 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 const RUN = "20261024-140000-c0ffee";
 const OTHER = "20261024-150000-0ff1ce";
 
-/** The app on a server whose /stop and /close-choice answer as stop says, in a window the test closes. */
-async function openApp(stop: FakeStop) {
+/** The app on a server whose /stop and /close-choice answer as stop says, in win, a window the test closes. */
+async function openApp<W extends FakeWindow = FakeWindow>(stop: FakeStop, win: W = new FakeWindow() as W) {
   stubServer({}, {}, {}, {}, {}, {}, {}, {}, stop);
-  const win = new FakeWindow();
   render(<App connect={() => Promise.resolve(CONNECTION)} appWindow={win} />);
   await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
   return win;
+}
+
+/** A FakeWindow whose destroy does not close it until release is called; `destroys` counts the calls to destroy. */
+class HeldWindow extends FakeWindow {
+  destroys = 0;
+  release = () => {};
+  private held = new Promise<void>((resolve) => (this.release = resolve));
+
+  override destroy(): Promise<void> {
+    this.destroys++;
+    return this.held.then(() => super.destroy());
+  }
+}
+
+/** Advance the fake timers by CLOSE_CHECK_WAIT, so that a stop under way offers Close anyway. */
+async function waitOutStop() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(CLOSE_CHECK_WAIT);
+  });
 }
 
 /** Ask win to close, and settle what the app does about it. */
@@ -406,6 +424,123 @@ describe("closing the app", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Close anyway" }));
     await waitFor(() => expect(win.destroyed).toBe(true));
     expect(stop.stops).toBe(2);
+  });
+
+  it("closes once on Close anyway clicked twice under a run that did not stop, and takes nothing more meanwhile", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], stopped: [{ run: RUN, error: "still running" }] };
+    const win = await openApp(stop, new HeldWindow());
+    await close(win);
+    fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Close anyway" }));
+    // Queried again for each click: the buttons are mounted anew as the destroy starts.
+    fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
+    expect(screen.getByRole("button", { name: "Close anyway" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Stay open" })).toBeDisabled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "stopping runs" })).toBeInTheDocument();
+    expect(win.destroys).toBe(1);
+    await act(async () => win.release());
+    expect(win.destroyed).toBe(true);
+    expect(win.destroys).toBe(1);
+  });
+
+  it("closes once on Close anyway clicked twice while a stop goes unanswered", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], held: new Promise<void>(() => {}) };
+    const win = await openApp(stop, new HeldWindow());
+    await close(win);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+      await screen.findByRole("dialog", { name: "stopping runs" });
+      await waitOutStop();
+    } finally {
+      vi.useRealTimers();
+    }
+    const closeAnyway = screen.getByRole("button", { name: "Close anyway" });
+    fireEvent.click(closeAnyway);
+    fireEvent.click(closeAnyway);
+    expect(closeAnyway).toBeDisabled();
+    expect(win.destroys).toBe(1);
+    await act(async () => win.release());
+    expect(win.destroyed).toBe(true);
+    expect(win.destroys).toBe(1);
+  });
+
+  it.each(["succeeds", "fails"])("leaves the window to Close anyway's destroy when the stop then %s", async (outcome) => {
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const api = {
+      ...fakeApi({ [HERE.cwd]: [RUN] }).api,
+      stopRuns: () => answered.then(() => [{ run: RUN, error: outcome === "fails" ? "still running" : null }]),
+    } as unknown as Api;
+    const win = new HeldWindow();
+    render(<CloseGuard api={api} projects={[HERE]} appWindow={win} unsaved={new UnsavedWork()} />);
+    await close(win);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+      await screen.findByRole("dialog", { name: "stopping runs" });
+      await waitOutStop();
+    } finally {
+      vi.useRealTimers();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
+    // The stop answers while the destroy is held. What the answer sets off is promises alone, with no timer or I/O in
+    // this Api, so it has all run by the time a timer of 0 ms fires.
+    await act(async () => {
+      answer();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const dialog = screen.getByRole("dialog", { name: "stopping runs" });
+    expect(dialog).toHaveTextContent("Stopping 1 run…");
+    expect(within(dialog).queryByRole("listitem")).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Close anyway" })).toBeDisabled();
+    expect(win.destroys).toBe(1);
+    await act(async () => win.release());
+    expect(win.destroyed).toBe(true);
+    expect(win.destroys).toBe(1);
+  });
+
+  it("gives Stay open the focus back when Close anyway's destroy fails", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], stopped: [{ run: RUN, error: "still running" }] };
+    const win = await openApp(stop, new HeldWindow());
+    await close(win);
+    fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+    const closeAnyway = await screen.findByRole("button", { name: "Close anyway" });
+    // A browser moves the focus off Stay open as Close anyway disables it; jsdom leaves it there, and does not blur a
+    // disabled button, so the test moves it off first.
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.click(closeAnyway);
+    win.destroyError = "the window is gone";
+    await act(async () => win.release());
+    const dialog = screen.getByRole("dialog", { name: "stopping runs" });
+    await within(dialog).findByText("Could not close the window: the window is gone");
+    const stay = within(dialog).getByRole("button", { name: "Stay open" });
+    expect(stay).toBeEnabled();
+    expect(stay).toHaveFocus();
+  });
+
+  it("gives Stay open back with why when Close anyway's destroy does not answer within CLOSE_CHECK_WAIT", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], stopped: [{ run: RUN, error: "still running" }] };
+    const win = await openApp(stop, new HeldWindow());
+    await close(win);
+    fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+    const closeAnyway = await screen.findByRole("button", { name: "Close anyway" });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(closeAnyway);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CLOSE_CHECK_WAIT);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    const dialog = screen.getByRole("dialog", { name: "stopping runs" });
+    expect(dialog).toHaveTextContent(`Could not close the window: no answer within ${CLOSE_CHECK_WAIT} ms`);
+    expect(within(dialog).getByRole("button", { name: "Stay open" })).toBeEnabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stay open" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(win.destroys).toBe(1);
   });
 
   it("shows why the server could not stop the runs", async () => {

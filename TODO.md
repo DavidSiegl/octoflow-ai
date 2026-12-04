@@ -42,6 +42,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A stop's unstopped runs are dropped when Close anyway's destroy then fails.** Review 468 (F1): when a stop
+  settles while Close anyway's destroy is under way, CloseGuard (`ui/src/components/CloseGuard.tsx`, the stop effect)
+  leaves the window to that destroy and keeps nothing of the stop's outcome; if the destroy then rejects, the dialog
+  says only "Could not close the window: …", never lists the run that did not stop, and Stay open leaves the user
+  believing every run stopped. The code before todo/141 ended the same way, showing the failed list and then
+  replacing it with the same string. What would close it: the failed step holding the runs left running and why the
+  window did not close, side by side, and the destroy's failure moving there with what the stop left.
+
 - **A close guard that cannot listen tells only the console.** Review 433 (F3): when `onCloseRequested` rejects,
   CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
   the window then closes over unsaved work and runs running without asking. What would close it: a notice in the
