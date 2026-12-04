@@ -3,6 +3,8 @@
 //! opens its window and starts itself, as `serve`, as its sidecar, which it stops when it exits and which ends with it
 //! however it ends. The webview talks to the sidecar's server over HTTP; the shell hands it the server's address and
 //! token, through the `server` command, and opens links outside the app, through `open_outside`.
+//!
+//! The app is built for Linux and macOS only; no Windows build exists or is meant to (the user's ruling, 2026-12-03).
 
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader};
