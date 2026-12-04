@@ -433,6 +433,13 @@ describe("the workflows dialog", () => {
     expect(within(await editor("default (built in, read-only)")).getByRole("button", { name: "Close" })).toHaveFocus();
   });
 
+  it("names the editor on a copy New workflow while it reads the workflow, as it is named once read", async () => {
+    const dialog = await openWorkflows();
+    fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Duplicate…" }));
+    expect(within(screen.getByRole("dialog", { name: "New workflow" })).getByText("Reading the workflow…")).toBeInTheDocument();
+    await editor("New workflow");
+  });
+
   it("asks on Escape in the editor with changes, and Escape then leaves only the question", async () => {
     const dialog = await openWorkflows();
     fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Edit…" }));

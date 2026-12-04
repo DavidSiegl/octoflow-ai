@@ -270,9 +270,12 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   useUnsaved(unsavedDraft && `the changes to ${unsavedDraft.name || "the new workflow"}`);
 
   if (unloaded !== null || !opened || !draft || !definition) {
+    // Titled as it will be once read where that is known: a copy loads unnamed, so as "New workflow". Whether an edit
+    // opens a built-in workflow is known only once read (TODO.md, "The workflow editor's title changes as it loads a
+    // built-in workflow").
     return (
       <Dialog
-        title={"edit" in opening ? opening.edit : `Copy of ${opening.copy}`}
+        title={"edit" in opening ? opening.edit : "New workflow"}
         className="workflow-editor"
         onEscape={onClose}
       >
