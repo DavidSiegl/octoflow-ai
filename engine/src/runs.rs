@@ -139,8 +139,9 @@ impl RunState {
 
 impl SavedRun {
     /// The health of the run as far as its state reads (SavedRun::shown), its age being the state.json's: as
-    /// RunState::health. None for a state.json that is not JSON naming a run, which nothing drives, whatever fields
-    /// of it read; one of a format this engine does not read may be driven by another release, so its fields count.
+    /// RunState::health. None for a state.json that is not JSON naming its own run (SavedRun::read), which nothing
+    /// drives, whatever fields of it read: a copy of a run's directory is not the run its fields name. One of a format
+    /// this engine does not read may be driven by another release, so its fields count.
     pub fn health(&self, machine: ThisMachine) -> Option<Health> {
         if !self.names_run {
             return None;

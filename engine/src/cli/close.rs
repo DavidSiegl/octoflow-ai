@@ -404,7 +404,7 @@ fn gone(world: &Sweeper, cwd: &str, run_id: &str) -> Outcome {
     let gone = format!("its state.json was removed from {cwd}/{RUNS_DIR} since the sweep began");
     Outcome::Skipped(match world.scope {
         RunScope::Every => format!("run {run_id} is gone: {gone}"),
-        RunScope::Inside => format!("run {run_id} is not shown: {gone}, or it leads out of there or names another run"),
+        RunScope::Inside => format!("run {run_id} is not shown: {gone}, or it leads out of there"),
     })
 }
 

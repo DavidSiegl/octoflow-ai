@@ -9,8 +9,8 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use super::{
-    ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, PutBack, RestoreError, RunFileText, RunScope,
-    Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
+    ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, PutBack, RestoreError, RunFileText, Scanned,
+    WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
 };
 use crate::constants::WORKTREES_DIR;
 use crate::error::OrchestratorError;
@@ -432,7 +432,7 @@ impl FakeHost {
             (Some(real), Some(run_id)) => Ok(real.run_state(cwd, run_id)?.into_iter().collect()),
             (None, _) => {
                 let age = |dir: &str| s.ages.get(dir).copied().unwrap_or(0);
-                Ok(memory_runs::run_states(&s.files, age, cwd, RunScope::Every, only))
+                Ok(memory_runs::run_states(&s.files, age, cwd, only))
             }
         }
     }

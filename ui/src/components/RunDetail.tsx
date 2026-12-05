@@ -175,7 +175,7 @@ function StopButton({ api, project, run }: { api: Api; project: Project; run: st
 /** Resume, for a desktop app's run a resume would take up (RunRecord.resumable), and why the last resume failed. The
  * run's next record, from the event stream, shows it resumed. From the click until that record comes, the resume
  * fails, or the user stops waiting for a resume the server did not see take the run up, Resume cannot be clicked
- * again: a second resume would end the first one's agents (POST /resume). */
+ * again: the server would refuse a second resume while the first is still starting (POST /resume). */
 function ResumeButton({ api, project, record }: { api: Api; project: Project; record: RunRecord }) {
   // The record shown when the resume now under way was asked for; null when none is. The stream sends a run's record
   // only when it changes, so while this is still the record shown, the resume has not shown in it yet.
@@ -212,7 +212,8 @@ function ResumeButton({ api, project, record }: { api: Api; project: Project; re
           <span className="note">
             {" "}
             The resume has started, but the run does not show it yet. If it never does, its log,{" "}
-            <code>.octoflow-ai/runs/{record.id}/run.log</code> in the project, shows why.
+            <code>.octoflow-ai/runs/{record.id}/run.log</code> in the project, shows why; until it takes the run up or
+            exits, another resume is refused.
           </span>{" "}
           <button type="button" onClick={() => setClickedOn(null)}>
             Stop waiting

@@ -301,7 +301,7 @@ started, as the human would start one from a terminal.
   | `POST /workflow/save` | writes the body's `{"name", "definition", "base"}` in canonical form (`save_workflow`) and answers 201 `{"path"}`; 409 when the file is no longer `base`, the text the editor opened (null for a new workflow), 410 when `base`'s file was removed since, 422 for a problem |
   | `POST /workflow/delete` | removes the file of the body's `{"name", "base"}` (`delete_workflow`) and answers `{"path"}`; 400 for a built-in workflow, 404, and 409 and 410 as for a save |
   | `POST /run` | starts the run its JSON body asks for (task, workflow, agent, model, role_agents, role_models, permission_mode, no_pr, worktree, watch_pr: null for the workflow's) and answers `{"run"}`; see Starting a run above |
-  | `POST /resume?run=ID` | resumes the app's run ID as `POST /run` starts one and answers `{"run"}`; 409 for a run in herdr, which resumes from the CLI |
+  | `POST /resume?run=ID` | resumes the app's run ID as `POST /run` starts one and answers `{"run"}`; 409 for a run in herdr, which resumes from the CLI, and for one whose earlier resume, answered 202, is still starting |
   | `POST /close` | with the body `{"dry_run": true}` says what closing each of the project's runs would do, as `close --all --dry-run` does; with `{"close": [{"run", "detail", "discarded"}]}`, that dry run's `closed` runs, closes those and no other, each only while it would still close as previewed (`close_all` in `cli/close.rs` says how closely); answers `{"runs": [{"run", "outcome", "detail", "discarded"}]}`, from `close_all`'s `RunClosed`s (`ProjectRuns::close_all`, in serve's own process, not a `close` command) |
   | `POST /forget` | with the body `{"dry_run": true}` says what forgetting each of the project's runs would do, as `forget --all --dry-run` does; with `{"forget": ["RUN", ...]}`, that dry run's `forgotten` runs, forgets those and no other, each only while forget may still delete it, read again at its turn (`Sweep::Given`); answers `{"runs": [{"run", "outcome", "detail"}]}`, from `forget_all`'s `RunForgotten`s (`ProjectRuns::forget_all`, in serve's own process) |
   | `POST /stop` | with the body `{"dry_run": true}` says which of the project's ACP runs are running, which the app's Stop all would stop; with `{"dry_run": false}` stops each through its socket, as a Ctrl-C stops a CLI run, and waits for it to be released as interrupted; with `run=ID`, only that run, for the Stop in its header (403 for a run id that is not a plain name, 404 for no such run, 409 for a run in herdr or one whose state.json reads only in part, `{"runs": []}` for one no longer running); answers `{"runs": [{"run", "error"}]}`, from `stop_running`'s `RunStopped`s (`ProjectRuns::stop`, in serve's own process); runs in herdr are left alone |
@@ -331,15 +331,17 @@ started, as the human would start one from a terminal.
   symbolic link is followed only as far as it stays inside: a file that, links resolved, is not in its run
   directory, links resolved, and every file of a run directory that is not in the project's `.octoflow-ai/runs`,
   are refused with 403 by `/file` and left out of `/files` and the event stream's `files` events. A run whose
-  `state.json` is refused so, or names a run other than its directory's name, is no run: `/runs` and the stream's
-  `record` events leave it out, as a run without a `state.json`, `POST /close` and `POST /forget` neither list nor act
-  on it (`RunScope::Inside`), and `/agent` answers 404. The links are resolved on the project's host, over SSH too
-  (`Host::run_states_inside`, `run_state_inside`, `run_files_inside` and `read_inside`); the engine's own reads of a
-  run's files and states still follow them. An agent is named only by its run and role, which `ProjectRuns` looks up in
-  the run's `state.json`, so a client can read or type into no other herdr agent; a POST body is read to at most 64 KiB
-  (`MAX_BODY_BYTES`). `POST /run` runs a command a client chose only within `run`'s flags: the program is serve's own,
-  each flag's value is joined to its flag and the task comes after `--`, so no value is taken for another flag, and the
-  words are the process's arguments, never passed through a shell.
+  `state.json` is refused so is no run: `/runs` and the stream's `record` events leave it out, as a run without a
+  `state.json`, `POST /close` and `POST /forget` neither list nor act on it (`RunScope::Inside`), and `/agent` answers
+  404. A run whose `state.json` names a run other than its directory's name is that directory's run, unreadable
+  (`SavedRun::read`), as the CLI lists it, so nothing acts on the run it names. The links are resolved on the
+  project's host, over SSH too (`Host::run_states_inside`, `run_state_inside`, `run_files_inside` and
+  `read_inside`); the engine's own reads of a run's files and states still follow them. An agent is named only by its
+  run and role, which `ProjectRuns` looks up in the run's `state.json`, so a client can read or type into no other
+  herdr agent; a POST body is read to at most 64 KiB (`MAX_BODY_BYTES`). `POST /run` runs a command a client chose
+  only within `run`'s flags: the program is serve's own, each flag's value is joined to its flag and the task comes
+  after `--`, so no value is taken for another flag, and the words are the process's arguments, never passed through
+  a shell.
 - **Streams.** An event stream to an HTTP/1.1 client is chunked, so that it ends with its last chunk at a stop; to
   an HTTP/1.0 client it ends with the connection. The malformed requests tiny_http answers abruptly or
   silently are `TODO.md`'s Open issue "serve answers some malformed requests abruptly or silently".

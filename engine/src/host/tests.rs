@@ -492,7 +492,13 @@ fn bytes_that_are_not_utf_8_in_a_run_s_directory_name_or_state_json_fail_only_th
     let host = ProcessHost::local(&Interrupt::new());
     let mut listed = host.run_states(&d.path()).unwrap();
     listed.sort_by(|a, b| a.shown().run_id.cmp(&b.shown().run_id));
-    assert_eq!((listed[0].shown().run_id.as_str(), listed[0].problem()), ("x", None));
+    // The directory, named with its bytes replaced, is not run x's, which state.json names.
+    let (r, x) = (runs.display(), "x\u{fffd}");
+    let odd = format!(
+        "{r}/{x}/state.json names run x, not {x}, its directory's; name the directory x again if it was renamed, or \
+         remove {r}/{x} if it is a copy"
+    );
+    assert_eq!((listed[0].shown().run_id.as_str(), listed[0].problem()), (x, Some(odd.as_str())));
     let y = format!("{}/y/state.json is not UTF-8 text; fix it, or remove {}/y", runs.display(), runs.display());
     assert_eq!((listed[1].shown().run_id.as_str(), listed[1].problem()), ("y", Some(y.as_str())));
     assert_eq!(listed.len(), 2);
@@ -995,16 +1001,15 @@ fn what_leads_out_of_a_run_directory_is_neither_listed_nor_read_over_ssh() {
         (RunFileText::Missing, RunFileText::Missing, RunFileText::Missing)
     );
     // A run's state.json is read only from a run directory below the runs directory, and only when it stays in its
-    // run directory and names the run its directory is named for: alias is r's again, and m's names away, a link out,
-    // which close and forget, acting on the run a state.json names, would reach through it.
+    // run directory: alias is r's again, so left out. m's names away, a link out, yet a run is the one its directory
+    // is named for (SavedRun::read): m, unreadable, so close and forget act on m and never reach through away.
     put(&format!("{runs}/r/state.json"), "{\"run_id\": \"r\"}");
     put(&d.join("state.json"), "{\"run_id\": \"away\"}");
     std::fs::create_dir_all(format!("{runs}/s")).unwrap();
     link(&d.join("state.json"), &format!("{runs}/s/state.json"));
     std::fs::create_dir_all(format!("{runs}/m")).unwrap();
     put(&format!("{runs}/m/state.json"), "{\"run_id\": \"away\"}");
-    // An unreadable state.json names no run, so it is the run its directory is named for (SavedRun::read): u's is
-    // kept, but not under ualias, a link to u, nor t's, a link out.
+    // So is u, whose state.json names no run; but not under ualias, a link to u, nor t's, a link out.
     put(&format!("{runs}/u/state.json"), "not json");
     link("u", &format!("{runs}/ualias"));
     put(&d.join("t.json"), "not json");
@@ -1012,11 +1017,12 @@ fn what_leads_out_of_a_run_directory_is_neither_listed_nor_read_over_ssh() {
     link(&d.join("t.json"), &format!("{runs}/t/state.json"));
     let states = ssh.host.run_states_inside(&d.join("proj")).unwrap();
     let ids: Vec<&str> = states.iter().map(|s| s.shown().run_id.as_str()).collect();
-    assert_eq!(ids, ["r", "u"]);
+    assert_eq!(ids, ["m", "r", "u"]);
+    assert!(states[0].problem().is_some_and(|p| p.contains("names run away, not m")), "{:?}", states[0].problem());
     let state = |run: &str| ssh.host.run_state_inside(&d.join("proj"), run).unwrap().map(|s| s.shown().run_id.clone());
     assert_eq!(
         ["r", "alias", "s", "m", "away", "nosuch", "u", "ualias", "t"].map(state),
-        [Some("r".to_string()), None, None, None, None, None, Some("u".to_string()), None, None]
+        [Some("r".to_string()), None, None, Some("m".to_string()), None, None, Some("u".to_string()), None, None]
     );
     // Each listing and each read is one command over ssh.
     assert_eq!(ssh.calls().len(), 4 + 9 + 1 + 9);

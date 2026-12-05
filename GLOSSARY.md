@@ -13,7 +13,8 @@ _Avoid_: agent kind, kind (outside herdr's flag and those saved keys)
 
 **Saved run**:
 A run's `state.json` as read back: its age, and either its `RunState` or why it cannot be read (not JSON naming a run,
-or of a format this engine does not read).
+naming another run than its directory's, as a copied run directory's does, or of a format this engine does not read).
+A saved run is always the run its directory is named for.
 _Avoid_: run state (for the file read back), raw state
 
 **Sweep**:

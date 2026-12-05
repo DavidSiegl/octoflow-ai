@@ -71,7 +71,7 @@ pub(super) fn state<H: Host + ?Sized>(
 /// Host::run_states_inside, on host.
 pub(super) fn states_inside<H: Host + ?Sized>(host: &H, cwd: &str) -> Result<Vec<SavedRun>, OrchestratorError> {
     let script = run_states_inside_script("*");
-    parsed_inside_run_states(cwd, &run_states_output(host, &["sh", "-c", &script, "_", cwd])?)
+    parsed_run_states(cwd, RUNS_DIR, &run_states_output(host, &["sh", "-c", &script, "_", cwd])?)
 }
 
 /// Host::run_state_inside, on host.
@@ -82,7 +82,7 @@ pub(super) fn state_inside<H: Host + ?Sized>(
 ) -> Result<Option<SavedRun>, OrchestratorError> {
     let script = run_states_inside_script("\"$2\"");
     let out = run_states_output(host, &["sh", "-c", &script, "_", cwd, run_id])?;
-    Ok(parsed_inside_run_states(cwd, &out)?.into_iter().next())
+    Ok(parsed_run_states(cwd, RUNS_DIR, &out)?.into_iter().next())
 }
 
 /// Host::run_metrics, on host.
@@ -234,8 +234,8 @@ impl RunScope {
 /// runs, but only of those Host::run_states_inside keeps.
 fn run_states_inside_script(runs: &str) -> String {
     // Without a runs directory there are no runs; f becomes the resolved path, which is what is stat'ed and read. A
-    // run directory counts only under its own name, not under a link's: an unreadable state.json names no run, so its
-    // run is the one its directory is named for (SavedRun::read), and a link to it would list it twice.
+    // run directory counts only under its own name, not under a link's: a run is the one its directory is named for
+    // (SavedRun::read), so a link to it would list it twice, once as a run naming another.
     format!(
         "{BELOW}now=$(date +%s) || exit 1; runs=$(cd -P -- \"$1/{RUNS_DIR}\" 2>/dev/null && pwd -P) || exit 0; {}",
         run_states_loop(
@@ -265,27 +265,11 @@ fn run_states_loop(runs_dir: &str, runs: &str, keep: &str) -> String {
     )
 }
 
-/// The runs run_states_loop printed as out, under the project at cwd's runs_dir, as run_states gives them; a run
-/// directory's name that is not UTF-8 has each such byte replaced, as it only names the run. Errors: an entry not of
-/// run_states_loop's shape, its age not a number or no run directory's name in it.
+/// The runs run_states_loop printed as out, under the project at cwd's runs_dir, as run_states gives them, each the
+/// run its directory is named for (SavedRun::read); a run directory's name that is not UTF-8 has each such byte
+/// replaced, as it only names the run. Errors: an entry not of run_states_loop's shape, its age not a number or no run
+/// directory's name in it.
 pub(super) fn parsed_run_states(cwd: &str, runs_dir: &str, out: &[u8]) -> Result<Vec<SavedRun>, OrchestratorError> {
-    Ok(parsed_named_run_states(cwd, runs_dir, out)?.into_iter().map(|(_, run)| run).collect())
-}
-
-/// As parsed_run_states, under the project at cwd's runs directory, but only the runs whose state.json names the run
-/// its directory is named for, as Host::run_states_inside keeps them. An unreadable run whose state.json names no run
-/// is named for its directory (SavedRun::read), so it is kept.
-fn parsed_inside_run_states(cwd: &str, out: &[u8]) -> Result<Vec<SavedRun>, OrchestratorError> {
-    let runs = parsed_named_run_states(cwd, RUNS_DIR, out)?;
-    Ok(runs.into_iter().filter(|(dir, run)| run.shown().run_id == *dir).map(|(_, run)| run).collect())
-}
-
-/// The runs parsed_run_states reads from out, each with the name of the directory it was read from.
-fn parsed_named_run_states(
-    cwd: &str,
-    runs_dir: &str,
-    out: &[u8],
-) -> Result<Vec<(String, SavedRun)>, OrchestratorError> {
     let mut runs = vec![];
     for entry in out.split(|&b| b == 0) {
         if entry.iter().all(u8::is_ascii_whitespace) {
@@ -307,7 +291,7 @@ fn parsed_named_run_states(
         let dir = String::from_utf8_lossy(dir).into_owned();
         let run = SavedRun::read(age.max(0).unsigned_abs(), &format!("{cwd}/{runs_dir}/{dir}"), text)
             .lacking_ending_file(lacks);
-        runs.push((dir, run));
+        runs.push(run);
     }
     Ok(runs)
 }
