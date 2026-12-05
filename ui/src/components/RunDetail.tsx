@@ -70,7 +70,7 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
         <p className="task">{record.task}</p>
         <Status entry={entry} />
         {record.waiting?.reason === "blocked" && <p className="blocked">{blockedLine(record.waiting.detail)}</p>}
-        {record.backend === "acp" && record.health === "running" && <StopButton api={api} project={project} run={record.id} />}
+        {record.backend === "acp" && record.condition === "running" && <StopButton api={api} project={project} run={record.id} />}
         {record.resumable && record.backend === "acp" && <ResumeButton api={api} project={project} record={record} />}
         {record.pr && (
           <p>
@@ -90,7 +90,7 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
       <Tabs
         tabs={[
           { key: "files", label: `Handoff files · ${handoffs.length}` },
-          { key: "agents", label: `Agents · ${record.agents?.length ?? 0}` },
+          { key: "agents", label: `Agents · ${record.agents.length}` },
         ]}
         chosen={view.tab}
         onChoose={(tab) => onView({ ...view, tab })}
