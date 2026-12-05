@@ -688,7 +688,7 @@ impl Outside {
 /// libraries. Errors, as a line for the window to show: Outside::target's, among them that a license file's directory,
 /// the app's resources, cannot be told; or run_opener's.
 #[tauri::command(async)]
-fn open_outside(app: tauri::AppHandle, target: Outside) -> Result<(), String> {
+fn open_outside<R: tauri::Runtime>(app: tauri::AppHandle<R>, target: Outside) -> Result<(), String> {
     let resources = || app.path().resource_dir().map_err(|e| format!("cannot tell where the app's resources are: {e}"));
     run_opener(Path::new(OPENER), &target.target(resources)?, &UserShell::current())
 }
@@ -730,14 +730,21 @@ fn run_opener(opener: &Path, target: &OsStr, shell: &UserShell) -> Result<(), St
     Ok(())
 }
 
-/// Run the app until its window closes, then stop the sidecar. The window never navigates to another origin than the
-/// app's (`in_app`), whatever link the page follows; a page of the app's own origin is let through.
-pub fn run() {
-    let stay_in_app = tauri::plugin::Builder::<tauri::Wry>::new("stay-in-app")
+/// The navigation guard: it lets a webview navigate only to its app's own pages (`in_app`), at the origin the app's
+/// configuration gives it (`webview_origin`), and refuses every other origin, whatever link the page follows.
+fn stay_in_app<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::<R>::new("stay-in-app")
         .on_navigation(|webview, url| in_app(url, &webview_origin(webview.config())))
-        .build();
-    tauri::Builder::default()
-        .plugin(stay_in_app)
+        .build()
+}
+
+/// The app on builder's runtime, built and not yet run: under the capability of capabilities/default.json, kept to
+/// the app's origin (`stay_in_app`), with the plugins and commands its page calls. Only once it runs does it open the
+/// window tauri.conf.json describes and start the sidecar (`Sidecar::of_app`). builder is `tauri::Builder::default()`
+/// for the app itself, and Tauri's mock runtime's for the tests. Errors as `tauri::Builder::build` does.
+fn app<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Result<tauri::App<R>> {
+    builder
+        .plugin(stay_in_app())
         // Its init script also makes window.alert and window.confirm calls of its message command, which the
         // capability does not grant, and confirm a Promise: ui/eslint.config.js refuses them (no-alert).
         .plugin(tauri_plugin_dialog::init())
@@ -749,12 +756,15 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![server, open_outside])
         .build(tauri::generate_context!())
-        .expect("error while building the app")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
-                app.state::<Sidecar>().stop();
-            }
-        });
+}
+
+/// Run the app until its window closes, then stop the sidecar.
+pub fn run() {
+    app(tauri::Builder::default()).expect("error while building the app").run(|app, event| {
+        if let RunEvent::Exit = event {
+            app.state::<Sidecar>().stop();
+        }
+    });
 }
 
 #[cfg(test)]

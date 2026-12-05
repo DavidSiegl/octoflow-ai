@@ -140,13 +140,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   took it as the overview showed. While the server reports a problem with the project, New run… is disabled and takes
   no focus, so closing the detail of a run the overview does not list (a closed one, with closed runs hidden) leaves
   it on body. What would close it: fall back to the first enabled control of the overview.
-- **Nothing tests that the shell's navigation guard and folder dialog are wired in.** Review 356 (F5): only the
-  pure `in_app` (`ui/src-tauri/src/lib.rs`) is tested; were `.plugin(stay_in_app)` dropped from `run`, or the origin
-  taken from the wrong config, every test would still pass, and the dev-url branch of `webview_origin` is untested
-  too. Review 358 (F3): likewise `.plugin(tauri_plugin_dialog::init())` and the command name OpenProjectDialog invokes,
-  `plugin:dialog|open`, which its tests mock; the by-hand check in the packaged app was not run. What would close it:
-  a test that builds the app with Tauri's mock runtime (`tauri::test`), asks its webview to navigate to another
-  origin, and invokes `plugin:dialog|open` through its IPC to see that the command is known and allowed.
 - **A sidecar that writes more than a pipe's worth to standard error before its first line is refused.** `spawn`
   (`ui/src-tauri/src/lib.rs`) reads the sidecar's standard error only after its first line, or after killing it, so a
   serve that writes more than the pipe holds (64 KiB on Linux) first blocks until `SIDECAR_START` passes, and the app
