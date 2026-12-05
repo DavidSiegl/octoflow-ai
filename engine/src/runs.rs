@@ -1,6 +1,7 @@
-//! Whether a run is driven by a live orchestrator, as its state.json tells (RunState::health, judged from ThisMachine):
-//! what `list` shows of each run, what keeps two runs from sharing one checkout (Workflow's check_alone), and what
-//! keeps the commands that act on a run off one that is driven.
+//! Where a saved run stands, as its state.json tells, judged from ThisMachine: whether a live orchestrator drives it
+//! (RunState::health), which keeps two runs from sharing one checkout (Workflow's check_alone) and prune off a driven
+//! run's branch; and its one case among unreadable, closed, running, stale, failed and finished (SavedRun::condition),
+//! which every command that acts on a run, and what `list` shows of it, decides and words on.
 
 use crate::constants::{HEARTBEAT_SECONDS, STALE_SECONDS};
 use crate::state::{RunState, SavedRun};
@@ -34,6 +35,45 @@ impl Health {
     pub fn why(&self) -> &str {
         match self {
             Health::Running(why) | Health::Stale(why) => why,
+        }
+    }
+}
+
+/// Where a saved run stands, as one case (GLOSSARY.md's Run condition), each case taking precedence over those after
+/// it: Unreadable, Closed, Running, Stale, Failed, Finished. So a closed run is Closed though its heartbeat is fresh
+/// from close's own write, and a done run with an error saved, which no orchestrator writes, is Finished. Whether a
+/// running run waits on the human (blocked, an interview, an agent's ask) refines Running and is not a case; what a
+/// command may do with each case is the command's (crate::cli::refuse_app_run, --acp, --force).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Condition {
+    /// Its state.json cannot be read (SavedRun::problem): the problem, and the health of the run as far as its state
+    /// reads, as another release may still drive it.
+    Unreadable { problem: String, health: Option<Health> },
+    /// It was closed: what close recorded then (RunState::closed_line).
+    Closed(String),
+    /// Its orchestrator still drives it, as far as its heartbeat tells (Health::Running): why, and whether it is done,
+    /// so that only its ending is left (Workflow::end_done_run).
+    Running { why: String, ending: bool },
+    /// Its orchestrator died, or its machine was lost, before it released the run (Health::Stale): why, and whether it
+    /// is done, its ending cut short.
+    Stale { why: String, ending: bool },
+    /// It is not done, and its orchestrator released it with this error (RunState::error).
+    Failed(String),
+    /// It is done and released; ending_left is true when its directory lacked a file its ending writes, as far as the
+    /// reader of the run looked (SavedRun::lacks_ending_file), which a resume writes again.
+    Finished { ending_left: bool },
+}
+
+impl Condition {
+    /// The case's name, as the run record shows it: "unreadable", "closed", RUNNING, STALE, "failed" or "finished".
+    pub fn name(&self) -> &'static str {
+        match self {
+            Condition::Unreadable { .. } => "unreadable",
+            Condition::Closed(_) => "closed",
+            Condition::Running { .. } => RUNNING,
+            Condition::Stale { .. } => STALE,
+            Condition::Failed(_) => "failed",
+            Condition::Finished { .. } => "finished",
         }
     }
 }
@@ -106,6 +146,26 @@ impl SavedRun {
             return None;
         }
         self.shown().health(self.age(), machine)
+    }
+
+    /// Where the run stands, its health judged from machine (SavedRun::health): Condition's case, by its precedence.
+    pub fn condition(&self, machine: ThisMachine) -> Condition {
+        let health = self.health(machine);
+        let s = self.shown();
+        if let Some(problem) = self.problem() {
+            return Condition::Unreadable { problem: problem.to_string(), health };
+        }
+        if let Some(closed) = s.closed_line() {
+            return Condition::Closed(closed.to_string());
+        }
+        let ending = s.done();
+        match health {
+            Some(Health::Running(why)) => Condition::Running { why, ending },
+            Some(Health::Stale(why)) => Condition::Stale { why, ending },
+            // RunState::health judges every run that is neither done nor failed.
+            None if !ending => Condition::Failed(s.error.clone().unwrap_or_default()),
+            None => Condition::Finished { ending_left: self.lacks_ending_file() },
+        }
     }
 }
 

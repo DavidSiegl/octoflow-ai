@@ -239,7 +239,7 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
  * not render every tab again. */
 function sameAsks(before: Ask[], after: Ask[]): boolean {
   const told = (asks: Ask[]) =>
-    asks.map(({ id, record }) => `${id} ${record.role ?? ""} ${(record.agents ?? []).map((a) => a.role).join(",")}`).join("\n");
+    asks.map(({ id, record }) => `${id} ${record.role ?? ""} ${record.agents.map((a) => a.role).join(",")}`).join("\n");
   return told(before) === told(after);
 }
 

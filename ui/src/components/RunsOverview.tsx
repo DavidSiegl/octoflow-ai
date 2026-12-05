@@ -1,7 +1,6 @@
-import type { RunRecord } from "../api";
 import { useNow } from "../hooks";
 import type { RunEntry, RunGroup, RunGroupName } from "../runs";
-import { blockedLine, formatAge, heartbeatAge, needsYou, outcome, outcomeLine, prLabel, runGroups } from "../runs";
+import { blockedLine, formatAge, heartbeatAge, outcome, outcomeLine, prLabel, runGroups, runLook } from "../runs";
 import { OutsideLink } from "./OutsideLink";
 import { StepProgress } from "./StepProgress";
 
@@ -113,7 +112,7 @@ function RunRow({ entry, now, onSelect, current }: RunRowProps) {
         aria-current={current ? "true" : undefined}
       >
         <span className="run-head">
-          <span className={`dot ${dotState(record)}`} aria-hidden="true" />
+          <span className={`dot ${runLook(record).dot}`} aria-hidden="true" />
           <span className="key">{record.key}</span>
           <span className="age">{formatAge(age)}</span>
         </span>
@@ -135,19 +134,4 @@ function RunRow({ entry, now, onSelect, current }: RunRowProps) {
       )}
     </li>
   );
-}
-
-/** The class of a run's dot: failed; waiting, on the user or gone stale; running; or finished, as a closed run's dot
- * always is. */
-function dotState(record: RunRecord): "failed" | "waiting" | "running" | "finished" {
-  if (record.closed) {
-    return "finished";
-  }
-  if (record.error) {
-    return "failed";
-  }
-  if (needsYou(record)) {
-    return "waiting";
-  }
-  return record.health === "running" ? "running" : "finished";
 }

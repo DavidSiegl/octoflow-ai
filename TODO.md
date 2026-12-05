@@ -52,13 +52,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   NeedsYouDialog's `drafts` (`ui/src/components/NeedsYouDialog.tsx`), kept across Later while the ask stands, nor a
   run's Conversation message box (`message` in `ui/src/components/Conversation.tsx`) is guarded: closing the window
   drops the text without asking, on purpose.
-- **The app words a finished run's verdict by a copy of the engine's rule.** `finishedVerdict` (`ui/src/runs.ts`)
-  repeats `outcome_verdict` (`engine/src/cli/listing.rs`): a non-APPROVE verdict from a run judged by several steps
-  names the last step. A change to one passes every test of the other. Left when the run record became typed
-  (`RunRecord`): a worded verdict in the record would not retire the copy while the app still reads servers that
-  do not send it. What would close it: a record key with the worded verdict, and the app using it once every server
-  it supports sends it. Kept by choice (the user's ruling, 2026-11-27, todo-tickets): not worth it while the two rules
-  rarely change.
 - **The desktop app as the terminal client too: what was decided against.** The app, started with arguments, is the CLI
   (`cli` in `ui/src-tauri/src/lib.rs`), and the plain CLI binaries stay released: 13 MB against the AppImage's 120 MB of
   WebKit, and they start without FUSE on headless machines and in CI. Decided against
@@ -342,3 +335,17 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   paths put back by `restore_tree`, the more so on a loaded machine. Found by GitHub #684, whose test was shrunk
   instead. What would close it: writing the kept paths from a temporary index of ref (`read-tree`, then
   `checkout-index --stdin`), which looks each path up once, or a timeout that scales with the paths.
+- **A stale run's wait repeats its condition.** `run_record` (`engine/src/cli/listing.rs`) gives a resumable stale
+  run `waiting: {reason: "stale", detail: <resume command>}` (`WaitReason::Stale`), which says no more than its
+  stale condition (`Condition::Stale`, `engine/src/runs.rs`) and `resume_command` together. Kept (run-condition spec,
+  2026-12-03): removing it changes what a `list --json` key means. What would close it: dropping `WaitReason::Stale`
+  with `RUN_RECORD_VERSION` raised, once the record carries the condition and the app reads it.
+- **A run closed a moment ago still reads as running to the commands that ask only whether a run is driven.** close
+  writes `closed` into state.json (`Plan::close`, `engine/src/cli/close.rs`), so the closed run's heartbeat
+  reads as fresh and `RunState::health` says Running for at least `HEARTBEAT_SECONDS`, and up to `STALE_SECONDS`
+  for a run whose orchestrator is on another host or none. `Condition` puts Closed first, but
+  `Workflow::check_alone` (`engine/src/workflow.rs`), `prune::is_prune_candidate` (`engine/src/cli/prune.rs`) and
+  close's own `stop_running`/`await_release` still ask `health`: a new run in the same checkout is refused, and prune
+  skips the run's branch, until the beat goes late. Found by reading (run-condition 01, 2026-12-03), not reproduced.
+  What would close it: those callers asking whether the condition is Running (or an unreadable run's health), with a
+  test of a run closed while stale.

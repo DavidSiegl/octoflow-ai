@@ -59,6 +59,7 @@ function record(): RunRecord {
     backend: "acp",
     health: "running",
     health_reason: null,
+    condition: "running",
     heartbeat_age: 1,
     waiting: null,
     verdict: null,
@@ -165,7 +166,7 @@ describe("the run detail", () => {
       fileText: async () => "",
       agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
     } as unknown as Api;
-    const failed = { ...record(), health: null, error: "uncommitted changes:\n M a.rs\n M b.rs" };
+    const failed: RunRecord = { ...record(), health: null, condition: "failed", error: "uncommitted changes:\n M a.rs\n M b.rs" };
     const shown = (r: RunRecord) =>
       render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: r, receivedAt: NOW, files: [] }} onClose={() => {}} />);
 
@@ -242,8 +243,8 @@ describe("the run detail", () => {
       };
       expect(shown(record())).toBe(true);
       expect(shown({ ...record(), backend: "herdr" })).toBe(false);
-      expect(shown({ ...record(), health: "stale", resumable: true })).toBe(false);
-      expect(shown({ ...record(), health: null, phase: "done", verdict: "APPROVE" })).toBe(false);
+      expect(shown({ ...record(), health: "stale", condition: "stale", resumable: true })).toBe(false);
+      expect(shown({ ...record(), health: null, condition: "finished", phase: "done", verdict: "APPROVE" })).toBe(false);
     });
 
     it("stops the run alone, saying Stopping… until the server answers", async () => {
