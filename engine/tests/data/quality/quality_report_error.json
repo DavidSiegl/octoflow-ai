@@ -113,6 +113,120 @@
         "c6/Cargo.toml"
       ],
       "text": "The change edits `c0/Cargo.toml`, `c1/Cargo.toml`, `c2/Cargo.toml`, `c3/Cargo.toml`, `c4/Cargo.toml` and 2 more, which clippy takes its rules or its toolchain from; it judged the change by the edited ones."
+    },
+    {
+      "files": [
+        "uv.lock"
+      ],
+      "text": "The change to `uv.lock` adds `p00` 1.0, removes `p01` 1.0, moves `p02` from 1.0 to 1.1 and 2.0, adds `p03` 1.0, removes `p04` 1.0, moves `p05` from 1.0 to 1.1 and 2.0, adds `p06` 1.0, removes `p07` 1.0, moves `p08` from 1.0 to 1.1 and 2.0, adds `p09` 1.0 and 2 more.",
+      "packages": [
+        {
+          "name": "p00",
+          "base": [],
+          "head": [
+            "1.0"
+          ]
+        },
+        {
+          "name": "p01",
+          "base": [
+            "1.0"
+          ],
+          "head": []
+        },
+        {
+          "name": "p02",
+          "base": [
+            "1.0"
+          ],
+          "head": [
+            "1.1",
+            "2.0"
+          ]
+        },
+        {
+          "name": "p03",
+          "base": [],
+          "head": [
+            "1.0"
+          ]
+        },
+        {
+          "name": "p04",
+          "base": [
+            "1.0"
+          ],
+          "head": []
+        },
+        {
+          "name": "p05",
+          "base": [
+            "1.0"
+          ],
+          "head": [
+            "1.1",
+            "2.0"
+          ]
+        },
+        {
+          "name": "p06",
+          "base": [],
+          "head": [
+            "1.0"
+          ]
+        },
+        {
+          "name": "p07",
+          "base": [
+            "1.0"
+          ],
+          "head": []
+        },
+        {
+          "name": "p08",
+          "base": [
+            "1.0"
+          ],
+          "head": [
+            "1.1",
+            "2.0"
+          ]
+        },
+        {
+          "name": "p09",
+          "base": [],
+          "head": [
+            "1.0"
+          ]
+        },
+        {
+          "name": "p10",
+          "base": [
+            "1.0"
+          ],
+          "head": []
+        },
+        {
+          "name": "p11",
+          "base": [
+            "1.0"
+          ],
+          "head": [
+            "1.1",
+            "2.0"
+          ]
+        }
+      ]
+    },
+    {
+      "files": [
+        "Cargo.lock"
+      ],
+      "text": "The change edits `Cargo.lock`, whose packages could not be listed: it does not parse: expected `]`."
     }
-  ]
+  ],
+  "timings": {
+    "seconds": 0.0,
+    "steps": []
+  }
 }

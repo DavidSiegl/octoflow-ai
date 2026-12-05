@@ -55,5 +55,9 @@
       ],
       "text": "The change edits `pyproject.toml`. The gate took its rules from `main`'s `pyproject.toml`, so the edit did not change how the change was judged."
     }
-  ]
+  ],
+  "timings": {
+    "seconds": 0.0,
+    "steps": []
+  }
 }

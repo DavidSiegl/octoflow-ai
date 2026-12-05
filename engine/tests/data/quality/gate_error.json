@@ -71,5 +71,9 @@
       ],
       "text": "The change edits `uv.lock`, which pins the versions of the linters the gate ran."
     }
-  ]
+  ],
+  "timings": {
+    "seconds": 0.0,
+    "steps": []
+  }
 }
