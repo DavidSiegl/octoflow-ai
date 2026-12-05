@@ -5,8 +5,19 @@
   "base": "<head>",
   "head": "<head>",
   "failed_conditions": [],
-  "findings": [],
-  "findings_total": 0,
+  "findings": [
+    {
+      "path": "f.py",
+      "line": 4,
+      "severity": "warning",
+      "rule": "untested-edit",
+      "check": "untested-edit",
+      "message": "The change adds or edits code here, and adds or edits no test: a behaviour it changes may be untested.",
+      "fails": false,
+      "fingerprint": "3f3f554b87e53618"
+    }
+  ],
+  "findings_total": 1,
   "failing_tests": [],
   "coverage": {
     "lines": 1,
@@ -19,5 +30,9 @@
     ]
   },
   "suppressions": [],
-  "build_config": []
+  "build_config": [],
+  "timings": {
+    "seconds": 0.0,
+    "steps": []
+  }
 }
