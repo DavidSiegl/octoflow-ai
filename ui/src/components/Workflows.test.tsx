@@ -606,6 +606,25 @@ describe("the workflows dialog", () => {
     expect(ask).not.toHaveTextContent("cannot be saved");
   });
 
+  it("keeps the focus on Check again while the check it started runs, the button there but not pressable, and after it fails again", async () => {
+    const edit: FakeEdit = { checkError: "the server did not answer" };
+    const dialog = await openWorkflows(edit);
+    fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Edit…" }));
+    const form = await editor();
+    type(form, "Description", "Changed.");
+    await within(form).findByText("could not check the workflow: the server did not answer");
+    const again = within(form).getByRole("button", { name: "Check again" });
+    act(() => again.focus());
+    fireEvent.click(again);
+    expect(again).toBeInTheDocument();
+    expect(again).toHaveFocus();
+    expect(again).toHaveAttribute("aria-disabled", "true");
+    expect(within(form).getByRole("status")).toHaveTextContent("Checking again…");
+    await within(form).findByText("could not check the workflow: the server did not answer");
+    expect(again).toHaveFocus();
+    expect(again).not.toHaveAttribute("aria-disabled");
+  });
+
   it("offers to save the draft as a new file when its file was removed since it was opened", async () => {
     const workflows = workflowAnswers();
     const edit: FakeEdit = { workflows, save: { status: 410, body: { error: "/cfg/workflows/tdd.toml was removed since it was opened" } } };

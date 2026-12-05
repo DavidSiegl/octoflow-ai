@@ -82,7 +82,7 @@ button {
   cursor: pointer;
 }
 
-button:hover:not(:disabled) {
+button:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--edge);
 }
 
@@ -90,27 +90,30 @@ button:hover:not(:disabled) {
  * or, read-only, Duplicate…, Resume) and of a confirm dialog that saves (Save), and a confirm that destroys or drops
  * something (Delete, Stop all, Clean up, Discard, Reload). Navy-dark text keeps WCAG AA: 5.2:1 on teal, 6.3:1 on
  * coral; the pale text of other buttons would not (2.9:1, 2.4:1). */
-button.primary:not(:disabled) {
+button.primary:not(:disabled, [aria-disabled="true"]) {
   color: var(--navy-dark);
   background: var(--teal);
   border-color: var(--teal);
   font-weight: 600;
 }
 
-button.danger:not(:disabled) {
+button.danger:not(:disabled, [aria-disabled="true"]) {
   color: var(--navy-dark);
   background: var(--coral);
   border-color: var(--coral);
   font-weight: 600;
 }
 
-button.primary:hover:not(:disabled),
-button.danger:hover:not(:disabled) {
+button.primary:hover:not(:disabled, [aria-disabled="true"]),
+button.danger:hover:not(:disabled, [aria-disabled="true"]) {
   filter: brightness(1.12);
 }
 
-/* Outline only, whatever the button's kind, and no pointer: a click does nothing. */
-button:disabled {
+/* Outline only, whatever the button's kind, and no pointer: a click does nothing. aria-disabled is for a button that
+ * keeps the focus while it does nothing (WorkflowEditor's Check again); the rules above that light a button up, on
+ * hover or by kind, leave out both. */
+button:disabled,
+button[aria-disabled="true"] {
   color: var(--text-muted);
   background: transparent;
   cursor: default;
