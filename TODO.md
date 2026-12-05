@@ -46,6 +46,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
   the window then closes over unsaved work and runs running without asking. What would close it: a notice in the
   window that closing is not guarded, from the same catch.
+- **Three more failures after a press are silent markup, not a Failure.** Review 451 (round 1, outside todo/128's
+  list): OutsideLink's "Could not open it" (`ui/src/components/OutsideLink.tsx`, a `<span className="problem">`) and a
+  sweep's error in CleanUpDialog and ForgetDialog (`SweepList`, a `<p className="problem">`) are not said by a screen
+  reader. What would close it: make each a `Failure` (OutsideLink's sits inline in a row, so it needs a place outside
+  the `<span>`), with a test that finds it by role.
 - **A message typed to an agent is not guarded when the app closes.** Decided against (the user's ruling,
   2026-12-02, GitHub #807, `.scratch/gui-review-2/issues/19`): registering it with `useUnsaved` (`ui/src/unsaved.ts`)
   as RunForm's task and WorkflowEditor's changes are, so that CloseGuard asks before dropping it. Neither

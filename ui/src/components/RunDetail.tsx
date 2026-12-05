@@ -4,6 +4,7 @@ import { focusOnShow, useNow } from "../hooks";
 import type { RunEntry } from "../runs";
 import { blockedLine, formatFileTime, heartbeatAge, isOrchestratorFile, outcome, prLabel, roundAndRole } from "../runs";
 import { AgentPanes } from "./AgentPanes";
+import { Failure } from "./Failure";
 import { OutsideLink } from "./OutsideLink";
 import { RunFileView } from "./RunFileView";
 import { RunMap } from "./RunMap";
@@ -143,7 +144,7 @@ function Status({ entry }: { entry: RunEntry }) {
 /** Stop, for a desktop app's run that is running: one click stops run as Stop all does (Api.stopRun), with no
  * question, since Resume continues it. The run's next record, from the event stream, shows it interrupted, and Resume
  * takes Stop's place. While the request is under way, which can take a minute, Stop cannot be clicked again; a stop
- * that failed says why beside it, and can be tried again. RunDetail is keyed by its run, so an answer never lands on
+ * that failed says why below it, and can be tried again. RunDetail is keyed by its run, so an answer never lands on
  * another run's Stop. */
 function StopButton({ api, project, run }: { api: Api; project: Project; run: string }) {
   const [stopping, setStopping] = useState(false);
@@ -163,12 +164,14 @@ function StopButton({ api, project, run }: { api: Api; project: Project; run: st
     );
   };
   return (
-    <p className="stop">
-      <button type="button" onClick={stop} disabled={stopping}>
-        {stopping ? "Stopping…" : "Stop"}
-      </button>
-      {problem && <span className="problem"> {problem}</span>}
-    </p>
+    <>
+      <p className="stop">
+        <button type="button" onClick={stop} disabled={stopping}>
+          {stopping ? "Stopping…" : "Stop"}
+        </button>
+      </p>
+      {problem && <Failure>{problem}</Failure>}
+    </>
   );
 }
 
@@ -203,23 +206,25 @@ function ResumeButton({ api, project, record }: { api: Api; project: Project; re
     );
   };
   return (
-    <p className="resume">
-      <button type="button" className="primary" onClick={resume} disabled={resuming}>
-        {resuming ? "Resuming…" : "Resume"}
-      </button>
-      {resuming && unlisted && (
-        <>
-          <span className="note">
-            {" "}
-            The resume has started, but the run does not show it yet. If it never does, its log,{" "}
-            <code>.octoflow-ai/runs/{record.id}/run.log</code> in the project, shows why.
-          </span>{" "}
-          <button type="button" onClick={() => setClickedOn(null)}>
-            Stop waiting
-          </button>
-        </>
-      )}
-      {problem && <span className="problem"> {problem}</span>}
-    </p>
+    <>
+      <p className="resume">
+        <button type="button" className="primary" onClick={resume} disabled={resuming}>
+          {resuming ? "Resuming…" : "Resume"}
+        </button>
+        {resuming && unlisted && (
+          <>
+            <span className="note">
+              {" "}
+              The resume has started, but the run does not show it yet. If it never does, its log,{" "}
+              <code>.octoflow-ai/runs/{record.id}/run.log</code> in the project, shows why.
+            </span>{" "}
+            <button type="button" onClick={() => setClickedOn(null)}>
+              Stop waiting
+            </button>
+          </>
+        )}
+      </p>
+      {problem && <Failure>{problem}</Failure>}
+    </>
   );
 }

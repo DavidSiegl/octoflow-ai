@@ -1032,7 +1032,7 @@ describe("resuming a run", () => {
   it("says why a resume failed", async () => {
     await openResumable({ status: 422, body: { error: "the resume of run x exited before it took the run up", run: DONE } });
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
-    expect(await screen.findByText("the resume of run x exited before it took the run up")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("the resume of run x exited before it took the run up");
     expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled();
   });
 
@@ -1183,12 +1183,14 @@ describe("the agents", () => {
     expect(send).toBeDisabled();
 
     await act(async () => answers[0]?.(new Response(JSON.stringify({ error: "herdr: no such pane" }), { status: 502 })));
-    expect(await within(agents).findByText("herdr: no such pane")).toBeInTheDocument();
+    expect(await within(agents).findByRole("alert")).toHaveTextContent("herdr: no such pane");
     expect(box).toHaveValue("per client");
     expect(send).toBeEnabled();
 
     fireEvent.submit(box);
     expect(posts()).toHaveLength(2);
+    // Gone while the send is tried again, so that a second failure is said and takes the focus anew.
+    expect(within(agents).queryByRole("alert")).toBeNull();
     await act(async () => answers[1]?.(new Response(JSON.stringify({ run: "r", role: "build" }), { status: 200 })));
     await waitFor(() => expect(box).toHaveValue(""));
   });
@@ -1542,7 +1544,7 @@ describe("the setup dialog", () => {
     setup.adapters = withClaude(CLAUDE_MISSING, { error: "node-v22.23.4-linux-x64.tar.gz: sha256 does not match SHASUMS256.txt" }).adapters;
     fireEvent.click(await within(dialog).findByRole("button", { name: INSTALL }));
     const section = await within(dialog).findByRole("region", { name: "claude's ACP adapter" });
-    expect(await within(section).findByText(/sha256 does not match/, {}, POLLED)).toBeInTheDocument();
+    expect(await within(section).findByRole("alert", {}, POLLED)).toHaveTextContent(/sha256 does not match/);
     fireEvent.click(within(dialog).getByRole("button", { name: INSTALL }));
     await waitFor(() => expect(setup.installed).toEqual(["claude", "claude"]));
   });
