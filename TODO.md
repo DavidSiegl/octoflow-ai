@@ -78,13 +78,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   dark-named GTK theme (`gtk-theme-name=Adwaita-dark`) "Always light" leaves the title bar dark, as prefer-dark false
   does not switch the theme's name. What would close it: `draw_theme` reading the system's scheme (the portal's
   color-scheme) and setting it, rather than nothing.
-- **In the AppImage a fixed theme does not reach the title bar.** Review 461 (F10): tao's Linux theme is GTK's
-  `gtk-application-prefer-dark-theme`, which GTK 3 ignores while `GTK_THEME` is set, and the AppImage's GTK hook sets
-  it to `Adwaita:light` or `Adwaita:dark` by the system's scheme ("Custom themes are broken"), which the window's
-  process keeps (only `Cli::enter` unsets it). The `.deb` has no such hook. What would close it: unset the hook's
-  `GTK_THEME` in the window's process before GTK starts, unless the user chose one with `APPIMAGE_GTK_THEME`, and pin
-  `gtk-theme-name` to Adwaita through the `gtk` crate (a new direct dependency of the shell) so the bundle still
-  draws in the theme the hook chose; then check the AppImage by hand.
 - **A fixed theme can paint in the system's for a frame at start.** Review 375 (F6): `showSavedTheme` runs in
   main.tsx's module script, after the stylesheet's `<link>`, so the web view may paint once in the system's theme
   first. The CSP (`script-src` from `default-src 'self'`) rules out an inline head script. Unverified in the

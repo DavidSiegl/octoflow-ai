@@ -162,6 +162,30 @@ fn only_a_launch_by_the_appimage_s_runtime_has_a_runtime_to_stop_with() {
 }
 
 #[test]
+fn an_appimage_s_window_draws_in_adwaita_in_place_of_the_gtk_hook_s_theme() {
+    for launch in [mounted(), extracted_at_start(), extracted_by_hand()] {
+        assert_eq!(launch.window_gtk_theme(None), Some("Adwaita"), "{launch:?}");
+        // The hook takes an empty APPIMAGE_GTK_THEME for none (`${APPIMAGE_GTK_THEME:-...}`).
+        assert_eq!(launch.window_gtk_theme(Some(OsStr::new(""))), Some("Adwaita"), "{launch:?}");
+    }
+}
+
+#[test]
+fn a_gtk_theme_the_user_chose_for_the_appimage_stands() {
+    for launch in [mounted(), extracted_at_start(), extracted_by_hand()] {
+        assert_eq!(launch.window_gtk_theme(Some(OsStr::new("Adwaita:dark"))), None, "{launch:?}");
+    }
+}
+
+#[test]
+fn outside_an_appimage_the_gtk_theme_is_left_alone() {
+    // The .deb, a dev build; and an $APPIMAGE with no $APPDIR, which the GTK hook always sets, so it never ran.
+    for launch in [Launch::Plain, unbundled()] {
+        assert_eq!(launch.window_gtk_theme(None), None, "{launch:?}");
+    }
+}
+
+#[test]
 fn an_appimage_whose_program_is_on_its_mount_is_mounted() {
     let exe = "/tmp/.mount_Octofl/usr/bin/octoflow-desktop";
     assert_eq!(launch_of(Some(APPIMAGE), Some("/tmp/.mount_Octofl"), exe), mounted());

@@ -106,9 +106,10 @@ impl Bundle {
     }
 }
 
-/// How this process was started, as far as an AppImage goes, read once from its environment (`Launch::of`). The three
+/// How this process was started, as far as an AppImage goes, read once from its environment (`Launch::of`). The four
 /// things an AppImage changes follow from it: the user's shell (`UserShell::of`), the program `serve` starts its runs
-/// by (`Launch::run_program`), and the runtime whose death stops the CLI (`Launch::runtime`).
+/// by (`Launch::run_program`), the runtime whose death stops the CLI (`Launch::runtime`), and the GTK theme the window
+/// draws in (`Launch::window_gtk_theme`).
 #[derive(Debug, PartialEq)]
 enum Launch {
     /// No AppImage's start-up: no `$APPIMAGE`, and no bundle that holds the program and its `AppRun`. As for the .deb,
@@ -207,6 +208,18 @@ impl Launch {
             | Launch::Unbundled { appimage } => Some(Path::new(appimage)),
             Launch::Plain | Launch::ExtractedByHand { .. } => None,
         }
+    }
+
+    /// The GTK theme the window draws in in place of the `GTK_THEME` the AppImage's GTK hook set, which the window's
+    /// process must then unset (`replace_appimage_gtk_theme`): `Adwaita`, under every launch with a bundle, when the user
+    /// chose no theme, chosen being their `APPIMAGE_GTK_THEME` (None or empty for none). GTK 3 ignores the window's
+    /// theme, `gtk-application-prefer-dark-theme`, while `GTK_THEME` is set, and the bundle's GTK draws no theme but
+    /// its own Adwaita ("Custom themes are broken", says the hook). None otherwise, where the environment's theme
+    /// stands: the user's choice, which the hook made `GTK_THEME`, or no hook ran.
+    #[cfg(any(test, target_os = "linux"))]
+    fn window_gtk_theme(&self, chosen: Option<&OsStr>) -> Option<&'static str> {
+        let chose = chosen.is_some_and(|theme| !theme.is_empty());
+        (self.bundle().is_some() && !chose).then_some("Adwaita")
     }
 }
 
@@ -744,9 +757,37 @@ fn run_opener(opener: &Path, target: &OsStr, shell: &UserShell) -> Result<(), St
     Ok(())
 }
 
+/// Under an AppImage whose GTK hook chose the window's theme, unset the hook's `GTK_THEME` and start GTK drawing in
+/// the theme `Launch::window_gtk_theme` names, so the theme the window is given (`draw_theme`) reaches its title bar;
+/// elsewhere, nothing. Call it on the main thread before anything else starts GTK or a thread. Says on standard error
+/// what it cannot do, and runs on: GTK cannot start, which the window then fails on too, or has no settings.
+#[cfg(target_os = "linux")]
+fn replace_appimage_gtk_theme() {
+    use gtk::prelude::GtkSettingsExt;
+    let launch = Launch::current(std::env::current_exe().ok().as_deref(), fuse_mount_root);
+    let Some(theme) = launch.window_gtk_theme(std::env::var_os("APPIMAGE_GTK_THEME").as_deref()) else {
+        return;
+    };
+    std::env::remove_var("GTK_THEME");
+    // Started here, GTK's settings exist before tao's event loop starts it again, which then does nothing
+    // (gtk::init). Set by the app, the theme's name outranks the desktop's, which the bundle cannot draw.
+    if let Err(e) = gtk::init() {
+        eprintln!("octoflow: cannot start GTK to draw the window in {theme}: {e}");
+        return;
+    }
+    match gtk::Settings::default() {
+        Some(settings) => settings.set_gtk_theme_name(Some(theme)),
+        None => eprintln!("octoflow: GTK has no settings to draw the window in {theme}"),
+    }
+}
+
 /// Run the app until its window closes, then stop the sidecar. The window never navigates to another origin than the
-/// app's (`in_app`), whatever link the page follows; a page of the app's own origin is let through.
+/// app's (`in_app`), whatever link the page follows; a page of the app's own origin is let through. Call it on the
+/// main thread before any other thread starts: under an AppImage it changes the process's environment
+/// (`replace_appimage_gtk_theme`).
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    replace_appimage_gtk_theme();
     let stay_in_app = tauri::plugin::Builder::<tauri::Wry>::new("stay-in-app")
         .on_navigation(|webview, url| in_app(url, &webview_origin(webview.config())))
         .build();
