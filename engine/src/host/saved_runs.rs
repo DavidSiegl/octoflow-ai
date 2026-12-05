@@ -253,10 +253,13 @@ fn run_states_inside_script(runs: &str) -> String {
 /// its text, ended by a NUL, which no JSON text holds: what parsed_run_states reads. A state.json a human
 /// pretty-printed reads as well as the engine's one line.
 fn run_states_loop(runs_dir: &str, runs: &str, keep: &str) -> String {
-    // d is taken before keep, which may point f at the file a link resolves to.
+    // d is taken before keep, which may point f at the file a link resolves to. The text is read before the mtime,
+    // so that a save between the two pairs the older text with the newer age, never the newer heartbeat_at with the
+    // older age: serve sends a running run's record again at its next heartbeat_at
+    // (crate::serve::runs::RunWatch::poll), which mends the first, but not the second until the save after.
     format!(
         "for f in \"$1\"/{runs_dir}/{runs}/state.json; do [ -f \"$f\" ] || continue; d=${{f%/*}}; d=${{d##*/}}; \
-         {keep} || continue; {MTIME_OF_F} || {SKIP_F_IF_GONE}; s=$(cat -- \"$f\") || {SKIP_F_IF_GONE}; \
+         {keep} || continue; s=$(cat -- \"$f\") || {SKIP_F_IF_GONE}; {MTIME_OF_F} || {SKIP_F_IF_GONE}; \
          l=0; [ -e \"${{f%/*}}/{SUMMARY_FILE}\" ] && [ -e \"${{f%/*}}/{METRICS_FILE}\" ] || l=1; \
          printf \"%s %s %s/%s\\000\" \"$((now - m))\" \"$l\" \"$d\" \"$s\"; done; true"
     )

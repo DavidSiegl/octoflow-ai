@@ -587,9 +587,11 @@ impl<'p> RunWatch<'p> {
 
     /// The events since the last poll, in order:
     ///
-    /// - record, {"run", "record"}: the run's run_record, for a run that appeared or whose record changed other than
-    ///   in what grows on every read (RunRecord::settled), which the client ages itself from when it got the record;
-    ///   record is null for a run whose state.json is gone, these last, by run id.
+    /// - record, {"run", "record"}: the run's run_record, for a run that appeared, whose record changed other than
+    ///   in what grows on every read (RunRecord::settled), or that is running and whose orchestrator saved its
+    ///   state.json again (heartbeat_at, saved at least every constants::HEARTBEAT_SECONDS), as the client ages the
+    ///   run itself from when it got the record; record is null for a run whose state.json is gone, these last, by
+    ///   run id.
     /// - files, {"run", "files"}: the run's files, as ProjectRuns::files lists them, when they changed; after the
     ///   run's record event, if it has one.
     /// - problem, {"error"}: the project could not be read, and why; error is null once it can be again. First.
@@ -642,7 +644,8 @@ impl<'p> RunWatch<'p> {
                     (files, settled)
                 }
             };
-            if !same_record {
+            let saved_again = !finished && old.is_some_and(|old| old.saved_at != saved_at);
+            if !same_record || saved_again {
                 events.push(Event::new("record", [("run", id.clone()), ("record", record.to_json())]));
             }
             if old.is_none_or(|old| old.files != files) {
