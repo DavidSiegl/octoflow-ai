@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { STEP_FLAG_HELP, STEP_FLAGS, type WorkflowDefinition } from "../api";
+import { REQUEST_DEADLINE_MS, STEP_FLAG_HELP, STEP_FLAGS, type WorkflowDefinition } from "../api";
 import { App } from "../App";
 import { CONNECTION, FakeWindow, DEFAULT_DEFINITION, FakeEventSource, OPTIONS, stubServer, workflowAnswers, type Answer, type FakeEdit, type FakeStart } from "../test/fakes";
 
@@ -465,6 +465,24 @@ describe("the workflows dialog", () => {
     expect(screen.queryByRole("dialog", { name: "delete workflow" })).not.toBeInTheDocument();
     // Delete…, which opened the confirmation, went as the entry turned to being deleted: the focus stays in the dialog.
     expect(dialog).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it("gives Close back, with why, when a delete is never answered within REQUEST_DEADLINE_MS", async () => {
+    const edit: FakeEdit = { removeHeld: new Promise(() => {}) };
+    const dialog = await openWorkflows(edit);
+    // Only the deadline's timer is stepped; waitFor polls on setTimeout, so the test does not use it from here.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
+      await act(() => vi.advanceTimersByTimeAsync(REQUEST_DEADLINE_MS - 1));
+      expect(within(dialog).getByRole("button", { name: "Close" })).toBeDisabled();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("The server did not answer within 15 minutes; it may still finish what was asked.");
+      expect(within(dialog).getByRole("button", { name: "Close" })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows a delete under way as Deleting…, with nothing to click on its entry or Close until it is answered", async () => {

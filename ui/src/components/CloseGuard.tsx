@@ -1,6 +1,6 @@
 import type { UserAttentionType } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import type { Api, Project, StoppedRun } from "../api";
+import { type Api, type Project, type StoppedRun, withDeadline } from "../api";
 import type { UnsavedWork } from "../unsaved";
 import { Dialog } from "./Dialog";
 
@@ -433,15 +433,6 @@ function names(runs: StoppedRun[]): string {
 /** How many runs listed holds. */
 function runCount(listed: Listed[]): number {
   return listed.reduce((n, { runs }) => n + runs.length, 0);
-}
-
-/** promise's value, or a rejection once ms milliseconds pass before it settles. */
-function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms);
-  });
-  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
 function count(runs: number): string {
