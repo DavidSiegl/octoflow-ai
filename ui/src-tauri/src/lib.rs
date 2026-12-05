@@ -135,12 +135,19 @@ enum Launch {
     /// the bundle's `AppRun` there. Its runs start by serve's own program, whose files stay readable.
     ExtractedByHand { bundle: Bundle },
     /// The runtime extracted it at start-up (`APPIMAGE_EXTRACT_AND_RUN`, as on a machine without FUSE) and stays the
-    /// program's parent, passing on no signal: `$APPIMAGE` set, not `Mounted`. Its CLI stops with the runtime
-    /// (`runtime`); its runs start by serve's own program. Also an `$APPIMAGE` and `$APPDIR` another AppImage passed
-    /// on to a program outside its bundle, as on a FUSE home (sshfs, gocryptfs), whose runs must not start by that
-    /// other program, and whose shell drops that bundle's entries as the user's shell would not have had them.
+    /// program's parent, passing on no signal: `$APPIMAGE` set, and the program in the bundle, which is no FUSE
+    /// mount's root. Its CLI stops with the runtime (`runtime`); its runs start by serve's own program.
     ExtractedAtStart {
         /// `$APPIMAGE`, as for `Mounted`.
+        appimage: OsString,
+        bundle: Bundle,
+    },
+    /// An `$APPIMAGE` and `$APPDIR` that another AppImage passed on to a program outside its bundle, as the .deb's or
+    /// one on a FUSE home (sshfs, gocryptfs), or to a program that cannot be told. As ExtractedAtStart, but no
+    /// start-up of this program's own ran: its runs must not start by that other program, its shell drops that
+    /// bundle's entries as the user's shell would not have had them, and its GTK theme is the environment's.
+    Leaked {
+        /// `$APPIMAGE`, as for `Mounted`: the other AppImage's.
         appimage: OsString,
         bundle: Bundle,
     },
@@ -168,7 +175,8 @@ impl Launch {
         let in_bundle = exe.is_some_and(|exe| bundle.contains(exe));
         match appimage {
             Some(appimage) if in_bundle && mount_root(bundle.dir()) => Launch::Mounted { appimage, bundle },
-            Some(appimage) => Launch::ExtractedAtStart { appimage, bundle },
+            Some(appimage) if in_bundle => Launch::ExtractedAtStart { appimage, bundle },
+            Some(appimage) => Launch::Leaked { appimage, bundle },
             None if in_bundle && appdir_marker(bundle.dir()) => Launch::ExtractedByHand { bundle },
             None => Launch::Plain,
         }
@@ -180,7 +188,8 @@ impl Launch {
             Launch::Plain | Launch::Unbundled { .. } => None,
             Launch::Mounted { bundle, .. }
             | Launch::ExtractedByHand { bundle }
-            | Launch::ExtractedAtStart { bundle, .. } => Some(bundle),
+            | Launch::ExtractedAtStart { bundle, .. }
+            | Launch::Leaked { bundle, .. } => Some(bundle),
         }
     }
 
@@ -205,22 +214,40 @@ impl Launch {
         match self {
             Launch::Mounted { appimage, .. }
             | Launch::ExtractedAtStart { appimage, .. }
+            | Launch::Leaked { appimage, .. }
             | Launch::Unbundled { appimage } => Some(Path::new(appimage)),
             Launch::Plain | Launch::ExtractedByHand { .. } => None,
         }
     }
 
-    /// The GTK theme the window draws in in place of the `GTK_THEME` the AppImage's GTK hook set, which the window's
-    /// process must then unset (`replace_appimage_gtk_theme`): `Adwaita`, under every launch with a bundle, when the user
-    /// chose no theme, chosen being their `APPIMAGE_GTK_THEME` (None or empty for none). GTK 3 ignores the window's
-    /// theme, `gtk-application-prefer-dark-theme`, while `GTK_THEME` is set, and the bundle's GTK draws no theme but
-    /// its own Adwaita ("Custom themes are broken", says the hook). None otherwise, where the environment's theme
-    /// stands: the user's choice, which the hook made `GTK_THEME`, or no hook ran.
+    /// The GTK theme the window starts in, in place of hook_theme, the `GTK_THEME` the AppImage's GTK hook set, which
+    /// the window's process must then unset (`replace_appimage_gtk_theme`): Adwaita, dark when hook_theme is
+    /// `Adwaita:dark`, under a launch whose program is in the bundle whose start-up ran the hook (Mounted,
+    /// ExtractedAtStart, ExtractedByHand), when the user chose no theme, chosen being their `APPIMAGE_GTK_THEME` (None
+    /// or empty for none). None otherwise, where the environment's theme stands: the user's choice, which the hook
+    /// made `GTK_THEME`, or no hook of this program's ran.
     #[cfg(any(test, target_os = "linux"))]
-    fn window_gtk_theme(&self, chosen: Option<&OsStr>) -> Option<&'static str> {
+    fn window_gtk_theme(&self, hook_theme: Option<&OsStr>, chosen: Option<&OsStr>) -> Option<GtkTheme> {
+        let hook_ran =
+            matches!(self, Launch::Mounted { .. } | Launch::ExtractedAtStart { .. } | Launch::ExtractedByHand { .. });
         let chose = chosen.is_some_and(|theme| !theme.is_empty());
-        (self.bundle().is_some() && !chose).then_some("Adwaita")
+        (hook_ran && !chose).then(|| GtkTheme { name: "Adwaita", dark: hook_theme == Some(OsStr::new("Adwaita:dark")) })
     }
+}
+
+/// The theme an AppImage's window starts GTK in (`Launch::window_gtk_theme`). GTK 3 ignores the theme the window is
+/// given, `gtk-application-prefer-dark-theme`, while `GTK_THEME` is set, so the AppImage's GTK hook's is replaced by
+/// this. The bundle's GTK draws no theme but its own Adwaita ("Custom themes are broken", says linuxdeploy-plugin-gtk's
+/// hook).
+#[cfg(any(test, target_os = "linux"))]
+#[derive(Debug, PartialEq)]
+struct GtkTheme {
+    /// `gtk-theme-name`.
+    name: &'static str,
+    /// `gtk-application-prefer-dark-theme` at start: the system's scheme as the hook read it, from the settings portal
+    /// or else gsettings, which holds until tao reads the portal's when it opens the window, or the window is given a
+    /// theme (`draw_theme`); tao asks the portal only, so without one this keeps a dark system dark.
+    dark: bool,
 }
 
 impl UserShell {
@@ -765,19 +792,24 @@ fn run_opener(opener: &Path, target: &OsStr, shell: &UserShell) -> Result<(), St
 fn replace_appimage_gtk_theme() {
     use gtk::prelude::GtkSettingsExt;
     let launch = Launch::current(std::env::current_exe().ok().as_deref(), fuse_mount_root);
-    let Some(theme) = launch.window_gtk_theme(std::env::var_os("APPIMAGE_GTK_THEME").as_deref()) else {
+    let hook_theme = std::env::var_os("GTK_THEME");
+    let chosen = std::env::var_os("APPIMAGE_GTK_THEME");
+    let Some(theme) = launch.window_gtk_theme(hook_theme.as_deref(), chosen.as_deref()) else {
         return;
     };
     std::env::remove_var("GTK_THEME");
     // Started here, GTK's settings exist before tao's event loop starts it again, which then does nothing
     // (gtk::init). Set by the app, the theme's name outranks the desktop's, which the bundle cannot draw.
     if let Err(e) = gtk::init() {
-        eprintln!("octoflow: cannot start GTK to draw the window in {theme}: {e}");
+        eprintln!("octoflow: cannot start GTK to draw the window in {}: {e}", theme.name);
         return;
     }
     match gtk::Settings::default() {
-        Some(settings) => settings.set_gtk_theme_name(Some(theme)),
-        None => eprintln!("octoflow: GTK has no settings to draw the window in {theme}"),
+        Some(settings) => {
+            settings.set_gtk_theme_name(Some(theme.name));
+            settings.set_gtk_application_prefer_dark_theme(theme.dark);
+        }
+        None => eprintln!("octoflow: GTK has no settings to draw the window in {}", theme.name),
     }
 }
 

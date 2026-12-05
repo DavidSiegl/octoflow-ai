@@ -86,6 +86,12 @@ fn extracted_by_hand() -> Launch {
     Launch::ExtractedByHand { bundle: bundle("/home/u/apps/squashfs-root") }
 }
 
+/// A program outside the bundle, started with the `$APPIMAGE` and `$APPDIR` of another AppImage, mounted at
+/// /tmp/.mount_Other1.
+fn leaked() -> Launch {
+    Launch::Leaked { appimage: "/home/u/Other.AppImage".into(), bundle: bundle("/tmp/.mount_Other1") }
+}
+
 /// An `$APPIMAGE` with no bundle, as no AppImage runtime starts a program.
 fn unbundled() -> Launch {
     Launch::Unbundled { appimage: APPIMAGE.into() }
@@ -137,6 +143,7 @@ fn only_a_mounted_appimage_s_runs_start_by_the_appimage_file() {
     // Extracted, by its runtime or by hand: its files stay readable to the runs.
     assert_eq!(extracted_at_start().run_program(), None);
     assert_eq!(extracted_by_hand().run_program(), None);
+    assert_eq!(leaked().run_program(), None);
     assert_eq!(Launch::Plain.run_program(), None);
     assert_eq!(unbundled().run_program(), None);
     let empty = Launch::Mounted { appimage: OsString::new(), bundle: bundle("/tmp/.mount_Octofl") };
@@ -157,31 +164,39 @@ fn only_a_launch_by_the_appimage_s_runtime_has_a_runtime_to_stop_with() {
     assert_eq!(mounted().runtime(), Some(Path::new(APPIMAGE)));
     assert_eq!(extracted_at_start().runtime(), Some(Path::new(APPIMAGE)));
     assert_eq!(unbundled().runtime(), Some(Path::new(APPIMAGE)));
+    assert_eq!(leaked().runtime(), Some(Path::new("/home/u/Other.AppImage")));
     assert_eq!(extracted_by_hand().runtime(), None);
     assert_eq!(Launch::Plain.runtime(), None);
 }
 
 #[test]
 fn an_appimage_s_window_draws_in_adwaita_in_place_of_the_gtk_hook_s_theme() {
+    let (light, dark) = (Some(OsStr::new("Adwaita:light")), Some(OsStr::new("Adwaita:dark")));
     for launch in [mounted(), extracted_at_start(), extracted_by_hand()] {
-        assert_eq!(launch.window_gtk_theme(None), Some("Adwaita"), "{launch:?}");
+        let adwaita = |dark| Some(GtkTheme { name: "Adwaita", dark });
+        assert_eq!(launch.window_gtk_theme(light, None), adwaita(false), "{launch:?}");
+        // The system's dark scheme, as the hook read it, holds until tao reads the portal's.
+        assert_eq!(launch.window_gtk_theme(dark, None), adwaita(true), "{launch:?}");
         // The hook takes an empty APPIMAGE_GTK_THEME for none (`${APPIMAGE_GTK_THEME:-...}`).
-        assert_eq!(launch.window_gtk_theme(Some(OsStr::new(""))), Some("Adwaita"), "{launch:?}");
+        assert_eq!(launch.window_gtk_theme(dark, Some(OsStr::new(""))), adwaita(true), "{launch:?}");
     }
 }
 
 #[test]
 fn a_gtk_theme_the_user_chose_for_the_appimage_stands() {
     for launch in [mounted(), extracted_at_start(), extracted_by_hand()] {
-        assert_eq!(launch.window_gtk_theme(Some(OsStr::new("Adwaita:dark"))), None, "{launch:?}");
+        let chosen = Some(OsStr::new("Adwaita:dark"));
+        assert_eq!(launch.window_gtk_theme(chosen, chosen), None, "{launch:?}");
     }
 }
 
 #[test]
 fn outside_an_appimage_the_gtk_theme_is_left_alone() {
-    // The .deb, a dev build; and an $APPIMAGE with no $APPDIR, which the GTK hook always sets, so it never ran.
-    for launch in [Launch::Plain, unbundled()] {
-        assert_eq!(launch.window_gtk_theme(None), None, "{launch:?}");
+    // The .deb, a dev build; an $APPIMAGE with no $APPDIR, which the GTK hook always sets, so it never ran; and a
+    // program outside the bundle another AppImage's variables name, whose start-up ran no hook of ours.
+    let users = Some(OsStr::new("Breeze"));
+    for launch in [Launch::Plain, unbundled(), leaked()] {
+        assert_eq!(launch.window_gtk_theme(users, None), None, "{launch:?}");
     }
 }
 
@@ -189,9 +204,9 @@ fn outside_an_appimage_the_gtk_theme_is_left_alone() {
 fn an_appimage_whose_program_is_on_its_mount_is_mounted() {
     let exe = "/tmp/.mount_Octofl/usr/bin/octoflow-desktop";
     assert_eq!(launch_of(Some(APPIMAGE), Some("/tmp/.mount_Octofl"), exe), mounted());
-    // A program that cannot be told is not known to be on the mount.
+    // A program that cannot be told is not known to be in the bundle.
     let unknown = Launch::of(Some(APPIMAGE.into()), Some(OsStr::new("/tmp/.mount_Octofl")), None, |_: &Path| true);
-    assert_eq!(unknown, Launch::ExtractedAtStart { appimage: APPIMAGE.into(), bundle: bundle("/tmp/.mount_Octofl") });
+    assert_eq!(unknown, Launch::Leaked { appimage: APPIMAGE.into(), bundle: bundle("/tmp/.mount_Octofl") });
 }
 
 #[test]
@@ -207,10 +222,7 @@ fn an_appimage_leaked_to_a_program_on_another_fuse_mount_is_not_mounted() {
     // that AppImage's /tmp/.mount_Other1 is a mount's root.
     let exe = "/home/u/apps/squashfs-root/usr/bin/octoflow-desktop";
     let other = Some("/home/u/Other.AppImage");
-    let leaked = launch_of(other, Some("/tmp/.mount_Other1"), exe);
-    let expected =
-        Launch::ExtractedAtStart { appimage: "/home/u/Other.AppImage".into(), bundle: bundle("/tmp/.mount_Other1") };
-    assert_eq!(leaked, expected);
+    assert_eq!(launch_of(other, Some("/tmp/.mount_Other1"), exe), leaked());
     // Its own squashfs-root/AppRun sets APPDIR to its bundle, a directory on the FUSE home but not a mount's root.
     let own = launch_of(other, Some("/home/u/apps/squashfs-root"), exe);
     assert!(matches!(own, Launch::ExtractedAtStart { .. }), "{own:?}");
