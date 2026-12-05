@@ -886,3 +886,75 @@ fn only_the_apps_own_pages_are_in_the_app() {
     assert!(!in_app(&url("file:///etc/passwd"), "tauri://localhost"));
     assert!(!in_app(&url("tauri://localhost.evil.example/"), "tauri://localhost"));
 }
+
+/// The app as `run` builds it, on Tauri's mock runtime, and its main window, opened from tauri.conf.json as the app
+/// opens it once it runs. The app is not run, so no sidecar starts: the server command has no state to answer from.
+fn mock_app() -> (tauri::App<tauri::test::MockRuntime>, tauri::WebviewWindow<tauri::test::MockRuntime>) {
+    let app = app(tauri::test::mock_builder()).expect("the app builds on the mock runtime");
+    let main = app.config().app.windows.iter().find(|w| w.label == "main").expect("tauri.conf.json has a main window");
+    let window = tauri::WebviewWindowBuilder::from_config(app.handle(), main)
+        .and_then(|builder| builder.build())
+        .expect("the main window opens on the mock runtime");
+    (app, window)
+}
+
+/// What the app's page gets back from invoking command with body, from the page window shows.
+fn invoke(
+    window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+    command: &str,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, serde_json::Value> {
+    let request = tauri::webview::InvokeRequest {
+        cmd: command.into(),
+        callback: tauri::ipc::CallbackFn(0),
+        error: tauri::ipc::CallbackFn(1),
+        url: window.url().expect("the window shows a page"),
+        body: tauri::ipc::InvokeBody::Json(body),
+        headers: Default::default(),
+        invoke_key: tauri::test::INVOKE_KEY.to_string(),
+    };
+    tauri::test::get_ipc_response(window, request).map(|body| body.deserialize().expect("a JSON response"))
+}
+
+#[test]
+fn a_development_build_s_pages_are_its_dev_servers() {
+    // cargo builds the app without tauri's custom-protocol feature, as `tauri dev` does; only `tauri build` adds it.
+    assert!(tauri::is_dev());
+    let (app, window) = mock_app();
+    assert_eq!(webview_origin(app.config()), "http://localhost:1420");
+    assert_eq!(window.url().unwrap().origin().ascii_serialization(), "http://localhost:1420");
+}
+
+#[test]
+fn a_build_without_a_dev_server_serves_its_pages_by_its_own_protocol() {
+    let config = tauri::Config::default();
+    assert_eq!(config.build.dev_url, None);
+    let own = if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" };
+    assert_eq!(webview_origin(&config), own);
+}
+
+#[test]
+fn the_app_keeps_its_window_on_its_own_pages() {
+    use tauri::plugin::Plugin;
+    let (app, window) = mock_app();
+    // The mock runtime runs no navigation hook when its webview navigates (its create_webview drops the pending
+    // webview's navigation_handler), so the guard's hook is asked directly, of the app's window, and the app is asked
+    // whether it holds a plugin of the guard's name.
+    let mut guard = stay_in_app::<tauri::test::MockRuntime>();
+    let url = |s: &str| tauri::Url::parse(s).unwrap();
+    assert!(guard.on_navigation(window.as_ref(), &url("http://localhost:1420/index.html")));
+    assert!(!guard.on_navigation(window.as_ref(), &url("https://github.com/o/r/pull/1")));
+    assert!(!guard.on_navigation(window.as_ref(), &url("tauri://localhost/")));
+    assert!(app.handle().remove_plugin(guard.name()), "the app has no {} plugin", guard.name());
+}
+
+#[test]
+fn the_window_may_open_the_dialog_plugin_s_open_dialog_and_no_other() {
+    let (_app, window) = mock_app();
+    // Given no options, the open command refuses its arguments before it shows a dialog: an error that only a known
+    // command the capability allows gets to.
+    let refused = invoke(&window, "plugin:dialog|open", serde_json::json!({})).unwrap_err().to_string();
+    assert!(refused.contains("missing required key options"), "{refused}");
+    let refused = invoke(&window, "plugin:dialog|save", serde_json::json!({})).unwrap_err().to_string();
+    assert!(refused.contains("not allowed"), "{refused}");
+}
