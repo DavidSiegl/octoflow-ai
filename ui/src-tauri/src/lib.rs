@@ -700,7 +700,7 @@ fn open_outside<R: tauri::Runtime>(app: tauri::AppHandle<R>, target: Outside) ->
 /// returned to the system's keeps the last theme it was given until the next start, where it begins in the system's
 /// (TODO.md). Errors, as a line for the window to show: the window refused the theme.
 #[tauri::command]
-fn draw_theme(window: tauri::WebviewWindow, theme: Option<tauri::Theme>) -> Result<(), String> {
+fn draw_theme<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, theme: Option<tauri::Theme>) -> Result<(), String> {
     if theme.is_none() && cfg!(target_os = "linux") {
         return Ok(());
     }
