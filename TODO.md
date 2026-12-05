@@ -42,6 +42,10 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A code block in a handoff file scrolls sideways only with a mouse.** todo/135: `.markdown pre` in
+  `ui/src/styles.css` scrolls a long line in its own box, but the box cannot take the focus, so the keyboard cannot
+  scroll it (axe's scrollable-region-focusable); a table's box can (RunFileView's ScrollingTable). What would close
+  it: draw `pre` through react-markdown's `components` in a box with `tabIndex={0}`, as tables are.
 - **The focus is lost when a check started by Check again answers.** todo/132: in `ui/src/components/WorkflowEditor.tsx`
   Check again stays mounted, holding the focus, while its check runs and after a failure, but an answer, a pass or a
   problem with the definition, unmounts it, in the form and in the unsaved-changes question, so the focus falls to
