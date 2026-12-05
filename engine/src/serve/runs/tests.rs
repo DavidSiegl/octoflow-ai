@@ -75,6 +75,21 @@ fn an_older_heartbeat_alone_is_no_event() {
 }
 
 #[test]
+fn a_newer_heartbeat_of_a_running_run_is_a_record_event() {
+    let w = Watched::new();
+    let beat = |at: &str| [("heartbeat_at", Value::from(at))];
+    w.save(10, &beat("2026-10-24T12:00:00Z"));
+    let mut watch = RunWatch::new(&w.project);
+    watch.poll();
+    // The record is the same but for its age, which the app counts from the event that brought it.
+    w.save(0, &beat("2026-10-24T12:01:00Z"));
+    let events = watch.poll();
+    assert_eq!(kinds(&events), ["record"]);
+    assert_eq!(events[0].payload.get("record").and_then(|r| r.get("heartbeat_age")), Some(&Value::from(0)));
+    assert_eq!(watch.poll(), vec![]);
+}
+
+#[test]
 fn a_run_turning_stale_is_an_event() {
     let w = Watched::new();
     w.save(10, &[]);
