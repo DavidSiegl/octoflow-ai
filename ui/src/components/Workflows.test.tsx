@@ -497,12 +497,13 @@ describe("the workflows dialog", () => {
     await waitFor(() => expect(within(dialog).queryByText("cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied")).not.toBeInTheDocument());
   });
 
-  it("keeps the list through a failed delete that is not of a stale list, and clears its reason once a later delete is confirmed", async () => {
-    const edit: FakeEdit = { remove: { status: 500, body: { error: "cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied" } } };
+  it("keeps the list through a failed delete that is not of a stale list, and keeps its reason until that workflow's delete is confirmed again", async () => {
+    const denied = "cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied";
+    const edit: FakeEdit = { remove: { status: 500, body: { error: denied } } };
     const dialog = await openWorkflows(edit);
     fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
-    expect(await within(dialog).findByText("cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied")).toBeInTheDocument();
+    expect(await within(dialog).findByText(denied)).toBeInTheDocument();
     // A failure that is not of a stale list leaves the list as it was read.
     expect(within(dialog).queryAllByText("Reading…")).toEqual([]);
     expect(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" })).toBeInTheDocument();
@@ -510,8 +511,36 @@ describe("the workflows dialog", () => {
     edit.remove = undefined;
     fireEvent.click(within(entry(dialog, "broken")).getByRole("button", { name: "Delete…" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
-    expect(within(dialog).queryByText("cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied")).not.toBeInTheDocument();
-    await waitFor(() => expect(posts(edit, "/workflow/delete")).toHaveLength(2));
+    // broken's delete answered and handled: the list is read again, without its Deleting….
+    await waitFor(() => expect(within(dialog).queryByText("Deleting…")).not.toBeInTheDocument());
+    expect(posts(edit, "/workflow/delete")).toHaveLength(2);
+    expect(within(dialog).getByText(denied)).toBeInTheDocument();
+
+    fireEvent.click(await within(entry(dialog, "tdd")).findByRole("button", { name: "Delete…" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
+    expect(within(dialog).queryByText(denied)).not.toBeInTheDocument();
+  });
+
+  it("keeps the failure of each of two deletes in flight", async () => {
+    let release = () => {};
+    const changed = "/cfg/workflows/tdd.toml changed since it was read";
+    const denied = "cannot remove workflow file /cfg/workflows/broken.toml: Permission denied";
+    const edit: FakeEdit = {
+      removeHeld: new Promise((resolve) => (release = resolve)),
+      remove: (name) => (name === "tdd" ? { status: 409, body: { error: changed } } : { status: 500, body: { error: denied } }),
+    };
+    const dialog = await openWorkflows(edit);
+    for (const name of ["tdd", "broken"]) {
+      fireEvent.click(within(entry(dialog, name)).getByRole("button", { name: "Delete…" }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: "delete workflow" })).getByRole("button", { name: "Delete" }));
+    }
+    await act(async () => release());
+    await waitFor(() => expect(within(dialog).getAllByRole("alert")).toHaveLength(2));
+    const [first, second] = within(dialog).getAllByRole("alert") as [HTMLElement, HTMLElement];
+    expect(within(first).getByText(/changed since it was read/)).toHaveTextContent(`${changed} The workflows are read again, to show the file as it is now.`);
+    expect(first).toHaveTextContent("Could not delete tdd:");
+    expect(within(second).getByText(denied)).toBeInTheDocument();
+    expect(second).toHaveTextContent("Could not delete broken:");
   });
 
   it("reads the list again after a delete refused because the file changed, and Delete… then sends its new text", async () => {
