@@ -160,7 +160,7 @@ describe("the run detail", () => {
     expect(files).toHaveFocus();
   });
 
-  it("shows a run's whole error in its status, in the error colour, and no round at round 0", () => {
+  it("shows a run's whole error in its status, in the error colour and its closing not, and no round at round 0", () => {
     const api = {
       fileText: async () => "",
       agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
@@ -173,6 +173,13 @@ describe("the run detail", () => {
     expect(container.querySelector(".status")?.textContent).toBe("round 1 · build · error: uncommitted changes:\n M a.rs\n M b.rs");
     expect(container.querySelector(".status .error")).toHaveTextContent("error: uncommitted changes:");
     unmount();
+
+    const { container: closed, unmount: unmountClosed } = shown({ ...failed, closed: "workspace closed" });
+    expect(closed.querySelector(".status")?.textContent).toBe(
+      "round 1 · build · error: uncommitted changes:\n M a.rs\n M b.rs; closed: workspace closed",
+    );
+    expect(closed.querySelector(".status .error")?.textContent).toBe("error: uncommitted changes:\n M a.rs\n M b.rs");
+    unmountClosed();
 
     const { container: fresh } = shown({ ...record(), role: null, round: 0 });
     expect(fresh.querySelector(".status")?.textContent).toMatch(/^running/);

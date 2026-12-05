@@ -351,34 +351,41 @@ export function progress(record: RunRecord): Stage[] {
   });
 }
 
-/** How the run is doing, as `list` words it (engine/src/cli/listing.rs, run_outcome): its whole error, verdict, or
- * health with a ticking beat, a running run watching its pull request as "watching: <RunRecord.watch_words>" in the
- * health's place, then its closing once closed. age is the heartbeat's, in seconds (heartbeatAge). */
-export function outcome(record: RunRecord, age: number): string {
+/** How the run is doing, as `list` words it (engine/src/cli/listing.rs, run_outcome), in two parts so the error can be
+ * drawn apart from the closing: was followed by closing is list's wording. */
+export interface Outcome {
+  /** What the run was: "error: <its whole error>" when it failed, else its verdict, else its health with a ticking
+   * beat, a running run watching its pull request as "watching: <RunRecord.watch_words>" in the health's place; ""
+   * for a run closed while stale, whose health is not worth showing as resume refuses it. */
+  was: string;
+  /** "; closed: <RunRecord.closed>" for a closed run, without the "; " when was is "", and "" for one not closed. */
+  closing: string;
+}
+
+/** How the run is doing (Outcome). age is the heartbeat's, in seconds (heartbeatAge). */
+export function outcome(record: RunRecord, age: number): Outcome {
   return outcomeWith(record, age, record.error);
 }
 
-/** outcome on one line, for the overview's row: an error of several lines cut to its first, with " …" after it.
- * Blank lines around the error and a CRLF's carriage return don't count as lines. */
+/** outcome as one line of text, for the overview's row: an error of several lines cut to its first, with " …" after
+ * it. Blank lines around the error and a CRLF's carriage return don't count as lines. */
 export function outcomeLine(record: RunRecord, age: number): string {
   const lines = record.error?.trim().split(/\r?\n/);
   const error = lines && (lines.length > 1 ? `${lines[0]} …` : lines.join(""));
-  return outcomeWith(record, age, error ?? null);
+  const { was, closing } = outcomeWith(record, age, error ?? null);
+  return was + closing;
 }
 
 /** outcome, with error in the place of the record's. */
-function outcomeWith(record: RunRecord, age: number, error: string | null): string {
+function outcomeWith(record: RunRecord, age: number, error: string | null): Outcome {
   const driven = record.health === "running" && record.watch_words ? `watching: ${record.watch_words}` : record.health;
   const was =
     error ? `error: ${error}`
     : record.health === null ? finishedVerdict(record)
-    // Stale by its beat, but closed: resume refuses it, so its health is not worth showing.
     : record.closed ? ""
     : `${driven}, beat ${formatAge(age)} ago`;
-  if (!record.closed) {
-    return was;
-  }
-  return was ? `${was}; closed: ${record.closed}` : `closed: ${record.closed}`;
+  const closing = !record.closed ? "" : was ? `; closed: ${record.closed}` : `closed: ${record.closed}`;
+  return { was, closing };
 }
 
 /** The line telling that a blocked run waits on its human, as list words it (driven_outcome in the engine's
