@@ -180,9 +180,9 @@ a {
   font-weight: 600;
 }
 
-/* A tab for each open project, its × after it, then "+", on one row under the top bar; the active project's runs below,
- * across the row. Past the window's width the tabs shrink to a few letters each, then the strip scrolls, so that "+"
- * stays in view. */
+/* A tab for each open project, its × at its right edge, then "+", on one row under the top bar; the active project's
+ * runs below, across the row. Past the window's width the tabs shrink to a few letters each, then the strip scrolls,
+ * so that "+" stays in view. */
 .projects {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -194,31 +194,48 @@ a {
   grid-column: 1 / -1;
 }
 
-.projects > [role="tablist"] {
-  display: flex;
-  align-items: center;
+/* A closable Tabs' tablist and its ×s, scrolled together; the ×s are placed within it. */
+.tab-strip {
+  --tab-close-width: 2em;
+  position: relative;
   overflow-x: auto;
+}
+
+.projects > .tab-strip {
   padding-bottom: 8px;
   border-bottom: 1px solid var(--raised);
   margin-bottom: 12px;
+}
+
+.tab-strip > [role="tablist"] {
+  display: flex;
+  align-items: center;
 }
 
 .projects > .open-project {
   align-self: start;
 }
 
-.projects > [role="tablist"] > [role="tab"] {
+/* Each tab leaves room on its right for its ×, which Tabs lays there. */
+.tab-strip > [role="tablist"] > [role="tab"] {
   display: flex;
   align-items: center;
   gap: 6px;
   flex: 0 1 auto;
   min-width: 5em;
   max-width: 16em;
+  margin-right: calc(var(--tab-close-width) + 6px);
   border-radius: 4px 0 0 4px;
 }
 
-.projects > [role="tablist"] > [role="tab"][aria-selected="true"] {
+.tab-strip > [role="tablist"] > [role="tab"][aria-selected="true"] {
   border-color: var(--accent);
+}
+
+/* Above the ×s, which Tabs positions and so would paint over the focus ring's right side. */
+.tab-strip > [role="tablist"] > [role="tab"]:focus-visible {
+  position: relative;
+  z-index: 1;
 }
 
 .projects .tab-name {
@@ -227,10 +244,11 @@ a {
   white-space: nowrap;
 }
 
-/* A tab's ×, joined to its tab's right edge. */
+/* A tab's ×, joined to its tab's right edge: Tabs sets its left, top and height from the tab's. */
 .tab-close {
-  flex: none;
-  margin-right: 6px;
+  position: absolute;
+  width: var(--tab-close-width);
+  padding: 0;
   border-left: none;
   border-radius: 0 4px 4px 0;
 }

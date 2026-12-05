@@ -563,6 +563,55 @@ describe("the project tabs", () => {
     expect(tabNames()).toEqual(["again"]);
   });
 
+  it("has only its tabs in the tablist, each × laid over its tab's right edge from outside it, where the tabs are now", async () => {
+    await openApp();
+    await openProject("~/other");
+    // jsdom lays nothing out: the strip starts 10 px in, each tab is placed by its name, 100.5 px wide, at a left that
+    // a change of the tabs' size moves, as the observer each closable Tabs keeps reports.
+    let shift = 0;
+    const box = (el: Element) => {
+      const at = el.getAttribute("role") === "tab" ? ["proj", "other"].indexOf(el.querySelector(".tab-name")?.textContent ?? "") : -1;
+      if (el.classList.contains("tab-strip")) return new DOMRect(10, 0, 600, 40);
+      return at < 0 ? new DOMRect() : new DOMRect(10 + shift + at * 150, 4, 100.5, 30);
+    };
+    // What the live observer watches, and what it calls as one of them resizes.
+    let observed: Element[] = [];
+    let resized = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resized = callback;
+          observed = [];
+        }
+        observe(el: Element) {
+          observed.push(el);
+        }
+        disconnect() {}
+      },
+    );
+    const rects = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return box(this);
+    });
+    try {
+      // Opening a third project subscribes a fresh observer, with the stub in place.
+      await openProject("~/third");
+      const tablist = screen.getByRole("tablist");
+      expect([...tablist.children].map((child) => child.getAttribute("role"))).toEqual(["tab", "tab", "tab"]);
+      const closeOther = screen.getByRole("button", { name: "Close /home/me/other" });
+      expect(tablist).not.toContainElement(closeOther);
+      expect(closeOther.style).toMatchObject({ left: "250.5px", top: "4px", height: "30px" });
+      expect(observed).toEqual(screen.getAllByRole("tab"));
+
+      shift = 20;
+      act(() => resized());
+      expect(closeOther.style.left).toBe("270.5px");
+      expect(screen.getByRole("button", { name: "Close /home/me/proj" }).style.left).toBe("120.5px");
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
   it("has its tabs as the tabs pattern has them, Delete or Backspace closing the focused one and giving the focus to the tab shown next, or with none left to Open a project…", async () => {
     await openApp();
     await openProject("~/other");
