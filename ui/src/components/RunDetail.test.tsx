@@ -3,6 +3,7 @@ import { type ComponentProps, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { Api, type RunRecord } from "../api";
 import { CONNECTION } from "../test/fakes";
+import { AGENT_POLL_MS } from "./AgentPanes";
 import { RunDetail, type RunDetailView } from "./RunDetail";
 
 // How many times each costly part of the run detail rendered: the handoff file's Markdown, the agent's conversation
@@ -135,6 +136,56 @@ describe("the run detail", () => {
     expect(screen.getByText(/beat 3s ago/)).toBeInTheDocument();
     expect(nowLine()).toBe("build · claude · running 32s");
     expect(renders).toEqual(onAgents);
+  });
+
+  it.each(["herdr", "acp"] as const)("reads no agent of a run in %s while the Handoff files tab is shown, and reads once the Agents tab is chosen", async (backend) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const agentText = vi.fn(async () => "working");
+    const agentEvents = vi.fn(async () => ({ session_start: null, events: [], answerable: false }));
+    const api = { fileText: async () => "# The spec\n", agentText, agentEvents } as unknown as Api;
+    const entry = { record: { ...record(), backend }, receivedAt: NOW, files: [{ name: "spec.md", mtime: 1, size: 10 }] };
+    render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry} />);
+    const read = backend === "acp" ? agentEvents : agentText;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * AGENT_POLL_MS);
+    });
+    expect(read).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Agents · 1" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Back to the files: nothing more is read.
+    fireEvent.click(screen.getByRole("tab", { name: "Handoff files · 1" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * AGENT_POLL_MS);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads no newer version of the file on show while the Agents tab is shown, and reads it once the files are chosen again", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const fileText = vi.fn(async () => "# The spec\n");
+    const api = { fileText, agentEvents: async () => ({ session_start: null, events: [], answerable: false }) } as unknown as Api;
+    const entry = (size: number) => ({ record: record(), receivedAt: NOW, files: [{ name: "spec.md", mtime: 1, size }] });
+    const { rerender } = render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry(10)} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Agents · 1" }));
+    rerender(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry(20)} />);
+    rerender(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry(30)} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fileText).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Handoff files · 1" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fileText).toHaveBeenCalledTimes(2);
   });
 
   it("shows the handoff files first, and switches between its tabs with the arrow keys", () => {

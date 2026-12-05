@@ -1,7 +1,8 @@
-import { useEffect, useState, type ComponentProps } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Api, Project, RunFile } from "../api";
+import { isOrchestratorFile } from "../runs";
 import { OutsideLink } from "./OutsideLink";
 
 interface Props {
@@ -9,9 +10,19 @@ interface Props {
   project: Project;
   run: string;
   file: RunFile;
+  /** Whether the view is on show, rather than mounted in a hidden panel (as RunDetail's files are while its Agents
+   * tab is shown): nothing is fetched while it is false, and a version that came meanwhile is fetched once it is
+   * true. */
+  visible: boolean;
 }
 
 type Loaded = { text: string } | { error: string } | null;
+
+/** The least time, in milliseconds, between the starts of two reads of the same orchestrator's file
+ * (isOrchestratorFile). Such a file, run.log or an agent's `.acp.log`, can grow by the second to several MB while it
+ * is on show; read whole each time, it would be fetched and drawn anew every second. Serve's `/file` has no way to
+ * read only its tail, so it is read whole, less often. */
+export const ORCHESTRATOR_FILE_REFETCH_MS = 5000;
 
 /** A Markdown link in a handoff file, never an `<a href>` (OutsideLink says why): an absolute `https` link is an
  * OutsideLink; any other (relative, `file:`, `http:`, …) is its text, marked as a link the app does not follow. Either
@@ -44,27 +55,59 @@ function isHttps(href: string) {
 const COMPONENTS: Components = { a: HandoffLink };
 
 /** A run's file rendered: a Markdown one (`.md`) as Markdown, raw HTML in it dropped and its links never followed in
- * the window (HandoffLink), any other as plain text; fetched again whenever its mtime or its size changes: the mtime
+ * the window (HandoffLink), any other as plain text; fetched again whenever its mtime or its size changes (the mtime
  * is in whole seconds, so a write within the second of the one read, which can have caught the first partway,
- * changes only the size. A newer version keeps the older text on show until it arrives; another file shows as
- * loading until it arrives. */
-export function RunFileView({ api, project, run, file }: Props) {
+ * changes only the size), at once for a file for the human, for one of the orchestrator's no sooner than
+ * ORCHESTRATOR_FILE_REFETCH_MS after the last fetch of it started; and only while visible. A newer version keeps the
+ * older text on show until it arrives; another file shows as loading until it arrives. */
+export function RunFileView({ api, project, run, file, visible }: Props) {
   // What was last fetched, keyed by the file it is of but not the version: a newer version of the file on show
   // replaces the text only once it arrives, so the panel neither flashes nor changes height, while another file
   // selected since shows as loading, never as the last one.
   const [loaded, setLoaded] = useState<{ key: string; content: Loaded }>({ key: "", content: null });
   // The key of the file asked for, any version.
   const wanted = JSON.stringify([project, run, file.name]);
+  // The version of a file, as the effect below tells one from another.
+  const version = `${file.mtime}:${file.size}`;
+  // The last fetch started: the key and version of its file, its number (counting from 1), and when it started
+  // (Date.now()).
+  const fetched = useRef({ key: "", version: "", n: 0, at: 0 });
+  // The number of the fetch whose answer is in loaded, 0 for none. An answer is shown only if it is of a later fetch,
+  // so a fetch's answer is not dropped when another starts while it is under way: a file growing by the second whose
+  // fetch takes longer than ORCHESTRATOR_FILE_REFETCH_MS still shows anew once per fetch. It is also shown only if
+  // its file is still the one asked for: a file chosen and left again before its answer came would otherwise replace
+  // the text on show with "Loading…" until the file's own fetch answers.
+  const shown = useRef(0);
   useEffect(() => {
-    let current = true;
-    api.fileText(project, run, file.name).then(
-      (text) => current && setLoaded({ key: wanted, content: { text } }),
-      (error: Error) => current && setLoaded({ key: wanted, content: { error: error.message } }),
-    );
-    return () => {
-      current = false;
+    if (!visible || (fetched.current.key === wanted && fetched.current.version === version)) {
+      return;
+    }
+    const read = () => {
+      const n = fetched.current.n + 1;
+      fetched.current = { key: wanted, version, n, at: Date.now() };
+      const show = (content: Loaded) => {
+        if (n > shown.current && fetched.current.key === wanted) {
+          shown.current = n;
+          setLoaded({ key: wanted, content });
+        }
+      };
+      api.fileText(project, run, file.name).then(
+        (text) => show({ text }),
+        (error: Error) => show({ error: error.message }),
+      );
     };
-  }, [api, project, run, file.name, file.mtime, file.size, wanted]);
+    // Capped at the bound, so that a clock set back since the last fetch cannot put the next one off.
+    const wait =
+      fetched.current.key === wanted && isOrchestratorFile(file.name) ?
+        Math.min(fetched.current.at + ORCHESTRATOR_FILE_REFETCH_MS - Date.now(), ORCHESTRATOR_FILE_REFETCH_MS)
+      : 0;
+    if (wait <= 0) {
+      read();
+      return;
+    }
+    const timer = setTimeout(read, wait);
+    return () => clearTimeout(timer);
+  }, [api, project, run, file.name, version, wanted, visible]);
   const content = loaded.key === wanted ? loaded.content : null;
   if (content === null) {
     return <p className="loading">Loading {file.name}…</p>;
