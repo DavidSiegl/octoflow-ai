@@ -999,6 +999,24 @@ ul.files time {
   border-bottom-color: var(--edge);
 }
 
+/* A handoff file's headings, drawn two levels down (RunFileView's COMPONENTS), descend from `#` (h3) to `####` and
+   below (h6) between the run's own h2 and the body text: the browser's h5 and h6 would be smaller than the body. */
+.markdown h3 {
+  font-size: 1.3em;
+}
+
+.markdown h4 {
+  font-size: 1.15em;
+}
+
+.markdown h5 {
+  font-size: 1.07em;
+}
+
+.markdown h6 {
+  font-size: 1em;
+}
+
 /* The Agents tab: a tab per agent, what its pane shows, and the input to it. */
 .agents {
   margin-top: 12px;
