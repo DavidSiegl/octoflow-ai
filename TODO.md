@@ -72,6 +72,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   returns"; a click on a request answered meanwhile is refused with 409 `already_answered`, which is shown. The window
   is one read's round trip (`useConversation`, `ui/src/components/Conversation.tsx`). What would close it: disable
   the answers from the moment the view is shown again until that read lands.
+- **Each read of a conversation walks and renders its whole session again.** gui-review-2/10 measured a generated
+  session of 50,802 events (200 turns, a chunk per token) in jsdom: a read that adds one event costs about 37 ms, as
+  `items`, `permissionEnds` and `pendingWait` (`ui/src/components/Conversation.tsx`) walk every event again and `items`
+  makes every item anew, so each `ItemView` renders again; the conversation reads every 2 s while its agent works.
+  Keystrokes no longer pay this (memoized on `events`). Folding a token's chunks into the one before as they arrive
+  was looked at and left: `items` would still join chunks (a replayed prompt's onto its `prompt`), so it got no simpler.
+  What would close it: derive items incrementally from the events a read adds, keeping unchanged items' identity, if
+  a long session's reads show up as jank in the app.
 - **The app words a finished run's verdict by a copy of the engine's rule.** `finishedVerdict` (`ui/src/runs.ts`)
   repeats `outcome_verdict` (`engine/src/cli/listing.rs`): a non-APPROVE verdict from a run judged by several steps
   names the last step. A change to one passes every test of the other. Left when the run record became typed

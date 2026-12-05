@@ -39,6 +39,12 @@ function session(why: string | null): AgentEvent[] {
   return why ? [...events, event(11, { kind: "waiting", why })] : events;
 }
 
+/** A copy of o whose field calls onRead each time it is read. */
+function watch<T extends object>(o: T, field: keyof T, onRead: () => void): T {
+  const held = o[field];
+  return Object.defineProperty({ ...o }, field, { enumerable: true, get: () => (onRead(), held) });
+}
+
 /** An Api whose agentEvents answers sessions in turn, the last again and again, each from the seq asked for; and whose
  * answerPermission and messageAgent resolve, or reject with refused. */
 function fakeApi(sessions: Session[], refused?: string) {
@@ -295,6 +301,31 @@ describe("the conversation of an agent over ACP", () => {
       await vi.advanceTimersByTimeAsync(AGENT_POLL_MS);
     });
     expect(screen.getByLabelText("Message to the spec agent")).toHaveValue("");
+  });
+
+  it("reads its events and renders its items again only when they change, not at each keystroke in the message box", async () => {
+    // How often the conversation has looked at an event, and rendered the permission's options, since the counts were
+    // last reset: each derivation of what it shows walks every event, and the permission's item reads its options'
+    // names as it renders, and only then.
+    let looks = 0;
+    let renders = 0;
+    const watched = session("interview").map((e) => {
+      const counted = e.kind === "permission" ? { ...e, options: (e.options ?? []).map((o) => watch(o, "name", () => renders++)) } : e;
+      return watch(counted, "kind", () => looks++);
+    });
+    const { api } = fakeApi([{ session_start: 1, events: watched, answerable: true }]);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    expect([looks, renders]).not.toContain(0);
+
+    looks = 0;
+    renders = 0;
+    fireEvent.change(box, { target: { value: "p" } });
+    fireEvent.change(box, { target: { value: "pe" } });
+
+    expect(box).toHaveValue("pe");
+    expect(looks).toBe(0);
+    expect(renders).toBe(0);
   });
 
   it("reads on from the last event held, and starts over when a new session starts", async () => {
