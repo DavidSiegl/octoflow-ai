@@ -130,3 +130,86 @@ fn local_host_is_the_systems_name() {
     }
     assert!(!local_host().is_empty());
 }
+
+/// The run saved as record, its state.json written age seconds ago, as Host::run_states reads it, lacking an ending
+/// file as lacks says.
+fn saved(record: &RunState, age: u64, lacks: bool) -> SavedRun {
+    crate::test_support::read_saved(age, &record.to_json()).lacking_ending_file(lacks)
+}
+
+#[test]
+fn each_saved_run_has_one_condition_by_its_precedence() {
+    let here = Some(owner("here"));
+    let closed = |mut s: RunState| {
+        s.closed = Some("discarded the worktree".into());
+        s
+    };
+    let running = |why: &str, ending| Condition::Running { why: why.into(), ending };
+    let stale = |why: &str, ending| Condition::Stale { why: why.into(), ending };
+    let beat = "pid 4242 on here, beat 40s ago";
+    let late = "no heartbeat for 12m";
+    let old = STALE_SECONDS + 420;
+    let cases = [
+        (saved(&run_record("build", here.clone(), None, None), 40, false), running(beat, false)),
+        (saved(&run_record("build", here.clone(), None, None), old, false), stale(late, false)),
+        (
+            saved(&run_record("build", None, Some("the Builder failed"), None), old, false),
+            Condition::Failed("the Builder failed".into()),
+        ),
+        (saved(&run_record("done", None, None, Some(APPROVE)), old, false), Condition::Finished { ending_left: false }),
+        (saved(&run_record("done", None, None, Some(APPROVE)), old, true), Condition::Finished { ending_left: true }),
+        // Done and not yet released: its ending runs, or was cut short.
+        (saved(&run_record("done", here.clone(), None, Some(APPROVE)), 40, false), running(beat, true)),
+        (saved(&run_record("done", here.clone(), None, Some(APPROVE)), old, false), stale(late, true)),
+        // Done with an error saved, which no orchestrator writes: its change is finished all the same.
+        (
+            saved(&run_record("done", None, Some("interrupted"), Some(APPROVE)), old, false),
+            Condition::Finished { ending_left: false },
+        ),
+        // Closed: close's own write makes its heartbeat fresh, and it may have been stale or failed before.
+        (
+            saved(&closed(run_record("build", None, None, None)), 0, false),
+            Condition::Closed("discarded the worktree".into()),
+        ),
+        (
+            saved(&closed(run_record("build", here.clone(), None, None)), old, false),
+            Condition::Closed("discarded the worktree".into()),
+        ),
+        (
+            saved(&closed(run_record("build", None, Some("interrupted"), None)), old, false),
+            Condition::Closed("discarded the worktree".into()),
+        ),
+    ];
+    for (run, want) in cases {
+        assert_eq!(run.condition(ThisMachine::new("here", &|_| true)), want, "{:?}", run.shown().to_json());
+    }
+}
+
+#[test]
+fn an_unreadable_run_is_unreadable_whatever_drives_it() {
+    let dir = "/proj/.octoflow-ai/runs/20260930-070000-c0ffee";
+    let owned = serde_json::to_string(&owner("here")).unwrap();
+    let machine = ThisMachine::new("here", &|_| true);
+    // Another release's format: it may still be driven, and closed or done as far as it reads.
+    let other = format!(r#"{{"run_id": "20260930-070000-c0ffee", "format": 999, "owner": {owned}, "closed": "x"}}"#);
+    let Condition::Unreadable { problem, health } = SavedRun::read(40, dir, other.as_bytes()).condition(machine) else {
+        panic!("readable");
+    };
+    assert!(problem.contains("format 999"), "{problem}");
+    assert_eq!(health.unwrap().name(), RUNNING);
+    // A state.json naming no run is driven by nothing.
+    let condition = SavedRun::read(40, dir, b"{not json").condition(machine);
+    assert!(matches!(condition, Condition::Unreadable { health: None, .. }), "{condition:?}");
+}
+
+#[test]
+fn a_run_succeeded_by_a_verdict_counting_as_success() {
+    for (verdict, succeeded) in [
+        (Some(APPROVE), true),
+        (Some(crate::constants::FINISHED), true),
+        (Some("CHANGES_REQUESTED"), false),
+        (None, false),
+    ] {
+        assert_eq!(run_record("done", None, None, verdict).succeeded(), succeeded, "{verdict:?}");
+    }
+}

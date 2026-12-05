@@ -9,10 +9,10 @@ use super::args::DrainArgs;
 use super::refresh::{has_conflict, refresh_conflict};
 use super::start::{flagged_workflow, new_state, watches_pr};
 use super::{finish, hint_commands, prune, record_in_state, resume_command, Connected, Ended, Stop};
-use crate::constants::{EXIT_ERROR, EXIT_WAITING, RUNS_DIR, SUCCEEDED};
+use crate::constants::{EXIT_ERROR, EXIT_WAITING, RUNS_DIR};
 use crate::error::OrchestratorError;
 use crate::prompts::load_prompts;
-use crate::runs::Health;
+use crate::runs::{Condition, Health, RUNNING, STALE};
 use crate::state::{RunState, SavedRun};
 use crate::workflow::Stopped;
 
@@ -249,7 +249,7 @@ fn drain_one(args: &DrainArgs, world: &Connected, cwd: &str, spec: &mut Queued) 
             Ok(Some(EXIT_ERROR))
         }
         Ok(ran) => {
-            let status = finish(ran.verdict.as_deref(), &ran.state, &ran.pipeline, world.stdout);
+            let status = finish(&ran.state, &ran.pipeline, world.stdout);
             let pr = ran.state.pr_url.as_ref().filter(|u| !u.is_empty());
             let mut entries: Entries = match pr {
                 // A watching run succeeds only once its pull request merged and its merge commit built
@@ -579,7 +579,7 @@ fn conflict_header(
     } else {
         None
     };
-    let succeeded = state.verdict.as_deref().is_some_and(|v| SUCCEEDED.contains(&v));
+    let succeeded = state.succeeded();
     match cleared_open {
         Some(url) if spec.status().as_deref() == Some(SPEC_FOR_HUMAN) && succeeded => {
             Ok(vec![(STATUS_KEY, SPEC_IN_REVIEW.into()), (PR_KEY, url)])
@@ -639,7 +639,7 @@ fn finished_run_header(
         )));
     };
     let pr = s.pr_url.clone().filter(|p| !p.is_empty());
-    let succeeded = s.verdict.as_deref().is_some_and(|v| SUCCEEDED.contains(&v));
+    let succeeded = s.succeeded();
     let conflicts = !s.conflicts.is_empty();
     match pr {
         Some(pr) if succeeded && !conflicts => Ok(vec![(STATUS_KEY, SPEC_IN_REVIEW.into()), (PR_KEY, pr)]),
@@ -663,40 +663,36 @@ fn unfinished_run(
         return (format!("is not under {}/{RUNS_DIR}", prs.cwd), start_over);
     };
     let s = run.shown();
-    if let Some(closed) = s.closed_line() {
-        return (format!("was closed ({closed})"), start_over);
-    }
-    let world = prs.world;
-    let health = run.health(world.with.machine);
-    // A run still running is waited for whatever release drives it, since the remedy for a state this release cannot
-    // read is removing its directory; resume refuses any other such run, and the problem says what to do instead.
-    if let Some(running @ Health::Running(_)) = &health {
-        return (
-            format!("is {} ({})", running.name(), running.why()),
-            format!("wait for it to finish, or {start_over}"),
-        );
-    }
-    // Starting over would do a finished run's work twice, so its spec's header is the human's to set.
-    if let Some(problem) = run.problem().filter(|_| s.done()) {
-        let pr = s
-            .pr_url
-            .as_deref()
-            .filter(|p| !p.is_empty())
-            .map(|p| format!(" (its pull request: {p})"))
-            .unwrap_or_default();
-        return (
-            format!("is done but cannot be read: {problem}"),
-            format!("drain with that release, or set its {STATUS_KEY}: and {PR_KEY}: lines by hand{pr}"),
-        );
-    }
-    if let Some(problem) = run.problem() {
-        return (format!("cannot be resumed: {problem}"), start_over);
-    }
-    let resume = format!("resume it with `{}`, or {start_over}", resume_command(run_id, target));
-    match health {
-        // None for a run that is not done: it failed.
-        None => (format!("failed: {}", s.error.as_deref().unwrap_or_default()), resume),
-        Some(health) => (format!("is {} ({})", health.name(), health.why()), resume),
+    let resume = || format!("resume it with `{}`, or {start_over}", resume_command(run_id, target));
+    match run.condition(prs.world.with.machine) {
+        Condition::Closed(closed) => (format!("was closed ({closed})"), start_over),
+        // An unreadable run is closed or done only as far as its state reads.
+        Condition::Unreadable { .. } if let Some(closed) = s.closed_line() => {
+            (format!("was closed ({closed})"), start_over)
+        }
+        // A run still running is waited for whatever release drives it, since the remedy for a state this release
+        // cannot read is removing its directory; resume refuses any other such run, and the problem says what to do
+        // instead.
+        Condition::Running { why, .. } | Condition::Unreadable { health: Some(Health::Running(why)), .. } => {
+            (format!("is {RUNNING} ({why})"), format!("wait for it to finish, or {start_over}"))
+        }
+        // Starting over would do a finished run's work twice, so its spec's header is the human's to set.
+        Condition::Unreadable { problem, .. } if s.done() => {
+            let pr = s
+                .pr_url
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .map(|p| format!(" (its pull request: {p})"))
+                .unwrap_or_default();
+            (
+                format!("is done but cannot be read: {problem}"),
+                format!("drain with that release, or set its {STATUS_KEY}: and {PR_KEY}: lines by hand{pr}"),
+            )
+        }
+        Condition::Unreadable { problem, .. } => (format!("cannot be resumed: {problem}"), start_over),
+        Condition::Failed(error) => (format!("failed: {error}"), resume()),
+        Condition::Stale { why, .. } => (format!("is {STALE} ({why})"), resume()),
+        Condition::Finished { .. } => unreachable!("unfinished_run is never given a readable done run"),
     }
 }
 

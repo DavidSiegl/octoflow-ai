@@ -29,6 +29,12 @@ one finished, failed or released. Separate from whether the run is closed or its
 it cannot read as stale.
 _Avoid_: status, liveness
 
+**Run condition**:
+Where a Saved run stands, as one case, taken in this order: unreadable, closed, running, stale, failed or finished;
+the case every command and the app act and word on. Running and stale are its Health.
+Whether it waits on the human (blocked, an interview, an agent's ask) refines a running run and is not a condition.
+_Avoid_: status, state (that is the file)
+
 **Run owner**:
 The orchestrator, a pid on a host, that claimed a run and drives it until it releases it; `state.json`'s `owner`
 names it, and a save by any other orchestrator finds the run taken over. `workflow::owner`'s `RunOwner` claims,

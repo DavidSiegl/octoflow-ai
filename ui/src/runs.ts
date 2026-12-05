@@ -1,4 +1,14 @@
-import { type AcpPermissionOption, type AgentRef, HttpError, type Project, type RunEvent, type RunFile, type RunRecord, type Turn } from "./api";
+import {
+  type AcpPermissionOption,
+  type AgentRef,
+  HttpError,
+  type Project,
+  type RunCondition,
+  type RunEvent,
+  type RunFile,
+  type RunRecord,
+  type Turn,
+} from "./api";
 
 /** A run as the app last heard of it. */
 export interface RunEntry {
@@ -94,11 +104,39 @@ export interface RunGroup {
   runs: RunEntry[];
 }
 
-/** Whether the run waits on the user, closed or not: it failed, went stale, waits on their answer, blocked or in an
- * interview, or its agents ask something of them (RunRecord.asks). */
-export function needsYou(record: RunRecord): boolean {
+/** A run's dot in the overview: failed; waiting, on the user or gone stale; running; or finished, as a closed run's
+ * dot always is. */
+export type RunDot = "failed" | "waiting" | "running" | "finished";
+
+/** How the overview shows a run (runLook): the heading it lists it under, and its dot. */
+export interface RunLook {
+  group: RunGroupName;
+  dot: RunDot;
+}
+
+/** The look of a run of each condition, but a running one that waits on the user (runLook). */
+const CONDITION_LOOKS: Record<RunCondition, RunLook> = {
+  unreadable: { group: "Needs you", dot: "failed" },
+  failed: { group: "Needs you", dot: "failed" },
+  stale: { group: "Needs you", dot: "waiting" },
+  running: { group: "Running", dot: "running" },
+  finished: { group: "Finished", dot: "finished" },
+  closed: { group: "Closed", dot: "finished" },
+};
+
+/** How the overview shows record's run, by its condition (CONDITION_LOOKS); a running run that waits on the user,
+ * blocked or in an interview, or whose agents ask something of them (RunRecord.asks), is listed under Needs you with
+ * a waiting dot. A run whose record has closed set looks closed whatever its condition, since the overview's Open /
+ * Closed toggle lists it among the closed: so does an unreadable state.json that still reads as closed. */
+export function runLook(record: RunRecord): RunLook {
+  if (record.closed) {
+    return CONDITION_LOOKS.closed;
+  }
   const waits = record.waiting?.reason === "blocked" || record.waiting?.reason === "interview";
-  return Boolean(record.error) || record.health === "stale" || waits || (record.asks?.length ?? 0) > 0;
+  if (record.condition === "running" && (waits || record.asks.length > 0)) {
+    return { group: "Needs you", dot: "waiting" };
+  }
+  return CONDITION_LOOKS[record.condition];
 }
 
 /** One thing an open run asks of the user, for the needs-you dialog (runAsks). role is the agent's that asks; null
@@ -108,8 +146,8 @@ export type Ask = { record: RunRecord; role: string | null; id: string } & (
   | { kind: "permission"; request: number; title: string | null; options: AcpPermissionOption[] }
   /** An ACP agent's wait for the user's message (Api.messageAgent), why a key of the conversation's WAITING_FOR. */
   | { kind: "message"; why: string }
-  /** A wait the app cannot answer in place, of a herdr run, or of a run whose record has no asks (from a server
-   * before 0.109.0): a blocked run's question or an interview's role, detail as RunRecord.waiting has it. */
+  /** A wait the app cannot answer in place, of a herdr run: a blocked run's question or an interview's role, detail
+   * as RunRecord.waiting has it. */
   | { kind: "waiting"; reason: "blocked" | "interview"; detail: string | null }
 );
 
@@ -146,11 +184,11 @@ export function askLine(ask: Ask): string {
 }
 
 /** What the open runs among runs ask of the user now, oldest run first, each run's asks in the order its record gives
- * its roles, a role's permission requests oldest first and then its wait for a message. An "acp" run whose record has
- * asks (RunRecord.asks) asks what they say, and nothing while they are empty, as while its blocked agent has not yet
- * gone idle to take the answer; a herdr run, or one without asks, that waits blocked or in an interview asks that,
- * once. Each ask's id is the run's, the role's and the request's or the wait's (with its question or role, detail),
- * so it stays the same from one record of the run to the next while the ask stands, and is unique within a project. */
+ * its roles, a role's permission requests oldest first and then its wait for a message. An "acp" run asks what its
+ * record's asks (RunRecord.asks) say, and nothing while they are empty, as while its blocked agent has not yet gone
+ * idle to take the answer; a herdr run that waits blocked or in an interview asks that, once. Each ask's id is the
+ * run's, the role's and the request's or the wait's (with its question or role, detail), so it stays the same from one
+ * record of the run to the next while the ask stands, and is unique within a project. */
 export function runAsks(runs: RunEntry[]): Ask[] {
   const out: Ask[] = [];
   const oldestFirst = [...runs].sort((a, b) => a.record.id.localeCompare(b.record.id));
@@ -159,7 +197,7 @@ export function runAsks(runs: RunEntry[]): Ask[] {
       continue;
     }
     const at = (role: string | null, what: string) => `${record.id}/${role ?? ""}/${what}`;
-    if (record.asks && record.backend === "acp") {
+    if (record.backend === "acp") {
       for (const { role, permissions, waiting } of record.asks) {
         for (const p of permissions) {
           out.push({ record, role, id: at(role, `permission ${p.request}`), kind: "permission", ...p });
@@ -183,35 +221,18 @@ export function runAsks(runs: RunEntry[]): Ask[] {
 /** The agent of record's run whose tab its Agents tab shows, given chosen, the role chosen there (null for none): that
  * role's agent, else the current role's, else the first started; undefined while it has started none. */
 export function shownAgent(record: RunRecord, chosen: string | null): AgentRef | undefined {
-  const agents = record.agents ?? [];
+  const { agents } = record;
   return agents.find((a) => a.role === chosen) ?? agents.find((a) => a.role === record.role) ?? agents[0];
 }
 
-/** runs grouped as the overview lists them, each group keeping runs' order, and only the groups that hold a run.
- * Open runs (closed false): Needs you, the runs that need the user (needsYou); Running, those driven now; Finished,
- * the rest. Closed runs (closed true): the one group Closed. */
+/** runs grouped as the overview lists them, under the headings runLook gives them, each group keeping runs' order,
+ * and only the groups that hold a run: the open runs (closed false) under Needs you, Running and Finished, or the
+ * closed ones (closed true) under Closed. */
 export function runGroups(runs: RunEntry[], closed: boolean): RunGroup[] {
-  if (closed) {
-    const shut = runs.filter((entry) => entry.record.closed);
-    return shut.length > 0 ? [{ name: "Closed", runs: shut }] : [];
-  }
-  const groups: Record<"Needs you" | "Running" | "Finished", RunEntry[]> = { "Needs you": [], Running: [], Finished: [] };
-  for (const entry of runs) {
-    const { record } = entry;
-    if (record.closed) {
-      continue;
-    }
-    if (needsYou(record)) {
-      groups["Needs you"].push(entry);
-    } else if (record.health === "running") {
-      groups.Running.push(entry);
-    } else {
-      groups.Finished.push(entry);
-    }
-  }
-  return Object.entries(groups)
-    .filter(([, members]) => members.length > 0)
-    .map(([name, members]) => ({ name: name as RunGroupName, runs: members }));
+  const order: RunGroupName[] = closed ? ["Closed"] : ["Needs you", "Running", "Finished"];
+  return order
+    .map((name) => ({ name, runs: runs.filter((entry) => runLook(entry.record).group === name) }))
+    .filter((group) => group.runs.length > 0);
 }
 
 /** The seconds since the run's state.json was written, at the time now in milliseconds since the epoch. */
@@ -289,10 +310,9 @@ export interface Stage {
   step: string | null;
   /** The stage's name as the run words it: the step id, "quality", "publish", or the phase. */
   label: string;
-  /** The workflow's label for the step's role, the role itself from a server before 0.71.0; null but for a step. */
+  /** The workflow's label for the step's role; null but for a step. */
   roleLabel: string | null;
-  /** The step a CHANGES_REQUESTED from this step sends the run back to; null for a step that gives no verdict, and
-   * for every stage of a record from a server before 0.71.0. */
+  /** The step a CHANGES_REQUESTED from this step sends the run back to; null for a step that gives no verdict. */
   loopTo: string | null;
   /** The stage's turns, oldest first: a step's own turns, and for quality, the gate's analyses of that step's
    * turns. Empty for publish and phase. */
@@ -306,8 +326,7 @@ export interface Stage {
  *
  * The current stage is the phase's step; in quality, the quality stage after the step whose turn it judges, the last
  * one taken; in publish, publish. A run in watch (--watch-pr) is past every stage, as a done one. A failed run's
- * current stage is "failed". A record from a server before 0.71.0 does not say which steps are quality-gated or
- * whether the run publishes, so its quality and publish stages appear only while the run is in them. A workflow the server could not load has no steps, and its progress is its phase alone.
+ * current stage is "failed". A workflow the server could not load has no steps, and its progress is its phase alone.
  */
 export function progress(record: RunRecord): Stage[] {
   const current: StageState = record.error ? "failed" : "current";
@@ -329,15 +348,15 @@ export function progress(record: RunRecord): Stage[] {
   const stages: Omit<Stage, "state">[] = [];
   for (const step of record.steps) {
     stages.push({
-      kind: "step", step: step.id, label: step.id, roleLabel: step.role_label ?? step.role, loopTo: step.loop_to ?? null,
+      kind: "step", step: step.id, label: step.id, roleLabel: step.role_label, loopTo: step.loop_to,
       turns: record.turns.filter((turn) => turn.step === step.id),
     });
-    if (step.quality_gated || inQualityAfter === step.id) {
+    if (step.quality_gated) {
       const turns = record.turns.filter((turn) => judged.get(turn) === step.id);
       stages.push({ kind: "quality", step: step.id, label: "quality", roleLabel: null, loopTo: null, turns });
     }
   }
-  if (record.pull_request || record.phase === "publish") {
+  if (record.pull_request) {
     stages.push({ kind: "publish", step: null, label: "publish", roleLabel: null, loopTo: null, turns: [] });
   }
   const at =
@@ -351,9 +370,10 @@ export function progress(record: RunRecord): Stage[] {
   });
 }
 
-/** How the run is doing, as `list` words it (engine/src/cli/listing.rs, run_outcome): its whole error, verdict, or
- * health with a ticking beat, a running run watching its pull request as "watching: <RunRecord.watch_words>" in the
- * health's place, then its closing once closed. age is the heartbeat's, in seconds (heartbeatAge). */
+/** How the run is doing, as `list` words it (engine/src/cli/listing.rs, run_outcome): its whole error, worded verdict
+ * (RunRecord.verdict_words), or health with a ticking beat, a running run watching its pull request as
+ * "watching: <RunRecord.watch_words>" in the health's place, then its closing once closed. age is the heartbeat's, in
+ * seconds (heartbeatAge). */
 export function outcome(record: RunRecord, age: number): string {
   return outcomeWith(record, age, record.error);
 }
@@ -371,7 +391,7 @@ function outcomeWith(record: RunRecord, age: number, error: string | null): stri
   const driven = record.health === "running" && record.watch_words ? `watching: ${record.watch_words}` : record.health;
   const was =
     error ? `error: ${error}`
-    : record.health === null ? finishedVerdict(record)
+    : record.health === null ? (record.verdict_words ?? "")
     // Stale by its beat, but closed: resume refuses it, so its health is not worth showing.
     : record.closed ? ""
     : `${driven}, beat ${formatAge(age)} ago`;
@@ -385,21 +405,6 @@ function outcomeWith(record: RunRecord, age: number, error: string | null): stri
  * cli/listing.rs): "blocked: <detail>", or "blocked" alone when the run gave no detail (null or ""). */
 export function blockedLine(detail: string | null): string {
   return detail ? `blocked: ${detail}` : "blocked";
-}
-
-/**
- * A finished run's verdict as list words it (outcome_verdict in the engine's cli/listing.rs): "" without one. A
- * verdict other than APPROVE, of a run whose verdicts came from more than one verdict step, names the step that gave
- * it last, as in "CHANGES_REQUESTED by accept"; a record without verdicts gives the bare verdict.
- */
-function finishedVerdict(record: RunRecord): string {
-  const verdict = record.verdict ?? "";
-  const verdicts = record.verdicts ?? [];
-  const judge = verdicts.at(-1);
-  if (!judge || !verdict || verdict === "APPROVE" || verdicts.every((v) => v.step === judge.step)) {
-    return verdict;
-  }
-  return `${verdict} by ${judge.step}`;
 }
 
 /** Whether an agent's pane or conversation (components/AgentPanes.tsx, Conversation.tsx) reads record's run again

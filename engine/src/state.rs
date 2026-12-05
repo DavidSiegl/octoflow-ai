@@ -4,7 +4,7 @@ use indexmap::IndexMap;
 
 use crate::constants::{
     DEFAULT_HARNESS, DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_WATCH_FIXES, DEFAULT_TURN_TIMEOUT,
-    LOCAL_REFS_PREFIX, RUNS_DIR,
+    LOCAL_REFS_PREFIX, RUNS_DIR, SUCCEEDED,
 };
 use crate::error::OrchestratorError;
 use crate::herdr::HerdrServer;
@@ -945,6 +945,11 @@ impl RunState {
     /// Whether the run is done: phase DONE, though its orchestrator may still be ending it (crate::runs, health).
     pub fn done(&self) -> bool {
         self.phase == DONE
+    }
+
+    /// Whether the run's verdict counts as its success: one of SUCCEEDED. False without a verdict.
+    pub fn succeeded(&self) -> bool {
+        self.verdict.as_deref().is_some_and(|v| SUCCEEDED.contains(&v))
     }
 
     /// The run's workflow, from the definition and prompts it saved, as resume and list take it. Errors: the saved
