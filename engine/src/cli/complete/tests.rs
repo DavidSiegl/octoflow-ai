@@ -61,16 +61,17 @@ fn runs_that_share_a_key_are_offered_by_their_full_ids() {
 }
 
 #[test]
-fn a_run_whose_directory_was_copied_is_offered_once() {
+fn a_copied_run_directory_is_offered_as_a_run_of_its_own_that_is_unreadable() {
     let tmp = TempDir::new();
     let cwd = tmp.join("proj");
     save(&cwd, "20261101-090000-aaaaaa", "done", "one");
     let saved = std::fs::read_to_string(format!("{}/state.json", run_dir(&cwd, "20261101-090000-aaaaaa"))).unwrap();
     put(&format!("{}/state.json", run_dir(&cwd, "20261101-090000-copy00")), &saved);
 
-    let offered: Vec<String> = shown(&run_candidates(&host(&tmp.path()), &cwd)).into_iter().map(|(v, _)| v).collect();
+    let offered = shown(&run_candidates(&host(&tmp.path()), &cwd));
 
-    assert_eq!(offered, ["20261101-090000-aaaaaa"]);
+    let expected = [("copy00", "unreadable: one"), ("aaaaaa", "done: one")];
+    assert_eq!(offered, expected.map(|(v, h)| (v.to_string(), h.to_string())));
 }
 
 #[test]

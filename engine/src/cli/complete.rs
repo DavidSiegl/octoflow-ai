@@ -6,7 +6,7 @@
 //! Completion is read-only and stays local: no herdr, no signal handling, no move of an old project directory, nothing
 //! written, and no run ids for a line with --machine, whose runs would be read over ssh while the shell waits.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsString;
 
 use clap::builder::StyledStr;
@@ -124,12 +124,9 @@ fn run_candidates(host: &dyn Host, dir: &str) -> Vec<CompletionCandidate> {
     for run in &runs {
         *runs_by_key.entry(run_key(&run.shown().run_id)).or_default() += 1;
     }
-    // run_states gives the runs oldest first, as their ids, which start with when they started, sort. Two run
-    // directories whose state.json name one run, as a copy does, give it once.
-    let mut offered = HashSet::new();
+    // run_states gives the runs oldest first, as their ids, which start with when they started, sort.
     runs.iter()
         .rev()
-        .filter(|run| offered.insert(run.shown().run_id.as_str()))
         .map(|run| {
             let s = run.shown();
             let key = run_key(&s.run_id);

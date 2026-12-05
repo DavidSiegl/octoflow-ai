@@ -71,6 +71,16 @@ fn a_detached_process_is_not_a_child_runs_in_a_session_of_its_own_and_writes_to_
 }
 
 #[test]
+fn a_detached_process_whose_pid_another_process_took_has_exited() {
+    let alive = Detached::of(i32::try_from(std::process::id()).unwrap());
+    // This process, as a process that took the pid of one started at another time would be.
+    let other = Detached { started: Some("another start".into()), ..Detached::of(alive.pid) };
+
+    assert!(!alive.exited());
+    assert!(other.exited());
+}
+
+#[test]
 fn a_detached_program_that_cannot_start_is_an_error_naming_it() {
     let tmp = TempDir::new();
     let argv = vec!["/no/such/program".to_string()];
