@@ -68,15 +68,23 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   reads `runs/Y` again and finds it gone, and with Y there too a dry run counts two to close where the close gives one
   closed and one already closed. What would close it: key the listing by directory and report a state.json naming
   another run as unreadable (as RunScope::Inside's lookup does), with a test of a copied run directory.
-- **The title bar stays in a fixed theme after Settings turns back to the system's.** todo/129: `ui/src/theme.ts`
-  never gives the window null, as on Linux tao takes it as light rather than the system's
-  (`set_gtk_application_prefer_dark_theme(theme == Some(Dark))`), so a title bar returned to "Follow the system"
-  keeps the last fixed theme until the next start, where the window begins in the system's. On Linux the GTK setting
-  is process-wide, and WebKitGTK likely takes `prefers-color-scheme` from it, so the page's System styling may keep it
-  too (unverified: the by-hand Linux check shows it). On Linux, tao's portal
-  listener also puts the system's back on the title bar when the system's scheme changes, over a fixed theme, until
-  the next pick. What would close it: a shell command that reads the system's scheme (the portal's color-scheme on
-  Linux) for theme.ts to pass, or null on the platforms that take it as the system's (macOS, Windows).
+- **On Linux the window stays in a fixed theme after Settings turns back to the system's.** todo/129: the shell's
+  `draw_theme` (`ui/src-tauri/src/lib.rs`) does nothing for the system's on Linux, as tao takes no theme there as
+  light rather than the system's (`set_gtk_application_prefer_dark_theme(theme == Some(Dark))`), so a title bar
+  returned to "Follow the system" keeps the last fixed theme until the next start, where the window begins in the
+  system's. The GTK setting is process-wide, and WebKitGTK likely takes `prefers-color-scheme` from it, so the page's
+  System styling may keep it too (unverified: the by-hand Linux check shows it). tao's portal listener also puts the
+  system's back on the title bar when the system's scheme changes, over a fixed theme, until the next pick; and with a
+  dark-named GTK theme (`gtk-theme-name=Adwaita-dark`) "Always light" leaves the title bar dark, as prefer-dark false
+  does not switch the theme's name. What would close it: `draw_theme` reading the system's scheme (the portal's
+  color-scheme) and setting it, rather than nothing.
+- **In the AppImage a fixed theme does not reach the title bar.** Review 461 (F10): tao's Linux theme is GTK's
+  `gtk-application-prefer-dark-theme`, which GTK 3 ignores while `GTK_THEME` is set, and the AppImage's GTK hook sets
+  it to `Adwaita:light` or `Adwaita:dark` by the system's scheme ("Custom themes are broken"), which the window's
+  process keeps (only `Cli::enter` unsets it). The `.deb` has no such hook. What would close it: unset the hook's
+  `GTK_THEME` in the window's process before GTK starts, unless the user chose one with `APPIMAGE_GTK_THEME`, and pin
+  `gtk-theme-name` to Adwaita through the `gtk` crate (a new direct dependency of the shell) so the bundle still
+  draws in the theme the hook chose; then check the AppImage by hand.
 - **A fixed theme can paint in the system's for a frame at start.** Review 375 (F6): `showSavedTheme` runs in
   main.tsx's module script, after the stylesheet's `<link>`, so the web view may paint once in the system's theme
   first. The CSP (`script-src` from `default-src 'self'`) rules out an inline head script. Unverified in the

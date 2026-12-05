@@ -693,6 +693,20 @@ fn open_outside(app: tauri::AppHandle, target: Outside) -> Result<(), String> {
     run_opener(Path::new(OPENER), &target.target(resources)?, &UserShell::current())
 }
 
+/// Draw window in theme, `light` or `dark`, or in the system's for null: its title bar, which the page's styles cannot
+/// reach, and on macOS and Windows also what the web view takes as the system's (`prefers-color-scheme`), as the
+/// theme is the app's appearance there. On Linux null changes nothing: tao takes no theme as light there, not as the
+/// system's (tao 0.37.2, platform_impl/linux/event_loop.rs, `set_gtk_application_prefer_dark_theme`), so a window
+/// returned to the system's keeps the last theme it was given until the next start, where it begins in the system's
+/// (TODO.md). Errors, as a line for the window to show: the window refused the theme.
+#[tauri::command]
+fn draw_theme(window: tauri::WebviewWindow, theme: Option<tauri::Theme>) -> Result<(), String> {
+    if theme.is_none() && cfg!(target_os = "linux") {
+        return Ok(());
+    }
+    window.set_theme(theme).map_err(|e| format!("cannot draw the window in the theme: {e}"))
+}
+
 /// The program that opens a URL or a file with the system's default handler.
 const OPENER: &str = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
 
@@ -747,7 +761,7 @@ pub fn run() {
             app.manage(Sidecar::of_app(&webview_origin(app.config())));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![server, open_outside])
+        .invoke_handler(tauri::generate_handler![server, open_outside, draw_theme])
         .build(tauri::generate_context!())
         .expect("error while building the app")
         .run(|app, event| {

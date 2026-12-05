@@ -4,18 +4,17 @@ import { App } from "./App";
 import { CONNECTION, FakeWindow, stubServer } from "./test/fakes";
 import { showSavedTheme } from "./theme";
 
-// The themes the page set on the window, its title bar's, in the order the calls were made. setThemeError, when set,
-// is what each call fails with; with hold true, each call stays unsettled until its function in held is called.
-const titleBar = vi.hoisted(() => ({ themes: [] as string[], setThemeError: null as string | null, hold: false, held: [] as (() => void)[] }));
-vi.mock("@tauri-apps/api/window", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@tauri-apps/api/window")>()),
-  getCurrentWindow: () => ({
-    setTheme: (theme: string) => {
-      if (titleBar.setThemeError !== null) return Promise.reject(new Error(titleBar.setThemeError));
-      titleBar.themes.push(theme);
-      return titleBar.hold ? new Promise<void>((resolve) => titleBar.held.push(resolve)) : Promise.resolve();
-    },
-  }),
+// The themes the page asked the shell to draw the window in (draw_theme), null for the system's, in the order the
+// calls were made. setThemeError, when set, is what each call fails with; with hold true, each call stays unsettled
+// until its function in held is called.
+const drawn = vi.hoisted(() => ({ themes: [] as (string | null)[], setThemeError: null as string | null, hold: false, held: [] as (() => void)[] }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (command: string, args: { theme: string | null }) => {
+    if (command !== "draw_theme") return Promise.reject(new Error(`no fake for ${command}`));
+    if (drawn.setThemeError !== null) return Promise.reject(new Error(drawn.setThemeError));
+    drawn.themes.push(args.theme);
+    return drawn.hold ? new Promise<void>((resolve) => drawn.held.push(resolve)) : Promise.resolve();
+  },
 }));
 
 const root = document.documentElement;
@@ -32,11 +31,11 @@ async function openSettings(): Promise<HTMLElement> {
 const shown = () => root.dataset.theme ?? "system";
 
 afterEach(() => {
-  titleBar.themes = [];
-  titleBar.setThemeError = null;
-  titleBar.hold = false;
-  titleBar.held.forEach((release) => release());
-  titleBar.held = [];
+  drawn.themes = [];
+  drawn.setThemeError = null;
+  drawn.hold = false;
+  drawn.held.forEach((release) => release());
+  drawn.held = [];
   delete root.dataset.theme;
   localStorage.clear();
   vi.restoreAllMocks();
@@ -94,7 +93,7 @@ describe("the theme", () => {
     expect(within(again).getByRole("radio", { name: "Always dark" })).toBeChecked();
   });
 
-  it("draws the window's title bar in a fixed theme shown, in the order picked, and leaves it be for the system's", async () => {
+  it("draws the window in each theme shown, null for the system's, in the order picked", async () => {
     showSavedTheme();
     localStorage.setItem("orchestrator.theme", JSON.stringify("dark"));
     showSavedTheme();
@@ -102,28 +101,28 @@ describe("the theme", () => {
     fireEvent.click(within(dialog).getByRole("radio", { name: "Always light" }));
     fireEvent.click(within(dialog).getByRole("radio", { name: "Follow the system" }));
     fireEvent.click(within(dialog).getByRole("radio", { name: "Always dark" }));
-    await vi.waitFor(() => expect(titleBar.themes).toEqual(["dark", "light", "dark"]));
+    await vi.waitFor(() => expect(drawn.themes).toEqual([null, "dark", "light", null, "dark"]));
   });
 
-  it("asks the title bar for a theme only once the last ask has settled", async () => {
-    titleBar.hold = true;
+  it("asks the window for a theme only once the last ask has settled", async () => {
+    drawn.hold = true;
     const dialog = await openSettings();
     fireEvent.click(within(dialog).getByRole("radio", { name: "Always light" }));
     fireEvent.click(within(dialog).getByRole("radio", { name: "Always dark" }));
-    await vi.waitFor(() => expect(titleBar.themes).toEqual(["light"]));
+    await vi.waitFor(() => expect(drawn.themes).toEqual(["light"]));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(titleBar.themes).toEqual(["light"]);
-    titleBar.held[0]?.();
-    await vi.waitFor(() => expect(titleBar.themes).toEqual(["light", "dark"]));
+    expect(drawn.themes).toEqual(["light"]);
+    drawn.held[0]?.();
+    await vi.waitFor(() => expect(drawn.themes).toEqual(["light", "dark"]));
   });
 
-  it("shows a theme in the page though the title bar cannot take it, and warns of that on the console", async () => {
-    titleBar.setThemeError = "not allowed";
+  it("shows a theme in the page though the window cannot take it, and warns of that on the console", async () => {
+    drawn.setThemeError = "not allowed";
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dialog = await openSettings();
     fireEvent.click(within(dialog).getByRole("radio", { name: "Always dark" }));
     expect(shown()).toBe("dark");
-    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith("could not draw the title bar in the theme:", expect.objectContaining({ message: "not allowed" })));
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith("could not draw the window in the theme:", expect.objectContaining({ message: "not allowed" })));
     expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 });
