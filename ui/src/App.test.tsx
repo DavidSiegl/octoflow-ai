@@ -729,6 +729,19 @@ describe("the run detail", () => {
     expect(screen.getByRole("button", { name: "New run…" })).toHaveFocus();
   });
 
+  it("gives the focus to the overview's first enabled control as it closes when the overview does not list its run and New run… is disabled", async () => {
+    const { source } = await openApp();
+    act(() => source.replay(BUILDING));
+    fireEvent.click(runButton(RUN));
+    act(() => source.emit("record", { run: RUN, record: { ...recordThrough(RUN, BUILDING), closed: "workspace closed" } }));
+    act(() => source.emit("problem", { error: "ssh: connection refused" }));
+    fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
+    expect(listed(RUN)).toBeNull();
+    expect(screen.getByRole("button", { name: "New run…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Clean up runs…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Check setup…" })).toHaveFocus();
+  });
+
   it("renders the newest handoff file as Markdown, without its raw HTML", async () => {
     const { fetch, source } = await openApp({ "spec.md": SPEC });
     act(() => source.replay("the spec was written and the build started"));
@@ -938,6 +951,20 @@ describe("the runs and the chosen run side by side", () => {
     expect(screen.getByText("Pick a run on the left, or start one.")).toBeInTheDocument();
     const runsActions = document.querySelector<HTMLElement>(".run-column .runs-actions");
     expect(within(runsActions as HTMLElement).getByRole("button", { name: "New run…" })).toHaveFocus();
+  });
+
+  it("gives the focus the pane had to the list's first enabled control when a problem drops the chosen run and disables New run…", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("a run started its interview"));
+    fireEvent.click(runButton(RUN));
+    screen.getByRole("tab", { name: /^Handoff files/ }).focus();
+
+    act(() => source.emit("open"));
+    act(() => source.emit("problem", { error: "ssh: connection refused" }));
+    expect(shownKey()).toBeNull();
+    const runsActions = document.querySelector<HTMLElement>(".run-column .runs-actions") as HTMLElement;
+    expect(within(runsActions).getByRole("button", { name: "New run…" })).toBeDisabled();
+    expect(within(runsActions).getByRole("button", { name: "Check setup…" })).toHaveFocus();
   });
 
   it("waits in the pane for a run started while another is shown, opens it once listed, and gives it the focus the pane had", async () => {
