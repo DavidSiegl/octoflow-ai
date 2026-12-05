@@ -121,10 +121,16 @@ struct Fixture {
     interrupt: Interrupt,
 }
 
+/// The run id of a test's run: its key is the test process's own, so that two tests at once whose run directories are
+/// too long for a socket address (as on Jenkins) do not share the socket /tmp then holds for the key (socket_path).
+fn run_id() -> String {
+    format!("20261120-000000-t{}", std::process::id())
+}
+
 impl Fixture {
     fn new() -> Fixture {
         let tmp = TempDir::new();
-        let mut run = RunState::new("20261120-000000-abcd", "a task", &tmp.join("project"));
+        let mut run = RunState::new(&run_id(), "a task", &tmp.join("project"));
         run.backend = Backend::Acp;
         std::fs::create_dir_all(run.dir()).expect("the run directory");
         for program in ["agy", "opencode"] {
@@ -791,7 +797,7 @@ fn a_run_binds_to_acp_and_a_herdr_run_is_not_opened() {
     let mut f = Fixture::new();
     let human = Heard::default();
     let agents = f.agents(&human);
-    let mut herdr = RunState::new("20261120-000000-abcd", "a task", &f.tmp.join("project"));
+    let mut herdr = RunState::new(&run_id(), "a task", &f.tmp.join("project"));
 
     let refused = agents.open(&mut herdr, &human);
     let opened = agents.open(&mut f.run, &human);
