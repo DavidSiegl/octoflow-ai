@@ -106,7 +106,7 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   const sending = answer?.state === "sending";
   const taken = answer?.state === "taken";
   return (
-    <Dialog key={id} label={title} title={title} project={project} className="needs-you" onEscape={close}>
+    <Dialog key={id} title={title} project={project} className="needs-you" onEscape={close}>
       <p className="task">{ask.record.task}</p>
       {listed.length > 1 && (
         <p className="count">

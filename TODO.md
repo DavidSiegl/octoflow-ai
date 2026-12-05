@@ -80,6 +80,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   was looked at and left: `items` would still join chunks (a replayed prompt's onto its `prompt`), so it got no simpler.
   What would close it: derive items incrementally from the events a read adds, keeping unchanged items' identity, if
   a long session's reads show up as jank in the app.
+- **The workflow editor's title changes as it loads a built-in workflow.** Review 434 (F3): while it reads a workflow
+  opened to edit or view, the editor (`ui/src/components/WorkflowEditor.tsx`) is titled by its name (`default`); once
+  loaded, a built-in one is titled `default (built in, read-only)`. The title is the dialog's accessible name, and the
+  focus lands on the loading state's Close, so a screen reader announces a name the dialog then drops. A copy is
+  titled `New workflow` in both states already. What would close it: knowing before the read whether the workflow is
+  built in, from the Workflows list's entry or the run form's, passed in the editor's `opening`.
 - **The app words a finished run's verdict by a copy of the engine's rule.** `finishedVerdict` (`ui/src/runs.ts`)
   repeats `outcome_verdict` (`engine/src/cli/listing.rs`): a non-APPROVE verdict from a run judged by several steps
   names the last step. A change to one passes every test of the other. Left when the run record became typed

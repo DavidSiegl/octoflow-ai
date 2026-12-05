@@ -37,7 +37,7 @@ describe("cleaning up runs", () => {
     await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
     act(() => FakeEventSource.last.replay("the stream opened"));
     fireEvent.click(screen.getByRole("button", { name: "Clean up runs…" }));
-    const dialog = screen.getByRole("dialog", { name: "clean up runs" });
+    const dialog = screen.getByRole("dialog", { name: "Clean up runs" });
     await waitFor(() => expect(within(dialog).queryByText("Looking at the runs…")).not.toBeInTheDocument());
     return dialog;
   }
@@ -55,7 +55,7 @@ describe("cleaning up runs", () => {
     const dialog = await openCleanUp({ preview: [...PREVIEW].map((r) => ({ ...r, discarded: [...r.discarded] })) });
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "clean up runs" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Clean up runs" })).not.toBeInTheDocument();
   });
 
   it("lists what closing each run would do, by its task, and the changes that go with a worktree", async () => {

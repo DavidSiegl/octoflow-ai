@@ -162,7 +162,7 @@ export function SetupDialog({ api, project, onClose }: Props) {
   };
   const busy = (a: AdapterInstall) => a.installing || starting.includes(a.agent);
   return (
-    <Dialog label="setup" title="Setup" project={project} className="setup" onEscape={marking ? undefined : close}>
+    <Dialog title="Setup" project={project} className="setup" onEscape={marking ? undefined : close}>
       {outcome === null && <p className="loading">Checking…</p>}
       {outcome && "error" in outcome && <Failure>{outcome.error}</Failure>}
       {outcome &&

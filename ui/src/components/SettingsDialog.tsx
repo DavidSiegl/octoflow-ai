@@ -54,7 +54,7 @@ export function SettingsDialog({ api, onClose }: { api: Api; onClose: () => void
       .finally(() => setSaving(false));
   };
   return (
-    <Dialog label="settings" title="Settings" className="settings" onEscape={saving ? undefined : onClose}>
+    <Dialog title="Settings" className="settings" onEscape={saving ? undefined : onClose}>
       <fieldset disabled={choice === null && problem === null} aria-busy={saving}>
         <legend>When the app closes with the open project's runs running</legend>
         {CHOICES.map(({ choice: value, label }) => (

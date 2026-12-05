@@ -38,7 +38,6 @@ export function CleanUpDialog({ api, project, runs, onClose }: Props) {
   const unread = previewed?.filter((r) => r.outcome === "failed").length ?? 0;
   return (
     <Dialog
-      label="clean up runs"
       title="Clean up runs"
       project={project}
       className="clean-up"
