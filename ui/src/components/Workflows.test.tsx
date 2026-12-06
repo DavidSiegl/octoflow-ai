@@ -664,7 +664,7 @@ describe("the workflows dialog", () => {
     const edit: FakeEdit = { checkError: "the server did not answer" };
     const dialog = await openWorkflows(edit);
     fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Edit…" }));
-    const form = await editor();
+    const form = await editor("tdd");
     type(form, "Description", "Changed.");
     await within(form).findByText("could not check the workflow: the server did not answer");
     const again = within(form).getByRole("button", { name: "Check again" });
