@@ -51,7 +51,7 @@ describe("deleting closed runs", () => {
   /** The dialog, opened from the overview once its dry run is answered. */
   async function openDialog() {
     fireEvent.click(screen.getByRole("button", { name: "Delete closed runs…" }));
-    const dialog = screen.getByRole("dialog", { name: "delete closed runs" });
+    const dialog = screen.getByRole("dialog", { name: "Delete closed runs" });
     await waitFor(() => expect(within(dialog).queryByText("Looking at the runs…")).not.toBeInTheDocument());
     return dialog;
   }
@@ -70,7 +70,7 @@ describe("deleting closed runs", () => {
     const dialog = await openDialog();
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "delete closed runs" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Delete closed runs" })).not.toBeInTheDocument();
   });
 
   it("lists the closed runs it would delete by task, and counts those waiting for prune", async () => {

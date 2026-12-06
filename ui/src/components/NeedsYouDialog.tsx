@@ -4,6 +4,7 @@ import { useTypingFocus } from "../hooks";
 import { placedId, type PlacedAsk } from "../runs";
 import { MessageBox } from "./Conversation";
 import { Dialog, useOpenDialogs } from "./Dialog";
+import { Failure } from "./Failure";
 
 interface Props {
   api: Api;
@@ -29,7 +30,8 @@ type Answer = { state: "sending" } | { state: "taken"; said: string } | { state:
  * left, and closes when none is. An ask answered here shows how the answer went until the run's record drops it; a 409
  * (Api.answerPermission, Api.messageAgent) ends it too, saying the agent no longer waits for it. Once an answer has
  * ended so, the focus goes to Later, unless the user has put it elsewhere meanwhile, as the options or the message box
- * that held it are gone. A message typed here is kept, by ask, while the ask stands. All the dialog holds of an ask goes once it leaves asks, so that a later ask
+ * that held it are gone. An answer refused for another reason leaves them to answer again, and says why as a `Failure`.
+ * A message typed here is kept, by ask, while the ask stands. All the dialog holds of an ask goes once it leaves asks, so that a later ask
  * with the same id, such as a role's next wait for a message, is a new one. */
 export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   // The asks of asks that have been shown, in the dialog or in view, by placedId: they open it no more.
@@ -106,7 +108,7 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   const sending = answer?.state === "sending";
   const taken = answer?.state === "taken";
   return (
-    <Dialog key={id} label={title} title={title} project={project} className="needs-you" onEscape={close}>
+    <Dialog key={id} title={title} project={project} className="needs-you" onEscape={close}>
       <p className="task">{ask.record.task}</p>
       {listed.length > 1 && (
         <p className="count">
@@ -162,10 +164,11 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
           Answer it in the agent's tab of the run.
         </p>
       )}
-      {/* Mounted, empty, until an answer goes, so that a screen reader announces how it went. */}
-      <p className={answer?.state === "failed" ? "problem" : "answered"} role="status">
-        {answer?.state === "taken" ? answer.said : answer?.state === "failed" ? answer.problem : ""}
+      {/* Mounted, empty, until an answer is taken, so that a screen reader announces it. */}
+      <p className="answered" role="status">
+        {answer?.state === "taken" ? answer.said : ""}
       </p>
+      {answer?.state === "failed" && <Failure>{answer.problem}</Failure>}
       <footer>
         <button
           type="button"

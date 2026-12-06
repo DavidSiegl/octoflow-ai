@@ -43,7 +43,6 @@ export function ForgetDialog({ api, project, runs, onClose }: Props) {
   const toDelete = previewed?.filter((r) => r.outcome === "forgotten").length ?? 0;
   return (
     <Dialog
-      label="delete closed runs"
       title="Delete closed runs"
       project={project}
       className="forget"

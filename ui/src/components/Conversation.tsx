@@ -1,8 +1,9 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpPermissionOption, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
 import { useFollowEnd } from "../hooks";
 import { readsAgain } from "../runs";
 import { AGENT_POLL_MS } from "./AgentPanes";
+import { Failure } from "./Failure";
 
 /** What the conversation shows for the events of a session, in the order they came: chunks of one kind that follow
  * each other are one item, and a tool call's updates change the item its tool_call made. */
@@ -28,15 +29,20 @@ interface Props {
   project: Project;
   record: RunRecord;
   role: string;
+  /** Whether the conversation is on show, rather than mounted in a hidden panel: nothing is read while it is false,
+   * and it is read on from what it holds once it is true. */
+  visible: boolean;
 }
 
-/** The current session of record's run's agent of role over ACP, read again as readsAgain says while shown: what the
+/** The current session of record's run's agent of role over ACP, read again as readsAgain says while visible: what the
  * agent says and thinks (thoughts collapsed), its tool calls with their status, its permission requests with a button
  * per option, and, while the run waits on the human's message to it, a box to send one. Nothing can be answered while
  * the run is not running. */
-export function Conversation({ api, project, record, role }: Props) {
+export function Conversation({ api, project, record, role, visible }: Props) {
   const run = record.id;
-  const { start, events, answerable, problem, refresh } = useConversation(api, project, record, role);
+  const { start, events, answerable, problem, refresh } = useConversation(api, project, record, role, visible);
+  // Why the last message or permission answer was refused; null while one is under way and once one is taken, so that
+  // each refusal mounts its Failure anew, to be said and to take the focus.
   const [sendProblem, setSendProblem] = useState<string | null>(null);
   // The permission requests, by their journal number (unique within the journal), answered from here and not refused:
   // their buttons stay disabled until the journal ends it (permissionEnds), so that one request gets one answer.
@@ -49,22 +55,42 @@ export function Conversation({ api, project, record, role }: Props) {
   const [sending, setSending] = useState(false);
   const list = useFollowEnd<HTMLOListElement>(events, start);
 
-  const ends = permissionEnds(events);
-  const waiting = pendingWait(events);
-  const shown = items(events);
-  const settle = (sent: Promise<void>) =>
-    sent.then(
-      () => {
-        setSendProblem(null);
-        refresh();
-        return true;
-      },
-      (error: Error) => {
-        setSendProblem(error.message);
-        refresh();
-        return false;
-      },
-    );
+  // Derived once per change of events, which grows by a chunk per token the agent says: a long session holds tens of
+  // thousands, too many to walk again at each keystroke in the message box.
+  const { ends, waiting, shown } = useMemo(
+    () => ({ ends: permissionEnds(events), waiting: pendingWait(events), shown: items(events) }),
+    [events],
+  );
+  // Walks every item, so it too is left out of a keystroke's render.
+  const asked = useMemo(() => askedOfYou(shown, ends, waiting, answerable), [shown, ends, waiting, answerable]);
+  const settle = useCallback(
+    (sent: Promise<void>) => {
+      setSendProblem(null);
+      return sent.then(
+        () => {
+          refresh();
+          return true;
+        },
+        (error: Error) => {
+          setSendProblem(error.message);
+          refresh();
+          return false;
+        },
+      );
+    },
+    [refresh],
+  );
+  const answer = useCallback(
+    (request: number, option: string) => {
+      setAnswering((before) => new Set(before).add(request));
+      void settle(api.answerPermission(project, run, role, request, option)).then((sent) => {
+        if (!sent) {
+          setAnswering((before) => new Set([...before].filter((r) => r !== request)));
+        }
+      });
+    },
+    [api, project, run, role, settle],
+  );
   const sendMessage = () => {
     if (!draft.trim() || sending) {
       return;
@@ -86,7 +112,7 @@ export function Conversation({ api, project, record, role }: Props) {
       )}
       {/* Mounted, empty, while the agent asks nothing, so that a screen reader announces what it asks as it comes. */}
       <p className="visually-hidden" role="status">
-        {askedOfYou(shown, ends, waiting, answerable)}
+        {asked}
       </p>
       <ol ref={list} aria-label={`what the ${role} agent did`}>
         {shown.map((item) => (
@@ -95,14 +121,7 @@ export function Conversation({ api, project, record, role }: Props) {
               item={item}
               end={item.kind === "permission" ? ends.get(item.request) : undefined}
               answerable={answerable && !(item.kind === "permission" && answering.has(item.request))}
-              onAnswer={(request, option) => {
-                setAnswering((before) => new Set(before).add(request));
-                void settle(api.answerPermission(project, run, role, request, option)).then((sent) => {
-                  if (!sent) {
-                    setAnswering((before) => new Set([...before].filter((r) => r !== request)));
-                  }
-                });
-              }}
+              onAnswer={answer}
             />
           </li>
         ))}
@@ -117,14 +136,15 @@ export function Conversation({ api, project, record, role }: Props) {
           onSend={sendMessage}
         />
       )}
-      {sendProblem && <p className="problem">{sendProblem}</p>}
+      {sendProblem && <Failure>{sendProblem}</Failure>}
     </div>
   );
 }
 
 /** One item of the conversation. end is a permission's, once it ended (see permissionEnds); answerable is whether its
- * options can be clicked while it is open. */
-function ItemView({
+ * options can be clicked while it is open. It renders again only when one of these changes, so that a keystroke in the
+ * message box renders none of a long session's items: onAnswer must keep its identity across renders. */
+const ItemView = memo(function ItemView({
   item,
   end,
   answerable,
@@ -190,7 +210,7 @@ function ItemView({
     case "exited":
       return <p className="exited problem">{exitedLine(item.error)}</p>;
   }
-}
+});
 
 /** The line telling that the agent's session ended: error is why it failed, null when it exited without one. */
 function exitedLine(error: string | null): string {
@@ -403,10 +423,11 @@ function pendingWait(events: AgentEvent[]): string | null {
 }
 
 /** The current session of the events of record's run's agent of role, read now and again as readsAgain says while
- * mounted, one read at a time, each asking only for the events after the last one held; a session that started since
- * replaces them all. start is the session's start, as the server numbers it, null before the first read. answerable
- * is the last read's; problem says why the last read failed, null once one succeeds. refresh reads again at once. */
-function useConversation(api: Api, project: Project, record: RunRecord, role: string) {
+ * visible, one read at a time, nothing while it is not, each asking only for the events after the last one held; a
+ * session that started since replaces them all. start is the session's start, as the server numbers it, null before
+ * the first read. answerable is the last read's; problem says why the last read failed, null once one succeeds.
+ * refresh reads again at once; it is one function for as long as the hook is mounted. */
+function useConversation(api: Api, project: Project, record: RunRecord, role: string, visible: boolean) {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [start, setStart] = useState<number | null>(null);
   const [answerable, setAnswerable] = useState(false);
@@ -415,6 +436,9 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
   // What the reads so far hold: the session's start and its last event's seq, which the next read goes on from.
   const held = useRef<{ start: number | null; seq: number }>({ start: null, seq: 0 });
   useEffect(() => {
+    if (!visible) {
+      return;
+    }
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = () => {
@@ -451,6 +475,7 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
       current = false;
       clearTimeout(timer);
     };
-  }, [api, project, record, role, reads]);
-  return { start, events, answerable, problem, refresh: () => setReads((n) => n + 1) };
+  }, [api, project, record, role, reads, visible]);
+  const refresh = useCallback(() => setReads((n) => n + 1), []);
+  return { start, events, answerable, problem, refresh };
 }

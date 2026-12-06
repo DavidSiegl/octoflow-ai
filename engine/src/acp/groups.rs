@@ -3,10 +3,10 @@
 //! again, and no orphan writes beside its replacement.
 //!
 //! A record, `<role>.acp.group`, is `{"pgid", "started"}`: the group's id, its leader's pid, and the leader's start
-//! time as start_time gives it. Whether a group is still the recorded one is told by the group, not by its leader:
-//! PR_SET_PDEATHSIG kills the leader and leaves its children, as claude's adapter's own claude. While any member
-//! lives the kernel gives no new process the pgid as its pid, so a group with members and no process whose pid is
-//! the pgid is the recorded one; a group whose leader exists is the recorded one only when the leader's start time
+//! time as crate::host::start_time gives it. Whether a group is still the recorded one is told by the group, not by
+//! its leader: PR_SET_PDEATHSIG kills the leader and leaves its children, as claude's adapter's own claude. While any
+//! member lives the kernel gives no new process the pgid as its pid, so a group with members and no process whose pid
+//! is the pgid is the recorded one; a group whose leader exists is the recorded one only when the leader's start time
 //! matches the record.
 
 use nix::errno::Errno;
@@ -15,6 +15,7 @@ use nix::unistd::Pid;
 use serde_json::{json, Value};
 
 use crate::error::OrchestratorError;
+use crate::host::start_time;
 
 /// The file name of a group record, after the role's name.
 pub(super) const GROUP_SUFFIX: &str = ".acp.group";
@@ -104,30 +105,6 @@ fn records(dir: &str) -> Result<Vec<(String, String)>, OrchestratorError> {
     }
     records.sort();
     Ok(records)
-}
-
-/// When process pid started, as an opaque text that is equal for the same process and differs for another one that
-/// later takes its pid: on Linux, /proc's start time in clock ticks since boot (proc(5), stat's field 22); elsewhere,
-/// ps's `lstart`, to the second. None when the process does not exist or its start cannot be read.
-fn start_time(pid: i32) -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        // The command name, field 2, is in parentheses and may hold spaces and parentheses itself; field 3 starts
-        // after the last ')'.
-        let (_, rest) = stat.rsplit_once(')')?;
-        rest.split_whitespace().nth(22 - 3).map(String::from)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let out = std::process::Command::new("ps")
-            .env("LC_ALL", "C")
-            .args(["-o", "lstart=", "-p", &pid.to_string()])
-            .output();
-        let out = out.ok().filter(|o| o.status.success())?;
-        let started = String::from_utf8(out.stdout).ok()?.trim().to_string();
-        (!started.is_empty()).then_some(started)
-    }
 }
 
 #[cfg(test)]

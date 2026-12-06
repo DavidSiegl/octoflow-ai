@@ -161,8 +161,9 @@ pub trait Agents: RunPlaces {
 
     /// The record of the role's next agent, which the caller fills in and saves before Agents::start starts it: in
     /// harness, and placed where it will run (herdr: its name and pane, the role's old pane if it survives, else a new
-    /// one laid out by order). order is the run's roles in the order the human sees them, role among them.
-    /// Errors: no place for it is left; the backend fails.
+    /// one laid out by order; ACP: nowhere, its role's journal opened, so that the saved record never lists an agent
+    /// whose conversation the app cannot read). order is the run's roles in the order the human sees them, role among
+    /// them. Errors: no place for it is left; the backend fails.
     fn next_record(
         &self,
         run: &RunState,

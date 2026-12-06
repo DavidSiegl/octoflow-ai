@@ -131,8 +131,8 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   }
   const chosen = options?.workflows.find((w) => w.name === workflow);
   const roles = rolesOf(options?.workflows, workflow);
-  // What the workflow says, from a server of 0.113.0 or later; undefined when the server does not say, as one before it,
-  // which takes no watch_pr, or a /workflows that failed: the Watch box is not offered then.
+  // What the workflow says; undefined for a workflow that does not load, or a /workflows that failed: the Watch box is
+  // not offered then.
   const workflowWatches = chosen && "watch_pr" in chosen ? chosen.watch_pr : undefined;
   const watches = !noPr && (watchOverride ?? Boolean(workflowWatches));
   const pick = (name: string) => pickAmong(options?.workflows, name);
@@ -189,7 +189,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   const cancel = () => (task.trim() === "" ? onClose() : setDiscarding(true));
   return (
     <>
-      <Dialog label="new run" title="New run" project={project} className="run-form" onEscape={starting ? undefined : cancel}>
+      <Dialog title="New run" project={project} className="run-form" onEscape={starting ? undefined : cancel}>
         <form onSubmit={submit}>
           <fieldset disabled={starting || editing !== null}>
             <label>
@@ -311,7 +311,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
         </form>
       </Dialog>
       {discarding && (
-        <Dialog label="discard task" title="Discard the task?" className="confirm" onEscape={() => setDiscarding(false)}>
+        <Dialog title="Discard the task?" className="confirm" onEscape={() => setDiscarding(false)}>
           <p>The task typed is not kept once the form closes.</p>
           <footer>
             <button type="button" onClick={() => setDiscarding(false)} autoFocus>

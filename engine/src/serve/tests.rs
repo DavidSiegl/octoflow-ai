@@ -239,11 +239,12 @@ impl Answering {
     }
 }
 
-/// Dropping Answering stops its endpoints, as dropping a RunServer does, so that work a test started (an install,
-/// a run's start wait) ends with the test.
+/// Dropping Answering stops its endpoints, and waits for their commands, as dropping a RunServer does, so that work a
+/// test started (an install, a run's start wait) ends with the test.
 impl Drop for Answering {
     fn drop(&mut self) {
         self.endpoints.stopping.raise();
+        self.endpoints.stopping.wait_for_commands(STOP_COMMANDS_WAIT);
     }
 }
 
@@ -811,6 +812,34 @@ fn an_install_whose_old_installs_cannot_be_removed_succeeds_with_a_warning() {
     let warning = entry["warning"].as_str().unwrap_or_default();
     assert!(warning.starts_with("cannot remove ") && warning.contains("/stray: "), "{entry}");
     assert_eq!((entry["installed"].clone(), entry["error"].clone()), (Value::Bool(true), Value::Null));
+}
+
+/// A stop waits for an install's npm that ignores SIGINT to be killed (stop_group's SIGKILL), so that it does not
+/// outlive serve, whose process exits once the RunServer is dropped (todo/145).
+#[test]
+fn a_stop_waits_for_an_install_whose_npm_ignores_sigint_to_be_killed() {
+    use nix::errno::Errno;
+    use nix::sys::signal::{kill, killpg};
+    use nix::unistd::Pid;
+    let fixture = crate::acp_adapter::tests::Fixture::new();
+    let installs = fixture.claude_installs(&[("FAKE_NPM_DEAF", "1")]);
+    let setup = Setup::new(Box::new(|_: &str, _: &Interrupt| vec![]), vec![installs], "/nowhere/setup-checked".into());
+    let served = Served::fake_with(&Arc::new(ServeHost::default()), &[], Options { setup, ..Options::default() });
+    assert_eq!(served.post("/setup/adapter?agent=claude", "").status, Some(202));
+    let recorded = fixture.record_path("pid");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let npm = loop {
+        if let Ok(pid) = std::fs::read_to_string(&recorded) {
+            break Pid::from_raw(pid.trim().parse().expect("a pid"));
+        }
+        assert!(Instant::now() < deadline, "npm never started");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    drop(served);
+
+    assert_eq!(kill(npm, None), Err(Errno::ESRCH), "npm runs on, or is not reaped, after serve stopped");
+    assert_eq!(killpg(npm, None), Err(Errno::ESRCH), "npm's process group outlives serve");
 }
 
 #[test]
@@ -2736,6 +2765,80 @@ fn of_two_resumes_of_one_run_at_once_the_second_finds_it_taken_up_by_the_first()
     assert!(why.starts_with(&format!("run {id} looks alive")), "{why}");
     let resumes = std::fs::read_to_string(format!("{}/resumes", tmp.path())).unwrap();
     assert_eq!(resumes.lines().count(), 1, "{resumes}");
+}
+
+#[test]
+fn a_resume_is_refused_while_one_whose_wait_ended_is_still_starting_and_not_once_that_one_exited() {
+    let tmp = TempDir::new();
+    let stopping = Interrupt::new();
+    let project = detached_project(&tmp.path(), &stopping);
+    let id = "20261120-000000-abcdef";
+    save_app_run(&tmp.path(), id, |_| {});
+    // Neither takes the run up nor exits until the test lets it, after the wait: a resume the app is answered 202 for.
+    let (resumes, go) = (format!("{}/resumes", tmp.path()), format!("{}/go", tmp.path()));
+    let script = format!(r#"echo $$ >> "{resumes}"; while [ ! -e "{go}" ]; do sleep 0.01; done"#);
+    let program = run_program(&tmp.path(), &script);
+    let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_millis(100) };
+
+    let first = project.resume(&program, id, wait, &stopping);
+    let second = project.resume(&program, id, wait, &stopping);
+
+    assert_eq!(first, Ok(Started::Unlisted));
+    let Err(RunReadError::Conflict(why)) = &second else { panic!("not a conflict: {second:?}") };
+    assert!(why.starts_with(&format!("run {id} is still being resumed")), "{why}");
+    let pids = std::fs::read_to_string(&resumes).unwrap();
+    assert_eq!(pids.lines().count(), 1, "{pids}");
+    let first_process = crate::host::Detached::of(pids.trim().parse().unwrap());
+    std::fs::write(&go, "").unwrap();
+    let started = Instant::now();
+    while !first_process.exited() {
+        assert!(started.elapsed() < Duration::from_secs(10), "the first resume did not exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let third = project.resume(&program, id, wait, &stopping);
+    assert!(matches!(third, Ok(Started::Exited(_))), "{third:?}");
+    assert_eq!(std::fs::read_to_string(&resumes).unwrap().lines().count(), 2);
+}
+
+#[test]
+fn a_resume_finds_a_run_taken_up_by_a_still_starting_resume_just_after_it_read_the_runs_and_is_refused() {
+    let tmp = TempDir::new();
+    let stopping = Interrupt::new();
+    let id = "20261120-000000-abcdef";
+    // The run's state.json is the ServeHost's; its directory is on disk too, for the resume's log.
+    let host = Arc::new(ServeHost::default());
+    let console = Arc::new(FakeConsole::default());
+    let reached = Reached { host: host.clone(), dir: tmp.path(), console: console.clone(), places: console };
+    let project = ProjectRuns::new(reached, vec![]);
+    let dir = save_app_run(&tmp.path(), id, |_| {});
+    let state = format!("{dir}/state.json");
+    let interrupted = std::fs::read_to_string(&state).unwrap();
+    // What the resume saves once it has taken the run up: owned by a live process here, this test's.
+    let mut taken: Value = serde_json::from_str(&interrupted).unwrap();
+    taken["owner"] = object([
+        ("host", Value::from(crate::runs::local_host())),
+        ("pid", Value::from(i64::from(std::process::id()))),
+        ("started_at", Value::from("x")),
+    ]);
+    taken["error"] = Value::Null;
+    host.state().files.insert(state.clone(), interrupted);
+    let (resumes, go) = (format!("{}/resumes", tmp.path()), format!("{}/go", tmp.path()));
+    let script = format!(r#"echo $$ >> "{resumes}"; while [ ! -e "{go}" ]; do sleep 0.01; done"#);
+    let program = run_program(&tmp.path(), &script);
+    let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_millis(100) };
+    let first = project.resume(&program, id, wait, &stopping);
+    host.state().after_run_states_inside = Some(Box::new(move |files| {
+        files.files.insert(state, taken.to_string());
+    }));
+
+    let second = project.resume(&program, id, wait, &stopping);
+
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(first, Ok(Started::Unlisted));
+    let Err(RunReadError::Conflict(why)) = &second else { panic!("not a conflict: {second:?}") };
+    assert!(why.starts_with(&format!("run {id} looks alive")), "{why}");
+    let pids = std::fs::read_to_string(&resumes).unwrap();
+    assert_eq!(pids.lines().count(), 1, "{pids}");
 }
 
 #[test]
