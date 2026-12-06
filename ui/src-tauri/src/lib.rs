@@ -882,12 +882,13 @@ fn run_opener(opener: &Path, target: &OsStr, shell: &UserShell) -> Result<(), St
 
 /// Under an AppImage whose GTK hook chose the window's theme, unset the hook's `GTK_THEME` and start GTK drawing in
 /// the theme `Launch::window_gtk_theme` names, so the theme the window is given (`draw_theme`) reaches its title bar;
-/// elsewhere, nothing. Call it on the main thread before anything else starts GTK or a thread. Says on standard error
-/// what it cannot do, and runs on: GTK cannot start, which the window then fails on too, or has no settings.
+/// elsewhere, nothing. mount_root tells whether a directory is a FUSE mount's root (`fuse_mount_root`). Call it on the
+/// main thread before anything else starts GTK or a thread. Says on standard error what it cannot do, and runs on: GTK
+/// cannot start, which the window then fails on too, or has no settings.
 #[cfg(target_os = "linux")]
-fn replace_appimage_gtk_theme() {
+fn replace_appimage_gtk_theme(mount_root: impl Fn(&Path) -> bool) {
     use gtk::prelude::GtkSettingsExt;
-    let launch = Launch::current(std::env::current_exe().ok().as_deref(), fuse_mount_root);
+    let launch = Launch::current(std::env::current_exe().ok().as_deref(), mount_root);
     let hook_theme = std::env::var_os("GTK_THEME");
     let chosen = std::env::var_os("APPIMAGE_GTK_THEME");
     let Some(theme) = launch.window_gtk_theme(hook_theme.as_deref(), chosen.as_deref()) else {
@@ -937,16 +938,20 @@ fn app<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Result<tauri::Ap
         .build(tauri::generate_context!())
 }
 
+/// What the app does at each event of its run: at its exit, stop the sidecar app manages (`Sidecar::stop`), which
+/// must be managed by then; at any other, nothing.
+fn stop_sidecar_at_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: RunEvent) {
+    if let RunEvent::Exit = event {
+        app.state::<Sidecar>().stop();
+    }
+}
+
 /// Run the app until its window closes, then stop the sidecar. Call it on the main thread before any other thread
 /// starts: under an AppImage it changes the process's environment (`replace_appimage_gtk_theme`).
 pub fn run() {
     #[cfg(target_os = "linux")]
-    replace_appimage_gtk_theme();
-    app(tauri::Builder::default()).expect("error while building the app").run(|app, event| {
-        if let RunEvent::Exit = event {
-            app.state::<Sidecar>().stop();
-        }
-    });
+    replace_appimage_gtk_theme(fuse_mount_root);
+    app(tauri::Builder::default()).expect("error while building the app").run(stop_sidecar_at_exit);
 }
 
 #[cfg(test)]

@@ -702,6 +702,14 @@ fn an_appimage_extracted_by_hand_leaves_its_bundle_too() {
 }
 
 #[test]
+fn an_appimage_its_runtime_extracted_leaves_its_bundle_too() {
+    let env =
+        vars(&[("PYTHONHOME", "/tmp/appimage_extracted_0123/usr/"), ("OWD", "/home/u/proj"), ("HOME", "/home/u")]);
+    let shell = UserShell::of(env, &extracted_at_start());
+    assert_eq!(shell, UserShell { vars: vars(&[("HOME", "/home/u")]), dir: Some("/home/u/proj".into()) });
+}
+
+#[test]
 #[cfg(unix)]
 fn the_bundle_is_appdir_and_what_it_resolves_to() {
     let dir = scratch_dir();
@@ -1150,4 +1158,77 @@ fn the_window_may_open_the_dialog_plugin_s_open_dialog_and_no_other() {
     assert!(refused.contains("missing required key options"), "{refused}");
     let refused = invoke(&window, "plugin:dialog|save", serde_json::json!({})).unwrap_err().to_string();
     assert!(refused.contains("not allowed"), "{refused}");
+}
+
+#[test]
+fn the_window_may_draw_itself_in_each_theme_its_page_names() {
+    let (_app, window) = mock_app();
+    // As ui/src/theme.ts names them; the mock window keeps no theme, so what is checked is that the command is known,
+    // allowed and takes each name.
+    for theme in [serde_json::json!("light"), serde_json::json!("dark"), serde_json::Value::Null] {
+        assert_eq!(invoke(&window, "draw_theme", serde_json::json!({ "theme": theme })), Ok(serde_json::Value::Null));
+    }
+}
+
+#[test]
+fn the_window_s_ask_to_open_a_page_outside_is_refused_unless_https() {
+    let (_app, window) = mock_app();
+    let target = serde_json::json!({ "target": { "page": "http://example.com" } });
+    let refused = serde_json::json!("only an https page opens outside the app, not http://example.com");
+    assert_eq!(invoke(&window, "open_outside", target), Err(refused));
+}
+
+#[test]
+#[cfg(unix)]
+fn the_app_stops_its_sidecar_at_its_exit_and_not_before() {
+    let dir = scratch_dir();
+    let (app, _window) = mock_app();
+    assert!(app.manage(fake_sidecar(dir.path(), "")), "the app built on the mock runtime has a sidecar already");
+    let pid = app.state::<Sidecar>().child.lock().unwrap().as_ref().expect("a child").id();
+    stop_sidecar_at_exit(app.handle(), RunEvent::Ready);
+    assert!(exists(pid), "the sidecar {pid} was stopped before the exit");
+    stop_sidecar_at_exit(app.handle(), RunEvent::Exit);
+    assert!(!exists(pid), "the sidecar {pid} is still there");
+}
+
+/// Set for the process `an_appimage_s_window_unsets_the_gtk_hook_s_theme_before_starting_gtk` starts: that run of
+/// the test stands in for the window's process started from an AppImage's mount, and replaces the GTK hook's theme,
+/// changing the environment as `ENTERS_CLI`'s says is safe.
+#[cfg(target_os = "linux")]
+const REPLACES_GTK_THEME: &str = "OCTOFLOW_UI_TEST_REPLACES_GTK_THEME";
+
+#[test]
+#[cfg(target_os = "linux")]
+fn an_appimage_s_window_unsets_the_gtk_hook_s_theme_before_starting_gtk() {
+    // The test binary's own directory as the bundle, the AppImage's mount, as in
+    // serve_starts_its_runs_by_the_appimage_the_app_was_started_from.
+    let exe = std::env::current_exe().expect("the test binary");
+    let appdir = exe.parent().expect("the test binary's directory");
+    if std::env::var_os(REPLACES_GTK_THEME).is_some() {
+        let mount = appdir.canonicalize().expect("its directory resolved");
+        replace_appimage_gtk_theme(|dir: &Path| dir == mount);
+        assert_eq!(std::env::var_os("GTK_THEME"), None, "the hook's GTK_THEME is still set");
+        return;
+    }
+    // This process, no AppImage's, is left alone: the environment, which it only reads then, and GTK.
+    let before = std::env::var_os("GTK_THEME");
+    replace_appimage_gtk_theme(|_: &Path| false);
+    assert_eq!(std::env::var_os("GTK_THEME"), before);
+    assert!(!gtk::is_initialized(), "GTK was started outside an AppImage");
+    let out = Command::new(&exe)
+        .args(["tests::an_appimage_s_window_unsets_the_gtk_hook_s_theme_before_starting_gtk", "--exact", "--nocapture"])
+        .env(REPLACES_GTK_THEME, "1")
+        .env("APPIMAGE", APPIMAGE)
+        .env("APPDIR", appdir)
+        .env("GTK_THEME", "Adwaita:dark")
+        .env_remove("APPIMAGE_GTK_THEME")
+        // With no display GTK cannot start, whatever machine runs the test: the window's process says so and runs on.
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .expect("the test binary runs");
+    let (printed, said) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    // A filter that matches no test, as after a rename, runs none and succeeds too.
+    assert!(out.status.success() && printed.contains("test result: ok. 1 passed"), "{printed}{said}");
+    assert!(said.contains("octoflow: cannot start GTK to draw the window in Adwaita"), "{said}");
 }
