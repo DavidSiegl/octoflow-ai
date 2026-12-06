@@ -14,7 +14,7 @@ use std::rc::Rc;
 use crate::agents::{AgentError, Agents};
 use crate::constants::{
     APPROVE, CHANGES_REQUESTED, DEFAULT_HARNESS, DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_TURN_TIMEOUT,
-    FINISHED, HEARTBEAT_SECONDS, METRICS_FILE, PROJECT_DIR, QUALITY_GATE_FAILED, REMOTE, SUCCEEDED, SUMMARY_FILE,
+    FINISHED, HEARTBEAT_SECONDS, METRICS_FILE, PROJECT_DIR, QUALITY_GATE_FAILED, REMOTE, SUMMARY_FILE,
 };
 use crate::error::OrchestratorError;
 use crate::handoff::parse_verdict;
@@ -1181,9 +1181,9 @@ impl<'a> Workflow<'a> {
 
     /// Commit the change, merge the latest base into it, push its branch and open a pull request for it.
     ///
-    /// A run that succeeded (SUCCEEDED) without changing anything git tracks, as when its work is only in ignored
-    /// files, has nothing to publish: it opens no pull request and leaves its branch (drop_unpublished_branch). One
-    /// that did not succeed fails for it, keeping its branch.
+    /// A run that succeeded (RunState::succeeded) without changing anything git tracks, as when its work is only in
+    /// ignored files, has nothing to publish: it opens no pull request and leaves its branch
+    /// (drop_unpublished_branch). One that did not succeed fails for it, keeping its branch.
     ///
     /// Each step first checks whether an earlier orchestrator already took it, so a resume in this phase finishes the
     /// job instead of committing, merging or opening a second pull request.
@@ -1199,15 +1199,16 @@ impl<'a> Workflow<'a> {
             let branch = self.state.branch.clone();
             let branch = branch.ok_or_else(|| OrchestratorError("a publish before the run has a branch".into()))?;
             // commit_note and pr_body word the verdict; only a hand-edited state.json reaches here without one.
-            let verdict = self.state.verdict.clone();
-            let verdict = verdict.ok_or_else(|| OrchestratorError("a publish before the run has a verdict".into()))?;
+            if self.state.verdict.is_none() {
+                return Err(OrchestratorError("a publish before the run has a verdict".into()).into());
+            }
             // Again: the human may have switched branches during a turn.
             self.check_branch()?;
             // An earlier orchestrator stopped mid-merge: committing now would commit the conflict markers.
             if self.host.abort_merge(&wd)? {
                 self.human.log(&format!("aborted the merge an earlier orchestrator left in {wd}"));
             }
-            if self.found_nothing_to_publish(&branch, &verdict)? {
+            if self.found_nothing_to_publish(&branch)? {
                 return self.drop_unpublished_branch();
             }
             let spec = self.last_text(pipeline.contract(), 0)?;
@@ -1240,7 +1241,7 @@ impl<'a> Workflow<'a> {
                 self.round_reviews(n)?.into_iter().map(|(step, text)| (step.name(n, 0), text)).collect();
             let s = &self.state;
             let body = pr_body(s, &spec, &report, &reviews, &quality);
-            let draft = !SUCCEEDED.contains(&verdict.as_str()) || !s.conflicts.is_empty();
+            let draft = !s.succeeded() || !s.conflicts.is_empty();
             let url = self.host.create_pr(&wd, &base_branch, &branch, &title, &body, draft)?;
             self.state.pr_url = Some(url.clone());
             self.save()?;
@@ -1252,14 +1253,14 @@ impl<'a> Workflow<'a> {
         Ok(self.leave_work_dir()?)
     }
 
-    /// Whether the run, on branch with verdict, changed nothing git tracks (tracked_unchanged) and so has nothing to
-    /// publish; saved as RunState::nothing_to_publish when it does. Errors: the run changed nothing and its verdict is
-    /// not one of SUCCEEDED, so its failure is the Builder's; saving fails.
-    fn found_nothing_to_publish(&mut self, branch: &str, verdict: &str) -> Outcome<bool> {
+    /// Whether the run, on branch, changed nothing git tracks (tracked_unchanged) and so has nothing to publish; saved
+    /// as RunState::nothing_to_publish when it does. Errors: the run changed nothing and did not succeed
+    /// (RunState::succeeded), so its failure is the Builder's; saving fails.
+    fn found_nothing_to_publish(&mut self, branch: &str) -> Outcome<bool> {
         if !self.tracked_unchanged()? {
             return Ok(false);
         }
-        if !SUCCEEDED.contains(&verdict) {
+        if !self.state.succeeded() {
             return Err(Stopped::Failed(OrchestratorError(format!(
                 "the Builder changed no files; there is nothing to commit on {branch}"
             ))));

@@ -1,26 +1,25 @@
 //! A project's saved runs played from files held in memory, as the fakes keep them: one copy, for FakeHost and serve's
 //! ServeHost alike, of what the real Host's run-store methods (host/saved_runs.rs) give; FakeHost's deletion of a run,
 //! which ServeHost does not play, stays its own. Files in memory are never links, so nothing leads out of a run
-//! directory, and serve's view leaves out only a run whose state.json names another run.
+//! directory, and serve's view of the runs (Host::run_states_inside) is every run's.
 
 use std::collections::BTreeMap;
 
 use crate::constants::{METRICS_FILE, RUNS_DIR, SUMMARY_FILE};
 use crate::error::OrchestratorError;
-use crate::host::{Host, RunFile, RunFileText, RunScope};
+use crate::host::{Host, RunFile, RunFileText};
 use crate::state::SavedRun;
 use serde_json::Value;
 
-/// The runs of the project at cwd that files, (path, text) pairs, hold a state.json for, as Host::run_states gives them
-/// (scope Every) or Host::run_states_inside does (scope Inside), in the byte order of their state.json paths, as sh's
-/// glob gives them: "runs/a-1/state.json" before "runs/a/state.json". only, when given, is the one run directory's
-/// name to read, as Host::run_state and run_state_inside read one. age gives the seconds since a run's state.json was
-/// written, by its directory's name.
+/// The runs of the project at cwd that files, (path, text) pairs, hold a state.json for, as Host::run_states and
+/// Host::run_states_inside give them, in the byte order of their state.json paths, as sh's glob gives them:
+/// "runs/a-1/state.json" before "runs/a/state.json". only, when given, is the one run directory's name to read, as
+/// Host::run_state and run_state_inside read one. age gives the seconds since a run's state.json was written, by its
+/// directory's name.
 pub(crate) fn run_states<'a>(
     files: impl IntoIterator<Item = (&'a String, &'a String)>,
     age: impl Fn(&str) -> u64,
     cwd: &str,
-    scope: RunScope,
     only: Option<&str>,
 ) -> Vec<SavedRun> {
     let files: BTreeMap<&str, &str> = files.into_iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
@@ -35,10 +34,7 @@ pub(crate) fn run_states<'a>(
         }
         let run_dir = format!("{runs}{dir}");
         let lacks = [SUMMARY_FILE, METRICS_FILE].iter().any(|f| !files.contains_key(format!("{run_dir}/{f}").as_str()));
-        let run = SavedRun::read(age(dir), &run_dir, text.as_bytes()).lacking_ending_file(lacks);
-        if scope == RunScope::Every || run.shown().run_id == dir {
-            states.push(run);
-        }
+        states.push(SavedRun::read(age(dir), &run_dir, text.as_bytes()).lacking_ending_file(lacks));
     }
     states
 }

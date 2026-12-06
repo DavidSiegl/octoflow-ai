@@ -21,7 +21,7 @@ mod saved_runs;
 mod scan;
 
 pub use process::ProcessHost;
-pub(crate) use process::{kill_group, own_group, run_process, spawn_detached, ProcessError};
+pub(crate) use process::{kill_group, own_group, run_process, spawn_detached, start_time, Detached, ProcessError};
 pub(crate) use saved_runs::run_states_in;
 pub use saved_runs::RunScope;
 pub use scan::{LeaksFound, Scanned};
@@ -1214,7 +1214,9 @@ pub trait Host {
     /// clock, the one that stamped the file, so clock skew between the machines involved cannot shift it. A run whose
     /// directory is removed while the runs are read, as prune removes one, is among them or not, never an error; one
     /// of a format this engine does not read, or not UTF-8 JSON naming its run, is among them, as unreadable
-    /// (SavedRun::read). Errors: a state.json that is still there cannot be stat'ed or read.
+    /// (SavedRun::read), and so is a copy of a run's directory, whose state.json names the run it was copied from:
+    /// each run is the one its directory is named for. Errors: a state.json that is still there cannot be stat'ed or
+    /// read.
     fn run_states(&self, cwd: &str) -> Result<Vec<SavedRun>, OrchestratorError> {
         run_states_in(self, cwd, RUNS_DIR)
     }
@@ -1227,10 +1229,8 @@ pub trait Host {
 
     /// As run_states, but serve's view of the runs: a run whose directory, every link resolved, is not below the
     /// runs directory, links resolved, or whose state.json, links resolved, is not below its run directory, is left
-    /// out, as a run without a state.json is; so is a run directory listed under a link's name rather than its own,
-    /// and one whose state.json names a run other than its directory's name, as a copy under another name does, since
-    /// close and forget act on the run a state.json names. The links are resolved on this host, as saved_runs::BELOW
-    /// says. Errors: as run_states'.
+    /// out, as a run without a state.json is; so is a run directory listed under a link's name rather than its own.
+    /// The links are resolved on this host, as saved_runs::BELOW says. Errors: as run_states'.
     fn run_states_inside(&self, cwd: &str) -> Result<Vec<SavedRun>, OrchestratorError> {
         saved_runs::states_inside(self, cwd)
     }

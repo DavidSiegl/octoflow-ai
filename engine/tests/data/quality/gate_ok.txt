@@ -6,6 +6,12 @@ GATE: OK
 
 None.
 
+## Findings to weigh
+
+These do not fail the gate. Fix each, or say in your report why it should stand.
+
+1. `f.py:4` warning untested-edit: The change adds or edits code here, and adds or edits no test: a behaviour it changes may be untested.
+
 ## Failing tests
 
 None.

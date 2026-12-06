@@ -245,9 +245,9 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 ///   starts its `resume` detached, and waits for it as POST /run waits for a run. 200 {"run"} once it has taken the run
 ///   up; 422 {"error", "run"} when `resume` exited without, error ending with its log's last lines; 202 {"run",
 ///   "listed": false} after 30 seconds of neither. The body is not read. 403 for a run id that is not a plain name,
-///   404 for no such run, 409 for a run not the app's (a run in herdr resumes from the CLI) or that a resume would not
-///   take up or would find nothing left to do in (the listing's resumable false); 502 for a project that cannot be
-///   reached, or a resume that cannot be started.
+///   404 for no such run, 409 for a run not the app's (a run in herdr resumes from the CLI), that a resume would not
+///   take up or would find nothing left to do in (the listing's resumable false), or whose resume answered 202 has
+///   neither taken it up nor exited yet; 502 for a project that cannot be reached, or a resume that cannot be started.
 /// - POST /close?cwd=DIR: with the JSON body {"dry_run": true}, says what closing each run of the project that
 ///   `close --all` closes would do, changing nothing; with {"close": [{"run", "detail", "discarded"}, ...]}, the
 ///   "closed" runs of such a dry run's answer (an "outcome" may be kept on each, if it is "closed"), closes those runs

@@ -27,7 +27,7 @@ const SHOW_DIR: &str = "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3";
 const JOB: &str = "Octoflow-AI/octoflow-ai-quality";
 
 /// The keys of a run record, in the order run_record gives them.
-const RUN_RECORD_KEYS: [&str; 30] = [
+const RUN_RECORD_KEYS: [&str; 32] = [
     "id",
     "key",
     "task",
@@ -43,10 +43,12 @@ const RUN_RECORD_KEYS: [&str; 30] = [
     "backend",
     "health",
     "health_reason",
+    "condition",
     "heartbeat_age",
     "waiting",
     "verdict",
     "verdicts",
+    "verdict_words",
     "error",
     "closed",
     "branch",
@@ -225,6 +227,24 @@ fn every_key_is_present() {
 }
 
 #[test]
+fn each_record_carries_its_runs_condition() {
+    let closed = ("closed", Value::from("workspace closed"));
+    let cases = [
+        (with(run("build"), &[("verdict", Value::Null)]), 40, "running"),
+        (run("build"), STALE_SECONDS + 1, "stale"),
+        (with(run("build"), &[("error", Value::from("interrupted"))]), 1_000_000, "failed"),
+        (with(run("done"), &[("verdict", Value::from(APPROVE))]), 1_000_000, "finished"),
+        (with(run("build"), &[closed]), 0, "closed"),
+        (json(&format!(r#"{{"format": 2, "run_id": "{RUN_ID}", "phase": "review"}}"#)), 40, "unreadable"),
+    ];
+    for (state, age, condition) in cases {
+        assert_eq!(key(&record(&state, age, true, &[]), "condition"), Value::from(condition), "{state}");
+    }
+    // A run without a verdict has no words for one.
+    assert_eq!(key(&record(&run("build"), 40, true, &[]), "verdict_words"), Value::Null);
+}
+
+#[test]
 fn a_record_settles_to_the_same_while_only_its_heartbeat_ages() {
     let (younger, older) = (typed(&mine(), 40, true, &[]), typed(&mine(), 50, true, &[]));
     assert_ne!(younger, older);
@@ -347,6 +367,7 @@ fn a_run_sent_back_by_one_of_several_verdict_steps_lists_which() {
     let state = done(CHANGES_REQUESTED, sent_back.clone());
     assert_eq!(key(&record(&state, 1_000_000, true, &[]), "verdicts"), sent_back);
     assert_eq!(outcome(&state), "CHANGES_REQUESTED by accept");
+    assert_eq!(key(&record(&state, 1_000_000, true, &[]), "verdict_words"), Value::from("CHANGES_REQUESTED by accept"));
     // Approved, judged by one verdict step only, or saved before the records: the run's verdict alone.
     assert_eq!(outcome(&done(APPROVE, given(&[(1, "review", APPROVE), (1, "accept", APPROVE)]))), "APPROVE");
     let reviewed = given(&[(1, "review", CHANGES_REQUESTED), (2, "review", CHANGES_REQUESTED)]);

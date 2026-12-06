@@ -13,7 +13,7 @@ use crate::agents::RunPlaces;
 use crate::constants::{EXIT_ERROR, RUNS_DIR};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, Host, RunScope};
-use crate::runs::Health;
+use crate::runs::{Condition, Health};
 use crate::state::{refs_prefix, Backend, RunState, SavedRun};
 
 /// One run close_all looked at, and what became of it.
@@ -404,7 +404,7 @@ fn gone(world: &Sweeper, cwd: &str, run_id: &str) -> Outcome {
     let gone = format!("its state.json was removed from {cwd}/{RUNS_DIR} since the sweep began");
     Outcome::Skipped(match world.scope {
         RunScope::Every => format!("run {run_id} is gone: {gone}"),
-        RunScope::Inside => format!("run {run_id} is not shown: {gone}, or it leads out of there or names another run"),
+        RunScope::Inside => format!("run {run_id} is not shown: {gone}, or it leads out of there"),
     })
 }
 
@@ -486,18 +486,23 @@ fn decide<'r>(
     if let Err(e) = refuse_app_run(state, "close", world.acp) {
         return Ok(Decision::Refused(e));
     }
-    let health = run.health(world.machine);
-    // refuse_app_run passed an app-managed run already, which alone can be stopped from here.
-    let stop = matches!(&health, Some(Health::Running(_))) && state.app_managed();
-    if let (Some(Health::Running(why)), false) = (&health, stop) {
-        return Ok(Decision::Refused(OrchestratorError(format!(
-            "run {} is still running ({why}); stop it before closing it",
-            state.run_id
-        ))));
-    }
-    // Stale and not done: its orchestrator died mid-run. A done run stale while ending finished its change. A run to
-    // stop is planned as it will be once released: interrupted, and so failed unless done.
-    let failed = state.error.as_deref().is_some_and(|e| !e.is_empty()) || (health.is_some() && !state.done());
+    // refuse_app_run passed an app-managed run already, which alone can be stopped from here. A run to stop is planned
+    // as it will be once released: interrupted, and so failed unless done.
+    let (stop, failed) = match run.condition(world.machine) {
+        Condition::Running { ending, .. } if state.app_managed() => (true, !ending),
+        Condition::Running { why, .. } => {
+            return Ok(Decision::Refused(OrchestratorError(format!(
+                "run {} is still running ({why}); stop it before closing it",
+                state.run_id
+            ))));
+        }
+        // Its orchestrator died mid-run, its work as unfinished as a failed run's. A done run stale while ending
+        // finished its change.
+        Condition::Stale { ending, .. } => (false, !ending),
+        Condition::Failed(_) => (false, true),
+        Condition::Finished { .. } => (false, false),
+        Condition::Unreadable { .. } | Condition::Closed(_) => unreachable!("refused or closed above"),
+    };
     // A stopped run's orchestrator ends its agents itself.
     let place = if stop { None } else { places.place(state)? };
     let worktree = match state.worktree.as_deref().filter(|w| !w.is_empty()) {
