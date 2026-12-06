@@ -100,6 +100,7 @@ function RunRow({ entry, now, onSelect, current }: RunRowProps) {
   const age = heartbeatAge(entry, now);
   const blocked = record.waiting?.reason === "blocked";
   const line = blocked ? blockedLine(record.waiting?.detail ?? null) : outcomeLine(record, age);
+  const whole = outcome(record, age);
   return (
     // The whole row takes a click, its button's too, which bubbles to it; the button is the way to the run from the
     // keyboard.
@@ -123,7 +124,7 @@ function RunRow({ entry, now, onSelect, current }: RunRowProps) {
       <span className="where">
         <StepProgress record={record} />
         {/* The line is cut to the row's width: its title is the whole of what it stands for. */}
-        <span className="line" title={blocked ? line : outcome(record, age)}>
+        <span className="line" title={blocked ? line : whole.was + whole.closing}>
           {line}
         </span>
       </span>

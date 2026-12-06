@@ -161,7 +161,7 @@ describe("the run detail", () => {
     expect(files).toHaveFocus();
   });
 
-  it("shows a run's whole error in its status, in the error colour, and no round at round 0", () => {
+  it("shows a run's whole error in its status, in the error colour and its closing not, and no round at round 0", () => {
     const api = {
       fileText: async () => "",
       agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
@@ -174,6 +174,13 @@ describe("the run detail", () => {
     expect(container.querySelector(".status")?.textContent).toBe("round 1 · build · error: uncommitted changes:\n M a.rs\n M b.rs");
     expect(container.querySelector(".status .error")).toHaveTextContent("error: uncommitted changes:");
     unmount();
+
+    const { container: closed, unmount: unmountClosed } = shown({ ...failed, closed: "workspace closed" });
+    expect(closed.querySelector(".status")?.textContent).toBe(
+      "round 1 · build · error: uncommitted changes:\n M a.rs\n M b.rs; closed: workspace closed",
+    );
+    expect(closed.querySelector(".status .error")?.textContent).toBe("error: uncommitted changes:\n M a.rs\n M b.rs");
+    unmountClosed();
 
     const { container: fresh } = shown({ ...record(), role: null, round: 0 });
     expect(fresh.querySelector(".status")?.textContent).toMatch(/^running/);
@@ -257,7 +264,7 @@ describe("the run detail", () => {
       expect(sent).toEqual([["/home/me/proj", record().id, { dry_run: false }]]);
       await act(async () => answered(new Response(JSON.stringify({ runs: [{ run: record().id, error: null }] }))));
       expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
-      expect(document.querySelector(".stop .problem")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
     });
 
     it("says why a stop failed, and can be clicked again", async () => {
@@ -272,11 +279,11 @@ describe("the run detail", () => {
         await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled());
       };
       await click();
-      expect(document.querySelector(".stop .problem")).toHaveTextContent("it still ran a minute after it was told");
+      expect(screen.getByRole("alert")).toHaveTextContent("it still ran a minute after it was told");
       await click();
-      expect(document.querySelector(".stop .problem")).toHaveTextContent("run x runs in herdr; stop it in its pane");
+      expect(screen.getByRole("alert")).toHaveTextContent("run x runs in herdr; stop it in its pane");
       await click();
-      expect(document.querySelector(".stop .problem")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
       expect(asked).toHaveLength(3);
     });
   });

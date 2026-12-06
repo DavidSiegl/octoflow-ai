@@ -3,6 +3,7 @@ import type { AcpPermissionOption, AcpToolCall, AgentEvent, Api, Project, RunRec
 import { useFollowEnd } from "../hooks";
 import { readsAgain } from "../runs";
 import { AGENT_POLL_MS } from "./AgentPanes";
+import { Failure } from "./Failure";
 
 /** What the conversation shows for the events of a session, in the order they came: chunks of one kind that follow
  * each other are one item, and a tool call's updates change the item its tool_call made. */
@@ -37,6 +38,8 @@ interface Props {
 export function Conversation({ api, project, record, role }: Props) {
   const run = record.id;
   const { start, events, answerable, problem, refresh } = useConversation(api, project, record, role);
+  // Why the last message or permission answer was refused; null while one is under way and once one is taken, so that
+  // each refusal mounts its Failure anew, to be said and to take the focus.
   const [sendProblem, setSendProblem] = useState<string | null>(null);
   // The permission requests, by their journal number (unique within the journal), answered from here and not refused:
   // their buttons stay disabled until the journal ends it (permissionEnds), so that one request gets one answer.
@@ -52,10 +55,10 @@ export function Conversation({ api, project, record, role }: Props) {
   const ends = permissionEnds(events);
   const waiting = pendingWait(events);
   const shown = items(events);
-  const settle = (sent: Promise<void>) =>
-    sent.then(
+  const settle = (sent: Promise<void>) => {
+    setSendProblem(null);
+    return sent.then(
       () => {
-        setSendProblem(null);
         refresh();
         return true;
       },
@@ -65,6 +68,7 @@ export function Conversation({ api, project, record, role }: Props) {
         return false;
       },
     );
+  };
   const sendMessage = () => {
     if (!draft.trim() || sending) {
       return;
@@ -117,7 +121,7 @@ export function Conversation({ api, project, record, role }: Props) {
           onSend={sendMessage}
         />
       )}
-      {sendProblem && <p className="problem">{sendProblem}</p>}
+      {sendProblem && <Failure>{sendProblem}</Failure>}
     </div>
   );
 }

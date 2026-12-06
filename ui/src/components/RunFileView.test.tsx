@@ -101,4 +101,20 @@ describe("the handoff file on show", () => {
     expect(invoke).not.toHaveBeenCalled();
     expect(screen.getByText("the spec").title).toMatch(/^spec\.md \(not opened/);
   });
+
+  it("puts the file's headings below the run's own h2, from h3 down to h6", async () => {
+    const { api, settle } = pendingReads();
+    render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} />);
+    await settle(0, "# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six");
+
+    const levels = screen.getAllByRole("heading").map((heading) => [heading.textContent, heading.tagName]);
+    expect(levels).toEqual([
+      ["One", "H3"],
+      ["Two", "H4"],
+      ["Three", "H5"],
+      ["Four", "H6"],
+      ["Five", "H6"],
+      ["Six", "H6"],
+    ]);
+  });
 });
