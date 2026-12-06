@@ -42,6 +42,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **Two runs with the same key whose run directories are too long for a socket address share one socket.** Review 477
+  (F2): the fallback `/tmp/octoflow-<uid>/<run key>.sock` (`socket_path`, `engine/src/acp/socket.rs`) is named by the
+  run key alone, and `Listener::drop` removes the path without checking the socket there is still its own. Each run's
+  bind replaces the other's, and the first to end deletes the other's live socket, which the desktop app can then no
+  longer reach. A user-given run id, or the key's six hex digits colliding across projects, can do it. The tests in
+  `engine/src/acp/socket/tests.rs` key by the pid for the same reason, which holds only under nextest. What would close
+  it: a fallback name unique to the run directory (a hash of its path), and a drop that removes only its own socket.
 - **A close guard that cannot listen tells only the console.** Review 433 (F3): when `onCloseRequested` rejects,
   CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
   the window then closes over unsaved work and runs running without asking. What would close it: a notice in the
