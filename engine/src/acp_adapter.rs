@@ -569,4 +569,4 @@ fn without_npm_config(env: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

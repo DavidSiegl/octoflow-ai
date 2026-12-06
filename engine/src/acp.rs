@@ -616,11 +616,23 @@ pub fn probe(
         journal: Arc::new(Journal::open("/dev/null")?),
     };
     let c = command(&how, env)?;
-    let connection = Arc::new(Connection::spawn(&c.program, &c.args, c.env.into_iter(), cwd, records)?);
-    let killed = connection.clone();
-    let Some(watch) = stopping.watch(move || killed.kill()) else {
+    // Watched from before the agent starts until after it is killed, as run_process watches a command, so that
+    // whoever raises stopping and then waits for its commands (Interrupt::wait_for_commands) waits for this agent too.
+    let started: Arc<Mutex<Option<Arc<Connection>>>> = Arc::default();
+    let killed = started.clone();
+    let Some(watch) = stopping.watch(move || {
+        if let Some(connection) = killed.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            connection.kill();
+        }
+    }) else {
         return Err(OrchestratorError::new("interrupted"));
     };
+    let connection = Arc::new(Connection::spawn(&c.program, &c.args, c.env.into_iter(), cwd, records)?);
+    *started.lock().unwrap_or_else(|e| e.into_inner()) = Some(connection.clone());
+    // A raise before the line above found no agent to kill; a kill of one already killed does nothing.
+    if stopping.is_raised() {
+        connection.kill();
+    }
     let deadline = Instant::now() + timeout;
     let answer = connection.request("initialize", initialize_params(), timeout);
     let login = match &answer {
@@ -629,6 +641,7 @@ pub fn probe(
         }
         _ => None,
     };
+    connection.kill();
     if watch.interrupted() {
         return Err(OrchestratorError::new("interrupted"));
     }

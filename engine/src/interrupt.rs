@@ -28,6 +28,8 @@ struct Shared {
     state: Mutex<Raises>,
     /// Notified at each raise, under state's lock, for the sleeps waiting on it.
     raised: Condvar,
+    /// Notified each time a command stops watching it, under state's lock, for wait_for_commands.
+    unwatched: Condvar,
 }
 
 /// An Interrupt's history, from which whether it is pending follows, and who is to hear of its next raise.
@@ -112,6 +114,23 @@ impl Interrupt {
         }
     }
 
+    /// Wait until no command watches it (Interrupt::watch), or for within to pass, whichever comes first; at once when
+    /// none does. After a raise, which keeps a new command from starting while it is pending, this is how its raiser
+    /// waits for the commands it stopped to be gone: crate::host::run_process watches from before its command starts
+    /// until its process group has been killed and the command reaped (stop_group's SIGINT, then SIGKILL within
+    /// crate::host::INTERRUPT_GRACE_MS).
+    pub fn wait_for_commands(&self, within: Duration) {
+        let deadline = Instant::now().checked_add(within);
+        let mut s = self.lock();
+        while !s.watchers.is_empty() {
+            let left = deadline.map_or(within, |deadline| deadline.saturating_duration_since(Instant::now()));
+            if left.is_zero() {
+                return;
+            }
+            s = self.0.unwatched.wait_timeout(s, left).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+        }
+    }
+
     /// Have wake called at each raise from now until the Watch is dropped, for a command about to start: None, and
     /// nothing registered, when it is pending already, so that the command is not started.
     pub(crate) fn watch(&self, wake: impl Fn() + Send + 'static) -> Option<Watch<'_>> {
@@ -151,7 +170,9 @@ impl Watch<'_> {
 
 impl Drop for Watch<'_> {
     fn drop(&mut self) {
-        self.interrupt.lock().watchers.remove(&self.key);
+        let mut s = self.interrupt.lock();
+        s.watchers.remove(&self.key);
+        self.interrupt.0.unwatched.notify_all();
     }
 }
 

@@ -42,6 +42,20 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A stop's unstopped runs are dropped when Close anyway's destroy then fails.** Review 468 (F1): when a stop
+  settles while Close anyway's destroy is under way, CloseGuard (`ui/src/components/CloseGuard.tsx`, the stop effect)
+  leaves the window to that destroy and keeps nothing of the stop's outcome; if the destroy then rejects, the dialog
+  says only "Could not close the window: …", never lists the run that did not stop, and Stay open leaves the user
+  believing every run stopped. The code before todo/141 ended the same way, showing the failed list and then
+  replacing it with the same string. What would close it: the failed step holding the runs left running and why the
+  window did not close, side by side, and the destroy's failure moving there with what the stop left.
+- **serve's forget sweep runs a `finally` on the Interrupt serve stops by.** Review 469 (raised, not recorded): POST
+  /forget's sweep (`engine/src/serve/runs.rs`, `interrupt: stopping`) reaches `Interrupt::finally` in
+  `engine/src/cli/forget.rs`, while serve's `dispatch` (`engine/src/serve.rs`) relies on nothing under serve catching
+  or finally-running that Interrupt. A stop during that `finally` reads as no stop: `is_raised` is false, so the
+  dispatcher may start a new tiny_http server after RunServer's drop took the old one, the drop's `join` then waits on
+  it, and serve does not reach its wait for its commands. What would close it: the sweep under an Interrupt of its own
+  that serve's raise reaches, or a stop flag of RunServer's own beside the Interrupt.
 - **Two runs with the same key whose run directories are too long for a socket address share one socket.** Review 477
   (F2): the fallback `/tmp/octoflow-<uid>/<run key>.sock` (`socket_path`, `engine/src/acp/socket.rs`) is named by the
   run key alone, and `Listener::drop` removes the path without checking the socket there is still its own. Each run's
@@ -61,6 +75,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
   the window then closes over unsaved work and runs running without asking. What would close it: a notice in the
   window that closing is not guarded, from the same catch.
+- **The desktop shell still carries code for a Windows build that is not meant to exist.** The app is built for
+  Linux and macOS only (the user's ruling, 2026-12-03; `ui/src-tauri/src/lib.rs`'s crate doc), and todo/146 dropped
+  `main.rs`'s `windows_subsystem` line, but every other Windows or `cfg(unix)` conditional in `ui/src-tauri` stays,
+  among them `webview_origin`'s `cfg!(windows)` branch (`ui/src-tauri/src/lib.rs`), the `cfg(unix)` gates on the CLI
+  (`main.rs`, `Cli`, `Launch::run_program`), on the shell's tests (`ui/src-tauri/src/tests.rs`) and on `nix`
+  (`ui/src-tauri/Cargo.toml`), the `[lib]` comment there that names Windows as the reason for the `_lib` suffix, and
+  the `icons/icon.ico` bundle icon (`ui/src-tauri/tauri.conf.json`). What would close it: dropping the branch, the
+  gates and the icon, and rewording the comment, once someone decides the shell may stop compiling for Windows at all.
 - **A message typed to an agent is not guarded when the app closes.** Decided against (the user's ruling,
   2026-12-02, GitHub #807, `.scratch/gui-review-2/issues/19`): registering it with `useUnsaved` (`ui/src/unsaved.ts`)
   as RunForm's task and WorkflowEditor's changes are, so that CloseGuard asks before dropping it. Neither
