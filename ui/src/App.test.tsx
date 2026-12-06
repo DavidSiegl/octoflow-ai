@@ -48,7 +48,7 @@ const projectTab = (name: string) => screen.getByRole("tab", { name: new RegExp(
  * field; resolves once the form has opened it, `~` being /home/me. */
 async function openProject(cwd: string) {
   fireEvent.click(screen.getByRole("button", { name: "Open a project…" }));
-  const form = screen.getByRole("dialog", { name: "project" });
+  const form = screen.getByRole("dialog", { name: "Open a project" });
   fireEvent.change(within(form).getByLabelText("Project folder"), { target: { value: cwd } });
   fireEvent.click(within(form).getByRole("button", { name: "Open" }));
   await waitFor(() => expect(form).not.toBeInTheDocument());
@@ -347,7 +347,7 @@ describe("the runs overview", () => {
     await openApp();
     expect(projectTab("proj")).toHaveAttribute("title", "/home/me/proj");
     await openProject("~/other");
-    expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Open a project" })).not.toBeInTheDocument();
     expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("/home/me/other");
     expect(projectTab("other")).toHaveAttribute("title", "/home/me/other");
   });
@@ -933,7 +933,7 @@ describe("the runs and the chosen run side by side", () => {
     expect(empty.getByText("Pick a run on the left, or start one.")).toBeInTheDocument();
     expect(pane?.querySelector('img[src="/logo.svg"]')).toHaveAttribute("alt", "");
     fireEvent.click(empty.getByRole("button", { name: "New run…" }));
-    expect(screen.getByRole("dialog", { name: "new run" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "New run" })).toBeInTheDocument();
   });
 
   it("swaps the detail as another run is chosen, keeping the list, marking the chosen run and offering no ‹ Runs", async () => {
@@ -975,7 +975,7 @@ describe("the runs and the chosen run side by side", () => {
     expect(shownKey()).toBe("beef00");
 
     fireEvent.click(screen.getByRole("button", { name: "New run…" }));
-    const form = await screen.findByRole("dialog", { name: "new run" });
+    const form = await screen.findByRole("dialog", { name: "New run" });
     await waitFor(() => expect(within(form).queryByText("Reading the workflows…")).not.toBeInTheDocument());
     fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "Add a rate limiter" } });
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
@@ -1360,7 +1360,7 @@ describe("the setup dialog", () => {
 
   it("opens by itself without the marker, and checks the open project", async () => {
     const fetch = await openWith({ checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     expect(await within(dialog).findByText("herdr 0.9.1", { exact: false })).toBeInTheDocument();
     const required = within(dialog).getByRole("region", { name: "Needed for any run" });
     expect(within(required).getByText("ok")).toBeInTheDocument();
@@ -1375,10 +1375,10 @@ describe("the setup dialog", () => {
 
   it("opens focused on Close, and closes on Escape", async () => {
     await openWith({ checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
     fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Setup" })).not.toBeInTheDocument());
   });
 
   it("does not open by itself with the marker", async () => {
@@ -1407,7 +1407,7 @@ describe("the setup dialog", () => {
     await settle();
     await openProject("~/proj");
     expect(projectTab("proj")).toBeInTheDocument();
-    expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Setup" })).not.toBeInTheDocument();
     expect(setupCalls(fetch)).toHaveLength(0);
   });
 
@@ -1417,24 +1417,24 @@ describe("the setup dialog", () => {
     await openProject("~/proj");
     await settle();
     expect(projectTab("proj")).toBeInTheDocument();
-    expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Setup" })).not.toBeInTheDocument();
     expect(setupCalls(fetch)).toHaveLength(0);
   });
 
   it("closes with the tab it checks, and does not open again when a project opens", async () => {
     await openWith({ checked: true, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
     fireEvent.click(screen.getByRole("button", { name: "Check setup…" }));
-    await screen.findByRole("dialog", { name: "setup" });
+    await screen.findByRole("dialog", { name: "Setup" });
     fireEvent.click(screen.getByRole("button", { name: "Close /home/me/proj" }));
-    expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Setup" })).not.toBeInTheDocument();
     await openProject("~/proj");
-    expect(screen.queryByRole("dialog", { name: "setup" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Setup" })).not.toBeInTheDocument();
   });
 
   it("opens from Check setup…, among the project's actions, for the open project", async () => {
     const fetch = await openWith({ checked: true, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
     fireEvent.click(screen.getByRole("button", { name: "Check setup…" }));
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     expect(within(dialog).getByText("/home/me/proj on this computer")).toBeInTheDocument();
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     expect(setupCalls(fetch)[0]?.searchParams.get("cwd")).toBe("/home/me/proj");
@@ -1443,7 +1443,7 @@ describe("the setup dialog", () => {
   it("writes the marker on Close when every required check passed", async () => {
     const setup: FakeSetup = { checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -1453,7 +1453,7 @@ describe("the setup dialog", () => {
   it("writes the marker on Close during Check again when the round before passed, and has Set up wait for the checks", async () => {
     const setup: FakeSetup = { checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     setup.reportHeld = new Promise(() => {});
     fireEvent.click(within(dialog).getByRole("button", { name: "Check again" }));
@@ -1467,7 +1467,7 @@ describe("the setup dialog", () => {
   it("writes the marker once for a double click on Close", async () => {
     const setup: FakeSetup = { checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     const close = within(dialog).getByRole("button", { name: "Close" });
     fireEvent.click(close);
@@ -1478,14 +1478,14 @@ describe("the setup dialog", () => {
 
   it("shows an answer to /setup that is not JSON as an error", async () => {
     await openWith({ checked: false, reportText: "" });
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("the answer is not JSON");
   });
 
   it("does not write the marker when a required check failed", async () => {
     const setup: FakeSetup = { checked: false, report: { ...FAILED, checks: [...FAILED.checks], adapters: [...FAILED.adapters] } };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     expect(await within(dialog).findByText("fix: install git 2.36 or later")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -1495,7 +1495,7 @@ describe("the setup dialog", () => {
   it("shows a marker that cannot be written, and closes without it the next time", async () => {
     const setup: FakeSetup = { checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] }, markError: "cannot write /cfg/setup-checked: Permission denied" };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(/Could not record that setup was checked: cannot write \/cfg\/setup-checked/);
@@ -1511,7 +1511,7 @@ describe("the setup dialog", () => {
     const files = [{ path: "gate.toml", written }];
     const setup: FakeSetup = { checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] }, gateFiles: files };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     expect(within(dialog).queryByRole("region", { name: "Quality gate" })).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Set up the quality gate" }));
@@ -1526,7 +1526,7 @@ describe("the setup dialog", () => {
   it("shows why the quality gate could not be set up", async () => {
     const setup: FakeSetup = { checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] }, gateError: "/home/me/proj is in no git checkout" };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     fireEvent.click(within(dialog).getByRole("button", { name: "Set up the quality gate" }));
     const gate = await within(dialog).findByRole("region", { name: "Quality gate" });
@@ -1535,7 +1535,7 @@ describe("the setup dialog", () => {
 
   it("offers no install of an ACP adapter for app runs in herdr", async () => {
     await openWith({ checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     expect(within(dialog).queryByRole("button", { name: /Install/ })).not.toBeInTheDocument();
   });
@@ -1551,7 +1551,7 @@ describe("the setup dialog", () => {
   it("installs codex's ACP adapter by its own button, offering none for claude's, which is installed", async () => {
     const setup: FakeSetup = { checked: false, report: { ...CODEX_MISSING, checks: [...CODEX_MISSING.checks], adapters: [...CODEX_MISSING.adapters] } };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     const button = await within(dialog).findByRole("button", { name: "Install codex's ACP adapter (about 649 MB)" });
     expect(within(dialog).queryByRole("button", { name: /Install claude/ })).not.toBeInTheDocument();
     setup.report = withClaude(CLAUDE_INSTALLED);
@@ -1563,7 +1563,7 @@ describe("the setup dialog", () => {
   it("installs claude's ACP adapter, and checks again once its install ends", async () => {
     const setup: FakeSetup = { checked: false, report: withClaude(CLAUDE_MISSING) };
     const fetch = await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     await within(dialog).findByText("fix: install it from the setup dialog");
     setup.report = withClaude(CLAUDE_INSTALLED);
     fireEvent.click(within(dialog).getByRole("button", { name: INSTALL }));
@@ -1578,7 +1578,7 @@ describe("the setup dialog", () => {
     const setup: FakeSetup = { checked: false, report: withClaude(CLAUDE_MISSING), adapters: withClaude(CLAUDE_MISSING, { installing: true }).adapters };
     const fetch = await openWith(setup);
     const looks = () => fetch.mock.calls.filter(([url]) => new URL(url as string).pathname === "/setup/adapters").length;
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     const button = await within(dialog).findByRole("button", { name: INSTALL });
     fireEvent.click(button);
     const section = within(dialog).getByRole("region", { name: "claude's ACP adapter" });
@@ -1596,7 +1596,7 @@ describe("the setup dialog", () => {
   it("shows an install that runs when the dialog opens, and checks again once it ends", async () => {
     const setup: FakeSetup = { checked: false, report: withClaude(CLAUDE_MISSING, { installing: true }) };
     const fetch = await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     const section = await within(dialog).findByRole("region", { name: "claude's ACP adapter" });
     expect(within(section).getByText("Installing…")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: INSTALL })).toBeDisabled();
@@ -1610,7 +1610,7 @@ describe("the setup dialog", () => {
   it("shows why claude's ACP adapter could not be installed, and offers it again", async () => {
     const setup: FakeSetup = { checked: false, report: withClaude(CLAUDE_MISSING) };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     setup.adapters = withClaude(CLAUDE_MISSING, { error: "node-v22.23.4-linux-x64.tar.gz: sha256 does not match SHASUMS256.txt" }).adapters;
     fireEvent.click(await within(dialog).findByRole("button", { name: INSTALL }));
     const section = await within(dialog).findByRole("region", { name: "claude's ACP adapter" });
@@ -1622,7 +1622,7 @@ describe("the setup dialog", () => {
   it("shows why an install could not start", async () => {
     const setup: FakeSetup = { checked: false, report: withClaude(CLAUDE_MISSING), startError: "cannot start the install of claude's ACP adapter: no threads" };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     fireEvent.click(await within(dialog).findByRole("button", { name: INSTALL }));
     expect(await within(dialog).findByText(/no threads/)).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: INSTALL })).toBeEnabled();
@@ -1632,7 +1632,7 @@ describe("the setup dialog", () => {
     const left = "cannot remove /data/claude-acp/node-22.1.0-adapter-0.9.0: Permission denied";
     const setup: FakeSetup = { checked: false, report: withClaude(CLAUDE_MISSING) };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     setup.report = withClaude(CLAUDE_INSTALLED, { warning: left });
     fireEvent.click(await within(dialog).findByRole("button", { name: INSTALL }));
     expect(await within(dialog).findByText("claude-agent-acp 0.101.0", { exact: false }, POLLED)).toBeInTheDocument();
@@ -1643,7 +1643,7 @@ describe("the setup dialog", () => {
   it("stops showing a failed install once a round of checks finds claude's ACP adapter installed", async () => {
     const setup: FakeSetup = { checked: false, report: withClaude(CLAUDE_MISSING, { error: "cannot download node: HTTP 503" }) };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     expect(await within(dialog).findByText("cannot download node: HTTP 503")).toBeInTheDocument();
     // Installed by other means, as by another octoflow, the error it reports still.
     setup.report = withClaude(CLAUDE_INSTALLED, { error: "cannot download node: HTTP 503" });
@@ -1662,7 +1662,7 @@ describe("the setup dialog", () => {
   it("keeps following an install that a round's older answer does not know of", async () => {
     const setup: FakeSetup = { checked: false, report: withClaude(CLAUDE_MISSING) };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     const button = await within(dialog).findByRole("button", { name: INSTALL });
     let release = () => {};
     setup.reportHeld = new Promise((resolve) => (release = resolve));
@@ -1687,7 +1687,7 @@ describe("the setup dialog", () => {
   it("stops following an install the server cannot tell of, saying why", async () => {
     const setup: FakeSetup = { checked: false, report: withClaude(CLAUDE_MISSING, { installing: true }), adaptersError: "HTTP 500" };
     await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     expect(await within(dialog).findByText("cannot tell how the install goes: HTTP 500", {}, { timeout: 10 * INSTALL_POLL_MS + getConfig().asyncUtilTimeout })).toBeInTheDocument();
     expect(within(dialog).queryByText("Installing…")).not.toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: INSTALL })).toBeEnabled();
@@ -1696,7 +1696,7 @@ describe("the setup dialog", () => {
   it("checks again", async () => {
     const setup: FakeSetup = { checked: false, report: { ...FAILED, checks: [...FAILED.checks], adapters: [...FAILED.adapters] } };
     const fetch = await openWith(setup);
-    const dialog = await screen.findByRole("dialog", { name: "setup" });
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
     await within(dialog).findByText("fix: install git 2.36 or later");
     setup.report = { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] };
     fireEvent.click(within(dialog).getByRole("button", { name: "Check again" }));
@@ -1714,7 +1714,7 @@ describe("the run form", () => {
     render(<App connect={connect} appWindow={new FakeWindow()} />);
     await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
     fireEvent.click(screen.getByRole("button", { name: "New run…" }));
-    const form = await screen.findByRole("dialog", { name: "new run" });
+    const form = await screen.findByRole("dialog", { name: "New run" });
     await waitFor(() => expect(within(form).queryByText("Reading the workflows…")).not.toBeInTheDocument());
     expect(within(form).getByLabelText("Workflow")).toHaveValue(workflow);
     return { form, source: FakeEventSource.last };
@@ -1943,14 +1943,14 @@ describe("the run form", () => {
     const { form } = await openForm(start);
     typeTask(form, "Add a rate limiter");
     fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
-    const ask = screen.getByRole("dialog", { name: "discard task" });
+    const ask = screen.getByRole("dialog", { name: "Discard the task?" });
     expect(within(ask).getByRole("button", { name: "Keep editing" })).toHaveFocus();
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "discard task" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Discard the task?" })).not.toBeInTheDocument();
     expect(within(form).getByLabelText("Task")).toHaveValue("Add a rate limiter");
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(within(screen.getByRole("dialog", { name: "discard task" })).getByRole("button", { name: "Discard" })).toHaveClass("danger");
-    fireEvent.click(within(screen.getByRole("dialog", { name: "discard task" })).getByRole("button", { name: "Discard" }));
+    expect(within(screen.getByRole("dialog", { name: "Discard the task?" })).getByRole("button", { name: "Discard" })).toHaveClass("danger");
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Discard the task?" })).getByRole("button", { name: "Discard" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(start.requests).toBeUndefined();
   });
@@ -2050,7 +2050,7 @@ describe("cleaning up runs", () => {
     await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
     act(() => FakeEventSource.last.replay("the stream opened"));
     fireEvent.click(screen.getByRole("button", { name: "Clean up runs…" }));
-    const dialog = screen.getByRole("dialog", { name: "clean up runs" });
+    const dialog = screen.getByRole("dialog", { name: "Clean up runs" });
     await waitFor(() => expect(within(dialog).getByText("Nothing to close.")).toBeInTheDocument());
     expect(close.requests).toEqual([{ cwd: "/home/me/proj", body: { dry_run: true } }]);
   });
@@ -2067,7 +2067,7 @@ describe("deleting closed runs", () => {
     act(() => FakeEventSource.last.emit("record", { run: DONE, record: { ...done, closed: "workspace closed" } }));
     fireEvent.click(closedToggle(1));
     fireEvent.click(screen.getByRole("button", { name: "Delete closed runs…" }));
-    const dialog = screen.getByRole("dialog", { name: "delete closed runs" });
+    const dialog = screen.getByRole("dialog", { name: "Delete closed runs" });
     await waitFor(() => expect(within(dialog).getByText("Nothing to delete.")).toBeInTheDocument());
     expect(forget.requests).toEqual([{ cwd: "/home/me/proj", body: { dry_run: true } }]);
   });
@@ -2270,13 +2270,13 @@ describe("the needs-you dialog", () => {
   it("waits for the run form to close", async () => {
     const source = await openNeedsYou();
     fireEvent.click(screen.getByRole("button", { name: "New run…" }));
-    const form = await screen.findByRole("dialog", { name: "new run" });
+    const form = await screen.findByRole("dialog", { name: "New run" });
     await waitFor(() => expect(within(form).queryByText("Reading the workflows…")).not.toBeInTheDocument());
     emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null }]);
     expect(needsYou()).toBeNull();
 
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "new run" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "New run" })).toBeNull();
     expect(needsYou()).not.toBeNull();
   });
 

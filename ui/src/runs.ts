@@ -22,11 +22,14 @@ export interface RunEntry {
 /** What a project's event streams have told the app. */
 export interface RunsState {
   runs: Record<string, RunEntry>;
-  /** Why the server could not read the project, as its last problem event said; null once it can. */
+  /** Why the runs shown may not be the project's now: the server's reason it could not read the project, as its last
+   * problem event said, or the connection to the server lost (connectionLost); null once the server can read it, and
+   * from the start of each stream until it says otherwise. */
   problem: string | null;
   /** The runs the stream now started or open has sent a record of, until it has told of all it will for now: its
-   * listed event, or a problem; null once one of those came, or before a stream started. The runs from an earlier
-   * stream stay shown meanwhile, and those this one did not tell of go at that event. */
+   * listed event, or the server's problem event; null once one of those came, or before a stream started. The runs
+   * from an earlier stream stay shown meanwhile, and those this one did not tell of go at that event. A lost connection
+   * (connectionLost) is no such event: the stream that reopens relists from its start. */
   relisted: ReadonlySet<string> | null;
 }
 
@@ -38,8 +41,16 @@ export function relisting(state: RunsState): RunsState {
   return { ...state, problem: null, relisted: new Set() };
 }
 
-/** state with only the runs the stream now open told of, once it has told of all it will for now: at its listed
- * event, or at a problem, after which it tells of none until the project can be read again. */
+/** The state once the connection to the server is lost, problem saying so: every run stays shown as last heard of,
+ * those a relisting stream has not told of yet too, as the server has said nothing of them. Runs go only at a
+ * stream's listed event or the server's problem (RunsState.relisted). */
+export function connectionLost(state: RunsState, problem: string): RunsState {
+  return { ...state, problem };
+}
+
+/** state with only the runs the stream being relisted (RunsState.relisted) told of, once it has told of all it will for
+ * now: at its listed event, or at the server's problem, after which it tells of none until the project can be read
+ * again. state itself while no stream is being relisted. */
 function relisted(state: RunsState): RunsState {
   const told = state.relisted;
   if (told === null) {
@@ -416,10 +427,13 @@ export function blockedLine(detail: string | null): string {
 }
 
 /** Whether an agent's pane or conversation (components/AgentPanes.tsx, Conversation.tsx) reads record's run again
- * AGENT_POLL_MS after a read: after one that answered (failure null), while something drives the run (health not
- * null), since nothing else changes what a finished or cut-short run's agents show; after a failure, unless it is a
- * 404, which reading again will not change while the record stays as it is. Both read over at once whenever the run's
- * record changes, as it does when the engine starts an agent again under the same name. */
+ * AGENT_POLL_MS after a read: only while something drives the run (health not null: a stale run's agents can still
+ * be at work), since nothing else changes what a finished or cut-short run's agents show; and never after a 4xx other
+ * than 408 or 429 (a 404 for an agent that has exited, a 409 for a journal of another version, a 400 or 403), which
+ * reading again will not change while the record stays as it is. A 5xx, a 408, a 429 or a network failure (failure
+ * not an HttpError) can pass, so is read again as an answer is. Both read over at once whenever the run's record
+ * changes, as it does when the engine starts an agent again under the same name, and whenever they are shown again. */
 export function readsAgain(record: RunRecord, failure: Error | null): boolean {
-  return failure === null ? record.health !== null : !(failure instanceof HttpError && failure.status === 404);
+  const lasting = failure instanceof HttpError && failure.status >= 400 && failure.status < 500 && failure.status !== 408 && failure.status !== 429;
+  return !lasting && record.health !== null;
 }

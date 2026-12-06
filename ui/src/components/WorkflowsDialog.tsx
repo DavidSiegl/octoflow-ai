@@ -98,7 +98,7 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
   };
   return (
     <>
-      <Dialog label="workflows" title="Workflows" className="workflows" onEscape={deleting.size > 0 ? undefined : onClose}>
+      <Dialog title="Workflows" className="workflows" onEscape={deleting.size > 0 ? undefined : onClose}>
         {offered === null && <p className="loading">Reading the workflows…</p>}
         {offered && "error" in offered && <p className="problem">{offered.error}</p>}
         {options && (
@@ -131,7 +131,7 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
         </footer>
       </Dialog>
       {confirming && (
-        <Dialog label="delete workflow" title={`Delete ${confirming.name}?`} className="confirm" onEscape={() => setConfirming(null)}>
+        <Dialog title={`Delete ${confirming.name}?`} className="confirm" onEscape={() => setConfirming(null)}>
           <p>
             This removes {confirming.path}. Runs already started with it keep their own copy, and resume with it.
           </p>

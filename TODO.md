@@ -111,6 +111,40 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   NeedsYouDialog's `drafts` (`ui/src/components/NeedsYouDialog.tsx`), kept across Later while the ask stands, nor a
   run's Conversation message box (`message` in `ui/src/components/Conversation.tsx`) is guarded: closing the window
   drops the text without asking, on purpose.
+- **A growing log on show is read whole every few seconds.** gui-review-2 ticket 09: serve's `/file`
+  (`engine/src/serve.rs`, `ProjectRead::File`) answers the whole file, so `RunFileView` (`ui/src/components/RunFileView.tsx`)
+  reads run.log or an agent's `.acp.log` of several MB whole, at most once per `ORCHESTRATOR_FILE_REFETCH_MS`, while it
+  grows. What would close it: a `lines` (or byte offset) query on `/file`, as `/agent` has, and the view asking only
+  for the tail of an orchestrator's file.
+- **A finished run's agent view keeps a passing failure until its tab is shown again.** Review 424 (F3): "a finished
+  run's agent view that hits one transient failure (5xx, 408, 429, network) keeps the error and never reads again on
+  its own": `readsAgain` (`ui/src/runs.ts`) reads a failure again only while something drives the run, as ticket 09
+  asked, and a finished run's record does not change; leaving the Agents tab and coming back reads again. What would
+  close it: a "Read again" button beside the problem, or a few spaced retries for a run nothing drives.
+- **A file whose read failed is not read again when it is shown again.** gui-review-2 ticket 09: `RunFileView`
+  (`ui/src/components/RunFileView.tsx`) reads a version of a file once (its `fetched` ref keeps the file and version
+  last read), so a read that failed (a 5xx, a dropped connection) keeps its error on show, through hiding and showing
+  the view, until the file's mtime or size changes or another file is chosen and this one again. What would close
+  it: forget the version of a failed read, so that showing the view again reads it anew.
+- **A conversation shown again offers what it held until its first read lands.** Review 424 (F4): "on showing the
+  Agents tab again, the last read's `answerable` and permission buttons stay clickable until the first new read
+  returns"; a click on a request answered meanwhile is refused with 409 `already_answered`, which is shown. The window
+  is one read's round trip (`useConversation`, `ui/src/components/Conversation.tsx`). What would close it: disable
+  the answers from the moment the view is shown again until that read lands.
+- **Each read of a conversation walks and renders its whole session again.** gui-review-2/10 measured a generated
+  session of 50,802 events (200 turns, a chunk per token) in jsdom: a read that adds one event costs about 37 ms, as
+  `items`, `permissionEnds` and `pendingWait` (`ui/src/components/Conversation.tsx`) walk every event again and `items`
+  makes every item anew, so each `ItemView` renders again; the conversation reads every 2 s while its agent works.
+  Keystrokes no longer pay this (memoized on `events`). Folding a token's chunks into the one before as they arrive
+  was looked at and left: `items` would still join chunks (a replayed prompt's onto its `prompt`), so it got no simpler.
+  What would close it: derive items incrementally from the events a read adds, keeping unchanged items' identity, if
+  a long session's reads show up as jank in the app.
+- **The workflow editor's title changes as it loads a built-in workflow.** Review 434 (F3): while it reads a workflow
+  opened to edit or view, the editor (`ui/src/components/WorkflowEditor.tsx`) is titled by its name (`default`); once
+  loaded, a built-in one is titled `default (built in, read-only)`. The title is the dialog's accessible name, and the
+  focus lands on the loading state's Close, so a screen reader announces a name the dialog then drops. A copy is
+  titled `New workflow` in both states already. What would close it: knowing before the read whether the workflow is
+  built in, from the Workflows list's entry or the run form's, passed in the editor's `opening`.
 - **The app can miss a herdr agent's text until the turn is recorded.** Review 460: the engine saves a role's new
   agent into state.json (`engine/src/workflow/turn.rs`, `start`) before `Agents::start` creates the herdr agent
   `<role>-<key>` the record names, so the app's read of its text in between gets herdr's `agent_not_found`, which

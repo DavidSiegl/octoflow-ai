@@ -18,7 +18,7 @@ const LICENSE_FILES: { label: string; target: Outside }[] = [
  * Escape. */
 export function About({ version, onClose }: { version: string; onClose: () => void }) {
   return (
-    <Dialog label="about" title="Octoflow AI" className="about" onEscape={onClose}>
+    <Dialog title="Octoflow AI" className="about" onEscape={onClose}>
       <p>Version {version}</p>
       <p>© 2026 David Siegl</p>
       <p>Licensed under MIT OR Apache-2.0.</p>

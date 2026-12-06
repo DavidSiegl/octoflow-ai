@@ -32,16 +32,16 @@ function Opener({ near, home = "/home/me/", onOpen }: { near: string; home?: str
 function openForm(near: string, onOpen: (project: Project) => void = () => {}, home?: string | null): HTMLElement {
   render(<Opener near={near} home={home} onOpen={onOpen} />);
   fireEvent.click(screen.getByRole("button", { name: "Open a project…" }));
-  return screen.getByRole("dialog", { name: "project" });
+  return screen.getByRole("dialog", { name: "Open a project" });
 }
 
 /** Expect the form, once the folder dialog has gone, to take Choose… and Close again, and Escape, which closes it. */
 function expectUsableAgain() {
-  const form = screen.getByRole("dialog", { name: "project" });
+  const form = screen.getByRole("dialog", { name: "Open a project" });
   expect(within(form).getByRole("button", { name: "Choose…" })).toBeEnabled();
   expect(within(form).getByRole("button", { name: "Close" })).toBeEnabled();
   fireEvent.keyDown(window, { key: "Escape" });
-  expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "Open a project" })).not.toBeInTheDocument();
 }
 
 /** Expect the folder dialog to have been asked for, starting at defaultPath; undefined for where the system chooses. */
@@ -62,7 +62,7 @@ describe("the open project dialog's Choose…", () => {
 
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith({ cwd: "/home/me/picked" }));
     expectDialogAt("/home/me/proj");
-    expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Open a project" })).not.toBeInTheDocument();
   });
 
   it("starts at the home directory with no project open, and opens nothing when cancelled", async () => {
@@ -112,7 +112,7 @@ describe("the open project dialog's Choose…", () => {
     expect(onOpen).toHaveBeenCalledWith({ cwd: "/q" });
 
     fireEvent.click(screen.getByRole("button", { name: "Open a project…" }));
-    expect(screen.getByRole("dialog", { name: "project" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Open a project" })).toBeInTheDocument();
     expect(screen.queryByText(/Could not show the folder dialog/)).not.toBeInTheDocument();
   });
 
@@ -134,11 +134,11 @@ describe("the open project dialog's Choose…", () => {
     fireEvent.submit(open);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onOpen).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog", { name: "project" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Open a project" })).toBeInTheDocument();
 
     await act(async () => pick("/q"));
     expect(onOpen).toHaveBeenCalledWith({ cwd: "/q" });
-    expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Open a project" })).not.toBeInTheDocument();
   });
 });
 
@@ -158,11 +158,11 @@ describe("the open project dialog", () => {
     const opener = screen.getByRole("button", { name: "Open a project…" });
     act(() => opener.focus());
     fireEvent.click(opener);
-    const form = screen.getByRole("dialog", { name: "project" });
+    const form = screen.getByRole("dialog", { name: "Open a project" });
     fireEvent.change(within(form).getByLabelText("Project folder"), { target: { value: "/q" } });
     fireEvent.keyDown(window, { key: "Escape" });
 
-    expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Open a project" })).not.toBeInTheDocument();
     expect(onOpen).not.toHaveBeenCalled();
     expect(opener).toHaveFocus();
   });
@@ -172,7 +172,7 @@ describe("the open project dialog", () => {
     const form = openForm("", onOpen);
     fireEvent.click(within(form).getByRole("button", { name: "Close" }));
 
-    expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Open a project" })).not.toBeInTheDocument();
     expect(onOpen).not.toHaveBeenCalled();
   });
 
@@ -183,7 +183,7 @@ describe("the open project dialog", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Open" }));
 
     expect(onOpen).toHaveBeenCalledWith({ cwd: "/q" });
-    expect(screen.queryByRole("dialog", { name: "project" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Open a project" })).not.toBeInTheDocument();
   });
 
   it("opens a typed folder in the home directory with ~ expanded, or as typed when the home directory cannot be told", async () => {

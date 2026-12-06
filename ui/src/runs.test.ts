@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { RunRecord, Step, Turn } from "./api";
+import { HttpError, type RunRecord, type Step, type Turn } from "./api";
 import {
-  applyEvent, blockedLine, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, outcomeLine, prLabel, roundAndRole,
+  applyEvent, blockedLine, connectionLost, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, outcomeLine, prLabel, readsAgain, relisting, roundAndRole,
   progress, runAsks, runGroups, runLook, runTag, shownAgent, type RunEntry,
 } from "./runs";
 
@@ -241,6 +241,28 @@ describe("isOrchestratorFile", () => {
   });
 });
 
+describe("readsAgain", () => {
+  const running = { health: "running" } as RunRecord;
+  const stale = { health: "stale" } as RunRecord;
+  const finished = { health: null } as RunRecord;
+
+  it("reads again after an answer while something drives the run", () => {
+    expect([running, stale, finished].map((r) => readsAgain(r, null))).toEqual([true, true, false]);
+  });
+
+  it("never reads again after a 4xx that waiting will not change, whatever the run's health", () => {
+    for (const status of [400, 403, 404, 409]) {
+      expect([running, stale, finished].map((r) => readsAgain(r, new HttpError(status, "no")))).toEqual([false, false, false]);
+    }
+  });
+
+  it("reads again after a timeout, a throttle, a 5xx or a network error only while something drives the run", () => {
+    for (const failure of [new HttpError(408, "slow"), new HttpError(429, "too often"), new HttpError(502, "down"), new TypeError("Failed to fetch")]) {
+      expect([running, stale, finished].map((r) => readsAgain(r, failure))).toEqual([true, true, false]);
+    }
+  });
+});
+
 describe("wording", () => {
   it("formats ages as list does", () => {
     expect([0, 59, 60, 3599, 3600, 7380].map(formatAge)).toEqual(["0s", "59s", "1m", "59m", "1h0m", "2h3m"]);
@@ -343,5 +365,27 @@ describe("applyEvent", () => {
 
   it("ignores files of a run it does not know", () => {
     expect(applyEvent(NO_RUNS, { kind: "files", run: "gone", files: [] }, 0)).toBe(NO_RUNS);
+  });
+
+  it("drops, at the server's problem during a relist, the runs the new stream has not told of", () => {
+    let state = applyEvent(NO_RUNS, { kind: "record", run: "a", record: record() }, 0);
+    state = applyEvent(state, { kind: "record", run: "b", record: record() }, 0);
+    state = relisting(state);
+    state = applyEvent(state, { kind: "record", run: "a", record: record() }, 0);
+    state = applyEvent(state, { kind: "problem", error: "ssh: connection refused" }, 0);
+    expect(Object.keys(state.runs)).toEqual(["a"]);
+    expect(state.problem).toBe("ssh: connection refused");
+  });
+});
+
+describe("connectionLost", () => {
+  it("keeps every run, during a relist too, and says why", () => {
+    let state = applyEvent(NO_RUNS, { kind: "record", run: "a", record: record() }, 0);
+    state = applyEvent(state, { kind: "record", run: "b", record: record() }, 0);
+    state = relisting(state);
+    state = applyEvent(state, { kind: "record", run: "a", record: record() }, 0);
+    state = connectionLost(state, "lost the connection");
+    expect(Object.keys(state.runs).sort()).toEqual(["a", "b"]);
+    expect(state.problem).toBe("lost the connection");
   });
 });
