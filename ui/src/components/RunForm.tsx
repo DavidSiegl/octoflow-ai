@@ -131,8 +131,8 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   }
   const chosen = options?.workflows.find((w) => w.name === workflow);
   const roles = rolesOf(options?.workflows, workflow);
-  // What the workflow says, from a server of 0.113.0 or later; undefined when the server does not say, as one before it,
-  // which takes no watch_pr, or a /workflows that failed: the Watch box is not offered then.
+  // What the workflow says; undefined for a workflow that does not load, or a /workflows that failed: the Watch box is
+  // not offered then.
   const workflowWatches = chosen && "watch_pr" in chosen ? chosen.watch_pr : undefined;
   const watches = !noPr && (watchOverride ?? Boolean(workflowWatches));
   const pick = (name: string) => pickAmong(options?.workflows, name);

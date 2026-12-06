@@ -2,7 +2,7 @@
 //! once it merges cleanly, is merged or is closed. drain refreshes the runs of its specs so too (crate::cli::drain).
 
 use super::{record_in_state, refuse_app_run, Connected};
-use crate::constants::{EXIT_WAITING, SUCCEEDED};
+use crate::constants::EXIT_WAITING;
 use crate::error::OrchestratorError;
 use crate::pull_request::without_conflict_warning;
 use crate::state::{find_run, RunState, SavedRun};
@@ -24,7 +24,7 @@ pub struct ConflictCheck {
     /// no such warning left to remove, or the run's state records no base branch to find the warning by.
     pub body: Option<String>,
     /// Whether clearing the conflict takes the pull request out of draft: it is OPEN, MERGEABLE and a draft, and the
-    /// run's verdict is one of SUCCEEDED.
+    /// run succeeded (RunState::succeeded).
     pub ready: bool,
 }
 
@@ -84,7 +84,7 @@ pub fn refresh_conflict(
         // the body as it is: the warning cannot be told apart from the human's own text.
         let base = state.base_branch.as_deref().filter(|_| clean);
         let body = base.map(|base| without_conflict_warning(&pr.body, base, &state.conflicts));
-        let succeeded = state.verdict.as_deref().is_some_and(|v| SUCCEEDED.contains(&v));
+        let succeeded = state.succeeded();
         let check = ConflictCheck {
             run_id: run_id.clone(),
             url: url.clone(),

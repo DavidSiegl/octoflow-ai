@@ -75,6 +75,21 @@ fn an_older_heartbeat_alone_is_no_event() {
 }
 
 #[test]
+fn a_newer_heartbeat_of_a_running_run_is_a_record_event() {
+    let w = Watched::new();
+    let beat = |at: &str| [("heartbeat_at", Value::from(at))];
+    w.save(10, &beat("2026-10-24T12:00:00Z"));
+    let mut watch = RunWatch::new(&w.project);
+    watch.poll();
+    // The record is the same but for its age, which the app counts from the event that brought it.
+    w.save(0, &beat("2026-10-24T12:01:00Z"));
+    let events = watch.poll();
+    assert_eq!(kinds(&events), ["record"]);
+    assert_eq!(events[0].payload.get("record").and_then(|r| r.get("heartbeat_age")), Some(&Value::from(0)));
+    assert_eq!(watch.poll(), vec![]);
+}
+
+#[test]
 fn a_run_turning_stale_is_an_event() {
     let w = Watched::new();
     w.save(10, &[]);
@@ -312,13 +327,23 @@ fn a_run_whose_state_is_gone_gets_a_null_record() {
 }
 
 #[test]
-fn a_run_id_that_is_not_its_directory_name_is_no_run() {
-    // A state.json whose run_id would lead the file listing out of the runs directory: serve's view of the runs
-    // leaves out a run named for another directory (Host::run_states_inside), so nothing is listed.
+fn a_run_id_that_is_not_its_directory_name_is_its_directory_s_run_unreadable() {
+    // A state.json whose run_id would lead the file listing out of the runs directory: the run is its directory's
+    // (SavedRun::read), so what is listed is that directory's files, and the record says why it cannot be read.
     let w = Watched::new();
     w.host.state().files.insert(format!("{}/state.json", run_dir()), r#"{"run_id": "../.."}"#.to_string());
+    w.host.state().files.insert(format!("{}/spec.md", run_dir()), "# Spec\n".to_string());
     let events = RunWatch::new(&w.project).poll();
-    assert_eq!(kinds(&events), ["listed"]);
+    assert_eq!(kinds(&events), ["record", "files", "listed"]);
+    let record = events[0].payload.get("record").unwrap();
+    let error = format!(
+        "{}/state.json names run ../.., not {SERVE_ID}, its directory's; name the directory ../.. again if it was \
+         renamed, or remove {} if it is a copy",
+        run_dir(),
+        run_dir()
+    );
+    assert_eq!((record.get("id"), record.get("error")), (Some(&Value::from(SERVE_ID)), Some(&Value::from(error))));
+    assert_eq!(events[1].payload.get("files").unwrap().to_string(), r#"[{"name":"spec.md","mtime":0,"size":7}]"#);
 }
 
 #[test]

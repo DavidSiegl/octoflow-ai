@@ -3,6 +3,7 @@ import { type AgentInput, type AgentRef, type Api, HttpError, type Project, type
 import { useHeldWhileScrolledUp } from "../hooks";
 import { readsAgain, shownAgent } from "../runs";
 import { Conversation } from "./Conversation";
+import { Failure } from "./Failure";
 import { Tabs } from "./Tabs";
 
 /** How often the shown agent's terminal is read again, in milliseconds. */
@@ -37,7 +38,7 @@ interface Props {
  * again as readsAgain says while visible, and a box and keys to type into it, as into its herdr pane, while it has not
  * exited; for a run over ACP, its conversation (Conversation). */
 export function AgentPanes({ api, project, record, chosen, onChoose, visible }: Props) {
-  const agents = record.agents ?? [];
+  const { agents } = record;
   const shown = shownAgent(record, chosen);
   if (!shown) {
     return (
@@ -76,14 +77,16 @@ function AgentPane({ api, project, record, agent, visible }: { api: Api; project
   // True while the draft is being sent: it can be neither sent again nor changed until the send settles, so that one
   // Enter sends it once and success clears what was sent.
   const [sending, setSending] = useState(false);
+  // Why the last send or key press failed; null while one is under way and once one succeeds, so that each failure
+  // mounts its Failure anew, to be said and to take the focus.
   const [sendProblem, setSendProblem] = useState<string | null>(null);
   // Each read replaces the window of lines whole, so while the reader is scrolled up it would slide what they read.
   const { ref: screen, shown: screenText, held, toEnd } = useHeldWhileScrolledUp<HTMLPreElement, string | null>(text);
 
-  const type = (input: AgentInput) =>
-    api.typeInto(project, record.id, agent.role, input).then(
+  const type = (input: AgentInput) => {
+    setSendProblem(null);
+    return api.typeInto(project, record.id, agent.role, input).then(
       () => {
-        setSendProblem(null);
         // As a terminal does on input: the reader is to see what it brings, also if they had scrolled up.
         toEnd();
         refresh();
@@ -94,6 +97,7 @@ function AgentPane({ api, project, record, agent, visible }: { api: Api; project
         return false;
       },
     );
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (draft.trim() && !sending) {
@@ -141,7 +145,7 @@ function AgentPane({ api, project, record, agent, visible }: { api: Api; project
           </button>
         ))}
       </form>
-      {sendProblem && <p className="problem">{sendProblem}</p>}
+      {sendProblem && <Failure>{sendProblem}</Failure>}
     </div>
   );
 }

@@ -52,14 +52,17 @@ function isHttps(href: string) {
   }
 }
 
-const COMPONENTS: Components = { a: HandoffLink };
+/** HandoffLink for links, and each heading two levels down, capped at h6 (`#` as h3, `####` and below as h6), so a
+ * screen reader's heading outline puts the file's headings under the run detail's own h2 (RunDetail). */
+const COMPONENTS: Components = { a: HandoffLink, h1: "h3", h2: "h4", h3: "h5", h4: "h6", h5: "h6" };
 
-/** A run's file rendered: a Markdown one (`.md`) as Markdown, raw HTML in it dropped and its links never followed in
- * the window (HandoffLink), any other as plain text; fetched again whenever its mtime or its size changes (the mtime
- * is in whole seconds, so a write within the second of the one read, which can have caught the first partway,
- * changes only the size), at once for a file for the human, for one of the orchestrator's no sooner than
- * ORCHESTRATOR_FILE_REFETCH_MS after the last fetch of it started; and only while visible. A newer version keeps the
- * older text on show until it arrives; another file shows as loading until it arrives. */
+/** A run's file rendered: a Markdown one (`.md`) as Markdown, its headings below the run detail's (COMPONENTS), raw
+ * HTML in it dropped and its links never followed in the window (HandoffLink), any other as plain text; fetched again
+ * whenever its mtime or its size changes (the mtime is in whole seconds, so a write within the second of the one read,
+ * which can have caught the first partway, changes only the size), at once for a file for the human, for one of the
+ * orchestrator's no sooner than ORCHESTRATOR_FILE_REFETCH_MS after the last fetch of it started; and only while
+ * visible. A newer version keeps the older text on show until it arrives; another file shows as loading until it
+ * arrives. */
 export function RunFileView({ api, project, run, file, visible }: Props) {
   // What was last fetched, keyed by the file it is of but not the version: a newer version of the file on show
   // replaces the text only once it arrives, so the panel neither flashes nor changes height, while another file

@@ -4,7 +4,7 @@
 use super::refuse_app_run;
 use crate::error::OrchestratorError;
 use crate::pipeline::Pipeline;
-use crate::runs::{Health, ThisMachine};
+use crate::runs::{Condition, ThisMachine};
 use crate::state::{RunState, SavedRun};
 
 /// run's saved state and its workflow, as resume takes the run up before its flags apply, with its health judged
@@ -29,32 +29,30 @@ pub(crate) fn resume_gate<'r>(
             state.run_id
         )));
     }
+    let condition = run.condition(machine);
     // Not even with --force: close may have deleted its worktree and branch.
-    if state.is_closed() {
+    if let Condition::Closed(_) = condition {
         return Err(OrchestratorError(format!("run {} was closed; start a new run", state.run_id)));
     }
     let pipeline = state.pipeline()?;
-    if let Some(Health::Running(why)) = run.health(machine) {
-        if !force {
-            return Err(OrchestratorError(format!(
-                "run {} looks alive ({why}); pass --force to take it over",
-                state.run_id
-            )));
-        }
+    if let (Condition::Running { why, .. }, false) = (condition, force) {
+        return Err(OrchestratorError(format!(
+            "run {} looks alive ({why}); pass --force to take it over",
+            state.run_id
+        )));
     }
     Ok((state, pipeline))
 }
 
 /// Ok when a resume of run, without --force, would take it up (resume_gate, with the --acp its backend needs) and
-/// find something left to do: a run not done, or a done one with its ending left (Workflow::ending_left), which
-/// Workflow::run ends again: one whose orchestrator stopped before releasing it, or one released without a file its
-/// ending writes, as far as the reader of run looked (SavedRun::lacks_ending_file). machine is resume_gate's.
+/// find something left to do: any run but a Finished one with no ending left (Condition::Finished), whose ending
+/// Workflow::run would only find whole. machine is resume_gate's.
 ///
 /// Errors: why not, resume_gate's or that the run is finished.
 pub fn resumable(run: &SavedRun, machine: ThisMachine) -> Result<(), OrchestratorError> {
     let acp = run.shown().app_managed();
     let (state, _) = resume_gate(run, acp, false, machine)?;
-    if state.done() && state.owner.is_none() && !run.lacks_ending_file() {
+    if run.condition(machine) == (Condition::Finished { ending_left: false }) {
         return Err(OrchestratorError(format!("run {} is finished; nothing is left to resume", state.run_id)));
     }
     Ok(())

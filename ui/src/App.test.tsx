@@ -8,9 +8,12 @@ import { INSTALL_POLL_MS } from "./components/SetupDialog";
 import type { AdapterInstall, RoleAsks } from "./api";
 import { CONNECTION, fakeMediaQuery, FakeWindow, FakeEventSource, OPTIONS, RECORDED, stubServer, type FakeAnswers, type FakeClose, type FakeForget, type FakeResume, type FakeSetup, type FakeStart } from "./test/fakes";
 
-const invoke = vi.hoisted(() => vi.fn());
+const { invoke, homeDir } = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  homeDir: vi.fn(() => Promise.resolve("/home/me/")),
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-vi.mock("@tauri-apps/api/path", () => ({ homeDir: () => Promise.resolve("/home/me/") }));
+vi.mock("@tauri-apps/api/path", () => ({ homeDir }));
 
 // How many times the octopus rendered: it animates, and a render would restart it.
 const mapRenders = vi.hoisted(() => ({ count: 0 }));
@@ -160,7 +163,7 @@ describe("the runs overview", () => {
     act(() => source.replay("the stream opened"));
     const batch = RECORDED.find((b) => b.after === "the stream opened");
     const done = batch?.events.find((e) => e.kind === "record" && e.run === DONE)?.record as Record<string, unknown>;
-    act(() => source.emit("record", { run: DONE, record: { ...done, error: "uncommitted changes:\n M a.rs\n M b.rs" } }));
+    act(() => source.emit("record", { run: DONE, record: { ...done, condition: "failed", error: "uncommitted changes:\n M a.rs\n M b.rs" } }));
     const cell = row(DONE).querySelector(".line");
     expect(cell).toHaveTextContent(/^error: uncommitted changes: …$/);
     expect(cell).toHaveAttribute("title", "error: uncommitted changes:\n M a.rs\n M b.rs");
@@ -284,11 +287,11 @@ describe("the runs overview", () => {
     act(() => source.emit("open"));
     const running = recordThrough(RUN, "the spec was written and the build started");
     const runs: Record<string, Record<string, unknown>> = {
-      "20261024-150000-000001": { error: "cargo test failed", health: null },
+      "20261024-150000-000001": { error: "cargo test failed", health: null, condition: "failed" },
       "20261024-150000-000002": { waiting: { reason: "blocked", detail: "per client?" } },
-      "20261024-150000-000003": { health: "stale", waiting: { reason: "stale", detail: null } },
+      "20261024-150000-000003": { health: "stale", condition: "stale", waiting: { reason: "stale", detail: null } },
       "20261024-150000-000004": {},
-      "20261024-150000-000005": { health: null, phase: "done", verdict: "APPROVE" },
+      "20261024-150000-000005": { health: null, condition: "finished", phase: "done", verdict: "APPROVE" },
     };
     act(() => {
       for (const [id, overrides] of Object.entries(runs)) {
@@ -390,10 +393,10 @@ describe("the runs overview", () => {
   });
 
   it("keeps a saved project the server can read", async () => {
-    localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "~/proj" }));
+    localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "/home/me/proj" }));
     const { fetch } = await openApp();
     await waitFor(() => expect(fetch.mock.calls.some(([url]) => new URL(url).pathname === "/runs")).toBe(true));
-    expect(JSON.parse(localStorage.getItem("orchestrator.project") ?? "null")).toEqual({ cwd: "~/proj" });
+    expect(JSON.parse(localStorage.getItem("orchestrator.project") ?? "null")).toEqual({ cwd: "/home/me/proj" });
   });
 
   it("says it is retrying while a dropped stream reconnects, and enables its actions again once it has", async () => {
@@ -435,11 +438,12 @@ describe("the runs overview", () => {
     localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "~/remote", machine: "devbox" }));
     await openApp();
     const url = new URL(FakeEventSource.last.url);
-    expect(url.searchParams.get("cwd")).toBe("~/remote");
+    expect(url.searchParams.get("cwd")).toBe("/home/me/remote");
     expect(url.searchParams.has("machine")).toBe(false);
     const note = screen.getByText(/^This project was opened on the machine devbox/);
+    expect(note).toHaveTextContent("opens /home/me/remote here");
     expect(note).toHaveTextContent("octoflow run --machine devbox");
-    expect(JSON.parse(localStorage.getItem("orchestrator.project") ?? "")).toEqual({ cwd: "~/remote" });
+    expect(JSON.parse(localStorage.getItem("orchestrator.project") ?? "")).toEqual({ cwd: "/home/me/remote" });
     fireEvent.click(within(note).getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText(/^This project was opened on the machine/)).not.toBeInTheDocument();
   });
@@ -495,7 +499,7 @@ describe("the project tabs", () => {
     expect(source.closed).toBe(false);
     const running = recordThrough(RUN, "the spec was written and the build started");
 
-    act(() => source.emit("record", { run: RUN, record: { ...running, error: "cargo test failed" } }));
+    act(() => source.emit("record", { run: RUN, record: { ...running, health: null, condition: "failed", error: "cargo test failed" } }));
     expect(projectTab("proj")).toHaveAccessibleName("proj 1 run needs you");
     expect(projectTab("other")).toHaveAccessibleName("other");
 
@@ -588,7 +592,7 @@ describe("the project tabs", () => {
   it("reopens the tabs open at the last start, the one shown then shown, and drops one the server now refuses", async () => {
     localStorage.setItem(
       "orchestrator.projects",
-      JSON.stringify({ projects: [{ cwd: "~/a" }, { cwd: "/gone" }, { cwd: "~/b" }], active: "~/b" }),
+      JSON.stringify({ projects: [{ cwd: "/home/me/a" }, { cwd: "/gone" }, { cwd: "/home/me/b" }], active: "/home/me/b" }),
     );
     stubRefusing("/gone");
     const { unmount } = render(<App connect={connect} appWindow={new FakeWindow()} />);
@@ -597,12 +601,12 @@ describe("the project tabs", () => {
     expect(projectTab("b")).toHaveAttribute("aria-selected", "true");
     await waitFor(() =>
       expect(JSON.parse(localStorage.getItem("orchestrator.projects") ?? "null")).toEqual({
-        projects: [{ cwd: "~/a" }, { cwd: "~/b" }],
-        active: "~/b",
+        projects: [{ cwd: "/home/me/a" }, { cwd: "/home/me/b" }],
+        active: "/home/me/b",
       }),
     );
     // For an app before project tabs.
-    expect(JSON.parse(localStorage.getItem("orchestrator.project") ?? "null")).toEqual({ cwd: "~/b" });
+    expect(JSON.parse(localStorage.getItem("orchestrator.project") ?? "null")).toEqual({ cwd: "/home/me/b" });
 
     unmount();
     render(<App connect={connect} appWindow={new FakeWindow()} />);
@@ -612,22 +616,92 @@ describe("the project tabs", () => {
   });
 
   it("opens the one project an app before project tabs saved as the one tab, and saves it as a tab", async () => {
-    localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "~/old" }));
+    localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "/home/me/old" }));
     await openApp();
     expect(tabNames()).toEqual(["old"]);
     await waitFor(() =>
       expect(JSON.parse(localStorage.getItem("orchestrator.projects") ?? "null")).toEqual({
-        projects: [{ cwd: "~/old" }],
-        active: "~/old",
+        projects: [{ cwd: "/home/me/old" }],
+        active: "/home/me/old",
       }),
     );
   });
 
-  it("forgets every project once none is open", async () => {
+  it("reopens a saved folder from ~ by the home directory, as one tab with the same folder saved by its full path", async () => {
+    localStorage.setItem(
+      "orchestrator.projects",
+      JSON.stringify({ projects: [{ cwd: "~/a" }, { cwd: "/home/me/a/" }, { cwd: "~/b" }], active: "~/b" }),
+    );
+    stubServer({});
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(2));
+    expect(FakeEventSource.opened.map((source) => new URL(source.url).searchParams.get("cwd"))).toEqual([
+      "/home/me/a",
+      "/home/me/b",
+    ]);
+    expect(tabNames()).toEqual(["a", "b"]);
+    expect(projectTab("b")).toHaveAttribute("aria-selected", "true");
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem("orchestrator.projects") ?? "null")).toEqual({
+        projects: [{ cwd: "/home/me/a" }, { cwd: "/home/me/b" }],
+        active: "/home/me/b",
+      }),
+    );
+
+    await openProject("~/a");
+    expect(tabNames()).toEqual(["a", "b"]);
+    expect(projectTab("a")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("reopens the one project an app before project tabs saved from ~ by the home directory", async () => {
     localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "~/old" }));
     await openApp();
+    expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("/home/me/old");
+    expect(projectTab("old")).toHaveAttribute("title", "/home/me/old");
+  });
+
+  it("reopens a saved folder from ~ as saved when the home directory cannot be told", async () => {
+    homeDir.mockRejectedValueOnce(new Error("no home"));
+    localStorage.setItem("orchestrator.projects", JSON.stringify({ projects: [{ cwd: "~/a" }], active: "~/a" }));
+    await openApp();
+    expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("~/a");
+    expect(tabNames()).toEqual(["a"]);
+  });
+
+  it("does not reopen a relative folder an older app saved, saying which, and forgets it", async () => {
+    localStorage.setItem(
+      "orchestrator.projects",
+      JSON.stringify({ projects: [{ cwd: "proj" }, { cwd: "/home/me/a" }, { cwd: "sub/x" }], active: "proj" }),
+    );
+    await openApp();
+    expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("/home/me/a");
+    expect(tabNames()).toEqual(["a"]);
+    const note = screen.getByText(/^An older app saved the project folders "proj", "sub\/x" without \/ or ~\/ in front/);
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem("orchestrator.projects") ?? "null")).toEqual({
+        projects: [{ cwd: "/home/me/a" }],
+        active: "/home/me/a",
+      }),
+    );
+    fireEvent.click(within(note).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(/^An older app saved/)).not.toBeInTheDocument();
+  });
+
+  it("opens the checkout's project in place of the one relative folder an app before project tabs saved, saying so", async () => {
+    localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "remote", machine: "devbox" }));
+    await openApp();
+    expect(new URL(FakeEventSource.last.url).searchParams.get("cwd")).toBe("/home/me/proj");
+    expect(screen.getByText(/^An older app saved the project folder "remote" without/)).toBeInTheDocument();
+    expect(screen.queryByText(/^This project was opened on the machine/)).not.toBeInTheDocument();
+    await openProject("~/other");
+    expect(screen.queryByText(/^An older app saved/)).not.toBeInTheDocument();
+  });
+
+  it("forgets every project once none is open", async () => {
+    localStorage.setItem("orchestrator.project", JSON.stringify({ cwd: "/home/me/old" }));
+    await openApp();
     await waitFor(() => expect(localStorage.getItem("orchestrator.projects")).not.toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: "Close ~/old" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close /home/me/old" }));
     expect(localStorage.getItem("orchestrator.projects")).toBeNull();
     expect(localStorage.getItem("orchestrator.project")).toBeNull();
   });
@@ -984,7 +1058,7 @@ describe("resuming a run", () => {
     await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
     const source = FakeEventSource.last;
     const done = RECORDED[0]?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
-    act(() => source.emit("record", { run: DONE, record: { ...done, backend: "acp", resumable, error: "interrupted" } }));
+    act(() => source.emit("record", { run: DONE, record: { ...done, backend: "acp", resumable, condition: "failed", error: "interrupted" } }));
     fireEvent.click(row(DONE));
     return source;
   }
@@ -1003,7 +1077,7 @@ describe("resuming a run", () => {
     expect(screen.queryByText(/does not show it yet/)).not.toBeInTheDocument();
 
     const done = RECORDED[0]?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
-    act(() => source.emit("record", { run: DONE, record: { ...done, backend: "acp", resumable: true, error: "interrupted again" } }));
+    act(() => source.emit("record", { run: DONE, record: { ...done, backend: "acp", resumable: true, condition: "failed", error: "interrupted again" } }));
     expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled();
     expect(resume.requests).toEqual([{ cwd: CONNECTION.project, run: DONE }]);
   });
@@ -1016,7 +1090,7 @@ describe("resuming a run", () => {
     expect(screen.getByRole("button", { name: "Resuming…" })).toBeDisabled();
 
     const done = RECORDED[0]?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
-    act(() => source.emit("record", { run: DONE, record: { ...done, backend: "acp", resumable: true, error: "interrupted again" } }));
+    act(() => source.emit("record", { run: DONE, record: { ...done, backend: "acp", resumable: true, condition: "failed", error: "interrupted again" } }));
     expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled();
     expect(screen.queryByText(/does not show it yet/)).not.toBeInTheDocument();
   });
@@ -1032,7 +1106,7 @@ describe("resuming a run", () => {
   it("says why a resume failed", async () => {
     await openResumable({ status: 422, body: { error: "the resume of run x exited before it took the run up", run: DONE } });
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
-    expect(await screen.findByText("the resume of run x exited before it took the run up")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("the resume of run x exited before it took the run up");
     expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled();
   });
 
@@ -1183,12 +1257,14 @@ describe("the agents", () => {
     expect(send).toBeDisabled();
 
     await act(async () => answers[0]?.(new Response(JSON.stringify({ error: "herdr: no such pane" }), { status: 502 })));
-    expect(await within(agents).findByText("herdr: no such pane")).toBeInTheDocument();
+    expect(await within(agents).findByRole("alert")).toHaveTextContent("herdr: no such pane");
     expect(box).toHaveValue("per client");
     expect(send).toBeEnabled();
 
     fireEvent.submit(box);
     expect(posts()).toHaveLength(2);
+    // Gone while the send is tried again, so that a second failure is said and takes the focus anew.
+    expect(within(agents).queryByRole("alert")).toBeNull();
     await act(async () => answers[1]?.(new Response(JSON.stringify({ run: "r", role: "build" }), { status: 200 })));
     await waitFor(() => expect(box).toHaveValue(""));
   });
@@ -1221,17 +1297,13 @@ describe("the agents", () => {
     const { agents, source } = await openAgents({});
     expect(await within(agents).findByText("the build agent has exited")).toBeInTheDocument();
 
-    // A run before its first agent, and one from a server before 0.51.0, whose records have no agents key: the
-    // recording has neither, every run in it having started an agent.
+    // A run before its first agent: the recording has none, every run in it having started an agent.
     const done = RECORDED[0]?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
-    const keyless = Object.fromEntries(Object.entries(done).filter(([key]) => key !== "agents"));
-    for (const record of [{ ...done, agents: [] }, keyless]) {
-      act(() => source.emit("record", { run: DONE, record }));
-      fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
-      fireEvent.click(row(DONE));
-      showAgents();
-      expect(within(screen.getByRole("region", { name: "agents" })).getByText("No agent has started yet.")).toBeInTheDocument();
-    }
+    act(() => source.emit("record", { run: DONE, record: { ...done, agents: [] } }));
+    fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
+    fireEvent.click(row(DONE));
+    showAgents();
+    expect(within(screen.getByRole("region", { name: "agents" })).getByText("No agent has started yet.")).toBeInTheDocument();
   });
 });
 
@@ -1542,7 +1614,7 @@ describe("the setup dialog", () => {
     setup.adapters = withClaude(CLAUDE_MISSING, { error: "node-v22.23.4-linux-x64.tar.gz: sha256 does not match SHASUMS256.txt" }).adapters;
     fireEvent.click(await within(dialog).findByRole("button", { name: INSTALL }));
     const section = await within(dialog).findByRole("region", { name: "claude's ACP adapter" });
-    expect(await within(section).findByText(/sha256 does not match/, {}, POLLED)).toBeInTheDocument();
+    expect(await within(section).findByRole("alert", {}, POLLED)).toHaveTextContent(/sha256 does not match/);
     fireEvent.click(within(dialog).getByRole("button", { name: INSTALL }));
     await waitFor(() => expect(setup.installed).toEqual(["claude", "claude"]));
   });
@@ -1715,12 +1787,6 @@ describe("the run form", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
     await waitFor(() => expect(start.requests).toHaveLength(1));
     expect(start.requests?.[0]?.body).toMatchObject({ workflow: "tdd", no_pr: false, watch_pr: false });
-  });
-
-  it("offers no Watch box when the server does not say the workflow's watch_pr, as one before 0.113.0", async () => {
-    const workflows = OPTIONS.workflows.map((w) => ("roles" in w ? { name: w.name, description: w.description, roles: w.roles } : w));
-    const { form } = await openForm({ options: { ...OPTIONS, workflows } });
-    expect(within(form).queryByLabelText("Watch the pull request until merged and built")).not.toBeInTheDocument();
   });
 
   it("disables Start without a task", async () => {
@@ -1947,7 +2013,7 @@ describe("the run form", () => {
 
   it("starts a workflow with a role keyed like a member every object has", async () => {
     const roles = [{ role: "constructor", label: "Builder", agent: "claude", model: null }];
-    const start: FakeStart = { options: { ...OPTIONS, workflows: [{ name: "default", description: "", roles }] } };
+    const start: FakeStart = { options: { ...OPTIONS, workflows: [{ name: "default", description: "", watch_pr: false, roles }] } };
     const { form } = await openForm(start);
     typeTask(form, "Add a rate limiter");
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
@@ -2305,13 +2371,5 @@ describe("the needs-you dialog", () => {
       expect(appWindow.attention).toHaveLength(1);
       warn.mockRestore();
     });
-  });
-
-  it("shows the wait of an acp run whose record has no asks, as from an older server", async () => {
-    const source = await openNeedsYou();
-    const record: Record<string, unknown> = { ...recordThrough(RUN, "the Builder blocked"), backend: "acp" };
-    delete record.asks;
-    act(() => source.emit("record", { run: RUN, record }));
-    expect(needsYou()).toHaveTextContent("should the limit be per client or global?");
   });
 });

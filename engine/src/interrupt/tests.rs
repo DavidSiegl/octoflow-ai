@@ -92,3 +92,33 @@ fn a_sleep_too_long_for_the_clock_waits_for_the_raise() {
     interrupt.sleep(Duration::MAX);
     raising.join().unwrap();
 }
+
+#[test]
+fn waiting_for_commands_ends_when_the_last_watch_does_or_at_its_bound() {
+    let interrupt = Interrupt::new();
+    let start = Instant::now();
+    interrupt.wait_for_commands(Duration::from_secs(10));
+    assert!(start.elapsed() < Duration::from_secs(1), "no command watches it, so nothing is waited for");
+
+    // A command that stops 100 ms after the raise is waited for, and no longer.
+    std::thread::scope(|threads| {
+        let watch = interrupt.watch(|| {}).expect("not pending");
+        let start = Instant::now();
+        threads.spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(watch);
+        });
+        interrupt.raise();
+        interrupt.wait_for_commands(Duration::from_secs(10));
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_millis(100) && waited < Duration::from_secs(5), "waited {waited:?}");
+    });
+
+    // One that never stops is waited for until the bound.
+    interrupt.catch();
+    let _watch = interrupt.watch(|| {}).expect("caught");
+    let start = Instant::now();
+    interrupt.wait_for_commands(Duration::from_millis(100));
+    let waited = start.elapsed();
+    assert!(waited >= Duration::from_millis(100) && waited < Duration::from_secs(5), "waited {waited:?}");
+}

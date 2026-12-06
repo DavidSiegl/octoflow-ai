@@ -4,6 +4,7 @@ import { focusOnShow, useNow } from "../hooks";
 import type { RunEntry } from "../runs";
 import { blockedLine, formatFileTime, heartbeatAge, isOrchestratorFile, outcome, prLabel, roundAndRole } from "../runs";
 import { AgentPanes } from "./AgentPanes";
+import { Failure } from "./Failure";
 import { OutsideLink } from "./OutsideLink";
 import { RunFileView } from "./RunFileView";
 import { RunMap } from "./RunMap";
@@ -70,7 +71,7 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
         <p className="task">{record.task}</p>
         <Status entry={entry} />
         {record.waiting?.reason === "blocked" && <p className="blocked">{blockedLine(record.waiting.detail)}</p>}
-        {record.backend === "acp" && record.health === "running" && <StopButton api={api} project={project} run={record.id} />}
+        {record.backend === "acp" && record.condition === "running" && <StopButton api={api} project={project} run={record.id} />}
         {record.resumable && record.backend === "acp" && <ResumeButton api={api} project={project} record={record} />}
         {record.pr && (
           <p>
@@ -91,7 +92,7 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
       <Tabs
         tabs={[
           { key: "files", label: `Handoff files · ${handoffs.length}` },
-          { key: "agents", label: `Agents · ${record.agents?.length ?? 0}` },
+          { key: "agents", label: `Agents · ${record.agents.length}` },
         ]}
         chosen={view.tab}
         onChoose={(tab) => onView({ ...view, tab })}
@@ -129,15 +130,18 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
   );
 }
 
-/** The run's round, role and outcome, its heartbeat aged to the clock, an error with its line breaks. The rest of the run detail changes only with
- * the run, so the clock's tick re-renders this line alone, not the octopus, the handoff file or the agents. */
+/** The run's round, role and outcome, its heartbeat aged to the clock, an error with its line breaks and in the error
+ * colour, its closing not. The rest of the run detail changes only with the run, so the clock's tick re-renders this
+ * line alone, not the octopus, the handoff file or the agents. */
 function Status({ entry }: { entry: RunEntry }) {
   const now = useNow();
   const { record } = entry;
+  const { was, closing } = outcome(record, heartbeatAge(entry, now));
   return (
     <p className="status">
       {roundAndRole(record).map((part) => `${part} · `)}
-      <span className={record.error ? "problem error" : undefined}>{outcome(record, heartbeatAge(entry, now))}</span>
+      <span className={record.error ? "problem error" : undefined}>{was}</span>
+      {closing}
     </p>
   );
 }
@@ -145,7 +149,7 @@ function Status({ entry }: { entry: RunEntry }) {
 /** Stop, for a desktop app's run that is running: one click stops run as Stop all does (Api.stopRun), with no
  * question, since Resume continues it. The run's next record, from the event stream, shows it interrupted, and Resume
  * takes Stop's place. While the request is under way, which can take a minute, Stop cannot be clicked again; a stop
- * that failed says why beside it, and can be tried again. RunDetail is keyed by its run, so an answer never lands on
+ * that failed says why below it, and can be tried again. RunDetail is keyed by its run, so an answer never lands on
  * another run's Stop. */
 function StopButton({ api, project, run }: { api: Api; project: Project; run: string }) {
   const [stopping, setStopping] = useState(false);
@@ -165,19 +169,21 @@ function StopButton({ api, project, run }: { api: Api; project: Project; run: st
     );
   };
   return (
-    <p className="stop">
-      <button type="button" onClick={stop} disabled={stopping}>
-        {stopping ? "Stopping…" : "Stop"}
-      </button>
-      {problem && <span className="problem"> {problem}</span>}
-    </p>
+    <>
+      <p className="stop">
+        <button type="button" onClick={stop} disabled={stopping}>
+          {stopping ? "Stopping…" : "Stop"}
+        </button>
+      </p>
+      {problem && <Failure>{problem}</Failure>}
+    </>
   );
 }
 
 /** Resume, for a desktop app's run a resume would take up (RunRecord.resumable), and why the last resume failed. The
  * run's next record, from the event stream, shows it resumed. From the click until that record comes, the resume
  * fails, or the user stops waiting for a resume the server did not see take the run up, Resume cannot be clicked
- * again: a second resume would end the first one's agents (POST /resume). */
+ * again: the server would refuse a second resume while the first is still starting (POST /resume). */
 function ResumeButton({ api, project, record }: { api: Api; project: Project; record: RunRecord }) {
   // The record shown when the resume now under way was asked for; null when none is. The stream sends a run's record
   // only when it changes, so while this is still the record shown, the resume has not shown in it yet.
@@ -205,23 +211,26 @@ function ResumeButton({ api, project, record }: { api: Api; project: Project; re
     );
   };
   return (
-    <p className="resume">
-      <button type="button" className="primary" onClick={resume} disabled={resuming}>
-        {resuming ? "Resuming…" : "Resume"}
-      </button>
-      {resuming && unlisted && (
-        <>
-          <span className="note">
-            {" "}
-            The resume has started, but the run does not show it yet. If it never does, its log,{" "}
-            <code>.octoflow-ai/runs/{record.id}/run.log</code> in the project, shows why.
-          </span>{" "}
-          <button type="button" onClick={() => setClickedOn(null)}>
-            Stop waiting
-          </button>
-        </>
-      )}
-      {problem && <span className="problem"> {problem}</span>}
-    </p>
+    <>
+      <p className="resume">
+        <button type="button" className="primary" onClick={resume} disabled={resuming}>
+          {resuming ? "Resuming…" : "Resume"}
+        </button>
+        {resuming && unlisted && (
+          <>
+            <span className="note">
+              {" "}
+              The resume has started, but the run does not show it yet. If it never does, its log,{" "}
+              <code>.octoflow-ai/runs/{record.id}/run.log</code> in the project, shows why; until it takes the run up
+              or exits, another resume is refused.
+            </span>{" "}
+            <button type="button" onClick={() => setClickedOn(null)}>
+              Stop waiting
+            </button>
+          </>
+        )}
+      </p>
+      {problem && <Failure>{problem}</Failure>}
+    </>
   );
 }

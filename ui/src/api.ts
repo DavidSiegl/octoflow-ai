@@ -19,17 +19,16 @@ export interface Project {
   cwd: string;
 }
 
-/** One of the workflow's steps as the run record gives it. role_label, loop_to and quality_gated are absent from a
- * server before 0.71.0. */
+/** One of the workflow's steps as the run record gives it. */
 export interface Step {
   id: string;
   role: string;
   /** The workflow's label for the role, as its pane shows it. */
-  role_label?: string;
+  role_label: string;
   /** The step a CHANGES_REQUESTED sends the run back to; null for a step that gives no verdict. */
-  loop_to?: string | null;
+  loop_to: string | null;
   /** true when the quality loop follows, or followed, this step's turns in this run. */
-  quality_gated?: boolean;
+  quality_gated: boolean;
 }
 
 /** A role's agent that the run has started, by its herdr name and harness. */
@@ -141,6 +140,10 @@ export interface StepVerdict {
   verdict: string;
 }
 
+/** Where a run stands (RunRecord.condition), each case taking precedence over those after it: Condition in the
+ * engine's runs.rs. */
+export type RunCondition = "unreadable" | "closed" | "running" | "stale" | "failed" | "finished";
+
 /** One run as `list --json` prints it (RunRecord in the engine's cli/listing.rs, whose fields say what each key holds);
  * null means the key does not apply. `recording.test.ts` holds the keys to what the server sends. */
 export interface RunRecord {
@@ -149,52 +152,58 @@ export interface RunRecord {
   task: string;
   workflow: string;
   steps: Step[] | null;
-  /** Whether the run opens a pull request; absent from a server before 0.71.0. */
-  pull_request?: boolean;
+  /** Whether the run opens a pull request. */
+  pull_request: boolean;
   phase: string;
   round: number;
   quality_round: number | null;
   role: string | null;
   pane: string | null;
-  /** The agents the run has started, in the order it started them; absent from a server before 0.51.0. */
-  agents?: AgentRef[];
+  /** The agents the run has started, in the order it started them. */
+  agents: AgentRef[];
   /** Where its agents run: "acp" for a run whose agents the app reads from their journals and answers
-   * (Api.agentEvents), "herdr" for one in herdr panes; absent from a server before 0.93.2, which ran only herdr. */
-  backend?: "herdr" | "acp";
+   * (Api.agentEvents), "herdr" for one in herdr panes. */
+  backend: "herdr" | "acp";
   health: "running" | "stale" | null;
   health_reason: string | null;
+  /** Where the run stands, as one case (GLOSSARY.md's Run condition): whether a running one waits on the human is
+   * waiting's and asks', not this. */
+  condition: RunCondition;
   /** Seconds since state.json was written, when the server read it. */
   heartbeat_age: number;
   /** detail: a blocked run's question, an interview's role, a stale run's resume command; null when the run saved
    * none, and for a stale "acp" run, which the app resumes (Api.resumeRun). */
   waiting: { reason: "blocked" | "interview" | "stale"; detail: string | null } | null;
   /** What the agents of a running "acp" run ask of the human now, one entry per role that asks something, in the
-   * order of agents; [] for every other run. Absent from a server before 0.109.0, and from `octoflow list --json`. */
-  asks?: RoleAsks[];
+   * order of agents; [] for every other run. serve sends it; `octoflow list --json`, which the app does not read,
+   * leaves it out. */
+  asks: RoleAsks[];
   verdict: string | null;
-  /** Each verdict a verdict step gave, in the order given; absent from a server before 0.58.0. */
-  verdicts?: StepVerdict[];
+  /** Each verdict a verdict step gave, in the order given. */
+  verdicts: StepVerdict[];
+  /** verdict as `octoflow list` words it, as in "CHANGES_REQUESTED by accept" (RunRecord::verdict_words in the engine's
+   * cli/listing.rs). */
+  verdict_words: string | null;
   error: string | null;
   closed: string | null;
   branch: string | null;
   worktree: string | null;
   pr: { url: string; state: string | null; error: string | null } | null;
-  /** Whether the run succeeded with nothing tracked changed since its base, and so opened no pull request; absent
-   * from a server before 0.103.0. */
-  nothing_to_publish?: boolean;
+  /** Whether the run succeeded with nothing tracked changed since its base, and so opened no pull request. */
+  nothing_to_publish: boolean;
   /** Where the watch of a --watch-pr run last found its pull request on its way to merged and built: null outside the
    * watch, and before its first look; a failed watch keeps the stage it last saw. "fixing" while a fix round answers
-   * a failing check or a conflict, from a server of 0.112.0 or later. Absent from a server before 0.111.0. */
-  watch?: "checks_pending" | "awaiting_merge" | "merge_building" | "fixing" | null;
+   * a failing check or a conflict. */
+  watch: "checks_pending" | "awaiting_merge" | "merge_building" | "fixing" | null;
   /** watch as `show` words it, a fix round with its cause and number ("fixing failing check build (round 1 of 3)");
-   * null where watch is. Absent from a server before 0.113.0. */
-  watch_words?: string | null;
+   * null where watch is. */
+  watch_words: string | null;
   turns: Turn[];
   resume_command: string | null;
   /** Whether a resume would take the run up and find something left to do: a stale run, one stopped as interrupted or
    * with a failure, or a done one whose orchestrator stopped before releasing it. An "acp" run is resumed with
-   * Api.resumeRun; absent from a server before 0.93.3. */
-  resumable?: boolean;
+   * Api.resumeRun. */
+  resumable: boolean;
 }
 
 /** What one role's agent of a running "acp" run asks of the human (RunRecord.asks): each permission it asked for
@@ -278,10 +287,9 @@ export interface OfferedRole {
 
 /** A workflow a run can be started with, by the name `run --workflow` takes; one whose file does not load has the
  * error `run --workflow` would give in place of its description and roles. description is empty when the workflow
- * has none. watch_pr: whether its runs watch their pull request unless the run says otherwise; absent from a server
- * before 0.113.0. */
+ * has none. watch_pr: whether its runs watch their pull request unless the run says otherwise. */
 export type OfferedWorkflow =
-  | { name: string; description: string; watch_pr?: boolean; roles: OfferedRole[] }
+  | { name: string; description: string; watch_pr: boolean; roles: OfferedRole[] }
   | { name: string; error: string };
 
 /** What a run can be started with: the workflows, in the order `octoflow workflows` lists them, the
@@ -645,9 +653,9 @@ export class Api {
    * resume started detached, each agent continuing its saved session. Resolves to true once the resume has taken the
    * run up, false when the server's 30 seconds of waiting for that passed first: the run's record may not show it
    * resumed yet, and a resume that exits after the wait never will. Rejects with the server's error message: status 404
-   * for no such run, 409 for a run that is not the app's or not resumable, 422 for a resume that exited before taking
-   * the run up, the message ending with its log's last lines, and 502 for a project it cannot reach or a resume that
-   * cannot be started. */
+   * for no such run, 409 for a run that is not the app's, not resumable, or still being resumed by a resume this
+   * resolved false for, 422 for a resume that exited before taking the run up, the message ending with its log's last
+   * lines, and 502 for a project it cannot reach or a resume that cannot be started. */
   async resumeRun(project: Project, run: string): Promise<boolean> {
     const body = (await this.json(this.url("/resume", project, { run }), { method: "POST" })) as { listed?: unknown };
     return body.listed !== false;

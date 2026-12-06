@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import type { Api, Project, StoppedRun } from "../api";
 import type { UnsavedWork } from "../unsaved";
 import { Dialog } from "./Dialog";
+import { Failure } from "./Failure";
 
 /** What the app needs of its window: to hear that the user asked to close it, to close it, and, to tell of a run that
  * needs the user (useAskNotices), whether it has the focus and to ask the taskbar for the user's attention. Tauri's
@@ -36,13 +37,16 @@ interface Listed {
  * was asked to close; checking which runs are running, once that work is dropped or when there was none, the window
  * inert meanwhile; asking about the runs running then, by project; stopping the projects asked about, with a sentence
  * saying why the window did not close when Close anyway could not close it; or failed, with the runs that did not
- * stop, by project, or a sentence saying why the window did not close. */
-type Closing =
+ * stop, by project, or a sentence saying why the window did not close. At any step, destroying true means the
+ * window's destroy was asked for and has not failed: the step stays on screen with nothing in it to act on, and a stop
+ * that ends meanwhile leaves the window to that destroy. */
+type Closing = (
   | { step: "unsaved"; unsaved: string[] }
   | { step: "checking" }
   | { step: "ask"; running: Listed[] }
   | { step: "stopping"; running: Listed[]; problem?: string }
-  | { step: "failed"; failed: Listed[] | string };
+  | { step: "failed"; failed: Listed[] | string }
+) & { destroying?: boolean };
 
 /** Guards the window's close while unsaved holds work or one of projects, those open, has "acp" runs running
  * (Api.previewStop); a project with no folder (cwd "") has none. With unsaved work it first asks whether to drop it.
@@ -53,7 +57,10 @@ type Closing =
  * is running, and when the server cannot say within CLOSE_CHECK_WAIT (of the projects open when it says), since it
  * could not stop a run either; a project the server cannot answer for in that time is left out. A stop not answered
  * within CLOSE_CHECK_WAIT, which a run's release can take longer than, goes on with Close anyway offered, which closes
- * the window without waiting for it. Asked to close again while it checks, asks or stops, it carries on with that. A
+ * the window without waiting for it. Once it closes the window, by Close anyway or otherwise, the dialog takes nothing
+ * more, and a stop ending meanwhile changes nothing, until the window is closed or says why it could not be, which it
+ * does too when the window has not closed within CLOSE_CHECK_WAIT. Asked to
+ * close again while it checks, asks or stops, it carries on with that. A
  * run keeps running whether or not the app does. */
 export function CloseGuard({
   api,
@@ -80,6 +87,9 @@ export function CloseGuard({
   // True while the stopping step's stops are sent and not all answered: a close that fails meanwhile leaves them
   // under way, to be acted on as they end.
   const stopPending = useRef(false);
+  // How many times the window has failed to close. It keys the failure shown, so that a close failing again with the
+  // same words mounts a new Failure, which a screen reader says again.
+  const failedCloses = useRef(0);
   const moveTo = useCallback((next: Closing | null) => {
     closingNow.current = next;
     setClosing(next);
@@ -120,14 +130,30 @@ export function CloseGuard({
     }
   }, []);
 
+  // Destroys the window, once while a close step is on screen however often it is called before the destroy fails;
+  // every caller has one on screen. A destroy not answered within CLOSE_CHECK_WAIT counts as failed, so a hung one
+  // cannot leave the dialog inert; should it answer later, the window still closes, as a destroy cannot be called off.
   // A stop under way when the window could not close goes on, to be acted on as it ends, and the window says why
-  // beside it: the step keeps its running list, the one the stop effect started on, so it is not stopped again.
+  // beside it: the step keeps its running list, the one the stop effect started on, so it is not stopped again. The
+  // why of an earlier failed destroy goes as this one starts.
   const close = useCallback(() => {
-    appWindow.destroy().catch((error: Error) => {
+    const shownStep = closingNow.current;
+    if (shownStep?.destroying) {
+      return;
+    }
+    if (shownStep) {
+      moveTo(
+        shownStep.step === "stopping"
+          ? { ...shownStep, problem: undefined, destroying: true }
+          : { ...shownStep, destroying: true },
+      );
+    }
+    withDeadline(appWindow.destroy(), CLOSE_CHECK_WAIT).catch((error: Error) => {
       const problem = `Could not close the window: ${error.message}`;
-      const now = closingNow.current;
-      const stopGoesOn = stopPending.current && now?.step === "stopping";
-      moveTo(stopGoesOn ? { ...now, problem } : { step: "failed", failed: problem });
+      failedCloses.current += 1;
+      const failedStep = closingNow.current;
+      const stopGoesOn = stopPending.current && failedStep?.step === "stopping";
+      moveTo(stopGoesOn ? { ...failedStep, destroying: false, problem } : { step: "failed", failed: problem });
     });
   }, [appWindow, moveTo]);
 
@@ -197,6 +223,10 @@ export function CloseGuard({
         return;
       }
       stopPending.current = false;
+      // Close anyway was clicked meanwhile: its destroy closes the window, or says why it could not.
+      if (closingNow.current?.destroying) {
+        return;
+      }
       const failed = unstopped.filter((listed) => listed.runs.length > 0);
       if (failed.length === 0) {
         close();
@@ -249,16 +279,16 @@ export function CloseGuard({
       title="Stopping runs"
       project={shown}
       className="close-app"
-      onEscape={closing.step === "failed" ? stay : undefined}
+      onEscape={closing.step === "failed" && !closing.destroying ? stay : undefined}
     >
       {closing.step === "stopping" ? (
         <>
           <p className="loading">Stopping {count(runCount(closing.running))}…</p>
-          {closing.problem && <p className="problem">{closing.problem}</p>}
-          <CloseWhenLate onClose={close} />
+          {closing.problem && <Failure key={failedCloses.current}>{closing.problem}</Failure>}
+          <CloseWhenLate onClose={close} destroying={closing.destroying} />
         </>
       ) : typeof closing.failed === "string" ? (
-        <p className="problem">{closing.failed}</p>
+        <Failure key={failedCloses.current}>{closing.failed}</Failure>
       ) : (
         <ByProject listed={closing.failed}>
           {(runs) => (
@@ -273,11 +303,13 @@ export function CloseGuard({
         </ByProject>
       )}
       {closing.step === "failed" && (
-        <footer>
-          <button type="button" onClick={stay} autoFocus>
+        // Mounted anew as a destroy starts and as it fails, so that Stay open takes back the focus that disabling the
+        // buttons dropped: the Dialog stays mounted, and autoFocus acts only on a mount.
+        <footer key={String(closing.destroying ?? false)}>
+          <button type="button" disabled={closing.destroying} onClick={stay} autoFocus>
             Stay open
           </button>
-          <button type="button" onClick={close}>
+          <button type="button" disabled={closing.destroying} onClick={close}>
             Close anyway
           </button>
         </footer>
@@ -287,9 +319,9 @@ export function CloseGuard({
 }
 
 /** Nothing until CLOSE_CHECK_WAIT has passed since it was first rendered, then "Close anyway", which calls onClose,
- * saying what closing leaves running. The button does not take the focus: it comes unasked, so a key pressed as it
- * came would close the window. */
-function CloseWhenLate({ onClose }: { onClose: () => void }) {
+ * saying what closing leaves running; the button is disabled while destroying is true, as the window is closing. The
+ * button does not take the focus: it comes unasked, so a key pressed as it came would close the window. */
+function CloseWhenLate({ onClose, destroying }: { onClose: () => void; destroying?: boolean }) {
   const [late, setLate] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setLate(true), CLOSE_CHECK_WAIT);
@@ -303,7 +335,7 @@ function CloseWhenLate({ onClose }: { onClose: () => void }) {
           the app opens again.
         </p>
         <footer>
-          <button type="button" onClick={onClose}>
+          <button type="button" disabled={destroying} onClick={onClose}>
             Close anyway
           </button>
         </footer>

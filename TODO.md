@@ -42,10 +42,69 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A stop's unstopped runs are dropped when Close anyway's destroy then fails.** Review 468 (F1): when a stop
+  settles while Close anyway's destroy is under way, CloseGuard (`ui/src/components/CloseGuard.tsx`, the stop effect)
+  leaves the window to that destroy and keeps nothing of the stop's outcome; if the destroy then rejects, the dialog
+  says only "Could not close the window: …", never lists the run that did not stop, and Stay open leaves the user
+  believing every run stopped. The code before todo/141 ended the same way, showing the failed list and then
+  replacing it with the same string. What would close it: the failed step holding the runs left running and why the
+  window did not close, side by side, and the destroy's failure moving there with what the stop left.
+- **serve's forget sweep runs a `finally` on the Interrupt serve stops by.** Review 469 (raised, not recorded): POST
+  /forget's sweep (`engine/src/serve/runs.rs`, `interrupt: stopping`) reaches `Interrupt::finally` in
+  `engine/src/cli/forget.rs`, while serve's `dispatch` (`engine/src/serve.rs`) relies on nothing under serve catching
+  or finally-running that Interrupt. A stop during that `finally` reads as no stop: `is_raised` is false, so the
+  dispatcher may start a new tiny_http server after RunServer's drop took the old one, the drop's `join` then waits on
+  it, and serve does not reach its wait for its commands. What would close it: the sweep under an Interrupt of its own
+  that serve's raise reaches, or a stop flag of RunServer's own beside the Interrupt.
+- **Two runs with the same key whose run directories are too long for a socket address share one socket.** Review 477
+  (F2): the fallback `/tmp/octoflow-<uid>/<run key>.sock` (`socket_path`, `engine/src/acp/socket.rs`) is named by the
+  run key alone, and `Listener::drop` removes the path without checking the socket there is still its own. Each run's
+  bind replaces the other's, and the first to end deletes the other's live socket, which the desktop app can then no
+  longer reach. A user-given run id, or the key's six hex digits colliding across projects, can do it. The tests in
+  `engine/src/acp/socket/tests.rs` key by the pid for the same reason, which holds only under nextest. What would close
+  it: a fallback name unique to the run directory (a hash of its path), and a drop that removes only its own socket.
+- **A run directory whose name is not UTF-8 is skipped by a dry run and found gone by the close.** Review 457 (F2):
+  `parsed_run_states` (`engine/src/host/saved_runs.rs`) names such a directory with its bytes replaced, so runs/`x\xff`
+  is listed as the unreadable run `x\u{fffd}` (SavedRun::read, its state.json naming another run): `close --all
+  --dry-run` skips it with a problem naming `runs/x\u{fffd}`, a path that does not exist, while
+  `close --all` reads `run_state(cwd, "x\u{fffd}")` again and reports the run gone. It predates todo/142, where the dry
+  run planned x and the close found `runs/x` gone. What would close it: have the problem of a run whose directory's
+  name is not UTF-8 say so, and give a sweep's read at its turn the same answer, as a listing that keeps the
+  directory's bytes, or one that leaves such a directory out of every scope with one line saying why.
 - **A close guard that cannot listen tells only the console.** Review 433 (F3): when `onCloseRequested` rejects,
   CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
   the window then closes over unsaved work and runs running without asking. What would close it: a notice in the
   window that closing is not guarded, from the same catch.
+- **Three more failures after a press are silent markup, not a Failure.** Review 451 (round 1, outside todo/128's
+  list): OutsideLink's "Could not open it" (`ui/src/components/OutsideLink.tsx`, a `<span className="problem">`) and a
+  sweep's error in CleanUpDialog and ForgetDialog (`SweepList`, a `<p className="problem">`) are not said by a screen
+  reader. What would close it: make each a `Failure` (OutsideLink's sits inline in a row, so it needs a place outside
+  the `<span>`), with a test that finds it by role.
+- **The app's start waits on the home directory with no bound.** Review 452 (F2): `App` (`ui/src/App.tsx`) shows the
+  projects once both `connect()` and `homeDir()` settle; a rejection becomes null, but a homeDir IPC that never
+  settles leaves the window on "Starting the orchestrator…" with the server up and no error. Before todo/131 only the
+  project dialog's Open and Choose… waited on it. Tauri's path plugin answers or rejects, so this is not seen. What
+  would close it: bound the wait (null after a second or so), if it is ever seen to hang.
+- **A refused answer in the needs-you dialog is announced again when its ask is shown again.** Review 453 (F2): in
+  `ui/src/components/NeedsYouDialog.tsx` a `failed` answer stays in `answers` until its ask leaves asks, and the
+  `Dialog` is keyed by the ask, so when the dialog moves to another ask and later falls back to this one, the
+  `Failure` mounts afresh with `role="alert"` and a screen reader says the refusal again though nothing new failed
+  (A's answer fails, Later, B opens the dialog and is answered, the dialog falls back to A). What would close it:
+  decide whether re-announcing is wanted; if not, drop a failed answer when the dialog moves off its ask.
+- **A whitespace-only error is worded differently in the row and the detail.** Review 455 (F2, pre-existing): for a
+  record with `error: "\n"`, `outcomeLine` in `ui/src/runs.ts` trims the error to "" and words the run by its health
+  ("running, beat 12s ago", or "closed: workspace closed" once closed), while `outcome` takes the raw error as truthy
+  and Status in `ui/src/components/RunDetail.tsx` draws "error: \n" in coral; `progress` marks its step failed too.
+  What would close it: one rule for what counts as an error (blank or not), applied by `outcome`, `outcomeLine`,
+  `progress` and Status alike, as the engine's `list` applies it.
+- **The desktop shell still carries code for a Windows build that is not meant to exist.** The app is built for
+  Linux and macOS only (the user's ruling, 2026-12-03; `ui/src-tauri/src/lib.rs`'s crate doc), and todo/146 dropped
+  `main.rs`'s `windows_subsystem` line, but every other Windows or `cfg(unix)` conditional in `ui/src-tauri` stays,
+  among them `webview_origin`'s `cfg!(windows)` branch (`ui/src-tauri/src/lib.rs`), the `cfg(unix)` gates on the CLI
+  (`main.rs`, `Cli`, `Launch::run_program`), on the shell's tests (`ui/src-tauri/src/tests.rs`) and on `nix`
+  (`ui/src-tauri/Cargo.toml`), the `[lib]` comment there that names Windows as the reason for the `_lib` suffix, and
+  the `icons/icon.ico` bundle icon (`ui/src-tauri/tauri.conf.json`). What would close it: dropping the branch, the
+  gates and the icon, and rewording the comment, once someone decides the shell may stop compiling for Windows at all.
 - **A message typed to an agent is not guarded when the app closes.** Decided against (the user's ruling,
   2026-12-02, GitHub #807, `.scratch/gui-review-2/issues/19`): registering it with `useUnsaved` (`ui/src/unsaved.ts`)
   as RunForm's task and WorkflowEditor's changes are, so that CloseGuard asks before dropping it. Neither
@@ -86,13 +145,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   focus lands on the loading state's Close, so a screen reader announces a name the dialog then drops. A copy is
   titled `New workflow` in both states already. What would close it: knowing before the read whether the workflow is
   built in, from the Workflows list's entry or the run form's, passed in the editor's `opening`.
-- **The app words a finished run's verdict by a copy of the engine's rule.** `finishedVerdict` (`ui/src/runs.ts`)
-  repeats `outcome_verdict` (`engine/src/cli/listing.rs`): a non-APPROVE verdict from a run judged by several steps
-  names the last step. A change to one passes every test of the other. Left when the run record became typed
-  (`RunRecord`): a worded verdict in the record would not retire the copy while the app still reads servers that
-  do not send it. What would close it: a record key with the worded verdict, and the app using it once every server
-  it supports sends it. Kept by choice (the user's ruling, 2026-11-27, todo-tickets): not worth it while the two rules
-  rarely change.
+- **The app can miss a herdr agent's text until the turn is recorded.** Review 460: the engine saves a role's new
+  agent into state.json (`engine/src/workflow/turn.rs`, `start`) before `Agents::start` creates the herdr agent
+  `<role>-<key>` the record names, so the app's read of its text in between gets herdr's `agent_not_found`, which
+  serve answers as 404 (`herdr_failure`, `engine/src/serve/runs.rs`), and `readsAgain` (`ui/src/runs.ts`) reads again
+  only when the run's record changes next. ACP runs open the journal before the save (todo 149). What would close it:
+  have serve answer a listed herdr agent not yet created as empty rather than 404, or create it before the save.
 - **The desktop app as the terminal client too: what was decided against.** The app, started with arguments, is the CLI
   (`cli` in `ui/src-tauri/src/lib.rs`), and the plain CLI binaries stay released: 13 MB against the AppImage's 120 MB of
   WebKit, and they start without FUSE on headless machines and in CI. Decided against
@@ -262,6 +320,18 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   many events a step sends depends on where serve's one-second poll falls among the run's saves, so the stream between
   two checkpoints differs from run to run. Decided against (the user's ruling, 2026-11-11): a serve whose poll the
   harness can step, a hook in the engine; the folded stream is the contract, as the desktop app reads it.
+- **An open agent pane or conversation reads again at every heartbeat of its running run.** serve sends a running
+  run's record at each save of its `state.json` (`RunWatch::poll`, `engine/src/serve/runs.rs`), about once a minute;
+  the effects of `ui/src/components/AgentPanes.tsx` and `Conversation.tsx` depend on the record object, so they drop a
+  read in flight and read at once. Raised by review 423 (F2): "one extra read a minute on top of the 2 s poll", and
+  `readsAgain`'s doc (`ui/src/runs.ts`) says they read over "whenever the run's record changes", which now also fires
+  on a heartbeat alone. What would close it: those effects depending on the fields of the record they read, not the
+  record object.
+- **A finished run saved again late keeps its earlier age in the runs overview.** serve sends a finished run's record
+  only when it changes, not at the late save of `RunOwner::save_released` or `Workflow::save_after_files`, so
+  `RunRow`'s age (`ui/src/components/RunsOverview.tsx`) is off by the seconds between the two saves. Raised by review
+  423 (F3); ticket gui-review-2/08 asked for the resend of running runs only. What would close it: send a finished
+  run's record at a save too, re-recording `app_event_stream` if its batches change.
 
 - **unexpected-paths reads only the contract step's file.** `unexpected_paths` judges each path the change touches
   against `RunChange.spec`, the contract step's file, so a workflow whose contract is in business terms, such as
@@ -376,3 +446,17 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   paths put back by `restore_tree`, the more so on a loaded machine. Found by GitHub #684, whose test was shrunk
   instead. What would close it: writing the kept paths from a temporary index of ref (`read-tree`, then
   `checkout-index --stdin`), which looks each path up once, or a timeout that scales with the paths.
+- **A stale run's wait repeats its condition.** `run_record` (`engine/src/cli/listing.rs`) gives a resumable stale
+  run `waiting: {reason: "stale", detail: <resume command>}` (`WaitReason::Stale`), which says no more than its
+  stale condition (`Condition::Stale`, `engine/src/runs.rs`) and `resume_command` together. Kept (run-condition spec,
+  2026-12-03): removing it changes what a `list --json` key means. What would close it: dropping `WaitReason::Stale`
+  with `RUN_RECORD_VERSION` raised, once the record carries the condition and the app reads it.
+- **A run closed a moment ago still reads as running to the commands that ask only whether a run is driven.** close
+  writes `closed` into state.json (`Plan::close`, `engine/src/cli/close.rs`), so the closed run's heartbeat
+  reads as fresh and `RunState::health` says Running for at least `HEARTBEAT_SECONDS`, and up to `STALE_SECONDS`
+  for a run whose orchestrator is on another host or none. `Condition` puts Closed first, but
+  `Workflow::check_alone` (`engine/src/workflow.rs`), `prune::is_prune_candidate` (`engine/src/cli/prune.rs`) and
+  close's own `stop_running`/`await_release` still ask `health`: a new run in the same checkout is refused, and prune
+  skips the run's branch, until the beat goes late. Found by reading (run-condition 01, 2026-12-03), not reproduced.
+  What would close it: those callers asking whether the condition is Running (or an unreadable run's health), with a
+  test of a run closed while stale.
