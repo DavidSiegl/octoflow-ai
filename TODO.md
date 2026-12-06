@@ -70,13 +70,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   dark-named GTK theme (`gtk-theme-name=Adwaita-dark`) "Always light" leaves the title bar dark, as prefer-dark false
   does not switch the theme's name. What would close it: `draw_theme` reading the system's scheme (the portal's
   color-scheme) and setting it, rather than nothing.
-- **In the AppImage a fixed theme does not reach the title bar.** Review 461 (F10): tao's Linux theme is GTK's
-  `gtk-application-prefer-dark-theme`, which GTK 3 ignores while `GTK_THEME` is set, and the AppImage's GTK hook sets
-  it to `Adwaita:light` or `Adwaita:dark` by the system's scheme ("Custom themes are broken"), which the window's
-  process keeps (only `Cli::enter` unsets it). The `.deb` has no such hook. What would close it: unset the hook's
-  `GTK_THEME` in the window's process before GTK starts, unless the user chose one with `APPIMAGE_GTK_THEME`, and pin
-  `gtk-theme-name` to Adwaita through the `gtk` crate (a new direct dependency of the shell) so the bundle still
-  draws in the theme the hook chose; then check the AppImage by hand.
 - **A close guard that cannot listen tells only the console.** Review 433 (F3): when `onCloseRequested` rejects,
   CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
   the window then closes over unsaved work and runs running without asking. What would close it: a notice in the
