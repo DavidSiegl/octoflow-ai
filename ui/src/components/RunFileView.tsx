@@ -52,9 +52,22 @@ function isHttps(href: string) {
   }
 }
 
-/** HandoffLink for links, and each heading two levels down, capped at h6 (`#` as h3, `####` and below as h6), so a
- * screen reader's heading outline puts the file's headings under the run detail's own h2 (RunDetail). */
-const COMPONENTS: Components = { a: HandoffLink, h1: "h3", h2: "h4", h3: "h5", h4: "h6", h5: "h6" };
+/** A Markdown table in a box of its own that scrolls sideways (`.table-scroll`), so a table wider than the pane, such
+ * as summary.md's Turns, keeps its words whole rather than breaking them. The box is a region named "Table" that
+ * takes the focus, so the arrow keys scroll it; a table narrow enough not to scroll is a Tab stop too, where they do
+ * nothing, as telling the two apart would mean measuring every table as the pane resizes. */
+function ScrollingTable({ children }: ComponentProps<"table">) {
+  return (
+    <div className="table-scroll" role="region" aria-label="Table" tabIndex={0}>
+      <table>{children}</table>
+    </div>
+  );
+}
+
+/** HandoffLink for links, ScrollingTable for tables, and each heading two levels down, capped at h6 (`#` as h3, `####`
+ * and below as h6), so a screen reader's heading outline puts the file's headings under the run detail's own h2
+ * (RunDetail). */
+const COMPONENTS: Components = { a: HandoffLink, table: ScrollingTable, h1: "h3", h2: "h4", h3: "h5", h4: "h6", h5: "h6" };
 
 /** A run's file rendered: a Markdown one (`.md`) as Markdown, its headings below the run detail's (COMPONENTS), raw
  * HTML in it dropped and its links never followed in the window (HandoffLink), any other as plain text; fetched again

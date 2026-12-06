@@ -217,6 +217,19 @@ describe("the handoff file on show", () => {
     expect(screen.getByText("the spec").title).toMatch(/^spec\.md \(not opened/);
   });
 
+  it("puts a table in a box of its own, which scrolls sideways and can be scrolled from the keyboard", async () => {
+    const { api, settle } = pendingReads();
+    render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "summary.md", mtime: 1, size: 10 }} visible />);
+    await settle(0, "## Turns\n\n| Turn | Agent |\n| --- | --- |\n| 1 | implementer |\n");
+
+    const table = screen.getByRole("table");
+    const box = table.parentElement;
+    expect(box).toBe(screen.getByRole("region", { name: "Table" }));
+    expect(box).toHaveClass("table-scroll");
+    expect(box).toHaveAttribute("tabindex", "0");
+    expect(box?.children).toHaveLength(1);
+  });
+
   it("puts the file's headings below the run's own h2, from h3 down to h6", async () => {
     const { api, settle } = pendingReads();
     render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} visible />);
