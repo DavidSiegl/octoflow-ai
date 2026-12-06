@@ -35,7 +35,7 @@ interface Props {
  * again as readsAgain says while it is shown, and a box and keys to type into it, as into its herdr pane, while it has
  * not exited; for a run over ACP, its conversation (Conversation). */
 export function AgentPanes({ api, project, record, chosen, onChoose }: Props) {
-  const agents = record.agents ?? [];
+  const { agents } = record;
   const shown = shownAgent(record, chosen);
   if (!shown) {
     return (

@@ -701,6 +701,7 @@ describe("the run form's Edit… and New…", () => {
     start.options?.workflows.push({
       name: "mine",
       description: "",
+      watch_pr: false,
       roles: [
         { role: "review", label: "Reviewer", agent: "codex", model: "o3" },
         { role: "check", label: "Checker", agent: "claude", model: null },

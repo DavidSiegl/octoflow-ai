@@ -165,7 +165,7 @@ impl World {
             Ok(Err(e)) => panic!("the run stopped: {e}"),
             Ok(Ok(ran)) => {
                 let last = self.scenario.verdicts.last().copied();
-                assert_eq!(ran.verdict.as_deref(), last, "the run ended with another verdict");
+                assert_eq!(ran.state.verdict.as_deref(), last, "the run ended with another verdict");
                 true
             }
         }

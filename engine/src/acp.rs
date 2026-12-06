@@ -80,6 +80,9 @@ pub struct AcpAgents<'h> {
     listener: Mutex<Option<Listener>>,
     /// The agents, shared with the socket's threads.
     running: Arc<Running>,
+    /// Each role's journal, by its path, from the first time journal opened it: every agent the role runs under this
+    /// orchestrator writes through the one handle, so the file is read once and its lines keep one numbering.
+    journals: Mutex<HashMap<String, Arc<Journal>>>,
 }
 
 /// A run's running agents, and the run's Ctrl-C, which a `stop` raises.
@@ -132,7 +135,13 @@ impl<'h> AcpAgents<'h> {
         vars: impl Iterator<Item = (OsString, OsString)>,
     ) -> AcpAgents<'h> {
         let running = Running { agents: Mutex::new(HashMap::new()), interrupt: interrupt.clone() };
-        AcpAgents { human, env: without_withheld(vars), listener: Mutex::new(None), running: Arc::new(running) }
+        AcpAgents {
+            human,
+            env: without_withheld(vars),
+            listener: Mutex::new(None),
+            running: Arc::new(running),
+            journals: Mutex::new(HashMap::new()),
+        }
     }
 
     /// Answer the permission that the role's agent asked for and its journal numbered request with option, one of
@@ -156,6 +165,19 @@ impl<'h> AcpAgents<'h> {
         self.running.stop();
     }
 
+    /// The role's journal in run's directory, opened (Journal::open) the first time it is asked for and the same
+    /// handle after. Errors: Journal::open's.
+    fn journal(&self, run: &RunState, role: &str) -> Result<Arc<Journal>, OrchestratorError> {
+        let path = format!("{}/{}", run.dir(), journal_name(role));
+        let mut journals = self.journals.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(journal) = journals.get(&path) {
+            return Ok(journal.clone());
+        }
+        let journal = Arc::new(Journal::open(&path)?);
+        journals.insert(path, journal.clone());
+        Ok(journal)
+    }
+
     /// The agents, whatever thread panicked holding them: every change to them is whole.
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Agent>> {
         self.running.lock()
@@ -175,7 +197,7 @@ impl<'h> AcpAgents<'h> {
         let how = startable(h, mode, launch.model, launch.extra_dir)
             .map_err(|why| AgentError::Failed(OrchestratorError(why)))?;
         let dir = run.dir();
-        let journal = Arc::new(Journal::open(&format!("{dir}/{}", journal_name(role)))?);
+        let journal = self.journal(run, role)?;
         let records = Records {
             stderr: &format!("{dir}/{role}.acp.log"),
             usage: &format!("{dir}/{USAGE_FILE}"),
@@ -272,7 +294,9 @@ impl Agents for AcpAgents<'_> {
         }
     }
 
-    /// The record names the agent `<role>-<run key>`, as herdr's, and places it nowhere.
+    /// The record names the agent `<role>-<run key>`, as herdr's, and places it nowhere. The role's journal is opened
+    /// first (journal), so that a saved record never lists an agent whose conversation the app cannot read.
+    /// Errors: the journal cannot be read, created or begun.
     fn next_record(
         &self,
         run: &RunState,
@@ -280,6 +304,7 @@ impl Agents for AcpAgents<'_> {
         _order: &[String],
         harness: &str,
     ) -> Result<AgentRecord, AgentError> {
+        self.journal(run, role)?;
         Ok(AgentRecord::new(&format!("{role}-{}", run.key()), "", harness))
     }
 
@@ -591,11 +616,23 @@ pub fn probe(
         journal: Arc::new(Journal::open("/dev/null")?),
     };
     let c = command(&how, env)?;
-    let connection = Arc::new(Connection::spawn(&c.program, &c.args, c.env.into_iter(), cwd, records)?);
-    let killed = connection.clone();
-    let Some(watch) = stopping.watch(move || killed.kill()) else {
+    // Watched from before the agent starts until after it is killed, as run_process watches a command, so that
+    // whoever raises stopping and then waits for its commands (Interrupt::wait_for_commands) waits for this agent too.
+    let started: Arc<Mutex<Option<Arc<Connection>>>> = Arc::default();
+    let killed = started.clone();
+    let Some(watch) = stopping.watch(move || {
+        if let Some(connection) = killed.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            connection.kill();
+        }
+    }) else {
         return Err(OrchestratorError::new("interrupted"));
     };
+    let connection = Arc::new(Connection::spawn(&c.program, &c.args, c.env.into_iter(), cwd, records)?);
+    *started.lock().unwrap_or_else(|e| e.into_inner()) = Some(connection.clone());
+    // A raise before the line above found no agent to kill; a kill of one already killed does nothing.
+    if stopping.is_raised() {
+        connection.kill();
+    }
     let deadline = Instant::now() + timeout;
     let answer = connection.request("initialize", initialize_params(), timeout);
     let login = match &answer {
@@ -604,6 +641,7 @@ pub fn probe(
         }
         _ => None,
     };
+    connection.kill();
     if watch.interrupted() {
         return Err(OrchestratorError::new("interrupted"));
     }

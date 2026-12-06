@@ -119,9 +119,30 @@ fn a_state_json_naming_no_run_under_the_old_directory_refuses_the_move_naming_th
 
     let e = move_project_dir(&repo.host, cwd, false).expect_err("refused");
 
-    let start = format!("{cwd}/.orchestrator holds a run state no engine reads: {}", old_state(cwd));
+    let start = format!("{cwd}/.orchestrator holds a run state no engine closes: {}", old_state(cwd));
     assert!(e.0.starts_with(&format!("{start} is not JSON")), "{}", e.0);
     assert!(!Path::new(&format!("{cwd}/.octoflow-ai")).exists());
+}
+
+#[test]
+fn a_copied_run_directory_moves_when_it_says_closed_and_refuses_the_move_naming_the_file_when_not() {
+    // The older engine read a copy of a run's directory as the run it names, and no engine closes the copy itself.
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    let cwd = &repo.path;
+    let copy = format!("{cwd}/.orchestrator/runs/{RUN}.bak/state.json");
+    put(&old_state(cwd), &failed_run(cwd, true));
+    put(&copy, &failed_run(cwd, false));
+
+    let e = move_project_dir(&repo.host, cwd, false).expect_err("refused");
+
+    let start =
+        format!("{cwd}/.orchestrator holds a run state no engine closes: {copy} names run {RUN}, not {RUN}.bak");
+    assert!(e.0.starts_with(&start), "{}", e.0);
+    assert!(!Path::new(&format!("{cwd}/.octoflow-ai")).exists());
+
+    put(&copy, &failed_run(cwd, true));
+    let moved = move_project_dir(&repo.host, cwd, false).expect("the move");
+    assert_eq!(moved, Some(format!("moved the project's runs from {cwd}/.orchestrator to {cwd}/.octoflow-ai")));
 }
 
 #[test]

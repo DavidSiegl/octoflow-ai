@@ -10,5 +10,9 @@
   "failing_tests": null,
   "coverage": null,
   "suppressions": [],
-  "build_config": []
+  "build_config": [],
+  "timings": {
+    "seconds": 0.0,
+    "steps": []
+  }
 }
