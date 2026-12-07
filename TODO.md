@@ -42,6 +42,34 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A long path still widens the clean-up dialog and a run's error.** Review 465 (F2): todo/139 made `.problem pre`
+  break unbroken text, but `.checks pre.discarded` (a worktree's uncommitted paths, CleanUpDialog) and `.status .error`
+  (a run's error in its detail) in `ui/src/styles.css` wrap only at spaces, so one long path runs past the edge. What
+  would close it: `overflow-wrap: anywhere` on both, as on `.problem pre`.
+- **The runs list's focus falls to body in two more ways.** Review 464 (F2, F3), outside todo/138: in
+  `ui/src/App.tsx` (ProjectRuns), a problem that arrives while New run… has the focus disables it under the focus, and
+  Stop waiting removes itself with nothing taking the focus after it (the column stays mounted, so its ref does not
+  run). What would close it: when the focused control goes or is disabled, move the focus to the column's first
+  enabled button (`firstEnabledButton`), as the list does when it shows.
+- **A code block in a handoff file scrolls sideways only with a mouse.** todo/135: `.markdown pre` in
+  `ui/src/styles.css` scrolls a long line in its own box, but the box cannot take the focus, so the keyboard cannot
+  scroll it (axe's scrollable-region-focusable); a table's box can (RunFileView's ScrollingTable). What would close
+  it: draw `pre` through react-markdown's `components` in a box with `tabIndex={0}`, as tables are.
+- **The focus is lost when a check started by Check again answers.** todo/132: in `ui/src/components/WorkflowEditor.tsx`
+  Check again stays mounted, holding the focus, while its check runs and after a failure, but an answer, a pass or a
+  problem with the definition, unmounts it, in the form and in the unsaved-changes question, so the focus falls to
+  body. What would close it: move the focus to a control that stays (the form's Save, the question's Save) when the
+  button that had it goes.
+- **On Linux the window stays in a fixed theme after Settings turns back to the system's.** todo/129: the shell's
+  `draw_theme` (`ui/src-tauri/src/lib.rs`) does nothing for the system's on Linux, as tao takes no theme there as
+  light rather than the system's (`set_gtk_application_prefer_dark_theme(theme == Some(Dark))`), so a title bar
+  returned to "Follow the system" keeps the last fixed theme until the next start, where the window begins in the
+  system's. The GTK setting is process-wide, and WebKitGTK likely takes `prefers-color-scheme` from it, so the page's
+  System styling may keep it too (unverified: the by-hand Linux check shows it). tao's portal listener also puts the
+  system's back on the title bar when the system's scheme changes, over a fixed theme, until the next pick; and with a
+  dark-named GTK theme (`gtk-theme-name=Adwaita-dark`) "Always light" leaves the title bar dark, as prefer-dark false
+  does not switch the theme's name. What would close it: `draw_theme` reading the system's scheme (the portal's
+  color-scheme) and setting it, rather than nothing.
 - **A stop's unstopped runs are dropped when Close anyway's destroy then fails.** Review 468 (F1): when a stop
   settles while Close anyway's destroy is under way, CloseGuard (`ui/src/components/CloseGuard.tsx`, the stop effect)
   leaves the window to that destroy and keeps nothing of the stop's outcome; if the destroy then rejects, the dialog

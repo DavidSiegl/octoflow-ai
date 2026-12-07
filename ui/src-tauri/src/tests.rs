@@ -86,6 +86,12 @@ fn extracted_by_hand() -> Launch {
     Launch::ExtractedByHand { bundle: bundle("/home/u/apps/squashfs-root") }
 }
 
+/// A program outside the bundle, started with the `$APPIMAGE` and `$APPDIR` of another AppImage, mounted at
+/// /tmp/.mount_Other1.
+fn leaked() -> Launch {
+    Launch::Leaked { appimage: "/home/u/Other.AppImage".into(), bundle: bundle("/tmp/.mount_Other1") }
+}
+
 /// An `$APPIMAGE` with no bundle, as no AppImage runtime starts a program.
 fn unbundled() -> Launch {
     Launch::Unbundled { appimage: APPIMAGE.into() }
@@ -137,6 +143,7 @@ fn only_a_mounted_appimage_s_runs_start_by_the_appimage_file() {
     // Extracted, by its runtime or by hand: its files stay readable to the runs.
     assert_eq!(extracted_at_start().run_program(), None);
     assert_eq!(extracted_by_hand().run_program(), None);
+    assert_eq!(leaked().run_program(), None);
     assert_eq!(Launch::Plain.run_program(), None);
     assert_eq!(unbundled().run_program(), None);
     let empty = Launch::Mounted { appimage: OsString::new(), bundle: bundle("/tmp/.mount_Octofl") };
@@ -157,17 +164,49 @@ fn only_a_launch_by_the_appimage_s_runtime_has_a_runtime_to_stop_with() {
     assert_eq!(mounted().runtime(), Some(Path::new(APPIMAGE)));
     assert_eq!(extracted_at_start().runtime(), Some(Path::new(APPIMAGE)));
     assert_eq!(unbundled().runtime(), Some(Path::new(APPIMAGE)));
+    assert_eq!(leaked().runtime(), Some(Path::new("/home/u/Other.AppImage")));
     assert_eq!(extracted_by_hand().runtime(), None);
     assert_eq!(Launch::Plain.runtime(), None);
+}
+
+#[test]
+fn an_appimage_s_window_draws_in_adwaita_in_place_of_the_gtk_hook_s_theme() {
+    let (light, dark) = (Some(OsStr::new("Adwaita:light")), Some(OsStr::new("Adwaita:dark")));
+    for launch in [mounted(), extracted_at_start(), extracted_by_hand()] {
+        let adwaita = |dark| Some(GtkTheme { name: "Adwaita", dark });
+        assert_eq!(launch.window_gtk_theme(light, None), adwaita(false), "{launch:?}");
+        // The system's dark scheme, as the hook read it, holds until tao reads the portal's.
+        assert_eq!(launch.window_gtk_theme(dark, None), adwaita(true), "{launch:?}");
+        // The hook takes an empty APPIMAGE_GTK_THEME for none (`${APPIMAGE_GTK_THEME:-...}`).
+        assert_eq!(launch.window_gtk_theme(dark, Some(OsStr::new(""))), adwaita(true), "{launch:?}");
+    }
+}
+
+#[test]
+fn a_gtk_theme_the_user_chose_for_the_appimage_stands() {
+    for launch in [mounted(), extracted_at_start(), extracted_by_hand()] {
+        let chosen = Some(OsStr::new("Adwaita:dark"));
+        assert_eq!(launch.window_gtk_theme(chosen, chosen), None, "{launch:?}");
+    }
+}
+
+#[test]
+fn outside_an_appimage_the_gtk_theme_is_left_alone() {
+    // The .deb, a dev build; an $APPIMAGE with no $APPDIR, which the GTK hook always sets, so it never ran; and a
+    // program outside the bundle another AppImage's variables name, whose start-up ran no hook of ours.
+    let users = Some(OsStr::new("Breeze"));
+    for launch in [Launch::Plain, unbundled(), leaked()] {
+        assert_eq!(launch.window_gtk_theme(users, None), None, "{launch:?}");
+    }
 }
 
 #[test]
 fn an_appimage_whose_program_is_on_its_mount_is_mounted() {
     let exe = "/tmp/.mount_Octofl/usr/bin/octoflow-desktop";
     assert_eq!(launch_of(Some(APPIMAGE), Some("/tmp/.mount_Octofl"), exe), mounted());
-    // A program that cannot be told is not known to be on the mount.
+    // A program that cannot be told is not known to be in the bundle.
     let unknown = Launch::of(Some(APPIMAGE.into()), Some(OsStr::new("/tmp/.mount_Octofl")), None, |_: &Path| true);
-    assert_eq!(unknown, Launch::ExtractedAtStart { appimage: APPIMAGE.into(), bundle: bundle("/tmp/.mount_Octofl") });
+    assert_eq!(unknown, Launch::Leaked { appimage: APPIMAGE.into(), bundle: bundle("/tmp/.mount_Octofl") });
 }
 
 #[test]
@@ -183,10 +222,7 @@ fn an_appimage_leaked_to_a_program_on_another_fuse_mount_is_not_mounted() {
     // that AppImage's /tmp/.mount_Other1 is a mount's root.
     let exe = "/home/u/apps/squashfs-root/usr/bin/octoflow-desktop";
     let other = Some("/home/u/Other.AppImage");
-    let leaked = launch_of(other, Some("/tmp/.mount_Other1"), exe);
-    let expected =
-        Launch::ExtractedAtStart { appimage: "/home/u/Other.AppImage".into(), bundle: bundle("/tmp/.mount_Other1") };
-    assert_eq!(leaked, expected);
+    assert_eq!(launch_of(other, Some("/tmp/.mount_Other1"), exe), leaked());
     // Its own squashfs-root/AppRun sets APPDIR to its bundle, a directory on the FUSE home but not a mount's root.
     let own = launch_of(other, Some("/home/u/apps/squashfs-root"), exe);
     assert!(matches!(own, Launch::ExtractedAtStart { .. }), "{own:?}");
@@ -666,6 +702,14 @@ fn an_appimage_extracted_by_hand_leaves_its_bundle_too() {
 }
 
 #[test]
+fn an_appimage_its_runtime_extracted_leaves_its_bundle_too() {
+    let env =
+        vars(&[("PYTHONHOME", "/tmp/appimage_extracted_0123/usr/"), ("OWD", "/home/u/proj"), ("HOME", "/home/u")]);
+    let shell = UserShell::of(env, &extracted_at_start());
+    assert_eq!(shell, UserShell { vars: vars(&[("HOME", "/home/u")]), dir: Some("/home/u/proj".into()) });
+}
+
+#[test]
 #[cfg(unix)]
 fn the_bundle_is_appdir_and_what_it_resolves_to() {
     let dir = scratch_dir();
@@ -1042,4 +1086,149 @@ fn only_the_apps_own_pages_are_in_the_app() {
     assert!(!in_app(&url("http://localhost:1421/"), "http://localhost:1420"));
     assert!(!in_app(&url("file:///etc/passwd"), "tauri://localhost"));
     assert!(!in_app(&url("tauri://localhost.evil.example/"), "tauri://localhost"));
+}
+
+/// The app as `run` builds it, on Tauri's mock runtime, and its main window, opened from tauri.conf.json as the app
+/// opens it once it runs. The app is not run, so no sidecar starts: the server command has no state to answer from.
+fn mock_app() -> (tauri::App<tauri::test::MockRuntime>, tauri::WebviewWindow<tauri::test::MockRuntime>) {
+    let app = app(tauri::test::mock_builder()).expect("the app builds on the mock runtime");
+    let main = app.config().app.windows.iter().find(|w| w.label == "main").expect("tauri.conf.json has a main window");
+    let window = tauri::WebviewWindowBuilder::from_config(app.handle(), main)
+        .and_then(|builder| builder.build())
+        .expect("the main window opens on the mock runtime");
+    (app, window)
+}
+
+/// What the app's page gets back from invoking command with body, from the page window shows.
+fn invoke(
+    window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+    command: &str,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, serde_json::Value> {
+    let request = tauri::webview::InvokeRequest {
+        cmd: command.into(),
+        callback: tauri::ipc::CallbackFn(0),
+        error: tauri::ipc::CallbackFn(1),
+        url: window.url().expect("the window shows a page"),
+        body: tauri::ipc::InvokeBody::Json(body),
+        headers: Default::default(),
+        invoke_key: tauri::test::INVOKE_KEY.to_string(),
+    };
+    tauri::test::get_ipc_response(window, request).map(|body| body.deserialize().expect("a JSON response"))
+}
+
+#[test]
+fn a_development_build_s_pages_are_its_dev_servers() {
+    // cargo builds the app without tauri's custom-protocol feature, as `tauri dev` does; only `tauri build` adds it.
+    assert!(tauri::is_dev());
+    let (app, window) = mock_app();
+    assert_eq!(webview_origin(app.config()), "http://localhost:1420");
+    assert_eq!(window.url().unwrap().origin().ascii_serialization(), "http://localhost:1420");
+}
+
+#[test]
+fn a_build_without_a_dev_server_serves_its_pages_by_its_own_protocol() {
+    let config = tauri::Config::default();
+    assert_eq!(config.build.dev_url, None);
+    let own = if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" };
+    assert_eq!(webview_origin(&config), own);
+}
+
+#[test]
+fn the_app_keeps_its_window_on_its_own_pages() {
+    use tauri::plugin::Plugin;
+    let (app, window) = mock_app();
+    // The mock runtime runs no navigation hook when its webview navigates (its create_webview drops the pending
+    // webview's navigation_handler), so the guard's hook is asked directly, of the app's window, and the app is asked
+    // whether it holds a plugin of the guard's name.
+    let mut guard = stay_in_app::<tauri::test::MockRuntime>();
+    let url = |s: &str| tauri::Url::parse(s).unwrap();
+    assert!(guard.on_navigation(window.as_ref(), &url("http://localhost:1420/index.html")));
+    assert!(!guard.on_navigation(window.as_ref(), &url("https://github.com/o/r/pull/1")));
+    assert!(!guard.on_navigation(window.as_ref(), &url("tauri://localhost/")));
+    assert!(app.handle().remove_plugin(guard.name()), "the app has no {} plugin", guard.name());
+}
+
+#[test]
+fn the_window_may_open_the_dialog_plugin_s_open_dialog_and_no_other() {
+    let (_app, window) = mock_app();
+    // Given no options, the open command refuses its arguments before it shows a dialog: an error that only a known
+    // command the capability allows gets to.
+    let refused = invoke(&window, "plugin:dialog|open", serde_json::json!({})).unwrap_err().to_string();
+    assert!(refused.contains("missing required key options"), "{refused}");
+    let refused = invoke(&window, "plugin:dialog|save", serde_json::json!({})).unwrap_err().to_string();
+    assert!(refused.contains("not allowed"), "{refused}");
+}
+
+#[test]
+fn the_window_may_draw_itself_in_each_theme_its_page_names() {
+    let (_app, window) = mock_app();
+    // As ui/src/theme.ts names them; the mock window keeps no theme, so what is checked is that the command is known,
+    // allowed and takes each name.
+    for theme in [serde_json::json!("light"), serde_json::json!("dark"), serde_json::Value::Null] {
+        assert_eq!(invoke(&window, "draw_theme", serde_json::json!({ "theme": theme })), Ok(serde_json::Value::Null));
+    }
+}
+
+#[test]
+fn the_window_s_ask_to_open_a_page_outside_is_refused_unless_https() {
+    let (_app, window) = mock_app();
+    let target = serde_json::json!({ "target": { "page": "http://example.com" } });
+    let refused = serde_json::json!("only an https page opens outside the app, not http://example.com");
+    assert_eq!(invoke(&window, "open_outside", target), Err(refused));
+}
+
+#[test]
+#[cfg(unix)]
+fn the_app_stops_its_sidecar_at_its_exit_and_not_before() {
+    let dir = scratch_dir();
+    let (app, _window) = mock_app();
+    assert!(app.manage(fake_sidecar(dir.path(), "")), "the app built on the mock runtime has a sidecar already");
+    let pid = app.state::<Sidecar>().child.lock().unwrap().as_ref().expect("a child").id();
+    stop_sidecar_at_exit(app.handle(), RunEvent::Ready);
+    assert!(exists(pid), "the sidecar {pid} was stopped before the exit");
+    stop_sidecar_at_exit(app.handle(), RunEvent::Exit);
+    assert!(!exists(pid), "the sidecar {pid} is still there");
+}
+
+/// Set for the process `an_appimage_s_window_unsets_the_gtk_hook_s_theme_before_starting_gtk` starts: that run of
+/// the test stands in for the window's process started from an AppImage's mount, and replaces the GTK hook's theme,
+/// changing the environment as `ENTERS_CLI`'s says is safe.
+#[cfg(target_os = "linux")]
+const REPLACES_GTK_THEME: &str = "OCTOFLOW_UI_TEST_REPLACES_GTK_THEME";
+
+#[test]
+#[cfg(target_os = "linux")]
+fn an_appimage_s_window_unsets_the_gtk_hook_s_theme_before_starting_gtk() {
+    // The test binary's own directory as the bundle, the AppImage's mount, as in
+    // serve_starts_its_runs_by_the_appimage_the_app_was_started_from.
+    let exe = std::env::current_exe().expect("the test binary");
+    let appdir = exe.parent().expect("the test binary's directory");
+    if std::env::var_os(REPLACES_GTK_THEME).is_some() {
+        let mount = appdir.canonicalize().expect("its directory resolved");
+        replace_appimage_gtk_theme(|dir: &Path| dir == mount);
+        assert_eq!(std::env::var_os("GTK_THEME"), None, "the hook's GTK_THEME is still set");
+        return;
+    }
+    // This process, no AppImage's, is left alone: the environment, which it only reads then, and GTK.
+    let before = std::env::var_os("GTK_THEME");
+    replace_appimage_gtk_theme(|_: &Path| false);
+    assert_eq!(std::env::var_os("GTK_THEME"), before);
+    assert!(!gtk::is_initialized(), "GTK was started outside an AppImage");
+    let out = Command::new(&exe)
+        .args(["tests::an_appimage_s_window_unsets_the_gtk_hook_s_theme_before_starting_gtk", "--exact", "--nocapture"])
+        .env(REPLACES_GTK_THEME, "1")
+        .env("APPIMAGE", APPIMAGE)
+        .env("APPDIR", appdir)
+        .env("GTK_THEME", "Adwaita:dark")
+        .env_remove("APPIMAGE_GTK_THEME")
+        // With no display GTK cannot start, whatever machine runs the test: the window's process says so and runs on.
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .expect("the test binary runs");
+    let (printed, said) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    // A filter that matches no test, as after a rename, runs none and succeeds too.
+    assert!(out.status.success() && printed.contains("test result: ok. 1 passed"), "{printed}{said}");
+    assert!(said.contains("octoflow: cannot start GTK to draw the window in Adwaita"), "{said}");
 }

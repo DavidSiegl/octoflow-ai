@@ -37,9 +37,18 @@ tauri-plugin-notification = "2"
 # through the engine, so it adds no crate (GitHub issue #240).
 nix = { version = "0.31", default-features = false, features = ["fs", "process", "signal"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The window's GTK, whose theme the shell names under an AppImage, before Tauri starts GTK
+# (replace_appimage_gtk_theme). Already in Cargo.lock through Tauri, at that version. Approved by the user for todo/150,
+# 2026-12-05.
+gtk = "0.18.2"
+
 [dev-dependencies]
 # The tests' scratch directories, removed when dropped. Approved by the user for ticket 48, 2026-11-13.
 tempfile = "3"
+# Tauri's mock runtime (tauri::test), on which the tests build the app as `run` builds it, with no window system: a
+# feature of the tauri above, enabled for the tests only.
+tauri = { version = "2", features = ["test"] }
 
 # clippy's rules, which are the workspace's (Cargo.toml at the repository's top).
 [lints]

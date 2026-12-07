@@ -33,8 +33,10 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
   const [confirming, setConfirming] = useState<DeleteTarget | null>(null);
   // The names of the workflows whose delete was confirmed and has not been answered.
   const [deleting, setDeleting] = useState<ReadonlySet<string>>(new Set());
-  // Why the last delete failed; null when it did not, or a save or delete came since.
-  const [failure, setFailure] = useState<string | null>(null);
+  // Why each failed delete failed, by workflow name, in the order they failed: one stays until a save, or until its own
+  // workflow's delete is confirmed again, so one whose workflow the list read again no longer offers (a 404 or 410)
+  // stays until a save.
+  const [failures, setFailures] = useState<ReadonlyMap<string, string>>(new Map());
   useEffect(() => {
     let current = true;
     api.workflows().then(
@@ -65,7 +67,11 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
   };
   const confirmDelete = (target: DeleteTarget) => {
     setConfirming(null);
-    setFailure(null);
+    setFailures((before) => {
+      const after = new Map(before);
+      after.delete(target.name);
+      return after;
+    });
     setDeleting((before) => new Set(before).add(target.name));
     const settled = () => setDeleting((before) => new Set([...before].filter((name) => name !== target.name)));
     api.deleteWorkflow(target.name, target.text).then(
@@ -81,10 +87,9 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
         const status = error instanceof HttpError ? error.status : null;
         // What reading the list again is for, or null for a failure it would not change.
         const relisted = status === 409 ? "to show the file as it is now" : status === 404 || status === 410 ? "to drop it" : null;
-        if (relisted === null) {
-          setFailure(error.message);
-        } else {
-          setFailure(`${error.message}\nThe workflows are read again, ${relisted}.`);
+        const reason = relisted === null ? error.message : `${error.message}\nThe workflows are read again, ${relisted}.`;
+        setFailures((before) => new Map(before).set(target.name, reason));
+        if (relisted !== null) {
           reread();
         }
       },
@@ -93,7 +98,7 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
   const onSaved = (name: string) => {
     setEditing(null);
     setSaved(name);
-    setFailure(null);
+    setFailures(new Map());
     reread();
   };
   return (
@@ -116,11 +121,13 @@ export function WorkflowsDialog({ api, onClose }: { api: Api; onClose: () => voi
             ))}
           </ul>
         )}
-        {failure !== null && (
-          <Failure>
-            <pre>{failure}</pre>
+        {/* One Failure each, naming its workflow, so that each is announced as it appears. */}
+        {[...failures].map(([name, reason]) => (
+          <Failure key={name}>
+            <p>Could not delete {name}:</p>
+            <pre>{reason}</pre>
           </Failure>
-        )}
+        ))}
         <footer>
           <button type="button" onClick={onClose} disabled={deleting.size > 0} autoFocus>
             Close

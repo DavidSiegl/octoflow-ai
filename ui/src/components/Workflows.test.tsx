@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { STEP_FLAG_HELP, STEP_FLAGS, type WorkflowDefinition } from "../api";
+import { REQUEST_DEADLINE_MS, STEP_FLAG_HELP, STEP_FLAGS, type WorkflowDefinition } from "../api";
 import { App } from "../App";
 import { CONNECTION, FakeWindow, DEFAULT_DEFINITION, FakeEventSource, OPTIONS, stubServer, workflowAnswers, type Answer, type FakeEdit, type FakeStart } from "../test/fakes";
 
@@ -474,6 +474,24 @@ describe("the workflows dialog", () => {
     expect(dialog).toContainElement(document.activeElement as HTMLElement);
   });
 
+  it("gives Close back, with why, when a delete is never answered within REQUEST_DEADLINE_MS", async () => {
+    const edit: FakeEdit = { removeHeld: new Promise(() => {}) };
+    const dialog = await openWorkflows(edit);
+    // Only the deadline's timer is stepped; waitFor polls on setTimeout, so the test does not use it from here.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: "Delete tdd?" })).getByRole("button", { name: "Delete" }));
+      await act(() => vi.advanceTimersByTimeAsync(REQUEST_DEADLINE_MS - 1));
+      expect(within(dialog).getByRole("button", { name: "Close" })).toBeDisabled();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("The server did not answer within 15 minutes; it may still finish what was asked.");
+      expect(within(dialog).getByRole("button", { name: "Close" })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows a delete under way as Deleting…, with nothing to click on its entry or Close until it is answered", async () => {
     let release = () => {};
     const edit: FakeEdit = { removeHeld: new Promise((resolve) => (release = resolve)) };
@@ -504,12 +522,13 @@ describe("the workflows dialog", () => {
     await waitFor(() => expect(within(dialog).queryByText("cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied")).not.toBeInTheDocument());
   });
 
-  it("keeps the list through a failed delete that is not of a stale list, and clears its reason once a later delete is confirmed", async () => {
-    const edit: FakeEdit = { remove: { status: 500, body: { error: "cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied" } } };
+  it("keeps the list through a failed delete that is not of a stale list, and keeps its reason until that workflow's delete is confirmed again", async () => {
+    const denied = "cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied";
+    const edit: FakeEdit = { remove: { status: 500, body: { error: denied } } };
     const dialog = await openWorkflows(edit);
     fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Delete tdd?" })).getByRole("button", { name: "Delete" }));
-    expect(await within(dialog).findByText("cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied")).toBeInTheDocument();
+    expect(await within(dialog).findByText(denied)).toBeInTheDocument();
     // A failure that is not of a stale list leaves the list as it was read.
     expect(within(dialog).queryAllByText("Reading…")).toEqual([]);
     expect(within(entry(dialog, "tdd")).getByRole("button", { name: "Delete…" })).toBeInTheDocument();
@@ -517,8 +536,36 @@ describe("the workflows dialog", () => {
     edit.remove = undefined;
     fireEvent.click(within(entry(dialog, "broken")).getByRole("button", { name: "Delete…" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Delete broken?" })).getByRole("button", { name: "Delete" }));
-    expect(within(dialog).queryByText("cannot remove workflow file /cfg/workflows/tdd.toml: Permission denied")).not.toBeInTheDocument();
-    await waitFor(() => expect(posts(edit, "/workflow/delete")).toHaveLength(2));
+    // broken's delete answered and handled: the list is read again, without its Deleting….
+    await waitFor(() => expect(within(dialog).queryByText("Deleting…")).not.toBeInTheDocument());
+    expect(posts(edit, "/workflow/delete")).toHaveLength(2);
+    expect(within(dialog).getByText(denied)).toBeInTheDocument();
+
+    fireEvent.click(await within(entry(dialog, "tdd")).findByRole("button", { name: "Delete…" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Delete tdd?" })).getByRole("button", { name: "Delete" }));
+    expect(within(dialog).queryByText(denied)).not.toBeInTheDocument();
+  });
+
+  it("keeps the failure of each of two deletes in flight", async () => {
+    let release = () => {};
+    const changed = "/cfg/workflows/tdd.toml changed since it was read";
+    const denied = "cannot remove workflow file /cfg/workflows/broken.toml: Permission denied";
+    const edit: FakeEdit = {
+      removeHeld: new Promise((resolve) => (release = resolve)),
+      remove: (name) => (name === "tdd" ? { status: 409, body: { error: changed } } : { status: 500, body: { error: denied } }),
+    };
+    const dialog = await openWorkflows(edit);
+    for (const name of ["tdd", "broken"]) {
+      fireEvent.click(within(entry(dialog, name)).getByRole("button", { name: "Delete…" }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: `Delete ${name}?` })).getByRole("button", { name: "Delete" }));
+    }
+    await act(async () => release());
+    await waitFor(() => expect(within(dialog).getAllByRole("alert")).toHaveLength(2));
+    const [first, second] = within(dialog).getAllByRole("alert") as [HTMLElement, HTMLElement];
+    expect(within(first).getByText(/changed since it was read/)).toHaveTextContent(`${changed} The workflows are read again, to show the file as it is now.`);
+    expect(first).toHaveTextContent("Could not delete tdd:");
+    expect(within(second).getByText(denied)).toBeInTheDocument();
+    expect(second).toHaveTextContent("Could not delete broken:");
   });
 
   it("reads the list again after a delete refused because the file changed, and Delete… then sends its new text", async () => {
@@ -611,6 +658,25 @@ describe("the workflows dialog", () => {
     expect(ask).toHaveTextContent("It cannot be saved until the server has checked it.");
     await saveable(ask);
     expect(ask).not.toHaveTextContent("cannot be saved");
+  });
+
+  it("keeps the focus on Check again while the check it started runs, the button there but not pressable, and after it fails again", async () => {
+    const edit: FakeEdit = { checkError: "the server did not answer" };
+    const dialog = await openWorkflows(edit);
+    fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Edit…" }));
+    const form = await editor("tdd");
+    type(form, "Description", "Changed.");
+    await within(form).findByText("could not check the workflow: the server did not answer");
+    const again = within(form).getByRole("button", { name: "Check again" });
+    act(() => again.focus());
+    fireEvent.click(again);
+    expect(again).toBeInTheDocument();
+    expect(again).toHaveFocus();
+    expect(again).toHaveAttribute("aria-disabled", "true");
+    expect(within(form).getByRole("status")).toHaveTextContent("Checking again…");
+    await within(form).findByText("could not check the workflow: the server did not answer");
+    expect(again).toHaveFocus();
+    expect(again).not.toHaveAttribute("aria-disabled");
   });
 
   it("offers to save the draft as a new file when its file was removed since it was opened", async () => {
