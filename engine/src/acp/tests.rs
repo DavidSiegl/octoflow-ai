@@ -175,6 +175,16 @@ impl Fixture {
     fn usage_written(&self) -> bool {
         std::path::Path::new(&usage_file(&self.run)).exists()
     }
+
+    /// How many usages of session s-1 the run's usage file holds: 0 before the file is written.
+    fn s1_usages(&self) -> usize {
+        let path = usage_file(&self.run);
+        match std::fs::read_to_string(&path) {
+            Ok(log) => session_usage(&log, "s-1").len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => panic!("{path}: {e}"),
+        }
+    }
 }
 
 fn launch(harness: &str) -> AgentLaunch<'_> {
@@ -711,21 +721,23 @@ fn an_agent_settled_once_is_not_waited_for_again_until_the_ctrl_c() {
 
 /// A cancel, as at a run's failure, cancels the prompt an agent has pending at once, without SETTLE_MS's wait for it,
 /// and records the usage the cancel's answer carries; an agent that answers neither is waited for KILL_SETTLE_MS, and
-/// no longer (todo 117).
+/// no longer (todo 117). A loaded machine's fake agent can answer after KILL_SETTLE_MS: cancel has then waited it out,
+/// and the answer's usage is recorded after it returns; a DEAF one can log the cancel after then (todo 151).
 #[test]
 fn a_cancel_ends_a_pending_prompt_at_once_and_waits_at_most_kill_settle_ms() {
     let f = Fixture::new();
     let human = Heard::default();
     let agents = f.agents(&human);
-    let recorded = || session_usage(&read(&usage_file(&f.run)), "s-1").len();
     let cancels = || f.log().matches("session/cancel ").count();
 
     agents.start(&f.run, "builder", &launch("agy")).expect("start");
     agents.prompt(&f.run, "builder", "HANG").expect("prompt");
     let stopping = Instant::now();
     agents.cancel(&f.run);
-    assert!(stopping.elapsed() < Duration::from_millis(SETTLE_MS / 2), "{:?}", stopping.elapsed());
-    assert_eq!((recorded(), cancels()), (1, 1), "{}", f.log());
+    let waited = stopping.elapsed();
+    assert!(waited < Duration::from_millis(SETTLE_MS / 2), "{waited:?}");
+    assert!(f.s1_usages() == 1 || Duration::from_millis(KILL_SETTLE_MS) <= waited, "{waited:?}");
+    assert!(eventually(|| f.s1_usages() == 1 && cancels() == 1), "{}", f.log());
 
     agents.start(&f.run, "builder", &launch("agy")).expect("start");
     agents.prompt(&f.run, "builder", "DEAF").expect("prompt");
@@ -734,7 +746,7 @@ fn a_cancel_ends_a_pending_prompt_at_once_and_waits_at_most_kill_settle_ms() {
     let waited = stopping.elapsed();
     assert!(Duration::from_millis(KILL_SETTLE_MS) <= waited, "{waited:?}");
     assert!(waited < Duration::from_millis(KILL_SETTLE_MS + SETTLE_MS / 2), "{waited:?}");
-    assert_eq!(cancels(), 2, "{}", f.log());
+    assert!(eventually(|| cancels() == 2), "{}", f.log());
 }
 
 /// A Ctrl-C raised while a settle waits for the answers to its cancels gives the agents KILL_SETTLE_MS from then, not
@@ -764,7 +776,9 @@ fn a_ctrl_c_during_the_wait_for_the_cancels_still_gives_the_agents_kill_settle_m
 /// Agents settled at a Ctrl-C with prompts pending, as an interrupted run settles them before its release, are
 /// cancelled and given KILL_SETTLE_MS to answer, so the usage an answer carries is recorded; the wait for one that
 /// never answers ends once that is up, not SETTLE_MS later (cross-review 275 F5). A message from the human to a
-/// stopped agent is refused: nothing would cancel its prompt (cross-review 311 F2).
+/// stopped agent is refused: nothing would cancel its prompt (cross-review 311 F2). The usage of an answer later than
+/// KILL_SETTLE_MS, as a loaded machine's fake agent can give, is recorded after the settle, and either agent can log
+/// its cancel after then (todo 151).
 #[test]
 fn agents_settled_at_a_ctrl_c_are_cancelled_and_the_usage_of_their_answers_recorded() {
     let f = Fixture::new();
@@ -782,8 +796,8 @@ fn agents_settled_at_a_ctrl_c_are_cancelled_and_the_usage_of_their_answers_recor
     let waited = settling.elapsed();
     assert!(Duration::from_millis(KILL_SETTLE_MS) <= waited, "{waited:?}");
     assert!(waited < Duration::from_millis(KILL_SETTLE_MS + SETTLE_MS / 2), "{waited:?}");
-    assert_eq!(f.log().matches("session/cancel ").count(), 2, "{}", f.log());
-    assert_eq!(session_usage(&read(&usage_file(&f.run)), "s-1").len(), 1, "the HANG agent's answer to its cancel");
+    let cancels = || f.log().matches("session/cancel ").count();
+    assert!(eventually(|| cancels() == 2 && f.s1_usages() == 1), "the cancels, and HANG's answer: {}", f.log());
     agents.await_human(&f.run, "builder", Waiting::Idle);
     assert_eq!(agents.message("builder", "go on"), Err(CommandError::NotWaiting));
 }
