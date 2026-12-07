@@ -36,7 +36,7 @@ pub(crate) fn interrupted() -> bool {
 
 /// The variables by which git, run from a hook or another git command, would work on that repository instead of the
 /// one its command line or working directory names.
-const GIT_REPOSITORY_ENV: &[&str] = &["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY"];
+pub const GIT_REPOSITORY_ENV: &[&str] = &["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY"];
 
 /// A Command for program that starts with SIGINT unblocked, so that it hears a Ctrl-C as one started from a shell
 /// does, whether or not [`watch_interrupts`] blocked it here; and without GIT_REPOSITORY_ENV, so that a git it runs,

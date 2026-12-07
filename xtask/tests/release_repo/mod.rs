@@ -20,6 +20,8 @@ pub struct Repo {
 }
 
 impl Repo {
+    /// A new repository whose main holds one commit, tagged v0.9.0, with git's identity and signing set in the
+    /// repository so that the user's own configuration does not matter.
     pub fn new() -> Repo {
         let dir = tempfile::Builder::new().prefix("xtask-release-repo-test-").tempdir().expect("a temporary directory");
         let path = dir.path().join("repo");
@@ -73,17 +75,22 @@ impl Repo {
 
     /// The checkout's script, a path such as `ci/next-version.sh`, run by sh in the repository with args.
     pub fn run(&self, script: &str, args: &[&str]) -> Output {
-        Command::new("sh")
-            .arg(xtask::checkout().join(script))
-            .args(args)
-            .current_dir(&self.path)
-            .output()
-            .expect("sh runs")
+        isolated("sh").arg(xtask::checkout().join(script)).args(args).current_dir(&self.path).output().expect("sh runs")
     }
 }
 
+/// A Command for program that works on the repository its command line or working directory names, also when the
+/// tests run from a git hook, whose GIT_DIR and the like would point it at the checkout.
+fn isolated(program: &str) -> Command {
+    let mut command = Command::new(program);
+    for name in xtask::GIT_REPOSITORY_ENV {
+        command.env_remove(name);
+    }
+    command
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git").arg("-C").arg(dir).args(args).output().expect("git runs");
+    let output = isolated("git").arg("-C").arg(dir).args(args).output().expect("git runs");
     assert!(output.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&output.stderr));
     String::from_utf8_lossy(&output.stdout).into_owned()
 }

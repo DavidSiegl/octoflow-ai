@@ -42,6 +42,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **Some xtask tests run git with the hook's repository variables.** Review 482 (F2), outside
+  release-version-derived/01: `xtask/tests/version_raised.rs`, `actions_pinned.rs`, `bundles.rs` and `eval/main.rs`
+  start git with a plain `Command::new("git")`, so run from a git hook, GIT_DIR and the like point it at the checkout
+  rather than the test's temporary repository, and a test that commits, tags or deletes a tag does so there.
+  `xtask/tests/release_repo/mod.rs` strips them (`xtask::GIT_REPOSITORY_ENV`). What would close it: the same in each.
 - **The usage test of an end and a restart can still fail on a loaded machine.** Review 481 (F3), outside todo/151:
   `the_usage_of_a_prompt_pending_at_an_end_a_restart_or_a_settle_is_recorded` (`engine/src/acp/tests.rs`) expects the
   SLOW and HANG answers inside the end's and the restart's SETTLE_MS waits, after which the agent is killed, so a fake

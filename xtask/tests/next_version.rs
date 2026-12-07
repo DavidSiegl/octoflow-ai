@@ -99,6 +99,24 @@ fn a_change_file_without_a_valid_level_fails_naming_it() {
 }
 
 #[test]
+fn only_md_files_directly_in_the_directory_are_change_files() {
+    let repo = Repo::new();
+    repo.commit(
+        &[("docs/releases/changes/.gitkeep", ""), ("docs/releases/changes/old/notes.md", "no level\n")],
+        "files that are no change files",
+    );
+    repo.merge("a-change", &change("patch", ""));
+    assert_eq!(printed(&repo), "0.9.1\n");
+}
+
+#[test]
+fn a_change_file_with_a_non_ascii_name_counts() {
+    let repo = Repo::new();
+    repo.merge("übersetzung", &change("minor", ""));
+    assert_eq!(printed(&repo), "0.10.0\n");
+}
+
+#[test]
 fn a_crlf_level_line_is_valid() {
     let repo = Repo::new();
     repo.merge("windows", "Level: minor\r\n\r\na note\r\n");

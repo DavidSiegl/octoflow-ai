@@ -22,9 +22,6 @@ set -eu
 
 base=$(release_base) || exit 1
 [ -n "$base" ] || exit 0
-# Without leading zeros, which the shell's arithmetic would read as octal.
-printf '%s\n' "$base" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' ||
-    { echo "next-version.sh: the highest release, v$base, is no x.y.z version" >&2; exit 1; }
 files=$(release_changes) || exit 1
 [ -n "$files" ] || exit 0
 
