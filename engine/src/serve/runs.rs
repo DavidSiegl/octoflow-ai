@@ -21,7 +21,7 @@ use crate::cli::sweep::{Sweep, Sweeper};
 use crate::cli::START_LOG;
 use crate::error::OrchestratorError;
 use crate::herdr::{AgentAddress, AgentConsole, HerdrError};
-use crate::host::spawn_detached;
+use crate::host::{spawn_detached, Detached};
 use crate::host::{Host, RunFile, RunFileText, RunScope};
 use crate::interrupt::Interrupt;
 use crate::json::{object, Object};
@@ -97,11 +97,22 @@ pub struct ProjectRuns {
     /// Another process's sweep is refused instead (crate::cli::forget::forget_all's lock).
     forgetting: Mutex<()>,
     /// Held through each resume, from its check that the run is resumable until the run is taken up or the wait for
-    /// it ends, so that a second resume of the run (two windows, a click again) finds it taken up and is refused.
-    resuming: Mutex<()>,
+    /// it ends, so that a second resume of the run (two windows, a click again) finds it taken up and is refused. By
+    /// run id, each resume whose wait ended with the run neither taken up nor the resume exited (a 202), which may yet
+    /// take the run up: a resume of the run is refused until it has done one or the other. An entry goes only when a
+    /// resume of its run finds it done, so one whose run is not resumed again stays until serve ends.
+    resuming: Mutex<HashMap<String, StillStarting>>,
     /// By run id, what ProjectRuns::asks last read of a running "acp" run, while every journal of it read; an entry
     /// goes when a call finds the run not running, so a run forgotten while running keeps its entry until serve ends.
     asks_read: Mutex<HashMap<String, AsksRead>>,
+}
+
+/// A resume ProjectRuns::resume started whose wait ended before it took the run up or exited.
+struct StillStarting {
+    /// The resume's process.
+    process: Detached,
+    /// The run's state.json before the resume started; a state.json other than this one means it took the run up.
+    before: Option<String>,
 }
 
 /// The asks ProjectRuns::asks read of a run, and the journals it read them from.
@@ -126,7 +137,7 @@ impl ProjectRuns {
             target,
             pid_alive,
             forgetting: Mutex::new(()),
-            resuming: Mutex::new(()),
+            resuming: Mutex::default(),
             asks_read: Mutex::default(),
         }
     }
@@ -408,7 +419,8 @@ impl ProjectRuns {
         let dir = self.dir(run_id)?;
         let saved = || self.host.read(&format!("{dir}/state.json")).is_ok_and(|text| text.is_some());
         let target = ["--cwd".to_string(), self.cwd.clone(), "--acp".to_string()];
-        self.start_detached(&request.argv(program, run_id, &target), &dir, wait, stopping, saved)
+        let (started, _) = self.start_detached(&request.argv(program, run_id, &target), &dir, wait, stopping, saved)?;
+        Ok(started)
     }
 
     /// Resume run_id, a desktop app's run (RunState::app_managed) that a resume would take up and find something
@@ -417,11 +429,12 @@ impl ProjectRuns {
     /// waited for (StartWait::until) until it saves the run's state.json anew, which it does once it has taken the run
     /// up, or exits without. Each agent then continues its saved session (crate::acp's AcpAgents::start). Gives how the
     /// wait ended, Listed meaning taken up. This serve's resumes of the project run one after the other, so a second
-    /// resume of a run finds it taken up, and is refused.
+    /// resume of a run finds it taken up, and is refused; and a resume of a run is refused while one whose wait ended
+    /// Unlisted has neither taken it up nor exited, as ending that one's agents as leftovers would end its resume.
     ///
     /// Errors: Refused for a run id that is not a plain name; Missing for no such run; Conflict for a run that is not
-    /// the app's, whose state cannot be read, or not resumable, saying why; Failed for runs that cannot be read,
-    /// leftover agents that cannot be ended, and start_detached's.
+    /// the app's, whose state cannot be read, not resumable, or still being resumed, saying why; Failed for runs or a
+    /// state.json that cannot be read, leftover agents that cannot be ended, and start_detached's.
     pub fn resume(
         &self,
         program: &str,
@@ -431,23 +444,44 @@ impl ProjectRuns {
     ) -> Result<Started, RunReadError> {
         let dir = self.dir(run_id)?;
         // A resume that panicked left nothing half-done: the next reads the run anew.
-        let _one_at_a_time = self.resuming.lock().unwrap_or_else(PoisonError::into_inner);
-        let runs = self.saved_runs()?;
-        let run = app_run(&runs, run_id, "resume it with its command")?;
+        let mut still_starting = self.resuming.lock().unwrap_or_else(PoisonError::into_inner);
+        let in_herdr = "resume it with its command";
+        let mut runs = self.saved_runs()?;
+        app_run(&runs, run_id, in_herdr)?;
+        let state = format!("{dir}/state.json");
+        if let Some(earlier) = still_starting.get(run_id) {
+            let now = self.host.read(&state)?;
+            let taken_up = now.is_some() && now != earlier.before;
+            if !taken_up && !earlier.process.exited() {
+                let why = format!(
+                    "run {run_id} is still being resumed: an earlier resume, process {}, has not taken it up yet; its \
+                     log, {dir}/{START_LOG}, shows how far it got, and the run can be resumed again once it has exited",
+                    earlier.process.pid
+                );
+                return Err(RunReadError::Conflict(why));
+            }
+            still_starting.remove(run_id);
+            // It may have taken the run up since runs were read, and resumable must see that it did.
+            runs = self.saved_runs()?;
+        }
+        let run = app_run(&runs, run_id, in_herdr)?;
         let here = local_host();
         resumable(run, ThisMachine::new(&here, &*self.pid_alive)).map_err(|e| RunReadError::Conflict(e.0))?;
-        let state = format!("{dir}/state.json");
         let before = self.host.read(&state)?;
         acp::end_leftovers(&dir)?;
         let argv: Vec<String> = [program, "resume", "--cwd", &self.cwd, "--acp", "--", run_id].map(String::from).into();
         let saved_anew = || self.host.read(&state).is_ok_and(|text| text.is_some() && text != before);
-        self.start_detached(&argv, &dir, wait, stopping, saved_anew)
+        let (started, process) = self.start_detached(&argv, &dir, wait, stopping, saved_anew)?;
+        if started == Started::Unlisted {
+            still_starting.insert(run_id.to_string(), StillStarting { process, before });
+        }
+        Ok(started)
     }
 
     /// Start argv detached (spawn_detached), in the project's directory, its output appended to the run directory
     /// dir's START_LOG, and wait (StartWait::until) for saved to hold or for it to exit: Listed once saved holds,
-    /// Exited with its log's last lines when it exits before. Errors: Failed when dir cannot be made or the process
-    /// cannot be started.
+    /// Exited with its log's last lines when it exits before. Gives that, and the process started. Errors: Failed when
+    /// dir cannot be made or the process cannot be started.
     fn start_detached(
         &self,
         argv: &[String],
@@ -455,11 +489,11 @@ impl ProjectRuns {
         wait: StartWait,
         stopping: &Interrupt,
         saved: impl Fn() -> bool,
-    ) -> Result<Started, RunReadError> {
+    ) -> Result<(Started, Detached), RunReadError> {
         let log = format!("{dir}/{START_LOG}");
         std::fs::create_dir_all(dir).map_err(|e| OrchestratorError(format!("cannot make {dir}: {e}")))?;
         let run = spawn_detached(argv, &self.cwd, &log)?;
-        Ok(wait.until(stopping, || {
+        let started = wait.until(stopping, || {
             if saved() {
                 return Some(Started::Listed);
             }
@@ -468,7 +502,8 @@ impl ProjectRuns {
             }
             // It may have saved just before it exited, as a run that fails after its claim does.
             Some(if saved() { Started::Listed } else { Started::Exited(log_tail(&log)) })
-        }))
+        });
+        Ok((started, run))
     }
 
     fn dir(&self, run_id: &str) -> Result<String, RunReadError> {
@@ -587,9 +622,11 @@ impl<'p> RunWatch<'p> {
 
     /// The events since the last poll, in order:
     ///
-    /// - record, {"run", "record"}: the run's run_record, for a run that appeared or whose record changed other than
-    ///   in what grows on every read (RunRecord::settled), which the client ages itself from when it got the record;
-    ///   record is null for a run whose state.json is gone, these last, by run id.
+    /// - record, {"run", "record"}: the run's run_record, for a run that appeared, whose record changed other than
+    ///   in what grows on every read (RunRecord::settled), or that is running and whose orchestrator saved its
+    ///   state.json again (heartbeat_at, saved at least every constants::HEARTBEAT_SECONDS), as the client ages the
+    ///   run itself from when it got the record; record is null for a run whose state.json is gone, these last, by
+    ///   run id.
     /// - files, {"run", "files"}: the run's files, as ProjectRuns::files lists them, when they changed; after the
     ///   run's record event, if it has one.
     /// - problem, {"error"}: the project could not be read, and why; error is null once it can be again. First.
@@ -624,7 +661,7 @@ impl<'p> RunWatch<'p> {
         for run in self.project.saved_runs()? {
             let record = self.project.record(&run, machine);
             let saved_at = run.shown().heartbeat_at.clone();
-            // The run's id, or its directory's name for a state.json that names no run (SavedRun::read).
+            // The run's id, its directory's name (SavedRun::read).
             let run_id = record.id.clone();
             let id = Value::from(run_id.as_str());
             let key = record.settled();
@@ -642,7 +679,8 @@ impl<'p> RunWatch<'p> {
                     (files, settled)
                 }
             };
-            if !same_record {
+            let saved_again = !finished && old.is_some_and(|old| old.saved_at != saved_at);
+            if !same_record || saved_again {
                 events.push(Event::new("record", [("run", id.clone()), ("record", record.to_json())]));
             }
             if old.is_none_or(|old| old.files != files) {

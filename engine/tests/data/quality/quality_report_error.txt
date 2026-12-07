@@ -44,3 +44,5 @@ Not measured: `m\xff.py`; coverage.py records no data for a file whose name is n
 - The change edits `gate.toml`. The gate took its settings from `main.toml`, so the edit did not change how the change was judged.
 - The change edits `Jenkinsfile`. The quality job reads it from `main`.
 - The change edits `c0/Cargo.toml`, `c1/Cargo.toml`, `c2/Cargo.toml`, `c3/Cargo.toml`, `c4/Cargo.toml` and 2 more, which clippy takes its rules or its toolchain from; it judged the change by the edited ones.
+- The change to `uv.lock` adds `p00` 1.0, removes `p01` 1.0, moves `p02` from 1.0 to 1.1 and 2.0, adds `p03` 1.0, removes `p04` 1.0, moves `p05` from 1.0 to 1.1 and 2.0, adds `p06` 1.0, removes `p07` 1.0, moves `p08` from 1.0 to 1.1 and 2.0, adds `p09` 1.0 and 2 more.
+- The change edits `Cargo.lock`, whose packages could not be listed: it does not parse: expected `]`.

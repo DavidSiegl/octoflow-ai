@@ -3,6 +3,7 @@ import { type ComponentProps, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { Api, type RunRecord } from "../api";
 import { CONNECTION } from "../test/fakes";
+import { AGENT_POLL_MS } from "./AgentPanes";
 import { RunDetail, type RunDetailView } from "./RunDetail";
 
 // How many times each costly part of the run detail rendered: the handoff file's Markdown, the agent's conversation
@@ -59,6 +60,7 @@ function record(): RunRecord {
     backend: "acp",
     health: "running",
     health_reason: null,
+    condition: "running",
     heartbeat_age: 1,
     waiting: null,
     verdict: null,
@@ -137,6 +139,56 @@ describe("the run detail", () => {
     expect(renders).toEqual(onAgents);
   });
 
+  it.each(["herdr", "acp"] as const)("reads no agent of a run in %s while the Handoff files tab is shown, and reads once the Agents tab is chosen", async (backend) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const agentText = vi.fn(async () => "working");
+    const agentEvents = vi.fn(async () => ({ session_start: null, events: [], answerable: false }));
+    const api = { fileText: async () => "# The spec\n", agentText, agentEvents } as unknown as Api;
+    const entry = { record: { ...record(), backend }, receivedAt: NOW, files: [{ name: "spec.md", mtime: 1, size: 10 }] };
+    render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry} />);
+    const read = backend === "acp" ? agentEvents : agentText;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * AGENT_POLL_MS);
+    });
+    expect(read).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Agents · 1" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Back to the files: nothing more is read.
+    fireEvent.click(screen.getByRole("tab", { name: "Handoff files · 1" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * AGENT_POLL_MS);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads no newer version of the file on show while the Agents tab is shown, and reads it once the files are chosen again", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const fileText = vi.fn(async () => "# The spec\n");
+    const api = { fileText, agentEvents: async () => ({ session_start: null, events: [], answerable: false }) } as unknown as Api;
+    const entry = (size: number) => ({ record: record(), receivedAt: NOW, files: [{ name: "spec.md", mtime: 1, size }] });
+    const { rerender } = render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry(10)} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Agents · 1" }));
+    rerender(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry(20)} />);
+    rerender(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry(30)} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fileText).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Handoff files · 1" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fileText).toHaveBeenCalledTimes(2);
+  });
+
   it("shows the handoff files first, and switches between its tabs with the arrow keys", () => {
     const api = {
       fileText: async () => "",
@@ -160,12 +212,12 @@ describe("the run detail", () => {
     expect(files).toHaveFocus();
   });
 
-  it("shows a run's whole error in its status, in the error colour, and no round at round 0", () => {
+  it("shows a run's whole error in its status, in the error colour and its closing not, and no round at round 0", () => {
     const api = {
       fileText: async () => "",
       agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
     } as unknown as Api;
-    const failed = { ...record(), health: null, error: "uncommitted changes:\n M a.rs\n M b.rs" };
+    const failed: RunRecord = { ...record(), health: null, condition: "failed", error: "uncommitted changes:\n M a.rs\n M b.rs" };
     const shown = (r: RunRecord) =>
       render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: r, receivedAt: NOW, files: [] }} onClose={() => {}} />);
 
@@ -173,6 +225,13 @@ describe("the run detail", () => {
     expect(container.querySelector(".status")?.textContent).toBe("round 1 · build · error: uncommitted changes:\n M a.rs\n M b.rs");
     expect(container.querySelector(".status .error")).toHaveTextContent("error: uncommitted changes:");
     unmount();
+
+    const { container: closed, unmount: unmountClosed } = shown({ ...failed, closed: "workspace closed" });
+    expect(closed.querySelector(".status")?.textContent).toBe(
+      "round 1 · build · error: uncommitted changes:\n M a.rs\n M b.rs; closed: workspace closed",
+    );
+    expect(closed.querySelector(".status .error")?.textContent).toBe("error: uncommitted changes:\n M a.rs\n M b.rs");
+    unmountClosed();
 
     const { container: fresh } = shown({ ...record(), role: null, round: 0 });
     expect(fresh.querySelector(".status")?.textContent).toMatch(/^running/);
@@ -242,8 +301,8 @@ describe("the run detail", () => {
       };
       expect(shown(record())).toBe(true);
       expect(shown({ ...record(), backend: "herdr" })).toBe(false);
-      expect(shown({ ...record(), health: "stale", resumable: true })).toBe(false);
-      expect(shown({ ...record(), health: null, phase: "done", verdict: "APPROVE" })).toBe(false);
+      expect(shown({ ...record(), health: "stale", condition: "stale", resumable: true })).toBe(false);
+      expect(shown({ ...record(), health: null, condition: "finished", phase: "done", verdict: "APPROVE" })).toBe(false);
     });
 
     it("stops the run alone, saying Stopping… until the server answers", async () => {
@@ -256,7 +315,7 @@ describe("the run detail", () => {
       expect(sent).toEqual([["/home/me/proj", record().id, { dry_run: false }]]);
       await act(async () => answered(new Response(JSON.stringify({ runs: [{ run: record().id, error: null }] }))));
       expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
-      expect(document.querySelector(".stop .problem")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
     });
 
     it("says why a stop failed, and can be clicked again", async () => {
@@ -271,11 +330,11 @@ describe("the run detail", () => {
         await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled());
       };
       await click();
-      expect(document.querySelector(".stop .problem")).toHaveTextContent("it still ran a minute after it was told");
+      expect(screen.getByRole("alert")).toHaveTextContent("it still ran a minute after it was told");
       await click();
-      expect(document.querySelector(".stop .problem")).toHaveTextContent("run x runs in herdr; stop it in its pane");
+      expect(screen.getByRole("alert")).toHaveTextContent("run x runs in herdr; stop it in its pane");
       await click();
-      expect(document.querySelector(".stop .problem")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
       expect(asked).toHaveLength(3);
     });
   });

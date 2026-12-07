@@ -13,7 +13,8 @@ _Avoid_: agent kind, kind (outside herdr's flag and those saved keys)
 
 **Saved run**:
 A run's `state.json` as read back: its age, and either its `RunState` or why it cannot be read (not JSON naming a run,
-or of a format this engine does not read).
+naming another run than its directory's, as a copied run directory's does, or of a format this engine does not read).
+A saved run is always the run its directory is named for.
 _Avoid_: run state (for the file read back), raw state
 
 **Sweep**:
@@ -27,6 +28,12 @@ stale (its orchestrator died or its machine was lost before it released the run)
 one finished, failed or released. Separate from whether the run is closed or its state reads: `list` shows a stale run
 it cannot read as stale.
 _Avoid_: status, liveness
+
+**Run condition**:
+Where a Saved run stands, as one case, taken in this order: unreadable, closed, running, stale, failed or finished;
+the case every command and the app act and word on. Running and stale are its Health.
+Whether it waits on the human (blocked, an interview, an agent's ask) refines a running run and is not a condition.
+_Avoid_: status, state (that is the file)
 
 **Run owner**:
 The orchestrator, a pid on a host, that claimed a run and drives it until it releases it; `state.json`'s `owner`

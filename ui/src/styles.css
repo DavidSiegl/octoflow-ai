@@ -82,7 +82,7 @@ button {
   cursor: pointer;
 }
 
-button:hover:not(:disabled) {
+button:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--edge);
 }
 
@@ -90,27 +90,30 @@ button:hover:not(:disabled) {
  * or, read-only, Duplicate…, Resume) and of a confirm dialog that saves (Save), and a confirm that destroys or drops
  * something (Delete, Stop all, Clean up, Discard, Reload). Navy-dark text keeps WCAG AA: 5.2:1 on teal, 6.3:1 on
  * coral; the pale text of other buttons would not (2.9:1, 2.4:1). */
-button.primary:not(:disabled) {
+button.primary:not(:disabled, [aria-disabled="true"]) {
   color: var(--navy-dark);
   background: var(--teal);
   border-color: var(--teal);
   font-weight: 600;
 }
 
-button.danger:not(:disabled) {
+button.danger:not(:disabled, [aria-disabled="true"]) {
   color: var(--navy-dark);
   background: var(--coral);
   border-color: var(--coral);
   font-weight: 600;
 }
 
-button.primary:hover:not(:disabled),
-button.danger:hover:not(:disabled) {
+button.primary:hover:not(:disabled, [aria-disabled="true"]),
+button.danger:hover:not(:disabled, [aria-disabled="true"]) {
   filter: brightness(1.12);
 }
 
-/* Outline only, whatever the button's kind, and no pointer: a click does nothing. */
-button:disabled {
+/* Outline only, whatever the button's kind, and no pointer: a click does nothing. aria-disabled is for a button that
+ * keeps the focus while it does nothing (WorkflowEditor's Check again); the rules above that light a button up, on
+ * hover or by kind, leave out both. */
+button:disabled,
+button[aria-disabled="true"] {
   color: var(--text-muted);
   background: transparent;
   cursor: default;
@@ -180,9 +183,9 @@ a {
   font-weight: 600;
 }
 
-/* A tab for each open project, its × after it, then "+", on one row under the top bar; the active project's runs below,
- * across the row. Past the window's width the tabs shrink to a few letters each, then the strip scrolls, so that "+"
- * stays in view. */
+/* A tab for each open project, its × at its right edge, then "+", on one row under the top bar; the active project's
+ * runs below, across the row. Past the window's width the tabs shrink to a few letters each, then the strip scrolls,
+ * so that "+" stays in view. */
 .projects {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -194,31 +197,48 @@ a {
   grid-column: 1 / -1;
 }
 
-.projects > [role="tablist"] {
-  display: flex;
-  align-items: center;
+/* A closable Tabs' tablist and its ×s, scrolled together; the ×s are placed within it. */
+.tab-strip {
+  --tab-close-width: 2em;
+  position: relative;
   overflow-x: auto;
+}
+
+.projects > .tab-strip {
   padding-bottom: 8px;
   border-bottom: 1px solid var(--raised);
   margin-bottom: 12px;
+}
+
+.tab-strip > [role="tablist"] {
+  display: flex;
+  align-items: center;
 }
 
 .projects > .open-project {
   align-self: start;
 }
 
-.projects > [role="tablist"] > [role="tab"] {
+/* Each tab leaves room on its right for its ×, which Tabs lays there. */
+.tab-strip > [role="tablist"] > [role="tab"] {
   display: flex;
   align-items: center;
   gap: 6px;
   flex: 0 1 auto;
   min-width: 5em;
   max-width: 16em;
+  margin-right: calc(var(--tab-close-width) + 6px);
   border-radius: 4px 0 0 4px;
 }
 
-.projects > [role="tablist"] > [role="tab"][aria-selected="true"] {
+.tab-strip > [role="tablist"] > [role="tab"][aria-selected="true"] {
   border-color: var(--accent);
+}
+
+/* Above the ×s, which Tabs positions and so would paint over the focus ring's right side. */
+.tab-strip > [role="tablist"] > [role="tab"]:focus-visible {
+  position: relative;
+  z-index: 1;
 }
 
 .projects .tab-name {
@@ -227,10 +247,11 @@ a {
   white-space: nowrap;
 }
 
-/* A tab's ×, joined to its tab's right edge. */
+/* A tab's ×, joined to its tab's right edge: Tabs sets its left, top and height from the tab's. */
 .tab-close {
-  flex: none;
-  margin-right: 6px;
+  position: absolute;
+  width: var(--tab-close-width);
+  padding: 0;
   border-left: none;
   border-radius: 0 4px 4px 0;
 }
@@ -285,9 +306,11 @@ a {
   color: var(--error);
 }
 
-/* A failure's text whose line breaks matter, a server's error over several lines, wrapped to the dialog's width. */
+/* A failure's text whose line breaks matter, a server's error over several lines, wrapped to the dialog's width: at
+ * spaces, and inside a word too long for a line, such as a file path, rather than widening the dialog. */
 .problem pre {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-family: ui-monospace, monospace;
 }
 
@@ -982,10 +1005,21 @@ ul.files time {
   padding: 0;
 }
 
+/* A table wider than the pane scrolls in its box (RunFileView's ScrollingTable) rather than breaking its words, as
+ * .markdown's overflow-wrap would; a cell still wraps between words. */
+.markdown .table-scroll {
+  overflow-x: auto;
+  margin: 8px 0;
+}
+
+.markdown .table-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
 /* No cell borders, only a rule under each row, the header's a shade stronger (.markdown th). */
 .markdown table {
   border-collapse: collapse;
-  margin: 8px 0;
+  overflow-wrap: normal;
 }
 
 .markdown th,
@@ -997,6 +1031,24 @@ ul.files time {
 
 .markdown th {
   border-bottom-color: var(--edge);
+}
+
+/* A handoff file's headings, drawn two levels down (RunFileView's COMPONENTS), descend from `#` (h3) to `####` and
+   below (h6) between the run's own h2 and the body text: the browser's h5 and h6 would be smaller than the body. */
+.markdown h3 {
+  font-size: 1.3em;
+}
+
+.markdown h4 {
+  font-size: 1.15em;
+}
+
+.markdown h5 {
+  font-size: 1.07em;
+}
+
+.markdown h6 {
+  font-size: 1em;
 }
 
 /* The Agents tab: a tab per agent, what its pane shows, and the input to it. */
@@ -1256,9 +1308,11 @@ button.link:hover:not(:disabled) {
   cursor: help;
 }
 
-/* An OutsideLink's failure wraps, also in a table cell that does not. */
+/* An OutsideLink's failure wraps, also in a table cell that does not, and breaks a long path or URL anywhere rather
+ * than widening the table (.markdown table keeps a cell's words whole). */
 .outside-link .problem {
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Wraps, so that a dialog with several action buttons, as the setup dialog, still fits its width. Stays in view at

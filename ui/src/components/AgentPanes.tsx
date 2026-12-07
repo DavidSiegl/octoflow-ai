@@ -3,6 +3,7 @@ import { type AgentInput, type AgentRef, type Api, HttpError, type Project, type
 import { useHeldWhileScrolledUp } from "../hooks";
 import { readsAgain, shownAgent } from "../runs";
 import { Conversation } from "./Conversation";
+import { Failure } from "./Failure";
 import { Tabs } from "./Tabs";
 
 /** How often the shown agent's terminal is read again, in milliseconds. */
@@ -28,13 +29,16 @@ interface Props {
    * the tab the user chooses. */
   chosen: string | null;
   onChoose: (role: string) => void;
+  /** Whether the section is on show, rather than mounted in a hidden panel (as RunDetail's Agents tab is while its
+   * files are shown): nothing is read while it is false, and the shown agent is read again once it is true. */
+  visible: boolean;
 }
 
 /** The run's agents, a tab each (Tabs). Its panel holds, for a run in herdr, what the chosen one's pane shows, read
- * again as readsAgain says while it is shown, and a box and keys to type into it, as into its herdr pane, while it has
- * not exited; for a run over ACP, its conversation (Conversation). */
-export function AgentPanes({ api, project, record, chosen, onChoose }: Props) {
-  const agents = record.agents ?? [];
+ * again as readsAgain says while visible, and a box and keys to type into it, as into its herdr pane, while it has not
+ * exited; for a run over ACP, its conversation (Conversation). */
+export function AgentPanes({ api, project, record, chosen, onChoose, visible }: Props) {
+  const { agents } = record;
   const shown = shownAgent(record, chosen);
   if (!shown) {
     return (
@@ -56,9 +60,9 @@ export function AgentPanes({ api, project, record, chosen, onChoose }: Props) {
         onChoose={onChoose}
         panel={(role) =>
           role !== shown.role ? null : record.backend === "acp" ? (
-            <Conversation key={shown.name} api={api} project={project} record={record} role={shown.role} />
+            <Conversation key={shown.name} api={api} project={project} record={record} role={shown.role} visible={visible} />
           ) : (
-            <AgentPane key={shown.name} api={api} project={project} record={record} agent={shown} />
+            <AgentPane key={shown.name} api={api} project={project} record={record} agent={shown} visible={visible} />
           )
         }
       />
@@ -66,21 +70,23 @@ export function AgentPanes({ api, project, record, chosen, onChoose }: Props) {
   );
 }
 
-/** What record's run's agent shows in its pane, and the input to it while it has not exited. */
-function AgentPane({ api, project, record, agent }: { api: Api; project: Project; record: RunRecord; agent: AgentRef }) {
-  const { text, problem, exited, refresh } = useAgentText(api, project, record, agent.role);
+/** What record's run's agent shows in its pane, read while visible, and the input to it while it has not exited. */
+function AgentPane({ api, project, record, agent, visible }: { api: Api; project: Project; record: RunRecord; agent: AgentRef; visible: boolean }) {
+  const { text, problem, exited, refresh } = useAgentText(api, project, record, agent.role, visible);
   const [draft, setDraft] = useState("");
   // True while the draft is being sent: it can be neither sent again nor changed until the send settles, so that one
   // Enter sends it once and success clears what was sent.
   const [sending, setSending] = useState(false);
+  // Why the last send or key press failed; null while one is under way and once one succeeds, so that each failure
+  // mounts its Failure anew, to be said and to take the focus.
   const [sendProblem, setSendProblem] = useState<string | null>(null);
   // Each read replaces the window of lines whole, so while the reader is scrolled up it would slide what they read.
   const { ref: screen, shown: screenText, held, toEnd } = useHeldWhileScrolledUp<HTMLPreElement, string | null>(text);
 
-  const type = (input: AgentInput) =>
-    api.typeInto(project, record.id, agent.role, input).then(
+  const type = (input: AgentInput) => {
+    setSendProblem(null);
+    return api.typeInto(project, record.id, agent.role, input).then(
       () => {
-        setSendProblem(null);
         // As a terminal does on input: the reader is to see what it brings, also if they had scrolled up.
         toEnd();
         refresh();
@@ -91,6 +97,7 @@ function AgentPane({ api, project, record, agent }: { api: Api; project: Project
         return false;
       },
     );
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (draft.trim() && !sending) {
@@ -138,21 +145,25 @@ function AgentPane({ api, project, record, agent }: { api: Api; project: Project
           </button>
         ))}
       </form>
-      {sendProblem && <p className="problem">{sendProblem}</p>}
+      {sendProblem && <Failure>{sendProblem}</Failure>}
     </div>
   );
 }
 
 /** The last AGENT_LINES lines of what record's run's agent of role shows, read now and again as readsAgain says while
- * mounted, one read at a time. A 404 means the agent has exited, or never was; reading on would only have the server
- * spawn herdr to say so again. text keeps the last read that succeeded, and problem says why the last one failed, null
- * once one succeeds; exited is true while the last read answered 404. refresh reads again at once. */
-function useAgentText(api: Api, project: Project, record: RunRecord, role: string) {
+ * visible, one read at a time; nothing is read while it is not, and what was read stays. A 404 means the agent has
+ * exited, or never was; reading on would only have the server spawn herdr to say so again. text keeps the last read
+ * that succeeded, and problem says why the last one failed, null once one succeeds; exited is true while the last
+ * read answered 404. refresh reads again at once. */
+function useAgentText(api: Api, project: Project, record: RunRecord, role: string, visible: boolean) {
   const [text, setText] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [exited, setExited] = useState(false);
   const [reads, setReads] = useState(0);
   useEffect(() => {
+    if (!visible) {
+      return;
+    }
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = () => {
@@ -183,6 +194,6 @@ function useAgentText(api: Api, project: Project, record: RunRecord, role: strin
       current = false;
       clearTimeout(timer);
     };
-  }, [api, project, record, role, reads]);
+  }, [api, project, record, role, reads, visible]);
   return { text, problem, exited, refresh: () => setReads((n) => n + 1) };
 }

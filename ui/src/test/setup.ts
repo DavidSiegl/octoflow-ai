@@ -35,6 +35,15 @@ Object.defineProperty(globalThis, "matchMedia", {
   writable: true,
 });
 
+// jsdom has no ResizeObserver, and lays nothing out for one to report: Tabs' closable tabs observe their sizes, so
+// this one observes nothing. A test that resizes stubs its own (vi.stubGlobal, undone after each test below).
+class NoResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+Object.defineProperty(globalThis, "ResizeObserver", { value: NoResizeObserver, configurable: true, writable: true });
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();

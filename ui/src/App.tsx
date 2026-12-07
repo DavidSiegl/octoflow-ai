@@ -1,3 +1,4 @@
+import { homeDir } from "@tauri-apps/api/path";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Api, type Connection, type Project } from "./api";
@@ -23,18 +24,22 @@ import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
  * project, "+" opening another, and the active project's runs or one run in detail, every tab's kept live while hidden;
  * with no project open, a word on opening one. connect resolves to the sidecar's server, or rejects with why it could
  * not be started; appWindow is the window the app is in, whose close it guards while runs are running or typed work
- * is unsaved (CloseGuard). */
+ * is unsaved (CloseGuard). The projects open once both the server and the home directory are known, or the home
+ * directory is known not to be told (useProjectTabs). */
 export function App({ connect, appWindow }: { connect: () => Promise<Connection>; appWindow: AppWindow }) {
-  const [connection, setConnection] = useState<Connection | null>(null);
+  const [started, setStarted] = useState<{ connection: Connection; home: string | null } | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => {
-    connect().then(setConnection, (error: unknown) => setFailure(String(error)));
+    Promise.all([connect(), homeDir().catch(() => null)]).then(
+      ([connection, home]) => setStarted({ connection, home }),
+      (error: unknown) => setFailure(String(error)),
+    );
   }, [connect]);
   if (failure) {
     return <p className="problem">Could not start the orchestrator: {failure}</p>;
   }
-  return connection ? (
-    <Connected connection={connection} appWindow={appWindow} />
+  return started ? (
+    <Connected connection={started.connection} home={started.home} appWindow={appWindow} />
   ) : (
     <p className="loading">Starting the orchestrator…</p>
   );
@@ -58,11 +63,19 @@ interface TabState {
 /** A tab's state before its ProjectRuns has said anything: its runs shown, nothing asked. */
 const NEW_TAB: TabState = { view: NO_RUN_VIEW, needing: 0, asks: [] };
 
-function Connected({ connection, appWindow }: { connection: Connection; appWindow: AppWindow }) {
+function Connected({
+  connection,
+  home,
+  appWindow,
+}: {
+  connection: Connection;
+  home: string | null;
+  appWindow: AppWindow;
+}) {
   const api = useMemo(() => new Api(connection), [connection]);
   const [unsaved] = useState(() => new UnsavedWork());
-  const projects = useProjectTabs(api, connection.project);
-  const { tabs, active, machineNote } = projects;
+  const projects = useProjectTabs(api, connection.project, home);
+  const { tabs, active, note } = projects;
   // Each open tab's state, by tabKey; a tab without an entry is NEW_TAB. Removed as the tab closes, so that a project
   // opened again starts from nothing, not from what its closed tab last said.
   const [tabStates, setTabStates] = useState<Record<string, TabState>>({});
@@ -145,12 +158,23 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
             </button>
           </div>
         </header>
-        {machineNote !== null && (
+        {note !== null && (
           <p className="notice">
-            This project was opened on the machine {machineNote.machine}; the app now runs projects on this computer
-            only, and opens {machineNote.cwd} here. Remote machines are a feature of octoflow's command line:{" "}
-            <code>octoflow run --machine {machineNote.machine}</code>.{" "}
-            <button type="button" onClick={projects.dismissMachineNote}>
+            {note.kind === "machine" ? (
+              <>
+                This project was opened on the machine {note.machine}; the app now runs projects on this computer
+                only, and opens {note.cwd} here. Remote machines are a feature of octoflow's command line:{" "}
+                <code>octoflow run --machine {note.machine}</code>.
+              </>
+            ) : (
+              <>
+                An older app saved the project {note.cwds.length === 1 ? "folder" : "folders"}{" "}
+                {note.cwds.map((cwd) => `"${cwd}"`).join(", ")} without / or ~/ in front, so{" "}
+                {note.cwds.length === 1 ? "it is" : "they are"} not reopened; open{" "}
+                {note.cwds.length === 1 ? "it" : "them"} again by the full path.
+              </>
+            )}{" "}
+            <button type="button" onClick={projects.dismissNote}>
               Dismiss
             </button>
           </p>
@@ -204,7 +228,7 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
             </button>
           </Backdrop>
         )}
-        {opening && <OpenProjectDialog near={active?.project.cwd ?? ""} onOpen={open} onClose={() => setOpening(false)} />}
+        {opening && <OpenProjectDialog near={active?.project.cwd ?? ""} home={home} onOpen={open} onClose={() => setOpening(false)} />}
         {active && setupTab === active.key && (
           <SetupDialog
             api={api}
@@ -239,7 +263,7 @@ function Connected({ connection, appWindow }: { connection: Connection; appWindo
  * not render every tab again. */
 function sameAsks(before: Ask[], after: Ask[]): boolean {
   const told = (asks: Ask[]) =>
-    asks.map(({ id, record }) => `${id} ${record.role ?? ""} ${(record.agents ?? []).map((a) => a.role).join(",")}`).join("\n");
+    asks.map(({ id, record }) => `${id} ${record.role ?? ""} ${record.agents.map((a) => a.role).join(",")}`).join("\n");
   return told(before) === told(after);
 }
 
@@ -313,25 +337,27 @@ function ProjectRuns({
     setStarted(run);
     setSelected(run);
   };
-  // Back to the overview, with the keyboard where it left: on the run's button while the list shows it, else on New
-  // run…, which takes the focus as the overview shows. Only here, not as the list shows: it also shows again as the
-  // Open / Closed toggle lists runs anew, and as a shown run is deleted, when the focus is elsewhere or the run is gone.
+  // Back to the overview, with the keyboard where it left: on the run's button while the list shows it, else on the
+  // list's first enabled button, which takes the focus as the list shows. Only here, not as the list shows: it also
+  // shows again as the Open / Closed toggle lists runs anew, and as a shown run is deleted, when the focus is elsewhere
+  // or the run is gone.
   const closeDetail = (run: string) => {
     flushSync(() => setSelected(null));
     focusRunButton(run);
   };
-  const newRun = useRef<HTMLButtonElement | null>(null);
-  const newRunRef = useCallback((button: HTMLButtonElement | null) => {
-    newRun.current = button;
-    focusOnShow(button);
+  // The list's column, run-column; null while the detail takes its place.
+  const column = useRef<HTMLDivElement | null>(null);
+  const columnRef = useCallback((div: HTMLDivElement | null) => {
+    column.current = div;
+    focusOnShow(firstEnabledButton(div));
   }, []);
   // Beside the list, the pane's content changes under the focus as a run shows there or goes (deleted, or another
   // selected that is not listed yet); focus that went with it goes to the shown run's button in the list, or with none
-  // shown to the list's New run….
+  // shown to the list's first enabled button.
   const shownRun = entry?.record.id;
   useEffect(() => {
     if (split) {
-      focusOnShow(shownRun ? runButton(shownRun) : newRun.current);
+      focusOnShow(shownRun ? runButton(shownRun) : firstEnabledButton(column.current));
     }
   }, [split, shownRun]);
   const disabled = state.problem !== null;
@@ -349,8 +375,9 @@ function ProjectRuns({
   const list = (
     <>
       <div className="runs-actions">
-        {/* Focused as the list shows, the first control in it; closeDetail may move it on. */}
-        <button type="button" className="primary" disabled={disabled} onClick={() => setFormOpen(true)} ref={newRunRef}>
+        {/* The column's first enabled button, one of these as Check setup… is never disabled, takes the focus as the
+         * list shows (columnRef); closeDetail may move it on. */}
+        <button type="button" className="primary" disabled={disabled} onClick={() => setFormOpen(true)}>
           New run…
         </button>
         <button type="button" disabled={disabled} onClick={() => setCleaningUp(true)}>
@@ -380,7 +407,7 @@ function ProjectRuns({
       {/* One tree for both layouts, the list and the pane each in a place of its own, so that crossing 1000 px keeps
        * the run detail mounted, its tab, file and draft with it. */}
       <div className={split ? "split" : undefined}>
-        {(split || !entry) && <div className="run-column">{list}</div>}
+        {(split || !entry) && <div className="run-column" ref={columnRef}>{list}</div>}
         {(split || entry) && (
           <div className="run-pane">
             {entry ? (
@@ -407,6 +434,11 @@ function ProjectRuns({
       </div>
     </>
   );
+}
+
+/** The first button in container that is not disabled, in document order; null with none, or no container. */
+function firstEnabledButton(container: HTMLElement | null): HTMLButtonElement | null {
+  return container?.querySelector<HTMLButtonElement>("button:enabled") ?? null;
 }
 
 /** The logo, large and faded, over children, a word on what to do and the control that does it: the detail pane with

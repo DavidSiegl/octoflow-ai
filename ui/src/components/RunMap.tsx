@@ -15,8 +15,8 @@ export function RunMap({ record }: Props) {
   const stages = progress(record);
   const svg = useRef<SVGSVGElement>(null);
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
-  const stale = record.health === "stale";
-  const moving = record.health === "running" && !reduced;
+  const stale = record.condition === "stale";
+  const moving = runDriven(record) && !reduced;
   const waiting = record.waiting && record.waiting.reason !== "stale" ? record.waiting.reason : null;
   const arms = armSlots(stages.length).map((slot) => {
     const stage = slot.stage === null ? null : (stages[slot.stage] ?? null);
@@ -82,7 +82,7 @@ export function RunMap({ record }: Props) {
     if (stage.loopTo === null || !target) {
       return [];
     }
-    const taken = (record.verdicts ?? []).some((v) => v.step === stage.step && v.verdict !== "APPROVE");
+    const taken = record.verdicts.some((v) => v.step === stage.step && v.verdict !== "APPROVE");
     return [{ from: stationAt(stage), to: stationAt(target), step: stage.step, loopTo: stage.loopTo, taken }];
   }).sort((a, b) => a.from.y - b.from.y);
   const loopFloor = Math.max(...loops.flatMap((loop) => [loop.from.y, loop.to.y])) + 62 + 40;
@@ -359,7 +359,7 @@ function Station({ stage, record, texts: { holder, harness, reason }, waiting, a
 }) {
   const radius = 27;
   const rounds = stage.kind === "step" ? new Set(stage.turns.map((turn) => turn.round)).size : 0;
-  const last = (record.verdicts ?? []).filter((v) => v.step === stage.step && stage.kind === "step").at(-1);
+  const last = record.verdicts.filter((v) => v.step === stage.step && stage.kind === "step").at(-1);
   const verdict = last?.verdict;
   const atRun = stage.state === "current" || stage.state === "failed";
   const drawn = last && (!atRun || last.round === record.round) ? last.verdict : undefined;
@@ -447,10 +447,10 @@ function turnStep(turn: Turn): string {
   return turn.quality_round ? `${turn.step} q${turn.quality_round}` : turn.step;
 }
 
-/** Whether something drives the run, so that a turn with no end is under way; in a stale run, or one nothing drives,
- * such a turn was cut short. */
+/** Whether something drives the run, so that a turn with no end is under way; in a stale run, a closed one or one
+ * nothing drives, such a turn was cut short. */
 function runDriven(record: RunRecord): boolean {
-  return record.health === "running" && !record.error;
+  return record.condition === "running";
 }
 
 /** nowLine of record, counted to the clock. The rest of the map changes only with the record, so the clock's tick
@@ -474,7 +474,7 @@ function nowLine(record: RunRecord, now: number): string {
     return record.phase;
   }
   if (!runDriven(record)) {
-    return `${turnStep(running)} · ${turnHolder(running)} · ${record.health ?? "stopped"}`;
+    return `${turnStep(running)} · ${turnHolder(running)} · ${record.condition === "stale" ? "stale" : "stopped"}`;
   }
   const age = (since: string | null) => formatAge(Math.max(0, Math.round((now - (since ? Date.parse(since) : now)) / 1000)));
   const doing = running.human_paced ? "waiting on you" : "running";

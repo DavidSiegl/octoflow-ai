@@ -205,9 +205,10 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   const [draft, setDraft] = useState<Draft | null>(null);
   // The step whose fields show, by index into draft.steps.
   const [current, setCurrent] = useState(0);
-  // The server's last check, with the key (checkKey) of the draft it checked; failed when the check was rejected, by
-  // an error status of any kind or no answer at all, its problem then saying why, which Check again may get past.
-  const [check, setCheck] = useState<(WorkflowCheck & { key: string; failed: boolean }) | null>(null);
+  // The server's last check, with the key (checkKey) of the draft it checked and the count of Check again presses
+  // (rechecks) when it was asked; failed when the check was rejected, by an error status of any kind or no answer at
+  // all, its problem then saying why, which Check again may get past.
+  const [check, setCheck] = useState<(WorkflowCheck & { key: string; failed: boolean; rechecks: number }) | null>(null);
   // How many times Check again was pressed: the check runs anew on each, for a draft that did not change.
   const [rechecks, setRechecks] = useState(0);
   const [asking, setAsking] = useState<Asking>(null);
@@ -250,9 +251,10 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
     let live = true;
     const timer = setTimeout(() => {
       api.checkWorkflow(draft.name, definition).then(
-        (found) => live && setCheck({ ...found, key: checkKey, failed: false }),
+        (found) => live && setCheck({ ...found, key: checkKey, failed: false, rechecks }),
         (error: Error) =>
-          live && setCheck({ problem: `could not check the workflow: ${error.message}`, placeholders: [], key: checkKey, failed: true }),
+          live &&
+          setCheck({ problem: `could not check the workflow: ${error.message}`, placeholders: [], key: checkKey, failed: true, rechecks }),
       );
     }, CHECK_DELAY_MS);
     return () => {
@@ -271,10 +273,12 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   useUnsaved(unsavedDraft && `the changes to ${unsavedDraft.name || "the new workflow"}`);
 
   if (unloaded !== null || !opened || !draft || !definition) {
+    // Titled as it will be once read where that is known: a copy loads unnamed, so as "New workflow". Whether an edit
+    // opens a built-in workflow is known only once read (TODO.md, "The workflow editor's title changes as it loads a
+    // built-in workflow").
     return (
       <Dialog
-        label="workflow"
-        title={"edit" in opening ? opening.edit : `Copy of ${opening.copy}`}
+        title={"edit" in opening ? opening.edit : "New workflow"}
         className="workflow-editor"
         onEscape={onClose}
       >
@@ -289,7 +293,11 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   }
 
   const readOnly = opened.builtIn;
-  const checked = check?.key === checkKey ? check : null;
+  // The last check of the draft shown if it failed, else null: Check again shows while it is set.
+  const failedCheck = check?.key === checkKey && check.failed ? check : null;
+  // Whether Check again was pressed since failedCheck was asked: its own check has not answered yet.
+  const rechecking = failedCheck !== null && failedCheck.rechecks !== rechecks;
+  const checked = check?.key === checkKey && !rechecking ? check : null;
   const problem = localProblem ?? checked?.problem ?? null;
   const canSave = !readOnly && !saving && localProblem === null && checked !== null && checked.problem === null;
 
@@ -354,12 +362,10 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
     setOpened({ ...opened, file: null, initial: null });
     setFailure(null);
   };
-  const checkAgain = () => {
-    setCheck(null);
-    setRechecks((n) => n + 1);
-  };
-  const checkAgainButton = !readOnly && checked?.failed && (
-    <button type="button" onClick={checkAgain}>
+  // Mounted from a failed check until the next answer, so that the focus stays on it while the check it started runs;
+  // aria-disabled rather than disabled then, as a web view may move the focus off a button that becomes disabled.
+  const checkAgainButton = !readOnly && failedCheck !== null && (
+    <button type="button" aria-disabled={rechecking || undefined} onClick={() => rechecking || setRechecks((n) => n + 1)}>
       Check again
     </button>
   );
@@ -370,7 +376,6 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   return (
     <>
       <Dialog
-        label="workflow"
         title={readOnly ? `${draft.name} (built in, read-only)` : draft.name || "New workflow"}
         className="workflow-editor"
         onEscape={saving ? undefined : close}
@@ -569,11 +574,18 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
          * status region is read as its content changes, not as it is inserted holding it. */}
         {!readOnly && (
           <div className={problem !== null ? "problem" : undefined} role="status">
-            {problem !== null && (
+            {problem !== null ? (
               <>
                 <pre>{problem}</pre>
                 {checkAgainButton}
               </>
+            ) : (
+              rechecking && (
+                <>
+                  <p className="loading">Checking again…</p>
+                  {checkAgainButton}
+                </>
+              )
             )}
           </div>
         )}
@@ -610,7 +622,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
         </footer>
       </Dialog>
       {asking === "hand-written" && opened.file && (
-        <Dialog label="rewrite hand-written file" title="Rewrite a hand-written file?" className="confirm" onEscape={() => setAsking(null)}>
+        <Dialog title="Rewrite a hand-written file?" className="confirm" onEscape={() => setAsking(null)}>
           <p>
             {opened.file.path} was written by hand; saving rewrites it without its comments, and its <code>use</code> lines
             become the steps they name, with the built-in prompts&apos; text.
@@ -626,7 +638,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
         </Dialog>
       )}
       {asking === "close" && (
-        <Dialog label="unsaved changes" title="Unsaved changes" className="confirm" onEscape={() => setAsking(null)}>
+        <Dialog title="Unsaved changes" className="confirm" onEscape={() => setAsking(null)}>
           <p>{draft.name || "The new workflow"} has changes that are not saved.</p>
           {!canSave && (
             <div className="problem">
@@ -655,7 +667,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
         </Dialog>
       )}
       {asking === "reload" && opened.file && (
-        <Dialog label="reload workflow" title="Reload the workflow?" className="confirm" onEscape={() => setAsking(null)}>
+        <Dialog title="Reload the workflow?" className="confirm" onEscape={() => setAsking(null)}>
           <p>Reading {opened.file.path} again discards the changes made here.</p>
           <footer>
             <button type="button" onClick={() => setAsking(null)} autoFocus>

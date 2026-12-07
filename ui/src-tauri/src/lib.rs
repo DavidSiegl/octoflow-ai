@@ -3,6 +3,8 @@
 //! opens its window and starts itself, as `serve`, as its sidecar, which it stops when it exits and which ends with it
 //! however it ends. The webview talks to the sidecar's server over HTTP; the shell hands it the server's address and
 //! token, through the `server` command, and opens links outside the app, through `open_outside`.
+//!
+//! The app is built for Linux and macOS only; no Windows build exists or is meant to (the user's ruling, 2026-12-03).
 
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader};
@@ -106,9 +108,10 @@ impl Bundle {
     }
 }
 
-/// How this process was started, as far as an AppImage goes, read once from its environment (`Launch::of`). The three
+/// How this process was started, as far as an AppImage goes, read once from its environment (`Launch::of`). The four
 /// things an AppImage changes follow from it: the user's shell (`UserShell::of`), the program `serve` starts its runs
-/// by (`Launch::run_program`), and the runtime whose death stops the CLI (`Launch::runtime`).
+/// by (`Launch::run_program`), the runtime whose death stops the CLI (`Launch::runtime`), and the GTK theme the window
+/// draws in (`Launch::window_gtk_theme`).
 #[derive(Debug, PartialEq)]
 enum Launch {
     /// No AppImage's start-up: no `$APPIMAGE`, and no bundle that holds the program and its `AppRun`. As for the .deb,
@@ -134,12 +137,19 @@ enum Launch {
     /// the bundle's `AppRun` there. Its runs start by serve's own program, whose files stay readable.
     ExtractedByHand { bundle: Bundle },
     /// The runtime extracted it at start-up (`APPIMAGE_EXTRACT_AND_RUN`, as on a machine without FUSE) and stays the
-    /// program's parent, passing on no signal: `$APPIMAGE` set, not `Mounted`. Its CLI stops with the runtime
-    /// (`runtime`); its runs start by serve's own program. Also an `$APPIMAGE` and `$APPDIR` another AppImage passed
-    /// on to a program outside its bundle, as on a FUSE home (sshfs, gocryptfs), whose runs must not start by that
-    /// other program, and whose shell drops that bundle's entries as the user's shell would not have had them.
+    /// program's parent, passing on no signal: `$APPIMAGE` set, and the program in the bundle, which is no FUSE
+    /// mount's root. Its CLI stops with the runtime (`runtime`); its runs start by serve's own program.
     ExtractedAtStart {
         /// `$APPIMAGE`, as for `Mounted`.
+        appimage: OsString,
+        bundle: Bundle,
+    },
+    /// An `$APPIMAGE` and `$APPDIR` that another AppImage passed on to a program outside its bundle, as the .deb's or
+    /// one on a FUSE home (sshfs, gocryptfs), or to a program that cannot be told. As ExtractedAtStart, but no
+    /// start-up of this program's own ran: its runs must not start by that other program, its shell drops that
+    /// bundle's entries as the user's shell would not have had them, and its GTK theme is the environment's.
+    Leaked {
+        /// `$APPIMAGE`, as for `Mounted`: the other AppImage's.
         appimage: OsString,
         bundle: Bundle,
     },
@@ -167,7 +177,8 @@ impl Launch {
         let in_bundle = exe.is_some_and(|exe| bundle.contains(exe));
         match appimage {
             Some(appimage) if in_bundle && mount_root(bundle.dir()) => Launch::Mounted { appimage, bundle },
-            Some(appimage) => Launch::ExtractedAtStart { appimage, bundle },
+            Some(appimage) if in_bundle => Launch::ExtractedAtStart { appimage, bundle },
+            Some(appimage) => Launch::Leaked { appimage, bundle },
             None if in_bundle && appdir_marker(bundle.dir()) => Launch::ExtractedByHand { bundle },
             None => Launch::Plain,
         }
@@ -179,7 +190,8 @@ impl Launch {
             Launch::Plain | Launch::Unbundled { .. } => None,
             Launch::Mounted { bundle, .. }
             | Launch::ExtractedByHand { bundle }
-            | Launch::ExtractedAtStart { bundle, .. } => Some(bundle),
+            | Launch::ExtractedAtStart { bundle, .. }
+            | Launch::Leaked { bundle, .. } => Some(bundle),
         }
     }
 
@@ -204,10 +216,40 @@ impl Launch {
         match self {
             Launch::Mounted { appimage, .. }
             | Launch::ExtractedAtStart { appimage, .. }
+            | Launch::Leaked { appimage, .. }
             | Launch::Unbundled { appimage } => Some(Path::new(appimage)),
             Launch::Plain | Launch::ExtractedByHand { .. } => None,
         }
     }
+
+    /// The GTK theme the window starts in, in place of hook_theme, the `GTK_THEME` the AppImage's GTK hook set, which
+    /// the window's process must then unset (`replace_appimage_gtk_theme`): Adwaita, dark when hook_theme is
+    /// `Adwaita:dark`, under a launch whose program is in the bundle whose start-up ran the hook (Mounted,
+    /// ExtractedAtStart, ExtractedByHand), when the user chose no theme, chosen being their `APPIMAGE_GTK_THEME` (None
+    /// or empty for none). None otherwise, where the environment's theme stands: the user's choice, which the hook
+    /// made `GTK_THEME`, or no hook of this program's ran.
+    #[cfg(any(test, target_os = "linux"))]
+    fn window_gtk_theme(&self, hook_theme: Option<&OsStr>, chosen: Option<&OsStr>) -> Option<GtkTheme> {
+        let hook_ran =
+            matches!(self, Launch::Mounted { .. } | Launch::ExtractedAtStart { .. } | Launch::ExtractedByHand { .. });
+        let chose = chosen.is_some_and(|theme| !theme.is_empty());
+        (hook_ran && !chose).then(|| GtkTheme { name: "Adwaita", dark: hook_theme == Some(OsStr::new("Adwaita:dark")) })
+    }
+}
+
+/// The theme an AppImage's window starts GTK in (`Launch::window_gtk_theme`). GTK 3 ignores the theme the window is
+/// given, `gtk-application-prefer-dark-theme`, while `GTK_THEME` is set, so the AppImage's GTK hook's is replaced by
+/// this. The bundle's GTK draws no theme but its own Adwaita ("Custom themes are broken", says linuxdeploy-plugin-gtk's
+/// hook).
+#[cfg(any(test, target_os = "linux"))]
+#[derive(Debug, PartialEq)]
+struct GtkTheme {
+    /// `gtk-theme-name`.
+    name: &'static str,
+    /// `gtk-application-prefer-dark-theme` at start: the system's scheme as the hook read it, from the settings portal
+    /// or else gsettings, which holds until tao reads the portal's when it opens the window, or the window is given a
+    /// theme (`draw_theme`); tao asks the portal only, so without one this keeps a dark system dark.
+    dark: bool,
 }
 
 impl UserShell {
@@ -457,10 +499,14 @@ struct Connection {
 /// configuration and binds a port, but the user's directory it enters may be on a slow network mount.
 const SIDECAR_START: Duration = Duration::from_secs(15);
 
-/// How long `Sidecar::stop` gives the sidecar to stop after SIGTERM before it kills it: SIGTERM has serve ask the
-/// commands it runs to stop, an ACP adapter's install among them, which a kill would not. serve exits without waiting
-/// for them to have stopped, so one slow to stop can still outlive it (todo/145, #844).
+/// How long `Sidecar::stop` gives the sidecar to stop after SIGTERM before it kills it: SIGTERM has serve stop the
+/// commands it runs, an ACP adapter's install among them, and wait for them to be gone, which a kill would not. Above
+/// serve's own wait for them (STOP_COMMANDS_WAIT), so that the app never kills serve while it waits.
 const SIDECAR_STOP: Duration = Duration::from_secs(2);
+const _: () = assert!(
+    octoflow_engine::serve::STOP_COMMANDS_WAIT.as_millis() < SIDECAR_STOP.as_millis(),
+    "serve's wait for its commands must end before the app kills serve"
+);
 
 /// The sidecar: its process while it runs, and how to reach it, or why it could not be started.
 struct Sidecar {
@@ -491,7 +537,7 @@ impl Sidecar {
     /// and directory, and takes the user's shell itself, as the CLI does (`Cli::enter`). A sidecar that cannot be
     /// started, or prints no such line in time, keeps the reason as its connection.
     fn start(program: &Path, origin: &str, project: Option<String>) -> Sidecar {
-        match spawn(program, origin, SIDECAR_START) {
+        match spawn(program, origin, SIDECAR_START, std::io::stderr()) {
             Ok((child, served)) => {
                 let version = octoflow_engine::VERSION;
                 let connection = Connection { url: served.url, token: served.token, project, version };
@@ -501,7 +547,7 @@ impl Sidecar {
         }
     }
 
-    /// Stop the sidecar and wait for it: SIGTERM, so that serve asks the commands it runs to stop (SIDECAR_STOP), then
+    /// Stop the sidecar and wait for it: SIGTERM, which serve stops by (SIDECAR_STOP says what that buys), then
     /// SIGKILL when it is still running SIDECAR_STOP later; nothing when it is not running. Says on the app's standard
     /// error when it had to kill it.
     fn stop(&self) {
@@ -530,11 +576,18 @@ impl Sidecar {
 /// The started sidecar, program's `serve` answering origin, and its first line, read within answer_within; Err with
 /// why, the sidecar killed: it cannot be started; it prints no line within answer_within, which says so, the sidecar
 /// left to be reaped in the background as it may not die at once (a process waiting on a hung network mount); or that
-/// line is not `serve`'s, with what the sidecar wrote to its standard error, as `serve` and the CLI say why they refuse
-/// (`Cli::run`), else what it printed instead. A started sidecar's standard error goes on to the app's, and its
-/// standard input is a pipe nothing writes to, which ends when its Child is dropped or the app's process ends, however
-/// it ends: serve, given --until-stdin-closes, then stops (`stop_when_stdin_closes` in the engine's serve.rs).
-fn spawn(program: &Path, origin: &str, answer_within: Duration) -> Result<(Child, Served), String> {
+/// line is not `serve`'s, with what the sidecar wrote to its standard error (`SidecarStderr::said`), as `serve` and the
+/// CLI say why they refuse (`Cli::run`), else what it printed instead. The standard error of a sidecar that started,
+/// or did not answer in time, goes on to stderr_to, the app's, what it wrote before then included (`SidecarStderr`);
+/// spawn never waits for stderr_to to take it. A started sidecar's standard input is a pipe nothing writes to, which
+/// ends when its Child is dropped or the app's process ends, however it ends: serve, given --until-stdin-closes, then
+/// stops (`stop_when_stdin_closes` in the engine's serve.rs).
+fn spawn(
+    program: &Path,
+    origin: &str,
+    answer_within: Duration,
+    stderr_to: impl std::io::Write + Send + 'static,
+) -> Result<(Child, Served), String> {
     let mut child = Command::new(program)
         .args(["serve", "--until-stdin-closes", "--origin", origin])
         .stdin(Stdio::piped())
@@ -542,6 +595,7 @@ fn spawn(program: &Path, origin: &str, answer_within: Duration) -> Result<(Child
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+    let stderr = child.stderr.take().map(|stderr| SidecarStderr::read(stderr, stderr_to));
     let read = match child.stdout.take() {
         Some(stdout) => {
             // On a thread of its own, which a sidecar that never prints leaves blocked until the sidecar dies.
@@ -559,6 +613,10 @@ fn spawn(program: &Path, origin: &str, answer_within: Duration) -> Result<(Child
                     // lost to no one.
                     let _ = child.kill();
                     std::thread::spawn(move || child.wait());
+                    // What it said before it hung goes to the app's log; the reason names the hang.
+                    if let Some(stderr) = stderr {
+                        stderr.pass_on();
+                    }
                     return Err(format!("{} serve did not answer within {answer_within:?}", program.display()));
                 }
                 // Only a reader that panicked sends nothing.
@@ -571,27 +629,105 @@ fn spawn(program: &Path, origin: &str, answer_within: Duration) -> Result<(Child
         serde_json::from_str::<Served>(&line)
             .map_err(|e| format!("{} serve printed {:?}, not its address: {e}", program.display(), line.trim()))
     });
-    let stderr = child.stderr.take();
     match served {
         Ok(served) => {
-            // The forwarder ends when the sidecar does; what it fails to copy is lost to no one but the log.
-            if let Some(mut stderr) = stderr {
-                std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::stderr()));
+            if let Some(stderr) = stderr {
+                stderr.pass_on();
             }
             Ok((child, served))
         }
         Err(printed) => {
             let _ = child.kill();
             let _ = child.wait();
-            let mut said = String::new();
-            if let Some(mut stderr) = stderr {
-                // Read after the kill, so that it ends: a sidecar that started no process of its own holds the pipe
-                // alone. A failed read leaves what was read.
-                let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
-            }
-            let said = said.trim();
-            Err(if said.is_empty() { printed } else { said.to_string() })
+            let said = stderr.map(SidecarStderr::said).unwrap_or_default();
+            Err(if said.is_empty() { printed } else { said })
         }
+    }
+}
+
+/// How much of what a sidecar writes to its standard error before its first line `SidecarStderr` keeps for the reason
+/// it did not start, in bytes: the last ones, as much as a Linux pipe held when nothing read it until then.
+const KEPT_STDERR: usize = 64 * 1024;
+
+/// A sidecar's standard error, read from its start on a thread of its own, so that a sidecar writing more than its pipe
+/// holds before its first line is never blocked by it. Until it is passed on, the last KEPT_STDERR bytes read are kept
+/// for the reason the sidecar did not start, and what overflows them goes on at once; once passed on, all of it goes
+/// on as it is read. What reaches the destination is in the order the sidecar wrote it, written on a thread of its own
+/// too, so that neither the sidecar nor whoever passes it on waits for a destination that takes nothing (a pipe nobody
+/// reads, a terminal paused with Ctrl-S): what it has not taken yet waits in memory.
+struct SidecarStderr {
+    /// What is kept for the reason, at most KEPT_STDERR bytes, oldest first; None once passed on. The reader and
+    /// whoever passes it on send to `to` only while holding it, so what they send goes in the order it was read.
+    kept: std::sync::Arc<Mutex<Option<std::collections::VecDeque<u8>>>>,
+    /// The bytes for the destination, written in the order sent.
+    to: std::sync::mpsc::Sender<Vec<u8>>,
+    reader: std::thread::JoinHandle<()>,
+}
+
+impl SidecarStderr {
+    /// Start reading the sidecar's standard error, from, keeping what it reads or passing it on to to (SidecarStderr),
+    /// until from ends or fails to read, which leaves the rest unread. Bytes to fails to take are dropped: they are
+    /// lost to no one but the log.
+    fn read(
+        mut from: impl std::io::Read + Send + 'static,
+        mut to: impl std::io::Write + Send + 'static,
+    ) -> SidecarStderr {
+        let (sender, written) = std::sync::mpsc::channel::<Vec<u8>>();
+        // Ends once the reader and the SidecarStderr have both let go of their senders.
+        std::thread::spawn(move || {
+            for bytes in written {
+                let _ = to.write_all(&bytes);
+            }
+        });
+        let kept = std::sync::Arc::new(Mutex::new(Some(std::collections::VecDeque::new())));
+        let (reading, sending) = (std::sync::Arc::clone(&kept), sender.clone());
+        let reader = std::thread::spawn(move || {
+            let mut buf = [0; 8192];
+            loop {
+                let n = match from.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                let mut kept = reading.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                // A send fails only when the writer panicked, which leaves nothing to write to.
+                let _ = match kept.as_mut() {
+                    Some(kept) => {
+                        kept.extend(&buf[..n]);
+                        let over = kept.len().saturating_sub(KEPT_STDERR);
+                        if over == 0 {
+                            continue;
+                        }
+                        sending.send(kept.drain(..over).collect())
+                    }
+                    None => sending.send(buf[..n].to_vec()),
+                };
+            }
+        });
+        SidecarStderr { kept, to: sender, reader }
+    }
+
+    /// What was kept goes on to the destination, and all the rest as it is read, until the sidecar's standard error
+    /// ends. Returns at once, whether or not the destination has taken it.
+    fn pass_on(self) {
+        let mut kept = self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(kept) = kept.take().filter(|kept| !kept.is_empty()) {
+            let _ = self.to.send(kept.into());
+        }
+    }
+
+    /// What was kept, as text with surrounding whitespace trimmed, once the sidecar's standard error has ended; empty
+    /// when it wrote nothing to it. Call it after the sidecar is gone: it waits for every process holding its standard
+    /// error to have closed it, which a sidecar that started no process of its own holds alone.
+    fn said(self) -> String {
+        // A reader that panicked leaves what it had kept.
+        let _ = self.reader.join();
+        let kept =
+            Vec::from(self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take().unwrap_or_default());
+        // What was kept may start inside a character whose first bytes went on: up to three UTF-8 continuation bytes.
+        let cut = kept.iter().take(3).take_while(|b| **b & 0xC0 == 0x80).count();
+        String::from_utf8_lossy(&kept[cut..]).trim().to_string()
     }
 }
 
@@ -688,9 +824,23 @@ impl Outside {
 /// libraries. Errors, as a line for the window to show: Outside::target's, among them that a license file's directory,
 /// the app's resources, cannot be told; or run_opener's.
 #[tauri::command(async)]
-fn open_outside(app: tauri::AppHandle, target: Outside) -> Result<(), String> {
+fn open_outside<R: tauri::Runtime>(app: tauri::AppHandle<R>, target: Outside) -> Result<(), String> {
     let resources = || app.path().resource_dir().map_err(|e| format!("cannot tell where the app's resources are: {e}"));
     run_opener(Path::new(OPENER), &target.target(resources)?, &UserShell::current())
+}
+
+/// Draw window in theme, `light` or `dark`, or in the system's for null: its title bar, which the page's styles cannot
+/// reach, and on macOS and Windows also what the web view takes as the system's (`prefers-color-scheme`), as the
+/// theme is the app's appearance there. On Linux null changes nothing: tao takes no theme as light there, not as the
+/// system's (tao 0.37.2, platform_impl/linux/event_loop.rs, `set_gtk_application_prefer_dark_theme`), so a window
+/// returned to the system's keeps the last theme it was given until the next start, where it begins in the system's
+/// (TODO.md). Errors, as a line for the window to show: the window refused the theme.
+#[tauri::command]
+fn draw_theme<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, theme: Option<tauri::Theme>) -> Result<(), String> {
+    if theme.is_none() && cfg!(target_os = "linux") {
+        return Ok(());
+    }
+    window.set_theme(theme).map_err(|e| format!("cannot draw the window in the theme: {e}"))
 }
 
 /// The program that opens a URL or a file with the system's default handler.
@@ -730,14 +880,51 @@ fn run_opener(opener: &Path, target: &OsStr, shell: &UserShell) -> Result<(), St
     Ok(())
 }
 
-/// Run the app until its window closes, then stop the sidecar. The window never navigates to another origin than the
-/// app's (`in_app`), whatever link the page follows; a page of the app's own origin is let through.
-pub fn run() {
-    let stay_in_app = tauri::plugin::Builder::<tauri::Wry>::new("stay-in-app")
+/// Under an AppImage whose GTK hook chose the window's theme, unset the hook's `GTK_THEME` and start GTK drawing in
+/// the theme `Launch::window_gtk_theme` names, so the theme the window is given (`draw_theme`) reaches its title bar;
+/// elsewhere, nothing. mount_root tells whether a directory is a FUSE mount's root (`fuse_mount_root`). Call it on the
+/// main thread before anything else starts GTK or a thread. Says on standard error what it cannot do, and runs on: GTK
+/// cannot start, which the window then fails on too, or has no settings.
+#[cfg(target_os = "linux")]
+fn replace_appimage_gtk_theme(mount_root: impl Fn(&Path) -> bool) {
+    use gtk::prelude::GtkSettingsExt;
+    let launch = Launch::current(std::env::current_exe().ok().as_deref(), mount_root);
+    let hook_theme = std::env::var_os("GTK_THEME");
+    let chosen = std::env::var_os("APPIMAGE_GTK_THEME");
+    let Some(theme) = launch.window_gtk_theme(hook_theme.as_deref(), chosen.as_deref()) else {
+        return;
+    };
+    std::env::remove_var("GTK_THEME");
+    // Started here, GTK's settings exist before tao's event loop starts it again, which then does nothing
+    // (gtk::init). Set by the app, the theme's name outranks the desktop's, which the bundle cannot draw.
+    if let Err(e) = gtk::init() {
+        eprintln!("octoflow: cannot start GTK to draw the window in {}: {e}", theme.name);
+        return;
+    }
+    match gtk::Settings::default() {
+        Some(settings) => {
+            settings.set_gtk_theme_name(Some(theme.name));
+            settings.set_gtk_application_prefer_dark_theme(theme.dark);
+        }
+        None => eprintln!("octoflow: GTK has no settings to draw the window in {}", theme.name),
+    }
+}
+
+/// The navigation guard: it lets a webview navigate only to its app's own pages (`in_app`), at the origin the app's
+/// configuration gives it (`webview_origin`), and refuses every other origin, whatever link the page follows.
+fn stay_in_app<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::<R>::new("stay-in-app")
         .on_navigation(|webview, url| in_app(url, &webview_origin(webview.config())))
-        .build();
-    tauri::Builder::default()
-        .plugin(stay_in_app)
+        .build()
+}
+
+/// The app on builder's runtime, built and not yet run: under the capability of capabilities/default.json, kept to
+/// the app's origin (`stay_in_app`), with the plugins and commands its page calls. Only once it runs does it open the
+/// window tauri.conf.json describes and start the sidecar (`Sidecar::of_app`). builder is `tauri::Builder::default()`
+/// for the app itself, and Tauri's mock runtime's for the tests. Errors as `tauri::Builder::build` does.
+fn app<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Result<tauri::App<R>> {
+    builder
+        .plugin(stay_in_app())
         // Its init script also makes window.alert and window.confirm calls of its message command, which the
         // capability does not grant, and confirm a Promise: ui/eslint.config.js refuses them (no-alert).
         .plugin(tauri_plugin_dialog::init())
@@ -747,14 +934,24 @@ pub fn run() {
             app.manage(Sidecar::of_app(&webview_origin(app.config())));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![server, open_outside])
+        .invoke_handler(tauri::generate_handler![server, open_outside, draw_theme])
         .build(tauri::generate_context!())
-        .expect("error while building the app")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
-                app.state::<Sidecar>().stop();
-            }
-        });
+}
+
+/// What the app does at each event of its run: at its exit, stop the sidecar app manages (`Sidecar::stop`), which
+/// must be managed by then; at any other, nothing.
+fn stop_sidecar_at_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: RunEvent) {
+    if let RunEvent::Exit = event {
+        app.state::<Sidecar>().stop();
+    }
+}
+
+/// Run the app until its window closes, then stop the sidecar. Call it on the main thread before any other thread
+/// starts: under an AppImage it changes the process's environment (`replace_appimage_gtk_theme`).
+pub fn run() {
+    #[cfg(target_os = "linux")]
+    replace_appimage_gtk_theme(fuse_mount_root);
+    app(tauri::Builder::default()).expect("error while building the app").run(stop_sidecar_at_exit);
 }
 
 #[cfg(test)]

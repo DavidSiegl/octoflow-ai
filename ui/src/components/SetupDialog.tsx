@@ -162,7 +162,7 @@ export function SetupDialog({ api, project, onClose }: Props) {
   };
   const busy = (a: AdapterInstall) => a.installing || starting.includes(a.agent);
   return (
-    <Dialog label="setup" title="Setup" project={project} className="setup" onEscape={marking ? undefined : close}>
+    <Dialog title="Setup" project={project} className="setup" onEscape={marking ? undefined : close}>
       {outcome === null && <p className="loading">Checking…</p>}
       {outcome && "error" in outcome && <Failure>{outcome.error}</Failure>}
       {outcome &&
@@ -284,7 +284,7 @@ function AdapterInstallation({ adapter, busy }: { adapter: AdapterInstall; busy:
     <section aria-label={`${adapter.agent}'s ACP adapter`}>
       <h3>{adapter.agent}'s ACP adapter</h3>
       {busy && <p className="loading">Installing…</p>}
-      {failed && <p className="problem">{adapter.error}</p>}
+      {failed && <Failure>{adapter.error}</Failure>}
       {left && <p>Installed, but not everything else in its installs' directory could be removed: {adapter.warning}</p>}
     </section>
   );

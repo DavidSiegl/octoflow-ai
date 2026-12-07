@@ -12,13 +12,31 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 const RUN = "20261024-140000-c0ffee";
 const OTHER = "20261024-150000-0ff1ce";
 
-/** The app on a server whose /stop and /close-choice answer as stop says, in a window the test closes. */
-async function openApp(stop: FakeStop) {
+/** The app on a server whose /stop and /close-choice answer as stop says, in win, a window the test closes. */
+async function openApp<W extends FakeWindow = FakeWindow>(stop: FakeStop, win: W = new FakeWindow() as W) {
   stubServer({}, {}, {}, {}, {}, {}, {}, {}, stop);
-  const win = new FakeWindow();
   render(<App connect={() => Promise.resolve(CONNECTION)} appWindow={win} />);
   await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
   return win;
+}
+
+/** A FakeWindow whose destroy does not close it until release is called; `destroys` counts the calls to destroy. */
+class HeldWindow extends FakeWindow {
+  destroys = 0;
+  release = () => {};
+  private held = new Promise<void>((resolve) => (this.release = resolve));
+
+  override destroy(): Promise<void> {
+    this.destroys++;
+    return this.held.then(() => super.destroy());
+  }
+}
+
+/** Advance the fake timers by CLOSE_CHECK_WAIT, so that a stop under way offers Close anyway. */
+async function waitOutStop() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(CLOSE_CHECK_WAIT);
+  });
 }
 
 /** Ask win to close, and settle what the app does about it. */
@@ -32,7 +50,7 @@ describe("closing the app", () => {
     const win = await openApp(stop);
     await close(win);
     expect(win.destroyed).toBe(true);
-    expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Close the app?" })).not.toBeInTheDocument();
     expect(stop.stops).toBeUndefined();
   });
 
@@ -41,7 +59,7 @@ describe("closing the app", () => {
     const win = await openApp(stop);
     await close(win);
     expect(win.destroyed).toBe(false);
-    const dialog = screen.getByRole("dialog", { name: "close the app" });
+    const dialog = screen.getByRole("dialog", { name: "Close the app?" });
     expect(dialog).toHaveTextContent(`2 runs are running: ${RUN}, ${OTHER}.`);
     const keep = within(dialog).getByRole("button", { name: "Keep running" });
     expect(keep).toHaveFocus();
@@ -57,10 +75,10 @@ describe("closing the app", () => {
     await close(win);
     fireEvent.click(screen.getByRole("checkbox", { name: "Don't ask again" }));
     fireEvent.click(screen.getByRole("button", { name: "Stay open" }));
-    expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Close the app?" })).not.toBeInTheDocument();
     await close(win);
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Close the app?" })).not.toBeInTheDocument();
     expect(win.destroyed).toBe(false);
     expect(stop.stops).toBeUndefined();
     expect(stop.choice).toBeUndefined();
@@ -72,21 +90,21 @@ describe("closing the app", () => {
     fireEvent.click(screen.getByRole("button", { name: "Settings…" }));
     await close(win);
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
-    expect(screen.getByRole("dialog", { name: "settings" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Close the app?" })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "settings" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument());
   });
 
   it("closes the front dialog only, on an Escape held down", async () => {
     const win = await openApp({ running: [{ run: RUN, error: null }] });
     fireEvent.click(screen.getByRole("button", { name: "Settings…" }));
-    await screen.findByRole("dialog", { name: "settings" });
+    await screen.findByRole("dialog", { name: "Settings" });
     await close(win);
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.keyDown(window, { key: "Escape", repeat: true });
-    expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
-    expect(screen.getByRole("dialog", { name: "settings" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Close the app?" })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
   });
 
   it("shows that it is looking for runs running while the server is asked, and waits there on a second close", async () => {
@@ -100,25 +118,26 @@ describe("closing the app", () => {
       first = win.requestClose();
       second = win.requestClose();
     });
-    expect(screen.getByRole("dialog", { name: "closing" })).toHaveTextContent("Looking for runs still running…");
+    expect(screen.getByRole("dialog", { name: "Close the app?" })).toHaveTextContent("Looking for runs still running…");
     await act(() => second);
     expect(win.destroyed).toBe(false);
     answer();
     await act(() => first);
-    expect(screen.queryByRole("dialog", { name: "closing" })).not.toBeInTheDocument();
-    expect(screen.getByRole("dialog", { name: "close the app" })).toBeInTheDocument();
+    const ask = screen.getByRole("dialog", { name: "Close the app?" });
+    expect(ask).not.toHaveTextContent("Looking for runs still running…");
+    expect(ask).toHaveTextContent(`1 run is running: ${RUN}.`);
     expect(win.destroyed).toBe(false);
   });
 
   it("asks before dropping a workflow's unsaved changes, and keeps them on Stay open", async () => {
     const win = await openApp({});
     fireEvent.click(screen.getByRole("button", { name: "Workflows…" }));
-    const list = screen.getByRole("dialog", { name: "workflows" });
+    const list = screen.getByRole("dialog", { name: "Workflows" });
     fireEvent.click(within(await within(list).findByRole("listitem", { name: "workflow tdd" })).getByRole("button", { name: "Edit…" }));
-    const editor = await screen.findByRole("dialog", { name: "workflow" });
+    const editor = await screen.findByRole("dialog", { name: "tdd" });
     fireEvent.change(await within(editor).findByLabelText("Description"), { target: { value: "Changed." } });
     await close(win);
-    const ask = screen.getByRole("dialog", { name: "unsaved work" });
+    const ask = screen.getByRole("dialog", { name: "Close the app?" });
     expect(ask).toHaveTextContent("the changes to tdd");
     const stay = within(ask).getByRole("button", { name: "Stay open" });
     expect(stay).toHaveFocus();
@@ -126,7 +145,7 @@ describe("closing the app", () => {
     expect(win.destroyed).toBe(false);
     expect(within(editor).getByLabelText("Description")).toHaveValue("Changed.");
     await close(win);
-    fireEvent.click(within(screen.getByRole("dialog", { name: "unsaved work" })).getByRole("button", { name: "Discard and close" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Close the app?" })).getByRole("button", { name: "Discard and close" }));
     await waitFor(() => expect(win.destroyed).toBe(true));
   });
 
@@ -134,18 +153,20 @@ describe("closing the app", () => {
     const stop: FakeStop = { running: [{ run: RUN, error: null }] };
     const win = await openApp(stop);
     fireEvent.click(screen.getByRole("button", { name: "New run…" }));
-    const form = await screen.findByRole("dialog", { name: "new run" });
+    const form = await screen.findByRole("dialog", { name: "New run" });
     fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "a task" } });
     await close(win);
-    const ask = screen.getByRole("dialog", { name: "unsaved work" });
+    const ask = screen.getByRole("dialog", { name: "Close the app?" });
     expect(ask).toHaveTextContent("the task typed into New run");
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "unsaved work" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Close the app?" })).not.toBeInTheDocument();
     expect(within(form).getByLabelText("Task")).toHaveValue("a task");
     await close(win);
     fireEvent.click(screen.getByRole("button", { name: "Discard and close" }));
     expect(win.destroyed).toBe(false);
-    fireEvent.click(within(await screen.findByRole("dialog", { name: "close the app" })).getByRole("button", { name: "Keep running" }));
+    // The question about the runs replaces the one about unsaved work, and the one saying it is looking for them.
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Close the app?" })).toHaveTextContent(`1 run is running: ${RUN}.`));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Close the app?" })).getByRole("button", { name: "Keep running" }));
     await waitFor(() => expect(win.destroyed).toBe(true));
   });
 
@@ -154,21 +175,21 @@ describe("closing the app", () => {
     const stop: FakeStop = { running: [{ run: RUN, error: null }], previewHeld: new Promise<void>((resolve) => (answer = resolve)) };
     const win = await openApp(stop);
     fireEvent.click(screen.getByRole("button", { name: "New run…" }));
-    fireEvent.change(within(await screen.findByRole("dialog", { name: "new run" })).getByLabelText("Task"), { target: { value: "a task" } });
+    fireEvent.change(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task"), { target: { value: "a task" } });
     // The server holds its answer about the runs: a close that waited on it would not settle.
     await close(win);
-    expect(screen.getByRole("dialog", { name: "unsaved work" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Close the app?" })).toHaveTextContent("Closing the app drops what is not saved:");
     stop.running = [];
     answer();
     fireEvent.click(screen.getByRole("button", { name: "Discard and close" }));
     await waitFor(() => expect(win.destroyed).toBe(true));
-    expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Keep running" })).not.toBeInTheDocument();
   });
 
   it("does not ask about a task left empty", async () => {
     const win = await openApp({});
     fireEvent.click(screen.getByRole("button", { name: "New run…" }));
-    fireEvent.change(within(await screen.findByRole("dialog", { name: "new run" })).getByLabelText("Task"), { target: { value: "  " } });
+    fireEvent.change(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task"), { target: { value: "  " } });
     await close(win);
     expect(win.destroyed).toBe(true);
   });
@@ -259,7 +280,7 @@ describe("closing the app", () => {
     const stop: FakeStop = { running: [{ run: RUN, error: null }], choice: "stop" };
     const win = await openApp(stop);
     await close(win);
-    expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Close the app?" })).not.toBeInTheDocument();
     await waitFor(() => expect(win.destroyed).toBe(true));
     expect(stop.stops).toBe(1);
   });
@@ -294,7 +315,7 @@ describe("closing the app", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
-      const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
+      const dialog = await screen.findByRole("dialog", { name: "Stopping runs" });
       expect(within(dialog).queryByRole("button", { name: "Close anyway" })).not.toBeInTheDocument();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(CLOSE_CHECK_WAIT);
@@ -321,7 +342,7 @@ describe("closing the app", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
-      await screen.findByRole("dialog", { name: "stopping runs" });
+      await screen.findByRole("dialog", { name: "Stopping runs" });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(CLOSE_CHECK_WAIT);
       });
@@ -330,8 +351,8 @@ describe("closing the app", () => {
     }
     win.destroyError = "the window is gone";
     fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
-    const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
-    await within(dialog).findByText("Could not close the window: the window is gone");
+    const dialog = await screen.findByRole("dialog", { name: "Stopping runs" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
     expect(dialog).toHaveTextContent("Stopping 1 run…");
     expect(within(dialog).queryByRole("button", { name: "Stay open" })).not.toBeInTheDocument();
     win.destroyError = null;
@@ -350,21 +371,26 @@ describe("closing the app", () => {
     expect(await screen.findByText("Stopping 1 run…")).toBeInTheDocument();
     await close(win);
     expect(win.destroyed).toBe(false);
-    expect(screen.queryByRole("dialog", { name: "close the app" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Close the app?" })).not.toBeInTheDocument();
     expect(screen.getByText("Stopping 1 run…")).toBeInTheDocument();
     release();
     await waitFor(() => expect(win.destroyed).toBe(true));
     expect(stop.stops).toBe(1);
   });
 
-  it("shows why the window could not be closed", async () => {
+  it("shows why the window could not be closed, anew each time it fails", async () => {
     const win = await openApp({ running: [{ run: RUN, error: null }] });
     win.destroyError = "the window is gone";
     await close(win);
     fireEvent.click(screen.getByRole("button", { name: "Keep running" }));
-    const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
-    expect(within(dialog).getByText("Could not close the window: the window is gone")).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "Stopping runs" });
+    const first = within(dialog).getByRole("alert");
+    expect(first).toHaveTextContent("Could not close the window: the window is gone");
     expect(within(dialog).getByRole("button", { name: "Stay open" })).toHaveFocus();
+    // The same words again: only a new alert element is said again by a screen reader.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close anyway" }));
+    await waitFor(() => expect(within(dialog).getByRole("alert")).not.toBe(first));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
   });
 
   it("shows why the window could not be closed once every run stopped, and stays open as asked", async () => {
@@ -373,11 +399,11 @@ describe("closing the app", () => {
     win.destroyError = "the window is gone";
     await close(win);
     fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
-    const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
-    await within(dialog).findByText("Could not close the window: the window is gone");
+    const dialog = await screen.findByRole("dialog", { name: "Stopping runs" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
     expect(dialog).not.toHaveTextContent("Stopping 1 run");
     fireEvent.click(within(dialog).getByRole("button", { name: "Stay open" }));
-    expect(screen.queryByRole("dialog", { name: "stopping runs" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Stopping runs" })).not.toBeInTheDocument();
     expect(stop.stops).toBe(1);
   });
 
@@ -392,12 +418,12 @@ describe("closing the app", () => {
     const win = await openApp(stop);
     await close(win);
     fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
-    const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
+    const dialog = await screen.findByRole("dialog", { name: "Stopping runs" });
     await within(dialog).findByText(OTHER);
     expect(dialog).toHaveTextContent("still running a minute after it was told to stop");
     expect(within(dialog).queryByText(RUN)).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Stay open" }));
-    expect(screen.queryByRole("dialog", { name: "stopping runs" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Stopping runs" })).not.toBeInTheDocument();
     expect(win.destroyed).toBe(false);
 
     // Asked again, the dialog is back; Close anyway closes.
@@ -406,6 +432,123 @@ describe("closing the app", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Close anyway" }));
     await waitFor(() => expect(win.destroyed).toBe(true));
     expect(stop.stops).toBe(2);
+  });
+
+  it("closes once on Close anyway clicked twice under a run that did not stop, and takes nothing more meanwhile", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], stopped: [{ run: RUN, error: "still running" }] };
+    const win = await openApp(stop, new HeldWindow());
+    await close(win);
+    fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Close anyway" }));
+    // Queried again for each click: the buttons are mounted anew as the destroy starts.
+    fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
+    expect(screen.getByRole("button", { name: "Close anyway" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Stay open" })).toBeDisabled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Stopping runs" })).toBeInTheDocument();
+    expect(win.destroys).toBe(1);
+    await act(async () => win.release());
+    expect(win.destroyed).toBe(true);
+    expect(win.destroys).toBe(1);
+  });
+
+  it("closes once on Close anyway clicked twice while a stop goes unanswered", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], held: new Promise<void>(() => {}) };
+    const win = await openApp(stop, new HeldWindow());
+    await close(win);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+      await screen.findByRole("dialog", { name: "Stopping runs" });
+      await waitOutStop();
+    } finally {
+      vi.useRealTimers();
+    }
+    const closeAnyway = screen.getByRole("button", { name: "Close anyway" });
+    fireEvent.click(closeAnyway);
+    fireEvent.click(closeAnyway);
+    expect(closeAnyway).toBeDisabled();
+    expect(win.destroys).toBe(1);
+    await act(async () => win.release());
+    expect(win.destroyed).toBe(true);
+    expect(win.destroys).toBe(1);
+  });
+
+  it.each(["succeeds", "fails"])("leaves the window to Close anyway's destroy when the stop then %s", async (outcome) => {
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const api = {
+      ...fakeApi({ [HERE.cwd]: [RUN] }).api,
+      stopRuns: () => answered.then(() => [{ run: RUN, error: outcome === "fails" ? "still running" : null }]),
+    } as unknown as Api;
+    const win = new HeldWindow();
+    render(<CloseGuard api={api} projects={[HERE]} appWindow={win} unsaved={new UnsavedWork()} />);
+    await close(win);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+      await screen.findByRole("dialog", { name: "Stopping runs" });
+      await waitOutStop();
+    } finally {
+      vi.useRealTimers();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
+    // The stop answers while the destroy is held. What the answer sets off is promises alone, with no timer or I/O in
+    // this Api, so it has all run by the time a timer of 0 ms fires.
+    await act(async () => {
+      answer();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const dialog = screen.getByRole("dialog", { name: "Stopping runs" });
+    expect(dialog).toHaveTextContent("Stopping 1 run…");
+    expect(within(dialog).queryByRole("listitem")).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Close anyway" })).toBeDisabled();
+    expect(win.destroys).toBe(1);
+    await act(async () => win.release());
+    expect(win.destroyed).toBe(true);
+    expect(win.destroys).toBe(1);
+  });
+
+  it("gives Stay open the focus back when Close anyway's destroy fails", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], stopped: [{ run: RUN, error: "still running" }] };
+    const win = await openApp(stop, new HeldWindow());
+    await close(win);
+    fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+    const closeAnyway = await screen.findByRole("button", { name: "Close anyway" });
+    // A browser moves the focus off Stay open as Close anyway disables it; jsdom leaves it there, and does not blur a
+    // disabled button, so the test moves it off first.
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.click(closeAnyway);
+    win.destroyError = "the window is gone";
+    await act(async () => win.release());
+    const dialog = screen.getByRole("dialog", { name: "Stopping runs" });
+    await within(dialog).findByText("Could not close the window: the window is gone");
+    const stay = within(dialog).getByRole("button", { name: "Stay open" });
+    expect(stay).toBeEnabled();
+    expect(stay).toHaveFocus();
+  });
+
+  it("gives Stay open back with why when Close anyway's destroy does not answer within CLOSE_CHECK_WAIT", async () => {
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], stopped: [{ run: RUN, error: "still running" }] };
+    const win = await openApp(stop, new HeldWindow());
+    await close(win);
+    fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+    const closeAnyway = await screen.findByRole("button", { name: "Close anyway" });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(closeAnyway);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CLOSE_CHECK_WAIT);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    const dialog = screen.getByRole("dialog", { name: "Stopping runs" });
+    expect(dialog).toHaveTextContent(`Could not close the window: no answer within ${CLOSE_CHECK_WAIT} ms`);
+    expect(within(dialog).getByRole("button", { name: "Stay open" })).toBeEnabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stay open" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(win.destroys).toBe(1);
   });
 
   it("shows why the server could not stop the runs", async () => {
@@ -417,7 +560,7 @@ describe("closing the app", () => {
     // The stop, held until now, fails where the dry run before it did not.
     stop.error = "cannot read the runs";
     release();
-    const dialog = await screen.findByRole("dialog", { name: "stopping runs" });
+    const dialog = await screen.findByRole("dialog", { name: "Stopping runs" });
     // Each run it listed, as the server stopped none of them.
     expect(await within(dialog).findByRole("listitem")).toHaveTextContent(`${RUN} could not be stopped: cannot read the runs`);
     expect(win.destroyed).toBe(false);
@@ -429,13 +572,13 @@ describe("the settings", () => {
     const stop: FakeStop = { choice: "stop" };
     await openApp(stop);
     fireEvent.click(await screen.findByRole("button", { name: "Settings…" }));
-    const dialog = screen.getByRole("dialog", { name: "settings" });
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
     await waitFor(() => expect(within(dialog).getByRole("radio", { name: "Stop them" })).toBeChecked());
     fireEvent.click(within(dialog).getByRole("radio", { name: "Ask each time" }));
     await waitFor(() => expect(stop.choice).toBe("ask"));
     expect(within(dialog).getByRole("radio", { name: "Ask each time" })).toBeChecked();
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog", { name: "settings" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
   });
 
   it("keep the saved choice checked when a pick cannot be saved, and take no pick while one is saved", async () => {
@@ -443,7 +586,7 @@ describe("the settings", () => {
     const stop: FakeStop = { choice: "stop", saveError: "disk full", saveHeld: new Promise((resolve) => (release = resolve)) };
     await openApp(stop);
     fireEvent.click(await screen.findByRole("button", { name: "Settings…" }));
-    const dialog = screen.getByRole("dialog", { name: "settings" });
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
     await waitFor(() => expect(within(dialog).getByRole("radio", { name: "Stop them" })).toBeChecked());
 
     fireEvent.click(within(dialog).getByRole("radio", { name: "Ask each time" }));
@@ -461,26 +604,26 @@ describe("the settings", () => {
     const stop: FakeStop = { choice: "stop", saveError: "disk full", saveHeld: new Promise((resolve) => (release = resolve)) };
     await openApp(stop);
     fireEvent.click(await screen.findByRole("button", { name: "Settings…" }));
-    const dialog = screen.getByRole("dialog", { name: "settings" });
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
     await waitFor(() => expect(within(dialog).getByRole("radio", { name: "Stop them" })).toBeChecked());
 
     fireEvent.click(within(dialog).getByRole("radio", { name: "Keep them running" }));
     expect(within(dialog).getByText("Saving…")).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(within(dialog).getByRole("button", { name: "Close" })).toBeDisabled();
-    expect(screen.getByRole("dialog", { name: "settings" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
     await act(async () => release());
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not save the setting: disk full");
     expect(within(dialog).queryByText("Saving…")).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "settings" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
   });
 
   it("show a choice that could not be read", async () => {
     await openApp({ choiceError: "permission denied" });
     fireEvent.click(await screen.findByRole("button", { name: "Settings…" }));
-    const dialog = screen.getByRole("dialog", { name: "settings" });
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
     expect(await within(dialog).findByText("Could not read the setting: permission denied")).toBeInTheDocument();
   });
 });
@@ -522,7 +665,7 @@ describe("closing the app with several projects open", () => {
     const win = new FakeWindow();
     render(<CloseGuard api={api} projects={[HERE, THERE]} appWindow={win} unsaved={new UnsavedWork()} />);
     await close(win);
-    const dialog = screen.getByRole("dialog", { name: "close the app" });
+    const dialog = screen.getByRole("dialog", { name: "Close the app?" });
     expect(dialog).toHaveTextContent("2 runs are running.");
     expect(within(dialog).getByRole("heading", { name: HERE.cwd }).parentElement).toHaveTextContent(RUN);
     expect(within(dialog).getByRole("heading", { name: THERE.cwd }).parentElement).toHaveTextContent(OTHER);
@@ -538,7 +681,7 @@ describe("closing the app with several projects open", () => {
     const unsaved = new UnsavedWork();
     const { rerender } = render(<CloseGuard api={api} projects={[HERE]} appWindow={win} unsaved={unsaved} />);
     await close(win);
-    const dialog = screen.getByRole("dialog", { name: "close the app" });
+    const dialog = screen.getByRole("dialog", { name: "Close the app?" });
     expect(dialog).toHaveTextContent(`1 run is running: ${RUN}.`);
 
     rerender(<CloseGuard api={api} projects={[LATER]} appWindow={win} unsaved={unsaved} />);
@@ -552,7 +695,7 @@ describe("closing the app with several projects open", () => {
     const win = new FakeWindow();
     render(<CloseGuard api={api} projects={[HERE, THERE]} appWindow={win} unsaved={new UnsavedWork()} />);
     await close(win);
-    const dialog = screen.getByRole("dialog", { name: "close the app" });
+    const dialog = screen.getByRole("dialog", { name: "Close the app?" });
     // One project listed: its runs as with one open, without a heading.
     expect(dialog).toHaveTextContent(`1 run is running: ${RUN}.`);
     expect(within(dialog).queryByRole("heading", { level: 3 })).not.toBeInTheDocument();
@@ -574,7 +717,7 @@ describe("closing the app with several projects open", () => {
     } finally {
       vi.useRealTimers();
     }
-    expect(screen.getByRole("dialog", { name: "close the app" })).toHaveTextContent(`1 run is running: ${RUN}.`);
+    expect(screen.getByRole("dialog", { name: "Close the app?" })).toHaveTextContent(`1 run is running: ${RUN}.`);
     expect(win.destroyed).toBe(false);
   });
 });

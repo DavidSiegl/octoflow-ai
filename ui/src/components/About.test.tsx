@@ -19,7 +19,7 @@ async function openAbout() {
   stubServer({}, {});
   render(<App connect={() => Promise.resolve(CONNECTION)} appWindow={new FakeWindow()} />);
   clickBadge(await screen.findByRole("button", { name: "About Octoflow AI" }));
-  return screen.getByRole("dialog", { name: "about" });
+  return screen.getByRole("dialog", { name: "Octoflow AI" });
 }
 
 // Clicks the logo's button the way a webview does: jsdom's click alone does not focus it.
@@ -101,12 +101,12 @@ describe("About", () => {
       this.focus();
     });
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "about" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Octoflow AI" })).not.toBeInTheDocument();
     expect(badge).toHaveFocus();
     expect(focusedInert).toEqual([false]);
     clickBadge(badge);
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog", { name: "about" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Octoflow AI" })).not.toBeInTheDocument();
     expect(badge).toHaveFocus();
   });
 });

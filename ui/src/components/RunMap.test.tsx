@@ -28,9 +28,11 @@ function turn(step: string, round: number, file: string, start: number, end: num
 function record(overrides: Partial<RunRecord> = {}): RunRecord {
   return {
     id: "20261113-130000-fea142", key: "fea142", task: "t", workflow: "default", steps: STEPS, pull_request: true,
-    phase: "build", round: 2, quality_round: null, role: "build", pane: null, health: "running", health_reason: null,
-    heartbeat_age: 3, waiting: null, verdict: null, error: null, closed: null, branch: null, worktree: null, pr: null,
-    verdicts: [{ round: 1, step: "review", verdict: "CHANGES_REQUESTED" }],
+    phase: "build", round: 2, quality_round: null, role: "build", pane: null, agents: [], backend: "herdr",
+    health: "running", health_reason: null, condition: "running", heartbeat_age: 3, waiting: null, asks: [], verdict: null,
+    verdict_words: null, error: null,
+    closed: null, branch: null, worktree: null, pr: null, nothing_to_publish: false, watch: null, watch_words: null,
+    resumable: false, verdicts: [{ round: 1, step: "review", verdict: "CHANGES_REQUESTED" }],
     turns: [
       turn("spec", 0, "spec.md", 3900, 3480, { human_paced: true }),
       turn("build", 1, "build-1.md", 3470, 2010),
@@ -84,7 +86,7 @@ describe("RunMap", () => {
 
   it("shows no earlier round's verdict on a verdict step the run failed at", () => {
     const turns = [...record().turns.slice(0, 4), turn("build", 2, "build-2.md", 1140, 600), turn("review", 2, "review-2.md", 590, 500)];
-    render(<RunMap record={record({ phase: "review", role: "review", health: null, error: "review: agent exited", turns })} />);
+    render(<RunMap record={record({ phase: "review", role: "review", health: null, condition: "failed", error: "review: agent exited", turns })} />);
     const review = stations()[3];
     expect(review).toHaveAttribute("data-state", "failed");
     expect(review && within(review).queryByText("changes")).not.toBeInTheDocument();
@@ -104,7 +106,7 @@ describe("RunMap", () => {
       id, role: id, role_label: id.toUpperCase(), loop_to: null, quality_gated: false,
     }));
     const turns = steps.map((st, i) => turn(st.id, 1, `${st.id}.md`, 900 - i * 100, 850 - i * 100, { model: "claude-opus-4-5-20251101" }));
-    render(<RunMap record={record({ steps, pull_request: false, phase: "done", health: null, turns })} />);
+    render(<RunMap record={record({ steps, pull_request: false, phase: "done", health: null, condition: "finished", turns })} />);
     // d's station has e's beside it, about 106 units away; a's, at the left edge, has 180 units of room.
     const [a, , , d] = stations();
     expect(d?.querySelector(".harness")?.textContent).toMatch(/^claude .*…$/);
@@ -135,13 +137,13 @@ describe("RunMap", () => {
 
   it("names the pull request at publish", () => {
     const pr = { url: "https://github.com/o/r/pull/408", state: "OPEN", error: null };
-    render(<RunMap record={record({ phase: "done", health: null, verdict: "APPROVE", pr })} />);
+    render(<RunMap record={record({ phase: "done", health: null, condition: "finished", verdict: "APPROVE", pr })} />);
     expect(stations().at(-1)).toHaveAccessibleName("publish, #408, done");
     expect(screen.getByText("done · APPROVE · pull request opened")).toBeInTheDocument();
   });
 
   it("says at publish that a run with nothing to publish had nothing to publish", () => {
-    render(<RunMap record={record({ phase: "done", health: null, verdict: "APPROVE", pr: null, nothing_to_publish: true })} />);
+    render(<RunMap record={record({ phase: "done", health: null, condition: "finished", verdict: "APPROVE", pr: null, nothing_to_publish: true })} />);
     expect(stations().at(-1)).toHaveAccessibleName("publish, nothing to publish, done");
   });
 
@@ -175,7 +177,7 @@ describe("RunMap", () => {
       turn("build", 1, "zero.md", 1000, 100, { waited_seconds: 0, outside_wait_seconds: 0 }),
       turn("build", 1, "neither.md", 1000, 100),
     ];
-    render(<RunMap record={record({ phase: "done", health: null, verdict: "APPROVE", verdicts: [], turns })} />);
+    render(<RunMap record={record({ phase: "done", health: null, condition: "finished", verdict: "APPROVE", verdicts: [], turns })} />);
     const rows = within(screen.getByRole("list", { name: "turns" })).getAllByRole("listitem");
     expect(rows.map((row) => row.children[3]?.textContent)).toEqual([
       "15m",
@@ -218,7 +220,7 @@ describe("RunMap", () => {
   });
 
   it("marks where a failed run stopped", () => {
-    const { container } = render(<RunMap record={record({ error: "boom", health: null })} />);
+    const { container } = render(<RunMap record={record({ error: "boom", health: null, condition: "failed" })} />);
     expect(screen.getByText("failed at build")).toBeInTheDocument();
     expect(stations()[1]).toHaveAttribute("data-state", "failed");
     expect(container.querySelector(".head.failed")).not.toBeNull();
@@ -226,7 +228,7 @@ describe("RunMap", () => {
 
   it("marks the turn the run failed in, not an earlier step's", () => {
     const ended = record().turns.slice(0, 4);
-    render(<RunMap record={record({ phase: "publish", error: "push refused", health: null, turns: ended })} />);
+    render(<RunMap record={record({ phase: "publish", error: "push refused", health: null, condition: "failed", turns: ended })} />);
     const rows = within(screen.getByRole("list", { name: "turns" })).getAllByRole("listitem");
     expect(rows.map((row) => row.firstChild?.textContent)).toEqual(["·", "·", "·", "·"]);
   });
@@ -234,19 +236,19 @@ describe("RunMap", () => {
   it("marks no turn when the run failed before its step's new turn started", () => {
     // Back in build after the review's changes, the Builder would not start: build-1.md ended well in round 1.
     const ended = record().turns.slice(0, 4);
-    render(<RunMap record={record({ error: "herdr refused", health: null, turns: ended })} />);
+    render(<RunMap record={record({ error: "herdr refused", health: null, condition: "failed", turns: ended })} />);
     const rows = within(screen.getByRole("list", { name: "turns" })).getAllByRole("listitem");
     expect(rows.map((row) => row.firstChild?.textContent)).toEqual(["·", "·", "·", "·"]);
   });
 
   it("marks a failed run's turn that never ended as failed, not running", () => {
-    render(<RunMap record={record({ error: "boom", health: null })} />);
+    render(<RunMap record={record({ error: "boom", health: null, condition: "failed" })} />);
     const [newest] = within(screen.getByRole("list", { name: "turns" })).getAllByRole("listitem");
     expect([...(newest?.children ?? [])].map((cell) => cell.textContent)).toEqual(["✕", "build", "build-2.md · claude opus-5.5", ""]);
   });
 
   it("does not count up a turn of a stale run, which nothing drives", () => {
-    render(<RunMap record={record({ health: "stale" })} />);
+    render(<RunMap record={record({ health: "stale", condition: "stale" })} />);
     expect(screen.getByText("build · claude opus-5.5 · stale")).toBeInTheDocument();
     const [newest] = within(screen.getByRole("list", { name: "turns" })).getAllByRole("listitem");
     expect([newest?.firstChild?.textContent, newest?.lastChild?.textContent]).toEqual(["–", "unfinished"]);
@@ -284,7 +286,7 @@ describe("RunMap", () => {
     const cancel = vi.fn();
     vi.stubGlobal("requestAnimationFrame", request);
     vi.stubGlobal("cancelAnimationFrame", cancel);
-    const ended = record({ health: null, phase: "done", role: null, verdict: "APPROVE" });
+    const ended = record({ health: null, condition: "finished", phase: "done", role: null, verdict: "APPROVE" });
     const { container, rerender } = render(<RunMap record={ended} />);
     expect(request).not.toHaveBeenCalled();
     expect(container.querySelector("svg")).not.toHaveClass("moving");
@@ -313,7 +315,7 @@ describe("RunMap", () => {
     vi.stubGlobal("matchMedia", () => fakeMediaQuery(false));
     const request = vi.fn(() => 6);
     vi.stubGlobal("requestAnimationFrame", request);
-    render(<RunMap record={record({ health: "stale" })} />);
+    render(<RunMap record={record({ health: "stale", condition: "stale" })} />);
     expect(request).not.toHaveBeenCalled();
   });
 
