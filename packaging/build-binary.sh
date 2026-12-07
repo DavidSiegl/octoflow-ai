@@ -30,10 +30,18 @@ cargo about generate --workspace --locked --fail -c packaging/about.toml -o "$no
 
 # The toolchain is rust-toolchain.toml's; --locked holds the build to Cargo.lock. CARGO_TARGET_DIR, where a caller
 # sets one, is where cargo puts the build, so the binary's path is asked of cargo rather than assumed.
+#
+# Naming octoflow-ui and tauri/custom-protocol, the feature tauri build adds, resolves the dependencies' features as
+# packaging/build-desktop.sh's release build of the desktop app does, which then reuses this build's octoflow-engine
+# and most of its crates rather than compiling them again with other features (Cargo unifies features over the
+# packages a build names). --bin octoflow still builds the engine's binary alone, not the desktop app. The features
+# the app's crates add to the binary's dependencies are additive (e.g. nix's fs, serde's rc, serde_json's raw_value,
+# more of rustix's modules, base64's SIMD decoding, toml's display), so the binary behaves as one built from
+# octoflow-engine by itself.
 report=$(mktemp)
 trap 'rm -f "$report"' EXIT
-cargo build --release --locked -p octoflow-engine --bin octoflow --message-format=json-render-diagnostics \
-    > "$report"
+cargo build --release --locked -p octoflow-engine -p octoflow-ui --features tauri/custom-protocol --bin octoflow \
+    --message-format=json-render-diagnostics > "$report"
 built=$(sed -n 's/.*"executable":"\([^"]*\/octoflow\)".*/\1/p' "$report" | tail -n 1)
 if [ -z "$built" ]; then
     echo "build-binary.sh: cargo did not report the octoflow binary it built" >&2
