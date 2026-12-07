@@ -497,6 +497,13 @@ export function stubServer(
   return fetch;
 }
 
+/** The tests' default window.matchMedia (setup.ts): it matches "(prefers-reduced-motion: reduce)", so a running
+ * run's map never animates, and no other query, so every width query reads as the narrow layout. A test that stubs
+ * matchMedia for one query answers the others with this, to keep the map still. */
+export function quietMediaQuery(query: string) {
+  return fakeMediaQuery(query === "(prefers-reduced-motion: reduce)");
+}
+
 /** A stand-in for a MediaQueryList, for a stubbed window.matchMedia: it matches as matches says until set changes that
  * and tells its "change" listeners. */
 export function fakeMediaQuery(matches: boolean) {
