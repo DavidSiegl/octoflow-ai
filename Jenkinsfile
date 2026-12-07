@@ -1,3 +1,29 @@
+// Whether main's version (ci/release-version.sh) already has its GitHub release: true when it has, false when it has
+// not. Asks GitHub once a build, on the first call, and keeps the answer in env.RELEASED ('true' or 'false'); a
+// restart from a stage asks again. Any answer but a release or a missing one, e.g. a bad token, fails the build
+// rather than release twice. Package skips a build of main judged at PR whose version is released, since that pull
+// request build packaged the same tree (main's #428 spent 60 minutes of agentbox0 on it), and Release skips it too.
+def released() {
+    if (env.RELEASED == null) {
+        withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN')]) {
+            env.RELEASED = sh(returnStdout: true, script: '''
+                tag="v$(ci/release-version.sh)"
+                if err=$(gh release view "$tag" 2>&1 >/dev/null); then
+                    echo "$tag is already released" >&2
+                    echo true
+                elif printf '%s\\n' "$err" | grep -q 'release not found'; then
+                    echo "$tag is not released yet" >&2
+                    echo false
+                else
+                    printf '%s\\n' "$err" >&2
+                    exit 1
+                fi
+            ''').trim()
+        }
+    }
+    return env.RELEASED == 'true'
+}
+
 pipeline {
     // Agents wrote the code this builds, so it runs where they already do: the agent on their own box.
     // Never on the agents that deploy the homelab. Jenkins enforces that per node, not this label.
@@ -84,35 +110,6 @@ pipeline {
                         if (sh(returnStatus: true, script: 'ci/judged-at-pr.sh') == 0) {
                             env.JUDGED_AT_PR = 'true'
                         }
-                    }
-                }
-            }
-        }
-
-        // Whether main's version (ci/release-version.sh) already has its GitHub release: RELEASED is 'true' when it
-        // has, 'false' when it has not. Release then has nothing to publish, and a build judged at PR skips Package
-        // too, since that pull request build packaged the same tree: 40 to 67 minutes of agentbox0, main's #428 among
-        // them. Any answer but a release or a missing one, e.g. a bad token, fails the build rather than release
-        // twice. Asked an hour before Release would publish; no other build of main runs meanwhile
-        // (disableConcurrentBuilds), and gh release create refuses a tag that has a release.
-        stage('Released') {
-            when { branch 'main' }
-            steps {
-                withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN')]) {
-                    script {
-                        env.RELEASED = sh(returnStdout: true, script: '''
-                            tag="v$(ci/release-version.sh)"
-                            if gh release view "$tag" >/dev/null 2>gh-release-view.err; then
-                                echo "$tag is already released" >&2
-                                echo true
-                            elif grep -q 'release not found' gh-release-view.err; then
-                                echo "$tag is not released yet" >&2
-                                echo false
-                            else
-                                cat gh-release-view.err >&2
-                                exit 1
-                            fi
-                        ''').trim()
                     }
                 }
             }
@@ -318,10 +315,10 @@ pipeline {
 
         // The Linux binary and the desktop app around it, built on every pull request and main build, so a change
         // that breaks either fails before it is merged; Release attaches them. Not on a build of main that has nothing
-        // to release and whose tree a pull request build already packaged (Released). The macOS ones come from
+        // to release (released()) and whose tree a pull request build already packaged. The macOS ones come from
         // .github/workflows/macos-binary.yml, with the same scripts, since Jenkins has no macOS machine.
         stage('Package') {
-            when { expression { return !(env.JUDGED_AT_PR == 'true' && env.RELEASED == 'true') } }
+            when { expression { return !(env.JUDGED_AT_PR == 'true' && released()) } }
             steps {
                 sh 'packaging/build-binary.sh'
                 sh 'ci/cargo-lock.sh packaging/build-desktop.sh'
@@ -329,14 +326,11 @@ pipeline {
         }
 
         // A merge into main that raises the version (ci/release-version.sh) releases it; any other merge finds that
-        // release already there (Released) and skips this stage. A restart from this stage skips Released, so it runs
-        // and fails for want of Package's files. gh creates the tag v<version> on GitHub at the commit built, so
-        // Jenkins needs no git push credentials.
+        // release already there (released()) and skips this stage. gh creates the tag v<version> on GitHub at the
+        // commit built, so Jenkins needs no git push credentials.
         stage('Release') {
-            when {
-                branch 'main'
-                expression { return env.RELEASED != 'true' }
-            }
+            // One expression, so that released(), which asks GitHub, is only called on main.
+            when { expression { return env.BRANCH_NAME == 'main' && !released() } }
             steps {
                 withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN')]) {
                     sh '''
