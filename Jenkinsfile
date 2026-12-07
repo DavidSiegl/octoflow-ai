@@ -89,6 +89,35 @@ pipeline {
             }
         }
 
+        // Whether main's version (ci/release-version.sh) already has its GitHub release: RELEASED is 'true' when it
+        // has, 'false' when it has not. Release then has nothing to publish, and a build judged at PR skips Package
+        // too, since that pull request build packaged the same tree: 40 to 67 minutes of agentbox0, main's #428 among
+        // them. Any answer but a release or a missing one, e.g. a bad token, fails the build rather than release
+        // twice. Asked an hour before Release would publish; no other build of main runs meanwhile
+        // (disableConcurrentBuilds), and gh release create refuses a tag that has a release.
+        stage('Released') {
+            when { branch 'main' }
+            steps {
+                withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN')]) {
+                    script {
+                        env.RELEASED = sh(returnStdout: true, script: '''
+                            tag="v$(ci/release-version.sh)"
+                            if gh release view "$tag" >/dev/null 2>gh-release-view.err; then
+                                echo "$tag is already released" >&2
+                                echo true
+                            elif grep -q 'release not found' gh-release-view.err; then
+                                echo "$tag is not released yet" >&2
+                                echo false
+                            else
+                                cat gh-release-view.err >&2
+                                exit 1
+                            fi
+                        ''').trim()
+                    }
+                }
+            }
+        }
+
         stage('Install') {
             steps {
                 // The Gate stage's Python and its Markdown linter, pyproject.toml's dev group: octoflow has no Python
@@ -288,9 +317,11 @@ pipeline {
         }
 
         // The Linux binary and the desktop app around it, built on every pull request and main build, so a change
-        // that breaks either fails before it is merged; Release attaches them. The macOS ones come from .github/workflows/macos-binary.yml, with the same scripts, since Jenkins has no
-        // macOS machine.
+        // that breaks either fails before it is merged; Release attaches them. Not on a build of main that has nothing
+        // to release and whose tree a pull request build already packaged (Released). The macOS ones come from
+        // .github/workflows/macos-binary.yml, with the same scripts, since Jenkins has no macOS machine.
         stage('Package') {
+            when { expression { return !(env.JUDGED_AT_PR == 'true' && env.RELEASED == 'true') } }
             steps {
                 sh 'packaging/build-binary.sh'
                 sh 'ci/cargo-lock.sh packaging/build-desktop.sh'
@@ -298,25 +329,20 @@ pipeline {
         }
 
         // A merge into main that raises the version (ci/release-version.sh) releases it; any other merge finds that
-        // release already there. gh creates the tag v<version> on GitHub at the commit built, so Jenkins needs
-        // no git push credentials.
+        // release already there (Released) and skips this stage. A restart from this stage skips Released, so it runs
+        // and fails for want of Package's files. gh creates the tag v<version> on GitHub at the commit built, so
+        // Jenkins needs no git push credentials.
         stage('Release') {
-            when { branch 'main' }
+            when {
+                branch 'main'
+                expression { return env.RELEASED != 'true' }
+            }
             steps {
                 withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN')]) {
                     sh '''
                         version=$(ci/release-version.sh)
                         tag="v$version"
                         sha=$(git rev-parse HEAD)
-                        if gh release view "$tag" >/dev/null 2>gh-release-view.err; then
-                            echo "$tag is already released"
-                            exit 0
-                        fi
-                        # Anything but a missing release, e.g. a bad token, must fail rather than release twice.
-                        if ! grep -q 'release not found' gh-release-view.err; then
-                            cat gh-release-view.err >&2
-                            exit 1
-                        fi
                         # Package builds them on every build that reaches Release.
                         for f in octoflow-linux-x86_64 octoflow-desktop-linux-x86_64.deb \
                                  octoflow-desktop-linux-x86_64.AppImage; do
