@@ -42,6 +42,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **Package builds the binary outside the cargo lock.** Review 76, raised and not recorded: the Jenkinsfile's Package
+  stage runs `packaging/build-binary.sh`, a release cargo build, without `ci/cargo-lock.sh`, though that script's
+  header says Package runs every cargo step that compiles through it, and the Jenkinsfile's comment on
+  CARGO_PROFILE_DEV_DEBUG says only the Gate stage's clippy runs outside it. So the binary's build can compile beside
+  another build's locked cargo steps on agentbox0, in the 3 GB the lock is there to share. What would close it: the
+  step run through `ci/cargo-lock.sh`, as `packaging/build-desktop.sh` is, or the header saying why it need not be.
 - **The usage test of an end and a restart can still fail on a loaded machine.** Review 481 (F3), outside todo/151:
   `the_usage_of_a_prompt_pending_at_an_end_a_restart_or_a_settle_is_recorded` (`engine/src/acp/tests.rs`) expects the
   SLOW and HANG answers inside the end's and the restart's SETTLE_MS waits, after which the agent is killed, so a fake
