@@ -750,11 +750,11 @@ pub trait Host {
         let listing = self.git_verbatim(cwd, &["ls-tree", "-r", "--name-only", "-z", "--full-tree", git_ref])?;
         let held: HashSet<String> = utf8_paths(&listing)?.into_iter().collect();
         let (kept, gone): (Vec<&String>, Vec<&String>) = paths.iter().partition(|p| held.contains(*p));
-        // Deleted first: where ref has a directory and the tree a file in its place, git restore makes the directory
-        // again, and the file's path then names it.
+        let top = utf8_path(&self.git_verbatim(cwd, &["rev-parse", "--show-toplevel"])?)?;
+        let top = top.strip_suffix('\n').unwrap_or(&top);
+        // Deleted first: where ref has a directory and the tree a file in its place, the checkout below makes the
+        // directory again, and the file's path then names it.
         if !gone.is_empty() {
-            let top = utf8_path(&self.git_verbatim(cwd, &["rev-parse", "--show-toplevel"])?)?;
-            let top = top.strip_suffix('\n').unwrap_or(&top);
             let printed = sh_over_paths(
                 self,
                 top,
@@ -770,12 +770,19 @@ pub trait Host {
             }
             clean_directories(self, top, &dirs, &held)?;
         }
-        // git restore refuses a path that neither ref nor the index has, so only these.
+        // Written from an index of ref's own, in a directory of its own that goes whole on exit, as working_tree's
+        // copy does. Not `git restore --source=<ref> --pathspec-from-file`, which matches every pathspec against
+        // every path ref holds: restoring 16000 paths took it over two minutes, past DEFAULT_TIMEOUT, where
+        // checkout-index looks each path up (restore-tree-argv-flake/01). It refuses a path its index lacks, so only
+        // these; GIT_INDEX_FILE needs the sh -c, as in working_tree. The `.gitattributes` the working tree lacks
+        // come from ref, not from the human's index as under git restore, so a path gets ref's line ends and filters,
+        // as ref holds it.
         if !kept.is_empty() {
-            let source = format!("--source={git_ref}");
-            let listed: String = top_literal(&kept).iter().map(|p| format!("{p}\0")).collect();
-            let args = ["restore", source.as_str(), "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"];
-            self.check(&git_argv(cwd, &args), Some(&listed), DEFAULT_TIMEOUT)?;
+            let script = "cd -- \"$1\" || exit 1; d=$(mktemp -d) || exit 1; trap 'rm -rf -- \"$d\"' EXIT; \
+                          GIT_INDEX_FILE=$d/index git read-tree \"$2\" && \
+                          GIT_INDEX_FILE=$d/index git checkout-index -f -z --stdin";
+            let listed: String = kept.iter().map(|p| format!("{p}\0")).collect();
+            self.check(&["sh", "-c", script, "_", top, git_ref], Some(&listed), DEFAULT_TIMEOUT)?;
         }
         Ok(())
     }
