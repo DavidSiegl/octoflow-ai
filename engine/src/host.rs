@@ -774,7 +774,9 @@ pub trait Host {
         // copy does. Not `git restore --source=<ref> --pathspec-from-file`, which matches every pathspec against
         // every path ref holds: restoring 16000 paths took it over two minutes, past DEFAULT_TIMEOUT, where
         // checkout-index looks each path up (restore-tree-argv-flake/01). It refuses a path its index lacks, so only
-        // these; GIT_INDEX_FILE needs the sh -c, as in working_tree.
+        // these; GIT_INDEX_FILE needs the sh -c, as in working_tree. The `.gitattributes` the working tree lacks
+        // come from ref, not from the human's index as under git restore, so a path gets ref's line ends and filters,
+        // as ref holds it.
         if !kept.is_empty() {
             let script = "cd -- \"$1\" || exit 1; d=$(mktemp -d) || exit 1; trap 'rm -rf -- \"$d\"' EXIT; \
                           GIT_INDEX_FILE=$d/index git read-tree \"$2\" && \

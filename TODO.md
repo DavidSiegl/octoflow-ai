@@ -42,6 +42,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **No test fails if `Host::restore` goes back to `git restore --pathspec-from-file`.** Review 483 (F2):
+  restore-tree-argv-flake/01 replaced it with `checkout-index` from a temporary index (`engine/src/host.rs`), but
+  the old command is only some 5 to 7 times slower at test sizes (20000 short paths: 69 s against 13 s, load ~32), so
+  no size makes it pass Host's 60 s timeout on an idle agent while the new one stays well under it on a loaded one,
+  and a timing bound would be a flaky test of its own. Only Jenkins timing out again would show the regression. What
+  would close it: a check of the git command Host::restore runs (a recording Host), if one is ever worth its cost.
 - **Package builds the binary outside the cargo lock.** Review 76, raised and not recorded: the Jenkinsfile's Package
   stage runs `packaging/build-binary.sh`, a release cargo build, without `ci/cargo-lock.sh`, though that script's
   header says Package runs every cargo step that compiles through it, and the Jenkinsfile's comment on
