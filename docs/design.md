@@ -636,8 +636,8 @@ Runs it started in herdr before 0.94.0 stay herdr runs, which it lists and shows
 
 ## Builds and releases
 
-Jenkins does the building and releasing: the tests, the Linux binary (on every pull request and `main` build, so
-a change that breaks it fails before it is merged) and, on a merge into `main` that raises
+Jenkins does the building and releasing: the tests, the Linux binary (on every pull request and every `main` build
+with a version to release, so a change that breaks it fails before it is merged) and, on a merge into `main` that raises
 the version, the release with the Linux binary and desktop app. Jenkins has no Mac, so one GitHub Action
 builds the macOS binary when that release is published and uploads it there. It can only add files to a release
 that exists. It also builds, without uploading, every pull request that touches what goes into the binary, so a
