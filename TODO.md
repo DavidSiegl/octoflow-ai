@@ -42,6 +42,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **No test fails if `Host::restore` goes back to `git restore --pathspec-from-file`.** Review 483 (F2):
+  restore-tree-argv-flake/01 replaced it with `checkout-index` from a temporary index (`engine/src/host.rs`), but
+  the old command is only some 5 to 7 times slower at test sizes (20000 short paths: 69 s against 13 s, load ~32), so
+  no size makes it pass Host's 60 s timeout on an idle agent while the new one stays well under it on a loaded one,
+  and a timing bound would be a flaky test of its own. Only Jenkins timing out again would show the regression. What
+  would close it: a check of the git command Host::restore runs (a recording Host), if one is ever worth its cost.
 - **Package builds the binary outside the cargo lock.** Review 76, raised and not recorded: the Jenkinsfile's Package
   stage runs `packaging/build-binary.sh`, a release cargo build, without `ci/cargo-lock.sh`, though that script's
   header says Package runs every cargo step that compiles through it, and the Jenkinsfile's comment on
@@ -477,15 +483,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `parse_args` on the built argv and returning clap's error. The desktop app shows serve's `error` text verbatim
   (`ui/src/api.ts`), and clap's is several lines with `Usage:` and "try '--help'"; `serve/start/tests.rs`'s round
   trip through `parse_args` already catches the two checks drifting apart.
-- **Restoring takes time of the paths restored times the paths tracked.** Decided against for now (the user's
-  ruling, 2026-11-27, todo-tickets): no run has hit it; reopen when one does. `Host::restore` (`engine/src/host.rs`)
-  hands the paths it keeps to one `git restore --pathspec-from-file`, which matches every pathspec against every
-  path the repository tracks. Restoring 2000 paths took 0.11 s of CPU in a repository of 2000 files and 4.85 s in one
-  of 40000 (cross-review 348, 2026-11-27, idle machine), and it all runs under Host's `DEFAULT_TIMEOUT` of 60 s: so,
-  extrapolated and not tried, a repository of some hundreds of thousands of files cannot have a few thousand changed
-  paths put back by `restore_tree`, the more so on a loaded machine. Found by GitHub #684, whose test was shrunk
-  instead. What would close it: writing the kept paths from a temporary index of ref (`read-tree`, then
-  `checkout-index --stdin`), which looks each path up once, or a timeout that scales with the paths.
 - **A stale run's wait repeats its condition.** `run_record` (`engine/src/cli/listing.rs`) gives a resumable stale
   run `waiting: {reason: "stale", detail: <resume command>}` (`WaitReason::Stale`), which says no more than its
   stale condition (`Condition::Stale`, `engine/src/runs.rs`) and `resume_command` together. Kept (run-condition spec,
