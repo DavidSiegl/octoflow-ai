@@ -1035,6 +1035,52 @@ describe("the runs and the chosen run side by side", () => {
     expect(within(runsActions as HTMLElement).getByRole("button", { name: "New run…" })).toHaveFocus();
   });
 
+  it("gives the focus the pane's New run… had to the list's first enabled control when a problem disables it", async () => {
+    const { source } = await openApp();
+    const pane = document.querySelector(".run-pane") as HTMLElement;
+    act(() => within(pane).getByRole("button", { name: "New run…" }).focus());
+    act(() => source.emit("problem", { error: "ssh: connection refused" }));
+    expect(within(pane).getByRole("button", { name: "New run…" })).toBeDisabled();
+    const runsActions = document.querySelector(".run-column .runs-actions") as HTMLElement;
+    expect(within(runsActions).getByRole("button", { name: "Check setup…" })).toHaveFocus();
+  });
+
+  it("gives the focus the pane's Stop waiting had to the list's first enabled control as it goes", async () => {
+    stubServer({}, {}, {}, { runStatus: 202, runBody: { run: RUN, listed: false } });
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    fireEvent.click(screen.getAllByRole("button", { name: "New run…" })[0] as HTMLElement);
+    const form = await screen.findByRole("dialog", { name: "New run" });
+    await waitFor(() => expect(within(form).queryByText("Reading the workflows…")).not.toBeInTheDocument());
+    fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "Add a rate limiter" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    const pane = document.querySelector(".run-pane") as HTMLElement;
+    const stop = await within(pane).findByRole("button", { name: "Stop waiting" });
+    act(() => stop.focus());
+    fireEvent.click(stop);
+    expect(stop).not.toBeInTheDocument();
+    const runsActions = document.querySelector(".run-column .runs-actions") as HTMLElement;
+    expect(within(runsActions).getByRole("button", { name: "New run…" })).toHaveFocus();
+  });
+
+  it("leaves the focus on the pane's Resume, busy and so disabled, when a problem arrives", async () => {
+    const resume: FakeResume = { held: new Promise(() => {}) };
+    stubServer({}, {}, {}, {}, {}, {}, {}, resume);
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    const source = FakeEventSource.last;
+    const done = RECORDED[0]?.events.find((e) => e.kind === "record")?.record as Record<string, unknown>;
+    act(() => source.emit("record", { run: DONE, record: { ...done, backend: "acp", resumable: true, condition: "failed", error: "interrupted" } }));
+    fireEvent.click(runButton(DONE));
+    const resumeButton = screen.getByRole("button", { name: "Resume" });
+    act(() => resumeButton.focus());
+    fireEvent.click(resumeButton);
+    expect(await screen.findByRole("button", { name: "Resuming…" })).toBeDisabled();
+
+    act(() => source.emit("problem", { error: "ssh: connection refused" }));
+    expect(screen.getByRole("button", { name: "Resuming…" })).toHaveFocus();
+  });
+
   it("gives the focus the pane had to the list's first enabled control when a problem drops the chosen run and disables New run…", async () => {
     const { source } = await openApp();
     act(() => source.replay("a run started its interview"));
