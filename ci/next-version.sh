@@ -27,15 +27,18 @@ files=$(release_changes) || exit 1
 
 # The highest level, ranked patch 1, minor 2, major 3; every file is checked, so that an invalid one fails the build
 # whatever the others say.
+# One path a line, as git listed them, so that no name is split or globbed whatever it holds.
 rank=0
-for f in $files; do
+while IFS= read -r f; do
     level=$(change_level "$f") || exit 1
     case "$level" in
     patch) [ "$rank" -ge 1 ] || rank=1 ;;
     minor) [ "$rank" -ge 2 ] || rank=2 ;;
     major) rank=3 ;;
     esac
-done
+done <<EOF
+$files
+EOF
 
 major=${base%%.*}
 rest=${base#*.}

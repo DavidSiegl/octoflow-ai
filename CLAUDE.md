@@ -22,7 +22,7 @@ among them, as GitHub release `v<version>`. A change reaches users only if its p
   build stamps the release's into its own workspace (`ci/stamp-version.sh`) and commits nothing. The Version stage
   fails a pull request that changes it. `pyproject.toml` has no version: it holds only the quality gate's toolchain.
 - Don't create tags or releases by hand; Jenkins does that after the merge. Open pull requests don't wait for each
-  other: their change files never collide.
+  other: each names its own change file, and the Version stage refuses a name another pull request merged first.
 
 ## Formatting
 

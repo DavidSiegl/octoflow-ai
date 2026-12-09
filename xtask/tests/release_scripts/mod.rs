@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-/// script, a path under dir such as `ci/release-notes.sh`, run by sh in dir with args, given released, one tag each,
+/// script, a path under dir such as `ci/release-latest.sh`, run by sh in dir with args, given released, one tag each,
 /// on standard input.
 pub fn run(dir: &Path, script: &str, args: &[&str], released: &[&str]) -> Output {
     let mut child = Command::new("sh")

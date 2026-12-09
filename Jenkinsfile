@@ -28,10 +28,10 @@ pipeline {
         // it, which would hold that merge's release back to the next merge, so main releases in merge order and the
         // highest version is the one GitHub marks Latest (but for a re-run of an older build: ci/release-latest.sh);
         // Jenkins merges builds queued meanwhile into one, of the newest commit, whose release takes the change files
-        // of every merge it folds (ci/next-version.sh, ci/change-notes.sh). On a pull request, whose job alone has CHANGE_ID, a new build aborts the running one:
-        // a superseded head releases nothing, and waiting for it would hold back the new head's status and its
-        // auto-merge. Any other job, CHANGE_ID unset, queues as main does, so a job that lacked it when options are
-        // read would wait, never abort a release.
+        // of every merge it folds (ci/next-version.sh, ci/change-notes.sh). On a pull request, whose job alone has
+        // CHANGE_ID, a new build aborts the running one: a superseded head releases nothing, and waiting for it would
+        // hold back the new head's status and its auto-merge. Any other job, CHANGE_ID unset, queues as main does, so a
+        // job that lacked it when options are read would wait, never abort a release.
         disableConcurrentBuilds(abortPrevious: env.CHANGE_ID != null)
     }
 

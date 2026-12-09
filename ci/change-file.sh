@@ -76,6 +76,17 @@ while IFS=$tab read -r status path; do
             "$CHANGES_DIR/" >&2
         exit 1
     fi
+    if ! printf '%s\n' "$path" | LC_ALL=C grep -Eqx -- "$CHANGES_NAME_ERE"; then
+        echo "change-file.sh: $path: a change file's name is ASCII letters, digits, '.', '_' and '-' before .md" >&2
+        exit 1
+    fi
+    # Added since the merge base, but merged into the target meanwhile, by a pull request whose branch gave the same
+    # name: this one's would merge as a change to that file, which is never released.
+    if git cat-file -e "origin/$CHANGE_TARGET:$path" 2>/dev/null; then
+        echo "change-file.sh: $path is on $CHANGE_TARGET already, another pull request's change file; name this one" \
+            "differently" >&2
+        exit 1
+    fi
     added=$path
     count=$((count + 1))
 done <<EOF

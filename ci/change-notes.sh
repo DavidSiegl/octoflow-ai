@@ -20,12 +20,14 @@ set -eu
 
 files=$(release_changes) || exit 1
 
-# Every note is read before anything is printed, so that a file that fails prints no notes. headed holds each note
-# under its heading, a blank line between one note and the next heading; count says how many there are.
+# Every note is read before anything is printed, so that a file that fails prints no notes; one path a line, so that
+# no name is split or globbed. headed holds each note under its heading, a blank line between one note and the next
+# heading; count says how many there are.
 count=0
 headed=
 only=
-for f in $files; do
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
     note=$(change_notes "$f") || exit 1
     [ -n "$note" ] || continue
     name=${f##*/}
@@ -35,7 +37,9 @@ for f in $files; do
     headed=$(printf '%s# %s\n\n%s' "$headed" "${name%.md}" "$note")
     count=$((count + 1))
     only=$note
-done
+done <<EOF
+$files
+EOF
 
 case "$count" in
 0) ;;

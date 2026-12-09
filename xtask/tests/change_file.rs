@@ -268,3 +268,25 @@ fn a_change_with_no_merge_base_fails() {
     repo.commit(&[("engine/Cargo.toml", &manifest("0.0.0"))], "unrelated");
     assert_fails_saying(&repo.run_script(), "HEAD and main have no merge base");
 }
+
+#[test]
+fn a_change_file_name_a_shell_would_split_or_glob_fails_naming_it() {
+    let repo = Repo::new();
+    for path in ["docs/releases/changes/a b.md", "docs/releases/changes/*.md", "docs/releases/changes/é.md"] {
+        repo.restart();
+        repo.commit(&[("engine/src/main.rs", "x"), (path, &change("patch"))], path);
+        assert_fails_saying(&repo.run_script(), &format!("{path}: a change file's name is ASCII letters, digits"));
+    }
+}
+
+#[test]
+fn a_name_another_pull_request_merged_first_fails() {
+    // Both branches started before either merged, so the file is added since this one's merge base.
+    let repo = Repo::new();
+    repo.commit(&[("engine/src/main.rs", "x"), (ASKED, &change("patch"))], "this one");
+    repo.git(&["switch", "--quiet", "-c", "other", "main"]);
+    repo.commit(&[("engine/src/other.rs", "x"), (ASKED, &change("minor"))], "the other");
+    repo.git(&["push", "--quiet", "origin", "other:main"]);
+    repo.git(&["switch", "--quiet", "change"]);
+    assert_fails_saying(&repo.run_script(), &format!("{ASKED} is on main already, another pull request's change file"));
+}
