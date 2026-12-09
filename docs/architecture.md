@@ -421,7 +421,7 @@ browser, at a far smaller download.
 
 `cargo test --workspace` runs every test but the desktop app's frontend's (`npm test` in `ui/`, Tooling below): the
 engine's (above), the desktop shell's and xtask's, among them `xtask/tests/fetch_gate.rs` and
-`xtask/tests/version_raised.rs`, which cover the scripts of `ci/` they are named for.
+`xtask/tests/change_file.rs`, which cover the scripts of `ci/` they are named for.
 
 `engine/e2e/` (package `octoflow-e2e`) holds the e2e scenarios, which run the engine as a program, with nothing of
 it imported; they are the only test of a run from start to verdict. Each scenario in `tests/e2e/scenarios.rs`
