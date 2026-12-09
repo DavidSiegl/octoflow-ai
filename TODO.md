@@ -42,6 +42,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **No test fails if an xtask test starts git with a plain `Command::new`.** Review 487 (F2): "no test in the suite
+  fails if a plain `Command::new("git")` comes back"; only running the suite with GIT_DIR set to a throwaway repository
+  (todo/153's A1) shows it. Every git an xtask test starts, and every ci script that runs one, now goes through
+  `xtask::command`, whose stripping of the hook's repository variables `process/tests.rs` pins; a new test that bypasses
+  it is not caught. What would close it: a gate or Jenkins step that runs `cargo nextest run -p xtask` with a decoy
+  GIT_DIR and checks it is untouched.
 - **No test fails if `Host::restore` goes back to `git restore --pathspec-from-file`.** Review 483 (F2):
   restore-tree-argv-flake/01 replaced it with `checkout-index` from a temporary index (`engine/src/host.rs`), but
   the old command is only some 5 to 7 times slower at test sizes (20000 short paths: 69 s against 13 s, load ~32), so

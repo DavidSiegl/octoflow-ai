@@ -5,7 +5,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// A commit sha, as a pinned `uses:` names one.
 const SHA: &str = "3d3c42e5aac5ba805825da76410c181273ba90b1";
@@ -56,7 +56,7 @@ fn check_tracked(tracked: &[(&str, &str)], untracked: &[(&str, &str)], removed: 
         }
     };
     let git = |args: &[&str]| {
-        let status = isolated("git").arg("-C").arg(dir.path()).args(args).status().expect("git runs");
+        let status = xtask::command("git").arg("-C").arg(dir.path()).args(args).status().expect("git runs");
         assert!(status.success(), "git {args:?}: {status}");
     };
     git(&["init", "-q"]);
@@ -81,7 +81,7 @@ fn script() -> String {
 
 /// Run ci/actions-pinned.sh of the checkout at root.
 fn run(root: &Path) -> Run {
-    let output = isolated("sh").arg(root.join("ci/actions-pinned.sh")).output().expect("sh runs");
+    let output = xtask::command("sh").arg(root.join("ci/actions-pinned.sh")).output().expect("sh runs");
     let path = root.join("target/actions-pinned/junit.xml");
     let junit = match fs::read_to_string(&path) {
         Ok(junit) => junit,
@@ -89,16 +89,6 @@ fn run(root: &Path) -> Run {
         Err(e) => panic!("could not read {}: {e}", path.display()),
     };
     Run { output, junit }
-}
-
-/// A Command for program that works on the repository its command line or working directory names, also when the
-/// tests run from a git hook, whose GIT_DIR and the like would point it at the checkout.
-fn isolated(program: &str) -> Command {
-    let mut command = Command::new(program);
-    for name in xtask::GIT_REPOSITORY_ENV {
-        command.env_remove(name);
-    }
-    command
 }
 
 /// A workflow whose one job's steps are the lines given, each indented as a step.

@@ -41,15 +41,9 @@ struct Raise {
     dir: tempfile::TempDir,
 }
 
-/// Run program with args in dir; panics unless it succeeds. Returns its standard output. A git it runs works on the
-/// repository dir is in, also when the tests run from a git hook, whose GIT_DIR and the like would point it at the
-/// checkout.
+/// Run program with args in dir; panics unless it succeeds. Returns its standard output.
 fn run(dir: &Path, program: &str, args: &[&str]) -> String {
-    let mut command = Command::new(program);
-    for name in xtask::GIT_REPOSITORY_ENV {
-        command.env_remove(name);
-    }
-    let output = command.current_dir(dir).args(args).output().expect("runs");
+    let output = xtask::command(program).current_dir(dir).args(args).output().expect("runs");
     assert!(output.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8_lossy(&output.stdout).into_owned()
 }

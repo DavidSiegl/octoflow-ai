@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// The text of a change file of level (`patch`, `minor`, `major`, or anything else, to test an invalid one) whose
 /// release note is note, which may be empty.
@@ -82,22 +82,12 @@ impl Repo {
     pub fn run_in(&self, subdir: &str, script: &str, args: &[&str]) -> Output {
         let dir = self.path.join(subdir);
         fs::create_dir_all(&dir).expect("directories made");
-        isolated("sh").arg(xtask::checkout().join(script)).args(args).current_dir(dir).output().expect("sh runs")
+        xtask::command("sh").arg(xtask::checkout().join(script)).args(args).current_dir(dir).output().expect("sh runs")
     }
-}
-
-/// A Command for program that works on the repository its command line or working directory names, also when the
-/// tests run from a git hook, whose GIT_DIR and the like would point it at the checkout.
-fn isolated(program: &str) -> Command {
-    let mut command = Command::new(program);
-    for name in xtask::GIT_REPOSITORY_ENV {
-        command.env_remove(name);
-    }
-    command
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = isolated("git").arg("-C").arg(dir).args(args).output().expect("git runs");
+    let output = xtask::command("git").arg("-C").arg(dir).args(args).output().expect("git runs");
     assert!(output.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&output.stderr));
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
