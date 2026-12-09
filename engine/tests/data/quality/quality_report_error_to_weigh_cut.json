@@ -542,6 +542,25 @@
       "text": "The change edits `clippy.toml` and `ui/Cargo.toml`, which clippy takes its rules or its toolchain from; it judged the change by the edited ones."
     }
   ],
+  "metrics": {
+    "complexity": {
+      "base": 0,
+      "working_tree": 0,
+      "functions": 0
+    },
+    "mutation": {},
+    "size": {
+      "lines_added": 0,
+      "lines_removed": 0,
+      "files": 0,
+      "test_files": 0,
+      "tests_added": 0,
+      "tests_edited": 0
+    },
+    "duplication": {
+      "lines": 0
+    }
+  },
   "timings": {
     "seconds": 0.0,
     "steps": []
