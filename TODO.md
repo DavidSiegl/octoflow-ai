@@ -65,10 +65,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   agent slower than that loses its usage for good and no wait in the test can help. It now fails with its own message
   rather than a missing file. No sighting yet. What would close it: a bound in the test that holds under load (for
   example SLOW sleeping a known fraction of SETTLE_MS), or accepting it as todo/152 accepted the e2e waits.
-- **A long path still widens the clean-up dialog and a run's error.** Review 465 (F2): todo/139 made `.problem pre`
-  break unbroken text, but `.checks pre.discarded` (a worktree's uncommitted paths, CleanUpDialog) and `.status .error`
-  (a run's error in its detail) in `ui/src/styles.css` wrap only at spaces, so one long path runs past the edge. What
-  would close it: `overflow-wrap: anywhere` on both, as on `.problem pre`.
 - **The runs list's focus falls to body in two more ways.** Review 464 (F2, F3), outside todo/138: in
   `ui/src/App.tsx` (ProjectRuns), a problem that arrives while New run… has the focus disables it under the focus, and
   Stop waiting removes itself with nothing taking the focus after it (the column stays mounted, so its ref does not
