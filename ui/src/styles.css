@@ -1273,13 +1273,11 @@ ul.checks {
   color: var(--text-muted);
 }
 
-/* The uncommitted changes that go with a run's worktree, in the dialog that cleans up runs: one path a line, a path too
- * long for the dialog broken inside it rather than widening the dialog. */
+/* The uncommitted changes that go with a run's worktree, in the dialog that cleans up runs. */
 .checks pre.discarded {
   margin: 2px 0 0;
   padding: 4px 8px;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
   font-family: ui-monospace, monospace;
   color: var(--error);
   background: var(--sunken);
