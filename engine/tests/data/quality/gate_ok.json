@@ -31,6 +31,25 @@
   },
   "suppressions": [],
   "build_config": [],
+  "metrics": {
+    "complexity": {
+      "base": 0,
+      "working_tree": 0,
+      "functions": 0
+    },
+    "mutation": {},
+    "size": {
+      "lines_added": 4,
+      "lines_removed": 0,
+      "files": 4,
+      "test_files": 0,
+      "tests_added": 0,
+      "tests_edited": 0
+    },
+    "duplication": {
+      "lines": 0
+    }
+  },
   "timings": {
     "seconds": 0.0,
     "steps": []
