@@ -214,9 +214,12 @@ function takesText(element: Element | null): boolean {
 /** A ref callback for the control a view focuses as it shows, given to that control as `ref`. As the element mounts it
  * takes the focus if nothing in the window has it, as when the control acted on to show the view went with the view
  * before it; unlike `autoFocus`, if the user is in another control by then, as on another project's tab while a run
- * just started is not listed yet, the focus stays there. */
+ * just started is not listed yet, the focus stays there. A control disabled while it had the focus counts as nothing
+ * having it: some engines (jsdom among them) leave the focus on it rather than move it to body, where keys reach no
+ * control either. */
 export function focusOnShow(element: HTMLElement | null): void {
-  if (element && (document.activeElement === null || document.activeElement === document.body)) {
+  const focused = document.activeElement;
+  if (element && (focused === null || focused === document.body || focused.matches(":disabled"))) {
     element.focus();
   }
 }

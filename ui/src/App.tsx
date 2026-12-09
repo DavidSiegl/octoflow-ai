@@ -361,7 +361,12 @@ function ProjectRuns({
     }
   }, [split, shownRun]);
   const disabled = state.problem !== null;
-  const waiting = selected !== null && selected === started && !entry && (
+  const startedUnlisted = selected !== null && selected === started && !entry;
+  // Controls also change under the focus without the column or the pane's run changing: a problem disables New run…,
+  // and Stop waiting goes once pressed. Focus lost with them goes to the column's first enabled button. After the
+  // pane's effect, so that a run listed as its wait ends takes the focus there first.
+  useEffect(() => focusOnShow(firstEnabledButton(column.current)), [disabled, startedUnlisted]);
+  const waiting = startedUnlisted && (
     <>
       <p className="loading">
         Run {selected} has started but is not listed yet; it opens once it is. If it never is, its log,{" "}
@@ -376,7 +381,8 @@ function ProjectRuns({
     <>
       <div className="runs-actions">
         {/* The column's first enabled button, one of these as Check setup… is never disabled, takes the focus as the
-         * list shows (columnRef); closeDetail may move it on. */}
+         * list shows (columnRef) and as a control of the column loses it (the effect on disabled and startedUnlisted);
+         * closeDetail may move it on. */}
         <button type="button" className="primary" disabled={disabled} onClick={() => setFormOpen(true)}>
           New run…
         </button>

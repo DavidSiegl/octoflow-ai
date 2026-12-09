@@ -69,11 +69,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   break unbroken text, but `.checks pre.discarded` (a worktree's uncommitted paths, CleanUpDialog) and `.status .error`
   (a run's error in its detail) in `ui/src/styles.css` wrap only at spaces, so one long path runs past the edge. What
   would close it: `overflow-wrap: anywhere` on both, as on `.problem pre`.
-- **The runs list's focus falls to body in two more ways.** Review 464 (F2, F3), outside todo/138: in
-  `ui/src/App.tsx` (ProjectRuns), a problem that arrives while New run… has the focus disables it under the focus, and
-  Stop waiting removes itself with nothing taking the focus after it (the column stays mounted, so its ref does not
-  run). What would close it: when the focused control goes or is disabled, move the focus to the column's first
-  enabled button (`firstEnabledButton`), as the list does when it shows.
 - **A code block in a handoff file scrolls sideways only with a mouse.** todo/135: `.markdown pre` in
   `ui/src/styles.css` scrolls a long line in its own box, but the box cannot take the focus, so the keyboard cannot
   scroll it (axe's scrollable-region-focusable); a table's box can (RunFileView's ScrollingTable). What would close

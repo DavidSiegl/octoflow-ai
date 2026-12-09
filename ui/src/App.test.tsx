@@ -196,6 +196,14 @@ describe("the runs overview", () => {
     expect(screen.queryByText("ssh: connection refused")).not.toBeInTheDocument();
   });
 
+  it("gives the focus New run… had to the list's first enabled control when a problem disables it", async () => {
+    const { source } = await openApp();
+    act(() => screen.getByRole("button", { name: "New run…" }).focus());
+    act(() => source.emit("problem", { error: "ssh: connection refused" }));
+    expect(screen.getByRole("button", { name: "New run…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Check setup…" })).toHaveFocus();
+  });
+
   it("keeps an open run's detail mounted through a reconnect and the snapshot that follows it", async () => {
     const { source } = await openApp();
     act(() => source.replay("a run started its interview"));
@@ -1964,6 +1972,17 @@ describe("the run form", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
     fireEvent.click(await screen.findByRole("button", { name: "Stop waiting" }));
     expect(screen.queryByText(/is not listed yet/)).not.toBeInTheDocument();
+  });
+
+  it("gives the focus Stop waiting had to the list's first enabled control as it goes", async () => {
+    const { form } = await openForm({ runStatus: 202, runBody: { run: RUN, listed: false } });
+    typeTask(form, "Add a rate limiter");
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    const stop = await screen.findByRole("button", { name: "Stop waiting" });
+    act(() => stop.focus());
+    fireEvent.click(stop);
+    expect(stop).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New run…" })).toHaveFocus();
   });
 
   it("starts the default workflow when the workflows cannot be read", async () => {
