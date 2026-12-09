@@ -5,9 +5,10 @@
 # release tags fetched: an ancestry check needs the tag locally.
 #
 # A pull request that changes released paths adds one change file directly in docs/releases/changes/, named <branch>.md
-# with each character of the branch's name other than an ASCII letter, a digit, `.`, `_` and `-` made `-`. Its first
-# line is `Level: patch`, `Level: minor` or `Level: major`, as CLAUDE.md's Releases section says which; a blank line
-# and the release note in Markdown, which may be empty, follow.
+# with each character of the branch's name other than an ASCII letter, a digit, `.`, `_` and `-` made `-` (a gate-pin
+# raise's is named after the release it pins instead: CLAUDE.md, Releases). Its first line is `Level: patch`,
+# `Level: minor` or `Level: major`, as CLAUDE.md's Releases section says which; a blank line and the release note in
+# Markdown, which may be empty, follow.
 # Every `.md` file directly in that directory is a change file; files of other names, and those in subdirectories, are
 # not read. A release takes every change file added since the release it raises, so a build that folds several merges
 # releases them all at once. A path is a change file's for good: the files stay after their release, and one rewritten

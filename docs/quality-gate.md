@@ -31,9 +31,12 @@ What this repository gives it:
 
 **Raising the pin.** `cargo xtask raise-gate-pin [<version>]` (`xtask/src/raise_gate_pin.rs`) makes every change a raise
 needs, once the release exists: it checks the release's tarball against its `.sha256` asset, writes the pin, copies the
-release's golden reports (below), adds a change file, `docs/releases/changes/gate-pin-raise-<version>.md`, at the gate's
-level (a gate patch is a patch, anything else a minor), and prints the pull request's title, a blank line and its body,
-the gate's notes. With no version it takes the latest release, and only an immutable one.
+release's golden reports (below), adds a change file, `docs/releases/changes/gate-pin-raise-<version>.md` (with `-2`,
+`-3`… when a raise back to a release pinned before finds that name used), at the gate's level (a gate patch is a patch,
+anything else a minor), and prints the pull request's title, a blank line and its body, the gate's notes. With no
+version it takes the latest release, and only an immutable one. Run it by hand on an up-to-date `main`: it looks for a
+used name only in the working tree, so on a branch that has a change file, or behind a `main` that used the name since,
+it writes one that Jenkins's Version stage then refuses.
 `.github/workflows/raise-gate-pin.yml` runs it daily on `main`, unless the pin already names the latest release and that
 release is immutable, and keeps one pull request, from its own branch `gate-pin-raise`, open for the raise, which merges
 once Jenkins passes it; a dispatch with a version raises to that one at once. The release must read this commit's
