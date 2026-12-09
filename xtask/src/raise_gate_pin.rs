@@ -4,24 +4,26 @@
 //! version given is taken as it is. Lowering the pin, to roll back, works the same way.
 //!
 //! The changes, made only once every check has passed (the release exists, is 0.7.0 or later, and its tarball
-//! matches its `.sha256` asset; `engine/Cargo.toml`'s version is the one origin/main's tip has, since the raise bumps
-//! main's version, and bumping one already bumped, by another change or an unmerged raise, can skip a release, while
-//! a tree behind main can bump to a version main already has), in this order:
+//! matches its `.sha256` asset), in this order:
 //! - `engine/tests/data/quality/`'s golden reports are the release's `golden/`, and its README names the release;
-//! - `engine/Cargo.toml`'s version is bumped at the gate's level (a gate patch is a patch, anything else a minor, a
-//!   rollback included), and `Cargo.lock` follows by `cargo update --workspace`;
-//! - `docs/releases/v<new>.md` gets a section naming the release, made if missing;
+//! - a change file (CLAUDE.md, Releases) declares the raise's release: `docs/releases/changes/gate-pin-raise-<new>.md`,
+//!   or with `-2`, `-3`… before `.md` when the tree holds that name already, as a raise back to a release pinned
+//!   before finds it, since a released change file's name is never used again. Its level is the gate's (a gate patch
+//!   is a patch, anything else a minor, a rollback included), and its note names the release;
 //! - last, `ci/gate.pin`'s line names the release and its tarball's sha256, its comments kept. A run that fails
 //!   before it leaves the old pin, so a second run does not take the half-made raise for a finished one; it says to
 //!   restore the files first.
 //!
+//! The raise starts from main, as raise-gate-pin.yml's does: run again on its own unmerged raise to another release,
+//! it adds a second change file, which Jenkins's Version stage refuses.
+//!
 //! Standard output gets the pull request's text, as a commit message is laid out: a title naming the release the pin
-//! now names and octoflow's new version (`ci/gate.pin names octoflow-gate 0.12.0; version 0.90.0`), a blank line, and
-//! the body, the notes of the releases the change brings (after the old pin up to the new one) or, for a rollback,
-//! takes back (after the new pin up to the old one), newest first; nothing when the pin names the release already.
-//! Progress goes to standard error. Exit status 0 when the pin was moved or already names the release with the sha256
-//! its asset gives, 1 when a check or a step failed, 2 for a usage error, a version that does not parse included.
-//! Needs gh (signed in, or GH_TOKEN), curl, git with origin/main fetched, cargo, and what ci/fetch-gate.sh needs.
+//! now names (`ci/gate.pin names octoflow-gate 0.12.0`), a blank line, and the body, the notes of the releases the
+//! change brings (after the old pin up to the new one) or, for a rollback, takes back (after the new pin up to the old
+//! one), newest first; nothing when the pin names the release already. Progress goes to standard error. Exit status 0
+//! when the pin was moved or already names the release with the sha256 its asset gives, 1 when a check or a step
+//! failed, 2 for a usage error, a version that does not parse included. Needs gh (signed in, or GH_TOKEN), curl, git,
+//! and what ci/fetch-gate.sh needs.
 //! raise-gate-pin.yml's `latest` step repeats `releases` and `chosen`'s choice of the latest release in jq.
 
 use std::fs;
@@ -39,11 +41,8 @@ const FIRST_WITH_GATE: Version = Version(0, 7, 0);
 /// The files of a raise, relative to the checkout's top level.
 const PIN: &str = "ci/gate.pin";
 const GOLDEN_DIR: &str = "engine/tests/data/quality";
-const ENGINE_MANIFEST: &str = "engine/Cargo.toml";
-const RELEASE_NOTES_DIR: &str = "docs/releases";
-/// The local remote-tracking ref of the branch a raise merges into, main, whose version the raise bumps; git must
-/// have fetched it.
-const TARGET_BRANCH: &str = "origin/main";
+/// The directory of the change files, ci/release-changes.sh's CHANGES_DIR.
+const CHANGES_DIR: &str = "docs/releases/changes";
 
 /// The command line `cargo xtask raise-gate-pin [<version>]`, as the module's comment says.
 pub fn main(argv: &[String]) -> i32 {
@@ -81,13 +80,13 @@ impl Version {
         }
     }
 
-    /// This version bumped for a gate raise from old to new: a patch when the gate's is a patch, else a minor, which
-    /// while the version is 0.x is also what a breaking change gets (CLAUDE.md, "Releases").
-    fn bumped_for(self, old: Version, new: Version) -> Version {
-        if (old.0, old.1) == (new.0, new.1) {
-            Version(self.0, self.1, self.2 + 1)
+    /// The change file's level for moving the pin from old to self: `patch` when the gate's move is a patch, else
+    /// `minor`, which while octoflow is 0.x is also what a breaking change gets (CLAUDE.md, Releases).
+    fn level_from(self, old: Version) -> &'static str {
+        if (old.0, old.1) == (self.0, self.1) {
+            "patch"
         } else {
-            Version(self.0, self.1 + 1, 0)
+            "minor"
         }
     }
 }
@@ -132,15 +131,6 @@ fn raise(top: &Path, wanted: Option<Version>) -> Result<String, Error> {
         eprintln!("{PIN} already names octoflow-gate {new}");
         return Ok(String::new());
     }
-    let manifest = read(&top.join(ENGINE_MANIFEST))?;
-    let (version_line, here) = package_version(&manifest, ENGINE_MANIFEST)?;
-    let target = target_version(top)?;
-    if here != target {
-        return Err(Error(format!(
-            "{ENGINE_MANIFEST}'s version is {here}, but {target} on {TARGET_BRANCH}: a raise bumps \
-             {TARGET_BRANCH}'s version, so start it from a tree whose version is {TARGET_BRANCH}'s"
-        )));
-    }
     let unpacked = tempfile::Builder::new()
         .prefix("raise-gate-pin-")
         .tempdir()
@@ -151,25 +141,19 @@ fn raise(top: &Path, wanted: Option<Version>) -> Result<String, Error> {
     if !names_version(&readme, old) || !readme.contains(old_sha) {
         return Err(Error(format!("{} does not name octoflow-gate {old} and its sha256", readme_path.display())));
     }
-    let octoflow = here.bumped_for(old, new);
-    let manifest = with_line(&manifest, version_line, &format!("version = \"{octoflow}\""));
-    let notes_path = top.join(RELEASE_NOTES_DIR).join(format!("v{octoflow}.md"));
-    let notes = match fs::read_to_string(&notes_path) {
-        Ok(text) => format!("{text}\n"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(Error(format!("could not read {}: {e}", notes_path.display()))),
-    };
+    let change_path = unused_change_file(&top.join(CHANGES_DIR), new)?;
     let (low, high) = (old.min(new), old.max(new));
     let mut changed: Vec<&Release> = releases.iter().filter(|r| r.version > low && r.version <= high).collect();
     changed.sort_by_key(|r| std::cmp::Reverse(r.version));
 
-    eprintln!("moving {PIN} from octoflow-gate {old} to {new}, octoflow to {octoflow}");
+    eprintln!("moving {PIN} from octoflow-gate {old} to {new}, in {}", change_path.display());
     let written = (|| {
         replace_golden(&top.join(GOLDEN_DIR), &golden)?;
         write(&readme_path, &replace_version(&readme.replace(old_sha, &sha), old, new))?;
-        write(&top.join(ENGINE_MANIFEST), &manifest)?;
-        run(command("cargo").args(["update", "--workspace"]).current_dir(top), "refreshing Cargo.lock")?;
-        write(&notes_path, &format!("{notes}{}", release_notes_section(old, new, &changed)))?;
+        fs::create_dir_all(top.join(CHANGES_DIR))
+            .map_err(|e| Error(format!("could not make {}: {e}", top.join(CHANGES_DIR).display())))?;
+        let level = new.level_from(old);
+        write(&change_path, &format!("Level: {level}\n\n{}", release_notes_section(old, new, &changed)))?;
         // Through a file beside it, renamed over it, so that a write that fails leaves the old pin whole, as the
         // error below says.
         let staged = top.join(format!("{PIN}.raising"));
@@ -187,7 +171,22 @@ fn raise(top: &Path, wanted: Option<Version>) -> Result<String, Error> {
         |r: &Release| if new > old { format!("{}", r.version) } else { format!("{}, rolled back", r.version) };
     let body: String =
         changed.iter().map(|r| format!("## octoflow-gate {}\n\n{}\n\n", heading(r), r.body.trim())).collect();
-    Ok(format!("{PIN} names octoflow-gate {new}; version {octoflow}\n\n{body}"))
+    Ok(format!("{PIN} names octoflow-gate {new}\n\n{body}"))
+}
+
+/// The path in dir of the change file for a raise to new: `gate-pin-raise-<new>.md`, or the first of
+/// `gate-pin-raise-<new>-2.md`, `-3.md`… that dir does not hold. Errors: whether a path exists cannot be told.
+fn unused_change_file(dir: &Path, new: Version) -> Result<PathBuf, Error> {
+    for n in 1.. {
+        let name = if n == 1 { format!("gate-pin-raise-{new}.md") } else { format!("gate-pin-raise-{new}-{n}.md") };
+        let path = dir.join(name);
+        match path.try_exists() {
+            Ok(false) => return Ok(path),
+            Ok(true) => {}
+            Err(e) => return Err(Error(format!("could not tell whether {} exists: {e}", path.display()))),
+        }
+    }
+    unreachable!("an unbounded range ends only by returning")
 }
 
 /// Whether text holds version on its own, not as part of a longer one, as 0.15.2 is part of 0.15.20 and 10.15.2.
@@ -381,38 +380,8 @@ fn replace_pin_line(pin: &str, line: &str) -> String {
         .collect()
 }
 
-/// The engine's version on TARGET_BRANCH's tip. Errors: git cannot read the manifest there (TARGET_BRANCH not
-/// fetched, say), or its [package] has no version.
-fn target_version(top: &Path) -> Result<Version, Error> {
-    let object = format!("{TARGET_BRANCH}:{ENGINE_MANIFEST}");
-    let manifest = run(command("git").args(["show", &object]).current_dir(top), &format!("reading {object}"))?;
-    Ok(package_version(&manifest, &object)?.1)
-}
-
-/// The index among manifest's lines of its [package] table's `version = "x.y.z"` line, with the version it gives.
-/// Errors: the table has none; the message names the manifest as source.
-fn package_version(manifest: &str, source: &str) -> Result<(usize, Version), Error> {
-    let mut in_package = false;
-    manifest
-        .lines()
-        .enumerate()
-        .find_map(|(i, line)| {
-            if line.starts_with('[') {
-                in_package = line.trim() == "[package]";
-            }
-            let version = line.strip_prefix("version = \"").and_then(|v| v.strip_suffix('"')).and_then(Version::parse);
-            version.filter(|_| in_package).map(|v| (i, v))
-        })
-        .ok_or_else(|| Error(format!("{source}'s [package] has no version = \"x.y.z\"")))
-}
-
-/// text with its line at index `at` replaced by line, every line ending in a newline.
-fn with_line(text: &str, at: usize, line: &str) -> String {
-    text.lines().enumerate().map(|(i, l)| format!("{}\n", if i == at { line } else { l })).collect()
-}
-
-/// The release notes' section for moving the pin from old to new, wrapped at 120 columns as the docs are; changed
-/// are the releases the move brings or, for a rollback, takes back, newest first.
+/// The release note of the change file for moving the pin from old to new, wrapped at 120 columns as the docs are;
+/// changed are the releases the move brings or, for a rollback, takes back, newest first.
 fn release_notes_section(old: Version, new: Version, changed: &[&Release]) -> String {
     let link = |r: &Release| format!("[{}](https://github.com/{GATE_REPO}/releases/tag/v{})", r.version, r.version);
     let notes = match changed {

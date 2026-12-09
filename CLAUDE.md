@@ -11,7 +11,9 @@ among them, as GitHub release `v<version>`. A change reaches users only if its p
   stage fails it without one, with two, or with an invalid level.
 - A released file's name is never used again, and a change file already on `main` is never edited or removed: the
   files stay after their release, so a change to one is never released, and the Version stage refuses it. A branch
-  whose name was used before names its file differently, e.g. with a `-2`.
+  whose name was used before names its file differently, e.g. with a `-2`. A gate-pin raise
+  (`.github/workflows/raise-gate-pin.yml`, always from branch `gate-pin-raise`) names its file after the release it pins
+  instead, `gate-pin-raise-<version>.md`, since its branch name is the same every time (`docs/quality-gate.md`).
 - Every spec for a change that reaches users lists, as an acceptance criterion, its change file and level: `patch`
   for a fix, `minor` for a new feature or flag, `major` for a change that breaks existing flags, exit codes or saved
   run state.

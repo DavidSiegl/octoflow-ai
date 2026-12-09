@@ -586,8 +586,8 @@ The new file goes on as the first would have, to the Reviewer in the same round;
 `BLOCKED:` again is moved to K+1 and waited for again, with no limit. While a running run waits, `list` and
 `show` print `blocked: <question> (pane …)` in place of `running`, and the GUI colors it as it does `stale`.
 
-An agent that has to wait for something outside the run, such as another pull request merging before its own can
-raise the version, has no question for you and should not end its turn. The same steps' prompts say how it reports
+An agent that has to wait for something outside the run, such as another pull request merging that its own builds
+on, has no question for you and should not end its turn. The same steps' prompts say how it reports
 that instead: it writes what it waits on to its file's waiting file, `<stem>.waiting` (`build-1.waiting`), and
 deletes the file when it goes back to work. While the file is there, the turn's `--timeout` stands still, so it counts
 only the time the agent works, and no idle notice is sent; you are told "Builder is waiting on <what>" once as each
