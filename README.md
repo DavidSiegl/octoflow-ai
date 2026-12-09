@@ -33,8 +33,8 @@ Spec Collector ──spec.md──▶ Builder ──build-N.md──▶ Reviewer
 - **A pull request at the end.** Each feature gets its own branch and ends as a GitHub pull request for you to
   review.
 - **A quality gate before review.** With `--quality-gate local`, the project's linters, tests and coverage of new
-  code check the Builder's change, and the Builder fixes their findings before the Reviewer sees it
-  ([quality gate](docs/quality-gate.md)).
+  code check the Builder's change on the project's own machine, and the Builder answers their findings for up to
+  `--max-quality-rounds` rounds before the Reviewer gets the change ([quality gate](docs/quality-gate.md)).
 - **Your own workflows, and a queue of specs.** Built-in [workflows](#your-own-workflows) also cover design work and
   refereed research, or you write your own. [`drain`](#draining-specs) works through a directory of specs, one pull
   request each.
@@ -67,13 +67,14 @@ octoflow run "add a token-bucket rate limiter" --role-agent review=codex --role-
 ## Requirements
 
 `octoflow doctor` checks these, both here and where the agents run, and prints a fix for each one missing. It also
-checks what [the local quality gate](docs/quality-gate.md#the-local-gate) needs and which gate release judges the
-project. `doctor --setup-gate` writes a starter `gate.toml` into the project, and `--pin-gate <version>` adds a
-`ci/gate.pin` that holds the project at that gate release. Without a pin, a run uses the gate release built into the
-octoflow that started its first quality round, so updating octoflow updates the gate for later runs.
+checks, as optional (a warning, not exit 1), what [the local quality gate](docs/quality-gate.md#the-local-gate) needs
+and which gate release judges the project. `doctor --setup-gate` writes a starter `gate.toml` into the project, and
+`--pin-gate <version>` adds a `ci/gate.pin` that holds the project at that gate release. Without a pin, a run uses the
+gate release built into the octoflow that started its first quality round, so updating octoflow updates the gate for
+later runs.
 
-- The orchestrator itself is a single [binary](#install) with no dependencies. Building it from a checkout needs
-  Rust, at the version `rust-toolchain.toml` pins. [Running the gate by hand](docs/quality-gate.md#the-gate) needs
+- The orchestrator itself is a single [binary](#install), with nothing else to install. Building it from a checkout
+  needs Rust, at the version `rust-toolchain.toml` pins. [Running the gate by hand](docs/quality-gate.md#the-gate) needs
   [uv](https://github.com/astral-sh/uv).
 - The CLI of each harness a run uses, on `PATH` where the agents run: `claude` by default.
 - Each harness able to start in the project directory without asking first. Claude Code asks once per folder
@@ -130,12 +131,12 @@ engine last. `octoflow --version` prints the release; a binary built from a chec
 
 ### Desktop app
 
-The desktop app shows your runs live: one tab per open project, with each run's handoff files and agents. It starts
-new runs and closes finished ones; in a running run, it changes nothing but what you type to its agents. It is a
-Tauri 2 app in [`ui/`](ui). Each release has it for Linux x86_64 (`octoflow-desktop-linux-x86_64.deb` and
-`.AppImage`) and Apple Silicon macOS (`octoflow-desktop-macos-arm64.dmg`), each with its `.sha256`. The app contains
-the orchestrator, so it needs no checkout. The macOS app is only signed ad hoc, not notarized, so like the binary,
-macOS refuses to open it the first time if a browser downloaded it.
+The desktop app shows your runs live: one tab per open project, with each run's handoff files and agents. It starts new
+runs and closes those no longer running; in a running run, it changes nothing but what you type to its agents. It is a
+Tauri 2 app in [`ui/`](ui). Each release has it for Linux x86_64 (`octoflow-desktop-linux-x86_64.deb` and `.AppImage`)
+and Apple Silicon macOS (`octoflow-desktop-macos-arm64.dmg`), each with its `.sha256`. The app contains the
+orchestrator, so it needs no checkout. The macOS app is only signed ad hoc, not notarized, so like the binary, macOS
+refuses to open it the first time if a browser downloaded it.
 
 - **Overview.** Each run's task, workflow progress, round, current role, whether it is running or stale, the
   question it is blocked on, its verdict or the first line of its error (the full error is in the tooltip and the
@@ -150,8 +151,8 @@ macOS refuses to open it the first time if a browser downloaded it.
   - a permission mode for every role (`--permission-mode`): `default` unless you pick `acceptEdits`, `plan` or
     `bypassPermissions`. Under `default`, every harness asks before it runs a command;
   - "No pull request" (off), "Separate worktree" (on, so runs started side by side do not share the checkout), and
-    "Watch the pull request until merged and built" (`--watch-pr`; follows the workflow's `watch_pr` until you
-    change it, and is off with No pull request).
+    "Watch the pull request until merged and built" (`--watch-pr` or `--no-watch-pr`; follows the workflow's `watch_pr`
+    until you change it, and is off with No pull request).
 
   Start runs `octoflow run` in the background on this computer, with its agents as child processes speaking the
   [Agent Client Protocol](https://agentclientprotocol.com), and opens the run. The run outlives the app and logs to
@@ -161,9 +162,9 @@ macOS refuses to open it the first time if a browser downloaded it.
 - **Clean up runs.** "Clean up runs…" above the overview previews `octoflow close --all` for each run: what it
   would close, delete or keep, the uncommitted changes a failed run's worktree would lose, and why a running run is
   skipped. "Clean up N runs" closes those runs, skipping any that changed since, and reports each result.
-- **Delete closed runs.** "Delete closed runs…", next to "Show closed runs", lists the closed runs
-  `octoflow forget --all` would delete and counts those still waiting for `prune`. Delete removes them but keeps
-  their metrics.
+- **Delete closed runs.** "Delete closed runs…", next to "Show closed runs" while some run is
+  closed, lists by task, short id and start the closed runs `octoflow forget --all` would delete, and counts those
+  still waiting for `prune`. Delete removes them but keeps their metrics, and reports each result.
 - **Workflows.** "Workflows…" in the top bar lists every workflow `octoflow workflows` lists, with its file and
   description, or the error of one that does not load. New starts from a copy of `default`, Duplicate from a copy of
   the selected workflow, and Edit opens its file (View for a built-in, read-only). The editor covers every key in
@@ -259,10 +260,10 @@ and start, resume and stop runs in the background on this machine. Its endpoints
 ### Tab completion
 
 `octoflow` completes subcommands, flags, `--workflow` names (yours included) and, after `resume`, `show`, `close`,
-`forget` and `refresh`, the project's runs by key, newest first (zsh and fish also show each run's phase and task).
-The shell runs `octoflow` on each Tab, so new runs and workflow files show up at once. Runs come from the `--cwd`
-project, else the current directory, and only on this computer: with `--machine`, no runs are offered. bash and zsh
-read `--cwd` as typed, so a quoted or escaped path, or one with a variable, offers no runs; fish reads only what is
+`forget` and `refresh`, the project's runs by key, newest first (zsh and fish also show each run's phase and task). The
+shell runs `octoflow` on each Tab, so new runs and workflow files show up at once. Runs come from the `--cwd` project,
+else the current directory, and only on this computer: with `--machine`, no runs are offered. bash and zsh read `--cwd`
+as typed, so a quoted or escaped path, or one with a variable, offers no runs; fish reads `--cwd` only when it comes
 before the cursor. The `.deb` sets this up for you; otherwise add the line for your shell to its startup file, with
 `octoflow` on your `PATH`:
 
@@ -327,7 +328,7 @@ octoflow close e292fb
 octoflow close --all --dry-run
 
 # Delete every closed run's directory, so list no longer shows it; metrics keeps its line. A run whose branch
-# prune has not deleted yet stays until it has
+# prune has not deleted yet stays until it has. Refused while another forget of the project runs
 octoflow forget --all
 
 # After you resolve a pull request's conflict and push: drop its warning, and its draft status if it was approved
@@ -492,12 +493,12 @@ The worktree is removed once the pull request is open. A failed or `--no-pr` run
 run's, which holds the change. A `--worktree` run whose worktree is gone can be resumed only if its pull request
 is already open.
 
-If the worktree could not be removed because it had changes, it stays, with the run's branch checked out. Once the
-pull request is merged, or has been closed for 14 days, `prune` removes it if it has no uncommitted changes, still
-has the run's branch checked out, and is at or behind the pull request's head commit, and then deletes the branch.
-Ignored files, such as a hand-made `.env`, go with it, as with `close`. Otherwise `prune` keeps both and says why.
-It also cleans up a worktree whose directory you deleted by hand (`git worktree prune`), which would otherwise keep
-its branch.
+If the worktree could not be removed because it had changes, it stays, with the run's branch checked out. Once the pull
+request is merged, or has been closed for 14 days, `prune` removes it, if it is under `.octoflow-ai/worktrees/` and it
+has no uncommitted changes, still has the run's branch checked out, and is at or behind the pull request's head commit,
+and then deletes the branch. Ignored files, such as a hand-made `.env`, go with it, as with `close`. Otherwise `prune`
+keeps both and says why. It also cleans up a worktree whose directory you deleted by hand (`git worktree prune`), which
+would otherwise keep its branch.
 
 ## Draining specs
 
