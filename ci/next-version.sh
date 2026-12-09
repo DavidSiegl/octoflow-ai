@@ -10,8 +10,8 @@
 #
 #   ci/next-version.sh
 #
-# Jenkins does not run it yet: the Release stage still releases engine/Cargo.toml's version (ci/release-version.sh)
-# until the cutover, release-version-derived/02.
+# The Jenkinsfile runs it on main's builds: the version it prints is stamped into the tree before Package
+# (ci/stamp-version.sh) and released by the Release stage; nothing printed, nothing is released.
 set -eu
 
 [ $# -eq 0 ] || { echo "usage: next-version.sh" >&2; exit 2; }

@@ -1,22 +1,28 @@
 ## Releases
 
-A merge into `main` releases the version in `engine/Cargo.toml`'s `[package]` table (`ci/release-version.sh` prints
-it) as GitHub release `v<version>`, if that release doesn't exist yet (Jenkinsfile, Release stage). A change reaches
-users only if it raises the version.
+A build of `main` releases a version it derives from the change files merged since the last release
+(`ci/next-version.sh`; Jenkinsfile, Release stage): the highest release `main` contains, raised by the highest level
+among them, as GitHub release `v<version>`. A change reaches users only if its pull request adds a change file.
 
-- Every spec for a change that reaches users (the engine, the desktop app, packaging: any path `ci/version-raised.sh`
-  does not exempt) lists, as an acceptance criterion, the version bump and its level: `patch` for a fix, `minor`
-  for a new feature or flag, `major` for a change that breaks existing flags, exit codes or saved run state.
-- While the version is 0.x, a breaking change bumps `minor`, not `major`: `major` would make it 1.0.0, which is a
+- A pull request that changes what reaches users (the engine, the desktop app, packaging: any path `ci/change-file.sh`
+  does not exempt) adds one change file, `docs/releases/changes/<branch>.md`, each `/` of the branch's name made `-`.
+  Its first line is `Level: patch`, `Level: minor` or `Level: major`; then come a blank line and the release note in
+  Markdown, which may be empty. Jenkins's Version stage fails it without one, with two, or with an invalid level.
+- A released file's name is never used again, and a change file already on `main` is never edited or removed: the
+  files stay after their release, so a change to one is never released, and the Version stage refuses it. A branch
+  whose name was used before names its file differently, e.g. with a `-2`.
+- Every spec for a change that reaches users lists, as an acceptance criterion, its change file and level: `patch`
+  for a fix, `minor` for a new feature or flag, `major` for a change that breaks existing flags, exit codes or saved
+  run state.
+- While the version is 0.x, a breaking change is `minor`, not `major`: `major` would make it 1.0.0, which is a
   deliberate release decision, not a side effect of a change.
-- Changes only to docs, tests, CI or repository tooling don't bump the version; Jenkins's Version stage lets them
-  through without a raise (`ci/version-raised.sh` lists which paths count as such).
-- Bump by editing `engine/Cargo.toml`'s `[package] version`, then refresh `Cargo.lock` with
-  `cargo update --workspace`: Jenkins's `--locked` cargo steps fail a build whose `Cargo.lock` is stale.
-  `pyproject.toml` has no version: it holds only the quality gate's toolchain.
-- Don't create tags or releases by hand; Jenkins does that after the merge.
-- Jenkins's Version stage (`ci/version-raised.sh`) fails a raise while an older open pull request changes what is
-  released too, naming it; once that one merges, rebase, raise past main's new version and push.
+- Changes only to docs, tests, CI or repository tooling need no change file (`ci/change-file.sh` lists which paths
+  count as such).
+- `engine/Cargo.toml`'s `[package] version` stays `0.0.0`, so a dev build is never taken for a release; a release
+  build stamps the release's into its own workspace (`ci/stamp-version.sh`) and commits nothing. The Version stage
+  fails a pull request that changes it. `pyproject.toml` has no version: it holds only the quality gate's toolchain.
+- Don't create tags or releases by hand; Jenkins does that after the merge. Open pull requests don't wait for each
+  other: their change files never collide.
 
 ## Formatting
 

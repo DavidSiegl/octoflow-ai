@@ -1,27 +1,17 @@
-// Whether main's version (ci/release-version.sh) already has its GitHub release: true when it has, false when it has
-// not. Asks GitHub once a build, on the first call, and keeps the answer in env.RELEASED ('true' or 'false'); a
-// restart from a stage asks again. Any answer but a release or a missing one, e.g. a bad token, fails the build
-// rather than release twice. Package skips a build of main judged at PR whose version is released, since that pull
-// request build packaged the same tree (main's #428 spent 60 minutes of agentbox0 on it), and Release skips it too.
-def released() {
-    if (env.RELEASED == null) {
-        withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN')]) {
-            env.RELEASED = sh(returnStdout: true, script: '''
-                tag="v$(ci/release-version.sh)"
-                if err=$(gh release view "$tag" 2>&1 >/dev/null); then
-                    echo "$tag is already released" >&2
-                    echo true
-                elif printf '%s\\n' "$err" | grep -q 'release not found'; then
-                    echo "$tag is not released yet" >&2
-                    echo false
-                else
-                    printf '%s\\n' "$err" >&2
-                    exit 1
-                fi
-            ''').trim()
-        }
+// The version a build of main releases, as ci/next-version.sh derives it from the change files merged since the last
+// release, or '' when it releases nothing. Works it out once a build, on the first call, and keeps the answer in
+// env.RELEASE_VERSION, 'none' for nothing, since an empty value would read as unset; a restart from a stage works it
+// out again. Fetches the release tags first: the checkout may lack them, and the derivation's ancestry checks need
+// them. A failure, such as a change file without a valid level, fails the build rather than release a wrong version.
+def releaseVersion() {
+    if (env.RELEASE_VERSION == null) {
+        def derived = sh(returnStdout: true, script: '''
+            git fetch --quiet --force origin '+refs/tags/*:refs/tags/*'
+            ci/next-version.sh
+        ''').trim()
+        env.RELEASE_VERSION = derived ?: 'none'
     }
-    return env.RELEASED == 'true'
+    return env.RELEASE_VERSION == 'none' ? '' : env.RELEASE_VERSION
 }
 
 pipeline {
@@ -35,10 +25,10 @@ pipeline {
         // the last successful build, which GIT_PREVIOUS_SUCCESSFUL_COMMIT names for the Gate stage.
         buildDiscarder(logRotator(numToKeepStr: '30'))
         // One build at a time per branch or pull request. On main a build waits for the one before rather than aborting
-        // it, which would skip that merge's release, so main releases in merge order and the highest version is the one
-        // GitHub marks Latest (but for a re-run of an older build: ci/release-latest.sh); Jenkins merges builds queued
-        // meanwhile into one, of the newest commit, whose notes still carry the versions it skipped
-        // (ci/release-notes.sh). On a pull request, whose job alone has CHANGE_ID, a new build aborts the running one:
+        // it, which would hold that merge's release back to the next merge, so main releases in merge order and the
+        // highest version is the one GitHub marks Latest (but for a re-run of an older build: ci/release-latest.sh);
+        // Jenkins merges builds queued meanwhile into one, of the newest commit, whose release takes the change files
+        // of every merge it folds (ci/next-version.sh, ci/change-notes.sh). On a pull request, whose job alone has CHANGE_ID, a new build aborts the running one:
         // a superseded head releases nothing, and waiting for it would hold back the new head's status and its
         // auto-merge. Any other job, CHANGE_ID unset, queues as main does, so a job that lacked it when options are
         // read would wait, never abort a release.
@@ -278,63 +268,46 @@ pipeline {
             }
         }
 
-        // A pull request into main must raise the release version over main's, unless it changes only docs, tests, CI
-        // or repository tooling: the Release stage releases a merge into main only when its version has no release
-        // yet, so a merge that kept it would go unreleased (ci/version-raised.sh, which lists those paths). Nor may
-        // it while an older open pull request into main changes what is released too. After Gate, so that a build
-        // that fails it has reported its tests and gate first.
+        // A pull request into main declares its release in a change file, unless it changes only docs, tests, CI or
+        // repository tooling: a main build releases the change files merged since the last release, so a merge without
+        // one would go unreleased (ci/change-file.sh, which lists those paths and says what else it checks). After
+        // Gate, so that a build that fails it has reported its tests and gate first.
         stage('Version') {
             when { changeRequest target: 'main' }
             steps {
-                // The open pull requests are listed here, before the script fetches main, so that one missing from
-                // the list has merged into what it fetches. The token's step takes nothing from the workspace: its
-                // PATH, worked out here in Groovy rather than by a shell found on the build's PATH, is the build's
-                // without relative directories or any under the workspace, so its shell, gh and every other command
-                // are looked up past .tools/bin; gh runs from / and is told the repository by CHANGE_URL, so the
-                // checkout's git config is not read; and ci/version-raised.sh, which the pull request can change,
-                // runs after, without the token. Not guaranteed: a directory outside the workspace that the build
-                // user can write to passes the filter, so a tool a pull request's code left there runs with the
-                // token, which the user accepted on the premise that only this repository's pull requests build on
-                // the agent (TODO.md, Open issues, "A GitHub token reaches tools in directories ..."); and a pull
-                // request whose own Jenkinsfile Jenkins runs controls all of this.
-                script {
-                    def trusted = env.PATH.split(':').findAll { it.startsWith('/') && !it.startsWith(env.WORKSPACE) }
-                    withEnv(["PATH=${trusted.join(':')}"]) {
-                        withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN')]) {
-                            sh '''
-                                list="$WORKSPACE/open-pull-requests.txt"
-                                cd / && gh pr list --repo "${CHANGE_URL%/pull/*}" --base "$CHANGE_TARGET" \\
-                                    --state open --limit 1000 --json number --jq '.[].number' > "$list"
-                            '''
-                        }
-                    }
-                }
-                sh 'OPEN_PULL_REQUESTS="$WORKSPACE/open-pull-requests.txt" ci/version-raised.sh'
+                sh 'ci/change-file.sh'
             }
         }
 
         // The Linux binary and the desktop app around it, built on every pull request and main build, so a change
         // that breaks either fails before it is merged; Release attaches them. Not on a build of main that has nothing
-        // to release (released()) and whose tree a pull request build already packaged. The macOS ones come from
-        // .github/workflows/macos-binary.yml, with the same scripts, since Jenkins has no macOS machine.
+        // to release (releaseVersion()) and whose tree a pull request build already packaged. A build of main that
+        // releases stamps its version into the workspace first, so that the binaries and the bundles' names carry it;
+        // every other build packages the tree's 0.0.0. The macOS ones come from .github/workflows/macos-binary.yml,
+        // with the same scripts, since Jenkins has no macOS machine.
         stage('Package') {
-            when { expression { return !(env.JUDGED_AT_PR == 'true' && released()) } }
+            when { expression { return !(env.JUDGED_AT_PR == 'true' && !releaseVersion()) } }
             steps {
+                script {
+                    if (env.BRANCH_NAME == 'main' && releaseVersion()) {
+                        sh 'ci/stamp-version.sh "$RELEASE_VERSION"'
+                    }
+                }
                 sh 'packaging/build-binary.sh'
                 sh 'ci/cargo-lock.sh packaging/build-desktop.sh'
             }
         }
 
-        // A merge into main that raises the version (ci/release-version.sh) releases it; any other merge finds that
-        // release already there (released()) and skips this stage. gh creates the tag v<version> on GitHub at the
-        // commit built, so Jenkins needs no git push credentials.
+        // A build of main whose merges added change files since the last release releases the version derived from
+        // them (releaseVersion()); any other skips this stage. gh creates the tag v<version> on GitHub at the commit
+        // built, so Jenkins needs no git push credentials.
         stage('Release') {
-            // One expression, so that released(), which asks GitHub, is only called on main.
-            when { expression { return env.BRANCH_NAME == 'main' && !released() } }
+            // One expression, so that releaseVersion() is only called on main.
+            when { expression { return env.BRANCH_NAME == 'main' && releaseVersion() } }
             steps {
                 withCredentials([string(credentialsId: 'GitHub-Agents', variable: 'GH_TOKEN')]) {
                     sh '''
-                        version=$(ci/release-version.sh)
+                        version=$RELEASE_VERSION
                         tag="v$version"
                         sha=$(git rev-parse HEAD)
                         # Package builds them on every build that reaches Release.
@@ -347,13 +320,12 @@ pipeline {
                         for f in octoflow-third-party-licenses.html octoflow-desktop-npm-licenses.html; do
                             [ -f "dist/$f" ] || { echo "no dist/$f; run the whole build" >&2; exit 1; }
                         done
-                        # A release's own words, docs/releases/v<version>.md, with those of the versions since the
-                        # highest release that main reached without a release of their own (ci/release-notes.sh, given
-                        # the tags of the releases there are, drafts left out): GitHub puts them before the notes it
-                        # generates from the pull requests.
+                        # The release's own words, from the change files it takes, which GitHub puts before the
+                        # notes it generates from the pull requests; and the tags of the releases there are, drafts
+                        # left out, for ci/release-latest.sh.
+                        ci/change-notes.sh > release-notes.md
                         gh api --paginate "repos/{owner}/{repo}/releases" \
                             --jq '.[] | select(.draft | not) | .tag_name' > release-tags.txt
-                        ci/release-notes.sh "$version" < release-tags.txt > release-notes.md
                         set --
                         [ ! -s release-notes.md ] || set -- --notes-file release-notes.md
                         # Not Latest below a release already there (ci/release-latest.sh).

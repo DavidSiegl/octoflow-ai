@@ -480,8 +480,8 @@ is of its source, and each hidden test rejects its task's starting point and acc
 - `ui/package.json`: the desktop app's npm scripts, `dev`, `build`, `test`, `typecheck`, `lint` and `tauri`. Its
   `.npmrc` sets `legacy-peer-deps`, because npm 9.2 as Debian ships it cannot resolve Vitest's optional peers.
   Jenkins runs the frontend's `typecheck`, `lint` and `test`, and the shell's tests under cargo-llvm-cov.
-- `Cargo.toml`: the Cargo workspace, whose members are the engine (`engine/`, `octoflow-engine`, whose version is the
-  release's, as `ci/release-version.sh` reads it), its e2e scenarios (`engine/e2e/`), the desktop shell
+- `Cargo.toml`: the Cargo workspace, whose members are the engine (`engine/`, `octoflow-engine`, whose version is
+  `0.0.0` in the tree and the release's in a release build, which stamps it, `ci/stamp-version.sh`), its e2e scenarios (`engine/e2e/`), the desktop shell
   (`ui/src-tauri/`) and the repository's chores (`xtask/`, run as `cargo xtask <command>` through `.cargo/config.toml`'s
   alias: `eval`, the eval set's runner, and `bundles`, which builds its tasks' bundles), with one `Cargo.lock`, the lints every member takes
   (`[workspace.lints]`), and `rust-toolchain.toml`, the toolchain and components the Jenkins agent's image has.
@@ -511,14 +511,13 @@ is of its source, and each hidden test rejects its task's starting point and acc
   (`cargo llvm-cov nextest`), a UI stage that runs `ui/`'s `npm ci`, `typecheck`, `lint` and `test`, failing the build
   before the gate, a Gate stage that runs the octoflow-gate release `ci/gate.pin` names and archives `quality.md` and
   `quality.json` (see [quality gate](quality-gate.md)), and a Package stage that runs `packaging/build-binary.sh` and
-  `packaging/build-desktop.sh`. On `main` a Release stage publishes a new version (`ci/release-version.sh`) as a GitHub
-  release, with the Linux binary and the Linux desktop app, each with its `.sha256`, and
-  `octoflow-third-party-licenses.html`, in one `gh release create`, and `docs/releases/v<version>.md`, where there is
-  one, with the notes of any version above the highest release that `main` reached unreleased (`ci/release-notes.sh`),
-  before GitHub's generated notes. A pull request build into `main` fails its Version stage unless the pull request
-  raises the version over `main`'s or changes only docs, tests, CI or repository tooling (`ci/version-raised.sh` lists
-  those paths), so that every merge into `main` that reaches users is released; and it fails a raise while an older
-  open pull request into `main` changes what is released too, so that two open ones do not claim the same version.
+  `packaging/build-desktop.sh`. On `main` a Release stage publishes the version derived from the change files
+  (`docs/releases/changes/`) merged since the last release (`ci/next-version.sh`), stamped into the build before
+  Package (`ci/stamp-version.sh`), as a GitHub release, with the Linux binary and the Linux desktop app, each with its
+  `.sha256`, and `octoflow-third-party-licenses.html`, in one `gh release create`, and the change files' notes
+  (`ci/change-notes.sh`) before GitHub's generated notes. A pull request build into `main` fails its Version stage
+  unless the pull request adds one change file with a valid level or changes only docs, tests, CI or repository
+  tooling (`ci/change-file.sh` lists those paths), so that every merge into `main` that reaches users is released.
 - `.github/workflows/automerge.yml`: keeps auto-merge on for a pull request into `main` from a branch of this
   repository, so it merges with a merge commit once Jenkins' required check passes; its header lists the pull
   requests it leaves to a human.

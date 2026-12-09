@@ -1,10 +1,11 @@
 # shellcheck shell=sh
 # Sourced, not run: what the next release of the git repository the current directory is in takes, for
-# ci/next-version.sh (its version) and ci/change-notes.sh (its notes). Needs ci/release-tags.sh sourced first, and the
-# repository's release tags fetched: an ancestry check needs the tag locally.
+# ci/next-version.sh (its version) and ci/change-notes.sh (its notes), and what a change file is, for
+# ci/change-file.sh, which checks a pull request's. Needs ci/release-tags.sh sourced first, and the repository's
+# release tags fetched: an ancestry check needs the tag locally.
 #
-# A pull request that changes released paths adds one change file directly in docs/releases/changes/ (named
-# <branch>.md). Its first line is `Level: patch`, `Level: minor` or `Level: major`, as CLAUDE.md's Releases section
+# A pull request that changes released paths adds one change file directly in docs/releases/changes/, named
+# <branch>.md with each `/` of the branch's name made `-`. Its first line is `Level: patch`, `Level: minor` or `Level: major`, as CLAUDE.md's Releases section
 # says which; a blank line and the release note in Markdown, which may be empty, follow. Every `.md` file directly in
 # that directory is a change file; files of other names, and those in subdirectories, are not read. A release takes
 # every change file added since the release it raises, so a build that folds several merges releases them all at once.
@@ -14,6 +15,8 @@
 
 # The directory the change files are in, relative to the repository's top level.
 CHANGES_DIR=docs/releases/changes
+# The change files, as a git pathspec that means the same from any directory of the repository.
+CHANGES_PATHSPEC=":(top,glob)$CHANGES_DIR/*.md"
 
 # release_base: print the version, without the `v`, of the release HEAD's next release raises: the highest plain
 # version tag (ci/release-tags.sh) that is HEAD or an ancestor of it, an x.y.z version without leading zeros. Prints
@@ -47,7 +50,7 @@ release_changes() {
     # Without rename detection, a change file moved in from elsewhere counts as added; without quoting, a non-ASCII
     # name comes out as the path git show reads.
     files=$(git -c core.quotePath=false diff --no-renames --diff-filter=A --name-only "v$base" HEAD -- \
-        ":(glob)$CHANGES_DIR/*.md") ||
+        "$CHANGES_PATHSPEC") ||
         { echo "${0##*/}: cannot list the change files added since v$base" >&2; return 1; }
     [ -z "$files" ] || printf '%s\n' "$files"
 }

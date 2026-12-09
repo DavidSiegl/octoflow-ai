@@ -1,7 +1,7 @@
 # Not a Python project: octoflow has no Python of its own. This file and uv.lock hold the quality gate's toolchain,
 # with .python-version: the Markdown linter the gate runs, pymarkdown, the Python it runs on, and its rules, which the
 # gate, the octoflow-gate release ci/gate.pin names, reads from here beside gate.toml. The gate itself needs no Python.
-# The release version is engine/Cargo.toml's (ci/release-version.sh).
+# The release version is derived from the change files under docs/releases/changes/ (ci/next-version.sh).
 
 [tool.uv]
 # `uv lock --check`, which the Jenkinsfile's Install stage runs, refuses a pyproject.toml without a [project] table
