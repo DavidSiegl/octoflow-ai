@@ -225,6 +225,42 @@
       "text": "The change edits `Cargo.lock`, whose packages could not be listed: it does not parse: expected `]`."
     }
   ],
+  "metrics": {
+    "complexity": {
+      "base": 13,
+      "working_tree": 8,
+      "functions": 4
+    },
+    "mutation": {
+      "go": {
+        "killed": 0,
+        "survived": 0,
+        "untested": 2,
+        "budget_reached": true,
+        "untried": null,
+        "score": null
+      },
+      "python": {
+        "killed": 3,
+        "survived": 1,
+        "untested": 0,
+        "budget_reached": false,
+        "untried": 0,
+        "score": 0.75
+      }
+    },
+    "size": {
+      "lines_added": 25,
+      "lines_removed": 4,
+      "files": 3,
+      "test_files": 1,
+      "tests_added": 1,
+      "tests_edited": 2
+    },
+    "duplication": {
+      "lines": 6
+    }
+  },
   "timings": {
     "seconds": 0.0,
     "steps": []

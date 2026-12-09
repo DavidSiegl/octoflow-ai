@@ -56,6 +56,25 @@
       "text": "The change edits `pyproject.toml`. The gate took its rules from `main`'s `pyproject.toml`, so the edit did not change how the change was judged."
     }
   ],
+  "metrics": {
+    "complexity": {
+      "base": 0,
+      "working_tree": 0,
+      "functions": 0
+    },
+    "mutation": {},
+    "size": {
+      "lines_added": 0,
+      "lines_removed": 0,
+      "files": 0,
+      "test_files": 0,
+      "tests_added": 0,
+      "tests_edited": 0
+    },
+    "duplication": {
+      "lines": 0
+    }
+  },
   "timings": {
     "seconds": 0.0,
     "steps": []
