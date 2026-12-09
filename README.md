@@ -133,7 +133,8 @@ cargo build --release --locked -p octoflow-engine   # target/release/octoflow
 
 The examples below call it `octoflow`: put the binary on your `PATH` under that name. The desktop app's build
 (below) puts the app at the same path; it takes these commands too but needs the desktop's libraries, so build the
-engine after it. `octoflow --version` says which release it is.
+engine after it. `octoflow --version` says which release a release's binary is; one built from a checkout says
+0.0.0.
 
 ### Desktop app
 
