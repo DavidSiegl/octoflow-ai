@@ -69,7 +69,7 @@ jobs:
 
       # For build-binary.sh's third-party licenses, at the version ci/install-tools.sh pins for Jenkins. Only the
       # .dmg uploads them, inside the app: the release has Jenkins's copy of the file, which is the same.
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-about@0.9.3
 
@@ -78,7 +78,7 @@ jobs:
       - run: packaging/build-binary.sh
 
       # Node is pinned to what ui/package.json's tools need, 20.19 or later.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
