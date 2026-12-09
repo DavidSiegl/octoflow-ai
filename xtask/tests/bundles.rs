@@ -32,19 +32,12 @@ fn a_bundle_holds_one_commit_on_main_whose_id_its_files_decide() {
     assert_ne!(make_bundle(&[("a.txt", "A\n"), ("dir/b.txt", "b\n")], &second, "m"), Ok(commit.clone()));
     assert_ne!(make_bundle(&files, &second, "another message"), Ok(commit.clone()));
     let clone = dir.path().join("clone");
-    assert!(Command::new("git")
-        .arg("clone")
-        .arg("--quiet")
-        .arg(&first)
-        .arg(&clone)
-        .status()
-        .expect("git runs")
-        .success());
+    assert!(isolated("git").arg("clone").arg("--quiet").arg(&first).arg(&clone).status().expect("git runs").success());
     let mut entries: Vec<String> =
         fs::read_dir(&clone).expect("lists").map(|e| e.expect("entry").file_name().to_string_lossy().into()).collect();
     entries.sort();
     assert_eq!(entries, [".git", "a.txt", "dir"]);
-    let log = Command::new("git").arg("-C").arg(&clone).args(["log", "--format=%H %D"]).output().expect("git runs");
+    let log = isolated("git").arg("-C").arg(&clone).args(["log", "--format=%H %D"]).output().expect("git runs");
     assert_eq!(String::from_utf8_lossy(&log.stdout), format!("{commit} HEAD -> main, origin/main, origin/HEAD\n"));
 }
 
@@ -62,6 +55,16 @@ fn not_a_bundle_is_an_error() {
     let path = dir.path().join("x.bundle");
     fs::write(&path, "no bundle\n").expect("written");
     assert!(bundle_commit(&path).is_err());
+}
+
+/// A Command for program that works on the repository its command line or working directory names, also when the
+/// tests run from a git hook, whose GIT_DIR and the like would point it at the checkout.
+fn isolated(program: &str) -> Command {
+    let mut command = Command::new(program);
+    for name in xtask::GIT_REPOSITORY_ENV {
+        command.env_remove(name);
+    }
+    command
 }
 
 /// text without its whitespace, so that a copy of code compares equal however it was indented or wrapped.

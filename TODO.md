@@ -42,11 +42,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
-- **Some xtask tests run git with the hook's repository variables.** Review 482 (F2), outside
-  release-version-derived/01: `xtask/tests/actions_pinned.rs`, `bundles.rs` and `eval/main.rs` start git with a plain
-  `Command::new("git")`, so run from a git hook, GIT_DIR and the like point it at the checkout rather than the test's
-  temporary repository, and a test that commits, tags or deletes a tag does so there. `xtask/tests/release_repo/mod.rs`
-  and `change_file.rs` strip them (`xtask::GIT_REPOSITORY_ENV`). What would close it: the same in each.
 - **No test fails if `Host::restore` goes back to `git restore --pathspec-from-file`.** Review 483 (F2):
   restore-tree-argv-flake/01 replaced it with `checkout-index` from a temporary index (`engine/src/host.rs`), but
   the old command is only some 5 to 7 times slower at test sizes (20000 short paths: 69 s against 13 s, load ~32), so

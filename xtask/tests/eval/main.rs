@@ -7,6 +7,7 @@ mod solutions;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde_json::{json, Value};
 use xtask::bundles;
@@ -21,6 +22,16 @@ fn strings(words: &[&str]) -> Vec<String> {
 
 fn real_tasks_dir() -> PathBuf {
     eval::tasks_dir(&xtask::checkout())
+}
+
+/// A Command for program that works on the repository its command line or working directory names, also when the
+/// tests run from a git hook, whose GIT_DIR and the like would point it at the checkout.
+fn isolated(program: &str) -> Command {
+    let mut command = Command::new(program);
+    for name in xtask::GIT_REPOSITORY_ENV {
+        command.env_remove(name);
+    }
+    command
 }
 
 /// What the fake engine plays: the files it writes, its run's exit status, its run directory and metrics.json.
@@ -478,14 +489,14 @@ fn a_tracked_change_marks_the_commit_dirty() {
     let bundle = dir.path().join("b.bundle");
     let commit = bundles::make_bundle(&[("prompt.txt", "v1\n")], &bundle, "m").expect("the bundle is made");
     let repo = dir.path().join("repo");
-    let cloned = std::process::Command::new("git").arg("clone").arg("--quiet").arg(&bundle).arg(&repo).status();
+    let cloned = isolated("git").arg("clone").arg("--quiet").arg(&bundle).arg(&repo).status();
     assert!(cloned.expect("git runs").success());
     assert_eq!(eval::head_commit(&repo), commit);
     fs::write(repo.join("untracked.txt"), "x\n").expect("written");
     assert_eq!(eval::head_commit(&repo), commit);
     fs::create_dir_all(repo.join("evals/results")).expect("made");
     fs::write(repo.join("evals/results/x.jsonl"), "{}\n").expect("written");
-    let added = std::process::Command::new("git").arg("-C").arg(&repo).args(["add", "evals"]).status();
+    let added = isolated("git").arg("-C").arg(&repo).args(["add", "evals"]).status();
     assert!(added.expect("git runs").success());
     assert_eq!(eval::head_commit(&repo), commit, "a results file is not a change");
     fs::write(repo.join("prompt.txt"), "v2\n").expect("written");
