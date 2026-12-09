@@ -7,9 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// The pull request's branch, as Jenkins gives it in CHANGE_BRANCH, and the change file the error asks for.
-const BRANCH: &str = "feature/thing";
-const ASKED: &str = "docs/releases/changes/feature-thing.md";
+/// The pull request's branch, as Jenkins gives it in CHANGE_BRANCH, and the change file the error asks for: each
+/// character of the branch's name that a change file's may not hold, here `/` and `+`, becomes `-`.
+const BRANCH: &str = "feature/thing+2";
+const ASKED: &str = "docs/releases/changes/feature-thing-2.md";
 
 /// The change file on main already, a merged pull request's.
 const MERGED: &str = "docs/releases/changes/merged.md";

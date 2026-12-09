@@ -2,9 +2,10 @@
 # Exit 0 when the change of a pull request build's HEAD into $CHANGE_TARGET, since their merge base, declares its
 # release as a main build reads it (ci/release-changes.sh says how): it adds exactly one change file when it changes
 # released paths, and at most one when it changes only docs, tests, CI or repository tooling (NOT_RELEASED below); the
-# file has a valid `Level:` line; no change file already on $CHANGE_TARGET is changed, and no file is added under
-# docs/releases/changes/ that the release would not read; and engine/Cargo.toml's [package] version is 0.0.0. Says
-# what it found on standard output. Exits non-zero, saying why on standard error, when any of that does not hold, when
+# file has a valid `Level:` line, a name CHANGES_NAME_ERE allows, and no pull request merged it into $CHANGE_TARGET
+# first; no change file already on $CHANGE_TARGET is changed, and no file is added under docs/releases/changes/ that
+# the release would not read; and engine/Cargo.toml's [package] version is 0.0.0. Says what it found on standard
+# output. Exits non-zero, saying why on standard error, when any of that does not hold, when
 # there is no merge base, or when git or the version's read fails. Fetches $CHANGE_TARGET from origin first.
 #
 # Jenkins's Version stage runs it on a pull request build into main. A main build releases the change files added
@@ -109,7 +110,10 @@ if git diff --quiet "$base" HEAD -- . $NOT_RELEASED; then
         "nothing to release"
     exit 0
 fi
-name=$(printf '%s' "${CHANGE_BRANCH:-<branch>}" | tr / -)
+name='<branch>'
+if [ -n "${CHANGE_BRANCH:-}" ]; then
+    name=$(printf '%s' "$CHANGE_BRANCH" | LC_ALL=C tr -c 'A-Za-z0-9._-' '[-*]')
+fi
 echo "change-file.sh: the change since $CHANGE_TARGET changes what is released but adds no change file; add" \
     "$CHANGES_DIR/$name.md, whose first line is Level: patch, Level: minor or Level: major (CLAUDE.md, Releases)," \
     "then a blank line and the release note" >&2

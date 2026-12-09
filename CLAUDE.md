@@ -5,9 +5,10 @@ A build of `main` releases a version it derives from the change files merged sin
 among them, as GitHub release `v<version>`. A change reaches users only if its pull request adds a change file.
 
 - A pull request that changes what reaches users (the engine, the desktop app, packaging: any path `ci/change-file.sh`
-  does not exempt) adds one change file, `docs/releases/changes/<branch>.md`, each `/` of the branch's name made `-`.
-  Its first line is `Level: patch`, `Level: minor` or `Level: major`; then come a blank line and the release note in
-  Markdown, which may be empty. Jenkins's Version stage fails it without one, with two, or with an invalid level.
+  does not exempt) adds one change file, `docs/releases/changes/<branch>.md`, each character of the branch's name
+  other than an ASCII letter, a digit, `.`, `_` and `-` made `-`. Its first line is `Level: patch`, `Level: minor` or
+  `Level: major`; then come a blank line and the release note in Markdown, which may be empty. Jenkins's Version
+  stage fails it without one, with two, or with an invalid level.
 - A released file's name is never used again, and a change file already on `main` is never edited or removed: the
   files stay after their release, so a change to one is never released, and the Version stage refuses it. A branch
   whose name was used before names its file differently, e.g. with a `-2`.
