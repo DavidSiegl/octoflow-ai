@@ -1,5 +1,5 @@
 //! ci/release-version.sh without a revision: the version it reads from the tree it is in, which needs no git, as in a
-//! source archive. Its reading of a revision is covered through ci/version-raised.sh (version_raised.rs).
+//! source archive. Its reading of a revision is covered through ci/change-file.sh (change_file.rs).
 
 use std::fs;
 use std::process::Output;

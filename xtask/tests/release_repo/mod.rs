@@ -73,9 +73,16 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"]).trim().to_string()
     }
 
-    /// The checkout's script, a path such as `ci/next-version.sh`, run by sh in the repository with args.
+    /// The checkout's script, a path such as `ci/next-version.sh`, run by sh at the repository's top level with args.
     pub fn run(&self, script: &str, args: &[&str]) -> Output {
-        isolated("sh").arg(xtask::checkout().join(script)).args(args).current_dir(&self.path).output().expect("sh runs")
+        self.run_in("", script, args)
+    }
+
+    /// The checkout's script run as run does, from the repository's directory subdir, made if missing; "" is its top.
+    pub fn run_in(&self, subdir: &str, script: &str, args: &[&str]) -> Output {
+        let dir = self.path.join(subdir);
+        fs::create_dir_all(&dir).expect("directories made");
+        isolated("sh").arg(xtask::checkout().join(script)).args(args).current_dir(dir).output().expect("sh runs")
     }
 }
 

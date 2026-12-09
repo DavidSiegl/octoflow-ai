@@ -151,3 +151,25 @@ fn a_call_with_arguments_is_a_usage_error() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).starts_with("usage: next-version.sh"));
 }
+
+#[test]
+fn a_run_from_a_subdirectory_reads_the_same_change_files() {
+    let repo = Repo::new();
+    repo.merge("a-change", &change("minor", ""));
+    let output = repo.run_in("docs/releases", "ci/next-version.sh", &[]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "0.10.0\n", "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn a_change_file_name_with_white_space_or_a_glob_is_one_path_and_expands_to_nothing() {
+    // ci/change-file.sh refuses such names; a merge that bypassed it must still not split or glob them, which would
+    // fail the build or take released files again (review 484, S1).
+    let repo = Repo::new();
+    repo.merge("old", &change("major", ""));
+    repo.tag("v1.0.0");
+    repo.commit(
+        &[("docs/releases/changes/a b.md", &change("patch", "")), ("docs/releases/changes/*.md", &change("patch", ""))],
+        "odd names",
+    );
+    assert_eq!(printed(&repo), "1.0.1\n");
+}

@@ -11,7 +11,7 @@ import { quietMediaQuery } from "./fakes";
 // frames) with 2 busy threads per CPU, against Vitest's
 // default 5 s, and CloseGuard.test.tsx's openApp waited past testing-library's 1 s (ui-test-timeout-flake/01). Set
 // here, not in vite.config.ts, as a change to the build's config is a change to what is released
-// (ci/version-raised.sh).
+// (ci/change-file.sh).
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 configure({ asyncUtilTimeout: 5_000 });
 

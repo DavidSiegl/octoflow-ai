@@ -58,6 +58,15 @@ jobs:
             ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha
             || format('refs/tags/{0}', env.TAG) }}
 
+      # A tag's tree holds 0.0.0, as every commit since the change files does; the release's version is the tag's name,
+      # stamped as Jenkins stamps it into the Linux build (ci/stamp-version.sh). A tree without the script, a dispatch
+      # for a release from before them, holds its release's version already. A pull request's build keeps 0.0.0.
+      - if: github.event_name != 'pull_request'
+        run: |
+          if [ -f ci/stamp-version.sh ]; then
+            ci/stamp-version.sh "${TAG#v}"
+          fi
+
       # For build-binary.sh's third-party licenses, at the version ci/install-tools.sh pins for Jenkins. Only the
       # .dmg uploads them, inside the app: the release has Jenkins's copy of the file, which is the same.
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10

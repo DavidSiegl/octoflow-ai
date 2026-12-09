@@ -1,14 +1,14 @@
 #!/bin/sh
 # Print the release version: engine/Cargo.toml's [package] version, as found in the tree this script is in, or, when
-# REV is given, at the git revision REV of the repository the current directory is in. A merge into main is released
-# as v<version> (Jenkinsfile, Release stage). Exits 0 having printed it; exits 1, saying why on standard error, when
-# engine/Cargo.toml cannot be read there or its [package] table has no `version = "..."` line; exits 2 on a usage
-# error. Without REV it needs no git, so it works in a source archive too.
+# REV is given, at the git revision REV of the repository the current directory is in. Exits 0 having printed it;
+# exits 1, saying why on standard error, when engine/Cargo.toml cannot be read there or its [package] table has no
+# `version = "..."` line; exits 2 on a usage error. Without REV it needs no git, so it works in a source archive too.
 #
 #   ci/release-version.sh [REV]
 #
-# Its readers: the Jenkinsfile's Release stage (the release's tag), ci/version-raised.sh (HEAD's and the target's)
-# and packaging/build-desktop.sh (the app's version).
+# The tree holds 0.0.0, and a release build stamps its version first (ci/stamp-version.sh). Its readers:
+# packaging/build-desktop.sh (the app's version and the bundles' names) and ci/change-file.sh (that HEAD's is
+# 0.0.0).
 set -eu
 
 [ $# -le 1 ] || { echo "usage: release-version.sh [REV]" >&2; exit 2; }

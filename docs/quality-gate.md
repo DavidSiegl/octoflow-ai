@@ -299,14 +299,15 @@ and `main`'s release, and when the gate could not judge.
 
 The job mails a failed build, with the log attached, and the first build that passes after one.
 
-A build of `main` that passes then releases the version in `engine/Cargo.toml` (`ci/release-version.sh`): if GitHub has
-no release `v<version>` yet, `gh release create` makes one, with the tag at the commit built, notes generated from the
-pull requests merged since the last release, after the words of `docs/releases/v<version>.md` where there is one, and
-those of each version above the highest release that `main` reached without a release of its own, such as one whose
-`main` build failed (`ci/release-notes.sh`), and the Linux binary and desktop app with their `.sha256` attached. It
-becomes GitHub's Latest unless a release above it is there already, as when a failed `main` build is re-run after a
-later merge released (`ci/release-latest.sh`). To release, raise that `version` in the pull request; a merge that
-leaves it alone releases nothing. A release that already exists is skipped whole, so its files are never replaced.
+A build of `main` that passes then releases the version it derives from the change files under
+`docs/releases/changes/` added since the highest release `main` contains (`ci/next-version.sh`): that release raised
+by their highest level. It stamps the version into the build (`ci/stamp-version.sh`), and `gh release create` makes
+the release, with the tag at the commit built, notes generated from the pull requests merged since the last release,
+after the change files' own notes (`ci/change-notes.sh`), and the Linux binary and desktop app with their `.sha256`
+attached. A build that failed leaves its change files to the next, which releases them all. It becomes GitHub's Latest
+unless a release above it is there already, as when a failed `main` build is re-run after a later merge released
+(`ci/release-latest.sh`); and a re-run of a build whose merges a release already took releases nothing. To release,
+add a change file in the pull request (CLAUDE.md, Releases); a merge with none added releases nothing.
 
 ## Orchestrator loop
 
