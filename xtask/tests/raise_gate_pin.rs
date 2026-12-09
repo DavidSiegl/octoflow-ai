@@ -34,9 +34,11 @@ const README_LEAD: &str = "The golden files of octoflow-gate ";
 const README_TAIL: &str = "Not 10.10.0, 0.10.01 or 0.10.0.1.\n";
 /// The released golden reports, as (name, what it holds).
 const GOLDEN: &[(&str, &str)] = &[("gate_ok.json", "{\"new\": true}\n"), ("gate_ok.txt", "new\n")];
+/// The checkout's engine/Cargo.toml, which a raise leaves as it is.
+const MANIFEST: &str = "[package]\nname = \"engine\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
 
-/// A checkout pinning octoflow-gate 0.10.0 at octoflow 0.89.3, committed as origin/main, with the stubs and the
-/// release they serve. Removed when dropped.
+/// A checkout pinning octoflow-gate 0.10.0, with an engine manifest at octoflow's 0.0.0 and a release notes file the
+/// raise must leave as they are, committed, with the stubs and the release they serve. Removed when dropped.
 struct Raise {
     dir: tempfile::TempDir,
 }
@@ -89,12 +91,7 @@ impl Raise {
         assert_eq!(sum.split_whitespace().next(), Some(raise.release_sha().as_str()));
 
         let repo = raise.repo();
-        write(&repo.join("Cargo.toml"), "[workspace]\nmembers = [\"engine\"]\nresolver = \"2\"\n");
-        write(
-            &repo.join("engine/Cargo.toml"),
-            "[package]\nname = \"engine\"\nversion = \"0.89.3\"\nedition = \"2021\"\n\n[dependencies]\n",
-        );
-        write(&repo.join("engine/src/lib.rs"), "");
+        write(&repo.join("engine/Cargo.toml"), MANIFEST);
         write(&repo.join("ci/gate.pin"), &format!("{PIN_COMMENT}0.10.0 {OLD_SHA}\n"));
         fs::copy(xtask::checkout().join("ci/fetch-gate.sh"), repo.join("ci/fetch-gate.sh")).expect("copied");
         let quality = repo.join("engine/tests/data/quality");
@@ -104,7 +101,6 @@ impl Raise {
         write(&repo.join("docs/releases/v0.89.3.md"), "## Earlier\n");
         run(&repo, "git", &["init", "-q"]);
         raise.commit("main");
-        run(&repo, "git", &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         raise
     }
 
@@ -169,13 +165,6 @@ impl Raise {
     fn read(&self, path: &str) -> String {
         fs::read_to_string(self.repo().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
     }
-
-    /// The version in the checkout's engine/Cargo.toml.
-    fn engine_version(&self) -> String {
-        let manifest = self.read("engine/Cargo.toml");
-        let line = manifest.lines().find(|l| l.starts_with("version = ")).expect("a version");
-        line.trim_start_matches("version = ").trim_matches('"').to_owned()
-    }
 }
 
 fn stdout(output: &Output) -> String {
@@ -210,20 +199,23 @@ fn the_latest_release_is_pinned_with_everything_that_goes_with_it() {
         raise.read("engine/tests/data/quality/README.md"),
         format!("{README_LEAD}0.12.0, sha256 `{sha}`. {README_TAIL}")
     );
-    assert_eq!(raise.engine_version(), "0.90.0");
-    assert!(raise.read("Cargo.lock").contains("version = \"0.90.0\""));
-    let notes = raise.read("docs/releases/v0.90.0.md");
-    assert!(notes.starts_with("## The quality gate is octoflow-gate 0.12.0\n"), "{notes}");
+    let notes = raise.read("docs/releases/changes/gate-pin-raise-0.12.0.md");
+    assert!(notes.starts_with("Level: minor\n\n## The quality gate is octoflow-gate 0.12.0\n"), "{notes}");
     assert!(notes.contains("in place of 0.10.0"), "{notes}");
     let tag = "https://github.com/DavidSiegl/octoflow-gate/releases/tag";
     let words = notes.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains(&format!("from [0.11.0]({tag}/v0.11.0) to [0.12.0]({tag}/v0.12.0).")), "{notes}");
     assert!(notes.lines().all(|l| l.len() <= 120), "{notes}");
+    assert_eq!(raise.read("engine/Cargo.toml"), MANIFEST);
     assert_eq!(raise.read("docs/releases/v0.89.3.md"), "## Earlier\n");
+    let written: Vec<_> =
+        raise.files().into_keys().filter(|p| p.starts_with("docs") || p.ends_with("Cargo.lock")).collect();
+    let expected = ["docs/releases/changes/gate-pin-raise-0.12.0.md", "docs/releases/v0.89.3.md"];
+    assert_eq!(written, expected.map(PathBuf::from), "one change file, and no release notes or Cargo.lock written");
 
     assert_eq!(
         stdout(&output),
-        "ci/gate.pin names octoflow-gate 0.12.0; version 0.90.0\n\n## octoflow-gate 0.12.0\n\nNotes of 0.12.0.\n\n## octoflow-gate 0.11.0\n\nNotes of 0.11.0.\n\n"
+        "ci/gate.pin names octoflow-gate 0.12.0\n\n## octoflow-gate 0.12.0\n\nNotes of 0.12.0.\n\n## octoflow-gate 0.11.0\n\nNotes of 0.11.0.\n\n"
     );
     let download = "https://github.com/DavidSiegl/octoflow-gate/releases/download/v0.12.0";
     assert_eq!(
@@ -255,18 +247,25 @@ fn a_mutable_latest_release_is_refused_and_one_named_is_taken() {
     let output = raise.raise(&["0.10.1"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(raise.read("ci/gate.pin"), format!("{PIN_COMMENT}0.10.1 {}\n", raise.release_sha()));
-    assert_eq!(raise.engine_version(), "0.89.4", "a gate patch is a patch");
-    assert!(stdout(&output).starts_with("ci/gate.pin names octoflow-gate 0.10.1; version 0.89.4\n\n## octoflow-gate"));
-    assert!(raise.read("docs/releases/v0.89.4.md").starts_with("## The quality gate is octoflow-gate 0.10.1\n"));
+    let notes = raise.read("docs/releases/changes/gate-pin-raise-0.10.1.md");
+    assert!(
+        notes.starts_with("Level: patch\n\n## The quality gate is octoflow-gate 0.10.1\n"),
+        "a gate patch is a patch"
+    );
+    assert!(stdout(&output).starts_with("ci/gate.pin names octoflow-gate 0.10.1\n\n## octoflow-gate"));
 }
 
 #[test]
-fn a_raise_onto_an_existing_release_notes_file_appends_to_it() {
+fn a_raise_back_to_a_release_pinned_before_names_a_change_file_never_used() {
     let raise = Raise::new(&[release("0.10.0", true), release("0.10.1", true)]);
-    write(&raise.repo().join("docs/releases/v0.89.4.md"), "## Something else\n");
+    for released in ["gate-pin-raise-0.10.1.md", "gate-pin-raise-0.10.1-2.md"] {
+        write(&raise.repo().join("docs/releases/changes").join(released), "Level: patch\n\nReleased.\n");
+    }
+    raise.commit("two raises to 0.10.1, released");
     assert_eq!(raise.raise(&[]).status.code(), Some(0));
-    let notes = raise.read("docs/releases/v0.89.4.md");
-    assert!(notes.starts_with("## Something else\n\n## The quality gate is octoflow-gate 0.10.1\n"), "{notes}");
+    let notes = raise.read("docs/releases/changes/gate-pin-raise-0.10.1-3.md");
+    assert!(notes.starts_with("Level: patch\n\n## The quality gate is octoflow-gate 0.10.1\n"), "{notes}");
+    assert_eq!(raise.read("docs/releases/changes/gate-pin-raise-0.10.1.md"), "Level: patch\n\nReleased.\n");
 }
 
 #[test]
@@ -310,12 +309,12 @@ fn a_rollback_names_what_it_takes_back() {
     let output = raise.raise(&["0.8.0"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(raise.read("ci/gate.pin"), format!("{PIN_COMMENT}0.8.0 {}\n", raise.release_sha()));
-    assert_eq!(raise.engine_version(), "0.90.0", "a rollback across minors is a minor");
     assert_eq!(
         stdout(&output),
-        "ci/gate.pin names octoflow-gate 0.8.0; version 0.90.0\n\n## octoflow-gate 0.10.0, rolled back\n\nNotes of 0.10.0.\n\n## octoflow-gate 0.9.0, rolled back\n\nNotes of 0.9.0.\n\n"
+        "ci/gate.pin names octoflow-gate 0.8.0\n\n## octoflow-gate 0.10.0, rolled back\n\nNotes of 0.10.0.\n\n## octoflow-gate 0.9.0, rolled back\n\nNotes of 0.9.0.\n\n"
     );
-    let notes = raise.read("docs/releases/v0.90.0.md");
+    let notes = raise.read("docs/releases/changes/gate-pin-raise-0.8.0.md");
+    assert!(notes.starts_with("Level: minor\n\n"), "a rollback across minors is a minor: {notes}");
     let words = notes.split_whitespace().collect::<Vec<_>>().join(" ");
     let tag = "https://github.com/DavidSiegl/octoflow-gate/releases/tag";
     assert!(words.contains("is 0.8.0, in place of 0.10.0."), "{notes}");
@@ -352,61 +351,15 @@ fn a_pin_whose_sha256_is_not_its_release_s_is_not_already_raised() {
 #[test]
 fn a_raise_that_fails_partway_keeps_the_old_pin_and_says_so() {
     let raise = Raise::new(&[release("0.10.0", true), release("0.11.0", true)]);
-    write(&raise.repo().join("Cargo.toml"), "[workspace]\nmembers = [\"missing\"]\n");
+    // A change files' directory no file can be written in, so that the raise fails after the golden reports.
+    let changes = raise.repo().join("docs/releases/changes");
+    fs::create_dir_all(&changes).expect("made");
+    fs::set_permissions(&changes, fs::Permissions::from_mode(0o555)).expect("made read-only");
     let output = raise.raise(&[]);
+    fs::set_permissions(&changes, fs::Permissions::from_mode(0o755)).expect("made writable, so the drop removes it");
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("refreshing Cargo.lock failed"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("could not write"), "{}", stderr(&output));
+    assert_eq!(raise.read("engine/tests/data/quality/gate_ok.txt"), "new\n", "the golden reports were written");
     assert!(stderr(&output).contains("the raise stopped partway, ci/gate.pin still at 0.10.0"), "{}", stderr(&output));
     assert_eq!(raise.read("ci/gate.pin"), format!("{PIN_COMMENT}0.10.0 {OLD_SHA}\n"));
-}
-
-#[test]
-fn a_second_raise_before_the_first_merges_is_refused() {
-    let raise = Raise::new(&[release("0.10.0", true), release("0.11.0", true), release("0.12.0", true)]);
-    assert_eq!(raise.raise(&["0.11.0"]).status.code(), Some(0));
-    let before = raise.files();
-    let output = raise.raise(&["0.12.0"]);
-    assert_eq!(output.status.code(), Some(1));
-    let said = stderr(&output);
-    assert!(said.contains("version is 0.90.0, but 0.89.3 on origin/main"), "{said}");
-    assert_eq!(raise.files(), before);
-}
-
-#[test]
-fn a_raise_on_a_branch_that_committed_a_bump_is_refused() {
-    let raise = Raise::new(&[release("0.10.0", true), release("0.11.0", true)]);
-    let manifest = raise.read("engine/Cargo.toml").replace("0.89.3", "0.89.4");
-    write(&raise.repo().join("engine/Cargo.toml"), &manifest);
-    raise.commit("another change's bump");
-    let before = raise.files();
-    let output = raise.raise(&["0.11.0"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("version is 0.89.4, but 0.89.3 on origin/main"), "{}", stderr(&output));
-    assert_eq!(raise.files(), before);
-}
-
-#[test]
-fn a_raise_on_a_tree_behind_main_is_refused() {
-    let raise = Raise::new(&[release("0.10.0", true), release("0.11.0", true)]);
-    let manifest = raise.read("engine/Cargo.toml");
-    write(&raise.repo().join("engine/Cargo.toml"), &manifest.replace("0.89.3", "0.89.4"));
-    raise.commit("main moves on");
-    run(&raise.repo(), "git", &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    run(&raise.repo(), "git", &["checkout", "-q", "HEAD~1"]);
-    let before = raise.files();
-    let output = raise.raise(&["0.11.0"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("version is 0.89.3, but 0.89.4 on origin/main"), "{}", stderr(&output));
-    assert_eq!(raise.files(), before);
-}
-
-#[test]
-fn a_raise_without_origin_main_fails() {
-    let raise = Raise::new(&[release("0.10.0", true), release("0.11.0", true)]);
-    run(&raise.repo(), "git", &["update-ref", "-d", "refs/remotes/origin/main"]);
-    let before = raise.files();
-    let output = raise.raise(&["0.11.0"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("reading origin/main:engine/Cargo.toml"), "{}", stderr(&output));
-    assert_eq!(raise.files(), before);
 }

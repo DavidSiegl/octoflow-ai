@@ -1,19 +1,16 @@
-# Keeps one pull request into main that moves ci/gate.pin to octoflow-gate's latest immutable release, or to the
-# version a dispatch names, made by `cargo xtask raise-gate-pin` (xtask/src/raise_gate_pin.rs); automerge.yml merges
-# it once Jenkins passes it. Daily, so that a gate release reaches octoflow without anyone starting the raise.
+# Keeps one pull request into main that moves ci/gate.pin to octoflow-gate's latest immutable release, or to the version
+# a dispatch names, made by `cargo xtask raise-gate-pin` (xtask/src/raise_gate_pin.rs); automerge.yml merges it once
+# Jenkins passes it. Daily, so that a gate release reaches octoflow without anyone starting the raise.
 #
 # The pull request's branch, gate-pin-raise in this repository, is this workflow's alone, and no person or agent pushes
 # to it. Each run makes the raise again from main and pushes it only when its tree differs from the branch's, so a newer
 # release or a moved main replaces the pull request's commit, an unchanged raise is left alone, and a raise that
 # conflicts with main is made again from main the next day. A raise a dispatch named lasts until a scheduled run's
 # latest release differs from main's pin. A run whose raise leaves main as it is closes the pull request only when
-# main's pin is the branch's, main having caught up. While no pull request of its own is open, a run that finds another
-# open pull request changing engine/Cargo.toml skips, saying so, and with its own open it makes the raise again
-# regardless: rules of the time when every releasing pull request raised the version, one at a time. Since change files
-# replaced the raise (CLAUDE.md, Releases), the raise this makes fails Jenkins's Version stage, which refuses any
-# version but 0.0.0, until release-version-derived/03 has it add a change file and drops the skip. A run that names no
-# version, whose latest release is immutable and the one main's pin names, as most days', skips the toolchain and the
-# build, saying so. While the latest release is not immutable, the xtask refuses it and the run fails saying why.
+# main's pin is the branch's, main having caught up. The raise declares its release in a change file of its own
+# (CLAUDE.md, Releases), so it runs whatever other pull requests are open. A run that names no version, whose latest
+# release is immutable and the one main's pin names, as most days', skips the toolchain and the build, saying so.
+# While the latest release is not immutable, the xtask refuses it and the run fails saying why.
 #
 # Two jobs, so that AUTOMERGE_TOKEN never shares a machine with code the raise builds: raise runs the xtask with
 # github.token, read-only, and hands publish a patch and a title; publish, on a fresh runner, applies the patch to the
@@ -56,49 +53,18 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      pull-requests: read
     outputs:
-      skip: ${{ steps.others.outputs.skip }}
       changed: ${{ steps.raise.outputs.changed }}
       title: ${{ steps.raise.outputs.title }}
       main: ${{ steps.main.outputs.main }}
     steps:
-      # Each other open pull request's changed files, through the REST API's pages, since gh pr list's stop at 100. A
-      # fork's pull request is another's, even from a branch named as this workflow's.
-      - id: others
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          # An assignment, since errexit ignores a failing command substitution in a for loop's word list.
-          listed=$(gh pr list --state open --limit 200 --json number,headRefName,isCrossRepository)
-          own=$(jq -r --arg branch "$BRANCH" \
-            '.[] | select((.isCrossRepository | not) and .headRefName == $branch) | .number' <<<"$listed")
-          if [ -n "$own" ]; then
-            echo "Pull request #$own of its own is open; raising again whatever else is open"
-            exit 0
-          fi
-          numbers=$(jq -r --arg branch "$BRANCH" \
-            '.[] | select(.isCrossRepository or .headRefName != $branch) | .number' <<<"$listed")
-          others=
-          for n in $numbers; do
-            files=$(gh api --paginate "repos/$GH_REPO/pulls/$n/files" --jq '.[].filename')
-            if grep -qx engine/Cargo.toml <<<"$files"; then others="$others #$n"; fi
-          done
-          if [ -n "$others" ]; then
-            echo "::notice::Not raising:$others changes engine/Cargo.toml; one bumping pull request at a time"
-            echo skip=true >> "$GITHUB_OUTPUT"
-          fi
-
-      - if: steps.others.outputs.skip != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
 
       # The main commit the raise starts from, which publish applies the patch to, or compares the branch's pin with.
       - id: main
-        if: steps.others.outputs.skip != 'true'
         run: echo "main=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # The newest release as the xtask's `chosen` takes it (raise_gate_pin.rs's `releases` and `chosen`, which this
@@ -106,7 +72,7 @@ jobs:
       # version first, followed by whether it is immutable. Only an immutable one equal to the pin's skips, so that a
       # mutable one still fails the run in the xtask. A run that names a version always raises.
       - id: latest
-        if: steps.others.outputs.skip != 'true' && inputs.version == ''
+        if: inputs.version == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -124,7 +90,7 @@ jobs:
       # rustup installs the toolchain rust-toolchain.toml pins on the first cargo command. The xtask prints the pull
       # request's title, a blank line and its body.
       - id: raise
-        if: steps.others.outputs.skip != 'true' && steps.latest.outputs.pinned != 'true'
+        if: steps.latest.outputs.pinned != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
@@ -153,7 +119,6 @@ jobs:
 
   publish:
     needs: raise
-    if: needs.raise.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -195,21 +160,12 @@ jobs:
           fi
 
           git apply --index "$RUNNER_TEMP/raise/raise.patch"
-          # What the xtask writes (raise_gate_pin.rs's PIN, GOLDEN_DIR, ENGINE_MANIFEST and RELEASE_NOTES_DIR), and in
-          # the manifest and Cargo.lock only octoflow's version, main's to the raise's; anything else came from the
-          # code raise ran, not from the raise.
+          # What the xtask writes (raise_gate_pin.rs's PIN, GOLDEN_DIR and its change file in CHANGES_DIR); anything
+          # else came from the code raise ran, not from the raise.
           git diff --cached --name-only --no-renames > "$RUNNER_TEMP/paths"
-          if grep -Ev '^(ci/gate\.pin|engine/Cargo\.toml|Cargo\.lock|engine/tests/data/quality/[^/]+|docs/releases/v[0-9.]+\.md)$' \
-              "$RUNNER_TEMP/paths"; then
+          change_file='docs/releases/changes/gate-pin-raise-[0-9.]+(-[0-9]+)?\.md'
+          if grep -Ev "^(ci/gate\\.pin|engine/tests/data/quality/[^/]+|$change_file)\$" "$RUNNER_TEMP/paths"; then
             echo "::error::The raise changes files the xtask does not write (above); not pushing it"
-            exit 1
-          fi
-          version() { git show "$1:engine/Cargo.toml" | sed -n '/^version = /{s/^version = "\(.*\)"$/\1/p;q}'; }
-          old=$(version HEAD) new=$(version :0)
-          git diff --cached -U0 -- engine/Cargo.toml Cargo.lock > "$RUNNER_TEMP/versions.diff"
-          if grep -Evx -e '' -e '[^-+].*' -e '--- a/.*' -e '\+\+\+ b/.*' \
-              -e "-version = \"${old//./\\.}\"" -e "\+version = \"${new//./\\.}\"" "$RUNNER_TEMP/versions.diff"; then
-            echo "::error::The raise changes more than octoflow's version in engine/Cargo.toml or Cargo.lock (above); not pushing it"
             exit 1
           fi
           git -c core.hooksPath=/dev/null -c user.name='github-actions[bot]' \
