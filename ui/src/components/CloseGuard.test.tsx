@@ -723,20 +723,18 @@ describe("closing the app with several projects open", () => {
 });
 
 describe("closing a window whose close cannot be listened to", () => {
-  it("warns that the close is not guarded, leaving no rejection unhandled", async () => {
+  it("says in the window that closing is not guarded, leaving no rejection unhandled", async () => {
     // Vitest fails the run on an unhandled rejection, such as the listener's left to a .then without a catch.
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     class Unlistened extends FakeWindow {
       override onCloseRequested(): Promise<() => void> {
         return Promise.reject(new Error("event.listen not allowed"));
       }
     }
     const { unmount } = render(<CloseGuard api={fakeApi({}).api} projects={[HERE]} appWindow={new Unlistened()} unsaved={new UnsavedWork()} />);
-    await waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
-    expect(String(warn.mock.calls[0])).toContain("event.listen not allowed");
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Closing the window is not guarded");
+    expect(notice).toHaveTextContent("event.listen not allowed");
     unmount();
     await act(async () => {});
-    expect(warn).toHaveBeenCalledTimes(1);
-    warn.mockRestore();
   });
 });

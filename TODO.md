@@ -119,10 +119,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   run planned x and the close found `runs/x` gone. What would close it: have the problem of a run whose directory's
   name is not UTF-8 say so, and give a sweep's read at its turn the same answer, as a listing that keeps the
   directory's bytes, or one that leaves such a directory out of every scope with one line saying why.
-- **A close guard that cannot listen tells only the console.** Review 433 (F3): when `onCloseRequested` rejects,
-  CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
-  the window then closes over unsaved work and runs running without asking. What would close it: a notice in the
-  window that closing is not guarded, from the same catch.
 - **Three more failures after a press are silent markup, not a Failure.** Review 451 (round 1, outside todo/128's
   list): OutsideLink's "Could not open it" (`ui/src/components/OutsideLink.tsx`, a `<span className="problem">`) and a
   sweep's error in CleanUpDialog and ForgetDialog (`SweepList`, a `<p className="problem">`) are not said by a screen
