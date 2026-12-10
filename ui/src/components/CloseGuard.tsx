@@ -196,6 +196,8 @@ export function CloseGuard({
       // Without a question, the window closes as the handler returns.
       moveTo(question);
     }).catch((error: unknown) => {
+      // The notice tells the user; the console keeps the whole error, its stack and fields, for a developer.
+      console.warn("could not listen for the window's close, which now closes without asking about unsaved work or runs running:", error);
       if (mounted) {
         setUnguarded(error instanceof Error ? error.message : String(error));
       }

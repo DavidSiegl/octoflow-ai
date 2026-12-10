@@ -233,16 +233,20 @@ export interface FakeAnswers {
 }
 
 /** A window the test asks to close as its user would (requestClose); `destroyed` is true once it closed. destroy
- * rejects with `destroyError` when it is set. It has the focus while `focused` is true, and `attention` holds what each
+ * rejects with `destroyError` when it is set, and onCloseRequested with `listenError`, listening to nothing. It has the focus while `focused` is true, and `attention` holds what each
  * call asking for the user's attention asked, null for one that stopped asking. */
 export class FakeWindow implements AppWindow {
   destroyed = false;
   destroyError: string | null = null;
+  listenError: string | null = null;
   focused = true;
   attention: (UserAttentionType | null)[] = [];
   private handlers: ((event: { preventDefault(): void }) => Promise<void>)[] = [];
 
   onCloseRequested(handler: (event: { preventDefault(): void }) => Promise<void>): Promise<() => void> {
+    if (this.listenError !== null) {
+      return Promise.reject(new Error(this.listenError));
+    }
     this.handlers.push(handler);
     return Promise.resolve(() => {
       this.handlers = this.handlers.filter((h) => h !== handler);
