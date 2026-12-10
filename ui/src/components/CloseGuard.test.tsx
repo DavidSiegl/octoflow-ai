@@ -474,38 +474,41 @@ describe("closing the app", () => {
     expect(win.destroys).toBe(1);
   });
 
-  it.each(["succeeds", "fails"])("leaves the window to Close anyway's destroy when the stop then %s", async (outcome) => {
-    let answer = () => {};
-    const answered = new Promise<void>((resolve) => (answer = resolve));
-    const api = {
-      ...fakeApi({ [HERE.cwd]: [RUN] }).api,
-      stopRuns: () => answered.then(() => [{ run: RUN, error: outcome === "fails" ? "still running" : null }]),
-    } as unknown as Api;
-    const win = new HeldWindow();
-    render(<CloseGuard api={api} projects={[HERE]} appWindow={win} unsaved={new UnsavedWork()} />);
-    await close(win);
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
-      await screen.findByRole("dialog", { name: "Stopping runs" });
-      await waitOutStop();
-    } finally {
-      vi.useRealTimers();
-    }
-    fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
-    // The stop answers while the destroy is held. What the answer sets off is promises alone, with no timer or I/O in
-    // this Api, so it has all run by the time a timer of 0 ms fires.
-    await act(async () => {
-      answer();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+  it("leaves the window to Close anyway's destroy when the stop then succeeds", async () => {
+    const { win, answer } = await closeAnywayUnderStop(null);
+    await act(answer);
     const dialog = screen.getByRole("dialog", { name: "Stopping runs" });
     expect(dialog).toHaveTextContent("Stopping 1 run…");
-    expect(within(dialog).queryByRole("listitem")).not.toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Close anyway" })).toBeDisabled();
     expect(win.destroys).toBe(1);
     await act(async () => win.release());
     expect(win.destroyed).toBe(true);
+    expect(win.destroys).toBe(1);
+  });
+
+  it("lists a run the stop left running while Close anyway's destroy goes on, taking nothing meanwhile", async () => {
+    const { win, answer } = await closeAnywayUnderStop("still running");
+    await act(answer);
+    const dialog = screen.getByRole("dialog", { name: "Stopping runs" });
+    expect(within(dialog).getByRole("listitem")).toHaveTextContent(`${RUN} still running`);
+    expect(within(dialog).getByRole("button", { name: "Close anyway" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Stay open" })).toBeDisabled();
+    expect(win.destroys).toBe(1);
+    await act(async () => win.release());
+    expect(win.destroyed).toBe(true);
+    expect(win.destroys).toBe(1);
+  });
+
+  it("lists a run the stop left running beside why Close anyway's destroy then failed", async () => {
+    const { win, answer } = await closeAnywayUnderStop("still running");
+    await act(answer);
+    win.destroyError = "the window is gone";
+    await act(async () => win.release());
+    const dialog = screen.getByRole("dialog", { name: "Stopping runs" });
+    expect(within(dialog).getByRole("listitem")).toHaveTextContent(`${RUN} still running`);
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
+    expect(within(dialog).getByRole("button", { name: "Stay open" })).toBeEnabled();
+    expect(within(dialog).getByRole("button", { name: "Close anyway" })).toBeEnabled();
     expect(win.destroys).toBe(1);
   });
 
@@ -631,6 +634,37 @@ describe("the settings", () => {
 const HERE: Project = { cwd: "/work/here" };
 const THERE: Project = { cwd: "/work/there" };
 const LATER: Project = { cwd: "/work/later" };
+
+/** CloseGuard over HERE, with RUN running, in a HeldWindow, taken through Stop all to Close anyway clicked while the
+ * stop goes unanswered. answer then has the stop answer, RUN failing with error or stopped with null, and resolves once
+ * what the answer sets off has run. */
+async function closeAnywayUnderStop(error: string | null) {
+  let settle = () => {};
+  const answered = new Promise<void>((resolve) => (settle = resolve));
+  const api = {
+    ...fakeApi({ [HERE.cwd]: [RUN] }).api,
+    stopRuns: () => answered.then(() => [{ run: RUN, error }]),
+  } as unknown as Api;
+  const win = new HeldWindow();
+  render(<CloseGuard api={api} projects={[HERE]} appWindow={win} unsaved={new UnsavedWork()} />);
+  await close(win);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+    await screen.findByRole("dialog", { name: "Stopping runs" });
+    await waitOutStop();
+  } finally {
+    vi.useRealTimers();
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
+  // What the answer sets off is promises alone, with no timer or I/O in this Api, so it has all run by the time a timer
+  // of 0 ms fires.
+  const answer = async () => {
+    settle();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  return { win, answer };
+}
 
 /** An Api for CloseGuard alone, whose projects have running the runs `running` lists by folder, none for one not
  * listed; a dry run of a folder `unanswered` lists rejects or never settles, as it says. Each stop resolves to that

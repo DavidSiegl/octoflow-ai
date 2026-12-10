@@ -90,13 +90,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   dark-named GTK theme (`gtk-theme-name=Adwaita-dark`) "Always light" leaves the title bar dark, as prefer-dark false
   does not switch the theme's name. What would close it: `draw_theme` reading the system's scheme (the portal's
   color-scheme) and setting it, rather than nothing.
-- **A stop's unstopped runs are dropped when Close anyway's destroy then fails.** Review 468 (F1): when a stop
-  settles while Close anyway's destroy is under way, CloseGuard (`ui/src/components/CloseGuard.tsx`, the stop effect)
-  leaves the window to that destroy and keeps nothing of the stop's outcome; if the destroy then rejects, the dialog
-  says only "Could not close the window: …", never lists the run that did not stop, and Stay open leaves the user
-  believing every run stopped. The code before todo/141 ended the same way, showing the failed list and then
-  replacing it with the same string. What would close it: the failed step holding the runs left running and why the
-  window did not close, side by side, and the destroy's failure moving there with what the stop left.
 - **serve's forget sweep runs a `finally` on the Interrupt serve stops by.** Review 469 (raised, not recorded): POST
   /forget's sweep (`engine/src/serve/runs.rs`, `interrupt: stopping`) reaches `Interrupt::finally` in
   `engine/src/cli/forget.rs`, while serve's `dispatch` (`engine/src/serve.rs`) relies on nothing under serve catching
