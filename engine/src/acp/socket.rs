@@ -4,7 +4,8 @@
 //!
 //! The socket is `sock/run.sock` in the run directory, the directory mode 0700 and the socket 0600; where that path
 //! does not fit a socket address (SUN_PATH_MAX), it is `<hash>.sock` in `/tmp/octoflow-<uid>/`, a 0700 directory
-//! the user owns, the hash the SHA-256 of the run directory's path in hex, so that no two run directories share one. Not `$XDG_RUNTIME_DIR`: it may be unset, and systemd removes it at logout under a run that goes on.
+//! the user owns, the hash the SHA-256 of the run directory's path in hex, so that no two run directories share one.
+//! Not `$XDG_RUNTIME_DIR`: it may be unset, and systemd removes it at logout under a run that goes on.
 //! The path bound is written to SOCKET_RECORD in the run directory, one line, so that a client reads one file to find
 //! it. Only a peer of the orchestrator's own uid is served.
 //!
@@ -72,13 +73,13 @@ pub(super) trait Commands: Send + Sync {
 
 /// A run's socket, listening, its connections served each on a thread of its own, until it is dropped: then the
 /// socket and SOCKET_RECORD are removed, unless another bind has taken their path since, and no connection is served
-/// any more.
+/// any more. A bind and a drop of one path wait for each other, so neither removes what the other has just made.
 pub(super) struct Listener {
     /// The socket's path.
     path: String,
     /// The device and inode of the socket file this listener bound at path: a file at path with others is another
     /// bind's, which drop leaves.
-    file: (u64, u64),
+    bound_inode: (u64, u64),
     /// SOCKET_RECORD's path.
     record: String,
     /// True once the socket is closing: its threads end at their next look.
@@ -88,9 +89,8 @@ pub(super) struct Listener {
 
 impl Listener {
     /// Listen on run_dir's socket for the run run_id, as the module's comment says, answering by commands, and record
-    /// its path. A socket file left by an orchestrator of the run before, which was killed, is
-    /// replaced. Errors: the socket's directory cannot be made or is not the user's own, or the socket cannot be
-    /// bound or recorded.
+    /// its path. A socket file left by an orchestrator of the run before, which was killed, is replaced. Errors: the
+    /// socket's directory cannot be made, locked or is not the user's own, or the socket cannot be bound or recorded.
     pub(super) fn bind(
         run_dir: &str,
         run_id: &str,
@@ -98,8 +98,10 @@ impl Listener {
     ) -> Result<Listener, OrchestratorError> {
         let uid = nix::unistd::getuid().as_raw();
         let path = socket_path(run_dir, uid);
-        let dir = path.rsplit_once('/').map_or("/", |(dir, _)| dir).to_string();
-        private_dir(&dir, uid)?;
+        let dir = parent(&path);
+        private_dir(dir, uid)?;
+        // Held until the record names the new socket: drop's check-and-remove holds it too.
+        let _locked = lock(dir).map_err(|e| OrchestratorError(format!("cannot lock {dir}: {e}")))?;
         match std::fs::remove_file(&path) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
                 return Err(OrchestratorError(format!("cannot remove the old socket {path}: {e}")))
@@ -109,7 +111,8 @@ impl Listener {
         let listener = UnixListener::bind(&path).map_err(|e| OrchestratorError(format!("cannot bind {path}: {e}")))?;
         let cannot = |what: &str, e: std::io::Error| OrchestratorError(format!("cannot {what} {path}: {e}"));
         std::fs::set_permissions(&path, Permissions::from_mode(0o600)).map_err(|e| cannot("restrict", e))?;
-        let file = std::fs::symlink_metadata(&path).map(|m| (m.dev(), m.ino())).map_err(|e| cannot("look at", e))?;
+        let bound_inode =
+            std::fs::symlink_metadata(&path).map(|m| (m.dev(), m.ino())).map_err(|e| cannot("look at", e))?;
         listener.set_nonblocking(true).map_err(|e| cannot("listen on", e))?;
         let record = format!("{run_dir}/{SOCKET_RECORD}");
         std::fs::write(&record, format!("{path}\n"))
@@ -120,7 +123,7 @@ impl Listener {
             let closing = closing.clone();
             thread::spawn(move || accept(&listener, uid, &hello, &commands, &closing))
         };
-        Ok(Listener { path, file, record, closing, accepting: Some(accepting) })
+        Ok(Listener { path, bound_inode, record, closing, accepting: Some(accepting) })
     }
 }
 
@@ -128,9 +131,13 @@ impl Drop for Listener {
     fn drop(&mut self) {
         // Before the accepting thread ends and closes the listener: while it is open, its socket file's inode cannot
         // be freed and given to another bind's, so the same device and inode at path are still this listener's.
-        // What is gone already needs no removing; what cannot be removed is replaced by the run's next bind.
-        // A record naming a path another bind has taken is that bind's.
-        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == self.file) {
+        // Under the directory's lock, so that no bind replaces the file between the look and the removal; a
+        // directory that cannot be locked is gone, and with it any socket to race over. A file at path with another
+        // device and inode, and the record naming it, are another bind's; with none there (aged out of /tmp, removed
+        // by hand) the record names a dead socket, and goes. What cannot be removed is replaced by the run's next bind.
+        let _locked = lock(parent(&self.path));
+        let taken = std::fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) != self.bound_inode);
+        if !taken {
             let _ = std::fs::remove_file(&self.path);
             if std::fs::read_to_string(&self.record).is_ok_and(|named| named.trim_end() == self.path) {
                 let _ = std::fs::remove_file(&self.record);
@@ -152,6 +159,19 @@ fn socket_path(run_dir: &str, uid: u32) -> String {
     }
     let hash: String = Sha256::digest(run_dir.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
     format!("/tmp/octoflow-{uid}/{hash}.sock")
+}
+
+/// The directory the socket at path is in.
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("/", |(dir, _)| dir)
+}
+
+/// Lock dir exclusively (flock), waiting for whoever holds it, until the file returned is dropped. Errors: dir cannot
+/// be opened or locked.
+fn lock(dir: &str) -> std::io::Result<std::fs::File> {
+    let file = std::fs::File::open(dir)?;
+    file.lock()?;
+    Ok(file)
 }
 
 /// Make dir a directory only uid reaches (0700), or make sure the one there is: a directory, not a link, owned by

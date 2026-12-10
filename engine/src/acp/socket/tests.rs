@@ -128,6 +128,44 @@ fn a_listener_whose_path_another_bind_has_taken_leaves_that_socket_and_its_recor
 }
 
 #[test]
+fn a_bind_waits_while_a_drop_of_its_path_holds_the_socket_s_directory() {
+    let tmp = TempDir::new();
+    let asked = Arc::new(Asked::default());
+    let dir = too_long(&tmp, "run");
+    let first = bind(&dir, &asked);
+    // As drop holds it between its look at the socket file and the removal.
+    let locked = lock(parent(&socket_path(&dir, nix::unistd::getuid().as_raw()))).unwrap();
+
+    let second = {
+        let (dir, asked) = (dir.clone(), asked.clone());
+        std::thread::spawn(move || bind(&dir, &asked))
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    let waited = !second.is_finished();
+    // Released before asserting: a failed assert would drop the second listener, whose drop waits for the lock.
+    drop(locked);
+    let second = second.join().unwrap();
+    assert!(waited, "the second bind did not wait for the lock");
+
+    drop(first);
+    assert_eq!(ask(&dir, &json!({"stop": {}})), Ok(json!({})));
+    drop(second);
+}
+
+#[test]
+fn a_listener_whose_socket_file_was_removed_still_removes_its_record_when_closed() {
+    let tmp = TempDir::new();
+    let asked = Arc::new(Asked::default());
+    let (dir, listener) = listening(&tmp, &asked);
+    // As tmpfiles ageing /tmp/octoflow-<uid>/, or a hand, removes it while the run runs.
+    std::fs::remove_file(socket_path(&dir, nix::unistd::getuid().as_raw())).unwrap();
+
+    drop(listener);
+
+    assert!(!std::path::Path::new(&format!("{dir}/{SOCKET_RECORD}")).exists());
+}
+
+#[test]
 fn a_bound_socket_is_0600_in_a_0700_directory_recorded_and_removed_with_its_record_when_closed() {
     let tmp = TempDir::new();
     let asked = Arc::new(Asked::default());
