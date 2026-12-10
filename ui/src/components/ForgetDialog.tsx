@@ -3,6 +3,7 @@ import type { Api, ForgottenRun, Project } from "../api";
 import { type Sweep, type SweepCalls, usePreviewedSweep } from "../hooks";
 import type { RunEntry } from "../runs";
 import { Dialog } from "./Dialog";
+import { Failure } from "./Failure";
 import { RunName } from "./RunName";
 
 interface Props {
@@ -84,7 +85,7 @@ function SweepList({ sweep, tasks, previewing, waiting }: { sweep: Sweep<Forgott
     return <p className="loading">{waiting}</p>;
   }
   if ("error" in sweep) {
-    return <p className="problem">{sweep.error}</p>;
+    return <Failure>{sweep.error}</Failure>;
   }
   const listed = sweep.runs.filter((r): r is ForgottenRun & { outcome: Listed } => r.outcome !== "not closed" && r.outcome !== "waiting for prune");
   const pruned = sweep.runs.filter((r) => r.outcome === "waiting for prune").length;

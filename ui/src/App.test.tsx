@@ -971,6 +971,19 @@ describe("the run detail", () => {
     expect(invoke).toHaveBeenCalledTimes(3);
     expect(invoke).toHaveBeenLastCalledWith("open_outside", { target });
   });
+
+  it("says why a run's pull request could not be opened as an alert inside its link, which a click does not get past", async () => {
+    invoke.mockReset().mockRejectedValue("no browser");
+    const { source } = await openApp({ "review-1.md": "VERDICT: APPROVE\n" });
+    act(() => source.replay("the stream opened"));
+    const link = within(row(DONE)).getByRole("button", { name: "#1" });
+    await act(async () => fireEvent.click(link));
+    const alert = within(row(DONE)).getByRole("alert");
+    expect(alert).toHaveTextContent(/^Could not open it: no browser$/);
+    expect(alert.closest(".outside-link")).toBe(link.closest(".outside-link"));
+    fireEvent.click(alert);
+    expect(screen.queryByRole("region", { name: "run beef00" })).not.toBeInTheDocument();
+  });
 });
 
 // The tests' matchMedia (setup.ts) matches no width, so every other test sees the narrow layout, the list and the

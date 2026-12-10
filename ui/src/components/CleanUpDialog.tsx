@@ -2,6 +2,7 @@ import type { Api, ClosedRun, Project } from "../api";
 import { type Sweep, type SweepCalls, usePreviewedSweep } from "../hooks";
 import type { RunEntry } from "../runs";
 import { Dialog } from "./Dialog";
+import { Failure } from "./Failure";
 import { RunName } from "./RunName";
 
 interface Props {
@@ -87,7 +88,7 @@ function SweepList({ sweep, runs, previewing, waiting }: { sweep: Sweep<ClosedRu
     return <p className="loading">{waiting}</p>;
   }
   if ("error" in sweep) {
-    return <p className="problem">{sweep.error}</p>;
+    return <Failure>{sweep.error}</Failure>;
   }
   const listed = sweep.runs.filter((r): r is ClosedRun & { outcome: Listed } => r.outcome !== "already closed");
   const already = sweep.runs.length - listed.length;

@@ -13,8 +13,12 @@ let clicks = 0;
 /** A link that opens target outside the app, in the system's browser or HTML viewer, and does nothing else: a click
  * on it, or on its failure, goes no further, so a link inside a clickable row does not also select the row. It is a
  * button drawn as a link, since a webview could follow an `<a href>` itself, into the app's own window. Why its last
- * click could not open it shows beside it until it is clicked again, unless some OutsideLink was clicked after.
- * title is the button's tooltip. */
+ * click could not open it shows beside it, said at once by a screen reader, until it is clicked again, unless some
+ * OutsideLink was clicked after. title is the button's tooltip.
+ *
+ * Its failure is an inline alert, not a `Failure`: a `Failure` is a `<div>`, and the link sits in phrasing content (a
+ * `<p>`, a heading or a Markdown table cell) where a `<div>` is invalid; and outside the link's own element a click on
+ * the failure would reach the row around it. */
 export function OutsideLink({ target, title, children }: { target: Outside; title?: string; children: ReactNode }) {
   // Why this link's last click could not open target; null while it has not failed.
   const [failure, setFailure] = useState<string | null>(null);
@@ -31,7 +35,12 @@ export function OutsideLink({ target, title, children }: { target: Outside; titl
       <button type="button" className="link" title={title} onClick={open}>
         {children}
       </button>
-      {failure && <span className="problem"> Could not open it: {failure}</span>}
+      {failure && (
+        <span className="problem" role="alert">
+          {" "}
+          Could not open it: {failure}
+        </span>
+      )}
     </span>
   );
 }

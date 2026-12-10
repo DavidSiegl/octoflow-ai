@@ -116,11 +116,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
   the window then closes over unsaved work and runs running without asking. What would close it: a notice in the
   window that closing is not guarded, from the same catch.
-- **Three more failures after a press are silent markup, not a Failure.** Review 451 (round 1, outside todo/128's
-  list): OutsideLink's "Could not open it" (`ui/src/components/OutsideLink.tsx`, a `<span className="problem">`) and a
-  sweep's error in CleanUpDialog and ForgetDialog (`SweepList`, a `<p className="problem">`) are not said by a screen
-  reader. What would close it: make each a `Failure` (OutsideLink's sits inline in a row, so it needs a place outside
-  the `<span>`), with a test that finds it by role.
 - **The app's start waits on the home directory with no bound.** Review 452 (F2): `App` (`ui/src/App.tsx`) shows the
   projects once both `connect()` and `homeDir()` settle; a rejection becomes null, but a homeDir IPC that never
   settles leaves the window on "Starting the orchestrator…" with the server up and no error. Before todo/131 only the
