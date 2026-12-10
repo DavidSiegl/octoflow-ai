@@ -116,6 +116,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
   the window then closes over unsaved work and runs running without asking. What would close it: a notice in the
   window that closing is not guarded, from the same catch.
+- **The clean-up dialog's runs it could not look at are silent markup.** Review 495 (round 1, not recorded): its "N
+  runs could not be looked at, so they stay open" (`ui/src/components/CleanUpDialog.tsx`, a `<p className="problem">`)
+  is not said by a screen reader, while the sweep's error beside it is a `Failure` since todo/166. What would close
+  it: make it a `Failure`, or `role="status"` if it is not a failure of what the user asked, with a test that finds it
+  by role.
 - **The app's start waits on the home directory with no bound.** Review 452 (F2): `App` (`ui/src/App.tsx`) shows the
   projects once both `connect()` and `homeDir()` settle; a rejection becomes null, but a homeDir IPC that never
   settles leaves the window on "Starting the orchestrator…" with the server up and no error. Before todo/131 only the

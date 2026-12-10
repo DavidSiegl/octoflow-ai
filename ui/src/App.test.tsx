@@ -950,7 +950,7 @@ describe("the run detail", () => {
     expect(screen.queryByRole("region", { name: "run beef00" })).not.toBeInTheDocument();
   });
 
-  it("opens a run's pull request outside the app, from the overview without selecting the run, and from its detail", async () => {
+  it("opens a run's pull request outside the app, from the overview without selecting the run, also by a click on why it could not, and from its detail", async () => {
     invoke.mockReset().mockResolvedValue(undefined);
     const { source } = await openApp({ "review-1.md": "VERDICT: APPROVE\n" });
     act(() => source.replay("the stream opened"));
@@ -959,8 +959,12 @@ describe("the run detail", () => {
     expect(invoke).toHaveBeenLastCalledWith("open_outside", { target });
     expect(screen.queryByRole("region", { name: "run beef00" })).not.toBeInTheDocument();
     invoke.mockRejectedValueOnce("no browser");
-    await act(async () => fireEvent.click(within(row(DONE)).getByRole("button", { name: "#1" })));
-    fireEvent.click(within(row(DONE)).getByText("Could not open it: no browser"));
+    const overviewLink = within(row(DONE)).getByRole("button", { name: "#1" });
+    await act(async () => fireEvent.click(overviewLink));
+    const failure = within(row(DONE)).getByRole("alert");
+    expect(failure).toHaveTextContent(/^Could not open it: no browser$/);
+    expect(failure.closest(".outside-link")).toBe(overviewLink.closest(".outside-link"));
+    fireEvent.click(failure);
     expect(screen.queryByRole("region", { name: "run beef00" })).not.toBeInTheDocument();
     fireEvent.click(row(DONE));
     const detail = screen.getByRole("region", { name: "run beef00" });
@@ -970,19 +974,6 @@ describe("the run detail", () => {
     fireEvent.click(link);
     expect(invoke).toHaveBeenCalledTimes(3);
     expect(invoke).toHaveBeenLastCalledWith("open_outside", { target });
-  });
-
-  it("says why a run's pull request could not be opened as an alert inside its link, which a click does not get past", async () => {
-    invoke.mockReset().mockRejectedValue("no browser");
-    const { source } = await openApp({ "review-1.md": "VERDICT: APPROVE\n" });
-    act(() => source.replay("the stream opened"));
-    const link = within(row(DONE)).getByRole("button", { name: "#1" });
-    await act(async () => fireEvent.click(link));
-    const alert = within(row(DONE)).getByRole("alert");
-    expect(alert).toHaveTextContent(/^Could not open it: no browser$/);
-    expect(alert.closest(".outside-link")).toBe(link.closest(".outside-link"));
-    fireEvent.click(alert);
-    expect(screen.queryByRole("region", { name: "run beef00" })).not.toBeInTheDocument();
   });
 });
 

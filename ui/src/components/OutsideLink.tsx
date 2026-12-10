@@ -16,9 +16,9 @@ let clicks = 0;
  * click could not open it shows beside it, said at once by a screen reader, until it is clicked again, unless some
  * OutsideLink was clicked after. title is the button's tooltip.
  *
- * Its failure is an inline alert, not a `Failure`: a `Failure` is a `<div>`, and the link sits in phrasing content (a
- * `<p>`, a heading or a Markdown table cell) where a `<div>` is invalid; and outside the link's own element a click on
- * the failure would reach the row around it. */
+ * Its failure is an inline alert, not a `Failure`: a `Failure` is a `<div>`, invalid in the link's own `<span>` and in
+ * the phrasing content the link sits in (a `<p>`, a Markdown heading); and outside the link's span a click on the
+ * failure would reach the row around it. */
 export function OutsideLink({ target, title, children }: { target: Outside; title?: string; children: ReactNode }) {
   // Why this link's last click could not open target; null while it has not failed.
   const [failure, setFailure] = useState<string | null>(null);
