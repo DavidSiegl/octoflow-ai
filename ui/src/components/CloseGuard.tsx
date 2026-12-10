@@ -135,8 +135,9 @@ export function CloseGuard({
   // cannot leave the dialog inert; should it answer later, the window still closes, as a destroy cannot be called off.
   // A stop under way when the window could not close goes on, to be acted on as it ends, and the window says why
   // beside it: the step keeps its running list, the one the stop effect started on, so it is not stopped again. The
-  // why goes beside the runs a stop that ended left running too; the why of an earlier failed destroy goes as this
-  // one starts.
+  // why goes beside the runs a stop that ended left running too. As this destroy starts, the stopping step drops the
+  // why of an earlier one, as its "Stopping" line still says what goes on; the failed step keeps it, so the dialog
+  // never stands empty, until this destroy's own failure replaces it.
   const close = useCallback(() => {
     const shownStep = closingNow.current;
     if (shownStep?.destroying) {
@@ -144,7 +145,7 @@ export function CloseGuard({
     }
     if (shownStep) {
       moveTo(
-        shownStep.step === "stopping" || shownStep.step === "failed"
+        shownStep.step === "stopping"
           ? { ...shownStep, problem: undefined, destroying: true }
           : { ...shownStep, destroying: true },
       );
@@ -229,11 +230,12 @@ export function CloseGuard({
       }
       stopPending.current = false;
       // Close anyway may have been clicked meanwhile: its destroy goes on, to close the window or say why it could not
-      // beside what the stop left running.
-      const destroying = closingNow.current?.destroying;
+      // beside what the stop left running, as does why one that already failed did.
+      const shownStep = closingNow.current;
+      const destroying = shownStep?.destroying;
       const failed = unstopped.filter((listed) => listed.runs.length > 0);
       if (failed.length > 0) {
-        moveTo({ step: "failed", failed, destroying });
+        moveTo({ step: "failed", failed, destroying, problem: shownStep?.step === "stopping" ? shownStep.problem : undefined });
       } else if (!destroying) {
         close();
       }

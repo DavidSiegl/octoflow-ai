@@ -479,6 +479,7 @@ describe("closing the app", () => {
     await act(answer);
     const dialog = screen.getByRole("dialog", { name: "Stopping runs" });
     expect(dialog).toHaveTextContent("Stopping 1 run…");
+    expect(within(dialog).queryByRole("listitem")).not.toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Close anyway" })).toBeDisabled();
     expect(win.destroys).toBe(1);
     await act(async () => win.release());
@@ -510,6 +511,34 @@ describe("closing the app", () => {
     expect(within(dialog).getByRole("button", { name: "Stay open" })).toBeEnabled();
     expect(within(dialog).getByRole("button", { name: "Close anyway" })).toBeEnabled();
     expect(win.destroys).toBe(1);
+  });
+
+  it("keeps why Close anyway's destroy failed beside a run the stop then left running", async () => {
+    const { win, answer } = await closeAnywayUnderStop("still running");
+    win.destroyError = "the window is gone";
+    await act(async () => win.release());
+    const dialog = screen.getByRole("dialog", { name: "Stopping runs" });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
+    await act(answer);
+    expect(within(dialog).getByRole("listitem")).toHaveTextContent(`${RUN} still running`);
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
+    expect(within(dialog).getByRole("button", { name: "Stay open" })).toBeEnabled();
+  });
+
+  it("keeps why the window did not close on screen while Close anyway tries again", async () => {
+    const win = await openApp({ running: [{ run: RUN, error: null }] }, new HeldWindow());
+    win.destroyError = "the window is gone";
+    await close(win);
+    fireEvent.click(screen.getByRole("button", { name: "Keep running" }));
+    await act(async () => win.release());
+    const dialog = await screen.findByRole("dialog", { name: "Stopping runs" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
+    // The retry's destroy rejects in a later microtask, so the dialog is checked as it stands while that destroy runs.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close anyway" }));
+    expect(within(dialog).getByRole("button", { name: "Close anyway" })).toBeDisabled();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Close anyway" })).toBeEnabled());
+    expect(win.destroys).toBe(2);
   });
 
   it("gives Stay open the focus back when Close anyway's destroy fails", async () => {
