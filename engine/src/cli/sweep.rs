@@ -114,7 +114,8 @@ impl<'a> Sweeper<'a> {
     /// interrupt is raised, do step's before_each, read the run again and act on it as step says, then print step's
     /// line for it; after the last, print step's count line. A run is read again at its turn so that what is acted on
     /// is the run as it is then, not as the sweep found it; a DryRun acts on the runs as listed (Sweep::DryRun says
-    /// why).
+    /// why). A DryRun or Every first prints, for each run directory whose name is not UTF-8, which the listing leaves
+    /// out (Host::run_dirs_not_utf8), a "skipped:" line naming it; it is no run, so it is not counted.
     ///
     /// Returns each run looked at, in order; none after the interrupt was raised, nor any Sweep::Given item that
     /// step's given_id passes over. Errors: for DryRun and Every, the runs cannot be read at the start; before_each
@@ -130,6 +131,9 @@ impl<'a> Sweeper<'a> {
             Sweep::DryRun | Sweep::Every => {
                 let mut listed = self.scope.states(self.host, cwd)?;
                 listed.sort_by(|a, b| a.shown().run_id.cmp(&b.shown().run_id));
+                for dir in self.host.run_dirs_not_utf8(cwd)? {
+                    self.say(&format!("skipped: {dir} is not a run: its name is not UTF-8; rename or remove it"));
+                }
                 let turn = |run: SavedRun| Turn {
                     run_id: run.shown().run_id.clone(),
                     listed: dry_run.then_some(run),

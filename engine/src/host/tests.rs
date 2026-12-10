@@ -480,28 +480,27 @@ fn a_state_json_that_is_not_json_or_names_no_run_is_an_unreadable_run_named_by_i
 }
 
 #[test]
-fn bytes_that_are_not_utf_8_in_a_run_s_directory_name_or_state_json_fail_only_that_run() {
+fn a_run_directory_whose_name_is_not_utf_8_is_left_out_and_a_state_json_that_is_not_fails_only_its_run() {
     use std::os::unix::ffi::OsStrExt;
     let d = TempDir::new();
     let runs = std::path::PathBuf::from(format!("{}/{RUNS_DIR}", d.path()));
     let odd = runs.join(std::ffi::OsStr::from_bytes(b"x\xff"));
     std::fs::create_dir_all(&odd).unwrap();
     std::fs::write(odd.join("state.json"), RunState::new("x", "t", &d.path()).to_text()).unwrap();
+    std::fs::create_dir_all(runs.join(std::ffi::OsStr::from_bytes(b"z\xfe"))).unwrap();
     std::fs::create_dir_all(runs.join("y")).unwrap();
     std::fs::write(runs.join("y/state.json"), b"{\"run_id\": \"y\xff\"}\n").unwrap();
     let host = ProcessHost::local(&Interrupt::new());
-    let mut listed = host.run_states(&d.path()).unwrap();
-    listed.sort_by(|a, b| a.shown().run_id.cmp(&b.shown().run_id));
-    // The directory, named with its bytes replaced, is not run x's, which state.json names.
-    let (r, x) = (runs.display(), "x\u{fffd}");
-    let odd = format!(
-        "{r}/{x}/state.json names run x, not {x}, its directory's; name the directory x again if it was renamed, or \
-         remove {r}/{x} if it is a copy"
-    );
-    assert_eq!((listed[0].shown().run_id.as_str(), listed[0].problem()), (x, Some(odd.as_str())));
     let y = format!("{}/y/state.json is not UTF-8 text; fix it, or remove {}/y", runs.display(), runs.display());
-    assert_eq!((listed[1].shown().run_id.as_str(), listed[1].problem()), ("y", Some(y.as_str())));
-    assert_eq!(listed.len(), 2);
+    for (scope, listed) in [("every", host.run_states(&d.path())), ("inside", host.run_states_inside(&d.path()))] {
+        let listed: Vec<(String, Option<String>)> =
+            listed.unwrap().iter().map(|run| (run.shown().run_id.clone(), run.problem().map(String::from))).collect();
+        assert_eq!(listed, [("y".to_string(), Some(y.clone()))], "{scope}");
+    }
+    assert_eq!(host.run_state(&d.path(), "x\u{fffd}").unwrap(), None);
+    // z\xfe holds no state.json, so it is no run directory to leave out.
+    assert_eq!(host.run_dirs_not_utf8(&d.path()).unwrap(), [format!("{}/x\\xff", runs.display())]);
+    assert_eq!(host.run_dirs_not_utf8(&d.join("nosuch")).unwrap(), Vec::<String>::new());
 }
 
 #[test]

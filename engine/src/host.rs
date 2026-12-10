@@ -1224,8 +1224,9 @@ pub trait Host {
     /// directory is removed while the runs are read, as prune removes one, is among them or not, never an error; one
     /// of a format this engine does not read, or not UTF-8 JSON naming its run, is among them, as unreadable
     /// (SavedRun::read), and so is a copy of a run's directory, whose state.json names the run it was copied from:
-    /// each run is the one its directory is named for. Errors: a state.json that is still there cannot be stat'ed or
-    /// read.
+    /// each run is the one its directory is named for. A run directory whose name is not UTF-8 names no run, so it is
+    /// left out, here and in every listing of runs, list's included; run_dirs_not_utf8 gives it, for a sweep to say so.
+    /// Errors: a state.json that is still there cannot be stat'ed or read.
     fn run_states(&self, cwd: &str) -> Result<Vec<SavedRun>, OrchestratorError> {
         run_states_in(self, cwd, RUNS_DIR)
     }
@@ -1248,6 +1249,14 @@ pub trait Host {
     /// Errors: as run_states'.
     fn run_state_inside(&self, cwd: &str, run_id: &str) -> Result<Option<SavedRun>, OrchestratorError> {
         saved_runs::state_inside(self, cwd, run_id)
+    }
+
+    /// The run directories of the project at cwd that hold a state.json but whose names are not UTF-8, which
+    /// run_states and run_states_inside leave out: each as its path, cwd/RUNS_DIR/name, with each byte of the name
+    /// that is not UTF-8 written as \xNN (two lowercase hex digits), so "x\xff" for the bytes x, 0xff. In the byte
+    /// order of their names; none when there is no runs directory. Errors: the runs directory cannot be listed.
+    fn run_dirs_not_utf8(&self, cwd: &str) -> Result<Vec<String>, OrchestratorError> {
+        saved_runs::dirs_not_utf8(self, cwd)
     }
 
     /// The log in which the harness named name keeps a session's token usage (crate::harness::SessionLog), found in

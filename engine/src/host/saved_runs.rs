@@ -85,6 +85,34 @@ pub(super) fn state_inside<H: Host + ?Sized>(
     Ok(parsed_run_states(cwd, RUNS_DIR, &out)?.into_iter().next())
 }
 
+/// Host::run_dirs_not_utf8, on host.
+pub(super) fn dirs_not_utf8<H: Host + ?Sized>(host: &H, cwd: &str) -> Result<Vec<String>, OrchestratorError> {
+    // Each name ends at a NUL, which no name holds.
+    let script = format!(
+        "for f in \"$1\"/{RUNS_DIR}/*/state.json; do [ -f \"$f\" ] || continue; d=${{f%/*}}; \
+         printf '%s\\000' \"${{d##*/}}\"; done; true"
+    );
+    let argv = ["sh", "-c", &script, "_", cwd];
+    let out = checked(host, &argv, host.run_verbatim(&argv, None, DEFAULT_TIMEOUT)?)?;
+    Ok(out
+        .split(|&b| b == 0)
+        .filter(|name| std::str::from_utf8(name).is_err())
+        .map(|name| format!("{cwd}/{RUNS_DIR}/{}", escaped_name(name)))
+        .collect())
+}
+
+/// name, a file name's bytes, as text: each byte that is not part of a UTF-8 character written as \xNN.
+fn escaped_name(name: &[u8]) -> String {
+    let mut text = String::new();
+    for chunk in name.utf8_chunks() {
+        text.push_str(chunk.valid());
+        for b in chunk.invalid() {
+            text.push_str(&format!("\\x{b:02x}"));
+        }
+    }
+    text
+}
+
 /// Host::run_metrics, on host.
 pub(super) fn metrics<H: Host + ?Sized>(host: &H, cwd: &str) -> Result<Vec<Value>, OrchestratorError> {
     // Each file ends at a NUL, which no JSON text holds, so one a human pretty-printed reads as well.
@@ -196,8 +224,9 @@ pub(crate) fn run_states_in<H: Host + ?Sized>(
     parsed_run_states(cwd, runs_dir, &run_states_output(host, &["sh", "-c", &script, "_", cwd])?)
 }
 
-/// What the run_states_loop script argv prints, verbatim, so that a run whose directory name or state.json is not
-/// UTF-8 is that run's problem, not the listing's. Errors: argv fails (checked).
+/// What the run_states_loop script argv prints, verbatim, so that a run whose state.json is not UTF-8 is that run's
+/// problem, and one whose directory name is not is left out (parsed_run_states), rather than either failing the
+/// listing. Errors: argv fails (checked).
 fn run_states_output<H: Host + ?Sized>(host: &H, argv: &[&str]) -> Result<Vec<u8>, OrchestratorError> {
     checked(host, argv, host.run_verbatim(argv, None, DEFAULT_TIMEOUT)?)
 }
@@ -266,8 +295,8 @@ fn run_states_loop(runs_dir: &str, runs: &str, keep: &str) -> String {
 }
 
 /// The runs run_states_loop printed as out, under the project at cwd's runs_dir, as run_states gives them, each the
-/// run its directory is named for (SavedRun::read); a run directory's name that is not UTF-8 has each such byte
-/// replaced, as it only names the run. Errors: an entry not of run_states_loop's shape, its age not a number or no run
+/// run its directory is named for (SavedRun::read); one whose directory's name is not UTF-8 is left out, as that name
+/// names no run (Host::run_dirs_not_utf8). Errors: an entry not of run_states_loop's shape, its age not a number or no run
 /// directory's name in it.
 pub(super) fn parsed_run_states(cwd: &str, runs_dir: &str, out: &[u8]) -> Result<Vec<SavedRun>, OrchestratorError> {
     let mut runs = vec![];
@@ -288,7 +317,9 @@ pub(super) fn parsed_run_states(cwd: &str, runs_dir: &str, out: &[u8]) -> Result
         };
         let no_dir = || corrupt(format!("no run directory in {:?}", String::from_utf8_lossy(named)));
         let (dir, text) = split_at_byte(named, b'/').ok_or_else(no_dir)?;
-        let dir = String::from_utf8_lossy(dir).into_owned();
+        let Ok(dir) = std::str::from_utf8(dir) else {
+            continue;
+        };
         let run = SavedRun::read(age.max(0).unsigned_abs(), &format!("{cwd}/{runs_dir}/{dir}"), text)
             .lacking_ending_file(lacks);
         runs.push(run);
