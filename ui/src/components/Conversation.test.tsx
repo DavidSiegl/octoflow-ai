@@ -516,6 +516,37 @@ describe("the conversation of an agent over ACP", () => {
     expect(agentEvents.mock.calls.map((c) => c[3])).toEqual([0, 10]);
   });
 
+  it("offers nothing to answer once shown again until its first read since lands", async () => {
+    vi.useFakeTimers();
+    const { api, agentEvents } = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }]);
+    const { rerender } = render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+
+    rerender(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible={false} />);
+    let land = () => {};
+    const held = agentEvents.getMockImplementation();
+    agentEvents.mockImplementationOnce(
+      (...args) => new Promise((resolve) => (land = () => resolve((held as NonNullable<typeof held>)(...args)))),
+    );
+    rerender(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "Allow" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeDisabled();
+    expect(screen.queryByLabelText("Message to the spec agent")).not.toBeInTheDocument();
+    expect(screen.queryByText("The run is not running, so its agents cannot be answered here.")).not.toBeInTheDocument();
+
+    await act(async () => land());
+    expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled();
+    expect(screen.getByLabelText("Message to the spec agent")).toBeInTheDocument();
+  });
+
   it("follows its end while the reader is there, stays where they scrolled up to, and leaves the page where it is", async () => {
     vi.useFakeTimers();
     const intoView = vi.fn();

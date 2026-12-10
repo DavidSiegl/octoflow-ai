@@ -38,7 +38,8 @@ interface Props {
 /** The current session of record's run's agent of role over ACP, read again as nextRead says while visible: what the
  * agent says and thinks (thoughts collapsed), its tool calls with their status, its permission requests with a button
  * per option, and, while the run waits on the human's message to it, a box to send one. Nothing can be answered while
- * the run is not running. */
+ * the run is not running, nor, once the conversation is shown again, until a read says whether it still is: what it
+ * held may have been answered meanwhile. */
 export function Conversation({ api, project, record, role, visible }: Props) {
   const run = record.id;
   const { start, events, answerable, problem, readAgain, refresh } = useConversation(api, project, record, role, visible);
@@ -63,7 +64,7 @@ export function Conversation({ api, project, record, role, visible }: Props) {
     [events],
   );
   // Walks every item, so it too is left out of a keystroke's render.
-  const asked = useMemo(() => askedOfYou(shown, ends, waiting, answerable), [shown, ends, waiting, answerable]);
+  const asked = useMemo(() => askedOfYou(shown, ends, waiting, answerable === true), [shown, ends, waiting, answerable]);
   const settle = useCallback(
     (sent: Promise<void>) => {
       setSendProblem(null);
@@ -108,7 +109,7 @@ export function Conversation({ api, project, record, role, visible }: Props) {
   return (
     <div className="agent conversation">
       {problem && <ReadProblem problem={problem} readAgain={readAgain} />}
-      {!answerable && events.length > 0 && (
+      {answerable === false && events.length > 0 && (
         <p className="note">The run is not running, so its agents cannot be answered here.</p>
       )}
       {/* Mounted, empty, while the agent asks nothing, so that a screen reader announces what it asks as it comes. */}
@@ -121,13 +122,13 @@ export function Conversation({ api, project, record, role, visible }: Props) {
             <ItemView
               item={item}
               end={item.kind === "permission" ? ends.get(item.request) : undefined}
-              answerable={answerable && !(item.kind === "permission" && answering.has(item.request))}
+              answerable={answerable === true && !(item.kind === "permission" && answering.has(item.request))}
               onAnswer={answer}
             />
           </li>
         ))}
       </ol>
-      {waiting && answerable && (
+      {waiting && answerable === true && (
         <MessageBox
           role={role}
           why={waiting}
@@ -426,14 +427,15 @@ function pendingWait(events: AgentEvent[]): string | null {
 /** The current session of the events of record's run's agent of role, read now and again as nextRead says while
  * visible, one read at a time, nothing while it is not, each asking only for the events after the last one held; a
  * session that started since replaces them all. start is the session's start, as the server numbers it, null before
- * the first read. answerable is the last read's; problem says why the last read failed, null once one succeeds or
+ * the first read. answerable is the last read's, null while no read has landed since the conversation was last
+ * shown: until then, what it held may have been answered meanwhile. problem says why the last read failed, null once one succeeds or
  * the user asks to read again. refresh reads again at once; it is one function for as long as the hook is mounted.
  * readAgain clears the problem and reads again at once while nextRead offered that after the last read and no read
  * has started since, and is null otherwise. */
 function useConversation(api: Api, project: Project, record: RunRecord, role: string, visible: boolean) {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [start, setStart] = useState<number | null>(null);
-  const [answerable, setAnswerable] = useState(false);
+  const [answerable, setAnswerable] = useState<boolean | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   // True while nextRead offered the user to read again after the last read, and no read has started since.
   const [offered, setOffered] = useState(false);
@@ -486,6 +488,13 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
       setOffered(false);
     };
   }, [api, project, record, role, reads, visible]);
+  // Forgets answerable as the conversation is hidden: in an effect of its own, since the reading effect's cleanup also
+  // runs at each refresh and change of record, which keep it.
+  useEffect(() => {
+    if (visible) {
+      return () => setAnswerable(null);
+    }
+  }, [visible]);
   const refresh = useCallback(() => setReads((n) => n + 1), []);
   const readAgain = () => {
     setProblem(null);

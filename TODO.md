@@ -156,11 +156,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   last read), so a read that failed (a 5xx, a dropped connection) keeps its error on show, through hiding and showing
   the view, until the file's mtime or size changes or another file is chosen and this one again. What would close
   it: forget the version of a failed read, so that showing the view again reads it anew.
-- **A conversation shown again offers what it held until its first read lands.** Review 424 (F4): "on showing the
-  Agents tab again, the last read's `answerable` and permission buttons stay clickable until the first new read
-  returns"; a click on a request answered meanwhile is refused with 409 `already_answered`, which is shown. The window
-  is one read's round trip (`useConversation`, `ui/src/components/Conversation.tsx`). What would close it: disable
-  the answers from the moment the view is shown again until that read lands.
 - **Each read of a conversation walks and renders its whole session again.** gui-review-2/10 measured a generated
   session of 50,802 events (200 turns, a chunk per token) in jsdom: a read that adds one event costs about 37 ms, as
   `items`, `permissionEnds` and `pendingWait` (`ui/src/components/Conversation.tsx`) walk every event again and `items`
