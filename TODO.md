@@ -126,12 +126,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   settles leaves the window on "Starting the orchestrator…" with the server up and no error. Before todo/131 only the
   project dialog's Open and Choose… waited on it. Tauri's path plugin answers or rejects, so this is not seen. What
   would close it: bound the wait (null after a second or so), if it is ever seen to hang.
-- **A refused answer in the needs-you dialog is announced again when its ask is shown again.** Review 453 (F2): in
-  `ui/src/components/NeedsYouDialog.tsx` a `failed` answer stays in `answers` until its ask leaves asks, and the
-  `Dialog` is keyed by the ask, so when the dialog moves to another ask and later falls back to this one, the
-  `Failure` mounts afresh with `role="alert"` and a screen reader says the refusal again though nothing new failed
-  (A's answer fails, Later, B opens the dialog and is answered, the dialog falls back to A). What would close it:
-  decide whether re-announcing is wanted; if not, drop a failed answer when the dialog moves off its ask.
 - **A whitespace-only error is worded differently in the row and the detail.** Review 455 (F2, pre-existing): for a
   record with `error: "\n"`, `outcomeLine` in `ui/src/runs.ts` trims the error to "" and words the run by its health
   ("running, beat 12s ago", or "closed: workspace closed" once closed), while `outcome` takes the raw error as truthy

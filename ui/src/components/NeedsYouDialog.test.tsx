@@ -148,4 +148,27 @@ describe("NeedsYouDialog", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("the server is gone");
     expect(openRun).toHaveFocus();
   });
+
+  it("drops a refused answer once it shows another ask, so falling back to the ask shows it unanswered and says nothing", async () => {
+    const api = { answerPermission: vi.fn(async () => Promise.reject(new Error("the server is gone"))), messageAgent: vi.fn(async () => {}) };
+    const refused: PlacedAsk = { ask: PERMISSION, project: PROJECT, tab: "tab-1", inView: false };
+    const next: PlacedAsk = { ask: MESSAGE, project: PROJECT, tab: "tab-2", inView: false };
+    const dialogFor = (asks: PlacedAsk[]) => <NeedsYouDialog api={api as unknown as Api} asks={asks} onOpenRun={() => {}} />;
+    const { rerender } = render(dialogFor([refused]));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Allow" }));
+    expect(await within(screen.getByRole("dialog")).findByRole("alert")).toHaveTextContent("the server is gone");
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Later" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    rerender(dialogFor([refused, next]));
+    const box = within(screen.getByRole("dialog")).getByLabelText("Message to the build agent");
+    fireEvent.change(box, { target: { value: "Go on" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Send" }));
+    expect(await within(screen.getByRole("dialog")).findByText("The build agent has your message.")).toBeInTheDocument();
+
+    rerender(dialogFor([refused]));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Allow" })).toBeEnabled();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
 });
