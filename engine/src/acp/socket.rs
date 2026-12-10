@@ -73,7 +73,7 @@ pub(super) trait Commands: Send + Sync {
 
 /// A run's socket, listening, its connections served each on a thread of its own, until it is dropped: then the
 /// socket and SOCKET_RECORD are removed, unless another bind has taken their path since, and no connection is served
-/// any more. A bind and a drop of one path wait for each other, so neither removes what the other has just made.
+/// any more.
 pub(super) struct Listener {
     /// The socket's path.
     path: String,
@@ -90,7 +90,7 @@ pub(super) struct Listener {
 impl Listener {
     /// Listen on run_dir's socket for the run run_id, as the module's comment says, answering by commands, and record
     /// its path. A socket file left by an orchestrator of the run before, which was killed, is replaced. Errors: the
-    /// socket's directory cannot be made, locked or is not the user's own, or the socket cannot be bound or recorded.
+    /// socket's directory cannot be made or is not the user's own, or the socket cannot be bound or recorded.
     pub(super) fn bind(
         run_dir: &str,
         run_id: &str,
@@ -98,10 +98,8 @@ impl Listener {
     ) -> Result<Listener, OrchestratorError> {
         let uid = nix::unistd::getuid().as_raw();
         let path = socket_path(run_dir, uid);
-        let dir = parent(&path);
-        private_dir(dir, uid)?;
-        // Held until the record names the new socket: drop's check-and-remove holds it too.
-        let _locked = lock(dir).map_err(|e| OrchestratorError(format!("cannot lock {dir}: {e}")))?;
+        let dir = path.rsplit_once('/').map_or("/", |(dir, _)| dir).to_string();
+        private_dir(&dir, uid)?;
         match std::fs::remove_file(&path) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
                 return Err(OrchestratorError(format!("cannot remove the old socket {path}: {e}")))
@@ -131,11 +129,12 @@ impl Drop for Listener {
     fn drop(&mut self) {
         // Before the accepting thread ends and closes the listener: while it is open, its socket file's inode cannot
         // be freed and given to another bind's, so the same device and inode at path are still this listener's.
-        // Under the directory's lock, so that no bind replaces the file between the look and the removal; a
-        // directory that cannot be locked is gone, and with it any socket to race over. A file at path with another
-        // device and inode, and the record naming it, are another bind's; with none there (aged out of /tmp, removed
-        // by hand) the record names a dead socket, and goes. What cannot be removed is replaced by the run's next bind.
-        let _locked = lock(parent(&self.path));
+        // A file at path with another device and inode, and the record naming it, are another bind's; with none there
+        // (aged out of /tmp, removed by hand) the record names a dead socket, and goes. What cannot be removed is
+        // replaced by the run's next bind.
+        // A bind of the same path between the look and the removal (a second orchestrator of the run directory) loses
+        // its socket and its record to them. That is left open on purpose: it is between the user's own runs, and a
+        // lock on the directory, the fix, made an orchestrator hang or lose its socket instead (TODO.md).
         let taken = std::fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) != self.bound_inode);
         if !taken {
             let _ = std::fs::remove_file(&self.path);
@@ -159,19 +158,6 @@ fn socket_path(run_dir: &str, uid: u32) -> String {
     }
     let hash: String = Sha256::digest(run_dir.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
     format!("/tmp/octoflow-{uid}/{hash}.sock")
-}
-
-/// The directory the socket at path is in.
-fn parent(path: &str) -> &str {
-    path.rsplit_once('/').map_or("/", |(dir, _)| dir)
-}
-
-/// Lock dir exclusively (flock), waiting for whoever holds it, until the file returned is dropped. Errors: dir cannot
-/// be opened or locked.
-fn lock(dir: &str) -> std::io::Result<std::fs::File> {
-    let file = std::fs::File::open(dir)?;
-    file.lock()?;
-    Ok(file)
 }
 
 /// Make dir a directory only uid reaches (0700), or make sure the one there is: a directory, not a link, owned by

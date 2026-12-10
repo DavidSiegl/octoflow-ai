@@ -104,6 +104,15 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   dispatcher may start a new tiny_http server after RunServer's drop took the old one, the drop's `join` then waits on
   it, and serve does not reach its wait for its commands. What would close it: the sweep under an Interrupt of its own
   that serve's raise reaches, or a stop flag of RunServer's own beside the Interrupt.
+- **A run's socket can be removed by a drop that overlaps another bind of its path.** Review 493 (F2):
+  "Check-then-remove is not atomic: between drop's `symlink_metadata` matching its own inode and
+  `remove_file(&self.path)`, a second orchestrator of the same run directory can `remove_file` and re-`bind` the path,
+  and the first's `remove_file` then unlinks the second's live socket, and its record too" (`Listener::drop`,
+  `engine/src/acp/socket.rs`). Only between the user's own orchestrators of one run directory, and narrower than before
+  todo/163. A flock on the socket's directory closed it but let another local user hang a drop on a recreated
+  `/tmp/octoflow-<uid>/` and failed every bind on NFS or CIFS (round 2, F5-F7), so it was taken out. What would close
+  it: a removal that names the inode it removes (none in POSIX), or a lock that a foreign directory cannot hold up and
+  that NFS supports, such as an fcntl lock on a regular file of the run directory, taken with a bounded wait.
 - **A run directory whose name is not UTF-8 is skipped by a dry run and found gone by the close.** Review 457 (F2):
   `parsed_run_states` (`engine/src/host/saved_runs.rs`) names such a directory with its bytes replaced, so runs/`x\xff`
   is listed as the unreadable run `x\u{fffd}` (SavedRun::read, its state.json naming another run): `close --all
