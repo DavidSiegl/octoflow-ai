@@ -4,6 +4,7 @@ import { useHeldWhileScrolledUp } from "../hooks";
 import { nextRead, shownAgent } from "../runs";
 import { Conversation } from "./Conversation";
 import { Failure } from "./Failure";
+import { ReadProblem } from "./ReadProblem";
 import { Tabs } from "./Tabs";
 
 /** How often the shown agent's terminal is read again, in milliseconds. */
@@ -150,35 +151,17 @@ function AgentPane({ api, project, record, agent, visible }: { api: Api; project
   );
 }
 
-/** Why the last read of an agent's pane or conversation failed, with a "Read again" button that calls readAgain when
- * it is not null. */
-export function ReadProblem({ problem, readAgain }: { problem: string; readAgain: (() => void) | null }) {
-  return (
-    <p className="problem">
-      {problem}
-      {readAgain && (
-        <>
-          {" "}
-          <button type="button" onClick={readAgain}>
-            Read again
-          </button>
-        </>
-      )}
-    </p>
-  );
-}
-
 /** The last AGENT_LINES lines of what record's run's agent of role shows, read now and again as nextRead says while
  * visible, one read at a time; nothing is read while it is not, and what was read stays. A 404 means the agent has
  * exited, or never was; reading on would only have the server spawn herdr to say so again. text keeps the last read
- * that succeeded, and problem says why the last one failed, null once one succeeds; readAgain reads again at once
- * while nextRead offered that after the last read, and is null otherwise; exited is true while the last read answered
- * 404. refresh reads again at once. */
+ * that succeeded, and problem says why the last one failed, null once one succeeds or the user asks to read again;
+ * readAgain clears the problem and reads again at once while nextRead offered that after the last read and no read has
+ * started since, and is null otherwise; exited is true while the last read answered 404. refresh reads again at once. */
 function useAgentText(api: Api, project: Project, record: RunRecord, role: string, visible: boolean) {
   const [text, setText] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [exited, setExited] = useState(false);
-  // True while nextRead offered the user to read again after the last read.
+  // True while nextRead offered the user to read again after the last read, and no read has started since.
   const [offered, setOffered] = useState(false);
   const [reads, setReads] = useState(0);
   useEffect(() => {
@@ -217,8 +200,14 @@ function useAgentText(api: Api, project: Project, record: RunRecord, role: strin
     return () => {
       current = false;
       clearTimeout(timer);
+      // The offer was for the read this effect made; the next effect reads at once.
+      setOffered(false);
     };
   }, [api, project, record, role, reads, visible]);
   const refresh = () => setReads((n) => n + 1);
-  return { text, problem, readAgain: offered ? refresh : null, exited, refresh };
+  const readAgain = () => {
+    setProblem(null);
+    refresh();
+  };
+  return { text, problem, readAgain: offered ? readAgain : null, exited, refresh };
 }

@@ -250,8 +250,8 @@ describe("nextRead", () => {
     expect([running, stale, finished].map((r) => nextRead(r, null))).toEqual(["poll", "poll", "stop"]);
   });
 
-  it("stops after a 4xx that waiting will not change, whatever the run's health", () => {
-    for (const status of [400, 403, 404, 409]) {
+  it("stops after a 4xx or a 2xx it could not take, which waiting will not change, whatever the run's health", () => {
+    for (const status of [200, 400, 403, 404, 409]) {
       expect([running, stale, finished].map((r) => nextRead(r, new HttpError(status, "no")))).toEqual(["stop", "stop", "stop"]);
     }
   });

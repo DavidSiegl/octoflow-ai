@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { type ComponentProps, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { type Api, HttpError, type RunRecord } from "../api";
@@ -263,6 +263,55 @@ describe("the herdr pane of an agent of a run nothing drives", () => {
       expect(screen.queryByRole("button", { name: "Read again" })).not.toBeInTheDocument();
       unmount();
     }
+  });
+
+  it("says each failure of a read asked for again, keeps the focus on the agent's tab, and withdraws an offer once a read starts", async () => {
+    vi.useFakeTimers();
+    const record = {
+      id: "20261122-120000-c0ffee",
+      role: "build",
+      backend: "herdr",
+      health: null,
+      agents: [{ role: "build", name: "build-1", kind: "claude" }],
+    } as unknown as RunRecord;
+    const agentText = vi
+      .fn()
+      .mockRejectedValueOnce(new HttpError(502, "herdr did not answer"))
+      .mockRejectedValueOnce(new HttpError(502, "herdr did not answer"))
+      .mockRejectedValueOnce(new HttpError(502, "herdr did not answer"))
+      .mockReturnValue(new Promise(() => {}));
+    const api = { agentText } as unknown as Api;
+    const { rerender } = render(<Panes api={api} project={PROJECT} record={record} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const first = screen.getByRole("alert");
+    expect(first).toHaveTextContent("herdr did not answer");
+
+    // Pressed, the failure goes while the read runs, and the next failure is a new alert.
+    fireEvent.click(within(first).getByRole("button", { name: "Read again" }));
+    expect(screen.getByRole("tab", { name: "build" })).toHaveFocus();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentText).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("alert")).not.toBe(first);
+    expect(screen.getByRole("alert")).toHaveTextContent("herdr did not answer");
+
+    // Shown again, it reads at once: the offer made for the read before goes while that read runs.
+    rerender(<Panes api={api} project={PROJECT} record={{ ...record }} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("herdr did not answer");
+    rerender(<Panes api={api} project={PROJECT} record={{ ...record }} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentText).toHaveBeenCalledTimes(4);
+    expect(screen.getByText("herdr did not answer")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Read again" })).not.toBeInTheDocument();
   });
 
   it("offers no read again after a failure reading will not change, nor while something drives the run", async () => {

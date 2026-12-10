@@ -2,8 +2,9 @@ import { type FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState
 import type { AcpPermissionOption, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
 import { useFollowEnd } from "../hooks";
 import { nextRead } from "../runs";
-import { AGENT_POLL_MS, ReadProblem } from "./AgentPanes";
+import { AGENT_POLL_MS } from "./AgentPanes";
 import { Failure } from "./Failure";
+import { ReadProblem } from "./ReadProblem";
 
 /** What the conversation shows for the events of a session, in the order they came: chunks of one kind that follow
  * each other are one item, and a tool call's updates change the item its tool_call made. */
@@ -425,15 +426,16 @@ function pendingWait(events: AgentEvent[]): string | null {
 /** The current session of the events of record's run's agent of role, read now and again as nextRead says while
  * visible, one read at a time, nothing while it is not, each asking only for the events after the last one held; a
  * session that started since replaces them all. start is the session's start, as the server numbers it, null before
- * the first read. answerable is the last read's; problem says why the last read failed, null once one succeeds.
- * refresh reads again at once; it is one function for as long as the hook is mounted. readAgain is refresh while
- * nextRead offered the user to read again after the last read, and null otherwise. */
+ * the first read. answerable is the last read's; problem says why the last read failed, null once one succeeds or
+ * the user asks to read again. refresh reads again at once; it is one function for as long as the hook is mounted.
+ * readAgain clears the problem and reads again at once while nextRead offered that after the last read and no read
+ * has started since, and is null otherwise. */
 function useConversation(api: Api, project: Project, record: RunRecord, role: string, visible: boolean) {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [start, setStart] = useState<number | null>(null);
   const [answerable, setAnswerable] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  // True while nextRead offered the user to read again after the last read.
+  // True while nextRead offered the user to read again after the last read, and no read has started since.
   const [offered, setOffered] = useState(false);
   const [reads, setReads] = useState(0);
   // What the reads so far hold: the session's start and its last event's seq, which the next read goes on from.
@@ -480,8 +482,14 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
     return () => {
       current = false;
       clearTimeout(timer);
+      // The offer was for the read this effect made; the next effect reads at once.
+      setOffered(false);
     };
   }, [api, project, record, role, reads, visible]);
   const refresh = useCallback(() => setReads((n) => n + 1), []);
-  return { start, events, answerable, problem, readAgain: offered ? refresh : null, refresh };
+  const readAgain = () => {
+    setProblem(null);
+    refresh();
+  };
+  return { start, events, answerable, problem, readAgain: offered ? readAgain : null, refresh };
 }

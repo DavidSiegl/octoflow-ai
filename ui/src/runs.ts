@@ -428,17 +428,17 @@ export function blockedLine(detail: string | null): string {
 
 /** What follows a read of record's run by an agent's pane or conversation (components/AgentPanes.tsx,
  * Conversation.tsx) that answered, failure null, or failed with failure:
- * - "poll": read again AGENT_POLL_MS later. After an answer, or a failure that can pass (a 5xx, a 408, a 429, or a
- *   network failure: failure not an HttpError), while something drives the run (health not null: a stale run's agents
- *   can still be at work).
+ * - "poll": read again AGENT_POLL_MS later. After an answer, or a failure that can pass, while something drives the run
+ *   (health not null: a stale run's agents can still be at work). A failure can pass when it is a 5xx, a 408, a 429, or
+ *   a network failure (failure not an HttpError).
  * - "offer": offer the user to read again, reading nothing on its own. After a failure that can pass, of a run nothing
  *   drives: nothing changes what a finished or cut-short run's agents show, so only the failure could change.
- * - "stop": nothing. After an answer of a run nothing drives, and after any 4xx other than 408 or 429 (a 404 for an
- *   agent that has exited, a 409 for a journal of another version, a 400 or 403), which reading again will not change
- *   while the record stays as it is.
+ * - "stop": nothing. After an answer of a run nothing drives, and after any other HttpError, which reading again will
+ *   not change while the record stays as it is: a 404 for an agent that has exited, a 409 for a journal of another
+ *   version, a 400 or 403, a 2xx whose answer api.ts could not take (no events, no text, not JSON).
  * Whatever it says, both read over at once whenever the run's record changes, as it does when the engine starts an
  * agent again under the same name, and whenever they are shown again. */
 export function nextRead(record: RunRecord, failure: Error | null): "poll" | "offer" | "stop" {
-  const lasting = failure instanceof HttpError && failure.status >= 400 && failure.status < 500 && failure.status !== 408 && failure.status !== 429;
-  return lasting ? "stop" : record.health !== null ? "poll" : failure ? "offer" : "stop";
+  const passes = !(failure instanceof HttpError) || failure.status >= 500 || failure.status === 408 || failure.status === 429;
+  return !passes ? "stop" : record.health !== null ? "poll" : failure ? "offer" : "stop";
 }
