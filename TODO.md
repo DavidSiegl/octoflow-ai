@@ -175,12 +175,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   focus lands on the loading state's Close, so a screen reader announces a name the dialog then drops. A copy is
   titled `New workflow` in both states already. What would close it: knowing before the read whether the workflow is
   built in, from the Workflows list's entry or the run form's, passed in the editor's `opening`.
-- **The app can miss a herdr agent's text until the turn is recorded.** Review 460: the engine saves a role's new
-  agent into state.json (`engine/src/workflow/turn.rs`, `start`) before `Agents::start` creates the herdr agent
-  `<role>-<key>` the record names, so the app's read of its text in between gets herdr's `agent_not_found`, which
-  serve answers as 404 (`herdr_failure`, `engine/src/serve/runs.rs`), and `nextRead` (`ui/src/runs.ts`) reads again
-  only when the run's record changes next. ACP runs open the journal before the save (todo 149). What would close it:
-  have serve answer a listed herdr agent not yet created as empty rather than 404, or create it before the save.
 - **The desktop app as the terminal client too: what was decided against.** The app, started with arguments, is the CLI
   (`cli` in `ui/src-tauri/src/lib.rs`), and the plain CLI binaries stay released: 13 MB against the AppImage's 120 MB of
   WebKit, and they start without FUSE on headless machines and in CI. Decided against

@@ -329,16 +329,20 @@ impl ProjectRuns {
     }
 
     /// The last lines of what the run's agent of role, a run in herdr, shows, at most lines of them
-    /// (AgentConsole::read). Errors: agent's, Missing for an agent that has exited, Failed when herdr fails otherwise,
-    /// as when it is not installed (herdr_failure).
+    /// (AgentConsole::read); "" for an agent herdr does not know that may still be starting (RunAgent::starting).
+    /// Errors: agent's, Missing for an agent that has exited, Failed when herdr fails otherwise, as when it is not
+    /// installed (herdr_failure).
     pub fn agent_text(&self, run_id: &str, role: &str, lines: u32) -> Result<String, RunReadError> {
         let agent = self.agent(run_id, role)?;
-        self.console.read(&agent, lines).map_err(|e| herdr_failure(role, e))
+        match self.console.read(&agent.address, lines) {
+            Err(HerdrError::Herdr { code, .. }) if code == "agent_not_found" && agent.starting => Ok(String::new()),
+            read => read.map_err(|e| herdr_failure(role, e)),
+        }
     }
 
     /// Type input into the run's agent of role, without waiting for it to be taken. Errors: as agent_text's.
     pub fn type_into(&self, run_id: &str, role: &str, input: &AgentInput) -> Result<(), RunReadError> {
-        let agent = self.agent(run_id, role)?;
+        let agent = self.agent(run_id, role)?.address;
         let typed = match input {
             AgentInput::Text(text) => self.console.submit(&agent, text),
             AgentInput::Keys(keys) => {
@@ -380,27 +384,30 @@ impl ProjectRuns {
         self.dir(run_id)
     }
 
-    /// The run's agent of role as its state.json saves it: its herdr name and its run's herdr server. Errors:
-    /// Refused for a run id that is not a plain name; Missing for no such run, one whose state.json leads out as
-    /// records leaves it out, or no started agent of that role in it; Failed when state.json cannot be read, is not
-    /// JSON, or is not a state this engine reads (SavedRun::problem).
-    fn agent(&self, run_id: &str, role: &str) -> Result<AgentAddress, RunReadError> {
+    /// The run's agent of role as its state.json saves it, with whether it may still be starting. Errors: Refused
+    /// for a run id that is not a plain name; Missing for no such run, one whose state.json leads out as records
+    /// leaves it out, or no started agent of that role in it; Failed when state.json cannot be read, is not JSON, or
+    /// is not a state this engine reads (SavedRun::problem).
+    fn agent(&self, run_id: &str, role: &str) -> Result<RunAgent, RunReadError> {
         let dir = self.dir(run_id)?;
         let path = format!("{dir}/state.json");
-        let RunFileText::Text(bytes) = self.host.read_inside(&dir, "state.json")? else {
+        let Some(run) = self.host.run_state_inside(&self.cwd, run_id)? else {
             return Err(RunReadError::Missing(format!("no run {run_id}")));
         };
-        let run = SavedRun::read(0, &dir, &bytes);
         // A problem with the file's text names the file already; one with its fields names only the run.
         let state = run.state().map_err(|e| match e.0.starts_with(&path) {
             true => e,
             false => OrchestratorError(format!("{path}: {e}")),
         })?;
-        let name = state.agents.get(role).map(|a| &a.name).filter(|n| !n.is_empty());
-        let Some(name) = name else {
+        let Some(record) = state.agents.get(role).filter(|a| !a.name.is_empty()) else {
             return Err(RunReadError::Missing(format!("run {run_id} has no {role} agent")));
         };
-        Ok(AgentAddress { name: name.clone(), server: state.herdr_server.clone() })
+        let here = local_host();
+        let alive = matches!(run.health(ThisMachine::new(&here, &*self.pid_alive)), Some(Health::Running(_)));
+        Ok(RunAgent {
+            address: AgentAddress { name: record.name.clone(), server: state.herdr_server.clone() },
+            starting: record.unprompted.is_some() && alive,
+        })
     }
 
     /// Start the run request asks for, as run_id, by program, the orchestrator's binary, detached, its agents over ACP
@@ -565,6 +572,19 @@ fn herdr_failure(role: &str, e: HerdrError) -> RunReadError {
          command line",
         e.0
     )))
+}
+
+/// A run's agent of a role, as ProjectRuns::agent finds it in the run's state.json.
+struct RunAgent {
+    /// Its herdr name and its run's herdr server.
+    address: AgentAddress,
+    /// True when herdr may not have created the agent yet: its record says it has taken no prompt from the run
+    /// (AgentRecord::unprompted) and the run's orchestrator is alive (Health::Running). Workflow::start saves an
+    /// agent's record before herdr creates the agent, so in that window herdr's agent_not_found means "not yet", not
+    /// "exited", and a read of its text gives "" rather than 404, which the app takes for an agent that has exited.
+    /// An agent that exits before its first prompt while its orchestrator lives counts too, until the orchestrator
+    /// restarts it or stops: a window accepted for this rule (todo 175).
+    starting: bool,
 }
 
 /// One event of a stream, as RunWatch::poll gives it.

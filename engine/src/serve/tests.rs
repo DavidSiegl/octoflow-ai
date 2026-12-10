@@ -1217,6 +1217,42 @@ fn an_agent_that_is_not_there_is_not_found() {
     assert_eq!((reply.status, reply.error()), (Some(400), "missing parameter role".to_string()));
 }
 
+/// Endpoints whose project holds a run with a build agent build-5e7e00 that has taken no prompt yet and that herdr
+/// does not know, the run's heartbeat age seconds old.
+fn answering_with_unprompted_agent(age: u64) -> Answering {
+    let host = Arc::new(ServeHost::default());
+    let agents = r#"{"build": {"name": "build-5e7e00", "pane": "w1:p2", "kind": "claude", "unprompted": "new"}}"#;
+    let state = serve_state(SERVE_ID, &[("agents", serde_json::from_str::<Value>(agents).unwrap())]);
+    host.state().files.insert(format!("{}/state.json", run_dir()), state);
+    host.state().ages.insert(SERVE_ID.to_string(), age);
+    Answering::fake(&host)
+}
+
+#[test]
+fn an_unprompted_agent_herdr_has_not_created_reads_empty_while_its_orchestrator_lives() {
+    let answering = answering_with_unprompted_agent(0);
+    let reply = answering.get(&at_proj("/agent", &[("run", SERVE_ID), ("role", "build")]));
+    assert_eq!(reply.status, Some(200), "{}", reply.body);
+    assert_eq!(
+        reply.json(),
+        object([("run", Value::from(SERVE_ID)), ("role", Value::from("build")), ("text", Value::from(""))])
+    );
+}
+
+#[test]
+fn an_unprompted_agent_herdr_does_not_know_has_exited_once_its_orchestrator_is_gone() {
+    let answering = answering_with_unprompted_agent(crate::constants::STALE_SECONDS + 1);
+    let reply = answering.get(&at_proj("/agent", &[("run", SERVE_ID), ("role", "build")]));
+    assert_eq!((reply.status, reply.error()), (Some(404), "the build agent has exited".to_string()));
+}
+
+#[test]
+fn a_role_the_record_does_not_list_is_not_found_while_its_orchestrator_lives() {
+    let answering = answering_with_unprompted_agent(0);
+    let reply = answering.get(&at_proj("/agent", &[("run", SERVE_ID), ("role", "review")]));
+    assert_eq!((reply.status, reply.error()), (Some(404), format!("run {SERVE_ID} has no review agent")));
+}
+
 #[test]
 fn input_is_typed_into_the_agent_as_a_prompt_or_keys() {
     let answering = answering_with_agent();
