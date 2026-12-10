@@ -37,18 +37,27 @@ impl Commands for Asked {
     }
 }
 
-/// The run key a test's socket is bound for: its process's own, so that two tests at once whose run directories are
-/// too long for a socket address (as on Jenkins) do not share the socket that /tmp then holds for the key.
-fn key() -> String {
-    format!("t{}", std::process::id())
+/// The run id every test's run has.
+const RUN_ID: &str = "20261120-000000-abcd";
+
+/// Listen on dir's socket, answering by asked.
+fn bind(dir: &str, asked: &Arc<Asked>) -> Listener {
+    let commands: Arc<dyn Commands> = asked.clone();
+    Listener::bind(dir, RUN_ID, commands).expect("bound")
+}
+
+/// A run directory in tmp, too long for its socket to fit in it, made: name tells two in one tmp apart.
+fn too_long(tmp: &TempDir, name: &str) -> String {
+    let dir = tmp.join(&format!("{}/{name}/runs/{RUN_ID}", "d".repeat(SUN_PATH_MAX)));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// A run directory in tmp with a listener on its socket, answering by asked.
 fn listening(tmp: &TempDir, asked: &Arc<Asked>) -> (String, Listener) {
     let dir = tmp.join("run");
     std::fs::create_dir_all(&dir).unwrap();
-    let commands: Arc<dyn Commands> = asked.clone();
-    let listener = Listener::bind(&dir, "20261120-000000-abcd", &key(), commands).expect("bound");
+    let listener = bind(&dir, asked);
     (dir, listener)
 }
 
@@ -75,11 +84,47 @@ fn the_socket_is_in_the_run_directory_when_it_fits_and_else_in_the_user_s_tmp_di
     let short = "/home/u/p/.octoflow-ai/runs/20261120-000000-abcd";
     let long = format!("/home/u/{}/.octoflow-ai/runs/20261120-000000-abcd", "p".repeat(60));
 
-    assert_eq!(socket_path(short, "abcd", 1000), format!("{short}/sock/run.sock"));
-    assert_eq!(socket_path(&long, "abcd", 1000), "/tmp/octoflow-1000/abcd.sock");
+    assert_eq!(socket_path(short, 1000), format!("{short}/sock/run.sock"));
+    // `printf %s "$long" | sha256sum`
+    let hash = "3400dba83074bdd29b54b54d5b5e19892a8b021e63efca36d65dbbfc4708386f";
+    assert_eq!(socket_path(&long, 1000), format!("/tmp/octoflow-1000/{hash}.sock"));
     let fits = format!("/{}", "d".repeat(SUN_PATH_MAX - "/sock/run.sock".len() - 1));
-    assert_eq!(socket_path(&fits, "k", 1).len(), SUN_PATH_MAX);
-    assert_eq!(socket_path(&format!("{fits}x"), "k", 1), "/tmp/octoflow-1/k.sock");
+    assert_eq!(socket_path(&fits, 1).len(), SUN_PATH_MAX);
+    assert!(socket_path(&format!("{fits}x"), 1).starts_with("/tmp/octoflow-1/"));
+    // The longest fallback, for the largest uid, still fits.
+    assert!(socket_path(&long, u32::MAX).len() <= SUN_PATH_MAX);
+}
+
+#[test]
+fn two_run_directories_too_long_for_a_socket_address_of_runs_with_one_id_have_sockets_of_their_own() {
+    let tmp = TempDir::new();
+    let asked = Arc::new(Asked::default());
+    let (one, two) = (too_long(&tmp, "one"), too_long(&tmp, "two"));
+    let first = bind(&one, &asked);
+    let second = bind(&two, &asked);
+    let path = |dir: &str| std::fs::read_to_string(format!("{dir}/{SOCKET_RECORD}")).unwrap();
+    assert_ne!(path(&one), path(&two));
+
+    drop(first);
+
+    assert_eq!(ask(&two, &json!({"stop": {}})), Ok(json!({})));
+    drop(second);
+}
+
+#[test]
+fn a_listener_whose_path_another_bind_has_taken_leaves_that_socket_and_its_record_when_closed() {
+    let tmp = TempDir::new();
+    let asked = Arc::new(Asked::default());
+    let dir = too_long(&tmp, "run");
+    let first = bind(&dir, &asked);
+    // As a second orchestrator of the run binds while the first still runs.
+    let second = bind(&dir, &asked);
+
+    drop(first);
+
+    assert_eq!(ask(&dir, &json!({"stop": {}})), Ok(json!({})));
+    drop(second);
+    assert!(!std::path::Path::new(&format!("{dir}/{SOCKET_RECORD}")).exists());
 }
 
 #[test]
@@ -89,7 +134,7 @@ fn a_bound_socket_is_0600_in_a_0700_directory_recorded_and_removed_with_its_reco
     let (dir, listener) = listening(&tmp, &asked);
 
     // Where the socket is depends on how long the temporary directory's path is (socket_path), as on Jenkins.
-    let path = socket_path(&dir, &key(), nix::unistd::getuid().as_raw());
+    let path = socket_path(&dir, nix::unistd::getuid().as_raw());
     let parent = path.rsplit_once('/').unwrap().0.to_string();
     let mode = |p: &str| std::fs::symlink_metadata(p).unwrap().mode() & 0o777;
     assert_eq!((mode(&path), mode(&parent)), (0o600, 0o700));
@@ -108,8 +153,7 @@ fn a_socket_left_by_a_killed_orchestrator_is_replaced_and_a_record_of_another_so
     // As a SIGKILLed orchestrator leaves it: the socket file stays.
     std::mem::forget(first);
 
-    let commands: Arc<dyn Commands> = asked.clone();
-    let second = Listener::bind(&dir, "20261120-000000-abcd", &key(), commands).expect("bound again");
+    let second = bind(&dir, &asked);
     std::fs::write(format!("{dir}/{SOCKET_RECORD}"), "/elsewhere.sock\n").unwrap();
     drop(second);
 
@@ -119,16 +163,14 @@ fn a_socket_left_by_a_killed_orchestrator_is_replaced_and_a_record_of_another_so
 #[test]
 fn a_run_dir_too_long_for_a_socket_address_gets_its_socket_in_the_user_s_tmp_directory() {
     let tmp = TempDir::new();
-    let dir = tmp.join(&"d".repeat(SUN_PATH_MAX));
-    std::fs::create_dir_all(&dir).unwrap();
-    let key = format!("test-{}", std::process::id());
+    let dir = too_long(&tmp, "run");
     let asked = Arc::new(Asked::default());
-    let commands: Arc<dyn Commands> = asked.clone();
 
-    let listener = Listener::bind(&dir, "20261120-000000-abcd", &key, commands).expect("bound");
+    let listener = bind(&dir, &asked);
 
     let uid = nix::unistd::getuid().as_raw();
-    let path = format!("/tmp/octoflow-{uid}/{key}.sock");
+    let path = socket_path(&dir, uid);
+    assert!(path.starts_with(&format!("/tmp/octoflow-{uid}/")), "{path}");
     assert_eq!(std::fs::read_to_string(format!("{dir}/{SOCKET_RECORD}")).unwrap(), format!("{path}\n"));
     let meta = std::fs::symlink_metadata(format!("/tmp/octoflow-{uid}")).unwrap();
     assert_eq!((meta.mode() & 0o777, meta.uid()), (0o700, uid));
@@ -157,7 +199,7 @@ fn the_handshake_tells_the_run_and_a_client_of_another_protocol_is_told_so_and_c
     let tmp = TempDir::new();
     let asked = Arc::new(Asked::default());
     let (dir, _listener) = listening(&tmp, &asked);
-    let hello = json!({"protocol": PROTOCOL, "engine": env!("CARGO_PKG_VERSION"), "run": "20261120-000000-abcd"});
+    let hello = json!({"protocol": PROTOCOL, "engine": env!("CARGO_PKG_VERSION"), "run": RUN_ID});
 
     let same = talk(&dir, &[r#"{"hello":{"protocol":1}}"#]);
     let other = talk(&dir, &[r#"{"hello":{"protocol":99}}"#, r#"{"stop":{}}"#]);

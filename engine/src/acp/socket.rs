@@ -3,8 +3,8 @@
 //! journals (super::journal). The protocol is design-03-run-socket.md's, in `.scratch/herdr-gui-decoupling/`.
 //!
 //! The socket is `sock/run.sock` in the run directory, the directory mode 0700 and the socket 0600; where that path
-//! does not fit a socket address (SUN_PATH_MAX), it is `<run key>.sock` in `/tmp/octoflow-<uid>/`, a 0700 directory
-//! the user owns. Not `$XDG_RUNTIME_DIR`: it may be unset, and systemd removes it at logout under a run that goes on.
+//! does not fit a socket address (SUN_PATH_MAX), it is `<hash>.sock` in `/tmp/octoflow-<uid>/`, a 0700 directory
+//! the user owns, the hash the SHA-256 of the run directory's path in hex, so that no two run directories share one. Not `$XDG_RUNTIME_DIR`: it may be unset, and systemd removes it at logout under a run that goes on.
 //! The path bound is written to SOCKET_RECORD in the run directory, one line, so that a client reads one file to find
 //! it. Only a peer of the orchestrator's own uid is served.
 //!
@@ -35,6 +35,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::journal::PROTOCOL;
 use super::CommandError;
@@ -70,10 +71,14 @@ pub(super) trait Commands: Send + Sync {
 }
 
 /// A run's socket, listening, its connections served each on a thread of its own, until it is dropped: then the
-/// socket and SOCKET_RECORD are removed, and no connection is served any more.
+/// socket and SOCKET_RECORD are removed, unless another bind has taken their path since, and no connection is served
+/// any more.
 pub(super) struct Listener {
     /// The socket's path.
     path: String,
+    /// The device and inode of the socket file this listener bound at path: a file at path with others is another
+    /// bind's, which drop leaves.
+    file: (u64, u64),
     /// SOCKET_RECORD's path.
     record: String,
     /// True once the socket is closing: its threads end at their next look.
@@ -82,18 +87,17 @@ pub(super) struct Listener {
 }
 
 impl Listener {
-    /// Listen on run_dir's socket for the run run_id, whose key is key, as the module's comment says, answering by
-    /// commands, and record its path. A socket file left by an orchestrator of the run before, which was killed, is
+    /// Listen on run_dir's socket for the run run_id, as the module's comment says, answering by commands, and record
+    /// its path. A socket file left by an orchestrator of the run before, which was killed, is
     /// replaced. Errors: the socket's directory cannot be made or is not the user's own, or the socket cannot be
     /// bound or recorded.
     pub(super) fn bind(
         run_dir: &str,
         run_id: &str,
-        key: &str,
         commands: Arc<dyn Commands>,
     ) -> Result<Listener, OrchestratorError> {
         let uid = nix::unistd::getuid().as_raw();
-        let path = socket_path(run_dir, key, uid);
+        let path = socket_path(run_dir, uid);
         let dir = path.rsplit_once('/').map_or("/", |(dir, _)| dir).to_string();
         private_dir(&dir, uid)?;
         match std::fs::remove_file(&path) {
@@ -105,6 +109,7 @@ impl Listener {
         let listener = UnixListener::bind(&path).map_err(|e| OrchestratorError(format!("cannot bind {path}: {e}")))?;
         let cannot = |what: &str, e: std::io::Error| OrchestratorError(format!("cannot {what} {path}: {e}"));
         std::fs::set_permissions(&path, Permissions::from_mode(0o600)).map_err(|e| cannot("restrict", e))?;
+        let file = std::fs::symlink_metadata(&path).map(|m| (m.dev(), m.ino())).map_err(|e| cannot("look at", e))?;
         listener.set_nonblocking(true).map_err(|e| cannot("listen on", e))?;
         let record = format!("{run_dir}/{SOCKET_RECORD}");
         std::fs::write(&record, format!("{path}\n"))
@@ -115,34 +120,38 @@ impl Listener {
             let closing = closing.clone();
             thread::spawn(move || accept(&listener, uid, &hello, &commands, &closing))
         };
-        Ok(Listener { path, record, closing, accepting: Some(accepting) })
+        Ok(Listener { path, file, record, closing, accepting: Some(accepting) })
     }
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
+        // Before the accepting thread ends and closes the listener: while it is open, its socket file's inode cannot
+        // be freed and given to another bind's, so the same device and inode at path are still this listener's.
+        // What is gone already needs no removing; what cannot be removed is replaced by the run's next bind.
+        // A record naming a path another bind has taken is that bind's.
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == self.file) {
+            let _ = std::fs::remove_file(&self.path);
+            if std::fs::read_to_string(&self.record).is_ok_and(|named| named.trim_end() == self.path) {
+                let _ = std::fs::remove_file(&self.record);
+            }
+        }
         self.closing.store(true, Ordering::Relaxed);
         if let Some(accepting) = self.accepting.take() {
             // A thread that panicked has stopped accepting all the same.
             let _ = accepting.join();
         }
-        // What is gone already needs no removing; what cannot be removed is replaced by the run's next bind.
-        let _ = std::fs::remove_file(&self.path);
-        if std::fs::read_to_string(&self.record).is_ok_and(|named| named.trim_end() == self.path) {
-            let _ = std::fs::remove_file(&self.record);
-        }
     }
 }
 
-/// The socket's path for the run directory run_dir, of the run whose key is key, of the user uid, as the module's
-/// comment says.
-fn socket_path(run_dir: &str, key: &str, uid: u32) -> String {
+/// The socket's path for the run directory run_dir, of the user uid, as the module's comment says.
+fn socket_path(run_dir: &str, uid: u32) -> String {
     let inside = format!("{run_dir}/sock/run.sock");
     if inside.len() <= SUN_PATH_MAX {
-        inside
-    } else {
-        format!("/tmp/octoflow-{uid}/{key}.sock")
+        return inside;
     }
+    let hash: String = Sha256::digest(run_dir.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    format!("/tmp/octoflow-{uid}/{hash}.sock")
 }
 
 /// Make dir a directory only uid reaches (0700), or make sure the one there is: a directory, not a link, owned by
