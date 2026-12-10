@@ -831,16 +831,68 @@ fn open_outside<R: tauri::Runtime>(app: tauri::AppHandle<R>, target: Outside) ->
 
 /// Draw window in theme, `light` or `dark`, or in the system's for null: its title bar, which the page's styles cannot
 /// reach, and on macOS and Windows also what the web view takes as the system's (`prefers-color-scheme`), as the
-/// theme is the app's appearance there. On Linux null changes nothing: tao takes no theme as light there, not as the
-/// system's (tao 0.37.2, platform_impl/linux/event_loop.rs, `set_gtk_application_prefer_dark_theme`), so a window
-/// returned to the system's keeps the last theme it was given until the next start, where it begins in the system's
-/// (TODO.md). Errors, as a line for the window to show: the window refused the theme.
+/// theme is the app's appearance there. On Linux null draws the window in the theme the desktop's settings portal
+/// names at the call (system_theme), as tao would take null there as light; GTK's setting is process-wide, so the web
+/// view's `prefers-color-scheme` follows it too. When the portal cannot be read, null leaves the window as it is and
+/// says why on standard error. Errors, as a line for the window to show: the window refused the theme.
 #[tauri::command]
 fn draw_theme<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, theme: Option<tauri::Theme>) -> Result<(), String> {
-    if theme.is_none() && cfg!(target_os = "linux") {
-        return Ok(());
-    }
+    #[cfg(target_os = "linux")]
+    let theme = match theme {
+        Some(theme) => Some(theme),
+        None => match system_theme(portal_color_scheme) {
+            Ok(theme) => Some(theme),
+            Err(e) => {
+                eprintln!("octoflow: the window keeps its theme, as the system's cannot be read: {e}");
+                return Ok(());
+            }
+        },
+    };
     window.set_theme(theme).map_err(|e| format!("cannot draw the window in the theme: {e}"))
+}
+
+/// The theme the desktop asks apps for, from color_scheme, which reads the settings portal's
+/// `org.freedesktop.appearance` `color-scheme`: dark for 1 (prefer dark), else light (0, no preference, or 2, prefer
+/// light), as tao reads it when it opens the window (tao 0.37.2, platform_impl/linux/portal.rs). Errors: color_scheme's.
+#[cfg(any(test, target_os = "linux"))]
+fn system_theme(color_scheme: impl FnOnce() -> Result<u32, String>) -> Result<tauri::Theme, String> {
+    Ok(if color_scheme()? == 1 { tauri::Theme::Dark } else { tauri::Theme::Light })
+}
+
+/// How long portal_color_scheme waits for the portal, in milliseconds: the pick that asks waits on the main thread.
+#[cfg(target_os = "linux")]
+const PORTAL_TIMEOUT_MS: i32 = 2000;
+
+/// The settings portal's `org.freedesktop.appearance` `color-scheme` on the session bus
+/// (https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Settings.html), waiting at most
+/// PORTAL_TIMEOUT_MS. Errors, saying so: no session bus, no portal or no answer in time, or an answer that is not a
+/// number.
+#[cfg(target_os = "linux")]
+fn portal_color_scheme() -> Result<u32, String> {
+    use gtk::gio;
+    use gtk::glib::{ToVariant, VariantTy};
+    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+        .map_err(|e| format!("cannot reach the session bus: {e}"))?;
+    let reply = bus
+        .call_sync(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+            "Read",
+            Some(&("org.freedesktop.appearance", "color-scheme").to_variant()),
+            Some(VariantTy::new("(v)").expect("(v) is a variant type")),
+            gio::DBusCallFlags::NONE,
+            PORTAL_TIMEOUT_MS,
+            gio::Cancellable::NONE,
+        )
+        .map_err(|e| format!("the settings portal did not give its color-scheme: {e}"))?;
+    // Read, which older portals have where ReadOne is missing, wraps the value in a second variant; a portal that
+    // follows ReadOne's single one is read alike.
+    let mut value = reply.child_value(0);
+    while let Some(inner) = value.as_variant() {
+        value = inner;
+    }
+    value.get::<u32>().ok_or_else(|| format!("the settings portal's color-scheme is {value}, not a number"))
 }
 
 /// The program that opens a URL or a file with the system's default handler.

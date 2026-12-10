@@ -1164,10 +1164,25 @@ fn the_window_may_open_the_dialog_plugin_s_open_dialog_and_no_other() {
 fn the_window_may_draw_itself_in_each_theme_its_page_names() {
     let (_app, window) = mock_app();
     // As ui/src/theme.ts names them; the mock window keeps no theme, so what is checked is that the command is known,
-    // allowed and takes each name.
+    // allowed and takes each name. On Linux null reads the desktop's settings portal, and succeeds whether or not the
+    // test's session has one.
     for theme in [serde_json::json!("light"), serde_json::json!("dark"), serde_json::Value::Null] {
         assert_eq!(invoke(&window, "draw_theme", serde_json::json!({ "theme": theme })), Ok(serde_json::Value::Null));
     }
+}
+
+#[test]
+fn the_system_s_theme_is_dark_only_when_the_portal_prefers_dark() {
+    // The settings portal's color-scheme: 0 no preference, 1 prefer dark, 2 prefer light.
+    assert_eq!(system_theme(|| Ok(1)), Ok(tauri::Theme::Dark));
+    assert_eq!(system_theme(|| Ok(2)), Ok(tauri::Theme::Light));
+    assert_eq!(system_theme(|| Ok(0)), Ok(tauri::Theme::Light));
+}
+
+#[test]
+fn the_system_s_theme_is_not_guessed_when_the_portal_cannot_be_read() {
+    let unread = "the settings portal did not give its color-scheme: no portal".to_string();
+    assert_eq!(system_theme(|| Err(unread.clone())), Err(unread));
 }
 
 #[test]
