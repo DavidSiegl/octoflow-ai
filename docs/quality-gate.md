@@ -249,10 +249,10 @@ runs on the machine the run does, not here ([The local gate](#the-local-gate)).
 ### The job
 
 A Multibranch Pipeline that loads the `Jenkinsfile` with "Pipeline script from SCM", which the Checkout stage's
-`checkout scm` needs. Its branch source's **Discover branches** is set to *Exclude branches that are also filed as
-PRs*, and **Filter by name (with wildcards)** includes only `main PR-*` and excludes `orchestrator-ci/*`, so a
-branch is built once, as its pull request. The exclusion alone does not do that: a branch's push arrives before its
-pull request is opened, when it is not yet a PR to exclude, and started a branch build beside the pull request's.
+`checkout scm` needs. Its branch source's **Filter by name (with wildcards)** includes only `main PR-*`, so a branch
+is built once, as its pull request. **Discover branches** set to *Exclude branches that are also filed as PRs* does
+not do that alone: a branch's push reaches Jenkins before its pull request is opened, when there is no PR yet to
+exclude it, so it would start a branch build beside the pull request's.
 
 ### What the Gate stage judges
 
