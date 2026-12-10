@@ -132,12 +132,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `Failure` mounts afresh with `role="alert"` and a screen reader says the refusal again though nothing new failed
   (A's answer fails, Later, B opens the dialog and is answered, the dialog falls back to A). What would close it:
   decide whether re-announcing is wanted; if not, drop a failed answer when the dialog moves off its ask.
-- **A whitespace-only error is worded differently in the row and the detail.** Review 455 (F2, pre-existing): for a
-  record with `error: "\n"`, `outcomeLine` in `ui/src/runs.ts` trims the error to "" and words the run by its health
-  ("running, beat 12s ago", or "closed: workspace closed" once closed), while `outcome` takes the raw error as truthy
-  and Status in `ui/src/components/RunDetail.tsx` draws "error: \n" in coral; `progress` marks its step failed too.
-  What would close it: one rule for what counts as an error (blank or not), applied by `outcome`, `outcomeLine`,
-  `progress` and Status alike, as the engine's `list` applies it.
 - **The desktop shell still carries code for a Windows build that is not meant to exist.** The app is built for
   Linux and macOS only (the user's ruling, 2026-12-03; `ui/src-tauri/src/lib.rs`'s crate doc), and todo/146 dropped
   `main.rs`'s `windows_subsystem` line, but every other Windows or `cfg(unix)` conditional in `ui/src-tauri` stays,

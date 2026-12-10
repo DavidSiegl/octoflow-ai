@@ -307,6 +307,16 @@ describe("wording", () => {
     expect(outcomeLine(record(), 12)).toBe("running, beat 12s ago");
   });
 
+  it("counts an error of blanks alone as an error in the row, the detail and the progress alike, as list does", () => {
+    const blank = record({ error: "\n" });
+    expect(outcomeLine(blank, 12)).toBe("error");
+    expect(outcome(blank, 12)).toEqual({ was: "error: \n", closing: "" });
+    expect(states(blank)[1]).toEqual(["build", "failed"]);
+    const closed = record({ error: " \r\n", closed: "workspace closed" });
+    expect(outcomeLine(closed, 12)).toBe("error; closed: workspace closed");
+    expect(outcome(closed, 12)).toEqual({ was: "error:  \r\n", closing: "; closed: workspace closed" });
+  });
+
   it("shortens a GitHub pull request to its number", () => {
     expect(prLabel("https://github.com/o/r/pull/53")).toBe("#53");
     expect(prLabel("https://gitlab.example/o/r/-/merge_requests/7")).toBe("https://gitlab.example/o/r/-/merge_requests/7");

@@ -395,23 +395,23 @@ export interface Outcome {
 
 /** How the run is doing (Outcome). age is the heartbeat's, in seconds (heartbeatAge). */
 export function outcome(record: RunRecord, age: number): Outcome {
-  return outcomeWith(record, age, record.error);
+  return outcomeWith(record, age, record.error ?? "");
 }
 
 /** outcome as one line of text, for the overview's row: an error of several lines cut to its first, with " …" after
- * it. Blank lines around the error and a CRLF's carriage return don't count as lines. */
+ * it, and one of blanks alone worded "error". Blank lines around the error and a CRLF's carriage return don't count as
+ * lines. */
 export function outcomeLine(record: RunRecord, age: number): string {
-  const lines = record.error?.trim().split(/\r?\n/);
-  const error = lines && (lines.length > 1 ? `${lines[0]} …` : lines.join(""));
-  const { was, closing } = outcomeWith(record, age, error ?? null);
+  const lines = record.error?.trim().split(/\r?\n/) ?? [];
+  const { was, closing } = outcomeWith(record, age, lines.length > 1 ? `${lines[0]} …` : lines.join(""));
   return was + closing;
 }
 
-/** outcome, with error in the place of the record's. */
-function outcomeWith(record: RunRecord, age: number, error: string | null): Outcome {
+/** outcome, with errorText worded in the place of the record's error when the run failed; "" words it "error" alone. */
+function outcomeWith(record: RunRecord, age: number, errorText: string): Outcome {
   const driven = record.health === "running" && record.watch_words ? `watching: ${record.watch_words}` : record.health;
   const was =
-    error ? `error: ${error}`
+    record.error ? (errorText ? `error: ${errorText}` : "error")
     : record.health === null ? (record.verdict_words ?? "")
     // Stale by its beat, but closed: resume refuses it, so its health is not worth showing.
     : record.closed ? ""

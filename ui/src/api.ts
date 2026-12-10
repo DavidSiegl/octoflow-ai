@@ -184,6 +184,8 @@ export interface RunRecord {
   /** verdict as `octoflow list` words it, as in "CHANGES_REQUESTED by accept" (RunRecord::verdict_words in the engine's
    * cli/listing.rs). */
   verdict_words: string | null;
+  /** Why the run failed; null or "" when it did not. Any other text, blanks alone included, is a failure, as `octoflow
+   * list` counts it (set in the engine's cli/listing.rs), so a test of the error's truthiness is the one rule. */
   error: string | null;
   closed: string | null;
   branch: string | null;
