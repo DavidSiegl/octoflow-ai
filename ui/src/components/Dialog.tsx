@@ -8,9 +8,6 @@ interface Props {
   /** The project the dialog is about, shown under the title; none, or one with no folder (cwd ""), for a dialog about
    * no project. */
   project?: Project;
-  /** A sentence on what the dialog is about that its title does not say, shown under it: also its accessible
-   * description, which a screen reader says after the name as the dialog opens. None by default. */
-  description?: string;
   /** A class for the box besides `dialog`, for what its content needs. */
   className: string;
   /** What Escape does while this dialog is in front of any other; without it, Escape does nothing to it. */
@@ -25,11 +22,10 @@ interface Props {
  * closes, the focus goes back to whatever had it when the dialog opened, or, when that is disabled or no longer in
  * the window, to the first enabled control in the nearest of its ancestors at the opening that still is and holds
  * one. */
-export function Dialog({ title, project, description, className, onEscape, children }: Props) {
+export function Dialog({ title, project, className, onEscape, children }: Props) {
   // The child of document.body the dialog is rendered into, outside the app's root, so that the root can be inert.
   const [host] = useState(() => document.createElement("div"));
   const titleId = useId();
-  const descriptionId = useId();
   // True once host is in the document. The children render only then: React focuses an `autoFocus` child as it
   // commits it, before this component's layout effect could attach host, and a detached node does not take focus.
   const [attached, setAttached] = useState(false);
@@ -73,16 +69,13 @@ export function Dialog({ title, project, description, className, onEscape, child
   }
   return createPortal(
     <div className="dialog-backdrop">
-      <section className={`dialog ${className}`} role="dialog" aria-modal="true" aria-labelledby={titleId}
-        aria-describedby={description === undefined ? undefined : descriptionId}
-      >
+      <section className={`dialog ${className}`} role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <h2 id={titleId}>{title}</h2>
         {project?.cwd && (
           <p className="where">
             {project.cwd} on this computer
           </p>
         )}
-        {description !== undefined && <p id={descriptionId}>{description}</p>}
         {children}
       </section>
     </div>,

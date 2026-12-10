@@ -234,7 +234,7 @@ describe("the workflows dialog", () => {
     fireEvent.click(within(entry(dialog, "default")).getByRole("button", { name: "View…" }));
     const form = await editor("default");
     expect(within(form).getByRole("heading", { level: 2 })).toHaveTextContent(/^default$/);
-    expect(form).toHaveAccessibleDescription("Built in, read-only");
+    expect(within(form).getByRole("button", { name: "Close" })).toHaveAccessibleDescription("Built in, read-only");
     expect(within(form).getByLabelText("Description")).toBeDisabled();
     expect(within(form).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(within(form).getByRole("button", { name: "Duplicate…" })).toHaveClass("primary");
@@ -242,6 +242,8 @@ describe("the workflows dialog", () => {
     expect(within(form).getByLabelText("Name")).toBeEnabled();
     expect(within(form).getByLabelText("Description")).toBeEnabled();
     expect(within(form).getByRole("button", { name: "Save" })).toHaveClass("primary");
+    expect(within(form).queryByText("Built in, read-only")).not.toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Close" })).not.toHaveAccessibleDescription();
   });
 
   it("shows a failed write, and stays open with the edits", async () => {
@@ -445,7 +447,9 @@ describe("the workflows dialog", () => {
     const dialog = await openWorkflows();
     fireEvent.click(within(entry(dialog, "default")).getByRole("button", { name: "View…" }));
     expect(within(screen.getByRole("dialog", { name: "default" })).getByText("Reading the workflow…")).toBeInTheDocument();
-    expect(await editor("default")).toHaveAccessibleDescription("Built in, read-only");
+    const close = within(await editor("default")).getByRole("button", { name: "Close" });
+    expect(close).toHaveFocus();
+    expect(close).toHaveAccessibleDescription("Built in, read-only");
   });
 
   it("asks on Escape in the editor with changes, and Escape then leaves only the question", async () => {
@@ -827,7 +831,9 @@ describe("the run form's Edit… and New…", () => {
     const form = await openForm({});
     fireEvent.click(within(form).getByRole("button", { name: "Edit…" }));
     expect(within(screen.getByRole("dialog", { name: "default" })).getByText("Reading the workflow…")).toBeInTheDocument();
-    expect(await editor("default")).toHaveAccessibleDescription("Built in, read-only");
+    const close = within(await editor("default")).getByRole("button", { name: "Close" });
+    expect(close).toHaveFocus();
+    expect(close).toHaveAccessibleDescription("Built in, read-only");
   });
 
   it("keeps the form, Start and Cancel off while the editor is open", async () => {

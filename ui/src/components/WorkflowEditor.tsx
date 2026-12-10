@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import {
   type Api,
   type EditableWorkflow,
@@ -216,6 +216,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   // Why the last save failed, and whether because the file changed since it was opened (409), which Reload answers,
   // or was removed since (410), which Save as a new file answers; null when it did not fail.
   const [failure, setFailure] = useState<{ message: string; file: "changed" | "removed" | null } | null>(null);
+  const builtInNoteId = useId();
 
   const load = useCallback(
     (from: Opening) => {
@@ -275,7 +276,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   if (unloaded !== null || !opened || !draft || !definition) {
     // Titled as it will be once read, since the title is the dialog's accessible name and the focus lands in it now:
     // an edit by the workflow's name, a copy, which loads unnamed, as "New workflow". That a workflow is built in, known
-    // only once read, is the loaded dialog's description for that reason, not part of its title.
+    // only once read, is said in the loaded dialog's body for that reason, not in its title.
     return (
       <Dialog
         title={"edit" in opening ? opening.edit : "New workflow"}
@@ -377,11 +378,11 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
     <>
       <Dialog
         title={draft.name || "New workflow"}
-        description={readOnly ? "Built in, read-only" : undefined}
         className="workflow-editor"
         onEscape={saving ? undefined : close}
       >
         {opened.file && <p className="where">{opened.file.path}</p>}
+        {readOnly && <p id={builtInNoteId}>Built in, read-only</p>}
         <fieldset disabled={readOnly || saving}>
           {!nameFixed && (
             <label>
@@ -607,8 +608,16 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
           </Failure>
         )}
         <footer>
-          {/* Focused when no field can be: the workflow is built in. */}
-          <button type="button" onClick={close} disabled={saving} autoFocus={readOnly}>
+          {/* Focused when no field can be: the workflow is built in. It is described by that note, since this is where
+              the focus lands once read, inside the dialog the loading state opened: a screen reader says a dialog's
+              own description only as the focus enters it, before the note exists. */}
+          <button
+            type="button"
+            onClick={close}
+            disabled={saving}
+            autoFocus={readOnly}
+            aria-describedby={readOnly ? builtInNoteId : undefined}
+          >
             Close
           </button>
           {readOnly ? (
