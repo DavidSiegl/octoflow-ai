@@ -234,7 +234,7 @@ describe("the workflows dialog", () => {
     fireEvent.click(within(entry(dialog, "default")).getByRole("button", { name: "View…" }));
     const form = await editor("default");
     expect(within(form).getByRole("heading", { level: 2 })).toHaveTextContent(/^default$/);
-    expect(within(form).getByText("Built in, read-only")).toBeInTheDocument();
+    expect(form).toHaveAccessibleDescription("Built in, read-only");
     expect(within(form).getByLabelText("Description")).toBeDisabled();
     expect(within(form).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(within(form).getByRole("button", { name: "Duplicate…" })).toHaveClass("primary");
@@ -445,7 +445,7 @@ describe("the workflows dialog", () => {
     const dialog = await openWorkflows();
     fireEvent.click(within(entry(dialog, "default")).getByRole("button", { name: "View…" }));
     expect(within(screen.getByRole("dialog", { name: "default" })).getByText("Reading the workflow…")).toBeInTheDocument();
-    expect(within(await editor("default")).getByText("Built in, read-only")).toBeInTheDocument();
+    expect(await editor("default")).toHaveAccessibleDescription("Built in, read-only");
   });
 
   it("asks on Escape in the editor with changes, and Escape then leaves only the question", async () => {
@@ -827,7 +827,7 @@ describe("the run form's Edit… and New…", () => {
     const form = await openForm({});
     fireEvent.click(within(form).getByRole("button", { name: "Edit…" }));
     expect(within(screen.getByRole("dialog", { name: "default" })).getByText("Reading the workflow…")).toBeInTheDocument();
-    expect(within(await editor("default")).getByText("Built in, read-only")).toBeInTheDocument();
+    expect(await editor("default")).toHaveAccessibleDescription("Built in, read-only");
   });
 
   it("keeps the form, Start and Cancel off while the editor is open", async () => {
@@ -894,8 +894,7 @@ describe("the run form's Edit… and New…", () => {
     const edit: FakeEdit = {};
     const form = await openForm({}, edit);
     fireEvent.click(within(form).getByRole("button", { name: "Edit…" }));
-    const editor = await screen.findByRole("dialog", { name: "default" });
-    fireEvent.click(await within(editor).findByRole("button", { name: "Close" }));
+    fireEvent.click(within(await editor("default")).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog", { name: "default" })).not.toBeInTheDocument();
     expect(within(form).getByLabelText("Workflow")).toHaveValue("default");
     expect(posts(edit, "/workflow/save")).toEqual([]);
