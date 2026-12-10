@@ -10,9 +10,10 @@ interface Props {
   project: Project;
   run: string;
   file: RunFile;
-  /** Whether the view is on show, rather than mounted in a hidden panel (as RunDetail's files are while its Agents
-   * tab is shown): nothing is fetched while it is false, and a version that came meanwhile is fetched once it is
-   * true. */
+  /** Whether the view is on show in its run's detail, rather than mounted in a hidden panel (as RunDetail's files are
+   * while its Agents tab is shown): nothing is fetched while it is false, and a version that came meanwhile, or one
+   * whose fetch failed, is fetched once it is true. RunDetail does not set it false while the project tab around it is
+   * hidden (TODO.md). */
   visible: boolean;
 }
 
@@ -101,9 +102,8 @@ const COMPONENTS: Components = {
  * whenever its mtime or its size changes (the mtime is in whole seconds, so a write within the second of the one read,
  * which can have caught the first partway, changes only the size), at once for a file for the human, for one of the
  * orchestrator's no sooner than ORCHESTRATOR_FILE_REFETCH_MS after the last fetch of it started; and only while
- * visible. A version whose fetch failed (its error shown) is fetched again the next time the view is shown, as is one
- * that changed. A newer version keeps the older text on show until it arrives; another file shows as loading until it
- * arrives. */
+ * visible. A version whose fetch failed (its error shown) is fetched again the next time visible turns true. A newer
+ * version keeps the older text on show until it arrives; another file shows as loading until it arrives. */
 export function RunFileView({ api, project, run, file, visible }: Props) {
   // What was last fetched, keyed by the file it is of but not the version: a newer version of the file on show
   // replaces the text only once it arrives, so the panel neither flashes nor changes height, while another file
