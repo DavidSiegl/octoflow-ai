@@ -225,7 +225,20 @@ describe("the handoff file on show", () => {
     const table = screen.getByRole("table");
     const box = table.parentElement;
     expect(box).toBe(screen.getByRole("region", { name: "Table" }));
-    expect(box).toHaveClass("table-scroll");
+    expect(box).toHaveClass("scroll-box");
+    expect(box).toHaveAttribute("tabindex", "0");
+    expect(box?.children).toHaveLength(1);
+  });
+
+  it("puts a code block in a box of its own, which scrolls sideways and can be scrolled from the keyboard", async () => {
+    const { api, settle } = pendingReads();
+    render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "summary.md", mtime: 1, size: 10 }} visible />);
+    await settle(0, "Run:\n\n```sh\ncargo nextest run --workspace --all-features\n```\n");
+
+    const code = screen.getByText("cargo nextest run --workspace --all-features").closest("pre");
+    const box = code?.parentElement;
+    expect(box).toBe(screen.getByRole("region", { name: "Code" }));
+    expect(box).toHaveClass("scroll-box");
     expect(box).toHaveAttribute("tabindex", "0");
     expect(box?.children).toHaveLength(1);
   });

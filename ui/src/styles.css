@@ -994,8 +994,13 @@ ul.files time {
   background: var(--surface);
 }
 
+/* A code block is as wide as its longest line, at least the pane's, so its background spans the whole of what its
+ * box (RunFileView's ScrollBox, .scroll-box) scrolls. */
 .markdown pre {
-  overflow-x: auto;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
   padding: 8px;
   border-radius: 4px;
   background: var(--surface);
@@ -1005,14 +1010,14 @@ ul.files time {
   padding: 0;
 }
 
-/* A table wider than the pane scrolls in its box (RunFileView's ScrollingTable) rather than breaking its words, as
- * .markdown's overflow-wrap would; a cell still wraps between words. */
-.markdown .table-scroll {
+/* A table or code block wider than the pane scrolls in its box (RunFileView's ScrollBox) rather than breaking its
+ * words, as .markdown's overflow-wrap would; a table's cell still wraps between words. */
+.markdown .scroll-box {
   overflow-x: auto;
   margin: 8px 0;
 }
 
-.markdown .table-scroll:focus-visible {
+.markdown .scroll-box:focus-visible {
   outline: 2px solid var(--accent);
 }
 
