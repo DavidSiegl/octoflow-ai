@@ -156,6 +156,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   last read), so a read that failed (a 5xx, a dropped connection) keeps its error on show, through hiding and showing
   the view, until the file's mtime or size changes or another file is chosen and this one again. What would close
   it: forget the version of a failed read, so that showing the view again reads it anew.
+- **A herdr agent pane shown again offers its input until its first read lands.** Review 500 (raised, outside its
+  diff): "`ui/src/components/AgentPanes.tsx:163` useAgentText keeps `exited` across hiding, so a herdr pane shown
+  again offers its input and keys until the first read lands — the same window [todo/173] closes for ACP." What would
+  close it: what `useConversation` does for `answerable` (`ui/src/components/Conversation.tsx`), offering the input
+  only once a read since the pane was shown says the agent is still there.
 - **Each read of a conversation walks and renders its whole session again.** gui-review-2/10 measured a generated
   session of 50,802 events (200 turns, a chunk per token) in jsdom: a read that adds one event costs about 37 ms, as
   `items`, `permissionEnds` and `pendingWait` (`ui/src/components/Conversation.tsx`) walk every event again and `items`

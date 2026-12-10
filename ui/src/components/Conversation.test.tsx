@@ -516,7 +516,7 @@ describe("the conversation of an agent over ACP", () => {
     expect(agentEvents.mock.calls.map((c) => c[3])).toEqual([0, 10]);
   });
 
-  it("offers nothing to answer once shown again until its first read since lands", async () => {
+  it("offers nothing to answer once shown again until its first read since lands, and says its ask only once", async () => {
     vi.useFakeTimers();
     const { api, agentEvents } = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }]);
     const { rerender } = render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
@@ -524,6 +524,11 @@ describe("the conversation of an agent over ACP", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+    // A screen reader says the live region again whenever its text changes, so it must keep its text throughout.
+    const asked = screen.getByRole("status");
+    const said: string[] = [];
+    new MutationObserver(() => said.push(asked.textContent ?? "")).observe(asked, { childList: true, subtree: true, characterData: true });
+    expect(asked).toHaveTextContent("The agent asks to run rm -rf target.");
 
     rerender(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible={false} />);
     let land = () => {};
@@ -545,6 +550,34 @@ describe("the conversation of an agent over ACP", () => {
     expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled();
     expect(screen.getByLabelText("Message to the spec agent")).toBeInTheDocument();
+    expect(asked).toHaveTextContent("The agent asks to run rm -rf target.");
+    expect(said).toEqual([]);
+  });
+
+  it("keeps saying a finished run cannot be answered once shown again, though its first read since fails", async () => {
+    vi.useFakeTimers();
+    const finished = { ...RECORD, health: null } as RunRecord;
+    const agentEvents = vi
+      .fn()
+      .mockResolvedValueOnce({ session_start: 1, events: session(null), answerable: false })
+      .mockRejectedValue(new HttpError(404, "no journal of the spec agent"));
+    const api = { agentEvents } as unknown as Api;
+    const { rerender } = render(<Conversation api={api} project={PROJECT} record={finished} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const note = "The run is not running, so its agents cannot be answered here.";
+    expect(screen.getByText(note)).toBeInTheDocument();
+
+    rerender(<Conversation api={api} project={PROJECT} record={finished} role="spec" visible={false} />);
+    rerender(<Conversation api={api} project={PROJECT} record={finished} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("no journal of the spec agent")).toBeInTheDocument();
+    expect(screen.getByText(note)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Allow" })).toBeDisabled();
   });
 
   it("follows its end while the reader is there, stays where they scrolled up to, and leaves the page where it is", async () => {
