@@ -250,7 +250,9 @@ runs on the machine the run does, not here ([The local gate](#the-local-gate)).
 
 A Multibranch Pipeline that loads the `Jenkinsfile` with "Pipeline script from SCM", which the Checkout stage's
 `checkout scm` needs. Its branch source's **Discover branches** is set to *Exclude branches that are also filed as
-PRs*, so a branch is built once, as its pull request.
+PRs*, and **Filter by name (with wildcards)** includes only `main PR-*` and excludes `orchestrator-ci/*`, so a
+branch is built once, as its pull request. The exclusion alone does not do that: a branch's push arrives before its
+pull request is opened, when it is not yet a PR to exclude, and started a branch build beside the pull request's.
 
 ### What the Gate stage judges
 
