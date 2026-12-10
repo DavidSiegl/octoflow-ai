@@ -273,9 +273,9 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   useUnsaved(unsavedDraft && `the changes to ${unsavedDraft.name || "the new workflow"}`);
 
   if (unloaded !== null || !opened || !draft || !definition) {
-    // Titled as it will be once read where that is known: a copy loads unnamed, so as "New workflow". Whether an edit
-    // opens a built-in workflow is known only once read (TODO.md, "The workflow editor's title changes as it loads a
-    // built-in workflow").
+    // Titled as it will be once read, since the title is the dialog's accessible name and the focus lands in it now:
+    // an edit by the workflow's name, a copy, which loads unnamed, as "New workflow". That a workflow is built in, known
+    // only once read, is said in the loaded dialog's body for that reason, not in its title.
     return (
       <Dialog
         title={"edit" in opening ? opening.edit : "New workflow"}
@@ -376,11 +376,11 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   return (
     <>
       <Dialog
-        title={readOnly ? `${draft.name} (built in, read-only)` : draft.name || "New workflow"}
+        title={draft.name || "New workflow"}
         className="workflow-editor"
         onEscape={saving ? undefined : close}
       >
-        {opened.file && <p className="where">{opened.file.path}</p>}
+        {opened.file ? <p className="where">{opened.file.path}</p> : readOnly && <p className="where">Built in, read-only</p>}
         <fieldset disabled={readOnly || saving}>
           {!nameFixed && (
             <label>

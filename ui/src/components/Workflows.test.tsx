@@ -232,8 +232,9 @@ describe("the workflows dialog", () => {
   it("opens a built-in workflow read-only, with Duplicate… in place of Save, which makes it a new one", async () => {
     const dialog = await openWorkflows();
     fireEvent.click(within(entry(dialog, "default")).getByRole("button", { name: "View…" }));
-    const form = await editor("default (built in, read-only)");
-    expect(within(form).getByRole("heading", { level: 2 })).toHaveTextContent("default (built in, read-only)");
+    const form = await editor("default");
+    expect(within(form).getByRole("heading", { level: 2 })).toHaveTextContent(/^default$/);
+    expect(within(form).getByText("Built in, read-only")).toBeInTheDocument();
     expect(within(form).getByLabelText("Description")).toBeDisabled();
     expect(within(form).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(within(form).getByRole("button", { name: "Duplicate…" })).toHaveClass("primary");
@@ -349,7 +350,7 @@ describe("the workflows dialog", () => {
     const edit: FakeEdit = { workflows };
     const dialog = await openWorkflows(edit);
     fireEvent.click(within(entry(dialog, "default")).getByRole("button", { name: "View…" }));
-    const form = await editor("default (built in, read-only)");
+    const form = await editor("default");
     fireEvent.click(within(form).getByRole("button", { name: "Duplicate…" }));
     type(form, "Name", "mine");
     fireEvent.click(await saveable(form));
@@ -375,7 +376,7 @@ describe("the workflows dialog", () => {
   it("explains each step flag on hover and as its checkbox's description, read-only and editable alike", async () => {
     const dialog = await openWorkflows();
     fireEvent.click(within(entry(dialog, "default")).getByRole("button", { name: "View…" }));
-    const form = await editor("default (built in, read-only)");
+    const form = await editor("default");
     const explained = () => {
       for (const flag of STEP_FLAGS) {
         const box = within(form).getByRole("checkbox", { name: flag, description: STEP_FLAG_HELP[flag] });
@@ -430,7 +431,7 @@ describe("the workflows dialog", () => {
     expect(within(await editor("tdd")).getByLabelText("Description")).toHaveFocus();
     fireEvent.click(within(await editor("tdd")).getByRole("button", { name: "Close" }));
     fireEvent.click(within(entry(dialog, "default")).getByRole("button", { name: "View…" }));
-    expect(within(await editor("default (built in, read-only)")).getByRole("button", { name: "Close" })).toHaveFocus();
+    expect(within(await editor("default")).getByRole("button", { name: "Close" })).toHaveFocus();
   });
 
   it("names the editor on a copy New workflow while it reads the workflow, as it is named once read", async () => {
@@ -438,6 +439,13 @@ describe("the workflows dialog", () => {
     fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Duplicate…" }));
     expect(within(screen.getByRole("dialog", { name: "New workflow" })).getByText("Reading the workflow…")).toBeInTheDocument();
     await editor("New workflow");
+  });
+
+  it("names the editor on a built-in workflow by its name while it reads it, as it is named once read", async () => {
+    const dialog = await openWorkflows();
+    fireEvent.click(within(entry(dialog, "default")).getByRole("button", { name: "View…" }));
+    expect(within(screen.getByRole("dialog", { name: "default" })).getByText("Reading the workflow…")).toBeInTheDocument();
+    expect(within(await editor("default")).getByText("Built in, read-only")).toBeInTheDocument();
   });
 
   it("asks on Escape in the editor with changes, and Escape then leaves only the question", async () => {
@@ -815,11 +823,18 @@ describe("the run form's Edit… and New…", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: picked })).not.toBeInTheDocument());
   }
 
+  it("names the editor on a built-in workflow by its name while it reads it, as it is named once read", async () => {
+    const form = await openForm({});
+    fireEvent.click(within(form).getByRole("button", { name: "Edit…" }));
+    expect(within(screen.getByRole("dialog", { name: "default" })).getByText("Reading the workflow…")).toBeInTheDocument();
+    expect(within(await editor("default")).getByText("Built in, read-only")).toBeInTheDocument();
+  });
+
   it("keeps the form, Start and Cancel off while the editor is open", async () => {
     const form = await openForm({});
     fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "a task" } });
     fireEvent.click(within(form).getByRole("button", { name: "Edit…" }));
-    await screen.findByRole("dialog", { name: "default (built in, read-only)" });
+    await screen.findByRole("dialog", { name: "default" });
     expect(within(form).getByLabelText("Task")).toBeDisabled();
     expect(within(form).getByRole("button", { name: "Start" })).toBeDisabled();
     expect(within(form).getByRole("button", { name: "Cancel" })).toBeDisabled();
@@ -879,9 +894,9 @@ describe("the run form's Edit… and New…", () => {
     const edit: FakeEdit = {};
     const form = await openForm({}, edit);
     fireEvent.click(within(form).getByRole("button", { name: "Edit…" }));
-    const editor = await screen.findByRole("dialog", { name: "default (built in, read-only)" });
+    const editor = await screen.findByRole("dialog", { name: "default" });
     fireEvent.click(await within(editor).findByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog", { name: "default (built in, read-only)" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "default" })).not.toBeInTheDocument();
     expect(within(form).getByLabelText("Workflow")).toHaveValue("default");
     expect(posts(edit, "/workflow/save")).toEqual([]);
   });
