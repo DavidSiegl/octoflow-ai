@@ -440,6 +440,52 @@ describe("the conversation of an agent over ACP", () => {
     expect(agentEvents.mock.calls.map((c) => c[3])).toEqual([0, 0, 10, 10]);
   });
 
+  it("offers to read a run nothing drives again after a failure that can pass, reading nothing on its own until pressed", async () => {
+    vi.useFakeTimers();
+    const finished = { ...RECORD, health: null } as RunRecord;
+    for (const failure of [new HttpError(502, "the project cannot be reached"), new HttpError(408, "slow"), new HttpError(429, "too often"), new TypeError("Failed to fetch")]) {
+      const agentEvents = vi
+        .fn()
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValue({ session_start: 1, events: session(null), answerable: false });
+      const { unmount } = render(<Conversation api={{ agentEvents } as unknown as Api} project={PROJECT} record={finished} role="spec" visible />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * AGENT_POLL_MS);
+      });
+      expect(agentEvents).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(failure.message)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Read again" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(agentEvents).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("Which limit?")).toBeInTheDocument();
+      expect(screen.queryByText(failure.message)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Read again" })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("offers no read again after a failure reading will not change, nor while something drives the run", async () => {
+    vi.useFakeTimers();
+    const finished = { ...RECORD, health: null } as RunRecord;
+    const cases: [RunRecord, Error][] = [
+      [finished, new HttpError(409, "the spec agent's journal is of another version")],
+      [RECORD, new HttpError(502, "the project cannot be reached")],
+    ];
+    for (const [record, failure] of cases) {
+      const agentEvents = vi.fn().mockRejectedValue(failure);
+      const { unmount } = render(<Conversation api={{ agentEvents } as unknown as Api} project={PROJECT} record={record} role="spec" visible />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText(failure.message)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Read again" })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
   it("reads nothing while hidden, keeps what it holds, and reads on once shown", async () => {
     vi.useFakeTimers();
     const { api, agentEvents } = fakeApi([{ session_start: 1, events: session(null), answerable: true }]);

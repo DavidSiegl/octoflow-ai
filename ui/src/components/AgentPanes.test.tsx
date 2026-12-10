@@ -234,4 +234,59 @@ describe("the herdr pane of an agent of a run nothing drives", () => {
     expect(agentText).toHaveBeenCalledTimes(2);
     expect(screen.getByLabelText("what the build agent shows")).toHaveTextContent("done");
   });
+
+  it("offers to read again after a failure that can pass, reading nothing on its own until it is pressed", async () => {
+    vi.useFakeTimers();
+    const record = {
+      id: "20261122-120000-c0ffee",
+      role: "build",
+      backend: "herdr",
+      health: null,
+      agents: [{ role: "build", name: "build-1", kind: "claude" }],
+    } as unknown as RunRecord;
+    for (const failure of [new HttpError(502, "herdr did not answer"), new HttpError(408, "slow"), new HttpError(429, "too often"), new TypeError("Failed to fetch")]) {
+      const agentText = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue("done");
+      const { unmount } = render(<Panes api={{ agentText } as unknown as Api} project={PROJECT} record={record} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * AGENT_POLL_MS);
+      });
+      expect(agentText).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(failure.message)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Read again" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(agentText).toHaveBeenCalledTimes(2);
+      expect(screen.getByLabelText("what the build agent shows")).toHaveTextContent("done");
+      expect(screen.queryByText(failure.message)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Read again" })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("offers no read again after a failure reading will not change, nor while something drives the run", async () => {
+    vi.useFakeTimers();
+    const record = {
+      id: "20261122-120000-c0ffee",
+      role: "build",
+      backend: "herdr",
+      health: null,
+      agents: [{ role: "build", name: "build-1", kind: "claude" }],
+    } as unknown as RunRecord;
+    const cases: [RunRecord, Error][] = [
+      [record, new HttpError(404, "the agent has exited")],
+      [{ ...record, health: "running" }, new HttpError(502, "herdr did not answer")],
+    ];
+    for (const [shown, failure] of cases) {
+      const agentText = vi.fn().mockRejectedValue(failure);
+      const { unmount } = render(<Panes api={{ agentText } as unknown as Api} project={PROJECT} record={shown} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText(failure.message)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Read again" })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
 });

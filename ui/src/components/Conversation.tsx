@@ -1,8 +1,8 @@
 import { type FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpPermissionOption, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
 import { useFollowEnd } from "../hooks";
-import { readsAgain } from "../runs";
-import { AGENT_POLL_MS } from "./AgentPanes";
+import { nextRead } from "../runs";
+import { AGENT_POLL_MS, ReadProblem } from "./AgentPanes";
 import { Failure } from "./Failure";
 
 /** What the conversation shows for the events of a session, in the order they came: chunks of one kind that follow
@@ -34,13 +34,13 @@ interface Props {
   visible: boolean;
 }
 
-/** The current session of record's run's agent of role over ACP, read again as readsAgain says while visible: what the
+/** The current session of record's run's agent of role over ACP, read again as nextRead says while visible: what the
  * agent says and thinks (thoughts collapsed), its tool calls with their status, its permission requests with a button
  * per option, and, while the run waits on the human's message to it, a box to send one. Nothing can be answered while
  * the run is not running. */
 export function Conversation({ api, project, record, role, visible }: Props) {
   const run = record.id;
-  const { start, events, answerable, problem, refresh } = useConversation(api, project, record, role, visible);
+  const { start, events, answerable, problem, readAgain, refresh } = useConversation(api, project, record, role, visible);
   // Why the last message or permission answer was refused; null while one is under way and once one is taken, so that
   // each refusal mounts its Failure anew, to be said and to take the focus.
   const [sendProblem, setSendProblem] = useState<string | null>(null);
@@ -106,7 +106,7 @@ export function Conversation({ api, project, record, role, visible }: Props) {
 
   return (
     <div className="agent conversation">
-      {problem && <p className="problem">{problem}</p>}
+      {problem && <ReadProblem problem={problem} readAgain={readAgain} />}
       {!answerable && events.length > 0 && (
         <p className="note">The run is not running, so its agents cannot be answered here.</p>
       )}
@@ -422,16 +422,19 @@ function pendingWait(events: AgentEvent[]): string | null {
   return why;
 }
 
-/** The current session of the events of record's run's agent of role, read now and again as readsAgain says while
+/** The current session of the events of record's run's agent of role, read now and again as nextRead says while
  * visible, one read at a time, nothing while it is not, each asking only for the events after the last one held; a
  * session that started since replaces them all. start is the session's start, as the server numbers it, null before
  * the first read. answerable is the last read's; problem says why the last read failed, null once one succeeds.
- * refresh reads again at once; it is one function for as long as the hook is mounted. */
+ * refresh reads again at once; it is one function for as long as the hook is mounted. readAgain is refresh while
+ * nextRead offered the user to read again after the last read, and null otherwise. */
 function useConversation(api: Api, project: Project, record: RunRecord, role: string, visible: boolean) {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [start, setStart] = useState<number | null>(null);
   const [answerable, setAnswerable] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // True while nextRead offered the user to read again after the last read.
+  const [offered, setOffered] = useState(false);
   const [reads, setReads] = useState(0);
   // What the reads so far hold: the session's start and its last event's seq, which the next read goes on from.
   const held = useRef<{ start: number | null; seq: number }>({ start: null, seq: 0 });
@@ -456,14 +459,17 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
           setStart(next.session_start);
           setAnswerable(next.answerable);
           setProblem(null);
-          if (readsAgain(record, null)) {
+          setOffered(false);
+          if (nextRead(record, null) === "poll") {
             timer = setTimeout(read, AGENT_POLL_MS);
           }
         },
         (error: Error) => {
           if (current) {
             setProblem(error.message);
-            if (readsAgain(record, error)) {
+            const then = nextRead(record, error);
+            setOffered(then === "offer");
+            if (then === "poll") {
               timer = setTimeout(read, AGENT_POLL_MS);
             }
           }
@@ -477,5 +483,5 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
     };
   }, [api, project, record, role, reads, visible]);
   const refresh = useCallback(() => setReads((n) => n + 1), []);
-  return { start, events, answerable, problem, refresh };
+  return { start, events, answerable, problem, readAgain: offered ? refresh : null, refresh };
 }

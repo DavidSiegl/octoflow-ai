@@ -151,11 +151,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   reads run.log or an agent's `.acp.log` of several MB whole, at most once per `ORCHESTRATOR_FILE_REFETCH_MS`, while it
   grows. What would close it: a `lines` (or byte offset) query on `/file`, as `/agent` has, and the view asking only
   for the tail of an orchestrator's file.
-- **A finished run's agent view keeps a passing failure until its tab is shown again.** Review 424 (F3): "a finished
-  run's agent view that hits one transient failure (5xx, 408, 429, network) keeps the error and never reads again on
-  its own": `readsAgain` (`ui/src/runs.ts`) reads a failure again only while something drives the run, as ticket 09
-  asked, and a finished run's record does not change; leaving the Agents tab and coming back reads again. What would
-  close it: a "Read again" button beside the problem, or a few spaced retries for a run nothing drives.
 - **A file whose read failed is not read again when it is shown again.** gui-review-2 ticket 09: `RunFileView`
   (`ui/src/components/RunFileView.tsx`) reads a version of a file once (its `fetched` ref keeps the file and version
   last read), so a read that failed (a 5xx, a dropped connection) keeps its error on show, through hiding and showing

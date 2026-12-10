@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { HttpError, type RunRecord, type Step, type Turn } from "./api";
 import {
-  applyEvent, blockedLine, connectionLost, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, NO_RUNS, outcome, outcomeLine, prLabel, readsAgain, relisting, roundAndRole,
+  applyEvent, blockedLine, connectionLost, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, nextRead, NO_RUNS, outcome, outcomeLine, prLabel, relisting, roundAndRole,
   progress, runAsks, runGroups, runLook, runTag, shownAgent, type RunEntry,
 } from "./runs";
 
@@ -241,24 +241,24 @@ describe("isOrchestratorFile", () => {
   });
 });
 
-describe("readsAgain", () => {
+describe("nextRead", () => {
   const running = { health: "running" } as RunRecord;
   const stale = { health: "stale" } as RunRecord;
   const finished = { health: null } as RunRecord;
 
-  it("reads again after an answer while something drives the run", () => {
-    expect([running, stale, finished].map((r) => readsAgain(r, null))).toEqual([true, true, false]);
+  it("reads again after an answer while something drives the run, and stops once nothing does", () => {
+    expect([running, stale, finished].map((r) => nextRead(r, null))).toEqual(["poll", "poll", "stop"]);
   });
 
-  it("never reads again after a 4xx that waiting will not change, whatever the run's health", () => {
+  it("stops after a 4xx that waiting will not change, whatever the run's health", () => {
     for (const status of [400, 403, 404, 409]) {
-      expect([running, stale, finished].map((r) => readsAgain(r, new HttpError(status, "no")))).toEqual([false, false, false]);
+      expect([running, stale, finished].map((r) => nextRead(r, new HttpError(status, "no")))).toEqual(["stop", "stop", "stop"]);
     }
   });
 
-  it("reads again after a timeout, a throttle, a 5xx or a network error only while something drives the run", () => {
+  it("reads again after a timeout, a throttle, a 5xx or a network error while something drives the run, else offers to", () => {
     for (const failure of [new HttpError(408, "slow"), new HttpError(429, "too often"), new HttpError(502, "down"), new TypeError("Failed to fetch")]) {
-      expect([running, stale, finished].map((r) => readsAgain(r, failure))).toEqual([true, true, false]);
+      expect([running, stale, finished].map((r) => nextRead(r, failure))).toEqual(["poll", "poll", "offer"]);
     }
   });
 });

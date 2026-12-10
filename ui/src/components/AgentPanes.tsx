@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { type AgentInput, type AgentRef, type Api, HttpError, type Project, type RunRecord } from "../api";
 import { useHeldWhileScrolledUp } from "../hooks";
-import { readsAgain, shownAgent } from "../runs";
+import { nextRead, shownAgent } from "../runs";
 import { Conversation } from "./Conversation";
 import { Failure } from "./Failure";
 import { Tabs } from "./Tabs";
@@ -35,7 +35,7 @@ interface Props {
 }
 
 /** The run's agents, a tab each (Tabs). Its panel holds, for a run in herdr, what the chosen one's pane shows, read
- * again as readsAgain says while visible, and a box and keys to type into it, as into its herdr pane, while it has not
+ * again as nextRead says while visible, and a box and keys to type into it, as into its herdr pane, while it has not
  * exited; for a run over ACP, its conversation (Conversation). */
 export function AgentPanes({ api, project, record, chosen, onChoose, visible }: Props) {
   const { agents } = record;
@@ -72,7 +72,7 @@ export function AgentPanes({ api, project, record, chosen, onChoose, visible }: 
 
 /** What record's run's agent shows in its pane, read while visible, and the input to it while it has not exited. */
 function AgentPane({ api, project, record, agent, visible }: { api: Api; project: Project; record: RunRecord; agent: AgentRef; visible: boolean }) {
-  const { text, problem, exited, refresh } = useAgentText(api, project, record, agent.role, visible);
+  const { text, problem, readAgain, exited, refresh } = useAgentText(api, project, record, agent.role, visible);
   const [draft, setDraft] = useState("");
   // True while the draft is being sent: it can be neither sent again nor changed until the send settles, so that one
   // Enter sends it once and success clears what was sent.
@@ -113,7 +113,7 @@ function AgentPane({ api, project, record, agent, visible }: { api: Api; project
 
   return (
     <div className="agent">
-      {problem && <p className="problem">{problem}</p>}
+      {problem && <ReadProblem problem={problem} readAgain={readAgain} />}
       <pre ref={screen} aria-label={`what the ${agent.role} agent shows`}>
         {screenText ?? (exited ? "No output to show." : "Reading…")}
       </pre>
@@ -150,15 +150,36 @@ function AgentPane({ api, project, record, agent, visible }: { api: Api; project
   );
 }
 
-/** The last AGENT_LINES lines of what record's run's agent of role shows, read now and again as readsAgain says while
+/** Why the last read of an agent's pane or conversation failed, with a "Read again" button that calls readAgain when
+ * it is not null. */
+export function ReadProblem({ problem, readAgain }: { problem: string; readAgain: (() => void) | null }) {
+  return (
+    <p className="problem">
+      {problem}
+      {readAgain && (
+        <>
+          {" "}
+          <button type="button" onClick={readAgain}>
+            Read again
+          </button>
+        </>
+      )}
+    </p>
+  );
+}
+
+/** The last AGENT_LINES lines of what record's run's agent of role shows, read now and again as nextRead says while
  * visible, one read at a time; nothing is read while it is not, and what was read stays. A 404 means the agent has
  * exited, or never was; reading on would only have the server spawn herdr to say so again. text keeps the last read
- * that succeeded, and problem says why the last one failed, null once one succeeds; exited is true while the last
- * read answered 404. refresh reads again at once. */
+ * that succeeded, and problem says why the last one failed, null once one succeeds; readAgain reads again at once
+ * while nextRead offered that after the last read, and is null otherwise; exited is true while the last read answered
+ * 404. refresh reads again at once. */
 function useAgentText(api: Api, project: Project, record: RunRecord, role: string, visible: boolean) {
   const [text, setText] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [exited, setExited] = useState(false);
+  // True while nextRead offered the user to read again after the last read.
+  const [offered, setOffered] = useState(false);
   const [reads, setReads] = useState(0);
   useEffect(() => {
     if (!visible) {
@@ -173,7 +194,8 @@ function useAgentText(api: Api, project: Project, record: RunRecord, role: strin
             setText(next);
             setProblem(null);
             setExited(false);
-            if (readsAgain(record, null)) {
+            setOffered(false);
+            if (nextRead(record, null) === "poll") {
               timer = setTimeout(read, AGENT_POLL_MS);
             }
           }
@@ -182,7 +204,9 @@ function useAgentText(api: Api, project: Project, record: RunRecord, role: strin
           if (current) {
             setProblem(error.message);
             setExited(error instanceof HttpError && error.status === 404);
-            if (readsAgain(record, error)) {
+            const then = nextRead(record, error);
+            setOffered(then === "offer");
+            if (then === "poll") {
               timer = setTimeout(read, AGENT_POLL_MS);
             }
           }
@@ -195,5 +219,6 @@ function useAgentText(api: Api, project: Project, record: RunRecord, role: strin
       clearTimeout(timer);
     };
   }, [api, project, record, role, reads, visible]);
-  return { text, problem, exited, refresh: () => setReads((n) => n + 1) };
+  const refresh = () => setReads((n) => n + 1);
+  return { text, problem, readAgain: offered ? refresh : null, exited, refresh };
 }
