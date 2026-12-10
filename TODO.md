@@ -88,7 +88,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   puts the system's scheme on the title bar when it changes, over "Always light" or "Always dark", until the next
   pick; and with a dark-named GTK theme (`gtk-theme-name=Adwaita-dark`) "Always light" leaves the title bar dark, as
   `gtk-application-prefer-dark-theme` false, all `draw_theme` (`ui/src-tauri/src/lib.rs`) sets, does not switch the
-  theme's name.
+  theme's name. Where the settings portal cannot be read (none installed, no `org.freedesktop.appearance` key, no
+  session bus), "Follow the system" still leaves the window in the last fixed theme until the next start (review 491,
+  F5). What would close it: `draw_theme` setting the theme's name with the scheme it reads, rather than only
+  prefer-dark, and reading the scheme from gsettings (`org.gnome.desktop.interface color-scheme`) where no portal
+  answers; tao's listener is upstream's to stop overriding a fixed theme.
 - **A stop's unstopped runs are dropped when Close anyway's destroy then fails.** Review 468 (F1): when a stop
   settles while Close anyway's destroy is under way, CloseGuard (`ui/src/components/CloseGuard.tsx`, the stop effect)
   leaves the window to that destroy and keeps nothing of the stop's outcome; if the destroy then rejects, the dialog

@@ -1174,15 +1174,35 @@ fn the_window_may_draw_itself_in_each_theme_its_page_names() {
 #[test]
 fn the_system_s_theme_is_dark_only_when_the_portal_prefers_dark() {
     // The settings portal's color-scheme: 0 no preference, 1 prefer dark, 2 prefer light.
-    assert_eq!(system_theme(|| Ok(1)), Ok(tauri::Theme::Dark));
-    assert_eq!(system_theme(|| Ok(2)), Ok(tauri::Theme::Light));
-    assert_eq!(system_theme(|| Ok(0)), Ok(tauri::Theme::Light));
+    assert_eq!(theme_to_draw(None, || Ok(1)), Ok(tauri::Theme::Dark));
+    assert_eq!(theme_to_draw(None, || Ok(2)), Ok(tauri::Theme::Light));
+    assert_eq!(theme_to_draw(None, || Ok(0)), Ok(tauri::Theme::Light));
+}
+
+#[test]
+fn a_fixed_theme_is_drawn_without_asking_the_portal() {
+    for theme in [tauri::Theme::Light, tauri::Theme::Dark] {
+        assert_eq!(theme_to_draw(Some(theme), || panic!("the portal is asked for a fixed theme")), Ok(theme));
+    }
 }
 
 #[test]
 fn the_system_s_theme_is_not_guessed_when_the_portal_cannot_be_read() {
     let unread = "the settings portal did not give its color-scheme: no portal".to_string();
-    assert_eq!(system_theme(|| Err(unread.clone())), Err(unread));
+    assert_eq!(theme_to_draw(None, || Err(unread.clone())), Err(unread));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_portal_s_color_scheme_is_read_however_many_variants_wrap_it() {
+    use gtk::glib::{ToVariant, Variant};
+    // Read's answer, `(v)` holding a `v` holding the number; ReadOne's, `(v)` holding the number.
+    let read = Variant::tuple_from_iter([Variant::from_variant(&Variant::from_variant(&1u32.to_variant()))]);
+    let read_one = Variant::tuple_from_iter([Variant::from_variant(&2u32.to_variant())]);
+    assert_eq!(color_scheme_of(&read), Ok(1));
+    assert_eq!(color_scheme_of(&read_one), Ok(2));
+    let text = Variant::tuple_from_iter([Variant::from_variant(&"dark".to_variant())]);
+    assert_eq!(color_scheme_of(&text), Err("the settings portal's color-scheme is 'dark', not a number".to_string()));
 }
 
 #[test]
