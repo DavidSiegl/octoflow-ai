@@ -24,8 +24,8 @@ pub use process::ProcessHost;
 pub(crate) use process::{
     kill_group, own_group, run_process, spawn_detached, start_time, Detached, ProcessError, INTERRUPT_GRACE_MS,
 };
-pub(crate) use saved_runs::run_states_in;
 pub use saved_runs::RunScope;
+pub(crate) use saved_runs::{run_dirs_not_utf8_in, run_states_in};
 pub use scan::{LeaksFound, Scanned};
 
 use crate::quality::Leak;
@@ -1252,11 +1252,12 @@ pub trait Host {
     }
 
     /// The run directories of the project at cwd that hold a state.json but whose names are not UTF-8, which
-    /// run_states and run_states_inside leave out: each as its path, cwd/RUNS_DIR/name, with each byte of the name
-    /// that is not UTF-8 written as \xNN (two lowercase hex digits), so "x\xff" for the bytes x, 0xff. In the byte
-    /// order of their names; none when there is no runs directory. Errors: the runs directory cannot be listed.
+    /// run_states and run_states_inside leave out: each as its path, cwd/RUNS_DIR/name, the name on one line that
+    /// reads back to its bytes alone: each byte that is not UTF-8, and each byte of a control character, written as
+    /// \xNN (two lowercase hex digits), so "x\xff" for the bytes x, 0xff, and a backslash as two. In the byte order
+    /// of their names; none when there is no runs directory. Errors: the runs directory cannot be listed.
     fn run_dirs_not_utf8(&self, cwd: &str) -> Result<Vec<String>, OrchestratorError> {
-        saved_runs::dirs_not_utf8(self, cwd)
+        run_dirs_not_utf8_in(self, cwd, RUNS_DIR)
     }
 
     /// The log in which the harness named name keeps a session's token usage (crate::harness::SessionLog), found in

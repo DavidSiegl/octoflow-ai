@@ -488,6 +488,10 @@ fn a_run_directory_whose_name_is_not_utf_8_is_left_out_and_a_state_json_that_is_
     std::fs::create_dir_all(&odd).unwrap();
     std::fs::write(odd.join("state.json"), RunState::new("x", "t", &d.path()).to_text()).unwrap();
     std::fs::create_dir_all(runs.join(std::ffi::OsStr::from_bytes(b"z\xfe"))).unwrap();
+    // A backslash and the control characters are escaped too, so the name stays on one line and reads one way.
+    let control = runs.join(std::ffi::OsStr::from_bytes(b"q\\\n\x1b\xfe"));
+    std::fs::create_dir_all(&control).unwrap();
+    std::fs::write(control.join("state.json"), RunState::new("q", "t", &d.path()).to_text()).unwrap();
     std::fs::create_dir_all(runs.join("y")).unwrap();
     std::fs::write(runs.join("y/state.json"), b"{\"run_id\": \"y\xff\"}\n").unwrap();
     let host = ProcessHost::local(&Interrupt::new());
@@ -499,7 +503,11 @@ fn a_run_directory_whose_name_is_not_utf_8_is_left_out_and_a_state_json_that_is_
     }
     assert_eq!(host.run_state(&d.path(), "x\u{fffd}").unwrap(), None);
     // z\xfe holds no state.json, so it is no run directory to leave out.
-    assert_eq!(host.run_dirs_not_utf8(&d.path()).unwrap(), [format!("{}/x\\xff", runs.display())]);
+    let r = runs.display();
+    assert_eq!(
+        host.run_dirs_not_utf8(&d.path()).unwrap(),
+        [format!("{r}/q\\\\\\x0a\\x1b\\xfe"), format!("{r}/x\\xff")]
+    );
     assert_eq!(host.run_dirs_not_utf8(&d.join("nosuch")).unwrap(), Vec::<String>::new());
 }
 
