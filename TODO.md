@@ -126,6 +126,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   settles leaves the window on "Starting the orchestrator…" with the server up and no error. Before todo/131 only the
   project dialog's Open and Choose… waited on it. Tauri's path plugin answers or rejects, so this is not seen. What
   would close it: bound the wait (null after a second or so), if it is ever seen to hang.
+- **A reply for a needs-you ask that has gone lands on a new ask with the same id.** Review 496 (raised, pre-existing):
+  `settle` in `ui/src/components/NeedsYouDialog.tsx` is bound to the ask's id, so a reply that comes back after its ask
+  left `asks` and a new ask with the same id arrived (a role's next wait for a message) lands on the new ask, against
+  the component doc's "a later ask with the same id ... is a new one". What would close it: tie a reply to the ask it
+  answered, not only its id, e.g. by a per-send token that `settle` checks before writing.
 - **A whitespace-only error is worded differently in the row and the detail.** Review 455 (F2, pre-existing): for a
   record with `error: "\n"`, `outcomeLine` in `ui/src/runs.ts` trims the error to "" and words the run by its health
   ("running, beat 12s ago", or "closed: workspace closed" once closed), while `outcome` takes the raw error as truthy

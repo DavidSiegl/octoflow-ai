@@ -171,4 +171,39 @@ describe("NeedsYouDialog", () => {
     expect(within(dialog).getByRole("button", { name: "Allow" })).toBeEnabled();
     expect(within(dialog).queryByRole("alert")).toBeNull();
   });
+
+  it("drops a refusal that comes while another ask is shown, so falling back to its ask shows it unanswered", async () => {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const api = { answerPermission: vi.fn(async () => released.then(() => Promise.reject(new Error("the server is gone")))) };
+    const refused: PlacedAsk = { ask: PERMISSION, project: PROJECT, tab: "tab-1", inView: false };
+    const next: PlacedAsk = { ask: MESSAGE, project: PROJECT, tab: "tab-2", inView: false };
+    const dialogFor = (asks: PlacedAsk[]) => <NeedsYouDialog api={api as unknown as Api} asks={asks} onOpenRun={() => {}} />;
+    const { rerender } = render(dialogFor([refused]));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Allow" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Later" }));
+    rerender(dialogFor([refused, next]));
+    expect(within(screen.getByRole("dialog")).getByLabelText("Message to the build agent")).toBeInTheDocument();
+    await act(async () => release());
+
+    rerender(dialogFor([refused]));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Allow" })).toBeEnabled();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a refusal on screen while its ask stays shown, as other asks come", async () => {
+    const refused: PlacedAsk = { ask: PERMISSION, project: PROJECT, tab: "tab-1", inView: false };
+    const next: PlacedAsk = { ask: MESSAGE, project: PROJECT, tab: "tab-2", inView: false };
+    const api = fakeApi(new Error("the server is gone"));
+    const dialogFor = (asks: PlacedAsk[]) => <NeedsYouDialog api={api} asks={asks} onOpenRun={() => {}} />;
+    const { rerender } = render(dialogFor([refused]));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Allow" }));
+    expect(await within(screen.getByRole("dialog")).findByRole("alert")).toHaveTextContent("the server is gone");
+
+    rerender(dialogFor([refused, next]));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("1 of 2")).toBeInTheDocument();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("the server is gone");
+  });
 });
