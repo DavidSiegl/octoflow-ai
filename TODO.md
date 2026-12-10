@@ -79,11 +79,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `ui/src/styles.css` scrolls a long line in its own box, but the box cannot take the focus, so the keyboard cannot
   scroll it (axe's scrollable-region-focusable); a table's box can (RunFileView's ScrollingTable). What would close
   it: draw `pre` through react-markdown's `components` in a box with `tabIndex={0}`, as tables are.
-- **The focus is lost when a check started by Check again answers.** todo/132: in `ui/src/components/WorkflowEditor.tsx`
-  Check again stays mounted, holding the focus, while its check runs and after a failure, but an answer, a pass or a
-  problem with the definition, unmounts it, in the form and in the unsaved-changes question, so the focus falls to
-  body. What would close it: move the focus to a control that stays (the form's Save, the question's Save) when the
-  button that had it goes.
 - **On Linux the window stays in a fixed theme after Settings turns back to the system's.** todo/129: the shell's
   `draw_theme` (`ui/src-tauri/src/lib.rs`) does nothing for the system's on Linux, as tao takes no theme there as
   light rather than the system's (`set_gtk_application_prefer_dark_theme(theme == Some(Dark))`), so a title bar
