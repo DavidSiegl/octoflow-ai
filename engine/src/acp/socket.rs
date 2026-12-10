@@ -128,13 +128,16 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         // Before the accepting thread ends and closes the listener: while it is open, its socket file's inode cannot
-        // be freed and given to another bind's, so the same device and inode at path are still this listener's.
+        // be freed and given to another bind's, so a file at path with bound_inode is the one bind looked at.
         // A file at path with another device and inode, and the record naming it, are another bind's; with none there
         // (aged out of /tmp, removed by hand) the record names a dead socket, and goes. What cannot be removed is
         // replaced by the run's next bind.
-        // A bind of the same path between the look and the removal (a second orchestrator of the run directory) loses
-        // its socket and its record to them. That is left open on purpose: it is between the user's own runs, and a
-        // lock on the directory, the fix, made an orchestrator hang or lose its socket instead (TODO.md).
+        // Two orchestrators of one run directory racing are not guarded against, left open on purpose (TODO.md): the
+        // second's bind between this one's bind and its look gives this one the second's inode, so this drop removes
+        // the second's socket whenever it comes; a bind between bind's remove and its bind fails with EADDRINUSE; and
+        // a bind between this drop's look and its removal, or between its removal and the record's read, loses its
+        // socket or its record. A lock on the directory closed these but made an orchestrator hang in its drop, or
+        // made its bind fail, instead.
         let taken = std::fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) != self.bound_inode);
         if !taken {
             let _ = std::fs::remove_file(&self.path);
