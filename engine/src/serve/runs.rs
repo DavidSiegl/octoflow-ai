@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::start::{RunRequest, StartWait, Started};
-use super::{ReachSweep, Reached, SweepReach};
+use super::{Reached, SweepConnect, SweepReached};
 use crate::acp;
 use crate::acp::LeftoverGroups;
 use crate::agents::{EitherBackend, RunPlaces};
@@ -84,7 +84,7 @@ pub struct ProjectRuns {
     /// Reaches the project's herdr runs' agents, each in the herdr server its run saved.
     console: Arc<dyn AgentConsole>,
     /// What each of its sweeps reaches it by (Reached::sweep).
-    sweep: Arc<ReachSweep>,
+    sweep: Arc<SweepConnect>,
     /// The project's absolute directory, where a run serve starts starts.
     cwd: String,
     /// The --cwd flag as the client gave it (target_args), for the records' resume commands.
@@ -195,7 +195,7 @@ impl ProjectRuns {
     /// sweep's own that stopping's raise, at the server's stop, raises (Reached::sweep says why).
     fn sweeping<T>(&self, stopping: &Interrupt, f: impl FnOnce(&Sweeper, &dyn RunPlaces) -> T) -> T {
         let own = stopping.child();
-        let SweepReach { host, places } = (self.sweep)(&own);
+        let SweepReached { host, places } = (self.sweep)(&own);
         let here = local_host();
         let sweeper = Sweeper {
             host: &*host,

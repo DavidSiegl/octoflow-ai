@@ -2048,11 +2048,19 @@ fn a_forget_dry_run_names_the_closed_run_and_a_listed_forget_deletes_it_keeping_
     assert_eq!(again, forgotten(&[(FORGET_CLOSED, forget::Outcome::Gone)]));
 }
 
-/// The real Host, but each read of the metrics archive waits, after reading it, until a second has been made or a
-/// second has passed: two forget sweeps that reach it together both read it before either appends to it.
+/// A sweep's Host, the real one, but each read of the metrics archive waits, after reading it, until a second has been
+/// made through the same meeting or a second has passed: two forget sweeps that reach it together both read it before
+/// either appends to it.
 struct ArchiveReadsMeet {
     /// The Host every call goes to.
     host: Arc<dyn crate::host::Host + Send + Sync>,
+    /// Shared by the Hosts of every sweep of the test.
+    meeting: Arc<ArchiveMeeting>,
+}
+
+/// Where the archive reads of ArchiveReadsMeet's sweeps meet.
+#[derive(Default)]
+struct ArchiveMeeting {
     /// How many reads of the archive have been made.
     reads: Mutex<usize>,
     /// Notified each time reads grows.
@@ -2076,10 +2084,11 @@ impl crate::host::Host for ArchiveReadsMeet {
     fn read(&self, path: &str) -> Result<Option<String>, OrchestratorError> {
         let text = self.host.read(path);
         if path.ends_with("/metrics-archive.jsonl") {
-            let mut reads = self.reads.lock().unwrap();
+            let meeting = &*self.meeting;
+            let mut reads = meeting.reads.lock().unwrap();
             *reads += 1;
-            self.met.notify_all();
-            drop(self.met.wait_timeout_while(reads, Duration::from_secs(1), |n| *n < 2).unwrap());
+            meeting.met.notify_all();
+            drop(meeting.met.wait_timeout_while(reads, Duration::from_secs(1), |n| *n < 2).unwrap());
         }
         text
     }
@@ -2136,8 +2145,8 @@ fn a_stop_during_a_forget_sweeps_finally_still_stops_serve() {
         let mut reached = project_host(cwd, stopping)?;
         let (sweep, said) = (Arc::clone(&reached.sweep), said.clone());
         reached.sweep = Arc::new(move |own: &Interrupt| {
-            let SweepReach { host, places } = sweep(own);
-            SweepReach { host: Arc::new(StopsInFinally { host, said: said.clone() }), places }
+            let SweepReached { host, places } = sweep(own);
+            SweepReached { host: Arc::new(StopsInFinally { host, said: said.clone() }), places }
         });
         Ok(reached)
     };
@@ -2176,9 +2185,15 @@ fn a_stop_during_a_forget_sweeps_finally_still_stops_serve() {
 #[test]
 fn two_forgets_of_one_run_at_once_forget_it_once() {
     let project = forgetting();
-    let connect = |cwd: &str, stopping: &Interrupt| {
+    let meeting = Arc::new(ArchiveMeeting::default());
+    let met = Arc::clone(&meeting);
+    let connect = move |cwd: &str, stopping: &Interrupt| {
         let mut reached = project_host(cwd, stopping)?;
-        reached.host = Arc::new(ArchiveReadsMeet { host: reached.host, reads: Mutex::new(0), met: Default::default() });
+        let (sweep, meeting) = (Arc::clone(&reached.sweep), Arc::clone(&met));
+        reached.sweep = Arc::new(move |own: &Interrupt| {
+            let SweepReached { host, places } = sweep(own);
+            SweepReached { host: Arc::new(ArchiveReadsMeet { host, meeting: Arc::clone(&meeting) }), places }
+        });
         Ok(reached)
     };
     let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
@@ -2195,6 +2210,8 @@ fn two_forgets_of_one_run_at_once_forget_it_once() {
     assert_eq!(sorted, ["forgotten", "skipped"], "{outcomes:?}");
     let archive = std::fs::read_to_string(project.0.join(".octoflow-ai/metrics-archive.jsonl")).unwrap();
     assert_eq!(archive.matches(FORGET_CLOSED).count(), 1, "{archive}");
+    // The sweeps read the archive through ArchiveReadsMeet, so a second read would have met the first.
+    assert!(*meeting.reads.lock().unwrap() >= 1, "no sweep read the archive through ArchiveReadsMeet");
 }
 
 #[test]

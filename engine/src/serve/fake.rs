@@ -10,7 +10,7 @@ use crate::herdr::{AgentAddress, AgentConsole, HerdrError, HerdrServer, Workspac
 use crate::host::fake::memory_runs;
 use crate::host::{Exec, ExecError, Host, ProcessHost, RunFile, RunFileText};
 use crate::interrupt::Interrupt;
-use crate::serve::{ReachSweep, Reached, SweepReach};
+use crate::serve::{Reached, SweepConnect, SweepReached};
 use crate::state::SavedRun;
 
 /// A Host whose files are `files`, whose saved runs are those files as the real Host would give them
@@ -148,15 +148,15 @@ pub fn reached(host: &Arc<ServeHost>, console: &Arc<FakeConsole>) -> Reached {
     Reached { host: host.clone(), dir, console: console.clone(), sweep: sweep_by(host.clone(), console.clone()) }
 }
 
-/// A ReachSweep that reaches host and places, whatever Interrupt it is given: neither runs a command.
-pub fn sweep_by(host: Arc<dyn Host + Send + Sync>, places: Arc<dyn RunPlaces + Send + Sync>) -> Arc<ReachSweep> {
-    Arc::new(move |_: &Interrupt| SweepReach { host: host.clone(), places: places.clone() })
+/// A SweepConnect that reaches host and places, whatever Interrupt it is given: neither runs a command.
+pub fn sweep_by(host: Arc<dyn Host + Send + Sync>, places: Arc<dyn RunPlaces + Send + Sync>) -> Arc<SweepConnect> {
+    Arc::new(move |_: &Interrupt| SweepReached { host: host.clone(), places: places.clone() })
 }
 
-/// A ReachSweep whose Host is this machine's (ProcessHost::local), stopped by the Interrupt it is given, and whose
+/// A SweepConnect whose Host is this machine's (ProcessHost::local), stopped by the Interrupt it is given, and whose
 /// places are places.
-pub fn sweep_here(places: Arc<dyn RunPlaces + Send + Sync>) -> Arc<ReachSweep> {
-    Arc::new(move |stopping: &Interrupt| SweepReach {
+pub fn sweep_here(places: Arc<dyn RunPlaces + Send + Sync>) -> Arc<SweepConnect> {
+    Arc::new(move |stopping: &Interrupt| SweepReached {
         host: Arc::new(ProcessHost::local(stopping)),
         places: places.clone(),
     })

@@ -83,15 +83,16 @@ pub struct Reached {
     /// its own, which the server's stop raises (Interrupt::child), and its commands are stopped by that one: a forget
     /// sweep finally-runs it to release its lock (crate::cli::forget's ForgetLock), and the server's own Interrupt
     /// must never be caught or finally-run (dispatch).
-    pub sweep: Arc<ReachSweep>,
+    pub sweep: Arc<SweepConnect>,
 }
 
-/// The project's Host and its herdr runs' places, their commands stopped by the Interrupt given rather than the one
+/// How a sweep reaches a project Connect reached, as Connect does for a request: given the Interrupt the sweep runs
+/// under, the project's Host and its herdr runs' places, their commands stopped by that Interrupt rather than the one
 /// Connect was given.
-pub type ReachSweep = dyn Fn(&Interrupt) -> SweepReach + Send + Sync;
+pub type SweepConnect = dyn Fn(&Interrupt) -> SweepReached + Send + Sync;
 
-/// What a sweep reaches a project by (ReachSweep).
-pub struct SweepReach {
+/// What a sweep reaches a project by (SweepConnect).
+pub struct SweepReached {
     /// Reaches the project's files.
     pub host: Arc<dyn Host + Send + Sync>,
     /// Tells and closes its herdr runs' agents' places, each from what its run saved, for POST /close.
@@ -186,8 +187,9 @@ fn serve(
     }
 }
 
-/// The project in cwd on this machine, which may start with ~: the Host that reaches it, its absolute directory, and
-/// this machine's herdr as its herdr runs' console and places. Each command is stopped by stopping. Reading a project
+/// The project in cwd on this machine, which may start with ~: the Host that reaches it and this machine's herdr as its
+/// herdr runs' console, each command stopped by stopping; its absolute directory; and, for each sweep, a Host and
+/// herdr places like them, stopped by the Interrupt the sweep gives instead (Reached::sweep). Reading a project
 /// sends herdr no command, so a project without herdr is read too. An agent's commands go to the herdr server its run
 /// saved (RunState::herdr_server); an agent of a run saved before runs saved it is reached in the one serve's
 /// environment picks (HERDR_SOCKET_PATH, else HERDR_SESSION, else the default session). Errors: the directory cannot
@@ -201,7 +203,7 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
         // Nowhere else to say it, if stderr does not take it.
         let _ = writeln!(io::stderr(), "{moved}");
     }
-    let sweep = |stopping: &Interrupt| SweepReach {
+    let sweep = |stopping: &Interrupt| SweepReached {
         host: Arc::new(ProcessHost::local(stopping)),
         places: Arc::new(ProcessHerdr::new(None, stopping)),
     };
@@ -447,9 +449,10 @@ impl RunServer {
 }
 
 /// Stops it: every event stream ends, no request is taken any more, and the commands it runs (its projects' Hosts',
-/// its setup checks', an adapter's install's) are stopped, waited for up to STOP_COMMANDS_WAIT to be gone, so that
-/// none outlives a serve that exits next; a request being answered meanwhile may fail with 502. A stop with no command
-/// running does not wait.
+/// its setup checks', an adapter's install's) and the sweeps under way (POST /close, /forget and /stop, each counted as
+/// a command from its start to its end: Reached::sweep) are stopped, waited for up to STOP_COMMANDS_WAIT to be gone,
+/// so that none outlives a serve that exits next; a request being answered meanwhile may fail with 502. A stop with no
+/// command or sweep running does not wait.
 impl Drop for RunServer {
     fn drop(&mut self) {
         self.shared.endpoints.stopping.raise();
