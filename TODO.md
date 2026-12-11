@@ -145,6 +145,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   last read), so a read that failed (a 5xx, a dropped connection) keeps its error on show, through hiding and showing
   the view, until the file's mtime or size changes or another file is chosen and this one again. What would close
   it: forget the version of a failed read, so that showing the view again reads it anew.
+- **A reader scrolled up in a growing log sees its text move once the log passes 2000 lines.** Review 506 (F1),
+  declined for todo/170 by the lead's ruling: "once a growing log is past 2000 lines, the text under a reader scrolled
+  up in it moves on every refetch". `RunFileView` (`ui/src/components/RunFileView.tsx`) replaces an orchestrator's
+  file with its last `ORCHESTRATOR_FILE_LINES` on each read, so each refetch drops from the top as many lines as were
+  added at the bottom; the `<pre>`'s text is replaced whole and the page, not the `<pre>`, scrolls, so the browser's
+  scroll anchoring cannot hold the place. What would close it: hold the reader's distance from the bottom across a
+  replacement, or do not replace the text while the view is scrolled away from the end.
 - **A growing log of long lines still crosses SSH and reaches the app nearly whole.** Review 506 (F2): "`tail -n`
   bounds lines, not bytes, so a log of long lines still crosses SSH and reaches the app nearly whole": in an
   `.acp.log` or `.events.jsonl` with lines of several KB of JSON, 1500 lines can come to 8 MB, and `RunFileView`'s
