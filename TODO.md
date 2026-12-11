@@ -54,6 +54,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   no size makes it pass Host's 60 s timeout on an idle agent while the new one stays well under it on a loaded one,
   and a timing bound would be a flaky test of its own. Only Jenkins timing out again would show the regression. What
   would close it: a check of the git command Host::restore runs (a recording Host), if one is ever worth its cost.
+- **The usage test's HANG can still miss its SETTLE_MS on a loaded machine.** Review 505 (F2), after todo/155 timed
+  SLOW from SETTLE_MS: in `the_usage_of_a_prompt_pending_at_an_end_a_restart_or_a_settle_is_recorded`
+  (`engine/src/acp/tests.rs`), HANG "still has to read the cancel, `cat` `hung.$$` and reply within SETTLE_MS (2 s
+  under test), as before", so "under heavy load the test can still fail with 'HANG at ending 1/2', and no open issue
+  records that now". The engine kills the agent once that wait is up, so no wait in the test can help. No sighting
+  yet. What would close it: a sighting that shows the fake agent's reply to a cancel is what is slow, and then a
+  cheaper reply to it (no `cat`, no sed per message), or accepting it as todo/152 accepted the e2e waits.
 - **A long path still widens the clean-up dialog and a run's error.** Review 465 (F2): todo/139 made `.problem pre`
   break unbroken text, but `.checks pre.discarded` (a worktree's uncommitted paths, CleanUpDialog) and `.status .error`
   (a run's error in its detail) in `ui/src/styles.css` wrap only at spaces, so one long path runs past the edge. What
