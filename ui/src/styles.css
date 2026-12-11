@@ -949,6 +949,17 @@ ul.files {
   cursor: pointer;
 }
 
+/* An orchestrator's file, its last lines only, under a line saying so. */
+.run-file-tail {
+  flex: 1;
+  min-width: 0;
+}
+
+.run-file-tail p {
+  margin: 0 0 4px;
+  color: var(--text-muted);
+}
+
 pre.run-file {
   flex: 1;
   min-width: 0;

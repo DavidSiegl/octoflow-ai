@@ -369,7 +369,7 @@ fn state_json_and_names_outside_the_run_are_refused_unread() {
     let w = Watched::new();
     w.save(0, &[]);
     w.host.state().files.insert("/proj/secret".to_string(), "secret".to_string());
-    let refused = |run: &str, name: &str| match w.project.read(run, name) {
+    let refused = |run: &str, name: &str| match w.project.read(run, name, None) {
         Err(RunReadError::Refused(why)) => why,
         other => panic!("{run:?} {name:?} gave {other:?}"),
     };
@@ -379,7 +379,7 @@ fn state_json_and_names_outside_the_run_are_refused_unread() {
     assert_eq!(refused(SERVE_ID, "../../../secret"), "\"../../../secret\" is not a name in the run directory");
     assert!(matches!(w.project.files("../.."), Err(RunReadError::Refused(_))));
     assert_eq!(w.host.state().reads, Vec::<String>::new());
-    assert_eq!(w.project.read(SERVE_ID, "spec.md"), Ok(None));
+    assert_eq!(w.project.read(SERVE_ID, "spec.md", None), Ok(None));
     assert_eq!(w.host.state().reads, [format!("{}/spec.md", run_dir())]);
 }
 

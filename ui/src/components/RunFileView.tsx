@@ -19,10 +19,13 @@ interface Props {
 type Loaded = { text: string } | { error: string } | null;
 
 /** The least time, in milliseconds, between the starts of two reads of the same orchestrator's file
- * (isOrchestratorFile). Such a file, run.log or an agent's `.acp.log`, can grow by the second to several MB while it
- * is on show; read whole each time, it would be fetched and drawn anew every second. Serve's `/file` has no way to
- * read only its tail, so it is read whole, less often. */
+ * (isOrchestratorFile). Such a file, run.log or an agent's `.acp.log`, can grow by the second while it is on show;
+ * read each time, its tail would be fetched and drawn anew every second. */
 export const ORCHESTRATOR_FILE_REFETCH_MS = 5000;
+
+/** The most lines of an orchestrator's file the view reads and shows: its last ones, as such a file can grow to several
+ * MB. Serve's most for `/file`'s `lines`. */
+export const ORCHESTRATOR_FILE_LINES = 2000;
 
 /** A Markdown link in a handoff file, never an `<a href>` (OutsideLink says why): an absolute `https` link is an
  * OutsideLink; any other (relative, `file:`, `http:`, …) is its text, marked as a link the app does not follow. Either
@@ -101,8 +104,8 @@ const COMPONENTS: Components = {
  * whenever its mtime or its size changes (the mtime is in whole seconds, so a write within the second of the one read,
  * which can have caught the first partway, changes only the size), at once for a file for the human, for one of the
  * orchestrator's no sooner than ORCHESTRATOR_FILE_REFETCH_MS after the last fetch of it started; and only while
- * visible. A newer version keeps the older text on show until it arrives; another file shows as loading until it
- * arrives. */
+ * visible. Of an orchestrator's file only the last ORCHESTRATOR_FILE_LINES lines are fetched, and the view says so.
+ * A newer version keeps the older text on show until it arrives; another file shows as loading until it arrives. */
 export function RunFileView({ api, project, run, file, visible }: Props) {
   // What was last fetched, keyed by the file it is of but not the version: a newer version of the file on show
   // replaces the text only once it arrives, so the panel neither flashes nor changes height, while another file
@@ -134,7 +137,8 @@ export function RunFileView({ api, project, run, file, visible }: Props) {
           setLoaded({ key: wanted, content });
         }
       };
-      api.fileText(project, run, file.name).then(
+      const lines = isOrchestratorFile(file.name) ? ORCHESTRATOR_FILE_LINES : undefined;
+      api.fileText(project, run, file.name, lines).then(
         (text) => show({ text }),
         (error: Error) => show({ error: error.message }),
       );
@@ -157,6 +161,14 @@ export function RunFileView({ api, project, run, file, visible }: Props) {
   }
   if ("error" in content) {
     return <p className="problem">{content.error}</p>;
+  }
+  if (isOrchestratorFile(file.name)) {
+    return (
+      <div className="run-file-tail">
+        <p>Only the last {ORCHESTRATOR_FILE_LINES} lines of {file.name}, if it has more.</p>
+        <pre className="run-file">{content.text}</pre>
+      </div>
+    );
   }
   if (!file.name.endsWith(".md")) {
     return <pre className="run-file">{content.text}</pre>;

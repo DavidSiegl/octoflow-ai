@@ -140,11 +140,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   NeedsYouDialog's `drafts` (`ui/src/components/NeedsYouDialog.tsx`), kept across Later while the ask stands, nor a
   run's Conversation message box (`message` in `ui/src/components/Conversation.tsx`) is guarded: closing the window
   drops the text without asking, on purpose.
-- **A growing log on show is read whole every few seconds.** gui-review-2 ticket 09: serve's `/file`
-  (`engine/src/serve.rs`, `ProjectRead::File`) answers the whole file, so `RunFileView` (`ui/src/components/RunFileView.tsx`)
-  reads run.log or an agent's `.acp.log` of several MB whole, at most once per `ORCHESTRATOR_FILE_REFETCH_MS`, while it
-  grows. What would close it: a `lines` (or byte offset) query on `/file`, as `/agent` has, and the view asking only
-  for the tail of an orchestrator's file.
 - **A file whose read failed is not read again when it is shown again.** gui-review-2 ticket 09: `RunFileView`
   (`ui/src/components/RunFileView.tsx`) reads a version of a file once (its `fetched` ref keeps the file and version
   last read), so a read that failed (a 5xx, a dropped connection) keeps its error on show, through hiding and showing

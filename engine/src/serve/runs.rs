@@ -271,7 +271,7 @@ impl ProjectRuns {
         // again, as a waiting agent appends nothing to its journal that would make it.
         let mut unread = false;
         for role in record.agents.iter().map(|agent| &agent.role) {
-            let text = match self.read(&record.id, &acp::journal_name(role)) {
+            let text = match self.read(&record.id, &acp::journal_name(role), None) {
                 Ok(Some(text)) => text,
                 Ok(None) => continue,
                 Err(_) => {
@@ -310,16 +310,16 @@ impl ProjectRuns {
     }
 
     /// The text of the run's file name, each byte that is not UTF-8 replaced, as the app only shows it, a journal a crash
-    /// cut inside a character among them (crate::acp::replay passes over the cut line); None when there is no such
-    /// file. A symbolic link is followed only as far as
-    /// it stays inside the run directory, and the run directory only as far as it stays inside the runs directory
-    /// (Host::read_inside). Errors: Refused, having read nothing, for state.json, a run id or name that is not a
+    /// cut inside a character among them (crate::acp::replay passes over the cut line): all of it for tail None, else
+    /// only its last tail lines (Host::read_inside); None when there is no such file. A symbolic link is followed only
+    /// as far as it stays inside the run directory, and the run directory only as far as it stays inside the runs
+    /// directory (Host::read_inside). Errors: Refused, having read nothing, for state.json, a run id or name that is not a
     /// plain name (the run id checked first), or a file that leads out; Failed when the file cannot be read.
-    pub fn read(&self, run_id: &str, name: &str) -> Result<Option<String>, RunReadError> {
+    pub fn read(&self, run_id: &str, name: &str, tail: Option<u32>) -> Result<Option<String>, RunReadError> {
         if name == "state.json" {
             return Err(RunReadError::Refused("state.json is not a handoff file".to_string()));
         }
-        match self.host.read_inside(&self.dir(run_id)?, plain_name(name)?)? {
+        match self.host.read_inside(&self.dir(run_id)?, plain_name(name)?, tail)? {
             RunFileText::Text(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
             RunFileText::Missing => Ok(None),
             RunFileText::Outside => Err(RunReadError::Refused(format!(
@@ -355,7 +355,7 @@ impl ProjectRuns {
     /// read's; Missing for no such run, or a role with no journal, as every role of a run in herdr; Conflict for a
     /// journal from another version of octoflow.
     pub fn conversation(&self, run_id: &str, role: &str, after: u64) -> Result<Object, RunReadError> {
-        let Some(text) = self.read(run_id, &acp::journal_name(role))? else {
+        let Some(text) = self.read(run_id, &acp::journal_name(role), None)? else {
             return Err(RunReadError::Missing(format!("run {run_id} has no conversation of a {role} agent")));
         };
         let replay = acp::replay(&text, after).map_err(|version| {
@@ -366,7 +366,7 @@ impl ProjectRuns {
                 acp::PROTOCOL
             ))
         })?;
-        let answerable = self.read(run_id, acp::SOCKET_RECORD)?.is_some();
+        let answerable = self.read(run_id, acp::SOCKET_RECORD, None)?.is_some();
         Ok(object([
             ("session_start", replay.session_start.map_or(Value::Null, Value::from)),
             ("events", Value::Array(replay.events)),
@@ -387,7 +387,7 @@ impl ProjectRuns {
     fn agent(&self, run_id: &str, role: &str) -> Result<AgentAddress, RunReadError> {
         let dir = self.dir(run_id)?;
         let path = format!("{dir}/state.json");
-        let RunFileText::Text(bytes) = self.host.read_inside(&dir, "state.json")? else {
+        let RunFileText::Text(bytes) = self.host.read_inside(&dir, "state.json", None)? else {
             return Err(RunReadError::Missing(format!("no run {run_id}")));
         };
         let run = SavedRun::read(0, &dir, &bytes);

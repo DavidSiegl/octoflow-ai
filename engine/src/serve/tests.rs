@@ -490,6 +490,38 @@ fn files_of_a_run_outside_the_runs_directory_are_refused() {
 }
 
 #[test]
+fn a_file_s_last_lines_are_read_by_lines_and_a_malformed_lines_is_refused() {
+    // The tail is cut by the host's tail -n, so this reads through a real host (gui-review-2/09, todo/170).
+    let d = Project::new();
+    d.save(SERVE_ID, &[]);
+    d.write(&format!("{RUNS_DIR}/{SERVE_ID}/run.log"), "one\ntwo\nthree\n");
+    d.write(&format!("{RUNS_DIR}/{SERVE_ID}/build.acp.log"), "a\nb");
+    let answering = Answering::real();
+    let file = |name: &str, lines: Option<&str>| {
+        let mut params = vec![("cwd", d.root()), ("run", SERVE_ID.to_string()), ("name", name.to_string())];
+        params.extend(lines.map(|n| ("lines", n.to_string())));
+        let params: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        answering.get(&format!("/file?{}", urlencode(&params)))
+    };
+    let text = |name: &str, lines: Option<&str>| {
+        let reply = file(name, lines);
+        assert_eq!(reply.status, Some(200), "{reply:?}");
+        reply.json().get("text").unwrap().text()
+    };
+    assert_eq!(text("run.log", None), "one\ntwo\nthree\n");
+    assert_eq!(text("run.log", Some("2")), "two\nthree\n");
+    assert_eq!(text("run.log", Some("2000")), "one\ntwo\nthree\n");
+    // A last line not ended by a line end is a line, as tail -n counts it.
+    assert_eq!(text("build.acp.log", Some("1")), "b");
+    assert_eq!(file("nosuch.log", Some("2")).status, Some(404));
+    let wrong = "lines must be a whole number from 1 to 2000".to_string();
+    for lines in ["0", "2001", "x", "-1", ""] {
+        let reply = file("run.log", Some(lines));
+        assert_eq!((reply.status, reply.error()), (Some(400), wrong.clone()), "{lines}");
+    }
+}
+
+#[test]
 fn a_link_that_leads_out_of_the_run_directory_is_refused() {
     // An agent may leave a symbolic link in its run directory, and a run directory may itself be one; the name asked
     // for is still a plain name (serve-run-files/02, #231).
