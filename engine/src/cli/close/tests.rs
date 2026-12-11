@@ -649,6 +649,28 @@ fn close_outside_a_repository(locked: &[(&str, Vec<String>)]) -> (Result<String,
 }
 
 #[test]
+fn close_all_leaves_out_a_run_directory_whose_name_is_not_utf_8_saying_so_once() {
+    // Its name names no run, so neither the dry run nor the close reads it as one, and each says so by its bytes.
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = crate::test_support::TempDir::new();
+    let runs = format!("{}/{RUNS_DIR}", tmp.path());
+    let odd = std::path::Path::new(&runs).join(std::ffi::OsStr::from_bytes(b"x\xff"));
+    std::fs::create_dir_all(&odd).unwrap();
+    std::fs::write(odd.join("state.json"), RunState::new("x", "t", &tmp.path()).to_text()).unwrap();
+    let host = crate::host::ProcessHost::local(&crate::interrupt::Interrupt::new());
+    let skipped = format!("skipped: {runs}/x\\xff is not a run: its name is not UTF-8; rename or remove it\n");
+    for (sweep, count) in [(Sweep::DryRun, "0 to close"), (Sweep::Every, "0 closed")] {
+        let cli = Cli::new();
+        let closed = cli.with(|world| {
+            close_all(&Sweeper { host: &host, ..Sweeper::of(world) }, world.places, &tmp.path(), sweep).unwrap()
+        });
+        assert_eq!(closed, vec![]);
+        assert_eq!(*cli.out.borrow(), format!("{skipped}{count}, 0 skipped, 0 already closed\n"));
+    }
+    assert!(odd.join("state.json").is_file());
+}
+
+#[test]
 fn a_run_outside_a_git_repository_closes_without_git() {
     // A --no-pr run is how a directory that is no repository is run (Workflow's start check); it locked nothing.
     let (closed, saved) = close_outside_a_repository(&[]);

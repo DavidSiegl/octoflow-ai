@@ -125,6 +125,30 @@ fn a_state_json_naming_no_run_under_the_old_directory_refuses_the_move_naming_th
 }
 
 #[test]
+fn a_run_directory_whose_name_is_not_utf_8_under_the_old_directory_refuses_the_move_naming_it() {
+    // No engine reads it as a run, so whether it is closed cannot be told; its worktree would not be carried over.
+    use std::os::unix::ffi::OsStrExt;
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    let cwd = &repo.path;
+    let runs = format!("{cwd}/.orchestrator/runs");
+    let odd = Path::new(&runs).join(std::ffi::OsStr::from_bytes(b"x\xff"));
+    std::fs::create_dir_all(&odd).unwrap();
+    std::fs::write(odd.join("state.json"), failed_run(cwd, false)).unwrap();
+
+    let e = move_project_dir(&repo.host, cwd, false).expect_err("refused");
+
+    assert_eq!(
+        e.0,
+        format!(
+            "{cwd}/.orchestrator holds a run directory whose name is not UTF-8, which no engine reads as a run: \
+             {runs}/x\\xff; rename or remove it, then start again"
+        )
+    );
+    assert!(odd.join("state.json").exists());
+    assert!(!Path::new(&format!("{cwd}/.octoflow-ai")).exists());
+}
+
+#[test]
 fn a_copied_run_directory_moves_when_it_says_closed_and_refuses_the_move_naming_the_file_when_not() {
     // The older engine read a copy of a run's directory as the run it names, and no engine closes the copy itself.
     let repo = Repo::new(&[("a.txt", "a\n")]);

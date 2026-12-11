@@ -1251,6 +1251,15 @@ impl Host for FakeHost {
         Ok(self.runs(cwd, Some(run_id))?.into_iter().next())
     }
 
+    /// The real host's when FakeState::processes is set; else none, as `files` names paths by UTF-8 text.
+    fn run_dirs_not_utf8(&self, cwd: &str) -> Result<Vec<String>, OrchestratorError> {
+        let real = self.state().processes.clone();
+        match real {
+            Some(real) => real.run_dirs_not_utf8(cwd),
+            None => Ok(vec![]),
+        }
+    }
+
     /// The real host's listing when FakeState::processes is set; else the files of run_dir in `files`, as the real
     /// one lists them, by their `mtimes`, a file put straight into files at time 0.
     fn run_files(&self, run_dir: &str) -> Result<Vec<super::RunFile>, OrchestratorError> {

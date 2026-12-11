@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::constants::{PROJECT_DIR, STATE_FILE, WORKTREES_DIR};
 use crate::error::OrchestratorError;
-use crate::host::{run_states_in, Host, DEFAULT_TIMEOUT};
+use crate::host::{run_dirs_not_utf8_in, run_states_in, Host, DEFAULT_TIMEOUT};
 use crate::state::{run_dir, SavedRun};
 
 /// A project's own directory under its old name, relative to the project, as PROJECT_DIR is.
@@ -24,7 +24,8 @@ const OLD_PROJECT_DIR: &str = ".orchestrator";
 /// whose run could not be saved with its new path, each with what to do by hand; None when nothing had to move: no
 /// engine's directory under the old name, something at PROJECT_DIR already, or another engine moved it first.
 ///
-/// Errors: a state.json under the old name that no engine closes, not JSON naming its own run (SavedRun::read), does
+/// Errors: a run directory under the old name whose name is not UTF-8 (Host::run_dirs_not_utf8), which the error
+/// names; a state.json under the old name that no engine closes, not JSON naming its own run (SavedRun::read), does
 /// not say closed, which the error names; a run under the old name is not closed, which the error names, so that the
 /// human finishes and closes it
 /// with the older engine first; dry_run and a move is due; a state under the old name cannot be read; or the rename
@@ -38,7 +39,18 @@ pub fn move_project_dir(host: &dyn Host, cwd: &str, dry_run: bool) -> Result<Opt
     if !host.exists(&format!("{old}/runs"))? {
         return Ok(None);
     }
-    let runs = run_states_in(host, cwd, &format!("{OLD_PROJECT_DIR}/runs"))?;
+    let old_runs = format!("{OLD_PROJECT_DIR}/runs");
+    // run_states_in leaves such a directory out, so whether its run is closed cannot be told, and its worktree would
+    // not be carried over.
+    let unnamed = run_dirs_not_utf8_in(host, cwd, &old_runs)?;
+    if !unnamed.is_empty() {
+        return Err(OrchestratorError(format!(
+            "{old} holds a run directory whose name is not UTF-8, which no engine reads as a run: {}; rename or remove \
+             it, then start again",
+            unnamed.join(", ")
+        )));
+    }
+    let runs = run_states_in(host, cwd, &old_runs)?;
     // No engine closes a state.json that names no run, or names another run, as a copy of a run's directory does
     // (the older engine closes the run it names, in that run's directory), so one not closed was not "left open" by
     // an engine: it is named, for the human to remove. One that says closed moves with the rest.

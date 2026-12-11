@@ -196,8 +196,48 @@ pub(crate) fn run_states_in<H: Host + ?Sized>(
     parsed_run_states(cwd, runs_dir, &run_states_output(host, &["sh", "-c", &script, "_", cwd])?)
 }
 
-/// What the run_states_loop script argv prints, verbatim, so that a run whose directory name or state.json is not
-/// UTF-8 is that run's problem, not the listing's. Errors: argv fails (checked).
+/// Host::run_dirs_not_utf8 for the runs directory runs_dir, relative to the project at cwd, in place of RUNS_DIR: how
+/// crate::old_project_dir finds such directories under the project's old name. Errors: as run_dirs_not_utf8's.
+pub(crate) fn run_dirs_not_utf8_in<H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    runs_dir: &str,
+) -> Result<Vec<String>, OrchestratorError> {
+    // Each name ends at a NUL, which no name holds. The glob's order is the locale's under some sh, so the names are
+    // sorted here.
+    let script = format!(
+        "for f in \"$1\"/{runs_dir}/*/state.json; do [ -f \"$f\" ] || continue; d=${{f%/*}}; \
+         printf '%s\\000' \"${{d##*/}}\"; done; true"
+    );
+    let argv = ["sh", "-c", &script, "_", cwd];
+    let out = checked(host, &argv, host.run_verbatim(&argv, None, DEFAULT_TIMEOUT)?)?;
+    let mut names: Vec<&[u8]> = out.split(|&b| b == 0).filter(|name| std::str::from_utf8(name).is_err()).collect();
+    names.sort_unstable();
+    Ok(names.into_iter().map(|name| format!("{cwd}/{runs_dir}/{}", escaped_name(name))).collect())
+}
+
+/// name, a file name's bytes, as text on one line that reads back to those bytes alone: each byte that is not part of
+/// a UTF-8 character, and each byte of a control character (a line end, ESC), written as \xNN with two lowercase hex
+/// digits, and a backslash as two.
+fn escaped_name(name: &[u8]) -> String {
+    let mut text = String::new();
+    let hex = |text: &mut String, bytes: &[u8]| bytes.iter().for_each(|b| text.push_str(&format!("\\x{b:02x}")));
+    for chunk in name.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '\\' => text.push_str("\\\\"),
+                c if c.is_control() => hex(&mut text, c.encode_utf8(&mut [0; 4]).as_bytes()),
+                c => text.push(c),
+            }
+        }
+        hex(&mut text, chunk.invalid());
+    }
+    text
+}
+
+/// What the run_states_loop script argv prints, verbatim, so that a run whose state.json is not UTF-8 is that run's
+/// problem, and one whose directory name is not is left out (parsed_run_states), rather than either failing the
+/// listing. Errors: argv fails (checked).
 fn run_states_output<H: Host + ?Sized>(host: &H, argv: &[&str]) -> Result<Vec<u8>, OrchestratorError> {
     checked(host, argv, host.run_verbatim(argv, None, DEFAULT_TIMEOUT)?)
 }
@@ -266,9 +306,9 @@ fn run_states_loop(runs_dir: &str, runs: &str, keep: &str) -> String {
 }
 
 /// The runs run_states_loop printed as out, under the project at cwd's runs_dir, as run_states gives them, each the
-/// run its directory is named for (SavedRun::read); a run directory's name that is not UTF-8 has each such byte
-/// replaced, as it only names the run. Errors: an entry not of run_states_loop's shape, its age not a number or no run
-/// directory's name in it.
+/// run its directory is named for (SavedRun::read); one whose directory's name is not UTF-8 is left out, as that
+/// name names no run (Host::run_dirs_not_utf8). Errors: an entry not of run_states_loop's shape, its age not a
+/// number or no run directory's name in it.
 pub(super) fn parsed_run_states(cwd: &str, runs_dir: &str, out: &[u8]) -> Result<Vec<SavedRun>, OrchestratorError> {
     let mut runs = vec![];
     for entry in out.split(|&b| b == 0) {
@@ -288,7 +328,9 @@ pub(super) fn parsed_run_states(cwd: &str, runs_dir: &str, out: &[u8]) -> Result
         };
         let no_dir = || corrupt(format!("no run directory in {:?}", String::from_utf8_lossy(named)));
         let (dir, text) = split_at_byte(named, b'/').ok_or_else(no_dir)?;
-        let dir = String::from_utf8_lossy(dir).into_owned();
+        let Ok(dir) = std::str::from_utf8(dir) else {
+            continue;
+        };
         let run = SavedRun::read(age.max(0).unsigned_abs(), &format!("{cwd}/{runs_dir}/{dir}"), text)
             .lacking_ending_file(lacks);
         runs.push(run);
