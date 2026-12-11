@@ -79,6 +79,21 @@ pub struct Reached {
     pub dir: String,
     /// Reaches its herdr runs' agents, each by its AgentAddress.
     pub console: Arc<dyn AgentConsole>,
+    /// What each sweep (POST /close, /forget and /stop) reaches the project by. Each sweep runs under an Interrupt of
+    /// its own, which the server's stop raises (Interrupt::child), and its commands are stopped by that one: a forget
+    /// sweep finally-runs it to release its lock (crate::cli::forget's ForgetLock), and the server's own Interrupt
+    /// must never be caught or finally-run (dispatch).
+    pub sweep: Arc<ReachSweep>,
+}
+
+/// The project's Host and its herdr runs' places, their commands stopped by the Interrupt given rather than the one
+/// Connect was given.
+pub type ReachSweep = dyn Fn(&Interrupt) -> SweepReach + Send + Sync;
+
+/// What a sweep reaches a project by (ReachSweep).
+pub struct SweepReach {
+    /// Reaches the project's files.
+    pub host: Arc<dyn Host + Send + Sync>,
     /// Tells and closes its herdr runs' agents' places, each from what its run saved, for POST /close.
     pub places: Arc<dyn RunPlaces + Send + Sync>,
 }
@@ -186,8 +201,16 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
         // Nowhere else to say it, if stderr does not take it.
         let _ = writeln!(io::stderr(), "{moved}");
     }
-    let herdr = Arc::new(ProcessHerdr::new(None, stopping));
-    Ok(Reached { host: Arc::new(host), dir, console: herdr.clone(), places: herdr })
+    let sweep = |stopping: &Interrupt| SweepReach {
+        host: Arc::new(ProcessHost::local(stopping)),
+        places: Arc::new(ProcessHerdr::new(None, stopping)),
+    };
+    Ok(Reached {
+        host: Arc::new(host),
+        dir,
+        console: Arc::new(ProcessHerdr::new(None, stopping)),
+        sweep: Arc::new(sweep),
+    })
 }
 
 /// serve's HTTP server, on a free port of 127.0.0.1, with its token, answering until it is dropped. Its endpoints
@@ -478,7 +501,8 @@ fn dispatch(listener: &std::net::TcpListener, listening: &Mutex<Option<Arc<tiny_
             shared.endpoints.stopping.sleep(Duration::from_millis(100));
             // Under the lock RunServer's drop takes the server by, so that no server is started after the stop, and a
             // stop after this one finds the new server there to take. Relies on that Interrupt never being caught or
-            // finally-run (Interrupt::catch and finally clear is_raised), which nothing under serve does.
+            // finally-run (Interrupt::catch and finally clear is_raised): what does so under serve, a sweep, runs
+            // under an Interrupt of its own (Reached::sweep).
             let mut current = lock(listening);
             if shared.endpoints.stopping.is_raised() {
                 return;

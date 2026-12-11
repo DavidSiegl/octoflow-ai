@@ -122,3 +122,51 @@ fn waiting_for_commands_ends_when_the_last_watch_does_or_at_its_bound() {
     let waited = start.elapsed();
     assert!(waited >= Duration::from_millis(100) && waited < Duration::from_secs(5), "waited {waited:?}");
 }
+
+#[test]
+fn a_child_is_raised_by_its_parent_and_its_finally_leaves_the_parent_raised() {
+    let parent = Interrupt::new();
+    let child = parent.child();
+    assert!(!child.is_raised());
+    // What a command watching the child would hear.
+    let woken = std::sync::Arc::new(AtomicU32::new(0));
+    let counter = woken.clone();
+    let watch = child.watch(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    });
+    parent.raise();
+    assert!(child.is_raised());
+    assert_eq!(woken.load(Ordering::SeqCst), 1);
+    drop(watch);
+    // The child's finally and catch are its own: the parent stays pending through both.
+    child.finally(|| assert!(parent.is_raised() && !child.is_raised()));
+    child.catch();
+    assert!(parent.is_raised());
+    // Raised again, the parent raises the caught child again.
+    parent.raise();
+    assert!(child.is_raised());
+    // Dropped, the child hears the parent no more.
+    let orphan = Interrupt::clone(&child);
+    drop(child);
+    orphan.catch();
+    parent.raise();
+    assert!(!orphan.is_raised());
+}
+
+#[test]
+fn a_child_made_while_its_parent_is_pending_is_raised_and_waited_for() {
+    let parent = Interrupt::new();
+    parent.raise();
+    std::thread::scope(|threads| {
+        let child = parent.child();
+        assert!(child.is_raised());
+        let start = Instant::now();
+        threads.spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(child);
+        });
+        parent.wait_for_commands(Duration::from_secs(10));
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_millis(100) && waited < Duration::from_secs(5), "waited {waited:?}");
+    });
+}

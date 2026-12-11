@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::start::{RunRequest, StartWait, Started};
-use super::Reached;
+use super::{ReachSweep, Reached, SweepReach};
 use crate::acp;
 use crate::acp::LeftoverGroups;
 use crate::agents::{EitherBackend, RunPlaces};
@@ -83,8 +83,8 @@ pub struct ProjectRuns {
     host: Arc<dyn Host + Send + Sync>,
     /// Reaches the project's herdr runs' agents, each in the herdr server its run saved.
     console: Arc<dyn AgentConsole>,
-    /// Tells and closes the project's herdr runs' agents' places, each from what its run saved.
-    places: Arc<dyn RunPlaces + Send + Sync>,
+    /// What each of its sweeps reaches it by (Reached::sweep).
+    sweep: Arc<ReachSweep>,
     /// The project's absolute directory, where a run serve starts starts.
     cwd: String,
     /// The --cwd flag as the client gave it (target_args), for the records' resume commands.
@@ -127,12 +127,12 @@ struct AsksRead {
 impl ProjectRuns {
     /// The project reached; target is as the field says.
     pub fn new(reached: Reached, target: Vec<String>) -> ProjectRuns {
-        let Reached { host, dir, console, places } = reached;
+        let Reached { host, dir, console, sweep } = reached;
         let pid_alive = Arc::new(pid_alive);
         ProjectRuns {
             host,
             console,
-            places,
+            sweep,
             cwd: dir,
             target,
             pid_alive,
@@ -163,8 +163,10 @@ impl ProjectRuns {
         sweep: Sweep<RunClosed>,
         stopping: &Interrupt,
     ) -> Result<Vec<RunClosed>, OrchestratorError> {
-        let places = EitherBackend { herdr: &*self.places, acp: &LeftoverGroups };
-        self.sweeping(stopping, |sweeper| close_all(sweeper, &places, &self.cwd, sweep))
+        self.sweeping(stopping, |sweeper, herdr| {
+            let places = EitherBackend { herdr, acp: &LeftoverGroups };
+            close_all(sweeper, &places, &self.cwd, sweep)
+        })
     }
 
     /// Stop each of the project's desktop app runs (crate::state::Backend::Acp) still running, of those records shows
@@ -185,21 +187,25 @@ impl ProjectRuns {
             plain_name(run_id)?;
             app_run(&self.saved_runs()?, run_id, "stop it in its pane")?;
         }
-        Ok(self.sweeping(stopping, |sweeper| stop_running(sweeper, &self.cwd, only, dry_run))?)
+        Ok(self.sweeping(stopping, |sweeper, _| stop_running(sweeper, &self.cwd, only, dry_run))?)
     }
 
-    /// What f gives, given what close and forget talk to in this project for serve: the runs records shows, the
-    /// app's runs among them, their lines dropped, and stopping raised when the server stops.
-    fn sweeping<T>(&self, stopping: &Interrupt, f: impl FnOnce(&Sweeper) -> T) -> T {
+    /// What f gives, given what close and forget talk to in this project for serve, and the project's herdr runs'
+    /// places: the runs records shows, the app's runs among them, their lines dropped, under an Interrupt of the
+    /// sweep's own that stopping's raise, at the server's stop, raises (Reached::sweep says why).
+    fn sweeping<T>(&self, stopping: &Interrupt, f: impl FnOnce(&Sweeper, &dyn RunPlaces) -> T) -> T {
+        let own = stopping.child();
+        let SweepReach { host, places } = (self.sweep)(&own);
         let here = local_host();
-        f(&Sweeper {
-            host: &*self.host,
-            interrupt: stopping,
+        let sweeper = Sweeper {
+            host: &*host,
+            interrupt: &own,
             machine: ThisMachine::new(&here, &*self.pid_alive),
             stdout: &|_| {},
             scope: RunScope::Inside,
             acp: true,
-        })
+        };
+        f(&sweeper, &*places)
     }
 
     /// Forget the project's closed runs that sweep names, as crate::cli::forget::forget_all does, of those records
@@ -213,7 +219,7 @@ impl ProjectRuns {
     ) -> Result<Vec<RunForgotten>, OrchestratorError> {
         // A sweep that panicked left nothing half-done that the next could trip on: each run is read at its turn.
         let _one_at_a_time = self.forgetting.lock().unwrap_or_else(PoisonError::into_inner);
-        self.sweeping(stopping, |sweeper| forget_all(sweeper, &self.cwd, sweep))
+        self.sweeping(stopping, |sweeper, _| forget_all(sweeper, &self.cwd, sweep))
     }
 
     /// The project's absolute directory, as Host::resolve_dir gives it.
