@@ -94,10 +94,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `rename`-ing it over the path, which needs no `remove_file` before it. (3) and (4) need a removal that names the inode
   it removes (none in POSIX), or a lock that a foreign directory cannot hold up and that NFS supports, such as an fcntl
   lock on a regular file of the run directory, taken with a bounded wait.
-- **A close guard that cannot listen tells only the console.** Review 433 (F3): when `onCloseRequested` rejects,
-  CloseGuard (`ui/src/components/CloseGuard.tsx`) warns with `console.warn`, which nobody sees in the packaged app, and
-  the window then closes over unsaved work and runs running without asking. What would close it: a notice in the
-  window that closing is not guarded, from the same catch.
 - **The clean-up dialog's runs it could not look at are silent markup.** Review 495 (round 1, not recorded): its "N
   runs could not be looked at, so they stay open" (`ui/src/components/CleanUpDialog.tsx`, a `<p className="problem">`)
   is not said by a screen reader, while the sweep's error beside it is a `Failure` since todo/166. What would close

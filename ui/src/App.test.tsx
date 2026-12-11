@@ -2518,3 +2518,20 @@ describe("the needs-you dialog", () => {
     });
   });
 });
+
+describe("a window whose close cannot be guarded", () => {
+  it("says so under the top bar, above the project tabs", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    stubServer({});
+    const win = new FakeWindow();
+    win.listenError = "event.listen not allowed";
+    const { container } = render(<App connect={connect} appWindow={win} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Closing the window is not guarded");
+    const topBar = container.querySelector(".top-bar");
+    expect(topBar?.compareDocumentPosition(notice)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(notice.compareDocumentPosition(screen.getByRole("tablist"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    warn.mockRestore();
+  });
+});

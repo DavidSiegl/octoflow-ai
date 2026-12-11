@@ -61,7 +61,8 @@ type Closing = (
  * more, and a stop ending meanwhile only lists the runs it left running, until the window is closed or says why it
  * could not be, beside those runs, which it does too when the window has not closed within CLOSE_CHECK_WAIT. Asked to
  * close again while it checks, asks or stops, it carries on with that. A
- * run keeps running whether or not the app does. */
+ * run keeps running whether or not the app does. When the window will not let it hear the close, the window closes
+ * without asking, and it renders, in its place in the window, a notice saying so for as long as it is mounted. */
 export function CloseGuard({
   api,
   projects,
@@ -74,6 +75,9 @@ export function CloseGuard({
   unsaved: UnsavedWork;
 }) {
   const [closing, setClosing] = useState<Closing | null>(null);
+  // Why the window's close could not be listened to, null while it can be or before that is known: with a why, the
+  // window closes unguarded, and no close step is ever entered.
+  const [unguarded, setUnguarded] = useState<string | null>(null);
   // The step the close is at as last decided, null with no close under way, which the close handler reads: closing as
   // it will be once the render it asked for is done, so that a second close asked before then waits for this one.
   // Every step is entered through moveTo, which sets both.
@@ -198,7 +202,11 @@ export function CloseGuard({
       // Without a question, the window closes as the handler returns.
       moveTo(question);
     }).catch((error: unknown) => {
+      // The notice tells the user; the console keeps the whole error, its stack and fields, for a developer.
       console.warn("could not listen for the window's close, which now closes without asking about unsaved work or runs running:", error);
+      if (mounted) {
+        setUnguarded(error instanceof Error ? error.message : String(error));
+      }
       // Stands in for the unlisten the cleanup below calls: with none, that call would throw inside its .then and
       // leave the rejection unhandled this catch is here to end.
       return () => {};
@@ -247,6 +255,14 @@ export function CloseGuard({
   }, [stopping, api, close, moveTo]);
 
   const stay = useCallback(() => moveTo(null), [moveTo]);
+  if (unguarded !== null) {
+    return (
+      <p className="problem" role="alert">
+        Closing the window is not guarded: it closes without asking about unsaved work or runs still running, as the
+        app could not listen for the close ({unguarded}).
+      </p>
+    );
+  }
   if (!closing) {
     return null;
   }

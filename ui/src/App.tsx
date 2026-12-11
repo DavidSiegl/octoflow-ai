@@ -179,6 +179,9 @@ function Connected({
             </button>
           </p>
         )}
+        {/* Here, under the top bar, for the notice it shows when the close cannot be guarded; its dialogs are drawn over
+            the window wherever it sits. */}
+        <CloseGuard api={api} projects={tabs.map((t) => t.project)} appWindow={appWindow} unsaved={unsaved} />
         {active ? (
           <div className="projects">
             <Tabs
@@ -252,7 +255,6 @@ function Connected({
             focusChosenAgent();
           }}
         />
-        <CloseGuard api={api} projects={tabs.map((t) => t.project)} appWindow={appWindow} unsaved={unsaved} />
       </main>
     </UnsavedWorkContext>
   );
