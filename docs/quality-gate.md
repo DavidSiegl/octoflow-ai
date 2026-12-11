@@ -45,7 +45,8 @@ it raises it to; quality rounds take the new release once it is on `main`. Lower
 0.7.0 or later: the Gate stage and the local gate run a release's `gate`, which the releases before 0.7.0 do not ship,
 so rolling back below it means reverting 0.66.0's cutover, its `Jenkinsfile` with its pin.
 
-**Running it by hand.** Fetch the pinned release and run it in the working tree:
+**Running it by hand**, for a person; agents leave the gate to Jenkins (`CLAUDE.md`, Quality gate). Fetch the pinned
+release and run it in the working tree:
 
 ```bash
 sh ci/fetch-gate.sh ci/gate.pin ../gate-release
