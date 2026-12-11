@@ -1648,13 +1648,13 @@ const APP_RUNNING: &str = "20261001-150000-eeeee5";
 const APP_STOPPED: &str = "20261001-160000-fffff6";
 
 /// The orchestrator of a desktop app's run, as its socket answers serve (crate::acp's socket): it greets, takes one
-/// command, answers it ok, and then, for a `stop`, calls on_stop, as an agent still at work would change the run, and
-/// releases the run as interrupted by saving state so. Listens at sock_dir/run.sock, recorded in state's run
-/// directory. Gives each command it took.
+/// command, answers it ok, and then, for a `stop`, releases the run as interrupted by saving state so, after on_stop has
+/// had that state to change, and the run's files, as an agent still at work would. Listens at sock_dir/run.sock,
+/// recorded in state's run directory. Gives each command it took.
 fn fake_orchestrator(
     state: RunState,
     sock_dir: &str,
-    on_stop: impl FnOnce() + Send + 'static,
+    on_stop: impl FnOnce(&mut RunState) + Send + 'static,
 ) -> mpsc::Receiver<Value> {
     use std::io::Write;
     use std::os::unix::net::UnixListener;
@@ -1671,9 +1671,9 @@ fn fake_orchestrator(
         let command: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         writeln!(out, r#"{{"ok": {{}}}}"#).unwrap();
         if command.get("stop").is_some() {
-            on_stop();
             let mut released = state.clone();
             released.error = Some("interrupted".into());
+            on_stop(&mut released);
             std::fs::write(format!("{}/state.json", released.dir()), released.to_text()).unwrap();
         }
         let _ = took.send(command);
@@ -1694,7 +1694,7 @@ fn a_desktop_app_s_run_is_closed_through_its_socket_while_running_and_from_state
     let running = save(APP_RUNNING, None);
     save(APP_STOPPED, Some("interrupted"));
     let sock_dir = TempDir::for_sockets();
-    let commands = fake_orchestrator(running, &sock_dir.path(), || {});
+    let commands = fake_orchestrator(running, &sock_dir.path(), |_| {});
     let answering = answering_in(&repo);
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
 
@@ -1723,7 +1723,7 @@ fn a_running_app_run_that_changes_while_it_stops_is_skipped_saying_it_was_stoppe
     repo.host.write(&format!("{}/state.json", running.dir()), &running.to_text(), false).unwrap();
     let sock_dir = TempDir::for_sockets();
     let new_file = format!("{wt}/new.py");
-    let commands = fake_orchestrator(running, &sock_dir.path(), move || crate::host::tests::put(&new_file, "new\n"));
+    let commands = fake_orchestrator(running, &sock_dir.path(), move |_| crate::host::tests::put(&new_file, "new\n"));
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
     let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
     let app_only: Vec<_> = preview.into_iter().filter(|r| r.run_id == APP_RUNNING).collect();
@@ -1759,7 +1759,7 @@ fn stop_all_stops_each_running_app_run_through_its_socket_and_leaves_herdr_s_and
     save(APP_STOPPED, Backend::Acp, Some("interrupted"));
     save(CLOSE_RUNNING, Backend::Herdr, None);
     let sock_dir = TempDir::for_sockets();
-    let commands = fake_orchestrator(running, &sock_dir.path(), || {});
+    let commands = fake_orchestrator(running, &sock_dir.path(), |_| {});
     let answering = answering_in(&repo);
     let target = format!("/stop?{}", urlencode(&[("cwd", &repo.path)]));
     let stopped = |reply: &Reply| reply.json().get("runs").cloned();
@@ -1782,6 +1782,36 @@ fn stop_all_stops_each_running_app_run_through_its_socket_and_leaves_herdr_s_and
     assert_eq!(stopped(&answering.post(&target, r#"{"dry_run": false}"#)), Some(json!([])));
 }
 
+/// A run closed a moment ago reads as fresh, from close's own write, though nothing drives it: Stop all neither tells it
+/// to stop, nor, once a run it told is closed beside it rather than released, waits on that one as running.
+#[test]
+fn stop_all_neither_stops_nor_waits_on_a_run_closed_a_moment_ago() {
+    let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
+    let save = |id: &str, closed: Option<&str>| {
+        let mut state = RunState::new(id, "a task", &repo.path);
+        (state.phase, state.round, state.backend) = ("build".into(), 1, Backend::Acp);
+        state.closed = closed.map(String::from);
+        repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
+        state
+    };
+    save(APP_STOPPED, Some("no agent left"));
+    let target = format!("/stop?{}", urlencode(&[("cwd", &repo.path)]));
+    let answering = answering_in(&repo);
+    let stopped = |reply: &Reply| reply.json().get("runs").cloned();
+    assert_eq!(stopped(&answering.post(&target, r#"{"dry_run": false}"#)), Some(json!([])));
+
+    let running = save(APP_RUNNING, None);
+    let sock_dir = TempDir::for_sockets();
+    let close_beside =
+        |released: &mut RunState| (released.error, released.closed) = (None, Some("no agent left".into()));
+    let commands = fake_orchestrator(running, &sock_dir.path(), close_beside);
+    let told = Instant::now();
+    let reply = answering.post(&target, r#"{"dry_run": false}"#);
+    assert_eq!(stopped(&reply), Some(json!([{"run": APP_RUNNING, "error": null}])));
+    assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
+    assert!(told.elapsed() < Duration::from_secs(10), "waited {:?} on the closed run", told.elapsed());
+}
+
 /// The app's Stop of one run: POST /stop with run stops that run alone, through the path Stop all takes, and names
 /// what it cannot stop.
 #[test]
@@ -1799,8 +1829,8 @@ fn stop_with_a_run_stops_that_run_alone() {
     save(APP_STOPPED, Backend::Acp, Some("interrupted"));
     save(CLOSE_RUNNING, Backend::Herdr, None);
     let (sock_dir, other_sock_dir) = (TempDir::for_sockets(), TempDir::for_sockets());
-    let commands = fake_orchestrator(running, &sock_dir.path(), || {});
-    let other_commands = fake_orchestrator(other, &other_sock_dir.path(), || {});
+    let commands = fake_orchestrator(running, &sock_dir.path(), |_| {});
+    let other_commands = fake_orchestrator(other, &other_sock_dir.path(), |_| {});
     let answering = answering_in(&repo);
     let stop = |run: &str, dry_run: bool| {
         let target = format!("/stop?{}", urlencode(&[("cwd", &repo.path), ("run", run)]));

@@ -42,6 +42,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A run closed a moment ago still reads as running to list's waiting reason and serve's journal reads.**
+  `run_record` (`engine/src/cli/listing.rs`) takes `running` from `SavedRun::health`, so a run closed while blocked or
+  mid-interview shows a `waiting` of blocked or interview until its beat goes late, and serve's `asks`
+  (`engine/src/serve/runs.rs`) reads the journals of a closed "acp" run for as long, its record's `health` being
+  Running. Found beside todo/178, which moved the commands that act on a run to `Condition::running_why`. What would
+  close it: both asking the condition, with a test of a blocked run closed a moment ago.
 - **No test fails if an xtask test starts git with a plain `Command::new`.** Review 487 (F2): "no test in the suite
   fails if a plain `Command::new("git")` comes back"; only running the suite with GIT_DIR set to a throwaway repository
   (todo/153's A1) shows it. Every git an xtask test starts, and every ci script that runs one, now goes through
@@ -438,12 +444,3 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   stale condition (`Condition::Stale`, `engine/src/runs.rs`) and `resume_command` together. Kept (run-condition spec,
   2026-12-03): removing it changes what a `list --json` key means. What would close it: dropping `WaitReason::Stale`
   with `RUN_RECORD_VERSION` raised, once the record carries the condition and the app reads it.
-- **A run closed a moment ago still reads as running to the commands that ask only whether a run is driven.** close
-  writes `closed` into state.json (`Plan::close`, `engine/src/cli/close.rs`), so the closed run's heartbeat
-  reads as fresh and `RunState::health` says Running for at least `HEARTBEAT_SECONDS`, and up to `STALE_SECONDS`
-  for a run whose orchestrator is on another host or none. `Condition` puts Closed first, but
-  `Workflow::check_alone` (`engine/src/workflow.rs`), `prune::is_prune_candidate` (`engine/src/cli/prune.rs`) and
-  close's own `stop_running`/`await_release` still ask `health`: a new run in the same checkout is refused, and prune
-  skips the run's branch, until the beat goes late. Found by reading (run-condition 01, 2026-12-03), not reproduced.
-  What would close it: those callers asking whether the condition is Running (or an unreadable run's health), with a
-  test of a run closed while stale.

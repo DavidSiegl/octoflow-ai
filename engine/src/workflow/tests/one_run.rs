@@ -93,6 +93,17 @@ fn runs_nothing_drives_do_not_block() {
     }
 }
 
+/// Close of a run whose orchestrator was gone writes its state.json, so the beat reads as fresh though nothing drives it.
+#[test]
+fn run_closed_while_stale_does_not_block() {
+    let closed = [("closed", Value::from("workspace closed"))];
+    let mut f = Fixture::on(host_with_other_run(0, &closed), new_state(), approved());
+    f.pid_alive = Box::new(|_| false);
+    let mut wf = f.workflow(RunSettings::default());
+    assert_eq!(wf.run(), verdict(APPROVE));
+    assert_eq!(wf.state().error, None);
+}
+
 #[test]
 fn live_pid_with_a_late_beat_blocks() {
     let mut f = Fixture::on(host_with_other_run(HEARTBEAT_SECONDS + 1, &[]), new_state(), approved());

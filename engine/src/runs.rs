@@ -76,6 +76,18 @@ impl Condition {
             Condition::Finished { .. } => "finished",
         }
     }
+
+    /// Why an orchestrator may drive the run now, for a command that must not act beside one: Running's why, or that of
+    /// an Unreadable run's Running health, as another release may drive a run this one cannot read. None for every
+    /// other case, a Closed run's above all, whose heartbeat is fresh from close's own write.
+    pub fn running_why(&self) -> Option<&str> {
+        match self {
+            Condition::Running { why, .. } | Condition::Unreadable { health: Some(Health::Running(why)), .. } => {
+                Some(why)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The machine a run's health is judged from: its name, which an owner record of an orchestrator on it holds
@@ -110,8 +122,8 @@ impl<'a> ThisMachine<'a> {
 impl RunState {
     /// The health of a run an orchestrator drives, or drove until it died: one neither done nor failed,
     /// or one saved as done whose orchestrator has not released it yet, which may still be ending it
-    /// (Workflow::end_done_run). None for any other run, which nothing drives: what list shows, and what every command
-    /// that acts on a run asks before touching it.
+    /// (Workflow::end_done_run). None for any other run, which nothing drives: what list shows. It does not know a
+    /// closed run, fresh from close's write, so a command that acts on a run asks Condition::running_why instead.
     ///
     /// age is the seconds since the state was written, which a live owner does every HEARTBEAT_SECONDS. The owner's
     /// pid can be checked only on its own host, by machine (Owner::exited). Host names can collide, so an

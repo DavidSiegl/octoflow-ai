@@ -10,7 +10,6 @@ use super::{record_in_state, Connected};
 use crate::constants::{BRANCH_PREFIX, CLOSED_BRANCH_GRACE, WORKTREES_DIR};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, GhError, Host, PullRequest};
-use crate::runs::Health;
 use crate::state::{RunState, SavedRun};
 use crate::workflow::{origin_unreachable, reaching_origin, Collaborators};
 
@@ -159,12 +158,12 @@ fn opened_pull_request(state: &RunState) -> bool {
 }
 
 /// Whether prune may touch the branch of run, as far as its state reads: one that awaits_prune, or with revisit one
-/// whose branch it kept, and that no orchestrator drives now, as world tells (RunState::health). A run without a pull
-/// request may hold the Builder's uncommitted work.
+/// whose branch it kept, and that no orchestrator drives now, as world tells (Condition::running_why). A run without a
+/// pull request may hold the Builder's uncommitted work.
 fn is_prune_candidate(run: &SavedRun, world: &Connected, revisit: bool) -> bool {
     let s = run.shown();
     let kept = || opened_pull_request(s) && s.branch_cleanup.as_deref().is_some_and(|c| c.starts_with(BRANCH_KEPT));
-    (awaits_prune(s) || revisit && kept()) && !matches!(run.health(world.with.machine), Some(Health::Running(_)))
+    (awaits_prune(s) || revisit && kept()) && run.condition(world.with.machine).running_why().is_none()
 }
 
 /// Decide the run's worktree and each side of its branch, as state says, delete what may go, unless dry_run, and record

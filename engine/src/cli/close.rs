@@ -13,7 +13,7 @@ use crate::agents::RunPlaces;
 use crate::constants::{EXIT_ERROR, RUNS_DIR};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, Host, RunScope};
-use crate::runs::{Condition, Health};
+use crate::runs::Condition;
 use crate::state::{refs_prefix, Backend, RunState, SavedRun};
 
 /// One run close_all looked at, and what became of it.
@@ -336,7 +336,7 @@ pub fn stop_running(
     let runs = world.scope.states(world.host, cwd)?;
     let mut running: Vec<&RunState> = runs
         .iter()
-        .filter(|run| matches!(run.health(world.machine), Some(Health::Running(_))))
+        .filter(|run| run.condition(world.machine).running_why().is_some())
         .filter_map(|run| run.state().ok().filter(|state| state.app_managed()))
         .filter(|state| only.is_none_or(|run_id| state.run_id == run_id))
         .collect();
@@ -382,7 +382,7 @@ fn await_release(world: &Sweeper, cwd: &str, run_id: &str, told: Instant) -> Res
             .scope
             .state(world.host, cwd, run_id)?
             .ok_or_else(|| OrchestratorError(format!("run {run_id} is gone since it was told to stop")))?;
-        if !matches!(run.health(world.machine), Some(Health::Running(_))) {
+        if run.condition(world.machine).running_why().is_none() {
             return Ok(());
         }
         if world.interrupt.is_raised() {

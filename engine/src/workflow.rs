@@ -34,7 +34,7 @@ use crate::pull_request::{
 };
 use crate::quality::parse_gate;
 use crate::run_commands::RunCommands;
-use crate::runs::{Health, ThisMachine};
+use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
 use crate::state::{AgentStart, RunState, SavedRun};
 use crate::summary::{run_metrics, run_summary, turn_tokens};
@@ -618,7 +618,7 @@ impl<'a> Workflow<'a> {
             if other.worktree.as_deref().is_some_and(|w| !w.is_empty()) || other.phase == WATCH {
                 continue;
             }
-            if let Some(Health::Running(why)) = run.health(self.machine) {
+            if let Some(why) = run.condition(self.machine).running_why() {
                 return Err(OrchestratorError(format!(
                     "run {} is running in {} ({why}); one run at a time per checkout: wait for it, stop it, or \
                      use another clone",
@@ -861,8 +861,8 @@ impl<'a> Workflow<'a> {
                 }
                 format!("which origin does not have; check out {base}")
             } else {
-                match run.health(self.machine) {
-                    Some(Health::Running(why)) => {
+                match run.condition(self.machine).running_why() {
+                    Some(why) => {
                         format!("which is running ({why}); wait for it to end, then check out {base}")
                     }
                     _ if other.app_managed() => format!(
