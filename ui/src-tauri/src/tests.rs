@@ -32,7 +32,6 @@ fn built_orchestrator() -> PathBuf {
 
 /// Write an executable script with the given text at path, by a child process; for why a child process writes it:
 /// `tool` in engine/src/host/tests.rs.
-#[cfg(unix)]
 fn put_executable(path: &Path, text: &str) {
     let written = Command::new("sh")
         .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
@@ -44,7 +43,6 @@ fn put_executable(path: &Path, text: &str) {
 }
 
 #[test]
-#[cfg(unix)]
 fn serves_a_program_that_prints_serve_s_first_line() {
     let dir = scratch_dir();
     let program = dir.path().join("octoflow");
@@ -151,7 +149,6 @@ fn only_a_mounted_appimage_s_runs_start_by_the_appimage_file() {
 }
 
 #[test]
-#[cfg(unix)]
 fn an_appimage_path_that_is_not_utf_8_is_not_passed_on() {
     use std::os::unix::ffi::OsStringExt;
     let latin1 = OsString::from_vec(b"/home/u/T\xe9l\xe9chargements/Octoflow.AppImage".to_vec());
@@ -248,7 +245,6 @@ fn a_launch_without_a_bundle_is_plain_or_unbundled() {
 }
 
 #[test]
-#[cfg(unix)]
 fn an_appdir_named_through_a_link_is_the_mount_it_resolves_to() {
     // APPDIR as the runtime names it under a TMPDIR that is a link; exe as /proc/self/exe names it, resolved.
     let tmp = scratch_dir();
@@ -289,7 +285,6 @@ fn a_directory_on_disk_is_no_fuse_mount() {
 }
 
 #[test]
-#[cfg(unix)]
 fn the_connection_s_version_is_the_release_s() {
     let printed = Command::new(checkout().join("ci/release-version.sh")).output().expect("release-version.sh runs");
     assert!(printed.status.success(), "{}", String::from_utf8_lossy(&printed.stderr));
@@ -336,7 +331,6 @@ fn the_window_names_a_page_by_its_url_and_a_license_file_by_its_name() {
 }
 
 #[test]
-#[cfg(unix)]
 fn the_opener_runs_in_the_user_s_shell_only() {
     let dir = scratch_dir();
     let (opener, out) = (dir.path().join("opener"), dir.path().join("out"));
@@ -356,7 +350,6 @@ fn the_opener_runs_in_the_user_s_shell_only() {
 }
 
 #[test]
-#[cfg(unix)]
 fn an_opener_that_fails_or_is_not_there_is_an_error() {
     let dir = scratch_dir();
     let opener = dir.path().join("opener");
@@ -369,7 +362,6 @@ fn an_opener_that_fails_or_is_not_there_is_an_error() {
 }
 
 #[test]
-#[cfg(unix)]
 fn an_opener_still_running_is_left_to_run() {
     let dir = scratch_dir();
     let opener = dir.path().join("opener");
@@ -399,7 +391,6 @@ fn serves_the_engine_s_serve_and_stops() {
 }
 
 /// A started fake sidecar: program at dir's `octoflow`, which runs script after printing serve's first line.
-#[cfg(unix)]
 fn fake_sidecar(dir: &Path, script: &str) -> Sidecar {
     let program = dir.join("octoflow");
     let line = "echo '{\"url\": \"http://127.0.0.1:9\", \"token\": \"t\"}'";
@@ -410,7 +401,6 @@ fn fake_sidecar(dir: &Path, script: &str) -> Sidecar {
 }
 
 #[test]
-#[cfg(unix)]
 fn stop_asks_the_sidecar_to_stop_with_sigterm_and_waits_for_it() {
     let dir = scratch_dir();
     let signalled = dir.path().join("signalled");
@@ -423,7 +413,6 @@ fn stop_asks_the_sidecar_to_stop_with_sigterm_and_waits_for_it() {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_sidecar_that_ignores_sigterm_is_killed_once_its_time_is_up() {
     let dir = scratch_dir();
     let sidecar = fake_sidecar(dir.path(), "trap '' TERM");
@@ -436,7 +425,6 @@ fn a_sidecar_that_ignores_sigterm_is_killed_once_its_time_is_up() {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_sidecar_that_does_not_answer_in_time_is_killed_and_named_so() {
     let dir = scratch_dir();
     let program = dir.path().join("octoflow");
@@ -456,7 +444,6 @@ fn a_sidecar_that_does_not_answer_in_time_is_killed_and_named_so() {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_sidecar_that_refuses_gives_its_reason() {
     let dir = scratch_dir();
     let program = dir.path().join("octoflow");
@@ -467,7 +454,6 @@ fn a_sidecar_that_refuses_gives_its_reason() {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_sidecar_that_prints_something_else_is_named_with_what_it_printed() {
     let dir = scratch_dir();
     let program = dir.path().join("octoflow");
@@ -477,7 +463,6 @@ fn a_sidecar_that_prints_something_else_is_named_with_what_it_printed() {
 }
 
 /// A sidecar stand-in at dir's `octoflow` that writes `bytes` x's and a newline to its standard error, then runs rest.
-#[cfg(unix)]
 fn noisy_sidecar(dir: &Path, bytes: usize, rest: &str) -> PathBuf {
     let program = dir.join("octoflow");
     let noise = format!("head -c {bytes} /dev/zero | tr '\\0' x >&2\necho >&2");
@@ -486,7 +471,6 @@ fn noisy_sidecar(dir: &Path, bytes: usize, rest: &str) -> PathBuf {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_sidecar_that_writes_more_than_a_pipe_holds_to_stderr_before_its_first_line_starts() {
     let dir = scratch_dir();
     let line = "echo '{\"url\": \"http://127.0.0.1:9\", \"token\": \"t\"}'\nexec sleep 60";
@@ -522,7 +506,6 @@ impl std::io::Write for Stuck {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_sidecar_starts_though_the_apps_standard_error_takes_nothing() {
     let dir = scratch_dir();
     let line = "echo '{\"url\": \"http://127.0.0.1:9\", \"token\": \"t\"}'\nexec sleep 60";
@@ -534,7 +517,6 @@ fn a_sidecar_starts_though_the_apps_standard_error_takes_nothing() {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_sidecar_that_does_not_answer_in_time_has_what_it_said_passed_on() {
     let dir = scratch_dir();
     let program = dir.path().join("octoflow");
@@ -549,7 +531,6 @@ fn a_sidecar_that_does_not_answer_in_time_has_what_it_said_passed_on() {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_sidecar_that_writes_more_than_a_pipe_holds_and_refuses_gives_the_end_of_it_as_its_reason() {
     let dir = scratch_dir();
     let refusal = "echo 'octoflow: cannot start in /gone: it is not a directory' >&2\nexit 1";
@@ -670,7 +651,6 @@ fn the_arguments_ask_for_the_cli_and_none_for_the_window() {
 }
 
 #[test]
-#[cfg(unix)]
 fn the_cli_gets_the_arguments_as_they_came() {
     use std::os::unix::ffi::OsStringExt;
     let odd = OsString::from_vec(b"not \xff utf-8".to_vec());
@@ -710,7 +690,6 @@ fn an_appimage_its_runtime_extracted_leaves_its_bundle_too() {
 }
 
 #[test]
-#[cfg(unix)]
 fn the_bundle_is_appdir_and_what_it_resolves_to() {
     let dir = scratch_dir();
     std::fs::create_dir_all(dir.path().join("real/app/usr/lib")).expect("an AppDir");
@@ -827,11 +806,9 @@ fn what_only_the_appimage_sets_is_unset() {
 /// Set for the process `the_process_takes_the_users_shell` starts: that run of the test stands in for the app,
 /// enters a shell and execs into sh, which prints what it got. It changes the environment with another thread alive,
 /// as `ENTERS_CLI`'s says is safe.
-#[cfg(unix)]
 const ENTERS_SHELL: &str = "OCTOFLOW_UI_TEST_ENTERS_SHELL";
 
 #[test]
-#[cfg(unix)]
 fn the_process_takes_the_users_shell() {
     use std::os::unix::process::CommandExt;
     if std::env::var_os(ENTERS_SHELL).is_some() {
@@ -861,11 +838,9 @@ fn the_process_takes_the_users_shell() {
 /// stands in for an app started from its AppImage's mount, and enters the CLI. Entering changes the environment, which
 /// is safe only while no other thread reads it: libtest runs the test on a thread of its own, named after it, and its
 /// main thread meanwhile only waits for the result.
-#[cfg(unix)]
 const ENTERS_CLI: &str = "OCTOFLOW_UI_TEST_ENTERS_CLI";
 
 #[test]
-#[cfg(unix)]
 fn serve_starts_its_runs_by_the_appimage_the_app_was_started_from() {
     let appimage = "/home/u/Octoflow.AppImage";
     if std::env::var_os(ENTERS_CLI).is_some() {
@@ -917,7 +892,6 @@ fn only_the_appimage_file_itself_is_the_runtime() {
 }
 
 #[test]
-#[cfg(unix)]
 fn the_appimage_named_through_a_link_is_the_runtime_too() {
     let dir = scratch_dir();
     let appimage = dir.path().join("x.AppImage");
@@ -1081,7 +1055,7 @@ fn only_the_apps_own_pages_are_in_the_app() {
     assert!(in_app(&url("tauri://localhost/"), "tauri://localhost"));
     assert!(in_app(&url("tauri://localhost/index.html#run"), "tauri://localhost"));
     assert!(in_app(&url("http://localhost:1420/"), "http://localhost:1420"));
-    assert!(in_app(&url("http://tauri.localhost/"), "http://tauri.localhost"));
+    assert!(in_app(&url("http://localhost/"), "http://localhost"));
     assert!(!in_app(&url("https://github.com/o/r/pull/1"), "tauri://localhost"));
     assert!(!in_app(&url("http://localhost:1421/"), "http://localhost:1420"));
     assert!(!in_app(&url("file:///etc/passwd"), "tauri://localhost"));
@@ -1130,8 +1104,7 @@ fn a_development_build_s_pages_are_its_dev_servers() {
 fn a_build_without_a_dev_server_serves_its_pages_by_its_own_protocol() {
     let config = tauri::Config::default();
     assert_eq!(config.build.dev_url, None);
-    let own = if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" };
-    assert_eq!(webview_origin(&config), own);
+    assert_eq!(webview_origin(&config), "tauri://localhost");
 }
 
 #[test]
@@ -1214,7 +1187,6 @@ fn the_window_s_ask_to_open_a_page_outside_is_refused_unless_https() {
 }
 
 #[test]
-#[cfg(unix)]
 fn the_app_stops_its_sidecar_at_its_exit_and_not_before() {
     let dir = scratch_dir();
     let (app, _window) = mock_app();

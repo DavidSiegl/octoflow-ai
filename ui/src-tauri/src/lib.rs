@@ -200,7 +200,6 @@ impl Launch {
     /// some of its program would then die by SIGBUS; the AppImage file starts the same program in a mount of the
     /// run's own. None, for serve's own program, otherwise, and for an `$APPIMAGE` that is empty or not UTF-8, which
     /// serve, whose paths are strings, would refuse along with the whole sidecar.
-    #[cfg(any(test, unix))]
     fn run_program(&self) -> Option<PathBuf> {
         match self {
             Launch::Mounted { appimage, .. } if !appimage.is_empty() && appimage.to_str().is_some() => {
@@ -377,7 +376,6 @@ impl Cli {
     /// interrupted it. Returns never: when the user's directory is gone, prints why on standard error and exits 1. Call
     /// it on the main thread before anything else starts a thread or opens a window: it changes the process's
     /// environment and starts its signal handling.
-    #[cfg(unix)]
     pub fn run(self) -> ! {
         match self.enter(fuse_mount_root) {
             Ok(argv) => octoflow_engine::interrupt::exit(octoflow_engine::cli::main(argv)),
@@ -396,7 +394,6 @@ impl Cli {
     /// telling whether a directory is a FUSE mount's root (`fuse_mount_root`). Prints on standard error what it cannot
     /// do and runs on without. Errors, saying why, when the user's directory cannot be entered (`UserShell::enter`).
     /// Call it before the process starts another thread.
-    #[cfg(unix)]
     fn enter(self, mount_root: impl Fn(&Path) -> bool) -> Result<Vec<OsString>, String> {
         let exe = std::env::current_exe();
         // An app that cannot tell its own program leaves serve to start its runs by its own: say so, as those runs may
@@ -425,7 +422,6 @@ impl Cli {
 /// when the command is serve and runs_by is Some; otherwise argv as it is. A `--run-program` of the user's, in any
 /// form clap takes, comes after it and wins, as the last of a flag given twice does (`args_override_self` in the
 /// engine's `cli/args.rs`).
-#[cfg(any(test, unix))]
 fn with_run_program(argv: Vec<OsString>, runs_by: Option<PathBuf>) -> Vec<OsString> {
     let Some(runs_by) = runs_by.filter(|_| argv.get(1).is_some_and(|command| command == "serve")) else {
         return argv;
@@ -555,7 +551,6 @@ impl Sidecar {
         let Some(mut child) = child.take() else { return };
         let pid = child.id();
         // A sidecar already gone cannot be signalled, nor need it be; any other failure is settled by the kill below.
-        #[cfg(unix)]
         let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), nix::sys::signal::Signal::SIGTERM);
         let asked = Instant::now();
         let why = loop {
@@ -759,7 +754,7 @@ fn webview_origin(config: &tauri::Config) -> String {
             return url.origin().ascii_serialization();
         }
     }
-    if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.to_string()
+    "tauri://localhost".to_string()
 }
 
 /// Whether url is one of the app's own pages, at origin (webview_origin's): scheme, host and port compared by hand,
@@ -830,12 +825,12 @@ fn open_outside<R: tauri::Runtime>(app: tauri::AppHandle<R>, target: Outside) ->
 }
 
 /// Draw window in theme, `light` or `dark`, or in the system's for null: its title bar, which the page's styles cannot
-/// reach, and on macOS and Windows also what the web view takes as the system's (`prefers-color-scheme`), as the
-/// theme is the app's appearance there. On Linux null draws the window in the theme the desktop's settings portal
-/// names at the call (theme_to_draw), as tao would take null there as light. GTK's setting is process-wide, and
-/// WebKitGTK likely takes the web view's `prefers-color-scheme` from it, which no desktop has confirmed yet. When the
-/// portal cannot be read, null leaves the window as it is and says why on standard error. Runs off the main thread,
-/// so a slow portal does not stall the window. Errors, as a line for the window to show: the window refused the theme.
+/// reach, and on macOS also what the web view takes as the system's (`prefers-color-scheme`), as the theme is the app's
+/// appearance there. On Linux null draws the window in the theme the desktop's settings portal names at the call
+/// (theme_to_draw), as tao would take null there as light. GTK's setting is process-wide, and WebKitGTK likely takes
+/// the web view's `prefers-color-scheme` from it, which no desktop has confirmed yet. When the portal cannot be read,
+/// null leaves the window as it is and says why on standard error. Runs off the main thread, so a slow portal does not
+/// stall the window. Errors, as a line for the window to show: the window refused the theme.
 #[tauri::command(async)]
 fn draw_theme<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, theme: Option<tauri::Theme>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
