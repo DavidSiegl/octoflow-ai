@@ -200,7 +200,6 @@ impl Launch {
     /// some of its program would then die by SIGBUS; the AppImage file starts the same program in a mount of the
     /// run's own. None, for serve's own program, otherwise, and for an `$APPIMAGE` that is empty or not UTF-8, which
     /// serve, whose paths are strings, would refuse along with the whole sidecar.
-    #[cfg(any(test, unix))]
     fn run_program(&self) -> Option<PathBuf> {
         match self {
             Launch::Mounted { appimage, .. } if !appimage.is_empty() && appimage.to_str().is_some() => {
@@ -423,7 +422,6 @@ impl Cli {
 /// when the command is serve and runs_by is Some; otherwise argv as it is. A `--run-program` of the user's, in any
 /// form clap takes, comes after it and wins, as the last of a flag given twice does (`args_override_self` in the
 /// engine's `cli/args.rs`).
-#[cfg(any(test, unix))]
 fn with_run_program(argv: Vec<OsString>, runs_by: Option<PathBuf>) -> Vec<OsString> {
     let Some(runs_by) = runs_by.filter(|_| argv.get(1).is_some_and(|command| command == "serve")) else {
         return argv;

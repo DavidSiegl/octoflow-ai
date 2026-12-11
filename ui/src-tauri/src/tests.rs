@@ -1055,6 +1055,7 @@ fn only_the_apps_own_pages_are_in_the_app() {
     assert!(in_app(&url("tauri://localhost/"), "tauri://localhost"));
     assert!(in_app(&url("tauri://localhost/index.html#run"), "tauri://localhost"));
     assert!(in_app(&url("http://localhost:1420/"), "http://localhost:1420"));
+    assert!(in_app(&url("http://localhost/"), "http://localhost"));
     assert!(!in_app(&url("https://github.com/o/r/pull/1"), "tauri://localhost"));
     assert!(!in_app(&url("http://localhost:1421/"), "http://localhost:1420"));
     assert!(!in_app(&url("file:///etc/passwd"), "tauri://localhost"));
