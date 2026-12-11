@@ -196,12 +196,13 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 /// - /file?run=ID&name=NAME: {"run", "name", "text"}; 403 for a name outside the run directory or state.json, 404
 ///   for no such file.
 /// - /agent?run=ID&role=ROLE[&lines=N]: {"run", "role", "text"}, the last N lines (AGENT_LINES: 200 by default, at
-///   most 2000) of what the run's agent of the role shows (ProjectRuns::agent_text); 404 for no such run or agent, or
-///   one that has exited.
+///   most 2000) of what the run's agent of the role shows (ProjectRuns::agent_text), "" for one that may still be
+///   starting; 404 for no such run or agent, or one that has exited.
 /// - POST /agent/input?run=ID&role=ROLE: types into that agent the JSON body's {"text": "..."}, submitted as a prompt,
 ///   or {"keys": ["esc", ...]}, pressed in order, and answers {"run", "role"}, without waiting for the agent to take
 ///   it; 400 for a body of another shape, 413 for one over MAX_BODY_BYTES, both before the project is reached, 404 as
-///   /agent's, and 502 for a text or key herdr cannot be given (AgentConsole::submit and send_keys say which).
+///   /agent's, 409 for one that may still be starting, and 502 for a text or key herdr cannot be given
+///   (AgentConsole::submit and send_keys say which).
 /// - /agent/events?run=ID&role=ROLE[&after=N]: for a run over ACP, {"run", "role", "session_start", "events",
 ///   "answerable"}, the current session of its agent of the role from its journal (ProjectRuns::conversation): its
 ///   events after the one numbered N (0 by default), and the seq its session started at; a client that sees
