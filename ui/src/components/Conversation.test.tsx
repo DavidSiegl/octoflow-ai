@@ -388,7 +388,7 @@ describe("the conversation of an agent over ACP", () => {
     expect(agentEvents).toHaveBeenCalledTimes(3);
   });
 
-  it("stops reading at a 404, shows what it last had, and reads again once the run's record changes", async () => {
+  it("stops reading at a 404, shows what it last had, and reads again at the run's next record, a heartbeat's too", async () => {
     vi.useFakeTimers();
     const agentEvents = vi
       .fn()
@@ -408,8 +408,9 @@ describe("the conversation of an agent over ACP", () => {
     expect(within(list).getByText("Which limit?")).toBeInTheDocument();
     expect(screen.getByText("no journal of the spec agent")).toBeInTheDocument();
 
-    // The engine started the agent again: the run's record changed.
-    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD, round: 2 }} role="spec" visible />);
+    // The engine started the agent again under its old name: its save changes nothing the run record carries but its
+    // heartbeat.
+    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD, heartbeat_age: 0 }} role="spec" visible />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -417,7 +418,7 @@ describe("the conversation of an agent over ACP", () => {
     expect(screen.queryByText("no journal of the spec agent")).not.toBeInTheDocument();
   });
 
-  it("does not read again a 409 or other lasting 4xx until the run's record changes", async () => {
+  it("does not read again a 409 or other lasting 4xx until the run's next record, a heartbeat's too", async () => {
     vi.useFakeTimers();
     const agentEvents = vi
       .fn()
@@ -432,7 +433,7 @@ describe("the conversation of an agent over ACP", () => {
     expect(agentEvents).toHaveBeenCalledTimes(2);
     expect(screen.getByText("the spec agent's journal is of another version")).toBeInTheDocument();
 
-    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD, round: 2 }} role="spec" visible />);
+    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD, heartbeat_age: 0 }} role="spec" visible />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });

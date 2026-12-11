@@ -87,13 +87,17 @@ export function useNow(intervalMs = 1000): number {
  * heartbeat alone changes, and then that earlier one, the same object. An effect on it runs again when the run
  * changes, not at each save of its state.json that changed nothing else. A heartbeat alone changes HEARTBEAT_FIELDS,
  * as the engine's RunRecord::settled (engine/src/cli/listing.rs) has it; so those fields of the record returned can be
- * older than record's, and what shows them takes record's. */
-export function useSettledRecord(record: RunRecord): RunRecord {
+ * older than record's, and what shows them takes record's.
+ *
+ * rearm is true while the effect has stopped and only a new record would start it again: then each new record object
+ * is returned as itself, a heartbeat's too, since a heartbeat-only record is also what an agent the engine starts again
+ * in its old pane, under its old name, sends. Its turning true or false returns nothing new on its own. */
+export function useSettledRecord(record: RunRecord, rearm: boolean): RunRecord {
   // The record last passed in, and what was returned for it; compared only when a new record object arrives, not at
   // each render. Kept from this render on (React's "storing information from previous renders").
   const [seen, setSeen] = useState({ record, settled: record });
   if (record !== seen.record) {
-    const settled = sameButHeartbeat(record, seen.settled) ? seen.settled : record;
+    const settled = !rearm && sameButHeartbeat(record, seen.settled) ? seen.settled : record;
     setSeen({ record, settled });
     return settled;
   }

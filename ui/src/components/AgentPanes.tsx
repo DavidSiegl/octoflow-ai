@@ -158,12 +158,13 @@ function AgentPane({ api, project, record, agent, visible }: { api: Api; project
  * readAgain clears the problem and reads again at once while nextRead offered that after the last read and no read has
  * started since, and is null otherwise; exited is true while the last read answered 404. refresh reads again at once. */
 function useAgentText(api: Api, project: Project, record: RunRecord, role: string, visible: boolean) {
-  const settled = useSettledRecord(record);
   const [text, setText] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [exited, setExited] = useState(false);
-  // True while nextRead offered the user to read again after the last read, and no read has started since.
-  const [offered, setOffered] = useState(false);
+  // What nextRead said after the last read, null while a read is under way that it has not yet said it of, and before
+  // the first. "stop" and "offer" mean nothing reads on: a new record of the run, even a heartbeat's, starts a read.
+  const [after, setAfter] = useState<"poll" | "offer" | "stop" | null>(null);
+  const settled = useSettledRecord(record, after === "stop" || after === "offer");
   const [reads, setReads] = useState(0);
   useEffect(() => {
     if (!visible) {
@@ -178,8 +179,9 @@ function useAgentText(api: Api, project: Project, record: RunRecord, role: strin
             setText(next);
             setProblem(null);
             setExited(false);
-            setOffered(false);
-            if (nextRead(settled, null) === "poll") {
+            const then = nextRead(settled, null);
+            setAfter(then);
+            if (then === "poll") {
               timer = setTimeout(read, AGENT_POLL_MS);
             }
           }
@@ -189,7 +191,7 @@ function useAgentText(api: Api, project: Project, record: RunRecord, role: strin
             setProblem(error.message);
             setExited(error instanceof HttpError && error.status === 404);
             const then = nextRead(settled, error);
-            setOffered(then === "offer");
+            setAfter(then);
             if (then === "poll") {
               timer = setTimeout(read, AGENT_POLL_MS);
             }
@@ -201,8 +203,8 @@ function useAgentText(api: Api, project: Project, record: RunRecord, role: strin
     return () => {
       current = false;
       clearTimeout(timer);
-      // The offer was for the read this effect made; the next effect reads at once.
-      setOffered(false);
+      // What nextRead said was of the read this effect made; the next effect reads at once.
+      setAfter(null);
     };
   }, [api, project, settled, role, reads, visible]);
   const refresh = () => setReads((n) => n + 1);
@@ -210,5 +212,5 @@ function useAgentText(api: Api, project: Project, record: RunRecord, role: strin
     setProblem(null);
     refresh();
   };
-  return { text, problem, readAgain: offered ? readAgain : null, exited, refresh };
+  return { text, problem, readAgain: after === "offer" ? readAgain : null, exited, refresh };
 }

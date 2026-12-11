@@ -246,6 +246,35 @@ describe("the herdr pane of an agent that has exited", () => {
     expect(screen.getByLabelText("what the build agent shows")).toHaveTextContent("again");
     expect(screen.getByRole("button", { name: "press esc" })).toBeEnabled();
   });
+
+  it("reads again at a record that differs only by its heartbeat, as when the engine starts the agent again in its old pane", async () => {
+    vi.useFakeTimers();
+    const agentText = vi.fn().mockRejectedValueOnce(new HttpError(404, "the build agent has exited")).mockResolvedValue("again");
+    const api = { agentText } as unknown as Api;
+    const record = {
+      id: "20261122-120000-c0ffee",
+      role: "build",
+      backend: "herdr",
+      health: "running",
+      health_reason: "beat 30s ago",
+      heartbeat_age: 30,
+      agents: [{ role: "build", name: "build-1", kind: "claude" }],
+    } as unknown as RunRecord;
+    const { rerender } = render(<Panes api={api} project={PROJECT} record={record} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * AGENT_POLL_MS);
+    });
+    expect(agentText).toHaveBeenCalledTimes(1);
+
+    // The restart saves state.json, which changes nothing the run record carries but its heartbeat.
+    rerender(<Panes api={api} project={PROJECT} record={{ ...record, health_reason: "beat 0s ago", heartbeat_age: 0 }} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentText).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText("what the build agent shows")).toHaveTextContent("again");
+    expect(screen.getByRole("button", { name: "press esc" })).toBeEnabled();
+  });
 });
 
 describe("the herdr pane of an agent of a run nothing drives", () => {
