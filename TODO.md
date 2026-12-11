@@ -347,11 +347,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `nextRead`'s doc (`ui/src/runs.ts`) says they read over "whenever the run's record changes", which now also fires
   on a heartbeat alone. What would close it: those effects depending on the fields of the record they read, not the
   record object.
-- **A finished run saved again late keeps its earlier age in the runs overview.** serve sends a finished run's record
-  only when it changes, not at the late save of `RunOwner::save_released` or `Workflow::save_after_files`, so
-  `RunRow`'s age (`ui/src/components/RunsOverview.tsx`) is off by the seconds between the two saves. Raised by review
-  423 (F3); ticket gui-review-2/08 asked for the resend of running runs only. What would close it: send a finished
-  run's record at a save too, re-recording `app_event_stream` if its batches change.
 
 - **unexpected-paths reads only the contract step's file.** `unexpected_paths` judges each path the change touches
   against `RunChange.spec`, the contract step's file, so a workflow whose contract is in business terms, such as
