@@ -126,14 +126,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `Failure` mounts afresh with `role="alert"` and a screen reader says the refusal again though nothing new failed
   (A's answer fails, Later, B opens the dialog and is answered, the dialog falls back to A). What would close it:
   decide whether re-announcing is wanted; if not, drop a failed answer when the dialog moves off its ask.
-- **The desktop shell still carries code for a Windows build that is not meant to exist.** The app is built for
-  Linux and macOS only (the user's ruling, 2026-12-03; `ui/src-tauri/src/lib.rs`'s crate doc), and todo/146 dropped
-  `main.rs`'s `windows_subsystem` line, but every other Windows or `cfg(unix)` conditional in `ui/src-tauri` stays,
-  among them `webview_origin`'s `cfg!(windows)` branch (`ui/src-tauri/src/lib.rs`), the `cfg(unix)` gates on the CLI
-  (`main.rs`, `Cli`, `Launch::run_program`), on the shell's tests (`ui/src-tauri/src/tests.rs`) and on `nix`
-  (`ui/src-tauri/Cargo.toml`), the `[lib]` comment there that names Windows as the reason for the `_lib` suffix, and
-  the `icons/icon.ico` bundle icon (`ui/src-tauri/tauri.conf.json`). What would close it: dropping the branch, the
-  gates and the icon, and rewording the comment, once someone decides the shell may stop compiling for Windows at all.
+- **The window's CSP may still allow Windows's IPC origin.** `ui/src-tauri/tauri.conf.json`'s `connect-src` lists
+  `http://ipc.localhost` beside `ipc:`; Tauri's docs give the former as the IPC origin on Windows and Android, which
+  the app is not built for (`ui/src-tauri/src/lib.rs`'s crate doc). Raised by todo/169, which dropped the shell's other
+  Windows code and left the CSP outside its scope. What would close it: confirm that the Linux and macOS builds reach
+  the IPC only by `ipc:`, then drop `http://ipc.localhost`, checking the AppImage's window still talks to the shell.
 - **A message typed to an agent is not guarded when the app closes.** Decided against (the user's ruling,
   2026-12-02, GitHub #807, `.scratch/gui-review-2/issues/19`): registering it with `useUnsaved` (`ui/src/unsaved.ts`)
   as RunForm's task and WorkflowEditor's changes are, so that CloseGuard asks before dropping it. Neither
@@ -305,7 +302,7 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `FakePyPI` and `FakeCratesIo` play the servers and every line of `PyPI` and `CratesIo` runs in those tests. The user
   kept the `Http` seam (2026-10-28, cross-review 93, F1).
 - **No build runs the Rust doctests.** cargo-nextest does not run doctests, and since the Test stage's `cargo llvm-cov
-  nextest` replaced the UI stage's `cargo test`, nothing does: `octoflow_ui_lib` is an `rlib` among its crate types
+  nextest` replaced the UI stage's `cargo test`, nothing does: `octoflow_ui` is an `rlib` among its crate types
   (`ui/src-tauri/Cargo.toml`), so `cargo test` ran them. The crate has no doc example today. Raised by cross-review 72
   (F3, 2026-10-27): "a doc example added later that fails to compile or asserts wrongly passes CI unnoticed".
   Decided against for now: a `cargo test --doc` beside it, which builds the dependencies a third time, uninstrumented,
