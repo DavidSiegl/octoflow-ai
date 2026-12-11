@@ -33,4 +33,19 @@ Format Rust with `cargo fmt --all` (its settings: `rustfmt.toml`) after each cha
 `ci/rustfmt.sh`, a `[[test]]` of `gate.toml` and a step of Jenkins's Test stage, fails a change it would reformat.
 Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone so `git blame` skips the reformat.
 
+## Quality gate
+
+The quality gate is what Jenkins runs on every pull request: the Test and UI stages' suites (`ci/rust-tests.sh`,
+`ci/rustfmt.sh`, the UI's typecheck, lint and tests) and the Gate stage's octoflow-gate over the change since the merge
+base (`docs/quality-gate.md`). Don't run it locally, before pushing or at any other time, nor the whole suites it runs,
+nor ask that of a ticket's acceptance: Jenkins's verdict is the one that counts. Push the branch once it is whole, then
+read the report on the pull request and push the fixes. The report is the `quality.md` archived with the build that
+`continuous-integration/jenkins/pr-head` links to, beside its JUnit results; when the gate could not judge and wrote
+none, the build's log says why. A pull request merges once that status is green (`.github/workflows/automerge.yml`), so
+open one only for work that is whole.
+
+Two things may still run locally: a test you are writing or fixing, on its own (a `cargo nextest run` or `vitest run`
+filtered to it), and `cargo fmt --all` as Formatting above says. `octoflow run --quality-gate local`, a feature of the
+engine, is not this rule's concern.
+
 @docs/agents/README.md
