@@ -1164,10 +1164,45 @@ fn the_window_may_open_the_dialog_plugin_s_open_dialog_and_no_other() {
 fn the_window_may_draw_itself_in_each_theme_its_page_names() {
     let (_app, window) = mock_app();
     // As ui/src/theme.ts names them; the mock window keeps no theme, so what is checked is that the command is known,
-    // allowed and takes each name.
+    // allowed and takes each name. On Linux null reads the desktop's settings portal, and succeeds whether or not the
+    // test's session has one.
     for theme in [serde_json::json!("light"), serde_json::json!("dark"), serde_json::Value::Null] {
         assert_eq!(invoke(&window, "draw_theme", serde_json::json!({ "theme": theme })), Ok(serde_json::Value::Null));
     }
+}
+
+#[test]
+fn the_system_s_theme_is_dark_only_when_the_portal_prefers_dark() {
+    // The settings portal's color-scheme: 0 no preference, 1 prefer dark, 2 prefer light.
+    assert_eq!(theme_to_draw(None, || Ok(1)), Ok(tauri::Theme::Dark));
+    assert_eq!(theme_to_draw(None, || Ok(2)), Ok(tauri::Theme::Light));
+    assert_eq!(theme_to_draw(None, || Ok(0)), Ok(tauri::Theme::Light));
+}
+
+#[test]
+fn a_fixed_theme_is_drawn_without_asking_the_portal() {
+    for theme in [tauri::Theme::Light, tauri::Theme::Dark] {
+        assert_eq!(theme_to_draw(Some(theme), || panic!("the portal is asked for a fixed theme")), Ok(theme));
+    }
+}
+
+#[test]
+fn the_system_s_theme_is_not_guessed_when_the_portal_cannot_be_read() {
+    let unread = "the settings portal did not give its color-scheme: no portal".to_string();
+    assert_eq!(theme_to_draw(None, || Err(unread.clone())), Err(unread));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_portal_s_color_scheme_is_read_however_many_variants_wrap_it() {
+    use gtk::glib::{ToVariant, Variant};
+    // Read's answer, `(v)` holding a `v` holding the number; ReadOne's, `(v)` holding the number.
+    let read = Variant::tuple_from_iter([Variant::from_variant(&Variant::from_variant(&1u32.to_variant()))]);
+    let read_one = Variant::tuple_from_iter([Variant::from_variant(&2u32.to_variant())]);
+    assert_eq!(color_scheme_of(&read), Ok(1));
+    assert_eq!(color_scheme_of(&read_one), Ok(2));
+    let text = Variant::tuple_from_iter([Variant::from_variant(&"dark".to_variant())]);
+    assert_eq!(color_scheme_of(&text), Err("the settings portal's color-scheme is 'dark', not a number".to_string()));
 }
 
 #[test]

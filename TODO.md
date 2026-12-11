@@ -61,16 +61,15 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   records that now". The engine kills the agent once that wait is up, so no wait in the test can help. No sighting
   yet. What would close it: a sighting that shows the fake agent's reply to a cancel is what is slow, and then a
   cheaper reply to it (no `cat`, no sed per message), or accepting it as todo/152 accepted the e2e waits.
-- **On Linux the window stays in a fixed theme after Settings turns back to the system's.** todo/129: the shell's
-  `draw_theme` (`ui/src-tauri/src/lib.rs`) does nothing for the system's on Linux, as tao takes no theme there as
-  light rather than the system's (`set_gtk_application_prefer_dark_theme(theme == Some(Dark))`), so a title bar
-  returned to "Follow the system" keeps the last fixed theme until the next start, where the window begins in the
-  system's. The GTK setting is process-wide, and WebKitGTK likely takes `prefers-color-scheme` from it, so the page's
-  System styling may keep it too (unverified: the by-hand Linux check shows it). tao's portal listener also puts the
-  system's back on the title bar when the system's scheme changes, over a fixed theme, until the next pick; and with a
-  dark-named GTK theme (`gtk-theme-name=Adwaita-dark`) "Always light" leaves the title bar dark, as prefer-dark false
-  does not switch the theme's name. What would close it: `draw_theme` reading the system's scheme (the portal's
-  color-scheme) and setting it, rather than nothing.
+- **On Linux the window's title bar can leave the theme Settings picked.** todo/129, todo/160: tao's portal listener
+  puts the system's scheme on the title bar when it changes, over "Always light" or "Always dark", until the next
+  pick; and with a dark-named GTK theme (`gtk-theme-name=Adwaita-dark`) "Always light" leaves the title bar dark, as
+  `gtk-application-prefer-dark-theme` false, all `draw_theme` (`ui/src-tauri/src/lib.rs`) sets, does not switch the
+  theme's name. Where the settings portal cannot be read (none installed, no `org.freedesktop.appearance` key, no
+  session bus), "Follow the system" still leaves the window in the last fixed theme until the next start (review 491,
+  F5). What would close it: `draw_theme` setting the theme's name with the scheme it reads, rather than only
+  prefer-dark, and reading the scheme from gsettings (`org.gnome.desktop.interface color-scheme`) where no portal
+  answers; tao's listener is upstream's to stop overriding a fixed theme.
 - **serve's forget sweep runs a `finally` on the Interrupt serve stops by.** Review 469 (raised, not recorded): POST
   /forget's sweep (`engine/src/serve/runs.rs`, `interrupt: stopping`) reaches `Interrupt::finally` in
   `engine/src/cli/forget.rs`, while serve's `dispatch` (`engine/src/serve.rs`) relies on nothing under serve catching
