@@ -486,9 +486,11 @@ export class Api {
     return (body as { error?: string } | undefined)?.error ?? `HTTP ${status}`;
   }
 
-  /** The text of a run's file; rejects with the server's error message for a missing file or a failed read. */
-  async fileText(project: Project, run: string, name: string): Promise<string> {
-    return this.text(this.url("/file", project, { run, name }));
+  /** The text of a run's file: all of it, or with lines (serve's `/file` doc gives its bounds) only its last lines lines; rejects with the server's
+   * error message for a missing file or a failed read. */
+  async fileText(project: Project, run: string, name: string, lines?: number): Promise<string> {
+    const query: Record<string, string> = lines === undefined ? { run, name } : { run, name, lines: String(lines) };
+    return this.text(this.url("/file", project, query));
   }
 
   /** The last lines of what the run's agent of role shows; rejects with the server's error message, with status 404

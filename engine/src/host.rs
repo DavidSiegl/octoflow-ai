@@ -74,11 +74,12 @@ exec git -C "$c" "$@""#;
 /// says it.
 pub const ORIGIN_SILENT: &str = "origin did not answer within";
 
-/// sh printing the file at path, a shell parameter such as `$1`. A cat that fails on a file no longer there, removed
-/// since the script tested it, exits MISSING_FILE_STATUS, as a file never there does; one that fails on a file still
-/// there exits 1.
-fn cat_unless_gone(path: &str) -> String {
-    format!("cat -- \"{path}\" || {{ [ -f \"{path}\" ] && exit 1; exit {MISSING_FILE_STATUS}; }}")
+/// sh printing the file at path, a shell parameter such as `$1`: whole for lines None, else only its last lines
+/// lines, as `tail -n` counts them. A print that fails on a file no longer there, removed since the script tested it, exits
+/// MISSING_FILE_STATUS, as a file never there does; one that fails on a file still there exits 1.
+fn print_unless_gone(path: &str, lines: Option<u32>) -> String {
+    let print = lines.map_or_else(|| "cat".to_string(), |n| format!("tail -n {n}"));
+    format!("{print} -- \"{path}\" || {{ [ -f \"{path}\" ] && exit 1; exit {MISSING_FILE_STATUS}; }}")
 }
 
 /// What one command printed, and how it ended, as [`Host::exec`] gives it: its output as the bytes it wrote.
@@ -385,7 +386,7 @@ pub trait Host {
 
     /// The file's contents, or None when it does not exist yet. Errors: it cannot be read, or is not UTF-8.
     fn read(&self, path: &str) -> Result<Option<String>, OrchestratorError> {
-        let script = format!("[ -f \"$1\" ] || exit {MISSING_FILE_STATUS}; {}", cat_unless_gone("$1"));
+        let script = format!("[ -f \"$1\" ] || exit {MISSING_FILE_STATUS}; {}", print_unless_gone("$1", None));
         let proc = self.run(&["sh", "-c", &script, "_", path], None, DEFAULT_TIMEOUT)?;
         match proc.status {
             MISSING_FILE_STATUS => Ok(None),
@@ -1273,7 +1274,7 @@ pub trait Host {
         let script = format!(
             "cd -- \"$HOME\" || exit 1; for f in $1; do [ -f \"$f\" ] || continue; {}; exit 0; done; \
              exit {MISSING_FILE_STATUS}",
-            cat_unless_gone("$f")
+            print_unless_gone("$f", None)
         );
         let glob = pattern.replace("{session}", session);
         let proc = self.run_verbatim(&["sh", "-c", &script, "_", &glob], None, DEFAULT_TIMEOUT)?;
@@ -1328,10 +1329,12 @@ pub trait Host {
     }
 
     /// The bytes of the file name, a plain name, in run_dir, if it stays inside the run directory as run_files_inside
-    /// lists only those that do: Outside, having read nothing, for a file that leads out or a run_dir that does;
-    /// Missing for a file not there, or removed before it is read. Errors: the file cannot be read.
-    fn read_inside(&self, run_dir: &str, name: &str) -> Result<RunFileText, OrchestratorError> {
-        saved_runs::read_inside(self, run_dir, name)
+    /// lists only those that do: all of them for lines None, else only those of its last lines lines, a line being what
+    /// ends at a "\n" or the file's end (`tail -n`), cut on this host so that no more crosses SSH. Outside, having read
+    /// nothing, for a file that leads out or a run_dir that does; Missing for a file not there, or removed before it
+    /// is read. Errors: the file cannot be read.
+    fn read_inside(&self, run_dir: &str, name: &str, lines: Option<u32>) -> Result<RunFileText, OrchestratorError> {
+        saved_runs::read_inside(self, run_dir, name, lines)
     }
 }
 

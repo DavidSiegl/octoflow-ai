@@ -120,16 +120,23 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   NeedsYouDialog's `drafts` (`ui/src/components/NeedsYouDialog.tsx`), kept across Later while the ask stands, nor a
   run's Conversation message box (`message` in `ui/src/components/Conversation.tsx`) is guarded: closing the window
   drops the text without asking, on purpose.
-- **A growing log on show is read whole every few seconds.** gui-review-2 ticket 09: serve's `/file`
-  (`engine/src/serve.rs`, `ProjectRead::File`) answers the whole file, so `RunFileView` (`ui/src/components/RunFileView.tsx`)
-  reads run.log or an agent's `.acp.log` of several MB whole, at most once per `ORCHESTRATOR_FILE_REFETCH_MS`, while it
-  grows. What would close it: a `lines` (or byte offset) query on `/file`, as `/agent` has, and the view asking only
-  for the tail of an orchestrator's file.
 - **A file whose read failed is not read again when it is shown again.** gui-review-2 ticket 09: `RunFileView`
   (`ui/src/components/RunFileView.tsx`) reads a version of a file once (its `fetched` ref keeps the file and version
   last read), so a read that failed (a 5xx, a dropped connection) keeps its error on show, through hiding and showing
   the view, until the file's mtime or size changes or another file is chosen and this one again. What would close
   it: forget the version of a failed read, so that showing the view again reads it anew.
+- **A reader scrolled up in a growing log sees its text move once the log passes 2000 lines.** Review 506 (F1),
+  declined for todo/170 by the lead's ruling: "once a growing log is past 2000 lines, the text under a reader scrolled
+  up in it moves on every refetch". `RunFileView` (`ui/src/components/RunFileView.tsx`) replaces an orchestrator's
+  file with its last `ORCHESTRATOR_FILE_LINES` on each read, so each refetch drops from the top as many lines as were
+  added at the bottom; the `<pre>`'s text is replaced whole and the page, not the `<pre>`, scrolls, so the browser's
+  scroll anchoring cannot hold the place. What would close it: hold the reader's distance from the bottom across a
+  replacement, or do not replace the text while the view is scrolled away from the end.
+- **A growing log of long lines still crosses SSH and reaches the app nearly whole.** Review 506 (F2): "`tail -n`
+  bounds lines, not bytes, so a log of long lines still crosses SSH and reaches the app nearly whole": in an
+  `.acp.log` or `.events.jsonl` with lines of several KB of JSON, 1500 lines can come to 8 MB, and `RunFileView`'s
+  read of its last `ORCHESTRATOR_FILE_LINES` (`/file?lines=`, todo/170) prints all of it every 5 s, as before. What
+  would close it: a cap on bytes beside the one on lines, in `print_unless_gone` (`engine/src/host.rs`).
 - **A herdr agent pane shown again offers its input until its first read lands.** Review 500 (raised, outside its
   diff): "`ui/src/components/AgentPanes.tsx:163` useAgentText keeps `exited` across hiding, so a herdr pane shown
   again offers its input and keys until the first read lands — the same window [todo/173] closes for ACP." What would

@@ -82,8 +82,18 @@ pub(crate) fn read_inside(
     host: &(impl Host + ?Sized),
     run_dir: &str,
     name: &str,
+    lines: Option<u32>,
 ) -> Result<RunFileText, OrchestratorError> {
-    Ok(host
-        .read(&format!("{run_dir}/{name}"))?
-        .map_or(RunFileText::Missing, |text| RunFileText::Text(text.into_bytes())))
+    let text = host.read(&format!("{run_dir}/{name}"))?;
+    Ok(text.map_or(RunFileText::Missing, |text| {
+        RunFileText::Text(lines.map_or(text.as_str(), |n| tail_of(&text, n)).as_bytes().to_vec())
+    }))
+}
+
+/// The end of text holding its last n lines, as `tail -n` prints it: a line ends at a "\n", or at the end of a text
+/// that does not end in one.
+fn tail_of(text: &str, n: u32) -> &str {
+    let Some(skipped) = (n as usize).checked_sub(1) else { return "" };
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    body.rmatch_indices('\n').nth(skipped).map_or(text, |(i, _)| &text[i + 1..])
 }

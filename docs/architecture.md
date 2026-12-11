@@ -284,7 +284,7 @@ started, as the human would start one from a terminal.
   |---|---|
   | `/runs` | `{"version": 1, "runs": [...]}`, `list --json`'s document (`run_record` of each of `Host::run_states_inside`, Security below) |
   | `/files?run=ID` | `{"run", "files"}`: the files in the run's directory that stay inside it (`Host::run_files_inside`, Security below), oldest first, each `{"name", "mtime", "size"}`, size in bytes |
-  | `/file?run=ID&name=NAME` | `{"run", "name", "text"}` for one of them, read through `Host::read_inside` |
+  | `/file?run=ID&name=NAME` | `{"run", "name", "text"}` for one of them, read through `Host::read_inside`: whole, or its last lines only with `&lines=N`, cut on the project's host |
   | `/agent?run=ID&role=ROLE` | for a run in herdr, `{"run", "role", "text"}`: the last lines (`&lines=N`, 200 by default) of what the run's agent of the role shows, through `herdr agent read` |
   | `POST /agent/input?run=ID&role=ROLE` | for a run in herdr, types the JSON body's `{"text"}` into that agent as a prompt (`herdr agent prompt`), or presses its `{"keys"}` (`herdr agent send-keys`) |
   | `/agent/events?run=ID&role=ROLE&after=N` | for a run over ACP, `{"run", "role", "session_start", "events", "answerable"}`: the current session of the role's journal (`acp::replay`) after event `N`, and whether the run listens on its socket |

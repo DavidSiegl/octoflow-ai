@@ -50,8 +50,11 @@ pub const SERVE_POLL: Duration = Duration::from_secs(1);
 /// (RunWatch::poll).
 pub const FINISHED_RUN_WRITES: Duration = Duration::from_secs(60);
 
-/// The lines of an agent's terminal /agent gives without ?lines=, and the most it gives with one.
-pub const AGENT_LINES: (u32, u32) = (200, 2000);
+/// The lines of an agent's terminal /agent gives without ?lines=.
+pub const AGENT_LINES: u32 = 200;
+
+/// The most lines /agent and /file give with ?lines=.
+pub const MOST_LINES: u32 = 2000;
 
 /// The most bytes of a POST's body serve reads; a longer one gets 413.
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -193,11 +196,12 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 ///
 /// - /runs: {"version", "runs"}, as `list --json` prints it.
 /// - /files?run=ID: {"run", "files"}, the run's files as ProjectRuns::files lists them.
-/// - /file?run=ID&name=NAME: {"run", "name", "text"}; 403 for a name outside the run directory or state.json, 404
-///   for no such file.
-/// - /agent?run=ID&role=ROLE[&lines=N]: {"run", "role", "text"}, the last N lines (AGENT_LINES: 200 by default, at
-///   most 2000) of what the run's agent of the role shows (ProjectRuns::agent_text); 404 for no such run or agent, or
-///   one that has exited.
+/// - /file?run=ID&name=NAME[&lines=N]: {"run", "name", "text"}, the whole file, or with lines only its last N lines (at
+///   most MOST_LINES), as ProjectRuns::read cuts them; 400 for a lines as for /agent, 403 for a name outside the run
+///   directory or state.json, 404 for no such file.
+/// - /agent?run=ID&role=ROLE[&lines=N]: {"run", "role", "text"}, the last N lines (AGENT_LINES by default, at most
+///   MOST_LINES) of what the run's agent of the role shows (ProjectRuns::agent_text); 400 for a lines that is not a
+///   whole number from 1 to MOST_LINES, 404 for no such run or agent, or one that has exited.
 /// - POST /agent/input?run=ID&role=ROLE: types into that agent the JSON body's {"text": "..."}, submitted as a prompt,
 ///   or {"keys": ["esc", ...]}, pressed in order, and answers {"run", "role"}, without waiting for the agent to take
 ///   it; 400 for a body of another shape, 413 for one over MAX_BODY_BYTES, both before the project is reached, 404 as
@@ -777,7 +781,11 @@ impl Endpoints {
                 Ok((200, object([("run", Value::from(run)), ("files", files)])))
             }),
             ProjectRead::File => self.reading(query, &["cwd", "run", "name"], |project| {
-                Ok(match project.read(run, name)? {
+                let lines = match lines_asked(query.get("lines")) {
+                    Ok(lines) => lines,
+                    Err(answer) => return Ok(answer),
+                };
+                Ok(match project.read(run, name, lines)? {
                     Some(text) => (
                         200,
                         object([("run", Value::from(run)), ("name", Value::from(name)), ("text", Value::from(text))]),
@@ -786,8 +794,8 @@ impl Endpoints {
                 })
             }),
             ProjectRead::Agent => self.reading(query, &["cwd", "run", "role"], |project| {
-                let lines = match agent_lines(query.get("lines")) {
-                    Ok(lines) => lines,
+                let lines = match lines_asked(query.get("lines")) {
+                    Ok(lines) => lines.unwrap_or(AGENT_LINES),
                     Err(answer) => return Ok(answer),
                 };
                 let text = project.agent_text(run, role, lines)?;
@@ -1045,16 +1053,16 @@ impl Endpoints {
     }
 }
 
-/// The lines /agent gives for its ?lines=, given: AGENT_LINES's default without one. Errors: 400 for one that is not
-/// a whole number from 1 to AGENT_LINES's most.
-fn agent_lines(given: Option<&String>) -> Result<u32, Answer> {
-    let (default, most) = AGENT_LINES;
-    let Some(given) = given else { return Ok(default) };
+/// The last lines /agent or /file is asked for by its ?lines=, given; None without one. Errors: 400 for one that is not
+/// a whole number from 1 to MOST_LINES.
+fn lines_asked(given: Option<&String>) -> Result<Option<u32>, Answer> {
+    let Some(given) = given else { return Ok(None) };
     given
         .parse::<u32>()
         .ok()
-        .filter(|n| (1..=most).contains(n))
-        .ok_or_else(|| (400, error(&format!("lines must be a whole number from 1 to {most}"))))
+        .filter(|n| (1..=MOST_LINES).contains(n))
+        .map(Some)
+        .ok_or_else(|| (400, error(&format!("lines must be a whole number from 1 to {MOST_LINES}"))))
 }
 
 /// The run socket's command (crate::acp::ask) for a POST of route, Route::AgentAnswer or Route::AgentMessage, to the

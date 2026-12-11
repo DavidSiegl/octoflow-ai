@@ -996,7 +996,7 @@ fn what_leads_out_of_a_run_directory_is_neither_listed_nor_read_over_ssh() {
     assert_eq!(names("alias"), ["a.md", "chain.md", "in.md"]);
     assert_eq!(names("away"), Vec::<String>::new());
     assert_eq!(names("nosuch"), Vec::<String>::new());
-    let read = |run: &str, name: &str| ssh.host.read_inside(&format!("{runs}/{run}"), name).unwrap();
+    let read = |run: &str, name: &str| ssh.host.read_inside(&format!("{runs}/{run}"), name, None).unwrap();
     assert_eq!(read("r", "chain.md"), RunFileText::Text(b"a".to_vec()));
     assert_eq!(read("alias", "a.md"), RunFileText::Text(b"a".to_vec()));
     for name in ["up.md", "out.md", "beside.md"] {
@@ -1057,7 +1057,7 @@ fn a_link_removed_while_it_is_resolved_is_missing_not_outside() {
     // readlink removes in.md just before it reads it, as a running run removes a file.
     let bin = TempDir::new();
     tool_that_loses(&bin.path(), "readlink", &format!("{run_dir}/in.md"));
-    assert_eq!(host_with_tools(&bin.path()).read_inside(&run_dir, "in.md").unwrap(), RunFileText::Missing);
+    assert_eq!(host_with_tools(&bin.path()).read_inside(&run_dir, "in.md", None).unwrap(), RunFileText::Missing);
 }
 
 #[test]
@@ -1069,7 +1069,7 @@ fn a_run_file_that_is_not_utf8_is_read_as_its_bytes() {
     let cut = b"{\"journal\":1}\r\n{\"seq\":1,\"text\":\"\xe2\x80".to_vec();
     std::fs::write(format!("{run_dir}/build.events.jsonl"), &cut).unwrap();
     let bin = TempDir::new();
-    let read = host_with_tools(&bin.path()).read_inside(&run_dir, "build.events.jsonl").unwrap();
+    let read = host_with_tools(&bin.path()).read_inside(&run_dir, "build.events.jsonl", None).unwrap();
     assert_eq!(read, RunFileText::Text(cut));
 }
 
@@ -1089,12 +1089,15 @@ fn a_run_file_removed_between_its_test_and_its_read_is_missing() {
     let d = TempDir::new();
     let run_dir = d.join(&format!("{RUNS_DIR}/r"));
     put(&format!("{run_dir}/leaks-publish.json"), "[]");
-    // read_inside cats the path with its links resolved, which is what cat is given.
+    // read_inside prints the path with its links resolved, which is what cat, or tail for some last lines, is given.
     let resolved = std::fs::canonicalize(format!("{run_dir}/leaks-publish.json")).unwrap();
-    let bin = TempDir::new();
-    tool_that_loses(&bin.path(), "cat", resolved.to_str().unwrap());
-    let host = host_with_tools(&bin.path());
-    assert_eq!(host.read_inside(&run_dir, "leaks-publish.json").unwrap(), RunFileText::Missing);
+    for (program, lines) in [("cat", None), ("tail", Some(1))] {
+        put(&format!("{run_dir}/leaks-publish.json"), "[]");
+        let bin = TempDir::new();
+        tool_that_loses(&bin.path(), program, resolved.to_str().unwrap());
+        let host = host_with_tools(&bin.path());
+        assert_eq!(host.read_inside(&run_dir, "leaks-publish.json", lines).unwrap(), RunFileText::Missing, "{program}");
+    }
 }
 
 /// The run ids of the runs under project, as run_states reads them through a host with the tools in bin.
