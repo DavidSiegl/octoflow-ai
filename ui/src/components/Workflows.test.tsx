@@ -679,6 +679,53 @@ describe("the workflows dialog", () => {
     expect(again).not.toHaveAttribute("aria-disabled");
   });
 
+  /** Opens tdd's editor with a change whose check failed and, when inQuestion, the unsaved-changes question in front
+   * of it; then focuses and presses Check again in whichever is in front, the check it starts to answer as edit says.
+   * Returns the dialog in front. */
+  async function pressCheckAgainFocused(edit: FakeEdit, inQuestion: boolean): Promise<HTMLElement> {
+    edit.checkError = "the server did not answer";
+    const dialog = await openWorkflows(edit);
+    fireEvent.click(within(entry(dialog, "tdd")).getByRole("button", { name: "Edit…" }));
+    const form = await editor("tdd");
+    type(form, "Description", "Changed.");
+    await within(form).findByText("could not check the workflow: the server did not answer");
+    let front = form;
+    if (inQuestion) {
+      fireEvent.click(within(form).getByRole("button", { name: "Close" }));
+      front = screen.getByRole("dialog", { name: "Unsaved changes" });
+    }
+    const again = within(front).getByRole("button", { name: "Check again" });
+    act(() => again.focus());
+    edit.checkError = undefined;
+    fireEvent.click(again);
+    return front;
+  }
+
+  it("moves the focus to Save when the check Check again started passes, taking the button away", async () => {
+    const form = await pressCheckAgainFocused({}, false);
+    const save = await saveable(form);
+    expect(within(form).queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
+    expect(save).toHaveFocus();
+  });
+
+  it("moves the focus to the form's first field when the check Check again started finds a problem", async () => {
+    const form = await pressCheckAgainFocused({ problem: () => "the description is bad" }, false);
+    await within(form).findByText("the description is bad");
+    expect(within(form).getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(within(form).getByLabelText("Description")).toHaveFocus();
+  });
+
+  it("moves the focus to the question's Save when the check its Check again started passes", async () => {
+    const ask = await pressCheckAgainFocused({}, true);
+    expect(await saveable(ask)).toHaveFocus();
+  });
+
+  it("moves the focus to the question's Cancel when the check its Check again started finds a problem", async () => {
+    const ask = await pressCheckAgainFocused({ problem: () => "the description is bad" }, true);
+    await within(ask).findByText("the description is bad");
+    expect(within(ask).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+
   it("offers to save the draft as a new file when its file was removed since it was opened", async () => {
     const workflows = workflowAnswers();
     const edit: FakeEdit = { workflows, save: { status: 410, body: { error: "/cfg/workflows/tdd.toml was removed since it was opened" } } };
