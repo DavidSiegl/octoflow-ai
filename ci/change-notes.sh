@@ -1,10 +1,11 @@
 #!/bin/sh
 # Print the release notes of the version ci/next-version.sh derives for HEAD, from the same change files
-# (ci/release-changes.sh): when one of them has a note, that note as it is; when several have, each under a
-# `# <name>` heading of its own, the file's name without `.md` (its branch), in the order of their paths, and a last
-# heading, `# Pull requests`, over what GitHub appends. A file whose note is empty or white space alone adds nothing.
-# Prints nothing when there is nothing to release, or no note. Needs the release tags fetched. Exits 0 having printed
-# the notes; exits 1, saying why on standard error, as ci/next-version.sh does; exits 2 on a usage error.
+# (ci/release-changes.sh): when one of them has a note, that note as it is; when several have, each under a `# <name>`
+# heading of its own, the file's name without `.md` (its branch, as a rule: CLAUDE.md, Releases), in the order of
+# their paths, and a last heading, `# Pull requests`, over what GitHub appends. A file whose note is empty or white
+# space alone adds nothing. Prints nothing when there is nothing to release, or no note. Needs the release tags
+# fetched. Exits 0 having printed the notes; exits 1, saying why on standard error, as ci/next-version.sh does;
+# exits 2 on a usage error.
 #
 #   ci/change-notes.sh
 #
