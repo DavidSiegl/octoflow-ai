@@ -1,4 +1,4 @@
-//! The commands the chores start and the human's Ctrl-C while they run.
+//! The commands the chores start, and xtask's tests too, and the human's Ctrl-C while they run.
 //!
 //! A Ctrl-C reaches every process in the terminal's foreground group: the runner, and the engine it waits for. The
 //! engine saves its run as it stops, so the runner must outlive it: [`watch_interrupts`] blocks SIGINT in the runner,
@@ -36,12 +36,14 @@ pub(crate) fn interrupted() -> bool {
 
 /// The variables by which git, run from a hook or another git command, would work on that repository instead of the
 /// one its command line or working directory names.
-pub const GIT_REPOSITORY_ENV: &[&str] = &["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY"];
+pub(crate) const GIT_REPOSITORY_ENV: &[&str] = &["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY"];
 
 /// A Command for program that starts with SIGINT unblocked, so that it hears a Ctrl-C as one started from a shell
 /// does, whether or not [`watch_interrupts`] blocked it here; and without GIT_REPOSITORY_ENV, so that a git it runs,
-/// or the engine's, works on the repository it names, also when the chore runs from a git hook.
-pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+/// or the engine's, works on the repository it names, also when the chore runs from a git hook. xtask's tests start
+/// every git and script with it too, so that, run from a git hook, they work on their temporary repositories rather
+/// than on the checkout the hook's GIT_DIR names.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     use std::os::unix::process::CommandExt;
     let mut command = Command::new(program);
     for name in GIT_REPOSITORY_ENV {
@@ -60,3 +62,6 @@ pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     }
     command
 }
+
+#[cfg(test)]
+mod tests;

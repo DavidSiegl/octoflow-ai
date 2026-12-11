@@ -200,7 +200,6 @@ impl Launch {
     /// some of its program would then die by SIGBUS; the AppImage file starts the same program in a mount of the
     /// run's own. None, for serve's own program, otherwise, and for an `$APPIMAGE` that is empty or not UTF-8, which
     /// serve, whose paths are strings, would refuse along with the whole sidecar.
-    #[cfg(any(test, unix))]
     fn run_program(&self) -> Option<PathBuf> {
         match self {
             Launch::Mounted { appimage, .. } if !appimage.is_empty() && appimage.to_str().is_some() => {
@@ -377,7 +376,6 @@ impl Cli {
     /// interrupted it. Returns never: when the user's directory is gone, prints why on standard error and exits 1. Call
     /// it on the main thread before anything else starts a thread or opens a window: it changes the process's
     /// environment and starts its signal handling.
-    #[cfg(unix)]
     pub fn run(self) -> ! {
         match self.enter(fuse_mount_root) {
             Ok(argv) => octoflow_engine::interrupt::exit(octoflow_engine::cli::main(argv)),
@@ -396,7 +394,6 @@ impl Cli {
     /// telling whether a directory is a FUSE mount's root (`fuse_mount_root`). Prints on standard error what it cannot
     /// do and runs on without. Errors, saying why, when the user's directory cannot be entered (`UserShell::enter`).
     /// Call it before the process starts another thread.
-    #[cfg(unix)]
     fn enter(self, mount_root: impl Fn(&Path) -> bool) -> Result<Vec<OsString>, String> {
         let exe = std::env::current_exe();
         // An app that cannot tell its own program leaves serve to start its runs by its own: say so, as those runs may
@@ -425,7 +422,6 @@ impl Cli {
 /// when the command is serve and runs_by is Some; otherwise argv as it is. A `--run-program` of the user's, in any
 /// form clap takes, comes after it and wins, as the last of a flag given twice does (`args_override_self` in the
 /// engine's `cli/args.rs`).
-#[cfg(any(test, unix))]
 fn with_run_program(argv: Vec<OsString>, runs_by: Option<PathBuf>) -> Vec<OsString> {
     let Some(runs_by) = runs_by.filter(|_| argv.get(1).is_some_and(|command| command == "serve")) else {
         return argv;
@@ -555,7 +551,6 @@ impl Sidecar {
         let Some(mut child) = child.take() else { return };
         let pid = child.id();
         // A sidecar already gone cannot be signalled, nor need it be; any other failure is settled by the kill below.
-        #[cfg(unix)]
         let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), nix::sys::signal::Signal::SIGTERM);
         let asked = Instant::now();
         let why = loop {
@@ -759,7 +754,7 @@ fn webview_origin(config: &tauri::Config) -> String {
             return url.origin().ascii_serialization();
         }
     }
-    if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.to_string()
+    "tauri://localhost".to_string()
 }
 
 /// Whether url is one of the app's own pages, at origin (webview_origin's): scheme, host and port compared by hand,
@@ -830,17 +825,80 @@ fn open_outside<R: tauri::Runtime>(app: tauri::AppHandle<R>, target: Outside) ->
 }
 
 /// Draw window in theme, `light` or `dark`, or in the system's for null: its title bar, which the page's styles cannot
-/// reach, and on macOS and Windows also what the web view takes as the system's (`prefers-color-scheme`), as the
-/// theme is the app's appearance there. On Linux null changes nothing: tao takes no theme as light there, not as the
-/// system's (tao 0.37.2, platform_impl/linux/event_loop.rs, `set_gtk_application_prefer_dark_theme`), so a window
-/// returned to the system's keeps the last theme it was given until the next start, where it begins in the system's
-/// (TODO.md). Errors, as a line for the window to show: the window refused the theme.
-#[tauri::command]
+/// reach, and on macOS also what the web view takes as the system's (`prefers-color-scheme`), as the theme is the app's
+/// appearance there. On Linux null draws the window in the theme the desktop's settings portal names at the call
+/// (theme_to_draw), as tao would take null there as light. GTK's setting is process-wide, and WebKitGTK likely takes
+/// the web view's `prefers-color-scheme` from it, which no desktop has confirmed yet. When the portal cannot be read,
+/// null leaves the window as it is and says why on standard error. Runs off the main thread, so a slow portal does not
+/// stall the window. Errors, as a line for the window to show: the window refused the theme.
+#[tauri::command(async)]
 fn draw_theme<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, theme: Option<tauri::Theme>) -> Result<(), String> {
-    if theme.is_none() && cfg!(target_os = "linux") {
-        return Ok(());
-    }
+    #[cfg(target_os = "linux")]
+    let theme = match theme_to_draw(theme, portal_color_scheme) {
+        Ok(theme) => Some(theme),
+        Err(e) => {
+            eprintln!("octoflow: the window keeps its theme, as the system's cannot be read: {e}");
+            return Ok(());
+        }
+    };
     window.set_theme(theme).map_err(|e| format!("cannot draw the window in the theme: {e}"))
+}
+
+/// The theme to give a Linux window for picked: picked itself, or for the system's (None) the one the desktop asks apps
+/// for, from color_scheme, which reads the settings portal's `org.freedesktop.appearance` `color-scheme` and is called
+/// for None only: dark for 1 (prefer dark), else light (0, no preference, or 2, prefer light), as tao reads it when it
+/// opens the window (tao 0.37.2, platform_impl/linux/portal.rs). Errors: color_scheme's.
+#[cfg(any(test, target_os = "linux"))]
+fn theme_to_draw(
+    picked: Option<tauri::Theme>,
+    color_scheme: impl FnOnce() -> Result<u32, String>,
+) -> Result<tauri::Theme, String> {
+    match picked {
+        Some(theme) => Ok(theme),
+        None => Ok(if color_scheme()? == 1 { tauri::Theme::Dark } else { tauri::Theme::Light }),
+    }
+}
+
+/// How long portal_color_scheme waits for the portal, in milliseconds.
+#[cfg(target_os = "linux")]
+const PORTAL_TIMEOUT_MS: i32 = 2000;
+
+/// The settings portal's `org.freedesktop.appearance` `color-scheme` on the session bus
+/// (https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Settings.html), waiting at most
+/// PORTAL_TIMEOUT_MS. Errors, saying so: no session bus, no portal or no answer in time, or color_scheme_of's.
+#[cfg(target_os = "linux")]
+fn portal_color_scheme() -> Result<u32, String> {
+    use gtk::gio;
+    use gtk::glib::{ToVariant, VariantTy};
+    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+        .map_err(|e| format!("cannot reach the session bus: {e}"))?;
+    let reply = bus
+        .call_sync(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+            "Read",
+            Some(&("org.freedesktop.appearance", "color-scheme").to_variant()),
+            Some(VariantTy::new("(v)").expect("(v) is a variant type")),
+            gio::DBusCallFlags::NONE,
+            PORTAL_TIMEOUT_MS,
+            gio::Cancellable::NONE,
+        )
+        .map_err(|e| format!("the settings portal did not give its color-scheme: {e}"))?;
+    color_scheme_of(&reply)
+}
+
+/// The number in reply, the `(v)` the settings portal's `Read` answers with. Errors, saying so: a value that is not
+/// a `u32`.
+#[cfg(target_os = "linux")]
+fn color_scheme_of(reply: &gtk::glib::Variant) -> Result<u32, String> {
+    // Read puts the value in a variant inside the `v`, for compatibility with its first portals, where ReadOne puts
+    // it in the `v` alone; taking off every variant reads either.
+    let mut value = reply.child_value(0);
+    while let Some(inner) = value.as_variant() {
+        value = inner;
+    }
+    value.get::<u32>().ok_or_else(|| format!("the settings portal's color-scheme is {value}, not a number"))
 }
 
 /// The program that opens a URL or a file with the system's default handler.

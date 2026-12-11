@@ -98,8 +98,13 @@ impl Host for ServeHost {
         Ok(self.runs_inside(cwd, Some(run_id))?.into_iter().next())
     }
 
-    fn read_inside(&self, run_dir: &str, name: &str) -> Result<RunFileText, OrchestratorError> {
-        memory_runs::read_inside(self, run_dir, name)
+    /// None: its files are named by UTF-8 text.
+    fn run_dirs_not_utf8(&self, _cwd: &str) -> Result<Vec<String>, OrchestratorError> {
+        Ok(vec![])
+    }
+
+    fn read_inside(&self, run_dir: &str, name: &str, lines: Option<u32>) -> Result<RunFileText, OrchestratorError> {
+        memory_runs::read_inside(self, run_dir, name, lines)
     }
 
     fn run_files_inside(&self, run_dir: &str) -> Result<Vec<RunFile>, OrchestratorError> {

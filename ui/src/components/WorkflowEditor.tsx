@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   type Api,
   type EditableWorkflow,
@@ -216,6 +216,17 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   // Why the last save failed, and whether because the file changed since it was opened (409), which Reload answers,
   // or was removed since (410), which Save as a new file answers; null when it did not fail.
   const [failure, setFailure] = useState<{ message: string; file: "changed" | "removed" | null } | null>(null);
+  // The Check again buttons in the document: the form's, and the unsaved-changes question's while it asks.
+  const checkAgainButtons = useRef(new Set<Element>());
+  // True from the arrival of a check's answer while a Check again had the focus until the render showing that answer
+  // has been laid out: the answer may take the button away, and with it the focus.
+  const answeredCheckAgainWithFocus = useRef(false);
+  // The controls the focus goes to when an answer takes away the Check again that had it (see the layout effect).
+  const formFields = useRef<HTMLFieldSetElement>(null);
+  const formSave = useRef<HTMLButtonElement>(null);
+  const askSave = useRef<HTMLButtonElement>(null);
+  const askCancel = useRef<HTMLButtonElement>(null);
+  const builtInNoteId = useId();
 
   const load = useCallback(
     (from: Opening) => {
@@ -249,12 +260,17 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
       return;
     }
     let live = true;
+    const answer = (answered: WorkflowCheck & { failed: boolean }) => {
+      if (live) {
+        const focused = document.activeElement;
+        answeredCheckAgainWithFocus.current = focused !== null && checkAgainButtons.current.has(focused);
+        setCheck({ ...answered, key: checkKey, rechecks });
+      }
+    };
     const timer = setTimeout(() => {
       api.checkWorkflow(draft.name, definition).then(
-        (found) => live && setCheck({ ...found, key: checkKey, failed: false, rechecks }),
-        (error: Error) =>
-          live &&
-          setCheck({ problem: `could not check the workflow: ${error.message}`, placeholders: [], key: checkKey, failed: true, rechecks }),
+        (found) => answer({ ...found, failed: false }),
+        (error: Error) => answer({ problem: `could not check the workflow: ${error.message}`, placeholders: [], failed: true }),
       );
     }, CHECK_DELAY_MS);
     return () => {
@@ -264,6 +280,26 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
     // checkKey stands for draft.name and definition.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, checkKey, localProblem, rechecks]);
+  // An answer other than a failure takes Check again away, and the focus would fall to body: it goes instead to the
+  // dialog's Save when that can be pressed, else to where the problem is answered, the form's first field or the
+  // question's Cancel. Once laid out, so that Save is enabled or disabled as the answer says.
+  useLayoutEffect(() => {
+    if (!answeredCheckAgainWithFocus.current) {
+      return;
+    }
+    answeredCheckAgainWithFocus.current = false;
+    if (document.activeElement !== null && document.activeElement !== document.body) {
+      return;
+    }
+    const firstField = formFields.current?.querySelector<HTMLElement>("input:enabled, select:enabled, textarea:enabled");
+    const targets = asking === "close" ? [askSave.current, askCancel.current] : [formSave.current, firstField];
+    for (const target of targets) {
+      target?.focus();
+      if (target && document.activeElement === target) {
+        return;
+      }
+    }
+  }, [check, asking]);
   // The draft while it holds changes that Close would ask about: of a workflow that is not built in, other than it
   // was opened, or any draft once no file holds it (Opened.initial).
   const unsavedDraft =
@@ -273,9 +309,9 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   useUnsaved(unsavedDraft && `the changes to ${unsavedDraft.name || "the new workflow"}`);
 
   if (unloaded !== null || !opened || !draft || !definition) {
-    // Titled as it will be once read where that is known: a copy loads unnamed, so as "New workflow". Whether an edit
-    // opens a built-in workflow is known only once read (TODO.md, "The workflow editor's title changes as it loads a
-    // built-in workflow").
+    // Titled as it will be once read, since the title is the dialog's accessible name and the focus lands in it now:
+    // an edit by the workflow's name, a copy, which loads unnamed, as "New workflow". That a workflow is built in, known
+    // only once read, is said in the loaded dialog's body for that reason, not in its title.
     return (
       <Dialog
         title={"edit" in opening ? opening.edit : "New workflow"}
@@ -362,10 +398,17 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
     setOpened({ ...opened, file: null, initial: null });
     setFailure(null);
   };
+  const trackCheckAgain = (button: HTMLButtonElement) => {
+    checkAgainButtons.current.add(button);
+    return () => {
+      checkAgainButtons.current.delete(button);
+    };
+  };
   // Mounted from a failed check until the next answer, so that the focus stays on it while the check it started runs;
-  // aria-disabled rather than disabled then, as a web view may move the focus off a button that becomes disabled.
+  // aria-disabled rather than disabled then, as a web view may move the focus off a button that becomes disabled. An
+  // answer that takes it away hands the focus on (the layout effect after the check's).
   const checkAgainButton = !readOnly && failedCheck !== null && (
-    <button type="button" aria-disabled={rechecking || undefined} onClick={() => rechecking || setRechecks((n) => n + 1)}>
+    <button type="button" ref={trackCheckAgain} aria-disabled={rechecking || undefined} onClick={() => rechecking || setRechecks((n) => n + 1)}>
       Check again
     </button>
   );
@@ -376,12 +419,13 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
   return (
     <>
       <Dialog
-        title={readOnly ? `${draft.name} (built in, read-only)` : draft.name || "New workflow"}
+        title={draft.name || "New workflow"}
         className="workflow-editor"
         onEscape={saving ? undefined : close}
       >
         {opened.file && <p className="where">{opened.file.path}</p>}
-        <fieldset disabled={readOnly || saving}>
+        {readOnly && <p id={builtInNoteId}>Built in, read-only</p>}
+        <fieldset ref={formFields} disabled={readOnly || saving}>
           {!nameFixed && (
             <label>
               Name
@@ -606,8 +650,16 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
           </Failure>
         )}
         <footer>
-          {/* Focused when no field can be: the workflow is built in. */}
-          <button type="button" onClick={close} disabled={saving} autoFocus={readOnly}>
+          {/* Focused when no field can be: the workflow is built in. It is described by that note, since this is where
+              the focus lands once read, inside the dialog the loading state opened: a screen reader says a dialog's
+              own description only as the focus enters it, before the note exists. */}
+          <button
+            type="button"
+            onClick={close}
+            disabled={saving}
+            autoFocus={readOnly}
+            aria-describedby={readOnly ? builtInNoteId : undefined}
+          >
             Close
           </button>
           {readOnly ? (
@@ -615,7 +667,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
               Duplicate…
             </button>
           ) : (
-            <button type="button" className="primary" onClick={() => save(false)} disabled={!canSave}>
+            <button type="button" ref={formSave} className="primary" onClick={() => save(false)} disabled={!canSave}>
               Save
             </button>
           )}
@@ -654,13 +706,13 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
             </div>
           )}
           <footer>
-            <button type="button" onClick={() => setAsking(null)} autoFocus>
+            <button type="button" ref={askCancel} onClick={() => setAsking(null)} autoFocus>
               Cancel
             </button>
             <button type="button" className="danger" onClick={onClose}>
               Discard
             </button>
-            <button type="button" className="primary" onClick={() => save(false)} disabled={!canSave}>
+            <button type="button" ref={askSave} className="primary" onClick={() => save(false)} disabled={!canSave}>
               Save
             </button>
           </footer>

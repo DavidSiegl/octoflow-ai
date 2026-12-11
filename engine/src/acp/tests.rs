@@ -20,10 +20,11 @@ use crate::test_support::{ended, eventually, TempDir};
 /// ASK asks a permission (request 900, offering allow and deny) and answers end_turn once it is given, UPDATE sends a
 /// session update (an agent_message_chunk) and answers end_turn, READ asks to read a file (request 901) and answers
 /// end_turn once refused, FAIL answers with an error, EXIT exits, HANG answers only a `session/cancel`, with stop
-/// reason cancelled and the usage below, DEAF never answers, SLOW answers as anything else after a second, FORK starts
-/// a `sleep` that holds its output, its pid in `forked` beside it, and answers end_turn; CANCELLED, MAXTOKENS and
-/// REFUSAL answer with that stop reason, PARTIAL with a usage of no kind the engine counts, NOCACHE with input and
-/// output tokens alone (1 and 2); anything else answers end_turn with usage 10/20/30/40.
+/// reason cancelled and the usage below, DEAF never answers, SLOW answers end_turn with HANG's usage after the seconds
+/// in `slow` beside it (at once without one), FORK starts a `sleep` that holds its output, its pid in `forked` beside
+/// it, and answers end_turn; CANCELLED, MAXTOKENS and REFUSAL answer with that stop reason, PARTIAL with a usage of no
+/// kind the engine counts, NOCACHE with input and output tokens alone (1 and 2); anything else answers end_turn with
+/// usage 10/20/30/40.
 ///
 /// On a loaded machine its answers, and its log of what it gets, can come after the engine's KILL_SETTLE_MS wait for
 /// them has ended: the reading thread still records such an answer's usage, after that wait. A test that reads them
@@ -91,7 +92,7 @@ while IFS= read -r line; do
     *REFUSAL*) reply "$id" '{"stopReason":"refusal"}' ;;
     *PARTIAL*) reply "$id" '{"stopReason":"end_turn","usage":{"totalTokens":5}}' ;;
     *SLOW*)
-      sleep 1
+      sleep "$(cat "$here/slow")"
       reply "$id" '{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":20,"totalTokens":30}}' ;;
     *NOCACHE*) reply "$id" '{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":2}}' ;;
     *) reply "$id" '{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":20,"cachedReadTokens":30,"cachedWriteTokens":40,"totalTokens":100}}' ;;
@@ -128,7 +129,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Fixture {
         // In /tmp, so that the run's socket fits in its run directory: under a TMPDIR as long as Jenkins's it would
-        // fall back to /tmp/octoflow-<uid>/<run key>.sock (socket_path), one path for every test's run.
+        // fall back to /tmp/octoflow-<uid>/ (socket_path), outside the test's temporary directory.
         let tmp = TempDir::for_sockets();
         let mut run = RunState::new("20261120-000000-abcd", "a task", &tmp.join("project"));
         run.backend = Backend::Acp;
@@ -666,10 +667,15 @@ fn a_new_start_of_a_role_kills_its_agent_before_and_end_kills_them_all() {
 
 /// A prompt still pending when its agent is ended or started again, or the run's agents settle before its tokens are
 /// counted, is given time to be answered, then cancelled, so that the usage its answer carries is recorded
-/// (cross-review 257 F7).
+/// (cross-review 257 F7). SLOW answers a tenth of SETTLE_MS after its prompt, so that its answer lands inside the end's
+/// first wait on a loaded machine (todo 155); a test thread held up longer than that before the end sees it answered
+/// already, and that case then checks nothing of the wait. HANG cannot answer before the cancel, so its cases check
+/// the wait on every run, but it must answer within the SETTLE_MS the cancel leaves it, which this test does not
+/// bound (TODO.md).
 #[test]
 fn the_usage_of_a_prompt_pending_at_an_end_a_restart_or_a_settle_is_recorded() {
     let f = Fixture::new();
+    f.put("slow", &Duration::from_millis(SETTLE_MS / 10).as_secs_f64().to_string());
     let human = Heard::default();
     let agents = f.agents(&human);
     let pending_at = |text: &str, ending: &dyn Fn()| {

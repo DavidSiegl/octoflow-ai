@@ -134,7 +134,7 @@ describe("cleaning up runs", () => {
 
   it("shows why the runs could not be looked at", async () => {
     const dialog = await openCleanUp({ error: "ssh: connection refused" });
-    expect(within(dialog).getByText("ssh: connection refused")).toHaveClass("problem");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/^ssh: connection refused$/);
     expect(within(dialog).queryByText("Nothing to close.")).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: /^Clean up \d/ })).not.toBeInTheDocument();
   });

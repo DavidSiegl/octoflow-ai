@@ -142,7 +142,7 @@ describe("deleting closed runs", () => {
   it("shows why the runs could not be looked at", async () => {
     await openClosedRuns({ error: "ssh: connection refused" });
     const dialog = await openDialog();
-    expect(within(dialog).getByText("ssh: connection refused")).toHaveClass("problem");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/^ssh: connection refused$/);
     expect(within(dialog).queryByText("Nothing to delete.")).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: /^Delete/ })).not.toBeInTheDocument();
   });

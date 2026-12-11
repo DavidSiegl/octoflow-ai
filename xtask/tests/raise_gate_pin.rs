@@ -45,7 +45,7 @@ struct Raise {
 
 /// Run program with args in dir; panics unless it succeeds. Returns its standard output.
 fn run(dir: &Path, program: &str, args: &[&str]) -> String {
-    let output = Command::new(program).current_dir(dir).args(args).output().expect("runs");
+    let output = xtask::command(program).current_dir(dir).args(args).output().expect("runs");
     assert!(output.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8_lossy(&output.stdout).into_owned()
 }

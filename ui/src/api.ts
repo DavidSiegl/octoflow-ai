@@ -184,6 +184,8 @@ export interface RunRecord {
   /** verdict as `octoflow list` words it, as in "CHANGES_REQUESTED by accept" (RunRecord::verdict_words in the engine's
    * cli/listing.rs). */
   verdict_words: string | null;
+  /** Why the run failed; null or "" when it did not. Any other text, blanks alone included, is a failure, as `octoflow
+   * list` counts it (set in the engine's cli/listing.rs), so a test of the error's truthiness is the one rule. */
   error: string | null;
   closed: string | null;
   branch: string | null;
@@ -484,9 +486,11 @@ export class Api {
     return (body as { error?: string } | undefined)?.error ?? `HTTP ${status}`;
   }
 
-  /** The text of a run's file; rejects with the server's error message for a missing file or a failed read. */
-  async fileText(project: Project, run: string, name: string): Promise<string> {
-    return this.text(this.url("/file", project, { run, name }));
+  /** The text of a run's file: all of it, or with lines (serve's `/file` doc gives its bounds) only its last lines lines; rejects with the server's
+   * error message for a missing file or a failed read. */
+  async fileText(project: Project, run: string, name: string, lines?: number): Promise<string> {
+    const query: Record<string, string> = lines === undefined ? { run, name } : { run, name, lines: String(lines) };
+    return this.text(this.url("/file", project, query));
   }
 
   /** The last lines of what the run's agent of role shows; rejects with the server's error message, with status 404

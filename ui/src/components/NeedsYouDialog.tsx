@@ -16,8 +16,9 @@ interface Props {
   onOpenRun: (placed: PlacedAsk) => void;
 }
 
-/** How an answer from the dialog went, until its ask leaves the list: under way, done with (said, a sentence, says
- * what was sent, or, on a 409, that the agent no longer waits for it), or refused for another reason (problem). */
+/** How an answer from the dialog went, for as long as NeedsYouDialog's doc says it is kept: under way, done with (said,
+ * a sentence, says what was sent, or, on a 409, that the agent no longer waits for it), or refused for another reason
+ * (problem). */
 type Answer = { state: "sending" } | { state: "taken"; said: string } | { state: "failed"; problem: string };
 
 /** The dialog that asks the user for what a run waits on, over whatever the window shows: one ask of asks at a time,
@@ -30,7 +31,9 @@ type Answer = { state: "sending" } | { state: "taken"; said: string } | { state:
  * left, and closes when none is. An ask answered here shows how the answer went until the run's record drops it; a 409
  * (Api.answerPermission, Api.messageAgent) ends it too, saying the agent no longer waits for it. Once an answer has
  * ended so, the focus goes to Later, unless the user has put it elsewhere meanwhile, as the options or the message box
- * that held it are gone. An answer refused for another reason leaves them to answer again, and says why as a `Failure`.
+ * that held it are gone. An answer refused for another reason leaves them to answer again, and says why as a `Failure`
+ * while its ask is shown: once the dialog shows another, or closes, the refusal goes, as does one that comes meanwhile,
+ * so that the ask, shown again, is unanswered and a screen reader does not announce the refusal a second time.
  * A message typed here is kept, by ask, while the ask stands. All the dialog holds of an ask goes once it leaves asks, so that a later ask
  * with the same id, such as a role's next wait for a message, is a new one. */
 export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
@@ -58,8 +61,11 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   if (nowCounted.length !== counted.size || nowCounted.some((id) => !counted.has(id))) {
     setCounted(new Set(nowCounted));
   }
-  if ([...answers.keys()].some((id) => !standing.has(id))) {
-    setAnswers(new Map([...answers].filter(([id]) => standing.has(id))));
+  // What is kept of an answer: the component's doc.
+  const shownId = shown && placedId(shown);
+  const kept = ([id, answer]: [string, Answer]) => standing.has(id) && (answer.state !== "failed" || id === shownId);
+  if (![...answers].every(kept)) {
+    setAnswers(new Map([...answers].filter(kept)));
   }
   if ([...drafts.keys()].some((id) => !standing.has(id))) {
     setDrafts(new Map([...drafts].filter(([id]) => standing.has(id))));

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Api } from "../api";
-import { ORCHESTRATOR_FILE_REFETCH_MS, RunFileView } from "./RunFileView";
+import { ORCHESTRATOR_FILE_LINES, ORCHESTRATOR_FILE_REFETCH_MS, RunFileView } from "./RunFileView";
 
 const invoke = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -10,14 +10,17 @@ const PROJECT = { cwd: "/home/me/proj", machine: "" };
 const RUN = "20261122-120000-c0ffee";
 
 /** An Api whose fileText answers only when the test settles it, so a test can look at the page while a read is
- * pending. names holds the file each read asked for, in order; settle(n, text) answers the nth read (from 0) with
+ * pending. names holds the file each read asked for, in order, and linesAsked the lines it asked for (undefined for the
+ * whole file); settle(n, text) answers the nth read (from 0) with
  * text, or rejects it with an Error. */
 function pendingReads() {
   const answers: ((text: string | Error) => void)[] = [];
   const names: string[] = [];
-  const fileText = (_project: unknown, _run: string, name: string) =>
+  const linesAsked: (number | undefined)[] = [];
+  const fileText = (_project: unknown, _run: string, name: string, lines?: number) =>
     new Promise<string>((resolve, reject) => {
       names.push(name);
+      linesAsked.push(lines);
       answers.push((text) => (text instanceof Error ? reject(text) : resolve(text)));
     });
   const settle = (n: number, text: string | Error) =>
@@ -28,7 +31,7 @@ function pendingReads() {
       }
       answer(text);
     });
-  return { api: { fileText } as unknown as Api, reads: answers, names, settle };
+  return { api: { fileText } as unknown as Api, reads: answers, names, linesAsked, settle };
 }
 
 describe("the handoff file on show", () => {
@@ -58,6 +61,21 @@ describe("the handoff file on show", () => {
     expect(reads).toHaveLength(2);
     await settle(1, "# First draft");
     expect(screen.getByRole("heading", { name: "First draft" })).toBeInTheDocument();
+  });
+
+  it("reads only the last ORCHESTRATOR_FILE_LINES lines of an orchestrator's file, and says so, but a handoff file whole", async () => {
+    const { api, names, linesAsked, settle } = pendingReads();
+    const view = (name: string) => <RunFileView api={api} project={PROJECT} run={RUN} file={{ name, mtime: 1, size: 9 }} visible />;
+    const { rerender } = render(view("run.log"));
+    await settle(0, "the end\n");
+    expect(screen.getByText(`Only the last ${ORCHESTRATOR_FILE_LINES} lines of run.log, if it has more.`)).toBeInTheDocument();
+    rerender(view("build.acp.log"));
+    await settle(1, "stderr\n");
+    rerender(view("spec.md"));
+    await settle(2, "# The spec");
+    expect(screen.queryByText(/Only the last/)).toBeNull();
+    expect(names).toEqual(["run.log", "build.acp.log", "spec.md"]);
+    expect(linesAsked).toEqual([ORCHESTRATOR_FILE_LINES, ORCHESTRATOR_FILE_LINES, undefined]);
   });
 
   it("reads a growing file of the orchestrator's again at most once per ORCHESTRATOR_FILE_REFETCH_MS, the newest version", async () => {
@@ -150,6 +168,35 @@ describe("the handoff file on show", () => {
     expect(screen.getByRole("heading", { name: "The spec" })).toBeInTheDocument();
   });
 
+  it("reads a file whose read failed again once it is hidden and shown again", async () => {
+    const { api, names, settle } = pendingReads();
+    const spec = { name: "spec.md", mtime: 1, size: 10 };
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={spec} visible />);
+    await settle(0, new Error("spec.md: connection reset"));
+    expect(screen.getByText("spec.md: connection reset")).toBeInTheDocument();
+
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec} visible={false} />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec} visible />);
+    expect(names).toEqual(["spec.md", "spec.md"]);
+
+    await settle(1, "# The spec");
+    expect(screen.getByRole("heading", { name: "The spec" })).toBeInTheDocument();
+  });
+
+  it("does not read a newer version again on show for the failure of an older one's read that answered after it", async () => {
+    const { api, names, settle } = pendingReads();
+    const spec = (size: number) => ({ name: "spec.md", mtime: 1, size });
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={spec(10)} visible />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec(20)} visible />);
+    await settle(1, "# The spec");
+    await settle(0, new Error("spec.md: connection reset"));
+
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec(20)} visible={false} />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec(20)} visible />);
+    expect(names).toEqual(["spec.md", "spec.md"]);
+    expect(screen.getByRole("heading", { name: "The spec" })).toBeInTheDocument();
+  });
+
   it("reads a handoff file again at once whenever it changes", () => {
     vi.useFakeTimers();
     const { api, reads } = pendingReads();
@@ -225,7 +272,20 @@ describe("the handoff file on show", () => {
     const table = screen.getByRole("table");
     const box = table.parentElement;
     expect(box).toBe(screen.getByRole("region", { name: "Table" }));
-    expect(box).toHaveClass("table-scroll");
+    expect(box).toHaveClass("scroll-box");
+    expect(box).toHaveAttribute("tabindex", "0");
+    expect(box?.children).toHaveLength(1);
+  });
+
+  it("puts a code block in a box of its own, which scrolls sideways and can be scrolled from the keyboard", async () => {
+    const { api, settle } = pendingReads();
+    render(<RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "summary.md", mtime: 1, size: 10 }} visible />);
+    await settle(0, "Run:\n\n```sh\ncargo nextest run --workspace --all-features\n```\n");
+
+    const code = screen.getByText("cargo nextest run --workspace --all-features").closest("pre");
+    const box = code?.parentElement;
+    expect(box).toBe(screen.getByRole("region", { name: "Code" }));
+    expect(box).toHaveClass("scroll-box");
     expect(box).toHaveAttribute("tabindex", "0");
     expect(box?.children).toHaveLength(1);
   });

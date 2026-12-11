@@ -276,6 +276,23 @@ fn run_states_and_session_logs() {
 }
 
 #[test]
+fn a_run_file_s_last_lines_are_cut_as_tail_n_cuts_them() {
+    // The same cases serve's a_file_s_last_lines_are_read_by_lines_and_a_malformed_lines_is_refused gives tail -n.
+    let host = FakeHost::default();
+    let dir = "/proj/.octoflow-ai/runs/r1";
+    host.write(&format!("{dir}/run.log"), "one\ntwo\nthree\n", false).unwrap();
+    host.write(&format!("{dir}/build.acp.log"), "a\nb", false).unwrap();
+    let read = |name: &str, lines: Option<u32>| host.read_inside(dir, name, lines).unwrap();
+    let text = |s: &str| RunFileText::Text(s.as_bytes().to_vec());
+    assert_eq!(read("run.log", None), text("one\ntwo\nthree\n"));
+    assert_eq!(read("run.log", Some(2)), text("two\nthree\n"));
+    assert_eq!(read("run.log", Some(2000)), text("one\ntwo\nthree\n"));
+    assert_eq!(read("build.acp.log", Some(1)), text("b"));
+    assert_eq!(read("build.acp.log", Some(2)), text("a\nb"));
+    assert_eq!(read("nosuch.log", Some(2)), RunFileText::Missing);
+}
+
+#[test]
 #[should_panic(expected = "FakeHost ran a real process")]
 fn a_real_process_fails_the_test() {
     let _ = FakeHost::default().run(&["true"], None, 60);
