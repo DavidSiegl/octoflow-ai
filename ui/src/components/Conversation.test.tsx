@@ -358,7 +358,7 @@ describe("the conversation of an agent over ACP", () => {
     expect(within(list).getByText("The agent failed: not logged in")).toBeInTheDocument();
   });
 
-  it("reads on at its pace when a record of its running run that differs only by its heartbeat arrives", async () => {
+  it("reads on at its pace when a record of its running run that differs only by its heartbeat arrives, and at once at a change past it", async () => {
     vi.useFakeTimers();
     const beating = { ...RECORD, health_reason: "beat 30s ago", heartbeat_age: 30 } as RunRecord;
     const agentEvents = vi.fn().mockResolvedValue({ session_start: 1, events: [], answerable: true });
@@ -379,6 +379,13 @@ describe("the conversation of an agent over ACP", () => {
       await vi.advanceTimersByTimeAsync(AGENT_POLL_MS / 2);
     });
     expect(agentEvents).toHaveBeenCalledTimes(2);
+
+    // A change past the heartbeat, after a record kept for one, reads at once.
+    rerender(<Conversation api={api} project={PROJECT} record={{ ...beating, health_reason: "beat 0s ago", heartbeat_age: 0, round: 2 }} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(3);
   });
 
   it("stops reading at a 404, shows what it last had, and reads again once the run's record changes", async () => {

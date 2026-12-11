@@ -89,13 +89,15 @@ export function useNow(intervalMs = 1000): number {
  * as the engine's RunRecord::settled (engine/src/cli/listing.rs) has it; so those fields of the record returned can be
  * older than record's, and what shows them takes record's. */
 export function useSettledRecord(record: RunRecord): RunRecord {
-  const [settled, setSettled] = useState(record);
-  if (record !== settled && !sameButHeartbeat(record, settled)) {
-    // Kept from this render on (React's "storing information from previous renders").
-    setSettled(record);
-    return record;
+  // The record last passed in, and what was returned for it; compared only when a new record object arrives, not at
+  // each render. Kept from this render on (React's "storing information from previous renders").
+  const [seen, setSeen] = useState({ record, settled: record });
+  if (record !== seen.record) {
+    const settled = sameButHeartbeat(record, seen.settled) ? seen.settled : record;
+    setSeen({ record, settled });
+    return settled;
   }
-  return settled;
+  return seen.settled;
 }
 
 /** The fields of a run record that a save of state.json changing nothing else changes. */

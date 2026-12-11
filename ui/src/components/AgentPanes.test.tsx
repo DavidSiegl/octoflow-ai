@@ -153,7 +153,7 @@ describe("the herdr pane of an agent whose output outgrows the lines read", () =
 });
 
 describe("the herdr pane of an agent of a running run", () => {
-  it("reads on at its pace when a record that differs only by its heartbeat arrives", async () => {
+  it("reads on at its pace when a record that differs only by its heartbeat arrives, and at once at a change past it", async () => {
     vi.useFakeTimers();
     const agentText = vi.fn().mockResolvedValue("working");
     const api = { agentText } as unknown as Api;
@@ -182,6 +182,13 @@ describe("the herdr pane of an agent of a running run", () => {
       await vi.advanceTimersByTimeAsync(AGENT_POLL_MS / 2);
     });
     expect(agentText).toHaveBeenCalledTimes(2);
+
+    // A change past the heartbeat, after a record kept for one, reads at once.
+    rerender(<Panes api={api} project={PROJECT} record={{ ...record, health_reason: "beat 0s ago", heartbeat_age: 0, round: 2 }} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentText).toHaveBeenCalledTimes(3);
   });
 });
 
