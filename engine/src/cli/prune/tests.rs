@@ -582,6 +582,25 @@ fn running_run_is_skipped() {
 }
 
 #[test]
+fn run_closed_while_stale_is_a_candidate() {
+    // Its orchestrator on another host was gone when close wrote its state.json, so the beat reads as fresh.
+    let p = Prune::new();
+    let owner = Value::Object(object([
+        ("host", Value::from("elsewhere")),
+        ("pid", Value::from(1)),
+        ("started_at", Value::from("x")),
+    ]));
+    let closed_while_stale = run("aaaaaa", merged())
+        .with("phase", "build")
+        .with("verdict", Value::Null)
+        .with("owner", owner)
+        .with("closed", "workspace closed");
+    let run_id = p.add(closed_while_stale);
+    let r = p.pruned(&run_id);
+    assert_eq!((r.local.as_str(), r.remote.as_str(), r.cleanup.as_deref()), ("deleted", "deleted", Some("deleted")));
+}
+
+#[test]
 fn done_run_still_ending_is_skipped() {
     // Saved as done a moment ago by a live orchestrator on this machine, which may still be cleaning up its
     // workspace (Workflow::end_done_run): the run is driven (RunState::health).
