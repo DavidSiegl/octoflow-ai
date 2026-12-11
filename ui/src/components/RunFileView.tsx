@@ -10,9 +10,10 @@ interface Props {
   project: Project;
   run: string;
   file: RunFile;
-  /** Whether the view is on show, rather than mounted in a hidden panel (as RunDetail's files are while its Agents
-   * tab is shown): nothing is fetched while it is false, and a version that came meanwhile is fetched once it is
-   * true. */
+  /** Whether the view is on show in its run's detail, rather than mounted in a hidden panel (as RunDetail's files are
+   * while its Agents tab is shown): nothing is fetched while it is false, and a version that came meanwhile, or one
+   * whose fetch failed, is fetched once it is true. RunDetail does not set it false while the project tab around it is
+   * hidden (TODO.md). */
   visible: boolean;
 }
 
@@ -105,7 +106,8 @@ const COMPONENTS: Components = {
  * which can have caught the first partway, changes only the size), at once for a file for the human, for one of the
  * orchestrator's no sooner than ORCHESTRATOR_FILE_REFETCH_MS after the last fetch of it started; and only while
  * visible. Of an orchestrator's file only the last ORCHESTRATOR_FILE_LINES lines are fetched, and the view says so.
- * A newer version keeps the older text on show until it arrives; another file shows as loading until it arrives. */
+ * A version whose fetch failed (its error shown) is fetched again the next time visible turns true. A newer version
+ * keeps the older text on show until it arrives; another file shows as loading until it arrives. */
 export function RunFileView({ api, project, run, file, visible }: Props) {
   // What was last fetched, keyed by the file it is of but not the version: a newer version of the file on show
   // replaces the text only once it arrives, so the panel neither flashes nor changes height, while another file
@@ -116,7 +118,7 @@ export function RunFileView({ api, project, run, file, visible }: Props) {
   // The version of a file, as the effect below tells one from another.
   const version = `${file.mtime}:${file.size}`;
   // The last fetch started: the key and version of its file, its number (counting from 1), and when it started
-  // (Date.now()).
+  // (Date.now()). The version is "" once that fetch has failed, so that the version it was of counts as not yet read.
   const fetched = useRef({ key: "", version: "", n: 0, at: 0 });
   // The number of the fetch whose answer is in loaded, 0 for none. An answer is shown only if it is of a later fetch,
   // so a fetch's answer is not dropped when another starts while it is under way: a file growing by the second whose
@@ -140,7 +142,12 @@ export function RunFileView({ api, project, run, file, visible }: Props) {
       const lines = isOrchestratorFile(file.name) ? ORCHESTRATOR_FILE_LINES : undefined;
       api.fileText(project, run, file.name, lines).then(
         (text) => show({ text }),
-        (error: Error) => show({ error: error.message }),
+        (error: Error) => {
+          if (fetched.current.n === n) {
+            fetched.current = { ...fetched.current, version: "" };
+          }
+          show({ error: error.message });
+        },
       );
     };
     // Capped at the bound, so that a clock set back since the last fetch cannot put the next one off.

@@ -168,6 +168,35 @@ describe("the handoff file on show", () => {
     expect(screen.getByRole("heading", { name: "The spec" })).toBeInTheDocument();
   });
 
+  it("reads a file whose read failed again once it is hidden and shown again", async () => {
+    const { api, names, settle } = pendingReads();
+    const spec = { name: "spec.md", mtime: 1, size: 10 };
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={spec} visible />);
+    await settle(0, new Error("spec.md: connection reset"));
+    expect(screen.getByText("spec.md: connection reset")).toBeInTheDocument();
+
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec} visible={false} />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec} visible />);
+    expect(names).toEqual(["spec.md", "spec.md"]);
+
+    await settle(1, "# The spec");
+    expect(screen.getByRole("heading", { name: "The spec" })).toBeInTheDocument();
+  });
+
+  it("does not read a newer version again on show for the failure of an older one's read that answered after it", async () => {
+    const { api, names, settle } = pendingReads();
+    const spec = (size: number) => ({ name: "spec.md", mtime: 1, size });
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={spec(10)} visible />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec(20)} visible />);
+    await settle(1, "# The spec");
+    await settle(0, new Error("spec.md: connection reset"));
+
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec(20)} visible={false} />);
+    rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={spec(20)} visible />);
+    expect(names).toEqual(["spec.md", "spec.md"]);
+    expect(screen.getByRole("heading", { name: "The spec" })).toBeInTheDocument();
+  });
+
   it("reads a handoff file again at once whenever it changes", () => {
     vi.useFakeTimers();
     const { api, reads } = pendingReads();

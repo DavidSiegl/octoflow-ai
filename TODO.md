@@ -120,11 +120,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   NeedsYouDialog's `drafts` (`ui/src/components/NeedsYouDialog.tsx`), kept across Later while the ask stands, nor a
   run's Conversation message box (`message` in `ui/src/components/Conversation.tsx`) is guarded: closing the window
   drops the text without asking, on purpose.
-- **A file whose read failed is not read again when it is shown again.** gui-review-2 ticket 09: `RunFileView`
-  (`ui/src/components/RunFileView.tsx`) reads a version of a file once (its `fetched` ref keeps the file and version
-  last read), so a read that failed (a 5xx, a dropped connection) keeps its error on show, through hiding and showing
-  the view, until the file's mtime or size changes or another file is chosen and this one again. What would close
-  it: forget the version of a failed read, so that showing the view again reads it anew.
 - **A reader scrolled up in a growing log sees its text move once the log passes 2000 lines.** Review 506 (F1),
   declined for todo/170 by the lead's ruling: "once a growing log is past 2000 lines, the text under a reader scrolled
   up in it moves on every refetch". `RunFileView` (`ui/src/components/RunFileView.tsx`) replaces an orchestrator's
@@ -142,6 +137,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   again offers its input and keys until the first read lands — the same window [todo/173] closes for ACP." What would
   close it: what `useConversation` does for `answerable` (`ui/src/components/Conversation.tsx`), offering the input
   only once a read since the pane was shown says the agent is still there.
+- **A file whose read failed is not read again when its project tab is shown again.** Review 499 (F1): "`visible` is
+  `view.tab === "files"` alone, and App keeps every project tab's ProjectRuns mounted while hidden … A spec.md read
+  fails; the user switches to another project tab and back: RunFileView stays mounted with `visible` true throughout,
+  the effect does not run again, and the error stays until the file changes". Leaving the Files tab for Agents and
+  coming back reads it again (todo/172). What would close it: a signal that the project tab is shown, passed from
+  App's `Tabs` through ProjectRuns to RunDetail and ANDed into the `visible` it gives RunFileView (and AgentPanes,
+  whose reads after a failure have the same gap).
 - **Each read of a conversation walks and renders its whole session again.** gui-review-2/10 measured a generated
   session of 50,802 events (200 turns, a chunk per token) in jsdom: a read that adds one event costs about 37 ms, as
   `items`, `permissionEnds` and `pendingWait` (`ui/src/components/Conversation.tsx`) walk every event again and `items`
