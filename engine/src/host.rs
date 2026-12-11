@@ -74,11 +74,11 @@ exec git -C "$c" "$@""#;
 /// says it.
 pub const ORIGIN_SILENT: &str = "origin did not answer within";
 
-/// sh printing the file at path, a shell parameter such as `$1`: whole for tail None, else only its last tail lines, as
-/// `tail -n` counts them. A print that fails on a file no longer there, removed since the script tested it, exits
+/// sh printing the file at path, a shell parameter such as `$1`: whole for lines None, else only its last lines
+/// lines, as `tail -n` counts them. A print that fails on a file no longer there, removed since the script tested it, exits
 /// MISSING_FILE_STATUS, as a file never there does; one that fails on a file still there exits 1.
-fn print_unless_gone(path: &str, tail: Option<u32>) -> String {
-    let print = tail.map_or_else(|| "cat".to_string(), |lines| format!("tail -n {lines}"));
+fn print_unless_gone(path: &str, lines: Option<u32>) -> String {
+    let print = lines.map_or_else(|| "cat".to_string(), |n| format!("tail -n {n}"));
     format!("{print} -- \"{path}\" || {{ [ -f \"{path}\" ] && exit 1; exit {MISSING_FILE_STATUS}; }}")
 }
 
@@ -1319,12 +1319,12 @@ pub trait Host {
     }
 
     /// The bytes of the file name, a plain name, in run_dir, if it stays inside the run directory as run_files_inside
-    /// lists only those that do: all of them for tail None, else only those of its last tail lines, a line being what
+    /// lists only those that do: all of them for lines None, else only those of its last lines lines, a line being what
     /// ends at a "\n" or the file's end (`tail -n`), cut on this host so that no more crosses SSH. Outside, having read
     /// nothing, for a file that leads out or a run_dir that does; Missing for a file not there, or removed before it
     /// is read. Errors: the file cannot be read.
-    fn read_inside(&self, run_dir: &str, name: &str, tail: Option<u32>) -> Result<RunFileText, OrchestratorError> {
-        saved_runs::read_inside(self, run_dir, name, tail)
+    fn read_inside(&self, run_dir: &str, name: &str, lines: Option<u32>) -> Result<RunFileText, OrchestratorError> {
+        saved_runs::read_inside(self, run_dir, name, lines)
     }
 }
 

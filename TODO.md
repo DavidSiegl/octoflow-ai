@@ -145,6 +145,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   last read), so a read that failed (a 5xx, a dropped connection) keeps its error on show, through hiding and showing
   the view, until the file's mtime or size changes or another file is chosen and this one again. What would close
   it: forget the version of a failed read, so that showing the view again reads it anew.
+- **A growing log of long lines still crosses SSH and reaches the app nearly whole.** Review 506 (F2): "`tail -n`
+  bounds lines, not bytes, so a log of long lines still crosses SSH and reaches the app nearly whole": in an
+  `.acp.log` or `.events.jsonl` with lines of several KB of JSON, 1500 lines can come to 8 MB, and `RunFileView`'s
+  read of its last `ORCHESTRATOR_FILE_LINES` (`/file?lines=`, todo/170) prints all of it every 5 s, as before. What
+  would close it: a cap on bytes beside the one on lines, in `print_unless_gone` (`engine/src/host.rs`).
 - **A herdr agent pane shown again offers its input until its first read lands.** Review 500 (raised, outside its
   diff): "`ui/src/components/AgentPanes.tsx:163` useAgentText keeps `exited` across hiding, so a herdr pane shown
   again offers its input and keys until the first read lands — the same window [todo/173] closes for ACP." What would

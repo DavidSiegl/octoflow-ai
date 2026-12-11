@@ -781,11 +781,11 @@ impl Endpoints {
                 Ok((200, object([("run", Value::from(run)), ("files", files)])))
             }),
             ProjectRead::File => self.reading(query, &["cwd", "run", "name"], |project| {
-                let tail = match lines_asked(query.get("lines")) {
-                    Ok(tail) => tail,
+                let lines = match lines_asked(query.get("lines")) {
+                    Ok(lines) => lines,
                     Err(answer) => return Ok(answer),
                 };
-                Ok(match project.read(run, name, tail)? {
+                Ok(match project.read(run, name, lines)? {
                     Some(text) => (
                         200,
                         object([("run", Value::from(run)), ("name", Value::from(name)), ("text", Value::from(text))]),

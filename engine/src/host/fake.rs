@@ -846,8 +846,8 @@ impl Host for FakeHost {
         Ok(self.state().files.get(path).cloned())
     }
 
-    fn read_inside(&self, run_dir: &str, name: &str, tail: Option<u32>) -> Result<RunFileText, OrchestratorError> {
-        memory_runs::read_inside(self, run_dir, name, tail)
+    fn read_inside(&self, run_dir: &str, name: &str, lines: Option<u32>) -> Result<RunFileText, OrchestratorError> {
+        memory_runs::read_inside(self, run_dir, name, lines)
     }
 
     /// write of the file's text in `files` with text at its end, as one write.

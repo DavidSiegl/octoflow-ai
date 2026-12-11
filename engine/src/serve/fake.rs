@@ -98,8 +98,8 @@ impl Host for ServeHost {
         Ok(self.runs_inside(cwd, Some(run_id))?.into_iter().next())
     }
 
-    fn read_inside(&self, run_dir: &str, name: &str, tail: Option<u32>) -> Result<RunFileText, OrchestratorError> {
-        memory_runs::read_inside(self, run_dir, name, tail)
+    fn read_inside(&self, run_dir: &str, name: &str, lines: Option<u32>) -> Result<RunFileText, OrchestratorError> {
+        memory_runs::read_inside(self, run_dir, name, lines)
     }
 
     fn run_files_inside(&self, run_dir: &str) -> Result<Vec<RunFile>, OrchestratorError> {

@@ -10,17 +10,17 @@ const PROJECT = { cwd: "/home/me/proj", machine: "" };
 const RUN = "20261122-120000-c0ffee";
 
 /** An Api whose fileText answers only when the test settles it, so a test can look at the page while a read is
- * pending. names holds the file each read asked for, in order, and lines the lines it asked for (undefined for the
+ * pending. names holds the file each read asked for, in order, and linesAsked the lines it asked for (undefined for the
  * whole file); settle(n, text) answers the nth read (from 0) with
  * text, or rejects it with an Error. */
 function pendingReads() {
   const answers: ((text: string | Error) => void)[] = [];
   const names: string[] = [];
-  const lines: (number | undefined)[] = [];
-  const fileText = (_project: unknown, _run: string, name: string, tail?: number) =>
+  const linesAsked: (number | undefined)[] = [];
+  const fileText = (_project: unknown, _run: string, name: string, lines?: number) =>
     new Promise<string>((resolve, reject) => {
       names.push(name);
-      lines.push(tail);
+      linesAsked.push(lines);
       answers.push((text) => (text instanceof Error ? reject(text) : resolve(text)));
     });
   const settle = (n: number, text: string | Error) =>
@@ -31,7 +31,7 @@ function pendingReads() {
       }
       answer(text);
     });
-  return { api: { fileText } as unknown as Api, reads: answers, names, lines, settle };
+  return { api: { fileText } as unknown as Api, reads: answers, names, linesAsked, settle };
 }
 
 describe("the handoff file on show", () => {
@@ -64,7 +64,7 @@ describe("the handoff file on show", () => {
   });
 
   it("reads only the last ORCHESTRATOR_FILE_LINES lines of an orchestrator's file, and says so, but a handoff file whole", async () => {
-    const { api, names, lines, settle } = pendingReads();
+    const { api, names, linesAsked, settle } = pendingReads();
     const view = (name: string) => <RunFileView api={api} project={PROJECT} run={RUN} file={{ name, mtime: 1, size: 9 }} visible />;
     const { rerender } = render(view("run.log"));
     await settle(0, "the end\n");
@@ -75,7 +75,7 @@ describe("the handoff file on show", () => {
     await settle(2, "# The spec");
     expect(screen.queryByText(/Only the last/)).toBeNull();
     expect(names).toEqual(["run.log", "build.acp.log", "spec.md"]);
-    expect(lines).toEqual([ORCHESTRATOR_FILE_LINES, ORCHESTRATOR_FILE_LINES, undefined]);
+    expect(linesAsked).toEqual([ORCHESTRATOR_FILE_LINES, ORCHESTRATOR_FILE_LINES, undefined]);
   });
 
   it("reads a growing file of the orchestrator's again at most once per ORCHESTRATOR_FILE_REFETCH_MS, the newest version", async () => {

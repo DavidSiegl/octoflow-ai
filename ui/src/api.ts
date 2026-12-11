@@ -486,7 +486,7 @@ export class Api {
     return (body as { error?: string } | undefined)?.error ?? `HTTP ${status}`;
   }
 
-  /** The text of a run's file: all of it, or with lines (1 to 2000) only its last lines lines; rejects with the server's
+  /** The text of a run's file: all of it, or with lines (serve's `/file` doc gives its bounds) only its last lines lines; rejects with the server's
    * error message for a missing file or a failed read. */
   async fileText(project: Project, run: string, name: string, lines?: number): Promise<string> {
     const query: Record<string, string> = lines === undefined ? { run, name } : { run, name, lines: String(lines) };

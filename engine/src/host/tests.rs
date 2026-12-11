@@ -1082,12 +1082,15 @@ fn a_run_file_removed_between_its_test_and_its_read_is_missing() {
     let d = TempDir::new();
     let run_dir = d.join(&format!("{RUNS_DIR}/r"));
     put(&format!("{run_dir}/leaks-publish.json"), "[]");
-    // read_inside cats the path with its links resolved, which is what cat is given.
+    // read_inside prints the path with its links resolved, which is what cat, or tail for some last lines, is given.
     let resolved = std::fs::canonicalize(format!("{run_dir}/leaks-publish.json")).unwrap();
-    let bin = TempDir::new();
-    tool_that_loses(&bin.path(), "cat", resolved.to_str().unwrap());
-    let host = host_with_tools(&bin.path());
-    assert_eq!(host.read_inside(&run_dir, "leaks-publish.json", None).unwrap(), RunFileText::Missing);
+    for (program, lines) in [("cat", None), ("tail", Some(1))] {
+        put(&format!("{run_dir}/leaks-publish.json"), "[]");
+        let bin = TempDir::new();
+        tool_that_loses(&bin.path(), program, resolved.to_str().unwrap());
+        let host = host_with_tools(&bin.path());
+        assert_eq!(host.read_inside(&run_dir, "leaks-publish.json", lines).unwrap(), RunFileText::Missing, "{program}");
+    }
 }
 
 /// The run ids of the runs under project, as run_states reads them through a host with the tools in bin.

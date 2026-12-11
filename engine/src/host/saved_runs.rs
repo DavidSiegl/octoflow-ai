@@ -167,7 +167,7 @@ pub(super) fn read_inside<H: Host + ?Sized>(
     host: &H,
     run_dir: &str,
     name: &str,
-    tail: Option<u32>,
+    lines: Option<u32>,
 ) -> Result<RunFileText, OrchestratorError> {
     // What is read is the path below resolved, so the links it walked are not followed again; one put in its
     // place after that is: a race left open, here as in run_states_inside and run_files_inside, which check a
@@ -177,7 +177,7 @@ pub(super) fn read_inside<H: Host + ?Sized>(
         "{}f=$1/$2; [ -f \"$f\" ] || exit {MISSING_FILE_STATUS}; below \"$f\" \"$d\"; \
          case $? in 0) ;; 1) exit {OUTSIDE_STATUS};; *) exit {MISSING_FILE_STATUS};; esac; {}",
         run_dir_resolved(),
-        print_unless_gone("$r", tail)
+        print_unless_gone("$r", lines)
     );
     let proc = host.run_verbatim(&["sh", "-c", &script, "_", run_dir, name], None, DEFAULT_TIMEOUT)?;
     match proc.status {
