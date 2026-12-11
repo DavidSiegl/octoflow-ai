@@ -298,7 +298,7 @@ fn run_states_inside_script(runs: &str) -> String {
 fn run_states_loop(runs_dir: &str, runs: &str, keep: &str) -> String {
     // d is taken before keep, which may point f at the file a link resolves to. The text is read before the mtime,
     // so that a save between the two pairs the older text with the newer age, never the newer heartbeat_at with the
-    // older age: serve sends a running run's record again at its next heartbeat_at
+    // older age: serve sends a run's record again at its next heartbeat_at
     // (crate::serve::runs::RunWatch::poll), which mends the first, but not the second until the save after.
     format!(
         "for f in \"$1\"/{runs_dir}/{runs}/state.json; do [ -f \"$f\" ] || continue; d=${{f%/*}}; d=${{d##*/}}; \
