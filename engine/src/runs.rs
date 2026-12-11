@@ -48,7 +48,8 @@ impl Health {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Condition {
     /// Its state.json cannot be read (SavedRun::problem): the problem, and the health of the run as far as its state
-    /// reads, as another release may still drive it.
+    /// reads, as another release may still drive it; None for one whose state reads as closed (RunState::closed_line),
+    /// which no release drives, though close's write leaves its beat fresh.
     Unreadable { problem: String, health: Option<Health> },
     /// It was closed: what close recorded then (RunState::closed_line).
     Closed(String),
@@ -167,6 +168,7 @@ impl SavedRun {
         let health = self.health(machine);
         let s = self.shown();
         if let Some(problem) = self.problem() {
+            let health = health.filter(|_| s.closed_line().is_none());
             return Condition::Unreadable { problem: problem.to_string(), health };
         }
         if let Some(closed) = s.closed_line() {

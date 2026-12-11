@@ -104,6 +104,16 @@ fn run_closed_while_stale_does_not_block() {
     assert_eq!(wf.state().error, None);
 }
 
+/// Another release's run, closed a moment ago: its state cannot be read here, but as far as it reads it is closed.
+#[test]
+fn run_of_another_format_closed_a_moment_ago_does_not_block() {
+    let closed = [("format", Value::from(999)), ("closed", Value::from("workspace closed"))];
+    let f = Fixture::on(host_with_other_run(0, &closed), new_state(), approved());
+    let mut wf = f.workflow(RunSettings::default());
+    assert_eq!(wf.run(), verdict(APPROVE));
+    assert_eq!(wf.state().error, None);
+}
+
 #[test]
 fn live_pid_with_a_late_beat_blocks() {
     let mut f = Fixture::on(host_with_other_run(HEARTBEAT_SECONDS + 1, &[]), new_state(), approved());

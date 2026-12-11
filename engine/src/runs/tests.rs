@@ -190,13 +190,18 @@ fn an_unreadable_run_is_unreadable_whatever_drives_it() {
     let dir = "/proj/.octoflow-ai/runs/20260930-070000-c0ffee";
     let owned = serde_json::to_string(&owner("here")).unwrap();
     let machine = ThisMachine::new("here", &|_| true);
-    // Another release's format: it may still be driven, and closed or done as far as it reads.
-    let other = format!(r#"{{"run_id": "20260930-070000-c0ffee", "format": 999, "owner": {owned}, "closed": "x"}}"#);
+    // Another release's format: it may still be driven, and done as far as it reads; closed, it is driven by nothing,
+    // though close's write leaves its beat fresh.
+    let other = format!(r#"{{"run_id": "20260930-070000-c0ffee", "format": 999, "owner": {owned}}}"#);
     let Condition::Unreadable { problem, health } = SavedRun::read(40, dir, other.as_bytes()).condition(machine) else {
         panic!("readable");
     };
     assert!(problem.contains("format 999"), "{problem}");
     assert_eq!(health.unwrap().name(), RUNNING);
+    let closed = format!(r#"{{"run_id": "20260930-070000-c0ffee", "format": 999, "owner": {owned}, "closed": "x"}}"#);
+    let condition = SavedRun::read(0, dir, closed.as_bytes()).condition(machine);
+    assert!(matches!(condition, Condition::Unreadable { health: None, .. }), "{condition:?}");
+    assert_eq!(condition.running_why(), None);
     // A state.json naming no run is driven by nothing.
     let condition = SavedRun::read(40, dir, b"{not json").condition(machine);
     assert!(matches!(condition, Condition::Unreadable { health: None, .. }), "{condition:?}");
