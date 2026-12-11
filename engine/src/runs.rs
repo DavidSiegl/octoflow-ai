@@ -1,7 +1,8 @@
-//! Where a saved run stands, as its state.json tells, judged from ThisMachine: whether a live orchestrator drives it
-//! (RunState::health), which keeps two runs from sharing one checkout (Workflow's check_alone) and prune off a driven
-//! run's branch; and its one case among unreadable, closed, running, stale, failed and finished (SavedRun::condition),
-//! which every command that acts on a run, and what `list` shows of it, decides and words on.
+//! Where a saved run stands, as its state.json tells, judged from ThisMachine: whether a live orchestrator drives it as
+//! far as its heartbeat tells (RunState::health), which `list` shows; and its one case among unreadable, closed,
+//! running, stale, failed and finished (SavedRun::condition), which every command that acts on a run, and what `list`
+//! shows of it, decides and words on. Whether a command must not act beside a run, as Workflow's check_alone, prune and
+//! Stop all ask, is the condition's (Condition::running_why), since a run closed a moment ago has a fresh beat.
 
 use crate::constants::{HEARTBEAT_SECONDS, STALE_SECONDS};
 use crate::state::{RunState, SavedRun};

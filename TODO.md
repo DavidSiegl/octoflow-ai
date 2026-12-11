@@ -42,12 +42,15 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
-- **A run closed a moment ago still reads as running to list's waiting reason and serve's journal reads.**
+- **A run closed a moment ago still reads as running to list's waiting reason and serve's journal and file reads.**
   `run_record` (`engine/src/cli/listing.rs`) takes `running` from `SavedRun::health`, so a run closed while blocked or
   mid-interview shows a `waiting` of blocked or interview until its beat goes late, and serve's `asks`
   (`engine/src/serve/runs.rs`) reads the journals of a closed "acp" run for as long, its record's `health` being
-  Running. Found beside todo/178, which moved the commands that act on a run to `Condition::running_why`. What would
-  close it: both asking the condition, with a test of a blocked run closed a moment ago.
+  Running. `RunWatch::changes` (`engine/src/serve/runs.rs`) takes a run as finished only when its record's `health` is
+  None, so a closed run's files are listed again on each poll, and, review 510 raised, for a run closed while stale with
+  no error that never stops. Found beside todo/178, which moved the commands that act on a run to
+  `Condition::running_why`. What would close it: the three asking the condition, with a test of a blocked run closed a
+  moment ago and one of a run closed while stale.
 - **No test fails if an xtask test starts git with a plain `Command::new`.** Review 487 (F2): "no test in the suite
   fails if a plain `Command::new("git")` comes back"; only running the suite with GIT_DIR set to a throwaway repository
   (todo/153's A1) shows it. Every git an xtask test starts, and every ci script that runs one, now goes through

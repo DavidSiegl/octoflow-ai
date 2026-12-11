@@ -17,7 +17,7 @@ pub struct Sweeper<'a> {
     pub host: &'a dyn Host,
     /// Once raised, a sweep starts no further run.
     pub interrupt: &'a Interrupt,
-    /// The machine the command runs on: it tells a run still running (RunState::health), and a forget lock is named
+    /// The machine the command runs on: it tells a run still running (Condition::running_why), and a forget lock is named
     /// after it.
     pub machine: ThisMachine<'a>,
     /// Where the command prints, which takes text as Connected::stdout does, a line with its line end.

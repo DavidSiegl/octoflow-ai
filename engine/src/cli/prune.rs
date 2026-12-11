@@ -64,7 +64,7 @@ impl PrunedRun {
 /// changes and is at or behind the head too. Worktrees whose directory is gone are forgotten first
 /// (Host::prune_worktrees), unless dry_run. Only runs with no branch_cleanup yet are candidates, and with revisit the
 /// runs whose branch was kept too; a run without a pull request, one whose branch the orchestrator did not make, and
-/// one an orchestrator drives now (RunState::health, a done run still ending included), are not. A run whose state
+/// one an orchestrator drives now (Condition::running_why, a done run still ending included), are not. A run whose state
 /// cannot be read (SavedRun::problem) is skipped with that reason, and so is a run whose branch another run that is not
 /// closed records as its base_branch, naming that run: its pull request targets origin's branch, which GitHub closes if
 /// the branch is deleted, so the run waits for prune until that run is closed. With run_starting, a run starting in
