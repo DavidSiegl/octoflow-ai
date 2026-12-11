@@ -77,13 +77,23 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   dispatcher may start a new tiny_http server after RunServer's drop took the old one, the drop's `join` then waits on
   it, and serve does not reach its wait for its commands. What would close it: the sweep under an Interrupt of its own
   that serve's raise reaches, or a stop flag of RunServer's own beside the Interrupt.
-- **Two runs with the same key whose run directories are too long for a socket address share one socket.** Review 477
-  (F2): the fallback `/tmp/octoflow-<uid>/<run key>.sock` (`socket_path`, `engine/src/acp/socket.rs`) is named by the
-  run key alone, and `Listener::drop` removes the path without checking the socket there is still its own. Each run's
-  bind replaces the other's, and the first to end deletes the other's live socket, which the desktop app can then no
-  longer reach. A user-given run id, or the key's six hex digits colliding across projects, can do it. The tests in
-  `engine/src/acp/socket/tests.rs` key by the pid for the same reason, which holds only under nextest. What would close
-  it: a fallback name unique to the run directory (a hash of its path), and a drop that removes only its own socket.
+- **Two orchestrators of one run directory can remove or block each other's socket.** Review 493 (F2, F8): with
+  nothing locking `Listener::bind` and `Listener::drop` (`engine/src/acp/socket.rs`), a second orchestrator of the
+  same run directory racing the first has four windows. (1) Bind, between `UnixListener::bind` and its
+  `symlink_metadata`: a second bind's `remove_file` and `bind` there leave the first with the second's device and
+  inode, so the first's drop, at any later time, removes the second's live socket and record. (2) Bind, between its
+  `remove_file` of an old socket and its `bind`: a second bind there makes the first fail with EADDRINUSE, so that run
+  has no socket. (3) Drop, between `symlink_metadata` matching its own inode and `remove_file(&self.path)`: "a second
+  orchestrator of the same run directory can `remove_file` and re-`bind` the path, and the first's `remove_file` then
+  unlinks the second's live socket, and its record too". (4) Drop, between `remove_file` and reading the record: a bind
+  there writes a record naming the same path, which drop removes, leaving a live socket that serve's `conversation`
+  (`engine/src/serve/runs.rs`) shows as not answerable. Only between the user's own orchestrators, and narrower than
+  before todo/163. A flock on the socket's directory closed them but let another local user hang a drop on a recreated
+  `/tmp/octoflow-<uid>/` and failed every bind on NFS or CIFS (round 2, F5-F7), so it was taken out. What would close
+  (1) and (2): binding at a temporary name in the same directory, taking its device, inode and mode there, and
+  `rename`-ing it over the path, which needs no `remove_file` before it. (3) and (4) need a removal that names the inode
+  it removes (none in POSIX), or a lock that a foreign directory cannot hold up and that NFS supports, such as an fcntl
+  lock on a regular file of the run directory, taken with a bounded wait.
 - **A run directory whose name is not UTF-8 is skipped by a dry run and found gone by the close.** Review 457 (F2):
   `parsed_run_states` (`engine/src/host/saved_runs.rs`) names such a directory with its bytes replaced, so runs/`x\xff`
   is listed as the unreadable run `x\u{fffd}` (SavedRun::read, its state.json naming another run): `close --all

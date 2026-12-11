@@ -129,7 +129,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Fixture {
         // In /tmp, so that the run's socket fits in its run directory: under a TMPDIR as long as Jenkins's it would
-        // fall back to /tmp/octoflow-<uid>/<run key>.sock (socket_path), one path for every test's run.
+        // fall back to /tmp/octoflow-<uid>/ (socket_path), outside the test's temporary directory.
         let tmp = TempDir::for_sockets();
         let mut run = RunState::new("20261120-000000-abcd", "a task", &tmp.join("project"));
         run.backend = Backend::Acp;
