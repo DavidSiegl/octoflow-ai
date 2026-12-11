@@ -61,11 +61,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   records that now". The engine kills the agent once that wait is up, so no wait in the test can help. No sighting
   yet. What would close it: a sighting that shows the fake agent's reply to a cancel is what is slow, and then a
   cheaper reply to it (no `cat`, no sed per message), or accepting it as todo/152 accepted the e2e waits.
-- **The runs list's focus falls to body in two more ways.** Review 464 (F2, F3), outside todo/138: in
-  `ui/src/App.tsx` (ProjectRuns), a problem that arrives while New run… has the focus disables it under the focus, and
-  Stop waiting removes itself with nothing taking the focus after it (the column stays mounted, so its ref does not
-  run). What would close it: when the focused control goes or is disabled, move the focus to the column's first
-  enabled button (`firstEnabledButton`), as the list does when it shows.
 - **The focus is lost when a check started by Check again answers.** todo/132: in `ui/src/components/WorkflowEditor.tsx`
   Check again stays mounted, holding the focus, while its check runs and after a failure, but an answer, a pass or a
   problem with the definition, unmounts it, in the form and in the unsaved-changes question, so the focus falls to
