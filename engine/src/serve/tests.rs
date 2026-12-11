@@ -1249,6 +1249,77 @@ fn an_agent_that_is_not_there_is_not_found() {
     assert_eq!((reply.status, reply.error()), (Some(400), "missing parameter role".to_string()));
 }
 
+/// Endpoints whose project holds a run with a build agent build-5e7e00 that has taken no prompt yet and that herdr
+/// does not know, the run's heartbeat age seconds old.
+fn answering_with_unprompted_agent(age: u64) -> Answering {
+    answering_with_unprompted_agent_in(age, &[])
+}
+
+/// As answering_with_unprompted_agent, the run's state.json holding extra's fields too.
+fn answering_with_unprompted_agent_in(age: u64, extra: &[(&str, Value)]) -> Answering {
+    let host = Arc::new(ServeHost::default());
+    let agents = r#"{"build": {"name": "build-5e7e00", "pane": "w1:p2", "kind": "claude", "unprompted": "new"}}"#;
+    let mut fields = vec![("agents", serde_json::from_str::<Value>(agents).unwrap())];
+    fields.extend(extra.iter().cloned());
+    let state = serve_state(SERVE_ID, &fields);
+    host.state().files.insert(format!("{}/state.json", run_dir()), state);
+    host.state().ages.insert(SERVE_ID.to_string(), age);
+    Answering::fake(&host)
+}
+
+#[test]
+fn an_unprompted_agent_herdr_has_not_created_reads_empty_while_its_orchestrator_lives() {
+    let answering = answering_with_unprompted_agent(0);
+    let reply = answering.get(&at_proj("/agent", &[("run", SERVE_ID), ("role", "build")]));
+    assert_eq!(reply.status, Some(200), "{}", reply.body);
+    assert_eq!(
+        reply.json(),
+        object([("run", Value::from(SERVE_ID)), ("role", Value::from("build")), ("text", Value::from(""))])
+    );
+}
+
+#[test]
+fn an_unprompted_agent_herdr_does_not_know_has_exited_once_its_orchestrator_is_gone() {
+    let answering = answering_with_unprompted_agent(crate::constants::STALE_SECONDS + 1);
+    let reply = answering.get(&at_proj("/agent", &[("run", SERVE_ID), ("role", "build")]));
+    assert_eq!((reply.status, reply.error()), (Some(404), "the build agent has exited".to_string()));
+}
+
+#[test]
+fn an_unprompted_agent_herdr_does_not_know_has_exited_in_a_closed_run_whose_heartbeat_is_fresh() {
+    // close writes state.json, so the heartbeat of a run whose orchestrator died looks fresh again.
+    let answering = answering_with_unprompted_agent_in(0, &[("closed", Value::from("workspace closed"))]);
+    let reply = answering.get(&at_proj("/agent", &[("run", SERVE_ID), ("role", "build")]));
+    assert_eq!((reply.status, reply.error()), (Some(404), "the build agent has exited".to_string()));
+}
+
+#[test]
+fn input_to_an_agent_herdr_has_not_created_is_refused_without_saying_it_has_exited() {
+    let answering = answering_with_unprompted_agent(0);
+    let target = at_proj("/agent/input", &[("run", SERVE_ID), ("role", "build")]);
+    let reply = answering.post(&target, r#"{"text": "hi"}"#);
+    assert_eq!((reply.status, reply.error()), (Some(409), "the build agent has not started yet".to_string()));
+    let stale = answering_with_unprompted_agent(crate::constants::STALE_SECONDS + 1);
+    let reply = stale.post(&target, r#"{"keys": ["esc"]}"#);
+    assert_eq!((reply.status, reply.error()), (Some(404), "the build agent has exited".to_string()));
+}
+
+#[test]
+fn an_unprompted_agent_read_where_herdr_cannot_be_reached_is_still_that_failure() {
+    let answering = answering_with_unprompted_agent(0);
+    answering.console.state().down = true;
+    let reply = answering.get(&at_proj("/agent", &[("run", SERVE_ID), ("role", "build")]));
+    assert_eq!(reply.status, Some(502), "{}", reply.body);
+    assert!(reply.error().starts_with("cannot reach herdr"), "{}", reply.error());
+}
+
+#[test]
+fn a_role_the_record_does_not_list_is_not_found_while_its_orchestrator_lives() {
+    let answering = answering_with_unprompted_agent(0);
+    let reply = answering.get(&at_proj("/agent", &[("run", SERVE_ID), ("role", "review")]));
+    assert_eq!((reply.status, reply.error()), (Some(404), format!("run {SERVE_ID} has no review agent")));
+}
+
 #[test]
 fn input_is_typed_into_the_agent_as_a_prompt_or_keys() {
     let answering = answering_with_agent();
