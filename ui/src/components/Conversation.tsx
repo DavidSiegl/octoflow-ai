@@ -1,6 +1,6 @@
 import { type FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpPermissionOption, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
-import { useFollowEnd } from "../hooks";
+import { useFollowEnd, useSettledRecord } from "../hooks";
 import { nextRead } from "../runs";
 import { AGENT_POLL_MS } from "./AgentPanes";
 import { Failure } from "./Failure";
@@ -437,8 +437,10 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
   const [start, setStart] = useState<number | null>(null);
   const [answerable, setAnswerable] = useState<boolean | null>(false);
   const [problem, setProblem] = useState<string | null>(null);
-  // True while nextRead offered the user to read again after the last read, and no read has started since.
-  const [offered, setOffered] = useState(false);
+  // What nextRead said after the last read, null while a read is under way that it has not yet said it of, and before
+  // the first. "stop" and "offer" mean nothing reads on: a new record of the run, even a heartbeat's, starts a read.
+  const [after, setAfter] = useState<"poll" | "offer" | "stop" | null>(null);
+  const settled = useSettledRecord(record, after === "stop" || after === "offer");
   const [reads, setReads] = useState(0);
   // What the reads so far hold: the session's start and its last event's seq, which the next read goes on from.
   const held = useRef<{ start: number | null; seq: number }>({ start: null, seq: 0 });
@@ -449,7 +451,7 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = () => {
-      api.agentEvents(project, record.id, role, held.current.seq).then(
+      api.agentEvents(project, settled.id, role, held.current.seq).then(
         (next) => {
           if (!current) {
             return;
@@ -463,16 +465,17 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
           setStart(next.session_start);
           setAnswerable(next.answerable);
           setProblem(null);
-          setOffered(false);
-          if (nextRead(record, null) === "poll") {
+          const then = nextRead(settled, null);
+          setAfter(then);
+          if (then === "poll") {
             timer = setTimeout(read, AGENT_POLL_MS);
           }
         },
         (error: Error) => {
           if (current) {
             setProblem(error.message);
-            const then = nextRead(record, error);
-            setOffered(then === "offer");
+            const then = nextRead(settled, error);
+            setAfter(then);
             if (then === "poll") {
               timer = setTimeout(read, AGENT_POLL_MS);
             }
@@ -484,12 +487,12 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
     return () => {
       current = false;
       clearTimeout(timer);
-      // The offer was for the read this effect made; the next effect reads at once.
-      setOffered(false);
+      // What nextRead said was of the read this effect made; the next effect reads at once.
+      setAfter(null);
     };
-  }, [api, project, record, role, reads, visible]);
+  }, [api, project, settled, role, reads, visible]);
   // Unconfirms answerable as the conversation is hidden: in an effect of its own, since the reading effect's cleanup
-  // also runs at each refresh and change of record, which keep it.
+  // also runs at each refresh and change of the run's record (useSettledRecord), which keep it.
   useEffect(() => {
     if (visible) {
       return () => setAnswerable((before) => (before ? null : before));
@@ -500,5 +503,5 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
     setProblem(null);
     refresh();
   };
-  return { start, events, answerable, problem, readAgain: offered ? readAgain : null, refresh };
+  return { start, events, answerable, problem, readAgain: after === "offer" ? readAgain : null, refresh };
 }
