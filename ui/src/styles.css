@@ -314,9 +314,11 @@ a {
   font-family: ui-monospace, monospace;
 }
 
-/* A run's error in its detail, with the line breaks it has (a `git status` list, a fetch's causes). */
+/* A run's error in its detail, with the line breaks it has (a `git status` list, a fetch's causes), and broken inside a
+ * word too long for a line, such as a file path, as `.problem pre` is. */
 .status .error {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Read by a screen reader, not drawn: words for what the page shows some other way, by a colour or a change. */
