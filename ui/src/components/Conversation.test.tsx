@@ -358,6 +358,29 @@ describe("the conversation of an agent over ACP", () => {
     expect(within(list).getByText("The agent failed: not logged in")).toBeInTheDocument();
   });
 
+  it("reads on at its pace when a record of its running run that differs only by its heartbeat arrives", async () => {
+    vi.useFakeTimers();
+    const beating = { ...RECORD, health_reason: "beat 30s ago", heartbeat_age: 30 } as RunRecord;
+    const agentEvents = vi.fn().mockResolvedValue({ session_start: 1, events: [], answerable: true });
+    const api = { agentEvents } as unknown as Api;
+    const { rerender } = render(<Conversation api={api} project={PROJECT} record={beating} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_POLL_MS / 2);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(1);
+
+    // The orchestrator saved its state.json again, and nothing else changed.
+    rerender(<Conversation api={api} project={PROJECT} record={{ ...beating, health_reason: "beat 0s ago", heartbeat_age: 0 }} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_POLL_MS / 2);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(2);
+  });
+
   it("stops reading at a 404, shows what it last had, and reads again once the run's record changes", async () => {
     vi.useFakeTimers();
     const agentEvents = vi
@@ -379,7 +402,7 @@ describe("the conversation of an agent over ACP", () => {
     expect(screen.getByText("no journal of the spec agent")).toBeInTheDocument();
 
     // The engine started the agent again: the run's record changed.
-    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD }} role="spec" visible />);
+    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD, round: 2 }} role="spec" visible />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -402,7 +425,7 @@ describe("the conversation of an agent over ACP", () => {
     expect(agentEvents).toHaveBeenCalledTimes(2);
     expect(screen.getByText("the spec agent's journal is of another version")).toBeInTheDocument();
 
-    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD }} role="spec" visible />);
+    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD, round: 2 }} role="spec" visible />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });

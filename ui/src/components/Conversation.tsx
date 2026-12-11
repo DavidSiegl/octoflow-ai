@@ -1,6 +1,6 @@
 import { type FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpPermissionOption, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
-import { useFollowEnd } from "../hooks";
+import { useFollowEnd, useSettledRecord } from "../hooks";
 import { nextRead } from "../runs";
 import { AGENT_POLL_MS } from "./AgentPanes";
 import { Failure } from "./Failure";
@@ -433,6 +433,7 @@ function pendingWait(events: AgentEvent[]): string | null {
  * it is one function for as long as the hook is mounted. readAgain clears the problem and reads again at once while
  * nextRead offered that after the last read and no read has started since, and is null otherwise. */
 function useConversation(api: Api, project: Project, record: RunRecord, role: string, visible: boolean) {
+  const settled = useSettledRecord(record);
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [start, setStart] = useState<number | null>(null);
   const [answerable, setAnswerable] = useState<boolean | null>(false);
@@ -449,7 +450,7 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = () => {
-      api.agentEvents(project, record.id, role, held.current.seq).then(
+      api.agentEvents(project, settled.id, role, held.current.seq).then(
         (next) => {
           if (!current) {
             return;
@@ -464,14 +465,14 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
           setAnswerable(next.answerable);
           setProblem(null);
           setOffered(false);
-          if (nextRead(record, null) === "poll") {
+          if (nextRead(settled, null) === "poll") {
             timer = setTimeout(read, AGENT_POLL_MS);
           }
         },
         (error: Error) => {
           if (current) {
             setProblem(error.message);
-            const then = nextRead(record, error);
+            const then = nextRead(settled, error);
             setOffered(then === "offer");
             if (then === "poll") {
               timer = setTimeout(read, AGENT_POLL_MS);
@@ -487,9 +488,9 @@ function useConversation(api: Api, project: Project, record: RunRecord, role: st
       // The offer was for the read this effect made; the next effect reads at once.
       setOffered(false);
     };
-  }, [api, project, record, role, reads, visible]);
+  }, [api, project, settled, role, reads, visible]);
   // Unconfirms answerable as the conversation is hidden: in an effect of its own, since the reading effect's cleanup
-  // also runs at each refresh and change of record, which keep it.
+  // also runs at each refresh and change of the run's record (useSettledRecord), which keep it.
   useEffect(() => {
     if (visible) {
       return () => setAnswerable((before) => (before ? null : before));

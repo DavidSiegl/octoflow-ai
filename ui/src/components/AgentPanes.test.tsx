@@ -152,6 +152,39 @@ describe("the herdr pane of an agent whose output outgrows the lines read", () =
   });
 });
 
+describe("the herdr pane of an agent of a running run", () => {
+  it("reads on at its pace when a record that differs only by its heartbeat arrives", async () => {
+    vi.useFakeTimers();
+    const agentText = vi.fn().mockResolvedValue("working");
+    const api = { agentText } as unknown as Api;
+    const record = {
+      id: "20261122-120000-c0ffee",
+      role: "build",
+      backend: "herdr",
+      health: "running",
+      health_reason: "beat 30s ago",
+      heartbeat_age: 30,
+      agents: [{ role: "build", name: "build-1", kind: "claude" }],
+    } as unknown as RunRecord;
+    const { rerender } = render(<Panes api={api} project={PROJECT} record={record} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_POLL_MS / 2);
+    });
+    expect(agentText).toHaveBeenCalledTimes(1);
+
+    // The orchestrator saved its state.json again, and nothing else changed.
+    rerender(<Panes api={api} project={PROJECT} record={{ ...record, health_reason: "beat 0s ago", heartbeat_age: 0 }} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentText).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_POLL_MS / 2);
+    });
+    expect(agentText).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("the herdr pane of an agent that has exited", () => {
   it("says there is no output, offers nothing to type or press, and reads no more", async () => {
     vi.useFakeTimers();
@@ -227,7 +260,7 @@ describe("the herdr pane of an agent of a run nothing drives", () => {
     expect(agentText).toHaveBeenCalledTimes(1);
     expect(screen.getByText("herdr did not answer")).toBeInTheDocument();
 
-    rerender(<Panes api={api} project={PROJECT} record={{ ...record }} />);
+    rerender(<Panes api={api} project={PROJECT} record={{ ...record, round: 2 }} />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3 * AGENT_POLL_MS);
     });
@@ -299,13 +332,13 @@ describe("the herdr pane of an agent of a run nothing drives", () => {
     expect(screen.getByRole("alert")).not.toBe(first);
     expect(screen.getByRole("alert")).toHaveTextContent("herdr did not answer");
 
-    // Shown again, it reads at once: the offer made for the read before goes while that read runs.
-    rerender(<Panes api={api} project={PROJECT} record={{ ...record }} />);
+    // As its record changes, it reads at once: the offer made for the read before goes while that read runs.
+    rerender(<Panes api={api} project={PROJECT} record={{ ...record, round: 2 }} />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(screen.getByRole("alert")).toHaveTextContent("herdr did not answer");
-    rerender(<Panes api={api} project={PROJECT} record={{ ...record }} />);
+    rerender(<Panes api={api} project={PROJECT} record={{ ...record, round: 3 }} />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });

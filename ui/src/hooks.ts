@@ -1,7 +1,7 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { UserAttentionType } from "@tauri-apps/api/window";
-import { EVENT_KINDS, type Api, type Project, type RunEvent } from "./api";
+import { EVENT_KINDS, type Api, type Project, type RunEvent, type RunRecord } from "./api";
 import type { AppWindow } from "./components/CloseGuard";
 import { applyEvent, askLine, connectionLost, NO_RUNS, placedId, relisting, type PlacedAsk, type RunsState } from "./runs";
 
@@ -81,6 +81,31 @@ export function useNow(intervalMs = 1000): number {
     return () => clearInterval(timer);
   }, [intervalMs]);
   return now;
+}
+
+/** The run record for an effect to depend on: record, unless it differs from the one this last returned only by what a
+ * heartbeat alone changes, and then that earlier one, the same object. An effect on it runs again when the run
+ * changes, not at each save of its state.json that changed nothing else. A heartbeat alone changes HEARTBEAT_FIELDS,
+ * as the engine's RunRecord::settled (engine/src/cli/listing.rs) has it; so those fields of the record returned can be
+ * older than record's, and what shows them takes record's. */
+export function useSettledRecord(record: RunRecord): RunRecord {
+  const [settled, setSettled] = useState(record);
+  if (record !== settled && !sameButHeartbeat(record, settled)) {
+    // Kept from this render on (React's "storing information from previous renders").
+    setSettled(record);
+    return record;
+  }
+  return settled;
+}
+
+/** The fields of a run record that a save of state.json changing nothing else changes. */
+const HEARTBEAT_FIELDS = new Set<string>(["heartbeat_age", "health_reason"]);
+
+/** Whether records a and b are equal in every field but HEARTBEAT_FIELDS. */
+function sameButHeartbeat(a: RunRecord, b: RunRecord): boolean {
+  const [x, y] = [a as unknown as Record<string, unknown>, b as unknown as Record<string, unknown>];
+  const fields = new Set([...Object.keys(x), ...Object.keys(y)]);
+  return [...fields].every((f) => HEARTBEAT_FIELDS.has(f) || JSON.stringify(x[f]) === JSON.stringify(y[f]));
 }
 
 /** How far from its end, in pixels, a scrolled element still counts as at its end: the slack for the fraction of a

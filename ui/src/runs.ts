@@ -436,8 +436,9 @@ export function blockedLine(detail: string | null): string {
  * - "stop": nothing. After an answer of a run nothing drives, and after any other HttpError, which reading again will
  *   not change while the record stays as it is: a 404 for an agent that has exited, a 409 for a journal of another
  *   version, a 400 or 403, a 2xx whose answer api.ts could not take (no events, no text, not JSON).
- * Whatever it says, both read over at once whenever the run's record changes, as it does when the engine starts an
- * agent again under the same name, and whenever they are shown again. */
+ * Whatever it says, both read over at once whenever the run's record changes other than by a heartbeat alone
+ * (useSettledRecord in hooks.ts), as it does when the engine starts an agent again under the same name, and whenever
+ * they are shown again; a record that differs only by its heartbeat starts no read. */
 export function nextRead(record: RunRecord, failure: Error | null): "poll" | "offer" | "stop" {
   const passes = !(failure instanceof HttpError) || failure.status >= 500 || failure.status === 408 || failure.status === 429;
   return !passes ? "stop" : record.health !== null ? "poll" : failure ? "offer" : "stop";
