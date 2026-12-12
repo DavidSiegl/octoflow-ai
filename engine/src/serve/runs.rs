@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::start::{RunRequest, StartWait, Started};
-use super::Reached;
+use super::{Reached, SweepConnect, SweepReached};
 use crate::acp;
 use crate::acp::LeftoverGroups;
 use crate::agents::{EitherBackend, RunPlaces};
@@ -27,7 +27,7 @@ use crate::interrupt::Interrupt;
 use crate::json::{object, Object};
 use crate::local_gate::SetUpFile;
 use crate::paths::file_name;
-use crate::runs::{local_host, pid_alive, Health, ThisMachine};
+use crate::runs::{local_host, pid_alive, Condition, Health, ThisMachine};
 use crate::serve::FINISHED_RUN_WRITES;
 use crate::state::{run_dir, Backend, SavedRun};
 use serde_json::Value;
@@ -83,8 +83,8 @@ pub struct ProjectRuns {
     host: Arc<dyn Host + Send + Sync>,
     /// Reaches the project's herdr runs' agents, each in the herdr server its run saved.
     console: Arc<dyn AgentConsole>,
-    /// Tells and closes the project's herdr runs' agents' places, each from what its run saved.
-    places: Arc<dyn RunPlaces + Send + Sync>,
+    /// What each of its sweeps reaches it by (Reached::sweep).
+    sweep: Arc<SweepConnect>,
     /// The project's absolute directory, where a run serve starts starts.
     cwd: String,
     /// The --cwd flag as the client gave it (target_args), for the records' resume commands.
@@ -127,12 +127,12 @@ struct AsksRead {
 impl ProjectRuns {
     /// The project reached; target is as the field says.
     pub fn new(reached: Reached, target: Vec<String>) -> ProjectRuns {
-        let Reached { host, dir, console, places } = reached;
+        let Reached { host, dir, console, sweep } = reached;
         let pid_alive = Arc::new(pid_alive);
         ProjectRuns {
             host,
             console,
-            places,
+            sweep,
             cwd: dir,
             target,
             pid_alive,
@@ -163,8 +163,10 @@ impl ProjectRuns {
         sweep: Sweep<RunClosed>,
         stopping: &Interrupt,
     ) -> Result<Vec<RunClosed>, OrchestratorError> {
-        let places = EitherBackend { herdr: &*self.places, acp: &LeftoverGroups };
-        self.sweeping(stopping, |sweeper| close_all(sweeper, &places, &self.cwd, sweep))
+        self.sweeping(stopping, |sweeper, herdr| {
+            let places = EitherBackend { herdr, acp: &LeftoverGroups };
+            close_all(sweeper, &places, &self.cwd, sweep)
+        })
     }
 
     /// Stop each of the project's desktop app runs (crate::state::Backend::Acp) still running, of those records shows
@@ -185,21 +187,25 @@ impl ProjectRuns {
             plain_name(run_id)?;
             app_run(&self.saved_runs()?, run_id, "stop it in its pane")?;
         }
-        Ok(self.sweeping(stopping, |sweeper| stop_running(sweeper, &self.cwd, only, dry_run))?)
+        Ok(self.sweeping(stopping, |sweeper, _| stop_running(sweeper, &self.cwd, only, dry_run))?)
     }
 
-    /// What f gives, given what close and forget talk to in this project for serve: the runs records shows, the
-    /// app's runs among them, their lines dropped, and stopping raised when the server stops.
-    fn sweeping<T>(&self, stopping: &Interrupt, f: impl FnOnce(&Sweeper) -> T) -> T {
+    /// What f gives, given what close and forget talk to in this project for serve, and the project's herdr runs'
+    /// places: the runs records shows, the app's runs among them, their lines dropped, under an Interrupt of the
+    /// sweep's own that stopping's raise, at the server's stop, raises (Reached::sweep says why).
+    fn sweeping<T>(&self, stopping: &Interrupt, f: impl FnOnce(&Sweeper, &dyn RunPlaces) -> T) -> T {
+        let own = stopping.child();
+        let SweepReached { host, places } = (self.sweep)(&own);
         let here = local_host();
-        f(&Sweeper {
-            host: &*self.host,
-            interrupt: stopping,
+        let sweeper = Sweeper {
+            host: &*host,
+            interrupt: &own,
             machine: ThisMachine::new(&here, &*self.pid_alive),
             stdout: &|_| {},
             scope: RunScope::Inside,
             acp: true,
-        })
+        };
+        f(&sweeper, &*places)
     }
 
     /// Forget the project's closed runs that sweep names, as crate::cli::forget::forget_all does, of those records
@@ -213,7 +219,7 @@ impl ProjectRuns {
     ) -> Result<Vec<RunForgotten>, OrchestratorError> {
         // A sweep that panicked left nothing half-done that the next could trip on: each run is read at its turn.
         let _one_at_a_time = self.forgetting.lock().unwrap_or_else(PoisonError::into_inner);
-        self.sweeping(stopping, |sweeper| forget_all(sweeper, &self.cwd, sweep))
+        self.sweeping(stopping, |sweeper, _| forget_all(sweeper, &self.cwd, sweep))
     }
 
     /// The project's absolute directory, as Host::resolve_dir gives it.
@@ -271,7 +277,7 @@ impl ProjectRuns {
         // again, as a waiting agent appends nothing to its journal that would make it.
         let mut unread = false;
         for role in record.agents.iter().map(|agent| &agent.role) {
-            let text = match self.read(&record.id, &acp::journal_name(role)) {
+            let text = match self.read(&record.id, &acp::journal_name(role), None) {
                 Ok(Some(text)) => text,
                 Ok(None) => continue,
                 Err(_) => {
@@ -310,16 +316,16 @@ impl ProjectRuns {
     }
 
     /// The text of the run's file name, each byte that is not UTF-8 replaced, as the app only shows it, a journal a crash
-    /// cut inside a character among them (crate::acp::replay passes over the cut line); None when there is no such
-    /// file. A symbolic link is followed only as far as
-    /// it stays inside the run directory, and the run directory only as far as it stays inside the runs directory
-    /// (Host::read_inside). Errors: Refused, having read nothing, for state.json, a run id or name that is not a
+    /// cut inside a character among them (crate::acp::replay passes over the cut line): all of it for lines None, else
+    /// only its last lines lines (Host::read_inside); None when there is no such file. A symbolic link is followed only
+    /// as far as it stays inside the run directory, and the run directory only as far as it stays inside the runs
+    /// directory (Host::read_inside). Errors: Refused, having read nothing, for state.json, a run id or name that is not a
     /// plain name (the run id checked first), or a file that leads out; Failed when the file cannot be read.
-    pub fn read(&self, run_id: &str, name: &str) -> Result<Option<String>, RunReadError> {
+    pub fn read(&self, run_id: &str, name: &str, lines: Option<u32>) -> Result<Option<String>, RunReadError> {
         if name == "state.json" {
             return Err(RunReadError::Refused("state.json is not a handoff file".to_string()));
         }
-        match self.host.read_inside(&self.dir(run_id)?, plain_name(name)?)? {
+        match self.host.read_inside(&self.dir(run_id)?, plain_name(name)?, lines)? {
             RunFileText::Text(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
             RunFileText::Missing => Ok(None),
             RunFileText::Outside => Err(RunReadError::Refused(format!(
@@ -329,24 +335,32 @@ impl ProjectRuns {
     }
 
     /// The last lines of what the run's agent of role, a run in herdr, shows, at most lines of them
-    /// (AgentConsole::read). Errors: agent's, Missing for an agent that has exited, Failed when herdr fails otherwise,
-    /// as when it is not installed (herdr_failure).
+    /// (AgentConsole::read); "" for an agent herdr does not know that may still be starting (RunAgent::starting).
+    /// Errors: agent's, Missing for an agent that has exited, Failed when herdr fails otherwise, as when it is not
+    /// installed (herdr_failure).
     pub fn agent_text(&self, run_id: &str, role: &str, lines: u32) -> Result<String, RunReadError> {
         let agent = self.agent(run_id, role)?;
-        self.console.read(&agent, lines).map_err(|e| herdr_failure(role, e))
+        match self.console.read(&agent.address, lines) {
+            Err(e) if agent.not_created(&e) => Ok(String::new()),
+            read => read.map_err(|e| herdr_failure(role, e)),
+        }
     }
 
-    /// Type input into the run's agent of role, without waiting for it to be taken. Errors: as agent_text's.
+    /// Type input into the run's agent of role, without waiting for it to be taken. Errors: as agent_text's, and
+    /// Conflict for an agent herdr does not know that may still be starting (RunAgent::starting).
     pub fn type_into(&self, run_id: &str, role: &str, input: &AgentInput) -> Result<(), RunReadError> {
         let agent = self.agent(run_id, role)?;
         let typed = match input {
-            AgentInput::Text(text) => self.console.submit(&agent, text),
+            AgentInput::Text(text) => self.console.submit(&agent.address, text),
             AgentInput::Keys(keys) => {
                 let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-                self.console.send_keys(&agent, &keys)
+                self.console.send_keys(&agent.address, &keys)
             }
         };
-        typed.map_err(|e| herdr_failure(role, e))
+        typed.map_err(|e| match agent.not_created(&e) {
+            true => RunReadError::Conflict(format!("the {role} agent has not started yet")),
+            false => herdr_failure(role, e),
+        })
     }
 
     /// The current session of the run's agent of role over ACP, as its journal holds it (crate::acp::replay), from
@@ -355,7 +369,7 @@ impl ProjectRuns {
     /// read's; Missing for no such run, or a role with no journal, as every role of a run in herdr; Conflict for a
     /// journal from another version of octoflow.
     pub fn conversation(&self, run_id: &str, role: &str, after: u64) -> Result<Object, RunReadError> {
-        let Some(text) = self.read(run_id, &acp::journal_name(role))? else {
+        let Some(text) = self.read(run_id, &acp::journal_name(role), None)? else {
             return Err(RunReadError::Missing(format!("run {run_id} has no conversation of a {role} agent")));
         };
         let replay = acp::replay(&text, after).map_err(|version| {
@@ -366,7 +380,7 @@ impl ProjectRuns {
                 acp::PROTOCOL
             ))
         })?;
-        let answerable = self.read(run_id, acp::SOCKET_RECORD)?.is_some();
+        let answerable = self.read(run_id, acp::SOCKET_RECORD, None)?.is_some();
         Ok(object([
             ("session_start", replay.session_start.map_or(Value::Null, Value::from)),
             ("events", Value::Array(replay.events)),
@@ -380,27 +394,30 @@ impl ProjectRuns {
         self.dir(run_id)
     }
 
-    /// The run's agent of role as its state.json saves it: its herdr name and its run's herdr server. Errors:
-    /// Refused for a run id that is not a plain name; Missing for no such run, one whose state.json leads out as
-    /// records leaves it out, or no started agent of that role in it; Failed when state.json cannot be read, is not
-    /// JSON, or is not a state this engine reads (SavedRun::problem).
-    fn agent(&self, run_id: &str, role: &str) -> Result<AgentAddress, RunReadError> {
+    /// The run's agent of role as its state.json saves it, with whether it may still be starting. Errors: Refused
+    /// for a run id that is not a plain name; Missing for no such run, one whose state.json leads out as records
+    /// leaves it out, or no started agent of that role in it; Failed when state.json cannot be read, is not JSON, or
+    /// is not a state this engine reads (SavedRun::problem).
+    fn agent(&self, run_id: &str, role: &str) -> Result<RunAgent, RunReadError> {
         let dir = self.dir(run_id)?;
         let path = format!("{dir}/state.json");
-        let RunFileText::Text(bytes) = self.host.read_inside(&dir, "state.json")? else {
+        let Some(run) = self.host.run_state_inside(&self.cwd, run_id)? else {
             return Err(RunReadError::Missing(format!("no run {run_id}")));
         };
-        let run = SavedRun::read(0, &dir, &bytes);
         // A problem with the file's text names the file already; one with its fields names only the run.
         let state = run.state().map_err(|e| match e.0.starts_with(&path) {
             true => e,
             false => OrchestratorError(format!("{path}: {e}")),
         })?;
-        let name = state.agents.get(role).map(|a| &a.name).filter(|n| !n.is_empty());
-        let Some(name) = name else {
+        let Some(record) = state.agents.get(role).filter(|a| !a.name.is_empty()) else {
             return Err(RunReadError::Missing(format!("run {run_id} has no {role} agent")));
         };
-        Ok(AgentAddress { name: name.clone(), server: state.herdr_server.clone() })
+        let here = local_host();
+        let alive = matches!(run.condition(ThisMachine::new(&here, &*self.pid_alive)), Condition::Running { .. });
+        Ok(RunAgent {
+            address: AgentAddress { name: record.name.clone(), server: state.herdr_server.clone() },
+            starting: record.unprompted.is_some() && alive,
+        })
     }
 
     /// Start the run request asks for, as run_id, by program, the orchestrator's binary, detached, its agents over ACP
@@ -567,6 +584,30 @@ fn herdr_failure(role: &str, e: HerdrError) -> RunReadError {
     )))
 }
 
+/// A run's agent of a role, as ProjectRuns::agent finds it in the run's state.json.
+struct RunAgent {
+    /// Its herdr name and its run's herdr server.
+    address: AgentAddress,
+    /// True when herdr may not have created the agent yet: its record says it has taken no prompt from the run
+    /// (AgentRecord::unprompted) and the run is Condition::Running, so neither closed nor stale. Workflow::start saves
+    /// an agent's record before herdr creates the agent, so in that window herdr's agent_not_found means "not yet",
+    /// not "exited" (not_created): a read of its text gives "" rather than 404, which the app takes for an agent that
+    /// has exited, and input to it is refused without saying it has exited.
+    ///
+    /// Two windows are accepted for this rule (todo 175): an agent that exits before its first prompt while its
+    /// orchestrator lives counts until the orchestrator restarts it or stops; and since Running is judged from the
+    /// run's heartbeat (RunState::health), one whose orchestrator died counts until that heartbeat is late, at most
+    /// STALE_SECONDS after the state was last written.
+    starting: bool,
+}
+
+impl RunAgent {
+    /// Whether e, herdr's failure on this agent, says only that herdr has not created it yet (starting).
+    fn not_created(&self, e: &HerdrError) -> bool {
+        self.starting && matches!(e, HerdrError::Herdr { code, .. } if code == "agent_not_found")
+    }
+}
+
 /// One event of a stream, as RunWatch::poll gives it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
@@ -623,10 +664,10 @@ impl<'p> RunWatch<'p> {
     /// The events since the last poll, in order:
     ///
     /// - record, {"run", "record"}: the run's run_record, for a run that appeared, whose record changed other than
-    ///   in what grows on every read (RunRecord::settled), or that is running and whose orchestrator saved its
-    ///   state.json again (heartbeat_at, saved at least every constants::HEARTBEAT_SECONDS), as the client ages the
-    ///   run itself from when it got the record; record is null for a run whose state.json is gone, these last, by
-    ///   run id.
+    ///   in what grows on every read (RunRecord::settled), or whose orchestrator saved its state.json again
+    ///   (heartbeat_at: at least every constants::HEARTBEAT_SECONDS while it runs, and once more after a finished
+    ///   run's late files), as the client ages the run itself from when it got the record; record is null for a run
+    ///   whose state.json is gone, these last, by run id.
     /// - files, {"run", "files"}: the run's files, as ProjectRuns::files lists them, when they changed; after the
     ///   run's record event, if it has one.
     /// - problem, {"error"}: the project could not be read, and why; error is null once it can be again. First.
@@ -679,7 +720,7 @@ impl<'p> RunWatch<'p> {
                     (files, settled)
                 }
             };
-            let saved_again = !finished && old.is_some_and(|old| old.saved_at != saved_at);
+            let saved_again = old.is_some_and(|old| old.saved_at != saved_at);
             if !same_record || saved_again {
                 events.push(Event::new("record", [("run", id.clone()), ("record", record.to_json())]));
             }

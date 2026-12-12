@@ -50,8 +50,11 @@ pub const SERVE_POLL: Duration = Duration::from_secs(1);
 /// (RunWatch::poll).
 pub const FINISHED_RUN_WRITES: Duration = Duration::from_secs(60);
 
-/// The lines of an agent's terminal /agent gives without ?lines=, and the most it gives with one.
-pub const AGENT_LINES: (u32, u32) = (200, 2000);
+/// The lines of an agent's terminal /agent gives without ?lines=.
+pub const AGENT_LINES: u32 = 200;
+
+/// The most lines /agent and /file give with ?lines=.
+pub const MOST_LINES: u32 = 2000;
 
 /// The most bytes of a POST's body serve reads; a longer one gets 413.
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -76,6 +79,22 @@ pub struct Reached {
     pub dir: String,
     /// Reaches its herdr runs' agents, each by its AgentAddress.
     pub console: Arc<dyn AgentConsole>,
+    /// What each sweep (POST /close, /forget and /stop) reaches the project by. Each sweep runs under an Interrupt of
+    /// its own, which the server's stop raises (Interrupt::child), and its commands are stopped by that one: a forget
+    /// sweep finally-runs it to release its lock (crate::cli::forget's ForgetLock), and the server's own Interrupt
+    /// must never be caught or finally-run (dispatch).
+    pub sweep: Arc<SweepConnect>,
+}
+
+/// How a sweep reaches a project Connect reached, as Connect does for a request: given the Interrupt the sweep runs
+/// under, the project's Host and its herdr runs' places, their commands stopped by that Interrupt rather than the one
+/// Connect was given.
+pub type SweepConnect = dyn Fn(&Interrupt) -> SweepReached + Send + Sync;
+
+/// What a sweep reaches a project by (SweepConnect).
+pub struct SweepReached {
+    /// Reaches the project's files.
+    pub host: Arc<dyn Host + Send + Sync>,
     /// Tells and closes its herdr runs' agents' places, each from what its run saved, for POST /close.
     pub places: Arc<dyn RunPlaces + Send + Sync>,
 }
@@ -168,8 +187,9 @@ fn serve(
     }
 }
 
-/// The project in cwd on this machine, which may start with ~: the Host that reaches it, its absolute directory, and
-/// this machine's herdr as its herdr runs' console and places. Each command is stopped by stopping. Reading a project
+/// The project in cwd on this machine, which may start with ~: the Host that reaches it and this machine's herdr as its
+/// herdr runs' console, each command stopped by stopping; its absolute directory; and, for each sweep, a Host and
+/// herdr places like them, stopped by the Interrupt the sweep gives instead (Reached::sweep). Reading a project
 /// sends herdr no command, so a project without herdr is read too. An agent's commands go to the herdr server its run
 /// saved (RunState::herdr_server); an agent of a run saved before runs saved it is reached in the one serve's
 /// environment picks (HERDR_SOCKET_PATH, else HERDR_SESSION, else the default session). Errors: the directory cannot
@@ -183,8 +203,16 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
         // Nowhere else to say it, if stderr does not take it.
         let _ = writeln!(io::stderr(), "{moved}");
     }
-    let herdr = Arc::new(ProcessHerdr::new(None, stopping));
-    Ok(Reached { host: Arc::new(host), dir, console: herdr.clone(), places: herdr })
+    let sweep = |stopping: &Interrupt| SweepReached {
+        host: Arc::new(ProcessHost::local(stopping)),
+        places: Arc::new(ProcessHerdr::new(None, stopping)),
+    };
+    Ok(Reached {
+        host: Arc::new(host),
+        dir,
+        console: Arc::new(ProcessHerdr::new(None, stopping)),
+        sweep: Arc::new(sweep),
+    })
 }
 
 /// serve's HTTP server, on a free port of 127.0.0.1, with its token, answering until it is dropped. Its endpoints
@@ -193,15 +221,18 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 ///
 /// - /runs: {"version", "runs"}, as `list --json` prints it.
 /// - /files?run=ID: {"run", "files"}, the run's files as ProjectRuns::files lists them.
-/// - /file?run=ID&name=NAME: {"run", "name", "text"}; 403 for a name outside the run directory or state.json, 404
-///   for no such file.
-/// - /agent?run=ID&role=ROLE[&lines=N]: {"run", "role", "text"}, the last N lines (AGENT_LINES: 200 by default, at
-///   most 2000) of what the run's agent of the role shows (ProjectRuns::agent_text); 404 for no such run or agent, or
-///   one that has exited.
+/// - /file?run=ID&name=NAME[&lines=N]: {"run", "name", "text"}, the whole file, or with lines only its last N lines (at
+///   most MOST_LINES), as ProjectRuns::read cuts them; 400 for a lines as for /agent, 403 for a name outside the run
+///   directory or state.json, 404 for no such file.
+/// - /agent?run=ID&role=ROLE[&lines=N]: {"run", "role", "text"}, the last N lines (AGENT_LINES by default, at most
+///   MOST_LINES) of what the run's agent of the role shows (ProjectRuns::agent_text), "" for one that may still be
+///   starting; 400 for a lines that is not a whole number from 1 to MOST_LINES, 404 for no such run or agent, or one
+///   that has exited.
 /// - POST /agent/input?run=ID&role=ROLE: types into that agent the JSON body's {"text": "..."}, submitted as a prompt,
 ///   or {"keys": ["esc", ...]}, pressed in order, and answers {"run", "role"}, without waiting for the agent to take
 ///   it; 400 for a body of another shape, 413 for one over MAX_BODY_BYTES, both before the project is reached, 404 as
-///   /agent's, and 502 for a text or key herdr cannot be given (AgentConsole::submit and send_keys say which).
+///   /agent's, 409 for one that may still be starting, and 502 for a text or key herdr cannot be given
+///   (AgentConsole::submit and send_keys say which).
 /// - /agent/events?run=ID&role=ROLE[&after=N]: for a run over ACP, {"run", "role", "session_start", "events",
 ///   "answerable"}, the current session of its agent of the role from its journal (ProjectRuns::conversation): its
 ///   events after the one numbered N (0 by default), and the seq its session started at; a client that sees
@@ -418,9 +449,10 @@ impl RunServer {
 }
 
 /// Stops it: every event stream ends, no request is taken any more, and the commands it runs (its projects' Hosts',
-/// its setup checks', an adapter's install's) are stopped, waited for up to STOP_COMMANDS_WAIT to be gone, so that
-/// none outlives a serve that exits next; a request being answered meanwhile may fail with 502. A stop with no command
-/// running does not wait.
+/// its setup checks', an adapter's install's) and the sweeps under way (POST /close, /forget and /stop, each counted as
+/// a command from its start to its end: Reached::sweep) are stopped, waited for up to STOP_COMMANDS_WAIT to be gone,
+/// so that none outlives a serve that exits next; a request being answered meanwhile may fail with 502. A stop with no
+/// command or sweep running does not wait.
 impl Drop for RunServer {
     fn drop(&mut self) {
         self.shared.endpoints.stopping.raise();
@@ -472,7 +504,8 @@ fn dispatch(listener: &std::net::TcpListener, listening: &Mutex<Option<Arc<tiny_
             shared.endpoints.stopping.sleep(Duration::from_millis(100));
             // Under the lock RunServer's drop takes the server by, so that no server is started after the stop, and a
             // stop after this one finds the new server there to take. Relies on that Interrupt never being caught or
-            // finally-run (Interrupt::catch and finally clear is_raised), which nothing under serve does.
+            // finally-run (Interrupt::catch and finally clear is_raised): what does so under serve, a sweep, runs
+            // under an Interrupt of its own (Reached::sweep).
             let mut current = lock(listening);
             if shared.endpoints.stopping.is_raised() {
                 return;
@@ -777,7 +810,11 @@ impl Endpoints {
                 Ok((200, object([("run", Value::from(run)), ("files", files)])))
             }),
             ProjectRead::File => self.reading(query, &["cwd", "run", "name"], |project| {
-                Ok(match project.read(run, name)? {
+                let lines = match lines_asked(query.get("lines")) {
+                    Ok(lines) => lines,
+                    Err(answer) => return Ok(answer),
+                };
+                Ok(match project.read(run, name, lines)? {
                     Some(text) => (
                         200,
                         object([("run", Value::from(run)), ("name", Value::from(name)), ("text", Value::from(text))]),
@@ -786,8 +823,8 @@ impl Endpoints {
                 })
             }),
             ProjectRead::Agent => self.reading(query, &["cwd", "run", "role"], |project| {
-                let lines = match agent_lines(query.get("lines")) {
-                    Ok(lines) => lines,
+                let lines = match lines_asked(query.get("lines")) {
+                    Ok(lines) => lines.unwrap_or(AGENT_LINES),
                     Err(answer) => return Ok(answer),
                 };
                 let text = project.agent_text(run, role, lines)?;
@@ -1045,16 +1082,16 @@ impl Endpoints {
     }
 }
 
-/// The lines /agent gives for its ?lines=, given: AGENT_LINES's default without one. Errors: 400 for one that is not
-/// a whole number from 1 to AGENT_LINES's most.
-fn agent_lines(given: Option<&String>) -> Result<u32, Answer> {
-    let (default, most) = AGENT_LINES;
-    let Some(given) = given else { return Ok(default) };
+/// The last lines /agent or /file is asked for by its ?lines=, given; None without one. Errors: 400 for one that is not
+/// a whole number from 1 to MOST_LINES.
+fn lines_asked(given: Option<&String>) -> Result<Option<u32>, Answer> {
+    let Some(given) = given else { return Ok(None) };
     given
         .parse::<u32>()
         .ok()
-        .filter(|n| (1..=most).contains(n))
-        .ok_or_else(|| (400, error(&format!("lines must be a whole number from 1 to {most}"))))
+        .filter(|n| (1..=MOST_LINES).contains(n))
+        .map(Some)
+        .ok_or_else(|| (400, error(&format!("lines must be a whole number from 1 to {MOST_LINES}"))))
 }
 
 /// The run socket's command (crate::acp::ask) for a POST of route, Route::AgentAnswer or Route::AgentMessage, to the

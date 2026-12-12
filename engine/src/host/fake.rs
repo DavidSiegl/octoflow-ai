@@ -846,8 +846,8 @@ impl Host for FakeHost {
         Ok(self.state().files.get(path).cloned())
     }
 
-    fn read_inside(&self, run_dir: &str, name: &str) -> Result<RunFileText, OrchestratorError> {
-        memory_runs::read_inside(self, run_dir, name)
+    fn read_inside(&self, run_dir: &str, name: &str, lines: Option<u32>) -> Result<RunFileText, OrchestratorError> {
+        memory_runs::read_inside(self, run_dir, name, lines)
     }
 
     /// write of the file's text in `files` with text at its end, as one write.
@@ -1249,6 +1249,15 @@ impl Host for FakeHost {
 
     fn run_state(&self, cwd: &str, run_id: &str) -> Result<Option<SavedRun>, OrchestratorError> {
         Ok(self.runs(cwd, Some(run_id))?.into_iter().next())
+    }
+
+    /// The real host's when FakeState::processes is set; else none, as `files` names paths by UTF-8 text.
+    fn run_dirs_not_utf8(&self, cwd: &str) -> Result<Vec<String>, OrchestratorError> {
+        let real = self.state().processes.clone();
+        match real {
+            Some(real) => real.run_dirs_not_utf8(cwd),
+            None => Ok(vec![]),
+        }
     }
 
     /// The real host's listing when FakeState::processes is set; else the files of run_dir in `files`, as the real

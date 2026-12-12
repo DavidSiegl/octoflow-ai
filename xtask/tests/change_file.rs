@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// The pull request's branch, as Jenkins gives it in CHANGE_BRANCH, and the change file the error asks for: each
 /// character of the branch's name that a change file's may not hold, here `/` and `+`, becomes `-`.
@@ -30,12 +30,7 @@ fn change(level: &str) -> String {
 
 /// The standard output of git args, run in dir; panics, with git's standard error, when git fails.
 fn git(dir: &Path, args: &[&str]) -> String {
-    let mut command = Command::new("git");
-    // Whatever repository the tests run from, as from a git hook.
-    for name in xtask::GIT_REPOSITORY_ENV {
-        command.env_remove(name);
-    }
-    let output = command.arg("-C").arg(dir).args(args).output().expect("git runs");
+    let output = xtask::command("git").arg("-C").arg(dir).args(args).output().expect("git runs");
     assert!(output.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&output.stderr));
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -91,11 +86,7 @@ impl Repo {
 
     /// The script's run at HEAD, as the Version stage of a pull request build from BRANCH into main runs it.
     fn run_script(&self) -> Output {
-        let mut command = Command::new("sh");
-        for name in xtask::GIT_REPOSITORY_ENV {
-            command.env_remove(name);
-        }
-        command
+        xtask::command("sh")
             .arg(xtask::checkout().join("ci/change-file.sh"))
             .current_dir(&self.path)
             .env("CHANGE_TARGET", "main")

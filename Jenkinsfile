@@ -293,7 +293,7 @@ pipeline {
                         sh 'ci/stamp-version.sh "$RELEASE_VERSION"'
                     }
                 }
-                sh 'packaging/build-binary.sh'
+                sh 'ci/cargo-lock.sh packaging/build-binary.sh'
                 sh 'ci/cargo-lock.sh packaging/build-desktop.sh'
             }
         }

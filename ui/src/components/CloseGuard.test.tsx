@@ -474,31 +474,9 @@ describe("closing the app", () => {
     expect(win.destroys).toBe(1);
   });
 
-  it.each(["succeeds", "fails"])("leaves the window to Close anyway's destroy when the stop then %s", async (outcome) => {
-    let answer = () => {};
-    const answered = new Promise<void>((resolve) => (answer = resolve));
-    const api = {
-      ...fakeApi({ [HERE.cwd]: [RUN] }).api,
-      stopRuns: () => answered.then(() => [{ run: RUN, error: outcome === "fails" ? "still running" : null }]),
-    } as unknown as Api;
-    const win = new HeldWindow();
-    render(<CloseGuard api={api} projects={[HERE]} appWindow={win} unsaved={new UnsavedWork()} />);
-    await close(win);
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
-      await screen.findByRole("dialog", { name: "Stopping runs" });
-      await waitOutStop();
-    } finally {
-      vi.useRealTimers();
-    }
-    fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
-    // The stop answers while the destroy is held. What the answer sets off is promises alone, with no timer or I/O in
-    // this Api, so it has all run by the time a timer of 0 ms fires.
-    await act(async () => {
-      answer();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+  it("leaves the window to Close anyway's destroy when the stop then succeeds", async () => {
+    const { win, answer } = await closeAnywayUnderStop(null);
+    await act(answer);
     const dialog = screen.getByRole("dialog", { name: "Stopping runs" });
     expect(dialog).toHaveTextContent("Stopping 1 run…");
     expect(within(dialog).queryByRole("listitem")).not.toBeInTheDocument();
@@ -507,6 +485,60 @@ describe("closing the app", () => {
     await act(async () => win.release());
     expect(win.destroyed).toBe(true);
     expect(win.destroys).toBe(1);
+  });
+
+  it("lists a run the stop left running while Close anyway's destroy goes on, taking nothing meanwhile", async () => {
+    const { win, answer } = await closeAnywayUnderStop("still running");
+    await act(answer);
+    const dialog = screen.getByRole("dialog", { name: "Stopping runs" });
+    expect(within(dialog).getByRole("listitem")).toHaveTextContent(`${RUN} still running`);
+    expect(within(dialog).getByRole("button", { name: "Close anyway" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Stay open" })).toBeDisabled();
+    expect(win.destroys).toBe(1);
+    await act(async () => win.release());
+    expect(win.destroyed).toBe(true);
+    expect(win.destroys).toBe(1);
+  });
+
+  it("lists a run the stop left running beside why Close anyway's destroy then failed", async () => {
+    const { win, answer } = await closeAnywayUnderStop("still running");
+    await act(answer);
+    win.destroyError = "the window is gone";
+    await act(async () => win.release());
+    const dialog = screen.getByRole("dialog", { name: "Stopping runs" });
+    expect(within(dialog).getByRole("listitem")).toHaveTextContent(`${RUN} still running`);
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
+    expect(within(dialog).getByRole("button", { name: "Stay open" })).toBeEnabled();
+    expect(within(dialog).getByRole("button", { name: "Close anyway" })).toBeEnabled();
+    expect(win.destroys).toBe(1);
+  });
+
+  it("keeps why Close anyway's destroy failed beside a run the stop then left running", async () => {
+    const { win, answer } = await closeAnywayUnderStop("still running");
+    win.destroyError = "the window is gone";
+    await act(async () => win.release());
+    const dialog = screen.getByRole("dialog", { name: "Stopping runs" });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
+    await act(answer);
+    expect(within(dialog).getByRole("listitem")).toHaveTextContent(`${RUN} still running`);
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
+    expect(within(dialog).getByRole("button", { name: "Stay open" })).toBeEnabled();
+  });
+
+  it("keeps why the window did not close on screen while Close anyway tries again", async () => {
+    const win = await openApp({ running: [{ run: RUN, error: null }] }, new HeldWindow());
+    win.destroyError = "the window is gone";
+    await close(win);
+    fireEvent.click(screen.getByRole("button", { name: "Keep running" }));
+    await act(async () => win.release());
+    const dialog = await screen.findByRole("dialog", { name: "Stopping runs" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
+    // The retry's destroy rejects in a later microtask, so the dialog is checked as it stands while that destroy runs.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close anyway" }));
+    expect(within(dialog).getByRole("button", { name: "Close anyway" })).toBeDisabled();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not close the window: the window is gone");
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Close anyway" })).toBeEnabled());
+    expect(win.destroys).toBe(2);
   });
 
   it("gives Stay open the focus back when Close anyway's destroy fails", async () => {
@@ -632,6 +664,37 @@ const HERE: Project = { cwd: "/work/here" };
 const THERE: Project = { cwd: "/work/there" };
 const LATER: Project = { cwd: "/work/later" };
 
+/** CloseGuard over HERE, with RUN running, in a HeldWindow, taken through Stop all to Close anyway clicked while the
+ * stop goes unanswered. answer then has the stop answer, RUN failing with error or stopped with null, and resolves once
+ * what the answer sets off has run. */
+async function closeAnywayUnderStop(error: string | null) {
+  let settle = () => {};
+  const answered = new Promise<void>((resolve) => (settle = resolve));
+  const api = {
+    ...fakeApi({ [HERE.cwd]: [RUN] }).api,
+    stopRuns: () => answered.then(() => [{ run: RUN, error }]),
+  } as unknown as Api;
+  const win = new HeldWindow();
+  render(<CloseGuard api={api} projects={[HERE]} appWindow={win} unsaved={new UnsavedWork()} />);
+  await close(win);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+    await screen.findByRole("dialog", { name: "Stopping runs" });
+    await waitOutStop();
+  } finally {
+    vi.useRealTimers();
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
+  // What the answer sets off is promises alone, with no timer or I/O in this Api, so it has all run by the time a timer
+  // of 0 ms fires.
+  const answer = async () => {
+    settle();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  return { win, answer };
+}
+
 /** An Api for CloseGuard alone, whose projects have running the runs `running` lists by folder, none for one not
  * listed; a dry run of a folder `unanswered` lists rejects or never settles, as it says. Each stop resolves to that
  * project's runs, stopped, and adds its folder to `stopped`. Close choices are "ask", saved nowhere. */
@@ -723,20 +786,25 @@ describe("closing the app with several projects open", () => {
 });
 
 describe("closing a window whose close cannot be listened to", () => {
-  it("warns that the close is not guarded, leaving no rejection unhandled", async () => {
+  it("says in the window that closing is not guarded, and in the console why, leaving no rejection unhandled", async () => {
     // Vitest fails the run on an unhandled rejection, such as the listener's left to a .then without a catch.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    class Unlistened extends FakeWindow {
-      override onCloseRequested(): Promise<() => void> {
-        return Promise.reject(new Error("event.listen not allowed"));
-      }
-    }
-    const { unmount } = render(<CloseGuard api={fakeApi({}).api} projects={[HERE]} appWindow={new Unlistened()} unsaved={new UnsavedWork()} />);
-    await waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
+    const win = new FakeWindow();
+    win.listenError = "event.listen not allowed";
+    const { unmount } = render(<CloseGuard api={fakeApi({}).api} projects={[HERE]} appWindow={win} unsaved={new UnsavedWork()} />);
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Closing the window is not guarded");
+    expect(notice).toHaveTextContent("event.listen not allowed");
+    expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0])).toContain("event.listen not allowed");
     unmount();
     await act(async () => {});
-    expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
+  });
+
+  it("says nothing of it in a window whose close it listens to", async () => {
+    render(<CloseGuard api={fakeApi({}).api} projects={[HERE]} appWindow={new FakeWindow()} unsaved={new UnsavedWork()} />);
+    await act(async () => {});
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Api, Project, RunFile } from "../api";
@@ -10,19 +10,23 @@ interface Props {
   project: Project;
   run: string;
   file: RunFile;
-  /** Whether the view is on show, rather than mounted in a hidden panel (as RunDetail's files are while its Agents
-   * tab is shown): nothing is fetched while it is false, and a version that came meanwhile is fetched once it is
-   * true. */
+  /** Whether the view is on show in its run's detail, rather than mounted in a hidden panel (as RunDetail's files are
+   * while its Agents tab is shown): nothing is fetched while it is false, and a version that came meanwhile, or one
+   * whose fetch failed, is fetched once it is true. RunDetail does not set it false while the project tab around it is
+   * hidden (TODO.md). */
   visible: boolean;
 }
 
 type Loaded = { text: string } | { error: string } | null;
 
 /** The least time, in milliseconds, between the starts of two reads of the same orchestrator's file
- * (isOrchestratorFile). Such a file, run.log or an agent's `.acp.log`, can grow by the second to several MB while it
- * is on show; read whole each time, it would be fetched and drawn anew every second. Serve's `/file` has no way to
- * read only its tail, so it is read whole, less often. */
+ * (isOrchestratorFile). Such a file, run.log or an agent's `.acp.log`, can grow by the second while it is on show;
+ * read each time, its tail would be fetched and drawn anew every second. */
 export const ORCHESTRATOR_FILE_REFETCH_MS = 5000;
+
+/** The most lines of an orchestrator's file the view reads and shows: its last ones, as such a file can grow to several
+ * MB. Serve's most for `/file`'s `lines`. */
+export const ORCHESTRATOR_FILE_LINES = 2000;
 
 /** A Markdown link in a handoff file, never an `<a href>` (OutsideLink says why): an absolute `https` link is an
  * OutsideLink; any other (relative, `file:`, `http:`, …) is its text, marked as a link the app does not follow. Either
@@ -52,30 +56,58 @@ function isHttps(href: string) {
   }
 }
 
-/** A Markdown table in a box of its own that scrolls sideways (`.table-scroll`), so a table wider than the pane, such
- * as summary.md's Turns, keeps its words whole rather than breaking them. The box is a region named "Table" that
- * takes the focus, so the arrow keys scroll it; a table narrow enough not to scroll is a Tab stop too, where they do
- * nothing, as telling the two apart would mean measuring every table as the pane resizes. */
-function ScrollingTable({ children }: ComponentProps<"table">) {
+/** A box, holding children, that scrolls sideways (`.scroll-box`) when they are wider than the pane, so a wide table
+ * keeps its words whole and a long line of code stays one line. The box is a region named label that takes the focus,
+ * so the arrow keys scroll it (axe's scrollable-region-focusable); a box narrow enough not to scroll is a Tab stop too,
+ * where they do nothing, as telling the two apart would mean measuring every box as the pane resizes. */
+function ScrollBox({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="table-scroll" role="region" aria-label="Table" tabIndex={0}>
-      <table>{children}</table>
+    <div className="scroll-box" role="region" aria-label={label} tabIndex={0}>
+      {children}
     </div>
   );
 }
 
-/** HandoffLink for links, ScrollingTable for tables, and each heading two levels down, capped at h6 (`#` as h3, `####`
- * and below as h6), so a screen reader's heading outline puts the file's headings under the run detail's own h2
- * (RunDetail). */
-const COMPONENTS: Components = { a: HandoffLink, table: ScrollingTable, h1: "h3", h2: "h4", h3: "h5", h4: "h6", h5: "h6" };
+/** A Markdown table in a ScrollBox named "Table", such as summary.md's Turns. */
+function ScrollingTable({ children }: ComponentProps<"table">) {
+  return (
+    <ScrollBox label="Table">
+      <table>{children}</table>
+    </ScrollBox>
+  );
+}
+
+/** A Markdown code block in a ScrollBox named "Code". */
+function ScrollingCode({ children }: ComponentProps<"pre">) {
+  return (
+    <ScrollBox label="Code">
+      <pre>{children}</pre>
+    </ScrollBox>
+  );
+}
+
+/** HandoffLink for links, ScrollingTable for tables, ScrollingCode for code blocks, and each heading two levels down,
+ * capped at h6 (`#` as h3, `####` and below as h6), so a screen reader's heading outline puts the file's headings
+ * under the run detail's own h2 (RunDetail). */
+const COMPONENTS: Components = {
+  a: HandoffLink,
+  table: ScrollingTable,
+  pre: ScrollingCode,
+  h1: "h3",
+  h2: "h4",
+  h3: "h5",
+  h4: "h6",
+  h5: "h6",
+};
 
 /** A run's file rendered: a Markdown one (`.md`) as Markdown, its headings below the run detail's (COMPONENTS), raw
  * HTML in it dropped and its links never followed in the window (HandoffLink), any other as plain text; fetched again
  * whenever its mtime or its size changes (the mtime is in whole seconds, so a write within the second of the one read,
  * which can have caught the first partway, changes only the size), at once for a file for the human, for one of the
  * orchestrator's no sooner than ORCHESTRATOR_FILE_REFETCH_MS after the last fetch of it started; and only while
- * visible. A newer version keeps the older text on show until it arrives; another file shows as loading until it
- * arrives. */
+ * visible. Of an orchestrator's file only the last ORCHESTRATOR_FILE_LINES lines are fetched, and the view says so.
+ * A version whose fetch failed (its error shown) is fetched again the next time visible turns true. A newer version
+ * keeps the older text on show until it arrives; another file shows as loading until it arrives. */
 export function RunFileView({ api, project, run, file, visible }: Props) {
   // What was last fetched, keyed by the file it is of but not the version: a newer version of the file on show
   // replaces the text only once it arrives, so the panel neither flashes nor changes height, while another file
@@ -86,7 +118,7 @@ export function RunFileView({ api, project, run, file, visible }: Props) {
   // The version of a file, as the effect below tells one from another.
   const version = `${file.mtime}:${file.size}`;
   // The last fetch started: the key and version of its file, its number (counting from 1), and when it started
-  // (Date.now()).
+  // (Date.now()). The version is "" once that fetch has failed, so that the version it was of counts as not yet read.
   const fetched = useRef({ key: "", version: "", n: 0, at: 0 });
   // The number of the fetch whose answer is in loaded, 0 for none. An answer is shown only if it is of a later fetch,
   // so a fetch's answer is not dropped when another starts while it is under way: a file growing by the second whose
@@ -107,9 +139,15 @@ export function RunFileView({ api, project, run, file, visible }: Props) {
           setLoaded({ key: wanted, content });
         }
       };
-      api.fileText(project, run, file.name).then(
+      const lines = isOrchestratorFile(file.name) ? ORCHESTRATOR_FILE_LINES : undefined;
+      api.fileText(project, run, file.name, lines).then(
         (text) => show({ text }),
-        (error: Error) => show({ error: error.message }),
+        (error: Error) => {
+          if (fetched.current.n === n) {
+            fetched.current = { ...fetched.current, version: "" };
+          }
+          show({ error: error.message });
+        },
       );
     };
     // Capped at the bound, so that a clock set back since the last fetch cannot put the next one off.
@@ -130,6 +168,14 @@ export function RunFileView({ api, project, run, file, visible }: Props) {
   }
   if ("error" in content) {
     return <p className="problem">{content.error}</p>;
+  }
+  if (isOrchestratorFile(file.name)) {
+    return (
+      <div className="run-file-tail">
+        <p>Only the last {ORCHESTRATOR_FILE_LINES} lines of {file.name}, if it has more.</p>
+        <pre className="run-file">{content.text}</pre>
+      </div>
+    );
   }
   if (!file.name.endsWith(".md")) {
     return <pre className="run-file">{content.text}</pre>;

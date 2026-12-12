@@ -250,8 +250,27 @@ fn a_finished_runs_file_written_after_its_files_settled_is_sent_once_state_json_
     // The save comes while polls fail, so that the next one that reads finds state.json older than the last one did.
     w.save(settled + 40, &failed("2026-10-24T12:01:40Z"));
     let events = watch.poll();
-    assert_eq!(kinds(&events), ["files"]);
-    assert_eq!(events[0].payload.get("files").unwrap().to_string(), r#"[{"name":"summary.md","mtime":0,"size":6}]"#);
+    assert_eq!(kinds(&events), ["record", "files"]);
+    assert_eq!(events[1].payload.get("files").unwrap().to_string(), r#"[{"name":"summary.md","mtime":0,"size":6}]"#);
+}
+
+#[test]
+fn a_finished_run_saved_again_late_is_a_record_event_aged_from_that_save() {
+    let w = Watched::new();
+    let done = |at: &str| {
+        [("phase", Value::from("done")), ("verdict", Value::from(APPROVE)), ("heartbeat_at", Value::from(at))]
+    };
+    w.save(FINISHED_RUN_WRITES.as_secs() + 10, &done("2026-10-24T12:00:00Z"));
+    let mut watch = RunWatch::new(&w.project);
+    watch.poll();
+    assert_eq!(watch.poll(), vec![]);
+    // The late save (RunOwner::save_released) leaves the record as it was but for its age, which the app counts from
+    // the event that brought it.
+    w.save(0, &done("2026-10-24T12:01:00Z"));
+    let events = watch.poll();
+    assert_eq!(kinds(&events), ["record"]);
+    assert_eq!(events[0].payload.get("record").and_then(|r| r.get("heartbeat_age")), Some(&Value::from(0)));
+    assert_eq!(watch.poll(), vec![]);
 }
 
 #[test]
@@ -369,7 +388,7 @@ fn state_json_and_names_outside_the_run_are_refused_unread() {
     let w = Watched::new();
     w.save(0, &[]);
     w.host.state().files.insert("/proj/secret".to_string(), "secret".to_string());
-    let refused = |run: &str, name: &str| match w.project.read(run, name) {
+    let refused = |run: &str, name: &str| match w.project.read(run, name, None) {
         Err(RunReadError::Refused(why)) => why,
         other => panic!("{run:?} {name:?} gave {other:?}"),
     };
@@ -379,7 +398,7 @@ fn state_json_and_names_outside_the_run_are_refused_unread() {
     assert_eq!(refused(SERVE_ID, "../../../secret"), "\"../../../secret\" is not a name in the run directory");
     assert!(matches!(w.project.files("../.."), Err(RunReadError::Refused(_))));
     assert_eq!(w.host.state().reads, Vec::<String>::new());
-    assert_eq!(w.project.read(SERVE_ID, "spec.md"), Ok(None));
+    assert_eq!(w.project.read(SERVE_ID, "spec.md", None), Ok(None));
     assert_eq!(w.host.state().reads, [format!("{}/spec.md", run_dir())]);
 }
 

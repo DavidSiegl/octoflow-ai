@@ -32,7 +32,7 @@ fn a_bundle_holds_one_commit_on_main_whose_id_its_files_decide() {
     assert_ne!(make_bundle(&[("a.txt", "A\n"), ("dir/b.txt", "b\n")], &second, "m"), Ok(commit.clone()));
     assert_ne!(make_bundle(&files, &second, "another message"), Ok(commit.clone()));
     let clone = dir.path().join("clone");
-    assert!(Command::new("git")
+    assert!(xtask::command("git")
         .arg("clone")
         .arg("--quiet")
         .arg(&first)
@@ -44,7 +44,7 @@ fn a_bundle_holds_one_commit_on_main_whose_id_its_files_decide() {
         fs::read_dir(&clone).expect("lists").map(|e| e.expect("entry").file_name().to_string_lossy().into()).collect();
     entries.sort();
     assert_eq!(entries, [".git", "a.txt", "dir"]);
-    let log = Command::new("git").arg("-C").arg(&clone).args(["log", "--format=%H %D"]).output().expect("git runs");
+    let log = xtask::command("git").arg("-C").arg(&clone).args(["log", "--format=%H %D"]).output().expect("git runs");
     assert_eq!(String::from_utf8_lossy(&log.stdout), format!("{commit} HEAD -> main, origin/main, origin/HEAD\n"));
 }
 

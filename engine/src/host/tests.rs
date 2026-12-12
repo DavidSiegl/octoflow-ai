@@ -480,28 +480,35 @@ fn a_state_json_that_is_not_json_or_names_no_run_is_an_unreadable_run_named_by_i
 }
 
 #[test]
-fn bytes_that_are_not_utf_8_in_a_run_s_directory_name_or_state_json_fail_only_that_run() {
+fn a_run_directory_whose_name_is_not_utf_8_is_left_out_and_a_state_json_that_is_not_fails_only_its_run() {
     use std::os::unix::ffi::OsStrExt;
     let d = TempDir::new();
     let runs = std::path::PathBuf::from(format!("{}/{RUNS_DIR}", d.path()));
     let odd = runs.join(std::ffi::OsStr::from_bytes(b"x\xff"));
     std::fs::create_dir_all(&odd).unwrap();
     std::fs::write(odd.join("state.json"), RunState::new("x", "t", &d.path()).to_text()).unwrap();
+    std::fs::create_dir_all(runs.join(std::ffi::OsStr::from_bytes(b"z\xfe"))).unwrap();
+    // A backslash and the control characters are escaped too, so the name stays on one line and reads one way.
+    let control = runs.join(std::ffi::OsStr::from_bytes(b"q\\\n\x1b\xfe"));
+    std::fs::create_dir_all(&control).unwrap();
+    std::fs::write(control.join("state.json"), RunState::new("q", "t", &d.path()).to_text()).unwrap();
     std::fs::create_dir_all(runs.join("y")).unwrap();
     std::fs::write(runs.join("y/state.json"), b"{\"run_id\": \"y\xff\"}\n").unwrap();
     let host = ProcessHost::local(&Interrupt::new());
-    let mut listed = host.run_states(&d.path()).unwrap();
-    listed.sort_by(|a, b| a.shown().run_id.cmp(&b.shown().run_id));
-    // The directory, named with its bytes replaced, is not run x's, which state.json names.
-    let (r, x) = (runs.display(), "x\u{fffd}");
-    let odd = format!(
-        "{r}/{x}/state.json names run x, not {x}, its directory's; name the directory x again if it was renamed, or \
-         remove {r}/{x} if it is a copy"
-    );
-    assert_eq!((listed[0].shown().run_id.as_str(), listed[0].problem()), (x, Some(odd.as_str())));
     let y = format!("{}/y/state.json is not UTF-8 text; fix it, or remove {}/y", runs.display(), runs.display());
-    assert_eq!((listed[1].shown().run_id.as_str(), listed[1].problem()), ("y", Some(y.as_str())));
-    assert_eq!(listed.len(), 2);
+    for (scope, listed) in [("every", host.run_states(&d.path())), ("inside", host.run_states_inside(&d.path()))] {
+        let listed: Vec<(String, Option<String>)> =
+            listed.unwrap().iter().map(|run| (run.shown().run_id.clone(), run.problem().map(String::from))).collect();
+        assert_eq!(listed, [("y".to_string(), Some(y.clone()))], "{scope}");
+    }
+    assert_eq!(host.run_state(&d.path(), "x\u{fffd}").unwrap(), None);
+    // z\xfe holds no state.json, so it is no run directory to leave out.
+    let r = runs.display();
+    assert_eq!(
+        host.run_dirs_not_utf8(&d.path()).unwrap(),
+        [format!("{r}/q\\\\\\x0a\\x1b\\xfe"), format!("{r}/x\\xff")]
+    );
+    assert_eq!(host.run_dirs_not_utf8(&d.join("nosuch")).unwrap(), Vec::<String>::new());
 }
 
 #[test]
@@ -989,7 +996,7 @@ fn what_leads_out_of_a_run_directory_is_neither_listed_nor_read_over_ssh() {
     assert_eq!(names("alias"), ["a.md", "chain.md", "in.md"]);
     assert_eq!(names("away"), Vec::<String>::new());
     assert_eq!(names("nosuch"), Vec::<String>::new());
-    let read = |run: &str, name: &str| ssh.host.read_inside(&format!("{runs}/{run}"), name).unwrap();
+    let read = |run: &str, name: &str| ssh.host.read_inside(&format!("{runs}/{run}"), name, None).unwrap();
     assert_eq!(read("r", "chain.md"), RunFileText::Text(b"a".to_vec()));
     assert_eq!(read("alias", "a.md"), RunFileText::Text(b"a".to_vec()));
     for name in ["up.md", "out.md", "beside.md"] {
@@ -1050,7 +1057,7 @@ fn a_link_removed_while_it_is_resolved_is_missing_not_outside() {
     // readlink removes in.md just before it reads it, as a running run removes a file.
     let bin = TempDir::new();
     tool_that_loses(&bin.path(), "readlink", &format!("{run_dir}/in.md"));
-    assert_eq!(host_with_tools(&bin.path()).read_inside(&run_dir, "in.md").unwrap(), RunFileText::Missing);
+    assert_eq!(host_with_tools(&bin.path()).read_inside(&run_dir, "in.md", None).unwrap(), RunFileText::Missing);
 }
 
 #[test]
@@ -1062,7 +1069,7 @@ fn a_run_file_that_is_not_utf8_is_read_as_its_bytes() {
     let cut = b"{\"journal\":1}\r\n{\"seq\":1,\"text\":\"\xe2\x80".to_vec();
     std::fs::write(format!("{run_dir}/build.events.jsonl"), &cut).unwrap();
     let bin = TempDir::new();
-    let read = host_with_tools(&bin.path()).read_inside(&run_dir, "build.events.jsonl").unwrap();
+    let read = host_with_tools(&bin.path()).read_inside(&run_dir, "build.events.jsonl", None).unwrap();
     assert_eq!(read, RunFileText::Text(cut));
 }
 
@@ -1082,12 +1089,15 @@ fn a_run_file_removed_between_its_test_and_its_read_is_missing() {
     let d = TempDir::new();
     let run_dir = d.join(&format!("{RUNS_DIR}/r"));
     put(&format!("{run_dir}/leaks-publish.json"), "[]");
-    // read_inside cats the path with its links resolved, which is what cat is given.
+    // read_inside prints the path with its links resolved, which is what cat, or tail for some last lines, is given.
     let resolved = std::fs::canonicalize(format!("{run_dir}/leaks-publish.json")).unwrap();
-    let bin = TempDir::new();
-    tool_that_loses(&bin.path(), "cat", resolved.to_str().unwrap());
-    let host = host_with_tools(&bin.path());
-    assert_eq!(host.read_inside(&run_dir, "leaks-publish.json").unwrap(), RunFileText::Missing);
+    for (program, lines) in [("cat", None), ("tail", Some(1))] {
+        put(&format!("{run_dir}/leaks-publish.json"), "[]");
+        let bin = TempDir::new();
+        tool_that_loses(&bin.path(), program, resolved.to_str().unwrap());
+        let host = host_with_tools(&bin.path());
+        assert_eq!(host.read_inside(&run_dir, "leaks-publish.json", lines).unwrap(), RunFileText::Missing, "{program}");
+    }
 }
 
 /// The run ids of the runs under project, as run_states reads them through a host with the tools in bin.

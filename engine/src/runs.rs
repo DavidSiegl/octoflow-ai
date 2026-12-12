@@ -1,7 +1,8 @@
-//! Where a saved run stands, as its state.json tells, judged from ThisMachine: whether a live orchestrator drives it
-//! (RunState::health), which keeps two runs from sharing one checkout (Workflow's check_alone) and prune off a driven
-//! run's branch; and its one case among unreadable, closed, running, stale, failed and finished (SavedRun::condition),
-//! which every command that acts on a run, and what `list` shows of it, decides and words on.
+//! Where a saved run stands, as its state.json tells, judged from ThisMachine: whether a live orchestrator drives it as
+//! far as its heartbeat tells (RunState::health), which `list` shows; and its one case among unreadable, closed,
+//! running, stale, failed and finished (SavedRun::condition), which every command that acts on a run, and what `list`
+//! shows of it, decides and words on. Whether a command must not act beside a run, as Workflow's check_alone, prune and
+//! Stop all ask, is the condition's (Condition::running_why), since a run closed a moment ago has a fresh beat.
 
 use crate::constants::{HEARTBEAT_SECONDS, STALE_SECONDS};
 use crate::state::{RunState, SavedRun};
@@ -47,7 +48,8 @@ impl Health {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Condition {
     /// Its state.json cannot be read (SavedRun::problem): the problem, and the health of the run as far as its state
-    /// reads, as another release may still drive it.
+    /// reads, as another release may still drive it; None for one whose state reads as closed (RunState::closed_line),
+    /// which no release drives, though close's write leaves its beat fresh.
     Unreadable { problem: String, health: Option<Health> },
     /// It was closed: what close recorded then (RunState::closed_line).
     Closed(String),
@@ -74,6 +76,18 @@ impl Condition {
             Condition::Stale { .. } => STALE,
             Condition::Failed(_) => "failed",
             Condition::Finished { .. } => "finished",
+        }
+    }
+
+    /// Why an orchestrator may drive the run now, for a command that must not act beside one: Running's why, or that of
+    /// an Unreadable run's Running health, as another release may drive a run this one cannot read. None for every
+    /// other case, a Closed run's above all, whose heartbeat is fresh from close's own write.
+    pub fn running_why(&self) -> Option<&str> {
+        match self {
+            Condition::Running { why, .. } | Condition::Unreadable { health: Some(Health::Running(why)), .. } => {
+                Some(why)
+            }
+            _ => None,
         }
     }
 }
@@ -110,8 +124,8 @@ impl<'a> ThisMachine<'a> {
 impl RunState {
     /// The health of a run an orchestrator drives, or drove until it died: one neither done nor failed,
     /// or one saved as done whose orchestrator has not released it yet, which may still be ending it
-    /// (Workflow::end_done_run). None for any other run, which nothing drives: what list shows, and what every command
-    /// that acts on a run asks before touching it.
+    /// (Workflow::end_done_run). None for any other run, which nothing drives: what list shows. It does not know a
+    /// closed run, fresh from close's write, so a command that acts on a run asks Condition::running_why instead.
     ///
     /// age is the seconds since the state was written, which a live owner does every HEARTBEAT_SECONDS. The owner's
     /// pid can be checked only on its own host, by machine (Owner::exited). Host names can collide, so an
@@ -154,6 +168,7 @@ impl SavedRun {
         let health = self.health(machine);
         let s = self.shown();
         if let Some(problem) = self.problem() {
+            let health = health.filter(|_| s.closed_line().is_none());
             return Condition::Unreadable { problem: problem.to_string(), health };
         }
         if let Some(closed) = s.closed_line() {

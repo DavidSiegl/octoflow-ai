@@ -35,17 +35,17 @@ interface Listed {
 
 /** Where the close dialog is: asking whether to drop the unsaved work (UnsavedWork.list) there was when the window
  * was asked to close; checking which runs are running, once that work is dropped or when there was none, the window
- * inert meanwhile; asking about the runs running then, by project; stopping the projects asked about, with a sentence
- * saying why the window did not close when Close anyway could not close it; or failed, with the runs that did not
- * stop, by project, or a sentence saying why the window did not close. At any step, destroying true means the
+ * inert meanwhile; asking about the runs running then, by project; stopping the projects asked about; or failed, with
+ * the runs that did not stop, by project, empty when the stop left none or there was no stop. problem, on the last two,
+ * is a sentence saying why the window did not close when it was asked to. At any step, destroying true means the
  * window's destroy was asked for and has not failed: the step stays on screen with nothing in it to act on, and a stop
- * that ends meanwhile leaves the window to that destroy. */
+ * that ends meanwhile leaves the window to that destroy, moving to failed only to list the runs it left running. */
 type Closing = (
   | { step: "unsaved"; unsaved: string[] }
   | { step: "checking" }
   | { step: "ask"; running: Listed[] }
   | { step: "stopping"; running: Listed[]; problem?: string }
-  | { step: "failed"; failed: Listed[] | string }
+  | { step: "failed"; failed: Listed[]; problem?: string }
 ) & { destroying?: boolean };
 
 /** Guards the window's close while unsaved holds work or one of projects, those open, has "acp" runs running
@@ -58,10 +58,11 @@ type Closing = (
  * could not stop a run either; a project the server cannot answer for in that time is left out. A stop not answered
  * within CLOSE_CHECK_WAIT, which a run's release can take longer than, goes on with Close anyway offered, which closes
  * the window without waiting for it. Once it closes the window, by Close anyway or otherwise, the dialog takes nothing
- * more, and a stop ending meanwhile changes nothing, until the window is closed or says why it could not be, which it
- * does too when the window has not closed within CLOSE_CHECK_WAIT. Asked to
+ * more, and a stop ending meanwhile only lists the runs it left running, until the window is closed or says why it
+ * could not be, beside those runs, which it does too when the window has not closed within CLOSE_CHECK_WAIT. Asked to
  * close again while it checks, asks or stops, it carries on with that. A
- * run keeps running whether or not the app does. */
+ * run keeps running whether or not the app does. When the window will not let it hear the close, the window closes
+ * without asking, and it renders, in its place in the window, a notice saying so for as long as it is mounted. */
 export function CloseGuard({
   api,
   projects,
@@ -74,6 +75,9 @@ export function CloseGuard({
   unsaved: UnsavedWork;
 }) {
   const [closing, setClosing] = useState<Closing | null>(null);
+  // Why the window's close could not be listened to, null while it can be or before that is known: with a why, the
+  // window closes unguarded, and no close step is ever entered.
+  const [unguarded, setUnguarded] = useState<string | null>(null);
   // The step the close is at as last decided, null with no close under way, which the close handler reads: closing as
   // it will be once the render it asked for is done, so that a second close asked before then waits for this one.
   // Every step is entered through moveTo, which sets both.
@@ -135,7 +139,9 @@ export function CloseGuard({
   // cannot leave the dialog inert; should it answer later, the window still closes, as a destroy cannot be called off.
   // A stop under way when the window could not close goes on, to be acted on as it ends, and the window says why
   // beside it: the step keeps its running list, the one the stop effect started on, so it is not stopped again. The
-  // why of an earlier failed destroy goes as this one starts.
+  // why goes beside the runs a stop that ended left running too. As this destroy starts, the stopping step drops the
+  // why of an earlier one, as its "Stopping" line still says what goes on; the failed step keeps it, so the dialog
+  // never stands empty, until this destroy's own failure replaces it.
   const close = useCallback(() => {
     const shownStep = closingNow.current;
     if (shownStep?.destroying) {
@@ -153,7 +159,11 @@ export function CloseGuard({
       failedCloses.current += 1;
       const failedStep = closingNow.current;
       const stopGoesOn = stopPending.current && failedStep?.step === "stopping";
-      moveTo(stopGoesOn ? { ...failedStep, destroying: false, problem } : { step: "failed", failed: problem });
+      moveTo(
+        stopGoesOn || failedStep?.step === "failed"
+          ? { ...failedStep, destroying: false, problem }
+          : { step: "failed", failed: [], problem },
+      );
     });
   }, [appWindow, moveTo]);
 
@@ -192,7 +202,11 @@ export function CloseGuard({
       // Without a question, the window closes as the handler returns.
       moveTo(question);
     }).catch((error: unknown) => {
+      // The notice tells the user; the console keeps the whole error, its stack and fields, for a developer.
       console.warn("could not listen for the window's close, which now closes without asking about unsaved work or runs running:", error);
+      if (mounted) {
+        setUnguarded(error instanceof Error ? error.message : String(error));
+      }
       // Stands in for the unlisten the cleanup below calls: with none, that call would throw inside its .then and
       // leave the rejection unhandled this catch is here to end.
       return () => {};
@@ -223,15 +237,15 @@ export function CloseGuard({
         return;
       }
       stopPending.current = false;
-      // Close anyway was clicked meanwhile: its destroy closes the window, or says why it could not.
-      if (closingNow.current?.destroying) {
-        return;
-      }
+      // Close anyway may have been clicked meanwhile: its destroy goes on, to close the window or say why it could not
+      // beside what the stop left running, as does why one that already failed did.
+      const shownStep = closingNow.current;
+      const destroying = shownStep?.destroying;
       const failed = unstopped.filter((listed) => listed.runs.length > 0);
-      if (failed.length === 0) {
+      if (failed.length > 0) {
+        moveTo({ step: "failed", failed, destroying, problem: shownStep?.step === "stopping" ? shownStep.problem : undefined });
+      } else if (!destroying) {
         close();
-      } else {
-        moveTo({ step: "failed", failed });
       }
     });
     return () => {
@@ -241,6 +255,14 @@ export function CloseGuard({
   }, [stopping, api, close, moveTo]);
 
   const stay = useCallback(() => moveTo(null), [moveTo]);
+  if (unguarded !== null) {
+    return (
+      <p className="problem" role="alert">
+        Closing the window is not guarded: it closes without asking about unsaved work or runs still running, as the
+        app could not listen for the close ({unguarded}).
+      </p>
+    );
+  }
   if (!closing) {
     return null;
   }
@@ -248,7 +270,7 @@ export function CloseGuard({
   const listed =
     closing.step === "ask" || closing.step === "stopping"
       ? closing.running
-      : closing.step === "failed" && typeof closing.failed !== "string"
+      : closing.step === "failed" && closing.failed.length > 0
         ? closing.failed
         : null;
   const shown = listed ? only(listed)?.project : only(projects);
@@ -287,20 +309,21 @@ export function CloseGuard({
           {closing.problem && <Failure key={failedCloses.current}>{closing.problem}</Failure>}
           <CloseWhenLate onClose={close} destroying={closing.destroying} />
         </>
-      ) : typeof closing.failed === "string" ? (
-        <Failure key={failedCloses.current}>{closing.failed}</Failure>
       ) : (
-        <ByProject listed={closing.failed}>
-          {(runs) => (
-            <ul className="checks">
-              {runs.map((r) => (
-                <li key={r.run} data-state="missing">
-                  <span className="check-name">{r.run}</span> {r.error}
-                </li>
-              ))}
-            </ul>
-          )}
-        </ByProject>
+        <>
+          <ByProject listed={closing.failed}>
+            {(runs) => (
+              <ul className="checks">
+                {runs.map((r) => (
+                  <li key={r.run} data-state="missing">
+                    <span className="check-name">{r.run}</span> {r.error}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </ByProject>
+          {closing.problem && <Failure key={failedCloses.current}>{closing.problem}</Failure>}
+        </>
       )}
       {closing.step === "failed" && (
         // Mounted anew as a destroy starts and as it fails, so that Stay open takes back the focus that disabling the

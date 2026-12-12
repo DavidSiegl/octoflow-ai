@@ -478,14 +478,14 @@ fn a_tracked_change_marks_the_commit_dirty() {
     let bundle = dir.path().join("b.bundle");
     let commit = bundles::make_bundle(&[("prompt.txt", "v1\n")], &bundle, "m").expect("the bundle is made");
     let repo = dir.path().join("repo");
-    let cloned = std::process::Command::new("git").arg("clone").arg("--quiet").arg(&bundle).arg(&repo).status();
+    let cloned = xtask::command("git").arg("clone").arg("--quiet").arg(&bundle).arg(&repo).status();
     assert!(cloned.expect("git runs").success());
     assert_eq!(eval::head_commit(&repo), commit);
     fs::write(repo.join("untracked.txt"), "x\n").expect("written");
     assert_eq!(eval::head_commit(&repo), commit);
     fs::create_dir_all(repo.join("evals/results")).expect("made");
     fs::write(repo.join("evals/results/x.jsonl"), "{}\n").expect("written");
-    let added = std::process::Command::new("git").arg("-C").arg(&repo).args(["add", "evals"]).status();
+    let added = xtask::command("git").arg("-C").arg(&repo).args(["add", "evals"]).status();
     assert!(added.expect("git runs").success());
     assert_eq!(eval::head_commit(&repo), commit, "a results file is not a change");
     fs::write(repo.join("prompt.txt"), "v2\n").expect("written");

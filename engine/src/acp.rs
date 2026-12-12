@@ -281,7 +281,7 @@ impl Agents for AcpAgents<'_> {
         }
         human.log(&format!("run {} runs its agents over ACP", run.run_id));
         let commands: Arc<dyn Commands> = self.running.clone();
-        match Listener::bind(&run.dir(), &run.run_id, run.key(), commands) {
+        match Listener::bind(&run.dir(), &run.run_id, commands) {
             Ok(listener) => *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener),
             Err(e) => human.log(&format!("run {} has no socket, so the app cannot answer it: {e}", run.run_id)),
         }

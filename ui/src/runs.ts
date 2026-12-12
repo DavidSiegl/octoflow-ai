@@ -395,23 +395,23 @@ export interface Outcome {
 
 /** How the run is doing (Outcome). age is the heartbeat's, in seconds (heartbeatAge). */
 export function outcome(record: RunRecord, age: number): Outcome {
-  return outcomeWith(record, age, record.error);
+  return outcomeWith(record, age, record.error ?? "");
 }
 
 /** outcome as one line of text, for the overview's row: an error of several lines cut to its first, with " …" after
- * it. Blank lines around the error and a CRLF's carriage return don't count as lines. */
+ * it, and one of blanks alone worded "error". Blank lines around the error and a CRLF's carriage return don't count as
+ * lines. */
 export function outcomeLine(record: RunRecord, age: number): string {
-  const lines = record.error?.trim().split(/\r?\n/);
-  const error = lines && (lines.length > 1 ? `${lines[0]} …` : lines.join(""));
-  const { was, closing } = outcomeWith(record, age, error ?? null);
+  const lines = record.error?.trim().split(/\r?\n/) ?? [];
+  const { was, closing } = outcomeWith(record, age, lines.length > 1 ? `${lines[0]} …` : lines.join(""));
   return was + closing;
 }
 
-/** outcome, with error in the place of the record's. */
-function outcomeWith(record: RunRecord, age: number, error: string | null): Outcome {
+/** outcome, with errorText worded in the place of the record's error when the run failed; "" words it "error" alone. */
+function outcomeWith(record: RunRecord, age: number, errorText: string): Outcome {
   const driven = record.health === "running" && record.watch_words ? `watching: ${record.watch_words}` : record.health;
   const was =
-    error ? `error: ${error}`
+    record.error ? (errorText ? `error: ${errorText}` : "error")
     : record.health === null ? (record.verdict_words ?? "")
     // Stale by its beat, but closed: resume refuses it, so its health is not worth showing.
     : record.closed ? ""
@@ -426,14 +426,21 @@ export function blockedLine(detail: string | null): string {
   return detail ? `blocked: ${detail}` : "blocked";
 }
 
-/** Whether an agent's pane or conversation (components/AgentPanes.tsx, Conversation.tsx) reads record's run again
- * AGENT_POLL_MS after a read: only while something drives the run (health not null: a stale run's agents can still
- * be at work), since nothing else changes what a finished or cut-short run's agents show; and never after a 4xx other
- * than 408 or 429 (a 404 for an agent that has exited, a 409 for a journal of another version, a 400 or 403), which
- * reading again will not change while the record stays as it is. A 5xx, a 408, a 429 or a network failure (failure
- * not an HttpError) can pass, so is read again as an answer is. Both read over at once whenever the run's record
- * changes, as it does when the engine starts an agent again under the same name, and whenever they are shown again. */
-export function readsAgain(record: RunRecord, failure: Error | null): boolean {
-  const lasting = failure instanceof HttpError && failure.status >= 400 && failure.status < 500 && failure.status !== 408 && failure.status !== 429;
-  return !lasting && record.health !== null;
+/** What follows a read of record's run by an agent's pane or conversation (components/AgentPanes.tsx,
+ * Conversation.tsx) that answered, failure null, or failed with failure:
+ * - "poll": read again AGENT_POLL_MS later. After an answer, or a failure that can pass, while something drives the run
+ *   (health not null: a stale run's agents can still be at work). A failure can pass when it is a 5xx, a 408, a 429, or
+ *   a network failure (failure not an HttpError).
+ * - "offer": offer the user to read again, reading nothing on its own. After a failure that can pass, of a run nothing
+ *   drives: nothing changes what a finished or cut-short run's agents show, so only the failure could change.
+ * - "stop": nothing. After an answer of a run nothing drives, and after any other HttpError, which reading again will
+ *   not change while the record stays as it is: a 404 for an agent that has exited, a 409 for a journal of another
+ *   version, a 400 or 403, a 2xx whose answer api.ts could not take (no events, no text, not JSON).
+ * Whatever it says, both read over at once whenever the run's record changes other than by a heartbeat alone, and
+ * whenever they are shown again. A record that differs only by its heartbeat starts no read while they read on ("poll"),
+ * and starts one once they have stopped ("offer", "stop"): an agent the engine starts again in its old pane, under its
+ * old name, sends only such a record (useSettledRecord in hooks.ts). */
+export function nextRead(record: RunRecord, failure: Error | null): "poll" | "offer" | "stop" {
+  const passes = !(failure instanceof HttpError) || failure.status >= 500 || failure.status === 408 || failure.status === 429;
+  return !passes ? "stop" : record.health !== null ? "poll" : failure ? "offer" : "stop";
 }

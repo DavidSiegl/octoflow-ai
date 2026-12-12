@@ -358,7 +358,37 @@ describe("the conversation of an agent over ACP", () => {
     expect(within(list).getByText("The agent failed: not logged in")).toBeInTheDocument();
   });
 
-  it("stops reading at a 404, shows what it last had, and reads again once the run's record changes", async () => {
+  it("reads on at its pace when a record of its running run that differs only by its heartbeat arrives, and at once at a change past it", async () => {
+    vi.useFakeTimers();
+    const beating = { ...RECORD, health_reason: "beat 30s ago", heartbeat_age: 30 } as RunRecord;
+    const agentEvents = vi.fn().mockResolvedValue({ session_start: 1, events: [], answerable: true });
+    const api = { agentEvents } as unknown as Api;
+    const { rerender } = render(<Conversation api={api} project={PROJECT} record={beating} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_POLL_MS / 2);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(1);
+
+    // The orchestrator saved its state.json again, and nothing else changed.
+    rerender(<Conversation api={api} project={PROJECT} record={{ ...beating, health_reason: "beat 0s ago", heartbeat_age: 0 }} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_POLL_MS / 2);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(2);
+
+    // A change past the heartbeat, after a record kept for one, reads at once.
+    rerender(<Conversation api={api} project={PROJECT} record={{ ...beating, health_reason: "beat 0s ago", heartbeat_age: 0, round: 2 }} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops reading at a 404, shows what it last had, and reads again at the run's next record, a heartbeat's too", async () => {
     vi.useFakeTimers();
     const agentEvents = vi
       .fn()
@@ -378,8 +408,9 @@ describe("the conversation of an agent over ACP", () => {
     expect(within(list).getByText("Which limit?")).toBeInTheDocument();
     expect(screen.getByText("no journal of the spec agent")).toBeInTheDocument();
 
-    // The engine started the agent again: the run's record changed.
-    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD }} role="spec" visible />);
+    // The engine started the agent again under its old name: its save changes nothing the run record carries but its
+    // heartbeat.
+    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD, heartbeat_age: 0 }} role="spec" visible />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -387,7 +418,7 @@ describe("the conversation of an agent over ACP", () => {
     expect(screen.queryByText("no journal of the spec agent")).not.toBeInTheDocument();
   });
 
-  it("does not read again a 409 or other lasting 4xx until the run's record changes", async () => {
+  it("does not read again a 409 or other lasting 4xx until the run's next record, a heartbeat's too", async () => {
     vi.useFakeTimers();
     const agentEvents = vi
       .fn()
@@ -402,7 +433,7 @@ describe("the conversation of an agent over ACP", () => {
     expect(agentEvents).toHaveBeenCalledTimes(2);
     expect(screen.getByText("the spec agent's journal is of another version")).toBeInTheDocument();
 
-    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD }} role="spec" visible />);
+    rerender(<Conversation api={api} project={PROJECT} record={{ ...RECORD, heartbeat_age: 0 }} role="spec" visible />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -440,6 +471,52 @@ describe("the conversation of an agent over ACP", () => {
     expect(agentEvents.mock.calls.map((c) => c[3])).toEqual([0, 0, 10, 10]);
   });
 
+  it("offers to read a run nothing drives again after a failure that can pass, reading nothing on its own until pressed", async () => {
+    vi.useFakeTimers();
+    const finished = { ...RECORD, health: null } as RunRecord;
+    for (const failure of [new HttpError(502, "the project cannot be reached"), new HttpError(408, "slow"), new HttpError(429, "too often"), new TypeError("Failed to fetch")]) {
+      const agentEvents = vi
+        .fn()
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValue({ session_start: 1, events: session(null), answerable: false });
+      const { unmount } = render(<Conversation api={{ agentEvents } as unknown as Api} project={PROJECT} record={finished} role="spec" visible />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * AGENT_POLL_MS);
+      });
+      expect(agentEvents).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(failure.message)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Read again" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(agentEvents).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("Which limit?")).toBeInTheDocument();
+      expect(screen.queryByText(failure.message)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Read again" })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("offers no read again after a failure reading will not change, nor while something drives the run", async () => {
+    vi.useFakeTimers();
+    const finished = { ...RECORD, health: null } as RunRecord;
+    const cases: [RunRecord, Error][] = [
+      [finished, new HttpError(409, "the spec agent's journal is of another version")],
+      [RECORD, new HttpError(502, "the project cannot be reached")],
+    ];
+    for (const [record, failure] of cases) {
+      const agentEvents = vi.fn().mockRejectedValue(failure);
+      const { unmount } = render(<Conversation api={{ agentEvents } as unknown as Api} project={PROJECT} record={record} role="spec" visible />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText(failure.message)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Read again" })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
   it("reads nothing while hidden, keeps what it holds, and reads on once shown", async () => {
     vi.useFakeTimers();
     const { api, agentEvents } = fakeApi([{ session_start: 1, events: session(null), answerable: true }]);
@@ -468,6 +545,70 @@ describe("the conversation of an agent over ACP", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(agentEvents.mock.calls.map((c) => c[3])).toEqual([0, 10]);
+  });
+
+  it("offers nothing to answer once shown again until its first read since lands, and says its ask only once", async () => {
+    vi.useFakeTimers();
+    const { api, agentEvents } = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }]);
+    const { rerender } = render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+    // A screen reader says the live region again whenever its text changes, so it must keep its text throughout.
+    const asked = screen.getByRole("status");
+    const said: string[] = [];
+    new MutationObserver(() => said.push(asked.textContent ?? "")).observe(asked, { childList: true, subtree: true, characterData: true });
+    expect(asked).toHaveTextContent("The agent asks to run rm -rf target.");
+
+    rerender(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible={false} />);
+    let land = () => {};
+    const held = agentEvents.getMockImplementation();
+    agentEvents.mockImplementationOnce(
+      (...args) => new Promise((resolve) => (land = () => resolve((held as NonNullable<typeof held>)(...args)))),
+    );
+    rerender(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "Allow" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeDisabled();
+    expect(screen.queryByLabelText("Message to the spec agent")).not.toBeInTheDocument();
+    expect(screen.queryByText("The run is not running, so its agents cannot be answered here.")).not.toBeInTheDocument();
+
+    await act(async () => land());
+    expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled();
+    expect(screen.getByLabelText("Message to the spec agent")).toBeInTheDocument();
+    expect(asked).toHaveTextContent("The agent asks to run rm -rf target.");
+    expect(said).toEqual([]);
+  });
+
+  it("keeps saying a finished run cannot be answered once shown again, though its first read since fails", async () => {
+    vi.useFakeTimers();
+    const finished = { ...RECORD, health: null } as RunRecord;
+    const agentEvents = vi
+      .fn()
+      .mockResolvedValueOnce({ session_start: 1, events: session(null), answerable: false })
+      .mockRejectedValue(new HttpError(404, "no journal of the spec agent"));
+    const api = { agentEvents } as unknown as Api;
+    const { rerender } = render(<Conversation api={api} project={PROJECT} record={finished} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const note = "The run is not running, so its agents cannot be answered here.";
+    expect(screen.getByText(note)).toBeInTheDocument();
+
+    rerender(<Conversation api={api} project={PROJECT} record={finished} role="spec" visible={false} />);
+    rerender(<Conversation api={api} project={PROJECT} record={finished} role="spec" visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(agentEvents).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("no journal of the spec agent")).toBeInTheDocument();
+    expect(screen.getByText(note)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Allow" })).toBeDisabled();
   });
 
   it("follows its end while the reader is there, stays where they scrolled up to, and leaves the page where it is", async () => {

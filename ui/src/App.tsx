@@ -179,6 +179,9 @@ function Connected({
             </button>
           </p>
         )}
+        {/* Here, under the top bar, for the notice it shows when the close cannot be guarded; its dialogs are drawn over
+            the window wherever it sits. */}
+        <CloseGuard api={api} projects={tabs.map((t) => t.project)} appWindow={appWindow} unsaved={unsaved} />
         {active ? (
           <div className="projects">
             <Tabs
@@ -252,7 +255,6 @@ function Connected({
             focusChosenAgent();
           }}
         />
-        <CloseGuard api={api} projects={tabs.map((t) => t.project)} appWindow={appWindow} unsaved={unsaved} />
       </main>
     </UnsavedWorkContext>
   );
@@ -361,7 +363,24 @@ function ProjectRuns({
     }
   }, [split, shownRun]);
   const disabled = state.problem !== null;
-  const waiting = selected !== null && selected === started && !entry && (
+  const startedUnlisted = selected !== null && selected === started && !entry;
+  // The list's own controls, in the column and in the pane's Backdrop, also change under the focus without the column
+  // or the pane's run changing: a problem disables New run…, and Stop waiting goes once pressed. Focus lost with them
+  // goes to the column's first enabled button. A control disabled under the focus keeps it in some engines (jsdom
+  // among them) rather than leave it to body, so one of these that does counts as lost too; a control of the run detail
+  // that is disabled while its request runs, such as Resume, keeps it. After the pane's effect, so that a run listed
+  // as its wait ends takes the focus there first.
+  useEffect(() => {
+    const focused = document.activeElement;
+    const lost =
+      focused === null ||
+      focused === document.body ||
+      (focused.matches(":disabled") && focused.closest(".run-column, .run-pane > .no-run") !== null);
+    if (lost) {
+      firstEnabledButton(column.current)?.focus();
+    }
+  }, [disabled, startedUnlisted]);
+  const waiting = startedUnlisted && (
     <>
       <p className="loading">
         Run {selected} has started but is not listed yet; it opens once it is. If it never is, its log,{" "}
@@ -376,7 +395,8 @@ function ProjectRuns({
     <>
       <div className="runs-actions">
         {/* The column's first enabled button, one of these as Check setup… is never disabled, takes the focus as the
-         * list shows (columnRef); closeDetail may move it on. */}
+         * list shows (columnRef) and as one of the list's own controls loses it (the effect on disabled and
+         * startedUnlisted); closeDetail may move it on. */}
         <button type="button" className="primary" disabled={disabled} onClick={() => setFormOpen(true)}>
           New run…
         </button>

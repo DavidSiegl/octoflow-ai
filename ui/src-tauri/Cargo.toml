@@ -7,8 +7,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [lib]
-# The _lib suffix keeps the library's name apart from the binary's, which Cargo needs on Windows.
-name = "octoflow_ui_lib"
+name = "octoflow_ui"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -29,8 +28,6 @@ tauri-plugin-dialog = "2"
 # npm package is not a dependency, as OpenProjectDialog says of the dialog plugin's. Approved by the user for
 # gui-needs-you/03, 2026-11-30.
 tauri-plugin-notification = "2"
-
-[target.'cfg(unix)'.dependencies]
 # The window asks its sidecar to stop with SIGTERM (Sidecar::stop); on Linux, under an AppImage run without FUSE, the
 # CLI asks for SIGTERM when its parent, the AppImage's runtime, dies (Cli::run), and the window tells whether it runs
 # from the AppImage's FUSE mount (on_fuse); all through nix's safe API, as the engine uses it. Already in Cargo.lock

@@ -10,7 +10,7 @@ mod process;
 pub mod raise_gate_pin;
 pub mod toy_repos;
 
-pub use process::GIT_REPOSITORY_ENV;
+pub use process::command;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
