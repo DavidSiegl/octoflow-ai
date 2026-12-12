@@ -19,7 +19,7 @@ use crate::harness::Adapter;
 use crate::host::tests::Repo;
 use crate::http::quote;
 use crate::json::ValueExt;
-use crate::serve::fake::{reached, FakeConsole, ServeHost};
+use crate::serve::fake::{reached, sweep_by, sweep_here, FakeConsole, ServeHost};
 use crate::state::{Backend, RunState};
 use crate::test_support::TempDir;
 use serde_json::json;
@@ -1514,7 +1514,7 @@ fn answering_in(repo: &Repo) -> Answering {
     let (herdr, dir) = (Arc::clone(&console), repo.path.clone());
     let connect = move |_: &str, stopping: &Interrupt| {
         let host = Arc::new(ProcessHost::local(stopping));
-        Ok(Reached { host, dir: dir.clone(), console: herdr.clone(), places: herdr.clone() })
+        Ok(Reached { host, dir: dir.clone(), console: herdr.clone(), sweep: sweep_here(herdr.clone()) })
     };
     let mut answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
     answering.console = console;
@@ -2048,11 +2048,19 @@ fn a_forget_dry_run_names_the_closed_run_and_a_listed_forget_deletes_it_keeping_
     assert_eq!(again, forgotten(&[(FORGET_CLOSED, forget::Outcome::Gone)]));
 }
 
-/// The real Host, but each read of the metrics archive waits, after reading it, until a second has been made or a
-/// second has passed: two forget sweeps that reach it together both read it before either appends to it.
+/// A sweep's Host, the real one, but each read of the metrics archive waits, after reading it, until a second has been
+/// made through the same meeting or a second has passed: two forget sweeps that reach it together both read it before
+/// either appends to it.
 struct ArchiveReadsMeet {
     /// The Host every call goes to.
     host: Arc<dyn crate::host::Host + Send + Sync>,
+    /// Shared by the Hosts of every sweep of the test.
+    meeting: Arc<ArchiveMeeting>,
+}
+
+/// Where the archive reads of ArchiveReadsMeet's sweeps meet.
+#[derive(Default)]
+struct ArchiveMeeting {
     /// How many reads of the archive have been made.
     reads: Mutex<usize>,
     /// Notified each time reads grows.
@@ -2076,21 +2084,116 @@ impl crate::host::Host for ArchiveReadsMeet {
     fn read(&self, path: &str) -> Result<Option<String>, OrchestratorError> {
         let text = self.host.read(path);
         if path.ends_with("/metrics-archive.jsonl") {
-            let mut reads = self.reads.lock().unwrap();
+            let meeting = &*self.meeting;
+            let mut reads = meeting.reads.lock().unwrap();
             *reads += 1;
-            self.met.notify_all();
-            drop(self.met.wait_timeout_while(reads, Duration::from_secs(1), |n| *n < 2).unwrap());
+            meeting.met.notify_all();
+            drop(meeting.met.wait_timeout_while(reads, Duration::from_secs(1), |n| *n < 2).unwrap());
         }
         text
     }
 }
 
+/// A sweep's Host that stops the sweep partway and then holds its finally: each read of the metrics archive says
+/// "sweeping" on said and runs `sleep 60` in its place, which the sweep's Interrupt ends; and each removal of the
+/// forget lock, which a sweep does in its finally (ForgetLock's drop), says "finally" and waits FINALLY_HELD first.
+struct StopsInFinally {
+    /// The Host every other call goes to.
+    host: Arc<dyn crate::host::Host + Send + Sync>,
+    said: mpsc::Sender<&'static str>,
+}
+
+/// How long StopsInFinally holds a removal of the forget lock: longer than the pause dispatch makes before it starts
+/// another tiny_http server.
+const FINALLY_HELD: Duration = Duration::from_millis(500);
+
+impl crate::host::Host for StopsInFinally {
+    fn ssh_target(&self) -> Option<&str> {
+        self.host.ssh_target()
+    }
+
+    fn exec(
+        &self,
+        argv: &[&str],
+        stdin: Option<&[u8]>,
+        timeout: u64,
+    ) -> Result<crate::host::Exec, crate::host::ExecError> {
+        if argv.first() == Some(&"rm") && argv.last().is_some_and(|path| path.ends_with("/forget.lock")) {
+            let _ = self.said.send("finally");
+            std::thread::sleep(FINALLY_HELD);
+        }
+        self.host.exec(argv, stdin, timeout)
+    }
+
+    fn read(&self, path: &str) -> Result<Option<String>, OrchestratorError> {
+        if !path.ends_with("/metrics-archive.jsonl") {
+            return self.host.read(path);
+        }
+        let _ = self.said.send("sweeping");
+        self.host.run(&["sleep", "60"], None, 120)?;
+        Err(OrchestratorError::new("sleep 60 ended without the stop"))
+    }
+}
+
+#[test]
+fn a_stop_during_a_forget_sweeps_finally_still_stops_serve() {
+    // todo/162: the sweep's finally, had it run on the server's own Interrupt, would make the stop read as none to
+    // dispatch, which would start a new tiny_http server that the stop's join then waits on for ever.
+    let project = forgetting();
+    let (said, heard) = mpsc::channel();
+    let connect = move |cwd: &str, stopping: &Interrupt| {
+        let mut reached = project_host(cwd, stopping)?;
+        let (sweep, said) = (Arc::clone(&reached.sweep), said.clone());
+        reached.sweep = Arc::new(move |own: &Interrupt| {
+            let SweepReached { host, places } = sweep(own);
+            SweepReached { host: Arc::new(StopsInFinally { host, said: said.clone() }), places }
+        });
+        Ok(reached)
+    };
+    let served = Served::start(Box::new(connect), &[], Arc::default(), Options::default());
+    let (port, token) = (served.port, served.token());
+    let body = serde_json::json!({ "forget": [FORGET_CLOSED] }).to_string();
+    let raw = format!(
+        "POST {} HTTP/1.1\r\nConnection: close\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        project.query("/forget"),
+        body.len()
+    );
+    let asking = std::thread::spawn(move || exchange(port, raw.as_bytes()));
+    assert_eq!(heard.recv_timeout(Duration::from_secs(30)), Ok("sweeping"));
+
+    // The stop is held at the lock it takes the server by until the sweep, stopped by it, is in its finally: so
+    // dispatch, woken only once the server is taken, looks for the stop while that finally runs.
+    let listening = Arc::clone(&served.server.listening);
+    let held = lock(&listening);
+    let (stopped, stop) = mpsc::channel();
+    let stopping = std::thread::spawn(move || {
+        drop(served);
+        let _ = stopped.send(());
+    });
+    assert_eq!(heard.recv_timeout(Duration::from_secs(30)), Ok("finally"));
+    drop(held);
+
+    assert_eq!(stop.recv_timeout(Duration::from_secs(30)), Ok(()), "serve did not stop");
+    stopping.join().unwrap();
+    // Answered or not, the request is over; the stop may fail it.
+    let _ = asking.join();
+    let lock_file = project.0.join(".octoflow-ai/forget.lock");
+    assert!(!std::path::Path::new(&lock_file).exists(), "the finally left the forget lock");
+}
+
 #[test]
 fn two_forgets_of_one_run_at_once_forget_it_once() {
     let project = forgetting();
-    let connect = |cwd: &str, stopping: &Interrupt| {
+    let meeting = Arc::new(ArchiveMeeting::default());
+    let met = Arc::clone(&meeting);
+    let connect = move |cwd: &str, stopping: &Interrupt| {
         let mut reached = project_host(cwd, stopping)?;
-        reached.host = Arc::new(ArchiveReadsMeet { host: reached.host, reads: Mutex::new(0), met: Default::default() });
+        let (sweep, meeting) = (Arc::clone(&reached.sweep), Arc::clone(&met));
+        reached.sweep = Arc::new(move |own: &Interrupt| {
+            let SweepReached { host, places } = sweep(own);
+            SweepReached { host: Arc::new(ArchiveReadsMeet { host, meeting: Arc::clone(&meeting) }), places }
+        });
         Ok(reached)
     };
     let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
@@ -2107,6 +2210,8 @@ fn two_forgets_of_one_run_at_once_forget_it_once() {
     assert_eq!(sorted, ["forgotten", "skipped"], "{outcomes:?}");
     let archive = std::fs::read_to_string(project.0.join(".octoflow-ai/metrics-archive.jsonl")).unwrap();
     assert_eq!(archive.matches(FORGET_CLOSED).count(), 1, "{archive}");
+    // The sweeps read the archive through ArchiveReadsMeet, so a second read would have met the first.
+    assert!(*meeting.reads.lock().unwrap() >= 1, "no sweep read the archive through ArchiveReadsMeet");
 }
 
 #[test]
@@ -2767,7 +2872,7 @@ fn detached_project(dir: &str, stopping: &Interrupt) -> ProjectRuns {
         host: Arc::new(ProcessHost::local(stopping)),
         dir: dir.to_string(),
         console: console.clone(),
-        places: console,
+        sweep: sweep_here(console),
     };
     ProjectRuns::new(reached, vec![])
 }
@@ -2941,7 +3046,12 @@ fn a_resume_finds_a_run_taken_up_by_a_still_starting_resume_just_after_it_read_t
     // The run's state.json is the ServeHost's; its directory is on disk too, for the resume's log.
     let host = Arc::new(ServeHost::default());
     let console = Arc::new(FakeConsole::default());
-    let reached = Reached { host: host.clone(), dir: tmp.path(), console: console.clone(), places: console };
+    let reached = Reached {
+        host: host.clone(),
+        dir: tmp.path(),
+        console: console.clone(),
+        sweep: sweep_by(host.clone(), console),
+    };
     let project = ProjectRuns::new(reached, vec![]);
     let dir = save_app_run(&tmp.path(), id, |_| {});
     let state = format!("{dir}/state.json");
@@ -3024,7 +3134,7 @@ fn a_resume_starts_by_the_program_serve_was_given() {
     let connect = move |_: &str, stopping: &Interrupt| {
         let host = Arc::new(ProcessHost::local(stopping));
         let console = Arc::new(FakeConsole::default());
-        Ok(Reached { host, dir: project.clone(), console: console.clone(), places: console })
+        Ok(Reached { host, dir: project.clone(), console: console.clone(), sweep: sweep_here(console) })
     };
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_secs(5) };
     let options = Options { wait, run_program: Some(program.clone()), ..Options::default() };
@@ -3044,7 +3154,7 @@ fn post_resume_names_the_run_and_answers_404_for_no_such_run() {
     let connect = move |_: &str, stopping: &Interrupt| {
         let host = Arc::new(ProcessHost::local(stopping));
         let console = Arc::new(FakeConsole::default());
-        Ok(Reached { host, dir: dir.clone(), console: console.clone(), places: console })
+        Ok(Reached { host, dir: dir.clone(), console: console.clone(), sweep: sweep_here(console) })
     };
     let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
 

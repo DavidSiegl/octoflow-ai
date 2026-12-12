@@ -79,13 +79,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   F5). What would close it: `draw_theme` setting the theme's name with the scheme it reads, rather than only
   prefer-dark, and reading the scheme from gsettings (`org.gnome.desktop.interface color-scheme`) where no portal
   answers; tao's listener is upstream's to stop overriding a fixed theme.
-- **serve's forget sweep runs a `finally` on the Interrupt serve stops by.** Review 469 (raised, not recorded): POST
-  /forget's sweep (`engine/src/serve/runs.rs`, `interrupt: stopping`) reaches `Interrupt::finally` in
-  `engine/src/cli/forget.rs`, while serve's `dispatch` (`engine/src/serve.rs`) relies on nothing under serve catching
-  or finally-running that Interrupt. A stop during that `finally` reads as no stop: `is_raised` is false, so the
-  dispatcher may start a new tiny_http server after RunServer's drop took the old one, the drop's `join` then waits on
-  it, and serve does not reach its wait for its commands. What would close it: the sweep under an Interrupt of its own
-  that serve's raise reaches, or a stop flag of RunServer's own beside the Interrupt.
 - **Two orchestrators of one run directory can remove or block each other's socket.** Review 493 (F2, F8): with
   nothing locking `Listener::bind` and `Listener::drop` (`engine/src/acp/socket.rs`), a second orchestrator of the
   same run directory racing the first has four windows. (1) Bind, between `UnixListener::bind` and its

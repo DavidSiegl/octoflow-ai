@@ -138,16 +138,52 @@ impl Interrupt {
         if s.raised > s.caught {
             return None;
         }
+        Some(self.register(&mut s, Box::new(wake)))
+    }
+
+    /// An Interrupt of its own for work under this one that may catch or finally-run what stops it
+    /// (Interrupt::catch, Interrupt::finally), which then leaves this one as it was: the child is raised at once when
+    /// this one is pending, and again at each raise of this one while the Child lives. Its commands are to watch the
+    /// child, not this one. While it lives it counts as a command watching this one, pending or not, so that a raiser
+    /// of this one waiting for its commands (Interrupt::wait_for_commands) waits for the work under the child to end.
+    pub fn child(&self) -> Child<'_> {
+        let child = Interrupt::new();
+        let raised = child.clone();
+        let mut s = self.lock();
+        if s.raised > s.caught {
+            child.raise();
+        }
+        let registration = self.register(&mut s, Box::new(move || raised.raise()));
+        Child { interrupt: child, _registration: registration }
+    }
+
+    /// Register wake to be called at each raise until the Watch given is dropped; s is this one's state, locked.
+    fn register(&self, s: &mut Raises, wake: Box<dyn Fn() + Send>) -> Watch<'_> {
         let key = s.next_watch;
         s.next_watch += 1;
-        s.watchers.insert(key, Box::new(wake));
-        let raised = s.raised;
-        Some(Watch { interrupt: self, key, raised })
+        s.watchers.insert(key, wake);
+        Watch { interrupt: self, key, raised: s.raised }
     }
 
     fn lock(&self) -> MutexGuard<'_, Raises> {
         // A poisoned lock only means a thread panicked while it held it; the counts are still whole.
         self.0.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// An Interrupt raised by its parent's raises while it lives (Interrupt::child), which it derefs to; its clones are
+/// raised by the parent only until it is dropped.
+pub struct Child<'a> {
+    interrupt: Interrupt,
+    /// Its registration with the parent, which raises it.
+    _registration: Watch<'a>,
+}
+
+impl std::ops::Deref for Child<'_> {
+    type Target = Interrupt;
+
+    fn deref(&self) -> &Interrupt {
+        &self.interrupt
     }
 }
 
