@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
+use std::process::ExitStatus;
 use std::sync::OnceLock;
 
 use crate::acp::{AcpAgents, LeftoverGroups};
@@ -69,6 +70,9 @@ pub struct Connected<'a> {
     pub stderr: &'a dyn Fn(&str),
     /// How a run is driven to its verdict: run_workflow, which a test replaces to script the run.
     pub workflow: &'a RunWorkflow<'a>,
+    /// How drain runs each run in a process of its own: child_run, which a test replaces with the run played in this
+    /// process.
+    pub run_child: &'a RunChild<'a>,
     /// True when the command was given --acp (Target::acp), which only serve passes: its agents run over ACP, and it
     /// may act on the desktop app's runs, which the CLI's commands otherwise refuse (refuse_app_run).
     pub acp: bool,
@@ -78,6 +82,11 @@ pub struct Connected<'a> {
 /// workflow, for a run started from a spec, the spec, and how the run's hints word a command (RunSettings::commands).
 pub type RunWorkflow<'w> =
     dyn Fn(&Connected, RunState, Pipeline, Option<SpecFile>, &RunCommands) -> Result<Ran, Stopped> + 'w;
+
+/// Runs this program in a child process with these arguments after its name, as child_run does, given the world it is
+/// started from, and gives the child's exit status once it has exited. Errors: the child cannot be started or waited
+/// for.
+pub type RunChild<'w> = dyn Fn(&Connected, &[String]) -> Result<ExitStatus, OrchestratorError> + 'w;
 
 impl Connected<'_> {
     /// Print line and a line end on standard output.
@@ -220,7 +229,7 @@ pub fn main(argv: impl IntoIterator<Item = OsString>) -> i32 {
             connect(&command, &local, &LocalHuman::new(notifier))
         }
     };
-    let status = ended_status(ended, &command, &print);
+    let status = ended_status(ended, &command, &print, &stderr);
     match unwritten.take() {
         Some(e) if status != EXIT_INTERRUPTED => {
             // A line stderr does not take is lost too; the status still tells.
@@ -254,19 +263,18 @@ fn herdrless_command(command: &Command, local: &Local) -> Option<Result<Ended, S
 }
 
 /// The exit status of a command that ended so, its last line printed: finish's for a run, by print, the command's
-/// own for any other, else the error or the interrupted note, on stderr.
-fn ended_status(ended: Result<Ended, Stop>, command: &Command, print: &dyn Fn(&str)) -> i32 {
+/// own for any other, else the error or the interrupted note, by stderr, which takes text as Local's stderr does.
+fn ended_status(ended: Result<Ended, Stop>, command: &Command, print: &dyn Fn(&str), stderr: &dyn Fn(&str)) -> i32 {
     match ended {
         Ok(Ended::Ran(ran)) => finish(&ran.state, &ran.pipeline, print),
         Ok(Ended::Status(status)) => status,
-        // A line stderr does not take is lost, as after a hangup; the status still tells.
         Err(Stop::Failed(e)) => {
-            let _ = writeln!(std::io::stderr(), "error: {e}");
+            stderr(&format!("error: {e}\n"));
             EXIT_ERROR
         }
         Err(Stop::Interrupted(run)) => {
             let run = run.as_ref().map(|(id, backend)| (id.as_str(), *backend));
-            let _ = writeln!(std::io::stderr(), "{}", interrupted_note(run, command.target()));
+            stderr(&format!("{}\n", interrupted_note(run, command.target())));
             EXIT_INTERRUPTED
         }
     }
@@ -312,6 +320,7 @@ fn connect(command: &Command, local: &Local, human: &LocalHuman) -> Result<Ended
         stdout,
         stderr,
         workflow: &run_workflow,
+        run_child: &child_run,
         acp,
     };
     run_command(command, &world)
@@ -544,6 +553,11 @@ fn finish(state: &RunState, pipeline: &Pipeline, print: &dyn Fn(&str)) -> i32 {
     let judge = state.verdicts.last().map(|v| v.step.as_str());
     let result = pipeline.result(judge).last_path(&state.dir(), state.round, state.quality_round);
     print(&format!("{verdict}: {}{conflict}\n", state.pr_url.as_deref().filter(|u| !u.is_empty()).unwrap_or(&result)));
+    run_status(state)
+}
+
+/// The exit status of the run of state, as finish gives it.
+fn run_status(state: &RunState) -> i32 {
     if !state.succeeded() {
         return EXIT_CHANGES_REQUESTED;
     }
@@ -552,6 +566,18 @@ fn finish(state: &RunState, pipeline: &Pipeline, print: &dyn Fn(&str)) -> i32 {
     } else {
         EXIT_CONFLICT
     }
+}
+
+/// Run this program, as the process was started by (crate::serve::own_program), in a child process with args after
+/// its name, as RunChild says. The child works in this process's directory, with its environment, its standard input,
+/// output and error, and its process group, so that the terminal's Ctrl-C reaches it as it reaches this process; it
+/// gets SIGINT, SIGTERM and SIGHUP unblocked, as every child the engine starts does (crate::host::own_group).
+pub fn child_run(_: &Connected, args: &[String]) -> Result<ExitStatus, OrchestratorError> {
+    let program = crate::serve::own_program("the orchestrator's").map_err(OrchestratorError)?;
+    let mut child = std::process::Command::new(&program);
+    child.args(args);
+    crate::host::unblock_signals(&mut child);
+    child.status().map_err(|e| OrchestratorError(format!("cannot run {program}: {}", crate::error::os_error(&e, None))))
 }
 
 /// The file name of the program's command line's first word, as main was given it; unset until main runs, and when that

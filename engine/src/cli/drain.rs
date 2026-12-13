@@ -1,20 +1,19 @@
 //! `drain`: run each ready spec in a directory, or each ready ticket of a ready spec that has tickets, one after
-//! another, each as run --spec runs it, recording each run and how it ended in its header. First it follows the pull
+//! another, each as run --spec runs it in a process of its own, recording each run and how it ended in its header. First it follows the pull
 //! requests and runs that earlier drains left behind (refreshed_headers). The specs and tickets, and their headers, are
 //! crate::cli::drain::queue's.
 
 use std::collections::HashMap;
 
-use super::args::DrainArgs;
+use super::args::{DrainArgs, RunArgs};
 use super::refresh::{has_conflict, refresh_conflict};
-use super::start::{flagged_workflow, new_state, watches_pr};
-use super::{finish, hint_commands, prune, record_in_state, resume_command, Connected, Ended, Stop};
-use crate::constants::{EXIT_ERROR, EXIT_WAITING, RUNS_DIR};
+use super::start::{flagged_workflow, watches_pr};
+use super::{new_run_id, prune, record_in_state, resume_command, Connected, Ended, Stop};
+use crate::constants::{EXIT_ERROR, EXIT_INTERRUPTED, EXIT_WAITING, RUNS_DIR};
 use crate::error::OrchestratorError;
 use crate::prompts::load_prompts;
 use crate::runs::{Condition, Health, RUNNING, STALE};
 use crate::state::{RunState, SavedRun};
-use crate::workflow::Stopped;
 
 pub mod queue;
 
@@ -50,8 +49,8 @@ pub const TICKET_WONTFIX: &str = "wontfix";
 /// Errors (Stop::Failed), before any run starts: the workflow cannot take a spec (Pipeline::seeded_start), or as
 /// watches_pr refuses its flags, before anything is changed or printed; and as
 /// read_queue and refreshed_headers fail, and a taken-up run's state that changed since the pass read it or cannot be
-/// written (forget_cleared); at any point, a spec header that cannot be written, or a run whose state cannot be made
-/// (new_state). A Ctrl-C ends it interrupted, with the run it stopped.
+/// written (forget_cleared); at any point, a spec header that cannot be written, and drain_one's errors. A Ctrl-C ends
+/// it interrupted, with the run it stopped.
 pub(super) fn drain_command(args: &DrainArgs, world: &Connected, cwd: &str) -> Result<Ended, Stop> {
     let interrupt = world.with.interrupt;
     let stopped = |e: OrchestratorError| super::stop(e, interrupt, None);
@@ -208,64 +207,79 @@ fn next_startable(queue: &mut [Queued], by_slug: &HashMap<String, usize>, world:
     queue.iter().position(|s| startable(s, queue, by_slug))
 }
 
-/// Run the spec or ticket as run --spec would with args's flags, and record the run and how it ended in its header.
+/// Run the spec or ticket as run --spec would with args's flags, in a child process (Connected::run_child) given the
+/// run id drain picks, once its Run: line names that id; then record how the run ended in its header, from its saved
+/// state, as run_end reads it.
 ///
 /// Returns None when the run succeeded without conflicts, and the spec is SPEC_IN_REVIEW, SPEC_DONE (a ticket
 /// TICKET_RESOLVED) for a run that watched its pull request merge, or SPEC_FOR_HUMAN for a run that opened no pull
 /// request (SPEC_READY's doc), or gone; or when the spec is found gone before the run starts,
 /// which it then does not; otherwise the exit status that stops the drain, having
-/// printed why on standard error. A header write to a gone spec is logged instead (Queued::update). Errors: the
-/// run's state cannot be made (new_state), or the spec cannot be written (Stop::Failed); the run was interrupted
-/// (Stop::Interrupted, with its id).
+/// printed why on standard error: the finished run's own (run_status); EXIT_ERROR, the spec staying SPEC_READY, for a
+/// run another orchestrator took over, which it is still running; and EXIT_ERROR, the spec made SPEC_FOR_HUMAN, for a
+/// run that is not finished otherwise, and for a child that saved no state, whose exit status, or why it could not be
+/// run, is printed. A header write to a gone spec is logged instead (Queued::update).
+///
+/// Errors: no run id can be made (new_run_id), the run's state cannot be listed, or the spec cannot be written
+/// (Stop::Failed); the run was interrupted (Stop::Interrupted, with its id once it saved its state), by drain's Ctrl-C
+/// or as the child's exit says (interrupted_exit), unless it finished first, which is then recorded.
 fn drain_one(args: &DrainArgs, world: &Connected, cwd: &str, spec: &mut Queued) -> Result<Option<i32>, Stop> {
     let interrupt = world.with.interrupt;
     let human = world.with.human;
-    let given = spec.file.clone();
-    let (state, pipeline) =
-        new_state(&args.run, cwd, Some(&given), world).map_err(|e| super::stop(e, interrupt, None))?;
-    let (run_id, backend) = (state.run_id.clone(), state.backend);
-    let stopped = |e: OrchestratorError| super::stop(e, interrupt, Some((&run_id, backend)));
+    let clocks = world.with.clocks;
+    let run_id = new_run_id(clocks.wall(), &clocks.zone()).map_err(|e| super::stop(e, interrupt, None))?;
+    let stopped = |e: OrchestratorError| super::stop(e, interrupt, None);
     if !spec.update(&vec![(RUN_KEY, run_id.clone())], true, human).map_err(stopped)? {
         return Ok(None);
     }
-    match (world.workflow)(world, state, pipeline, Some(given), &hint_commands(&args.run.target.flags())) {
-        Err(Stopped::TakenOver(e)) => {
-            // Another orchestrator drives the run now; the next drain finds it by the Run: line and records its end.
-            world.say_err(&format!("error: {e}"));
-            world.say_err(&format!("{} stays {SPEC_READY}; run drain again once that run has ended", spec.slug));
-            Ok(Some(EXIT_ERROR))
+    let run = RunArgs { spec: Some(spec.file.path.clone()), run_id: Some(run_id.clone()), ..args.run.clone() };
+    let exited = (world.run_child)(world, &run.argv());
+    let saved = world.with.host.run_state(cwd, &run_id).map_err(stopped)?;
+    let interrupted = interrupt.is_raised() || exited.as_ref().is_ok_and(interrupted_exit);
+    let target = args.run.target.flags();
+    let Some(saved) = saved else {
+        if interrupted {
+            return Err(Stop::Interrupted(None));
         }
-        Err(Stopped::Failed(_)) | Err(Stopped::Interrupted) if interrupt.is_raised() => {
-            Err(Stop::Interrupted(Some((run_id, backend))))
-        }
-        Err(Stopped::Interrupted) => Err(Stop::Interrupted(Some((run_id, backend)))),
-        Err(Stopped::Failed(e)) => {
-            // Printed first, so the run's error and its resume command survive a header write that fails too.
-            world.say_err(&format!("error: {e}"));
-            world.say_err(&format!("resume its run with: {}", resume_command(&run_id, &args.run.target.flags())));
-            if spec.update(&vec![(STATUS_KEY, SPEC_FOR_HUMAN.to_string())], true, human).map_err(stopped)? {
-                world.say_err(&format!("{} is {SPEC_FOR_HUMAN}", spec.slug));
-            }
-            Ok(Some(EXIT_ERROR))
-        }
-        Ok(ran) => {
-            let status = finish(&ran.state, &ran.pipeline, world.stdout);
-            let pr = ran.state.pr_url.as_ref().filter(|u| !u.is_empty());
-            let mut entries: Entries = match pr {
-                // A watching run succeeds only once its pull request merged and its merge commit built
-                // (Workflow::watch), so what depends on it starts in this drain.
-                Some(pr) if status == 0 && ran.state.watch_pr => merged_header(spec, pr),
-                // In review only through a pull request (SPEC_READY's doc).
-                Some(_) if status == 0 => vec![(STATUS_KEY, SPEC_IN_REVIEW.into())],
-                _ => vec![(STATUS_KEY, SPEC_FOR_HUMAN.into())],
-            };
-            if let Some(pr) = pr {
-                entries.push((PR_KEY, pr.clone()));
-            }
+        let how = match exited {
+            Ok(status) => status.to_string(),
+            Err(e) => e.0,
+        };
+        let why = format!("{} {}: run {run_id} saved no state ({how})", spec.noun(), spec.slug);
+        return for_human(world, spec, &why).map_err(stopped);
+    };
+    let stopped = |e: OrchestratorError| super::stop(e, interrupt, Some((&run_id, saved.shown().backend)));
+    match run_end(spec, &run_id, Some(&saved), world, cwd, &target) {
+        Ok((entries, status)) => {
             spec.update(&entries, true, human).map_err(stopped)?;
             Ok((status != 0).then_some(status))
         }
+        Err(_) if interrupted => Err(Stop::Interrupted(Some((run_id, saved.shown().backend)))),
+        Err(unfinished) if unfinished.running => {
+            // Another orchestrator drives the run now; the next drain finds it by the Run: line and records its end.
+            world.say_err(&format!("{} stays {SPEC_READY}; run drain again once that run has ended", spec.slug));
+            Ok(Some(EXIT_ERROR))
+        }
+        Err(unfinished) => for_human(world, spec, &unfinished.sentence(spec, &run_id)).map_err(stopped),
     }
+}
+
+/// Whether a child run's exit status says it was interrupted, as a run whose Ctrl-C reached it alone ends: with
+/// EXIT_INTERRUPTED, or by one of the signals that raise its Interrupt (crate::interrupt::SIGNALS).
+fn interrupted_exit(status: &std::process::ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    let by_signal = status.signal().is_some_and(|n| crate::interrupt::SIGNALS.iter().any(|s| *s as i32 == n));
+    status.code() == Some(EXIT_INTERRUPTED) || by_signal
+}
+
+/// Make the spec SPEC_FOR_HUMAN for why, its run's end, printed first on standard error so that it survives a header
+/// write that fails; and give EXIT_ERROR, the status that stops the drain. Errors: as Queued::update.
+fn for_human(world: &Connected, spec: &mut Queued, why: &str) -> Result<Option<i32>, OrchestratorError> {
+    world.say_err(why);
+    if spec.update(&vec![(STATUS_KEY, SPEC_FOR_HUMAN.to_string())], true, world.with.human)? {
+        world.say_err(&format!("{} is {SPEC_FOR_HUMAN}", spec.slug));
+    }
+    Ok(Some(EXIT_ERROR))
 }
 
 /// Print the change_line of each of queue that drain changed, in their order.
@@ -352,8 +366,9 @@ fn drain_end(queue: &[Queued], by_slug: &HashMap<String, usize>, world: &Connect
 /// header lines as though it had. It changes no run's conflict_cleared: the caller does, with forget_cleared.
 ///
 /// cwd is the project, where gh asks about pull requests and the runs are, on world's host; target is the --machine
-/// and --cwd flags as given, for a resume command. Errors: as Host::pull_request, refresh_conflict and
-/// finished_run_header.
+/// and --cwd flags as given, for a resume command. Errors: as Host::pull_request and refresh_conflict, and a run on a
+/// SPEC_READY spec's Run: line that is not finished (run_end), the message naming the spec, the run and what to do
+/// about it.
 pub fn refreshed_headers(
     queue: &[Queued],
     world: &Connected,
@@ -476,7 +491,7 @@ impl PullRequestStates<'_, '_> {
 /// 1. a SPEC_IN_REVIEW or SPEC_FOR_HUMAN spec's run, its conflict refreshed, or found cleared by a refresh before
 ///    this drain (conflict_header), which can make a SPEC_FOR_HUMAN spec SPEC_IN_REVIEW with its pull request;
 /// 2. with reads_run, a SPEC_READY spec's finished run on its Run: line, which an interrupted drain leaves
-///    (finished_run_header): SPEC_IN_REVIEW with its pull request, or SPEC_FOR_HUMAN; a conflict a refresh cleared is
+///    (run_end): SPEC_IN_REVIEW with its pull request, or SPEC_FOR_HUMAN; a conflict a refresh cleared is
 ///    taken up so, its run added to taken;
 /// 3. a spec now SPEC_IN_REVIEW with a pull request, or SPEC_FOR_HUMAN with one whose state step 1 heard, which it
 ///    hears only of a run whose conflict is refreshed or was cleared: SPEC_DONE, or a ticket's TICKET_RESOLVED, once
@@ -501,7 +516,9 @@ fn settled_header(
             merge(&mut entries, conflict_header(spec, runs, prs, taken, dry_run)?)
         }
         (Some(SPEC_READY), Some(run)) if reads_run => {
-            merge(&mut entries, finished_run_header(spec, &run, runs, prs, target)?);
+            let ended = run_end(spec, &run, saved_run(runs, &run), prs.world, prs.cwd, target);
+            let (finished, _) = ended.map_err(|u| OrchestratorError(u.sentence(spec, &run)))?;
+            merge(&mut entries, finished);
             let state = saved_run(runs, &run).and_then(|r| r.state().ok());
             if let Some(state) = state.filter(|s| cleared_conflict(s).is_some()) {
                 taken.push(state.clone());
@@ -615,66 +632,92 @@ fn merged_header(item: &Queued, url: &str) -> Entries {
     }
 }
 
-/// The header lines to set for the finished run run_id, on the spec's Run: line: SPEC_IN_REVIEW and its pull request
-/// for one that succeeded without conflicts and opened one, SPEC_FOR_HUMAN otherwise (SPEC_READY's doc), with its
-/// pull request if it has one.
+/// How the run run_id on the spec's Run: line ended, as its saved state says, run being the run as Host::run_states
+/// gives it (None for no such run): for a finished one, the header lines to set and the run's exit status
+/// (super::run_status). The lines are SPEC_IN_REVIEW and its pull request for one that succeeded without conflicts
+/// and opened one, SPEC_DONE (a ticket's TICKET_RESOLVED) instead for such a run that watched its pull request,
+/// which it succeeds only once that merged and its merge commit built (Workflow::watch); SPEC_FOR_HUMAN otherwise
+/// (SPEC_READY's doc), with its pull request if it has one. This is how drain records every run's end: one it ran
+/// (drain_one) and one an earlier drain left (settled_header).
 ///
-/// runs are Host::run_states's. Errors: the run is not finished, being running, stale, failed, closed or not among
-/// runs, or is done but cannot be read (SavedRun::problem); the message names the spec, the run and what to do about
-/// it.
-fn finished_run_header(
+/// world and cwd are the project's, as refreshed_headers says; target is the --machine and --cwd flags as given, for
+/// a resume command. Errors (Unfinished): the run is not finished, being running, stale, failed, closed or not among
+/// the runs, or is done but cannot be read (SavedRun::problem).
+fn run_end(
     spec: &Queued,
     run_id: &str,
-    runs: &[SavedRun],
-    prs: &PullRequestStates,
+    run: Option<&SavedRun>,
+    world: &Connected,
+    cwd: &str,
     target: &[String],
-) -> Result<Entries, OrchestratorError> {
-    let run = saved_run(runs, run_id);
+) -> Result<(Entries, i32), Unfinished> {
     let Some(s) = run.and_then(|r| r.state().ok()).filter(|s| s.done()) else {
-        let (why, remedy) = unfinished_run(spec, run_id, run, prs, target);
-        return Err(OrchestratorError(format!(
-            "{} {}: run {run_id}, on its {RUN_KEY}: line, {why}; {remedy}",
-            spec.noun(),
-            spec.slug
-        )));
+        return Err(unfinished_run(spec, run_id, run, world, cwd, target));
     };
     let pr = s.pr_url.clone().filter(|p| !p.is_empty());
-    let succeeded = s.succeeded();
-    let conflicts = !s.conflicts.is_empty();
-    match pr {
-        Some(pr) if succeeded && !conflicts => Ok(vec![(STATUS_KEY, SPEC_IN_REVIEW.into()), (PR_KEY, pr)]),
-        pr => Ok([(STATUS_KEY, SPEC_FOR_HUMAN.to_string())].into_iter().chain(pr.map(|pr| (PR_KEY, pr))).collect()),
+    let status = super::run_status(s);
+    let mut entries = match &pr {
+        Some(pr) if status == 0 && s.watch_pr => merged_header(spec, pr),
+        Some(_) if status == 0 => vec![(STATUS_KEY, SPEC_IN_REVIEW.into())],
+        _ => vec![(STATUS_KEY, SPEC_FOR_HUMAN.into())],
+    };
+    entries.extend(pr.map(|pr| (PR_KEY, pr)));
+    Ok((entries, status))
+}
+
+/// Why a run on a spec's Run: line is not finished (run_end), and what the human can do about it.
+struct Unfinished {
+    /// What became of the run, as a clause: "failed: …", "is running (…)".
+    why: String,
+    /// What the human can do, as a clause: resume it, wait for it, or start the spec over.
+    remedy: String,
+    /// True when an orchestrator may drive it still (Condition::running_why).
+    running: bool,
+}
+
+impl Unfinished {
+    /// The sentence that tells the human, naming the spec and its run run_id.
+    fn sentence(&self, spec: &Queued, run_id: &str) -> String {
+        let Unfinished { why, remedy, .. } = self;
+        format!("{} {}: run {run_id}, on its {RUN_KEY}: line, {why}; {remedy}", spec.noun(), spec.slug)
     }
 }
 
-/// Why the run run_id on the spec's Run: line is not finished, and what the human can do about it, as two clauses for
-/// finished_run_header's error: for a done run whose state cannot be read, why the human is to settle its spec instead.
-/// run is the run as Host::run_states gives it, None when there is no such run; it must not be both readable and
-/// done.
+/// Why the run run_id on the spec's Run: line is not finished, for run_end: for a done run whose state cannot be read,
+/// why the human is to settle its spec instead. run is the run as Host::run_states gives it, None when there is no
+/// such run; it must not be both readable and done. world, cwd and target are as run_end's.
 fn unfinished_run(
     spec: &Queued,
     run_id: &str,
     run: Option<&SavedRun>,
-    prs: &PullRequestStates,
+    world: &Connected,
+    cwd: &str,
     target: &[String],
-) -> (String, String) {
+) -> Unfinished {
     let start_over = format!("remove the {RUN_KEY}: line from {} to start the {} over", spec.file.path, spec.noun());
+    let unfinished = |why: String, remedy: String| Unfinished { why, remedy, running: false };
     let Some(run) = run else {
-        return (format!("is not under {}/{RUNS_DIR}", prs.cwd), start_over);
+        return unfinished(format!("is not under {cwd}/{RUNS_DIR}"), start_over);
     };
     let s = run.shown();
     let resume = || format!("resume it with `{}`, or {start_over}", resume_command(run_id, target));
-    match run.condition(prs.world.with.machine) {
-        Condition::Closed(closed) => (format!("was closed ({closed})"), start_over),
+    let condition = run.condition(world.with.machine);
+    match &condition {
+        Condition::Closed(closed) => unfinished(format!("was closed ({closed})"), start_over),
         // An unreadable run is closed or done only as far as its state reads.
         Condition::Unreadable { .. } if let Some(closed) = s.closed_line() => {
-            (format!("was closed ({closed})"), start_over)
+            unfinished(format!("was closed ({closed})"), start_over)
         }
         // A run still running is waited for whatever release drives it, since the remedy for a state this release
         // cannot read is removing its directory; resume refuses any other such run, and the problem says what to do
         // instead.
-        Condition::Running { why, .. } | Condition::Unreadable { health: Some(Health::Running(why)), .. } => {
-            (format!("is {RUNNING} ({why})"), format!("wait for it to finish, or {start_over}"))
+        Condition::Running { .. } | Condition::Unreadable { health: Some(Health::Running(_)), .. } => {
+            let why = condition.running_why().unwrap_or_default();
+            Unfinished {
+                why: format!("is {RUNNING} ({why})"),
+                remedy: format!("wait for it to finish, or {start_over}"),
+                running: true,
+            }
         }
         // Starting over would do a finished run's work twice, so its spec's header is the human's to set.
         Condition::Unreadable { problem, .. } if s.done() => {
@@ -684,14 +727,14 @@ fn unfinished_run(
                 .filter(|p| !p.is_empty())
                 .map(|p| format!(" (its pull request: {p})"))
                 .unwrap_or_default();
-            (
+            unfinished(
                 format!("is done but cannot be read: {problem}"),
                 format!("drain with that release, or set its {STATUS_KEY}: and {PR_KEY}: lines by hand{pr}"),
             )
         }
-        Condition::Unreadable { problem, .. } => (format!("cannot be resumed: {problem}"), start_over),
-        Condition::Failed(error) => (format!("failed: {error}"), resume()),
-        Condition::Stale { why, .. } => (format!("is {STALE} ({why})"), resume()),
+        Condition::Unreadable { problem, .. } => unfinished(format!("cannot be resumed: {problem}"), start_over),
+        Condition::Failed(error) => unfinished(format!("failed: {error}"), resume()),
+        Condition::Stale { why, .. } => unfinished(format!("is {STALE} ({why})"), resume()),
         Condition::Finished { .. } => unreachable!("unfinished_run is never given a readable done run"),
     }
 }

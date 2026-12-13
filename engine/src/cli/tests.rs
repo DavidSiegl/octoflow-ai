@@ -49,6 +49,7 @@ fn run_on(f: &Fixture, argv: &[&str]) -> Result<Ran, Stop> {
         stdout: &|_| {},
         stderr: &|_| {},
         workflow: &run_workflow,
+        run_child: &crate::cli::child_run,
         acp: false,
     };
     match run_command(&command(argv), &world)? {
@@ -59,7 +60,7 @@ fn run_on(f: &Fixture, argv: &[&str]) -> Result<Ran, Stop> {
 
 /// ended_status of a run that ended so.
 fn ran_status(ran: Result<Ran, Stop>, command: &Command) -> i32 {
-    ended_status(ran.map(|ran| Ended::Ran(Box::new(ran))), command, &|_| {})
+    ended_status(ran.map(|ran| Ended::Ran(Box::new(ran))), command, &|_| {}, &|_| {})
 }
 
 #[test]

@@ -227,6 +227,55 @@ impl Command {
     }
 }
 
+impl RunArgs {
+    /// The command line, after the program's name, that parse_args reads back as these args: `run`, then each flag
+    /// that is set, each with its value as one `--flag=value` word so that a value starting with `-` stays a value
+    /// (--acp among them, unlike Target::flags), then `--` and the task when there is one. A flag at its default is
+    /// left out, except --workflow, given unless --workflow-file is.
+    pub fn argv(&self) -> Vec<String> {
+        let mut argv = vec!["run".to_string()];
+        let mut valued = |name: &str, value: Option<String>| {
+            argv.extend(value.map(|value| format!("--{name}={value}")));
+        };
+        let (t, s, st) = (&self.target, &self.settings, &self.starts);
+        valued("machine", t.machine.clone());
+        valued("cwd", t.cwd.clone());
+        valued("max-rounds", s.max_rounds.map(|n| n.to_string()));
+        valued("timeout", s.timeout.map(|n| n.to_string()));
+        valued("permission-mode", s.permission_mode.clone());
+        valued("model", s.model.clone());
+        for (role, model) in &s.label_models {
+            valued(&format!("{role}-model"), Some(model.clone()));
+        }
+        for (role, model) in &s.role_model {
+            valued("role-model", Some(format!("{role}={model}")));
+        }
+        valued("agent", s.agent.clone());
+        for (role, kind) in &s.role_agent {
+            valued("role-agent", Some(format!("{role}={kind}")));
+        }
+        valued("max-quality-rounds", s.max_quality_rounds.map(|n| n.to_string()));
+        valued("max-watch-fixes", s.max_watch_fixes.map(|n| n.to_string()));
+        valued("workflow", st.workflow_file.is_none().then(|| st.workflow.clone()));
+        valued("workflow-file", st.workflow_file.clone());
+        valued("quality-gate", st.quality_gate.then(|| LOCAL_GATE.to_string()));
+        valued("spec", self.spec.clone());
+        valued("run-id", self.run_id.clone());
+        let switches = [
+            (t.acp, "--acp"),
+            (st.worktree, "--worktree"),
+            (st.watch_pr, "--watch-pr"),
+            (st.no_watch_pr, "--no-watch-pr"),
+            (self.no_pr, "--no-pr"),
+        ];
+        argv.extend(switches.into_iter().filter(|(on, _)| *on).map(|(_, flag)| flag.to_string()));
+        if let Some(task) = &self.task {
+            argv.extend(["--".to_string(), task.clone()]);
+        }
+        argv
+    }
+}
+
 impl Target {
     /// The --machine and --cwd flags as the human gave them, to repeat in a command the human is told to run; never
     /// --acp, which is serve's, not the human's.

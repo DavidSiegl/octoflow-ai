@@ -125,6 +125,65 @@ fn every_flag_of_run() {
 }
 
 #[test]
+fn a_runs_argv_parses_back_to_the_same_run() {
+    let flagged = [
+        "--machine",
+        "box",
+        "--cwd",
+        "/p",
+        "--max-rounds",
+        "4",
+        "--timeout",
+        "-1",
+        "--permission-mode",
+        "",
+        "--model=-m",
+        "--build-model",
+        "b",
+        "--role-model",
+        "build=b",
+        "--role-model",
+        "build=b2",
+        "--agent",
+        "codex",
+        "--role-agent",
+        "review=agy",
+        "--max-quality-rounds",
+        "2",
+        "--max-watch-fixes",
+        "0",
+        "--workflow-file",
+        "/w.toml",
+        "--worktree",
+        "--quality-gate",
+        "local",
+        "--watch-pr",
+        "--spec",
+        "/s.md",
+        "--run-id",
+        "20261029-142233-a1b2c3",
+        "--",
+        "-a task",
+    ];
+    let cases: [&[&str]; 4] =
+        [&flagged, &["task"], &["--spec", "/s.md", "--no-pr", "--no-watch-pr", "--workflow", "quick"], &["--acp", "t"]];
+    for argv in cases {
+        let args = run(argv);
+        let again = args.argv();
+        assert_eq!(again[0], "run", "{argv:?}");
+        assert_eq!(run(&again[1..].iter().map(String::as_str).collect::<Vec<_>>()), args, "{argv:?} gave {again:?}");
+    }
+}
+
+#[test]
+fn a_runs_argv_gives_each_value_in_the_word_of_its_flag() {
+    let args = run(&["--cwd", "/p", "--max-rounds", "4", "--agent", "codex", "--spec", "/s.md", "--no-pr"]);
+    let expected =
+        ["run", "--cwd=/p", "--max-rounds=4", "--agent=codex", "--workflow=default", "--spec=/s.md", "--no-pr"];
+    assert_eq!(args.argv(), expected);
+}
+
+#[test]
 fn watch_pr_on_run_drain_and_resume() {
     assert!(run(&["--watch-pr", "t"]).starts.watch_pr);
     assert!(!run(&["t"]).starts.watch_pr);

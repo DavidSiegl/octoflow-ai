@@ -376,6 +376,7 @@ fn connected<'a>(f: &'a Fixture, config: &'a ConfigDir) -> Connected<'a> {
         stdout: &|_| {},
         stderr: &|_| {},
         workflow: &crate::cli::run_workflow,
+        run_child: &crate::cli::child_run,
         acp: false,
     }
 }

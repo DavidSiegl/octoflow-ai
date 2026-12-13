@@ -3,6 +3,8 @@
 
 use std::cell::RefCell;
 use std::ffi::OsString;
+use std::os::unix::process::ExitStatusExt;
+use std::process::ExitStatus;
 use std::rc::Rc;
 
 use super::{
@@ -69,6 +71,7 @@ impl Cli {
             stdout: &print,
             stderr: &stderr,
             workflow,
+            run_child: &in_process_child,
             acp: false,
         };
         f(&world)
@@ -114,7 +117,8 @@ impl Cli {
 
     /// main's exit status for argv's command that ended so, its last line printed as the command's output.
     pub fn status(&self, ended: Result<Ended, Stop>, argv: &[&str]) -> i32 {
-        ended_status(ended, &self.command(argv), &|text: &str| self.out.borrow_mut().push_str(text))
+        let print = |text: &str| self.out.borrow_mut().push_str(text);
+        ended_status(ended, &self.command(argv), &print, &|text: &str| eprint!("{text}"))
     }
 
     /// The error main prints for argv, without its "error: ", or a panic if it ended otherwise.
@@ -205,4 +209,20 @@ impl Cli {
         let text = self.f.host.state().files.get(&path).cloned().unwrap_or_else(|| panic!("no {path}"));
         serde_json::from_str::<Value>(&text).expect("state.json is JSON")
     }
+}
+
+/// A child run of args in world, as Connected::run_child takes them, played in this process instead: main's command
+/// of args, parsed and run on world as main would run it (run_command), its last line, error or interrupted note
+/// printed by world's stdout and stderr (ended_status), and its exit status as the child would exit with it. A usage
+/// error prints its text by world's stderr and exits as main does with it.
+pub(super) fn in_process_child(world: &Connected, args: &[String]) -> Result<ExitStatus, OrchestratorError> {
+    let status = match parse_args(args.iter().map(OsString::from), world.config) {
+        Ok(command) => ended_status(run_command(&command, world), &command, world.stdout, world.stderr),
+        Err(e) => {
+            (world.stderr)(&e.to_string());
+            e.exit_code()
+        }
+    };
+    // A wait status: the exit code in its second byte (wait(2)).
+    Ok(ExitStatus::from_raw(status << 8))
 }

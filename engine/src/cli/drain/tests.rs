@@ -1,5 +1,6 @@
-//! drain through main's dispatch (run_command), on the fixture's FakeHost, each run's Workflow::run played by a script
-//! through Connected's workflow.
+//! drain through main's dispatch (run_command), on the fixture's FakeHost, each run's child played in this process
+//! (in_process_child), its Workflow::run played by a script through Connected's workflow that saves the run's state
+//! as Workflow leaves it (save_as_left).
 //!
 //! A case that asks whether drain swept gives the project a run whose sweep asks gh about a pull request no other step
 //! asks about (Drain::sweepable). a_spec_deleted_before_its_run_line_is_written_is_not_run runs drain_one on a spec
@@ -15,8 +16,8 @@ use std::rc::Rc;
 
 use super::queue::*;
 use super::*;
-use crate::cli::fixture::Cli;
-use crate::cli::{interrupted_note, run_command, Ran, RunWorkflow};
+use crate::cli::fixture::{in_process_child, Cli};
+use crate::cli::{interrupted_note, run_command, Ran, RunChild, RunWorkflow};
 use crate::constants::{
     APPROVE, CHANGES_REQUESTED, EXIT_CHANGES_REQUESTED, EXIT_CONFLICT, EXIT_INTERRUPTED, FINISHED, HEARTBEAT_SECONDS,
     QUALITY_GATE_FAILED, STALE_SECONDS, WORKTREES_DIR,
@@ -34,6 +35,7 @@ use crate::spec_file::SpecFile;
 use crate::state::{QualityGate, RunState};
 use crate::test_support::{built_in_as_file, TempDir};
 use crate::workflow::fixture::{build_turn, review_turn};
+use crate::workflow::Stopped;
 use serde_json::Value;
 
 const PR_A: &str = "https://github.com/o/r/pull/1";
@@ -235,19 +237,28 @@ impl Drain {
 
     /// drain, the command line being argv.
     fn drain_argv(&self, outcomes: Vec<Outcome>, argv: &[&str]) -> Drained {
+        self.drain_children(outcomes, argv, &in_process_child)
+    }
+
+    /// drain_argv, each child run by child in place of the fixture's (in_process_child).
+    fn drain_children(&self, outcomes: Vec<Outcome>, argv: &[&str], child: &RunChild<'_>) -> Drained {
         let script = RefCell::new(VecDeque::from(outcomes));
         let workflow =
-            |_: &Connected, state: RunState, pipeline: Pipeline, spec: Option<SpecFile>, commands: &RunCommands| {
+            |world: &Connected, state: RunState, pipeline: Pipeline, spec: Option<SpecFile>, commands: &RunCommands| {
                 self.runs.borrow_mut().push((state.clone(), spec));
                 self.commands.borrow_mut().push(commands.clone());
                 let outcome = script.borrow_mut().pop_front().expect("a run scripted for each run drain starts");
                 let mut state = state;
                 // As Workflow::ended: a run's verdict is its state's.
-                state.verdict = outcome(&mut state)?;
+                let ended = outcome(&mut state);
+                save_as_left(world, &mut state, &ended);
+                state.verdict = ended?;
                 Ok(Ran { state, pipeline })
             };
         let command = self.cli.command(argv);
-        let ended = self.cli.with_workflow(&workflow as &RunWorkflow<'_>, |world| run_command(&command, world));
+        let ended = self.cli.with_workflow(&workflow as &RunWorkflow<'_>, |world| {
+            run_command(&command, &Connected { run_child: child, ..*world })
+        });
         assert!(script.borrow().is_empty(), "every scripted run ran");
         let mut err: String = self.cli.f.told.lines().iter().map(|l| format!("{l}\n")).collect();
         self.cli.f.told.log.borrow_mut().clear();
@@ -302,6 +313,21 @@ impl Drain {
     }
 }
 
+/// Save the run's state as Workflow leaves it once the run ended so, its verdict ended's when it has one: released,
+/// with the error it stopped for when it failed or was interrupted; owned, its heartbeat fresh, by a live orchestrator
+/// elsewhere when another took it over.
+fn save_as_left(world: &Connected, state: &mut RunState, ended: &Result<Option<String>, Stopped>) {
+    let elsewhere = r#"{"host": "elsewhere", "pid": 1, "started_at": "x"}"#;
+    state.owner = None;
+    match ended {
+        Ok(verdict) => state.verdict = verdict.clone(),
+        Err(Stopped::TakenOver(_)) => state.owner = Some(serde_json::from_str(elsewhere).unwrap()),
+        Err(Stopped::Failed(e)) => state.error = Some(e.0.clone()),
+        Err(Stopped::Interrupted) => state.error = Some("interrupted".into()),
+    }
+    world.with.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), true).unwrap();
+}
+
 fn some(text: &str) -> Option<String> {
     Some(text.to_string())
 }
@@ -347,8 +373,68 @@ fn each_run_is_a_run_spec_run_of_its_spec() {
     d.spec("a", &ready("First"));
     d.drain(vec![approved(PR_A, &[])], &[]);
     let (state, given) = d.runs.borrow()[0].clone();
-    assert_eq!(given, Some(SpecFile { path: d.path("a"), text: ready("First") }));
+    // The run reads its spec once drain has written the Run: line naming it.
+    let text = spec_text("First", Some(SPEC_READY), &[&format!("Run: {}", state.run_id)]);
+    assert_eq!(given, Some(SpecFile { path: d.path("a"), text }));
     assert_eq!((state.phase.as_str(), state.pull_request, state.cwd.as_str()), ("build", true, "/proj"));
+}
+
+#[test]
+fn each_run_is_a_child_run_of_its_spec_with_drains_flags_after_its_run_line() {
+    let d = Drain::new();
+    d.spec("a", &ready("First"));
+    let seen = RefCell::new(vec![]);
+    let child = |world: &Connected, args: &[String]| {
+        seen.borrow_mut().push((args.to_vec(), d.header("a")));
+        in_process_child(world, args)
+    };
+    let dir = d.dir();
+    let argv = ["drain", &dir, "--cwd", "/proj", "--max-rounds", "5", "--agent", "codex", "--no-watch-pr"];
+    let r = d.drain_children(vec![approved(PR_A, &[])], &argv, &child);
+    assert_eq!(r.status, 0, "{}", r.err);
+    let run_id = d.run_id(0);
+    let expected = [
+        "run".to_string(),
+        "--cwd=/proj".into(),
+        "--max-rounds=5".into(),
+        "--agent=codex".into(),
+        "--workflow=default".into(),
+        format!("--spec={}", d.path("a")),
+        format!("--run-id={run_id}"),
+        "--no-watch-pr".into(),
+    ];
+    assert_eq!(*seen.borrow(), [(expected.to_vec(), (some(SPEC_READY), Some(run_id.clone()), None))]);
+    assert_eq!(d.header("a"), (some(SPEC_IN_REVIEW), Some(run_id), some(PR_A)));
+}
+
+#[test]
+fn a_child_that_saves_no_state_leaves_its_spec_to_the_human_with_its_exit_status() {
+    use std::os::unix::process::ExitStatusExt;
+    let ends: [(Result<i32, &str>, &str); 3] = [
+        (Ok(2 << 8), "exit status: 2"),
+        (Ok(9), "signal: 9 (SIGKILL)"),
+        (Err("cannot run /gone/octoflow: No such file or directory"), "cannot run /gone/octoflow"),
+    ];
+    for (end, shown) in ends {
+        let d = Drain::new();
+        d.spec("a", &ready("First"));
+        d.spec("b", &ready("Second"));
+        let child = |_: &Connected, _: &[String]| match end {
+            Ok(raw) => Ok(std::process::ExitStatus::from_raw(raw)),
+            Err(e) => Err(OrchestratorError::new(e)),
+        };
+        let dir = d.dir();
+        let r = d.drain_children(vec![], &["drain", &dir, "--cwd", "/proj"], &child);
+        assert_eq!(r.status, EXIT_ERROR, "{shown}");
+        let (status, run, pr) = d.header("a");
+        let run_id = run.expect("a Run: line");
+        assert_eq!((status, pr), (some(SPEC_FOR_HUMAN), None));
+        let line = format!("spec a: run {run_id} saved no state ({shown}");
+        assert!(r.err.contains(&line), "{}", r.err);
+        assert!(r.err.contains("a is ready-for-human\n"), "{}", r.err);
+        assert_eq!(d.header("b"), (some(SPEC_READY), None, None));
+        assert_eq!(r.out, "a: ready-for-agent -> ready-for-human\n");
+    }
 }
 
 #[test]
@@ -1506,6 +1592,9 @@ fn two_specs_end_as_two_pull_requests() {
     }
     let builds = vec![build_turn(1), build_turn(1)];
     let reviews = vec![review_turn(1, APPROVE), review_turn(1, APPROVE)];
+    // b's run, as run --spec, sweeps the branches of earlier runs first, a's among them, asking gh about its pull
+    // request.
+    d.pull_request("https://github.com/o/r/pull/7", "OPEN", &[]);
     let dir = d.dir();
     let ended =
         d.cli.playing(vec![("build", builds), ("review", reviews)], || d.cli.ended(&["drain", &dir, "--cwd", "/proj"]));

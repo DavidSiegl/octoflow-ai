@@ -371,7 +371,7 @@ pub(crate) fn own_group(command: &mut Command) {
 /// in every thread for the thread that waits for them (crate::interrupt::by_signals), a child inherits that across
 /// exec, and std's Command leaves it so; unblocked, the command, and an agent or a herdr server it starts, hears a
 /// Ctrl-C, a kill and a hangup as one started from a shell does. One the engine started with ignored stays ignored.
-fn unblock_signals(command: &mut Command) {
+pub(crate) fn unblock_signals(command: &mut Command) {
     let signals: SigSet = crate::interrupt::SIGNALS.into_iter().collect();
     // SAFETY: the closure runs in the child between fork and exec, where only async-signal-safe functions may be
     // called; it calls pthread_sigmask alone, which is one (POSIX.1-2008, signal-safety(7)), on a set made before the
