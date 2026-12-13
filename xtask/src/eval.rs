@@ -806,6 +806,9 @@ pub fn head_commit(checkout: &Path) -> String {
     }
 }
 
+/// The engine's flags that name a harness kind, which harness_kinds reads; no two begin alike.
+const KIND_FLAGS: [&str; 2] = ["--agent", "--role-agent"];
+
 /// The harness kinds the roles of a run given run_args run in, sorted, each once: as the engine's `run` assigns them,
 /// a role's `--role-agent`, else `--agent`, else DEFAULT_HARNESS, over the roles of the default workflow
 /// (DEFAULT_WORKFLOW_ROLES) and any other role a `--role-agent` names. A workflow given in run_args, built in or a
@@ -821,25 +824,17 @@ pub fn harness_kinds(run_args: &[String]) -> Vec<String> {
     let mut args = run_args.iter();
     while let Some(arg) = args.next().filter(|arg| *arg != "--") {
         let (given, inline) = match arg.split_once('=') {
-            Some((flag, value)) => (flag, Some(value)),
+            Some((flag, operand)) => (flag, Some(operand)),
             None => (arg.as_str(), None),
         };
-        let is = |name: &str| given.len() > 2 && given.starts_with("--") && name.starts_with(given);
-        let flag = if is("--agent") {
-            "--agent"
-        } else if is("--role-agent") {
-            "--role-agent"
-        } else {
-            continue;
-        };
-        let Some(value) = inline.or_else(|| args.next().map(String::as_str)) else { break };
-        match flag {
-            "--agent" => agent = Some(value),
-            _ => {
-                if let Some((role, kind)) = value.split_once('=') {
-                    role_agents.insert(role, kind);
-                }
+        let Some(&flag) = KIND_FLAGS.iter().find(|flag| given.len() > 2 && flag.starts_with(given)) else { continue };
+        let Some(operand) = inline.or_else(|| args.next().map(String::as_str)) else { break };
+        match (flag, operand.split_once('=')) {
+            ("--agent", _) => agent = Some(operand),
+            (_, Some((role, kind))) => {
+                role_agents.insert(role, kind);
             }
+            _ => {}
         }
     }
     let unnamed = DEFAULT_WORKFLOW_ROLES.iter().any(|role| !role_agents.contains_key(role));
@@ -867,7 +862,7 @@ fn version(kind: &str) -> Option<String> {
     // A group of its own, so that wait_for_group can end a CLI that hangs, with whatever it started.
     probe.arg("--version").process_group(0).stdin(Stdio::null()).stdout(out.try_clone().ok()?).stderr(Stdio::null());
     match wait_for_group(probe.spawn().ok()?, VERSION_TIMEOUT).ok()? {
-        Waited::Exited(status) if status.success() => {}
+        Waited::Exited(exit) if exit.success() => {}
         _ => return None,
     }
     let mut bytes = vec![];

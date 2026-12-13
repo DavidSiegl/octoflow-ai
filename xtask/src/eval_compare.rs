@@ -173,6 +173,34 @@ struct Line {
     harnesses: BTreeMap<String, String>,
 }
 
+impl Line {
+    /// The result line text, of `version` RECORD_VERSION; None for one of another version, which may name its keys
+    /// otherwise, so nothing past its version is read. Errors: why text is not a result line, as a message.
+    fn parse(text: &str) -> Result<Option<Line>, String> {
+        let json: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let Some(version) = json["version"].as_u64() else { return Err("it lacks a number version".to_string()) };
+        if version != RECORD_VERSION {
+            return Ok(None);
+        }
+        let (Some(task), Some(passed), Some(engine_exit)) =
+            (json["task"].as_str(), json["passed"].as_bool(), json["engine_exit"].as_i64())
+        else {
+            return Err("it lacks a string task, a boolean passed or an integer engine_exit".to_string());
+        };
+        let tokens =
+            ["input", "output", "cache_read", "cache_write"].iter().map(|key| json["tokens"][key].as_u64()).sum();
+        let harnesses = json["harnesses"].as_object().into_iter().flatten();
+        Ok(Some(Line {
+            task: task.to_string(),
+            passed,
+            engine_exit,
+            rounds: json["rounds"].as_u64(),
+            tokens,
+            harnesses: harnesses.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
+        }))
+    }
+}
+
 impl ResultFile {
     /// The result file at path; None when its name is not one. Errors: as compare's.
     fn read(path: &Path) -> Result<Option<ResultFile>, Error> {
@@ -187,37 +215,10 @@ impl ResultFile {
         let mut current = true;
         let mut lines = vec![];
         for (i, text) in text.lines().enumerate().filter(|(_, text)| !text.trim().is_empty()) {
-            let value: Value = serde_json::from_str(text).map_err(|e| unreadable(format!("line {}: {e}", i + 1)))?;
-            let line_no = i + 1;
-            let Some(version) = value["version"].as_u64() else {
-                return Err(unreadable(format!("line {line_no}: it lacks a number version")));
-            };
-            // A line of another version may name its keys otherwise, so nothing past its version is read, and the
-            // file is skipped.
-            current &= version == RECORD_VERSION;
-            if !current {
-                continue;
+            match Line::parse(text).map_err(|why| unreadable(format!("line {}: {why}", i + 1)))? {
+                Some(line) => lines.push(line),
+                None => current = false,
             }
-            let (Some(task), Some(passed), Some(engine_exit)) =
-                (value["task"].as_str(), value["passed"].as_bool(), value["engine_exit"].as_i64())
-            else {
-                return Err(unreadable(format!(
-                    "line {line_no}: it lacks a string task, a boolean passed or an integer engine_exit"
-                )));
-            };
-            let tokens = ["input", "output", "cache_read", "cache_write"]
-                .iter()
-                .map(|key| value["tokens"][key].as_u64())
-                .sum::<Option<u64>>();
-            let harnesses = value["harnesses"].as_object().into_iter().flatten();
-            lines.push(Line {
-                task: task.to_string(),
-                passed,
-                engine_exit,
-                rounds: value["rounds"].as_u64(),
-                tokens,
-                harnesses: harnesses.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
-            });
         }
         if !current {
             lines.clear();
