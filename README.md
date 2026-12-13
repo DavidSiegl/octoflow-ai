@@ -508,8 +508,8 @@ requests and run `drain` again until every spec is done.
 
 `drain --worktree --jobs N` (`-j N`) keeps up to N runs going at once, each in its own worktree, and starts the next
 ready spec whenever one ends; a spec still waits until everything it is blocked by is done. `--jobs` above 1 needs
-`--worktree`, since two runs in one checkout would collide. Those runs get no terminal input, and each line a run
-prints starts with `[<slug>] `; you watch its agents in their herdr workspace as usual. Once a run fails or stops
+`--worktree`, since two runs in one checkout would collide. Those runs get no terminal input, and each line a run prints
+starts with `[<slug>]` and a space; you watch its agents in their herdr workspace as usual. Once a run fails or stops
 the drain, nothing new starts: drain waits for the runs still going, records them, and exits with the first one's
 status. A Ctrl-C interrupts them all, and the next drain picks each up by its `Run:` line. `--dry-run` with `--jobs`
 also lists the specs that would start at once.
