@@ -84,9 +84,17 @@ pub type RunWorkflow<'w> =
     dyn Fn(&Connected, RunState, Pipeline, Option<SpecFile>, &RunCommands) -> Result<Ran, Stopped> + 'w;
 
 /// Runs this program in a child process with these arguments after its name, as child_run does, given the world it is
-/// started from, and gives the child's exit status once it has exited. Errors: the child cannot be started or waited
-/// for.
-pub type RunChild<'w> = dyn Fn(&Connected, &[String]) -> Result<ExitStatus, OrchestratorError> + 'w;
+/// started from, and gives the child once it has exited. Errors: the child cannot be started or waited for.
+pub type RunChild<'w> = dyn Fn(&Connected, &[String]) -> Result<ChildExit, OrchestratorError> + 'w;
+
+/// A child process RunChild ran, once it has exited.
+#[derive(Clone, Copy, Debug)]
+pub struct ChildExit {
+    /// Its process id on this machine, as an owner record it saved names it (crate::state::Owner::pid).
+    pub pid: u32,
+    /// How it ended.
+    pub status: ExitStatus,
+}
 
 impl Connected<'_> {
     /// Print line and a line end on standard output.
@@ -571,13 +579,48 @@ fn run_status(state: &RunState) -> i32 {
 /// Run this program, as the process was started by (crate::serve::own_program), in a child process with args after
 /// its name, as RunChild says. The child works in this process's directory, with its environment, its standard input,
 /// output and error, and its process group, so that the terminal's Ctrl-C reaches it as it reaches this process; it
-/// gets SIGINT, SIGTERM and SIGHUP unblocked, as every child the engine starts does (crate::host::own_group).
-pub fn child_run(_: &Connected, args: &[String]) -> Result<ExitStatus, OrchestratorError> {
+/// gets SIGINT, SIGTERM and SIGHUP unblocked, as every child the engine starts does (crate::host::own_group). A SIGTERM
+/// or SIGHUP that reaches this process alone is passed on to it (wait_forwarding).
+pub fn child_run(world: &Connected, args: &[String]) -> Result<ChildExit, OrchestratorError> {
     let program = crate::serve::own_program("the orchestrator's").map_err(OrchestratorError)?;
-    let mut child = std::process::Command::new(&program);
-    child.args(args);
-    crate::host::unblock_signals(&mut child);
-    child.status().map_err(|e| OrchestratorError(format!("cannot run {program}: {}", crate::error::os_error(&e, None))))
+    let failed =
+        |e: std::io::Error| OrchestratorError(format!("cannot run {program}: {}", crate::error::os_error(&e, None)));
+    let mut command = std::process::Command::new(&program);
+    command.args(args);
+    crate::host::unblock_signals(&mut command);
+    let mut child = command.spawn().map_err(failed)?;
+    let status = wait_forwarding(&mut child, world.with.interrupt, crate::interrupt::ending_signal).map_err(failed)?;
+    Ok(ChildExit { pid: child.id(), status })
+}
+
+/// How long wait_forwarding sleeps between two looks at its child.
+const CHILD_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Wait for child to exit and give its status, sending it, once, the signal ending names once interrupt is raised:
+/// the SIGTERM or SIGHUP that raised it (crate::interrupt::ending_signal), which a kill of this process alone does not
+/// send the child. A SIGINT names none, as the terminal's Ctrl-C or a kill of the group reaches the child itself, and a
+/// second one could cut its release short. Errors: the wait fails, or the signal cannot be sent to a child that is
+/// still there.
+fn wait_forwarding(
+    child: &mut std::process::Child,
+    interrupt: &Interrupt,
+    ending: impl Fn() -> Option<nix::sys::signal::Signal>,
+) -> std::io::Result<ExitStatus> {
+    let mut forwarded = false;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if let Some(signal) = ending().filter(|_| !forwarded && interrupt.is_raised()) {
+            let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).map_err(std::io::Error::other)?);
+            match nix::sys::signal::kill(pid, signal) {
+                // It exited since try_wait looked: the next look reaps it.
+                Ok(()) | Err(nix::errno::Errno::ESRCH) => forwarded = true,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        std::thread::sleep(CHILD_POLL);
+    }
 }
 
 /// The file name of the program's command line's first word, as main was given it; unset until main runs, and when that

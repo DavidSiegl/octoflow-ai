@@ -17,7 +17,7 @@ use std::rc::Rc;
 use super::queue::*;
 use super::*;
 use crate::cli::fixture::{in_process_child, Cli};
-use crate::cli::{interrupted_note, run_command, Ran, RunChild, RunWorkflow};
+use crate::cli::{interrupted_note, run_command, ChildExit, Ran, RunChild, RunWorkflow};
 use crate::constants::{
     APPROVE, CHANGES_REQUESTED, EXIT_CHANGES_REQUESTED, EXIT_CONFLICT, EXIT_INTERRUPTED, FINISHED, HEARTBEAT_SECONDS,
     QUALITY_GATE_FAILED, STALE_SECONDS, WORKTREES_DIR,
@@ -420,21 +420,71 @@ fn a_child_that_saves_no_state_leaves_its_spec_to_the_human_with_its_exit_status
         d.spec("a", &ready("First"));
         d.spec("b", &ready("Second"));
         let child = |_: &Connected, _: &[String]| match end {
-            Ok(raw) => Ok(std::process::ExitStatus::from_raw(raw)),
+            Ok(raw) => Ok(ChildExit { pid: 4242, status: std::process::ExitStatus::from_raw(raw) }),
             Err(e) => Err(OrchestratorError::new(e)),
         };
         let dir = d.dir();
         let r = d.drain_children(vec![], &["drain", &dir, "--cwd", "/proj"], &child);
         assert_eq!(r.status, EXIT_ERROR, "{shown}");
-        let (status, run, pr) = d.header("a");
-        let run_id = run.expect("a Run: line");
-        assert_eq!((status, pr), (some(SPEC_FOR_HUMAN), None));
-        let line = format!("spec a: run {run_id} saved no state ({shown}");
-        assert!(r.err.contains(&line), "{}", r.err);
+        // The Run: line drain wrote goes with the run that never was.
+        assert_eq!(d.header("a"), (some(SPEC_FOR_HUMAN), None, None));
+        let line = format!(" saved no state ({shown}");
+        assert!(r.err.starts_with("spec a: run ") && r.err.contains(&line), "{}", r.err);
         assert!(r.err.contains("a is ready-for-human\n"), "{}", r.err);
         assert_eq!(d.header("b"), (some(SPEC_READY), None, None));
         assert_eq!(r.out, "a: ready-for-agent -> ready-for-human\n");
     }
+}
+
+#[test]
+fn a_ctrl_c_before_the_child_saves_its_run_removes_the_run_line_so_the_next_drain_runs_the_spec() {
+    use std::os::unix::process::ExitStatusExt;
+    let d = Drain::new();
+    d.spec("a", &ready("First"));
+    let child = |_: &Connected, _: &[String]| {
+        // The Ctrl-C reaches drain and its child, which exits before it saved a state.
+        d.cli.f.interrupt.raise();
+        Ok(ChildExit { pid: 4242, status: std::process::ExitStatus::from_raw(EXIT_INTERRUPTED << 8) })
+    };
+    let dir = d.dir();
+    let r = d.drain_children(vec![], &["drain", &dir, "--cwd", "/proj"], &child);
+    assert_eq!(r.status, EXIT_INTERRUPTED, "{}", r.err);
+    assert_eq!(d.text("a"), ready("First"));
+    d.cli.f.interrupt.catch();
+    let r = d.drain(vec![approved(PR_A, &[])], &[]);
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert_eq!(d.header("a"), (some(SPEC_IN_REVIEW), Some(d.run_id(0)), some(PR_A)));
+}
+
+#[test]
+fn a_child_that_dies_after_saving_its_run_leaves_its_spec_to_the_human_as_a_crash_not_a_takeover() {
+    use std::os::unix::process::ExitStatusExt;
+    let d = Drain::new();
+    d.spec("a", &ready("First"));
+    d.spec("b", &ready("Second"));
+    let child = |world: &Connected, args: &[String]| {
+        // It saved its run as its owner, its beat fresh, and panicked.
+        let run_id = args.iter().find_map(|a| a.strip_prefix("--run-id=")).unwrap();
+        let mut state = RunState::new(run_id, "First", "/proj");
+        state.phase = "build".into();
+        let owner = format!(r#"{{"host": "{}", "pid": 4242, "started_at": "x"}}"#, world.with.machine.name());
+        state.owner = Some(serde_json::from_str(&owner).unwrap());
+        world.with.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), true).unwrap();
+        Ok(ChildExit { pid: 4242, status: std::process::ExitStatus::from_raw(101 << 8) })
+    };
+    let dir = d.dir();
+    let r = d.drain_children(vec![], &["drain", &dir, "--cwd", "/proj"], &child);
+    assert_eq!(r.status, EXIT_ERROR);
+    let (status, run, _) = d.header("a");
+    let run_id = run.unwrap();
+    assert_eq!(status, some(SPEC_FOR_HUMAN));
+    let why = format!(
+        "run {run_id}, on its Run: line, was left unreleased by its process 4242, which exited (exit status: 101)"
+    );
+    assert!(r.err.contains(&why), "{}", r.err);
+    assert!(r.err.contains(&format!("octoflow resume {}", run_id.rsplit('-').next().unwrap())), "{}", r.err);
+    assert!(!r.err.contains("stays ready-for-agent"), "{}", r.err);
+    assert_eq!(d.header("b"), (some(SPEC_READY), None, None));
 }
 
 #[test]
@@ -671,7 +721,46 @@ fn a_run_taken_over_leaves_its_spec_for_the_next_drain() {
     assert_eq!((status, run), (some(SPEC_READY), Some(d.run_id(0))));
     assert!(r.err.contains("error: run x was taken over by host 1\n"), "{}", r.err);
     assert!(r.err.contains("a stays ready-for-agent; run drain again once that run has ended"), "{}", r.err);
+    // Drain's own reason, which names the orchestrator that drives the run now.
+    let why = format!("spec a: run {}, on its Run: line, is running (pid 1 on elsewhere, beat 0s ago)", d.run_id(0));
+    assert!(r.err.contains(&why), "{}", r.err);
     assert!(!r.err.contains("resume its run"));
+}
+
+#[test]
+fn a_run_taken_over_from_a_child_interrupted_alone_stops_the_drain_as_taken_over() {
+    use std::os::unix::process::ExitStatusExt;
+    let d = Drain::new();
+    d.spec("a", &ready("First"));
+    // The child ends interrupted, as a signal to it alone ends it, while another orchestrator drives its run.
+    let child = |world: &Connected, args: &[String]| {
+        in_process_child(world, args)?;
+        Ok(ChildExit { pid: 4242, status: std::process::ExitStatus::from_raw(EXIT_INTERRUPTED << 8) })
+    };
+    let taken = Stopped::TakenOver(OrchestratorError::new("run x was taken over by host 1"));
+    let dir = d.dir();
+    let r = d.drain_children(vec![raising(taken)], &["drain", &dir, "--cwd", "/proj"], &child);
+    assert_eq!(r.status, EXIT_ERROR, "{}", r.err);
+    assert_eq!(d.header("a").0, some(SPEC_READY));
+    assert!(r.err.contains("a stays ready-for-agent"), "{}", r.err);
+}
+
+#[test]
+fn a_watched_run_an_earlier_drain_left_finished_marks_its_spec_done_without_asking_gh() {
+    let run_id = "20261024-100000-aaaaaa";
+    let d = Drain::new();
+    d.spec("a", &spec_text("First", Some(SPEC_READY), &[&format!("Run: {run_id}")]));
+    let fields = [
+        ("phase", Value::from(DONE)),
+        ("verdict", Value::from(APPROVE)),
+        ("pr_url", Value::from(PR_A)),
+        ("watch_pr", Value::from(true)),
+    ];
+    d.saved_run("a", run_id, 10_000, &fields);
+    let r = d.drain(vec![], &[]);
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert_eq!(d.status_pr("a"), (some(SPEC_DONE), some(PR_A)));
+    assert_eq!(d.gh_urls(), Vec::<String>::new());
 }
 
 #[test]

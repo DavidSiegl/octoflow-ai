@@ -217,12 +217,14 @@ fn next_startable(queue: &mut [Queued], by_slug: &HashMap<String, usize>, world:
 /// which it then does not; otherwise the exit status that stops the drain, having
 /// printed why on standard error: the finished run's own (run_status); EXIT_ERROR, the spec staying SPEC_READY, for a
 /// run another orchestrator took over, which it is still running; and EXIT_ERROR, the spec made SPEC_FOR_HUMAN, for a
-/// run that is not finished otherwise, and for a child that saved no state, whose exit status, or why it could not be
-/// run, is printed. A header write to a gone spec is logged instead (Queued::update).
+/// run that is not finished otherwise, its own child's crash among them, and for a child that saved no state, whose
+/// exit status, or why it could not be run, is printed, its Run: line removed. A header write to a gone spec is logged
+/// instead (Queued::update).
 ///
 /// Errors: no run id can be made (new_run_id), the run's state cannot be listed, or the spec cannot be written
-/// (Stop::Failed); the run was interrupted (Stop::Interrupted, with its id once it saved its state), by drain's Ctrl-C
-/// or as the child's exit says (interrupted_exit), unless it finished first, which is then recorded.
+/// (Stop::Failed); the run was interrupted (Stop::Interrupted, with its id once it saved its state, its Run: line
+/// removed before), by drain's Ctrl-C or as the child's exit says (interrupted_exit), unless it finished first, which
+/// is then recorded, or another orchestrator took it over.
 fn drain_one(args: &DrainArgs, world: &Connected, cwd: &str, spec: &mut Queued) -> Result<Option<i32>, Stop> {
     let interrupt = world.with.interrupt;
     let human = world.with.human;
@@ -235,33 +237,50 @@ fn drain_one(args: &DrainArgs, world: &Connected, cwd: &str, spec: &mut Queued) 
     let run = RunArgs { spec: Some(spec.file.path.clone()), run_id: Some(run_id.clone()), ..args.run.clone() };
     let exited = (world.run_child)(world, &run.argv());
     let saved = world.with.host.run_state(cwd, &run_id).map_err(stopped)?;
-    let interrupted = interrupt.is_raised() || exited.as_ref().is_ok_and(interrupted_exit);
+    let interrupted = interrupt.is_raised() || exited.as_ref().is_ok_and(|child| interrupted_exit(&child.status));
     let target = args.run.target.flags();
     let Some(saved) = saved else {
+        // No run of that id exists, so the Run: line goes: a later drain would stop at it (unfinished_run).
+        spec.update(&vec![(RUN_KEY, String::new())], true, human).map_err(stopped)?;
         if interrupted {
             return Err(Stop::Interrupted(None));
         }
         let how = match exited {
-            Ok(status) => status.to_string(),
+            Ok(child) => child.status.to_string(),
             Err(e) => e.0,
         };
         let why = format!("{} {}: run {run_id} saved no state ({how})", spec.noun(), spec.slug);
         return for_human(world, spec, &why).map_err(stopped);
     };
     let stopped = |e: OrchestratorError| super::stop(e, interrupt, Some((&run_id, saved.shown().backend)));
-    match run_end(spec, &run_id, Some(&saved), world, cwd, &target) {
+    let ended = match (run_end(spec, &run_id, Some(&saved), world, cwd, &target), &exited) {
+        // A run its own child still owns, whose beat is fresh, reads as running though that child exited without
+        // releasing it, as a panic or a kill leaves it.
+        (Err(unfinished), Ok(child)) if unfinished.running && owned_by(saved.shown(), world, child.pid) => {
+            let why = format!("was left unreleased by its process {}, which exited ({})", child.pid, child.status);
+            Err(Unfinished { why, remedy: resume_remedy(spec, &run_id, &target), running: false })
+        }
+        (ended, _) => ended,
+    };
+    match ended {
         Ok((entries, status)) => {
             spec.update(&entries, true, human).map_err(stopped)?;
             Ok((status != 0).then_some(status))
         }
-        Err(_) if interrupted => Err(Stop::Interrupted(Some((run_id, saved.shown().backend)))),
         Err(unfinished) if unfinished.running => {
             // Another orchestrator drives the run now; the next drain finds it by the Run: line and records its end.
+            world.say_err(&unfinished.sentence(spec, &run_id));
             world.say_err(&format!("{} stays {SPEC_READY}; run drain again once that run has ended", spec.slug));
             Ok(Some(EXIT_ERROR))
         }
+        Err(_) if interrupted => Err(Stop::Interrupted(Some((run_id, saved.shown().backend)))),
         Err(unfinished) => for_human(world, spec, &unfinished.sentence(spec, &run_id)).map_err(stopped),
     }
+}
+
+/// Whether state names, as its owner, process pid on world's machine.
+fn owned_by(state: &RunState, world: &Connected, pid: u32) -> bool {
+    state.owner.as_ref().is_some_and(|o| o.pid == pid && o.host == world.with.machine.name())
 }
 
 /// Whether a child run's exit status says it was interrupted, as a run whose Ctrl-C reached it alone ends: with
@@ -491,7 +510,8 @@ impl PullRequestStates<'_, '_> {
 /// 1. a SPEC_IN_REVIEW or SPEC_FOR_HUMAN spec's run, its conflict refreshed, or found cleared by a refresh before
 ///    this drain (conflict_header), which can make a SPEC_FOR_HUMAN spec SPEC_IN_REVIEW with its pull request;
 /// 2. with reads_run, a SPEC_READY spec's finished run on its Run: line, which an interrupted drain leaves
-///    (run_end): SPEC_IN_REVIEW with its pull request, or SPEC_FOR_HUMAN; a conflict a refresh cleared is
+///    (run_end): SPEC_IN_REVIEW with its pull request, SPEC_DONE (a ticket's TICKET_RESOLVED) for a run that watched
+///    it merge, or SPEC_FOR_HUMAN; a conflict a refresh cleared is
 ///    taken up so, its run added to taken;
 /// 3. a spec now SPEC_IN_REVIEW with a pull request, or SPEC_FOR_HUMAN with one whose state step 1 heard, which it
 ///    hears only of a run whose conflict is refreshed or was cleared: SPEC_DONE, or a ticket's TICKET_RESOLVED, once
@@ -683,6 +703,17 @@ impl Unfinished {
     }
 }
 
+/// What the human can do to start the spec over, as Unfinished::remedy's clause.
+fn start_over(spec: &Queued) -> String {
+    format!("remove the {RUN_KEY}: line from {} to start the {} over", spec.file.path, spec.noun())
+}
+
+/// What the human can do with an unfinished run run_id of the spec's that can be resumed, as Unfinished::remedy's
+/// clause: resume it, its command with target's --machine and --cwd flags, or start the spec over.
+fn resume_remedy(spec: &Queued, run_id: &str, target: &[String]) -> String {
+    format!("resume it with `{}`, or {}", resume_command(run_id, target), start_over(spec))
+}
+
 /// Why the run run_id on the spec's Run: line is not finished, for run_end: for a done run whose state cannot be read,
 /// why the human is to settle its spec instead. run is the run as Host::run_states gives it, None when there is no
 /// such run; it must not be both readable and done. world, cwd and target are as run_end's.
@@ -694,13 +725,13 @@ fn unfinished_run(
     cwd: &str,
     target: &[String],
 ) -> Unfinished {
-    let start_over = format!("remove the {RUN_KEY}: line from {} to start the {} over", spec.file.path, spec.noun());
+    let start_over = start_over(spec);
     let unfinished = |why: String, remedy: String| Unfinished { why, remedy, running: false };
     let Some(run) = run else {
         return unfinished(format!("is not under {cwd}/{RUNS_DIR}"), start_over);
     };
     let s = run.shown();
-    let resume = || format!("resume it with `{}`, or {start_over}", resume_command(run_id, target));
+    let resume = || resume_remedy(spec, run_id, target);
     let condition = run.condition(world.with.machine);
     match &condition {
         Condition::Closed(closed) => unfinished(format!("was closed ({closed})"), start_over),

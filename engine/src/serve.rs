@@ -1205,8 +1205,8 @@ fn serve_program() -> Result<String, String> {
     own_program("serve's")
 }
 
-/// The path of the program this process runs, where a child can start it (live_program). whose names it in an error,
-/// as "serve's". Errors: it cannot be told, or is not UTF-8.
+/// The path of the program this process runs, where a child can start it (live_program). whose is the program's
+/// owner as an error names it, such as "serve's". Errors: it cannot be told, or is not UTF-8.
 pub(crate) fn own_program(whose: &str) -> Result<String, String> {
     let path = std::env::current_exe().map_err(|e| format!("cannot tell {whose} program: {}", os_error(&e, None)))?;
     let path = path.into_os_string().into_string().map_err(|p| format!("{whose} program {p:?} is not UTF-8"))?;

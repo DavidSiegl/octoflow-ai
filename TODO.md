@@ -42,12 +42,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
-- **A SIGTERM or SIGHUP sent to drain alone does not reach the run it is waiting on.** Drain runs each run as a child
-  in its own process group (`child_run`, `engine/src/cli.rs`), so the terminal's Ctrl-C and a kill of the group reach
-  both, but a signal aimed at drain's pid raises only drain's Interrupt: drain waits for the child to finish its whole
-  run, then ends interrupted. Forwarding a SIGINT on the raise would give the child a second one when the Ctrl-C reached
-  it already, which can cut short its release. Found with parallel-drain/01. What would close it: drain forwarding the
-  signal only when it was not a SIGINT (the signal thread knows which), with a test of a SIGTERM to drain's pid.
+- **One Ctrl-C of a drain prints the interrupted note twice.** Review 515 (F9): "On one Ctrl-C the interrupted note
+  prints twice: once from the child, through its own `ended_status`, and once from drain for
+  `Stop::Interrupted(Some(..))`." The child run shares drain's terminal (`child_run`, `engine/src/cli.rs`) and prints
+  its own note; drain's `drain_one` (`engine/src/cli/drain.rs`) then ends interrupted naming the same run, and `main`
+  prints the note again. What would close it: a way for a command to end interrupted with its note already printed
+  (a `Stop` case that `ended_status` ends with EXIT_INTERRUPTED and no note), taken by drain when its child saved its
+  state, with a test that drain's own standard error carries no note then.
 - **A run closed a moment ago still reads as running to list's waiting reason and serve's journal and file reads.**
   `run_record` (`engine/src/cli/listing.rs`) takes `running` from `SavedRun::health`, so a run closed while blocked or
   mid-interview shows a `waiting` of blocked or interview until its beat goes late, and serve's `asks`

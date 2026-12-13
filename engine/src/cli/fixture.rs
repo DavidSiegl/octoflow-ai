@@ -8,8 +8,8 @@ use std::process::ExitStatus;
 use std::rc::Rc;
 
 use super::{
-    ended_status, herdrless_command, parse_args, run_command, run_workflow, Command, Connected, Ended, Local,
-    RunWorkflow, Stop,
+    ended_status, herdrless_command, parse_args, run_command, run_workflow, ChildExit, Command, Connected, Ended,
+    Local, RunWorkflow, Stop,
 };
 use crate::env::ConfigDir;
 use crate::error::OrchestratorError;
@@ -215,7 +215,7 @@ impl Cli {
 /// of args, parsed and run on world as main would run it (run_command), its last line, error or interrupted note
 /// printed by world's stdout and stderr (ended_status), and its exit status as the child would exit with it. A usage
 /// error prints its text by world's stderr and exits as main does with it.
-pub(super) fn in_process_child(world: &Connected, args: &[String]) -> Result<ExitStatus, OrchestratorError> {
+pub(super) fn in_process_child(world: &Connected, args: &[String]) -> Result<ChildExit, OrchestratorError> {
     let status = match parse_args(args.iter().map(OsString::from), world.config) {
         Ok(command) => ended_status(run_command(&command, world), &command, world.stdout, world.stderr),
         Err(e) => {
@@ -223,6 +223,6 @@ pub(super) fn in_process_child(world: &Connected, args: &[String]) -> Result<Exi
             e.exit_code()
         }
     };
-    // A wait status: the exit code in its second byte (wait(2)).
-    Ok(ExitStatus::from_raw(status << 8))
+    // A wait status: the exit code in its second byte (wait(2)). The child is this process.
+    Ok(ChildExit { pid: std::process::id(), status: ExitStatus::from_raw(status << 8) })
 }
