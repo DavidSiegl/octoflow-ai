@@ -335,6 +335,11 @@ Description=Run octoflow's evals for every harness and send the records as a pul
 
 [Service]
 Type=oneshot
+# Up to an hour for herdr, which a catch-up after a boot (Persistent, in the timer) often fires before; still none, and
+# the script refuses, saying why.
+ExecStartPre=/bin/sh -c 'for i in $$(seq 60); do \
+    herdr status server | grep -qx "status: running" && exit 0; sleep 60; done'
+# The main checkout's copy of the script, so that checkout stays on main.
 ExecStart=%h/GitHub/octoflow-ai/evals/weekly.sh
 # A user manager's PATH lacks ~/.local/bin, ~/.cargo/bin and ~/.opencode/bin, where the harnesses, cargo, gh and
 # herdr are.
@@ -348,7 +353,8 @@ Nice=10
 ```
 
 ```ini
-# octoflow-evals.timer: Sundays at 02:00; Persistent catches up on a week missed while the machine was off.
+# octoflow-evals.timer: Sundays at 02:00; Persistent catches up on a week missed while the machine was off, once herdr
+# runs within the hour the service waits for it.
 [Unit]
 Description=Run octoflow's evals every Sunday
 

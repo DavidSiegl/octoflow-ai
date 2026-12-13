@@ -6,31 +6,36 @@
 #   evals/weekly.sh [--dry-run] [<cargo xtask eval flag>...]
 #
 # It works in a worktree of its own, ~/GitHub/octoflow-ai-evals, made from the repository this script is in and put on
-# a detached origin/main after a fetch, so each run starts from what main holds and leaves the checkout it was started
-# from alone. In it:
+# a detached origin/main after a fetch, so each run's evals and records start from what main holds, and leaves the
+# checkout it was started from alone; the script itself is that checkout's copy. In it:
 #
 # 1. It refuses to start unless `herdr status server` reports a running server, the one HERDR_SOCKET_PATH, else
-#    HERDR_SESSION, else herdr's default session picks: every trial runs its agents in herdr panes.
+#    HERDR_SESSION, else herdr's default session picks: every trial runs its agents in herdr panes. It refuses too
+#    when the records of today already went out, origin having branch evals-<date> or main a <date>-<kind>.jsonl of
+#    HARNESSES: a second run would append to those files or be refused the push.
 # 2. It runs `cargo xtask eval --repeat 3 --config <kind> -- --agent <kind> --permission-mode bypassPermissions` for
 #    each kind of HARNESSES in turn, so <date>-<kind>.jsonl holds that harness's records. bypassPermissions is the
 #    mode under which no harness stops to ask, which nobody would answer. Flags given after --dry-run go on to each
-#    eval after --repeat 3, such as `--tasks docs --repeat 1`. A config whose eval exits non-zero, or that does not
+#    eval after --repeat 3, such as `--tasks docs --repeat 1`; `--` and `--config`, which would take every config's
+#    harness or file from it, are refused. A config whose eval exits non-zero, or that does not
 #    start because herdr stopped answering, is noted, and the rest still run.
 # 3. It runs `cargo xtask eval-compare`, whose Markdown report is the pull request's body.
-# 4. It commits the new records on branch evals-<date>, pushes it to origin and opens its pull request against main;
-#    when eval-compare found a regression, it opens an issue `Eval regression <date>: <configs>` labelled
-#    needs-triage with the report.
+# 4. It commits the new records on the detached HEAD, pushes that to origin as branch evals-<date>, so no local branch
+#    piles up, and opens its pull request against main. When eval-compare found a regression in a config of HARNESSES
+#    that ran in full, it opens an issue `Eval regression <date>: <configs>` labelled needs-triage with the pull
+#    request's body; a config cut short, whose file is partial, or one this run does not measure (another config's
+#    files on main) is in the report but names no issue.
 #
-# --dry-run stops before the push: it prints the pull request and issue it would open and leaves the branch in the
-# worktree, where the next run replaces it.
+# --dry-run stops before the push: it prints the pull request and issue it would open and leaves the commit as the
+# worktree's HEAD, which the next run replaces.
 #
 # A run stopped by SIGTERM, SIGINT or SIGHUP (systemd stopping the unit on a shutdown, say) still commits, pushes and
 # opens the pull request for the records written so far, as does one where configs failed; the body names each config
 # that did not run in full and why, so a later run compares against what this one measured.
 #
 # Exits 0 when every config ran and its records went out, regression or not; 1 when it refused to start, a config did
-# not run in full, no config wrote a record (nothing goes out then) or a step it needs failed; 128 plus the signal's
-# number when stopped by one, after sending out what there was. Needs git, herdr, cargo and gh, with gh logged in to
+# not run in full, no config wrote a record (nothing goes out then) or a step it needs failed; 2 for a usage error; 128
+# plus the signal's number when stopped by one, after sending out what there was. Needs git, herdr, cargo and gh, with gh logged in to
 # the repository origin names.
 set -eu
 
@@ -52,7 +57,8 @@ herdr_running() {
 }
 
 # Puts WORKTREE on a detached, freshly fetched origin/main of the repository this script is in, making the worktree
-# when it does not exist, and removes what an earlier run left in evals/results/ that main does not track.
+# when it does not exist, also when it was deleted without `git worktree remove`, and removes what an earlier run left
+# in evals/results/ that main does not track.
 reset_worktree() {
     repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
     git -C "$repo" fetch --quiet origin
@@ -60,13 +66,39 @@ reset_worktree() {
         git -C "$WORKTREE" checkout --quiet --force --detach origin/main
         git -C "$WORKTREE" clean --quiet -fd -- evals/results
     else
+        git -C "$repo" worktree prune
         git -C "$repo" worktree add --quiet --detach "$WORKTREE" origin/main
     fi
 }
 
-# Appends to not_run, the Markdown list of configs that did not run in full, kind with the reason why.
+# Exits 0 when the records of date already went out: origin has branch, or main, which WORKTREE must be on, has
+# date's file of a kind of HARNESSES.
+already_sent() {
+    git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null && return 0
+    for kind in $HARNESSES; do
+        [ ! -e "evals/results/$date-$kind.jsonl" ] || return 0
+    done
+    return 1
+}
+
+# Appends to not_run, the Markdown list of configs that did not run in full, kind with the reason why, and kind to
+# partial.
 note_not_run() {
     not_run="$not_run- \`$1\`: $2$NL"
+    partial="$partial$1 "
+}
+
+# Prints, comma-separated in HARNESSES' order, the configs that report, eval-compare's, names on its `Regression in:`
+# line and that ran in full here: kinds of HARNESSES not in partial. Prints nothing when there are none.
+issue_configs() {
+    regressed=$(sed -n 's/^Regression in: \(.*\)\.$/\1/p' "$1")
+    configs=""
+    for kind in $HARNESSES; do
+        case ", $regressed, " in *", $kind, "*) ;; *) continue ;; esac
+        case $partial in *" $kind "*) continue ;; esac
+        configs="${configs:+$configs, }$kind"
+    done
+    printf '%s' "$configs"
 }
 
 # Runs each config's eval from WORKTREE, which must be the current directory, giving each the flags it was called
@@ -114,31 +146,30 @@ publish() {
         printf '\n## Configs that did not run in full\n\n%s' "$not_run" >>"$tmp/body.md"
     fi
 
-    git checkout --quiet -B "$branch"
     git commit --quiet -m "Eval results of $date, from evals/weekly.sh"
     pr_title="Eval results $date"
     issue_title=""
     if [ "$compare_status" = 1 ]; then
-        regressed=$(sed -n 's/^Regression in: \(.*\)\.$/\1/p' "$tmp/report.md")
-        issue_title="Eval regression $date: $regressed"
+        configs=$(issue_configs "$tmp/report.md")
+        [ -z "$configs" ] || issue_title="Eval regression $date: $configs"
     fi
 
     if $dry_run; then
-        echo "Dry run: branch $branch stays in $WORKTREE, unpushed."
+        echo "Dry run: the commit stays in $WORKTREE as its HEAD, unpushed."
         printf '\nPull request against main: %s\n\n' "$pr_title"
         cat "$tmp/body.md"
         if [ -n "$issue_title" ]; then
             printf '\nIssue, labelled needs-triage: %s\n\n' "$issue_title"
-            cat "$tmp/report.md"
+            cat "$tmp/body.md"
         fi
         return 0
     fi
-    git push --quiet origin "$branch"
+    git push --quiet origin "HEAD:refs/heads/$branch"
     pr_url=$(gh pr create --base main --head "$branch" --title "$pr_title" --body-file "$tmp/body.md")
     echo "$pr_url"
     if [ -n "$issue_title" ]; then
-        printf '\nThe records: %s\n' "$pr_url" >>"$tmp/report.md"
-        gh issue create --title "$issue_title" --label needs-triage --body-file "$tmp/report.md"
+        printf '\nThe records: %s\n' "$pr_url" >>"$tmp/body.md"
+        gh issue create --title "$issue_title" --label needs-triage --body-file "$tmp/body.md"
     fi
 }
 
@@ -166,6 +197,14 @@ main() {
         --dry-run) dry_run=true; shift ;;
         -h | --help) usage; exit 0 ;;
     esac
+    for flag in "$@"; do
+        case $flag in
+            -- | --config | --config=*)
+                echo "weekly.sh: $flag is the script's own, set per config; it cannot be given" >&2
+                usage >&2
+                exit 2 ;;
+        esac
+    done
 
     if ! herdr_running; then
         echo "weekly.sh: herdr is not running for this environment, and every trial needs it. Start it (herdr), or" \
@@ -177,8 +216,14 @@ main() {
 
     date=$(date +%F)
     branch="evals-$date"
+    if already_sent; then
+        echo "weekly.sh: the records of $date already went out (origin has $branch, or main their files); a second" \
+            "run the same day would append to them. Run it again tomorrow." >&2
+        exit 1
+    fi
     tmp=$(mktemp -d)
     not_run=""
+    partial=" "
     finished=" "
     publishing=false
     trap 'rm -rf "$tmp"' EXIT

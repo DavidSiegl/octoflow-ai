@@ -227,6 +227,8 @@ fn a_week_without_a_regression_pushes_its_records_and_opens_a_pull_request_but_n
     assert!(gh.contains("No config regressed."), "{gh}");
     assert!(!gh.contains("issue create"), "{gh}");
     assert!(!gh.contains("did not run in full"), "{gh}");
+    // Pushed from a detached HEAD, so the repository the worktree shares its branches with gains none.
+    assert_eq!(git(&weekly.path("repo"), &["branch", "--list", "evals-*"]), "");
 }
 
 #[test]
@@ -247,6 +249,78 @@ fn a_regression_opens_an_issue_naming_its_configs() {
     );
     assert!(gh[issue..].contains("Regression in: claude, codex."), "{gh}");
     assert!(gh[issue..].contains("The records: https://github.com/example/octoflow-ai/pull/1"), "{gh}");
+}
+
+#[test]
+fn the_issue_leaves_out_configs_cut_short_and_configs_not_measured() {
+    let mut weekly = Weekly::new();
+    weekly.set("FAKE_REGRESSION", "claude, codex, default");
+    weekly.set("FAKE_FAIL", "codex");
+    let output = weekly.run(&[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let date = weekly.pushed()[0].strip_prefix("evals-").expect("evals-<date>").to_string();
+    let gh = weekly.log("gh");
+    let issue = gh.find("gh issue create").expect("an issue");
+    assert!(
+        gh[issue..].starts_with(&format!("gh issue create --title Eval regression {date}: claude --label")),
+        "{gh}"
+    );
+    // Why codex is not in the title: its file is partial.
+    assert!(gh[issue..].contains("- `codex`: its eval exited 1"), "{gh}");
+}
+
+#[test]
+fn a_regression_only_in_configs_not_measured_opens_no_issue() {
+    let mut weekly = Weekly::new();
+    weekly.set("FAKE_REGRESSION", "default");
+    let output = weekly.run(&[]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let gh = weekly.log("gh");
+    assert!(gh.contains("Regression in: default."), "the pull request still has the report: {gh}");
+    assert!(!gh.contains("issue create"), "{gh}");
+}
+
+#[test]
+fn a_second_run_the_same_day_refuses_before_any_eval() {
+    let weekly = Weekly::new();
+    assert_eq!(weekly.run(&[]).status.code(), Some(0));
+    let output = weekly.run(&[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(stderr(&output).contains("already went out"), "{}", stderr(&output));
+    assert_eq!(weekly.evals_run(), KINDS, "only the first run's evals");
+    assert_eq!(weekly.log("gh").matches("gh pr create").count(), 1);
+
+    // Once that pull request merged and its branch was deleted, main's files still tell.
+    let origin = weekly.path("origin.git");
+    let branch = weekly.pushed()[0].clone();
+    git(&origin, &["update-ref", "refs/heads/main", &format!("refs/heads/{branch}")]);
+    git(&origin, &["branch", "--quiet", "-D", &branch]);
+    git(&weekly.path("repo"), &["fetch", "--quiet", "--prune", "origin"]);
+    let output = weekly.run(&[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(stderr(&output).contains("already went out"), "{}", stderr(&output));
+    assert_eq!(weekly.evals_run(), KINDS);
+}
+
+#[test]
+fn a_worktree_deleted_by_hand_is_made_again() {
+    let weekly = Weekly::new();
+    assert_eq!(weekly.run(&["--dry-run"]).status.code(), Some(0));
+    fs::remove_dir_all(weekly.worktree()).expect("the worktree is deleted");
+    let output = weekly.run(&[]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(weekly.pushed().len(), 1);
+}
+
+#[test]
+fn flags_that_are_the_scripts_own_are_refused() {
+    let weekly = Weekly::new();
+    for args in [&["--", "--model", "x"][..], &["--dry-run", "--config", "x"], &["--config=x"]] {
+        let output = weekly.run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {}", stderr(&output));
+        assert!(stderr(&output).contains("usage: evals/weekly.sh"), "{args:?}: {}", stderr(&output));
+    }
+    assert_eq!(weekly.log("cargo"), "");
 }
 
 #[test]
@@ -311,9 +385,7 @@ fn a_dry_run_pushes_and_opens_nothing_and_the_next_run_starts_from_main() {
     assert!(out.contains("Issue, labelled needs-triage: Eval regression "), "{out}");
     assert!(out.contains("Regression in: pi."), "{out}");
     let wt = weekly.worktree();
-    let branch = git(&wt, &["branch", "--show-current"]).trim().to_string();
-    assert!(branch.starts_with("evals-"), "{branch}");
-    assert_eq!(sorted(weekly.added(&wt, &branch)), files(&KINDS));
+    assert_eq!(sorted(weekly.added(&wt, "HEAD")), files(&KINDS));
 
     // What a run leaves in the worktree goes before the next one: a stray file is not committed, and the records are
     // this run's alone, one line each, not appended to the last run's.
