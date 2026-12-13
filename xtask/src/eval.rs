@@ -27,8 +27,9 @@
 //! task, a bundle that cannot be cloned, or an engine that made no run, refusing its arguments; 2 for a usage error;
 //! 130 when interrupted, after the trials before.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -58,6 +59,15 @@ pub const OWN_FLAGS: [&str; 5] = ["--no-pr", "--spec", "--cwd", "--machine", "--
 const EXIT_INTERRUPTED: i32 = 130;
 /// How a result line names the engine a trial ran without EVAL_ENGINE: this checkout's own build.
 pub const DEFAULT_ENGINE: &str = "this checkout's build";
+/// The roles of the engine's default workflow and the harness a role runs in when neither its workflow nor a flag
+/// names one: the engine's `DEFAULT_WORKFLOW` roles and `DEFAULT_HARNESS`, copied since the xtask does not build the
+/// engine, and held to them by a test.
+pub const DEFAULT_WORKFLOW_ROLES: [&str; 3] = ["spec", "build", "review"];
+pub const DEFAULT_HARNESS: &str = "claude";
+/// How long a harness's `--version` may take before its version is taken as unknown.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
+/// A harness's version when its `--version` failed, timed out or printed nothing.
+pub const UNKNOWN_VERSION: &str = "unknown";
 const USAGE: &str = "usage: cargo xtask eval [--tasks a,b] [--repeat N] [--config NAME] [--keep] [-- RUN_ARGS...]";
 /// The variables by which a cargo started from a cargo build, such as cargo-llvm-cov's, would build with that build's
 /// flags, or into its target directory, rather than as a project of its own (fn cargo).
@@ -646,6 +656,9 @@ pub struct Eval {
     pub engine: String,
     /// The checkout's HEAD, "-dirty" after it with tracked changes: what the default engine ran with.
     pub commit: String,
+    /// Each harness kind the configuration's roles run in, to what its `--version` printed when the eval started, or
+    /// UNKNOWN_VERSION ([`harness_versions`]).
+    pub harnesses: BTreeMap<String, String>,
 }
 
 impl Eval {
@@ -660,13 +673,14 @@ impl Eval {
         let tokens = trial.tokens.map(
             |t| json!({"input": t.input, "output": t.output, "cache_read": t.cache_read, "cache_write": t.cache_write}),
         );
-        let pairs: [(&str, Value); 17] = [
+        let pairs: [(&str, Value); 18] = [
             ("version", json!(RECORD_VERSION)),
             ("date", json!(self.date)),
             ("config", json!(self.config)),
             ("run_args", json!(self.run_args)),
             ("engine", json!(self.engine)),
             ("commit", json!(self.commit)),
+            ("harnesses", json!(self.harnesses)),
             ("task", json!(trial.task)),
             ("repeat", json!(trial.repeat)),
             ("passed", json!(trial.passed)),
@@ -789,6 +803,73 @@ pub fn head_commit(checkout: &Path) -> String {
     }
 }
 
+/// The harness kinds the roles of a run given run_args run in, sorted, each once: as the engine's `run` assigns them,
+/// a role's `--role-agent`, else `--agent`, else DEFAULT_HARNESS, over the roles of the default workflow
+/// (DEFAULT_WORKFLOW_ROLES) and any other role a `--role-agent` names. A workflow given in run_args counts as the
+/// default one: a harness its file names for a role is not seen. The flags are read as the engine takes them, by any
+/// start of their names, `--flag VALUE` or `--flag=VALUE`, a later one for the same role replacing an earlier; a
+/// malformed one, which the engine would refuse before making a run, and so before any result line, is passed over.
+pub fn harness_kinds(run_args: &[String]) -> Vec<String> {
+    let mut agent: Option<&str> = None;
+    let mut role_agents: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut args = run_args.iter();
+    while let Some(arg) = args.next() {
+        let (given, inline) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (arg.as_str(), None),
+        };
+        let is = |name: &str| given.len() > 2 && given.starts_with("--") && name.starts_with(given);
+        let flag = if is("--agent") {
+            "--agent"
+        } else if is("--role-agent") {
+            "--role-agent"
+        } else {
+            continue;
+        };
+        let Some(value) = inline.or_else(|| args.next().map(String::as_str)) else { break };
+        match flag {
+            "--agent" => agent = Some(value),
+            _ => {
+                if let Some((role, kind)) = value.split_once('=') {
+                    role_agents.insert(role, kind);
+                }
+            }
+        }
+    }
+    let unnamed = DEFAULT_WORKFLOW_ROLES.iter().any(|role| !role_agents.contains_key(role));
+    let mut kinds: Vec<String> = role_agents.values().map(|kind| kind.to_string()).collect();
+    if unnamed {
+        kinds.push(agent.unwrap_or(DEFAULT_HARNESS).to_string());
+    }
+    kinds.sort();
+    kinds.dedup();
+    kinds
+}
+
+/// Each of kinds, to the first line that is not blank of what `<kind> --version` prints on standard output, trimmed;
+/// UNKNOWN_VERSION when it cannot be started, exits other than 0, runs over VERSION_TIMEOUT or a Ctrl-C, or prints no
+/// such line.
+pub fn harness_versions(kinds: &[String]) -> BTreeMap<String, String> {
+    kinds.iter().map(|kind| (kind.clone(), version(kind).unwrap_or_else(|| UNKNOWN_VERSION.to_string()))).collect()
+}
+
+/// What harness_versions gives kind, None for UNKNOWN_VERSION.
+fn version(kind: &str) -> Option<String> {
+    // A file rather than a pipe, so that a process the CLI leaves running with its output cannot keep the read open.
+    let mut out = tempfile::tempfile().ok()?;
+    let mut probe = command(kind);
+    // A group of its own, so that wait_for_group can end a CLI that hangs, with whatever it started.
+    probe.arg("--version").process_group(0).stdin(Stdio::null()).stdout(out.try_clone().ok()?).stderr(Stdio::null());
+    match wait_for_group(probe.spawn().ok()?, VERSION_TIMEOUT).ok()? {
+        Waited::Exited(status) if status.success() => {}
+        _ => return None,
+    }
+    let mut bytes = vec![];
+    out.seek(io::SeekFrom::Start(0)).ok()?;
+    out.read_to_end(&mut bytes).ok()?;
+    String::from_utf8_lossy(&bytes).lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_string)
+}
+
 /// The runner's command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
@@ -897,6 +978,7 @@ pub fn run(
         run_args: args.run_args.clone(),
         engine: eval_engine.filter(|e| !e.is_empty()).unwrap_or(DEFAULT_ENGINE).to_string(),
         commit: head_commit(checkout),
+        harnesses: harness_versions(&harness_kinds(&args.run_args)),
     };
     let results_path = evaluation.results_path(&checkout.join(RESULTS_SUBDIR));
     let mut trials = vec![];

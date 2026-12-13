@@ -251,7 +251,10 @@ for none). Commit that file with the change it measures.
 A mean is over the trials that know the value, `?` when none does, and `(k/n)` says it is over k of the row's n. A
 run that failed or was interrupted has no `metrics.json`, so it adds to `passed` and `wall time` only. Five tasks
 and a few repeats are a small sample: one trial more or less passed is noise, a shift across tasks and repeats is
-not. Compare results of the same tasks only; a line's `commit`, this checkout's HEAD, says which. The Rust series'
+not. Compare results of the same tasks only; a line's `commit`, this checkout's HEAD, says which, and its
+`harnesses` which harness CLIs its roles ran in, each kind to the first line its `--version` printed when the eval
+started, or `"unknown"` when that failed (lines before 2026-12-13 have none); the kinds are those `--agent` and
+`--role-agent` give, else the default workflow's. The Rust series'
 first trial, `bugfix` in `evals/results/2026-11-11-default.jsonl`, is no baseline for wall time or tokens: an unknown
 part of its 73m49s was its Builder's pane waiting on Claude Code's trust question, which later trials are not asked,
 and its `tokens` are `null` because one turn's are unknown, most likely that waiting turn's; which turn cannot be

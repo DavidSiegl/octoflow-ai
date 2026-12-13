@@ -432,6 +432,9 @@ fn evaluation() -> Eval {
         run_args: strings(&["--workflow", "quick"]),
         engine: "target/debug/octoflow".to_string(),
         commit: "abc".to_string(),
+        harnesses: [("claude", "2.1.3 (Claude Code)"), ("codex", "unknown")]
+            .map(|(kind, version)| (kind.to_string(), version.to_string()))
+            .into(),
     }
 }
 
@@ -439,17 +442,26 @@ fn evaluation() -> Eval {
 fn a_record_is_the_evals_fields_then_the_trials() {
     let record =
         evaluation().record(&Trial { run_id: Some("r".to_string()), rounds: Some(1), ..trial("feature", true, 1.0) });
-    let keys: Vec<usize> =
-        ["\"version\"", "\"date\"", "\"config\"", "\"run_args\"", "\"engine\"", "\"commit\"", "\"task\""]
-            .iter()
-            .map(|key| record.find(key).unwrap_or_else(|| panic!("{key} missing in {record}")))
-            .collect();
+    let keys: Vec<usize> = [
+        "\"version\"",
+        "\"date\"",
+        "\"config\"",
+        "\"run_args\"",
+        "\"engine\"",
+        "\"commit\"",
+        "\"harnesses\"",
+        "\"task\"",
+    ]
+    .iter()
+    .map(|key| record.find(key).unwrap_or_else(|| panic!("{key} missing in {record}")))
+    .collect();
     assert!(keys.windows(2).all(|pair| pair[0] < pair[1]), "{record}");
     let value: Value = serde_json::from_str(&record).expect("a record is JSON");
     assert_eq!(
         (&value["version"], &value["config"], &value["passed"], &value["rounds"], &value["tokens"]),
         (&json!(eval::RECORD_VERSION), &json!("workflow-quick"), &json!(true), &json!(1), &Value::Null)
     );
+    assert_eq!(value["harnesses"], json!({"claude": "2.1.3 (Claude Code)", "codex": "unknown"}));
     assert_eq!(evaluation().results_path(Path::new("r")), Path::new("r/2026-10-28-workflow-quick.jsonl"));
 }
 
@@ -617,6 +629,10 @@ fn run_prints_the_table_and_appends_a_line_per_trial() {
         ]
     );
     assert!(records.iter().all(|r| r["commit"] == "unknown" && r["engine"] == json!(engine.command().join(" "))));
+    // No --agent: the default workflow's harness, its version whatever this machine has, or "unknown".
+    let harnesses: Vec<Vec<&String>> =
+        records.iter().map(|r| r["harnesses"].as_object().expect("an object").keys().collect()).collect();
+    assert_eq!(harnesses, [["claude"], ["claude"]], "{records:?}");
 }
 
 #[test]
@@ -635,4 +651,78 @@ fn a_usage_error_exits_2_and_help_0() {
     assert_eq!(eval::run(&strings(&["--repeat", "0"]), checkout.path(), Some("true"), None, &mut out), 2);
     assert_eq!(eval::run(&strings(&["--help"]), checkout.path(), Some("true"), None, &mut out), 0);
     assert!(String::from_utf8_lossy(&out).starts_with("usage: cargo xtask eval"));
+}
+
+#[test]
+fn record_version_stays_2() {
+    // Adding `harnesses` changed no key's meaning, so lines with and without it are one series (eval::RECORD_VERSION).
+    assert_eq!(eval::RECORD_VERSION, 2);
+}
+
+fn kinds(run_args: &[&str]) -> Vec<String> {
+    eval::harness_kinds(&strings(run_args))
+}
+
+#[test]
+fn harness_kinds_default_to_the_default_workflows() {
+    assert_eq!(kinds(&[]), ["claude"]);
+    assert_eq!(kinds(&["--workflow", "product-team", "--model", "sonnet"]), ["claude"]);
+}
+
+#[test]
+fn harness_kinds_follow_agent_and_role_agent() {
+    assert_eq!(kinds(&["--agent", "pi", "--permission-mode", "bypassPermissions"]), ["pi"]);
+    assert_eq!(kinds(&["--agent=codex"]), ["codex"]);
+    assert_eq!(kinds(&["--role-agent", "review=codex"]), ["claude", "codex"]);
+    assert_eq!(kinds(&["--agent", "pi", "--role-agent=review=agy"]), ["agy", "pi"]);
+    // Every default role named: --agent's harness runs none of them.
+    assert_eq!(
+        kinds(&[
+            "--agent",
+            "pi",
+            "--role-agent",
+            "spec=codex",
+            "--role-agent",
+            "build=codex",
+            "--role-agent",
+            "review=agy"
+        ]),
+        ["agy", "codex"]
+    );
+    // A later pair for a role replaces an earlier, as the engine takes them, and a later --agent an earlier.
+    assert_eq!(kinds(&["--role-agent", "review=agy", "--role-agent", "review=pi"]), ["claude", "pi"]);
+    assert_eq!(kinds(&["--agent", "agy", "--agent", "opencode"]), ["opencode"]);
+    // By any start of the flag's name, as the engine's command line takes it.
+    assert_eq!(kinds(&["--ag", "opencode", "--role-ag", "build=pi"]), ["opencode", "pi"]);
+}
+
+#[test]
+fn the_default_workflow_is_the_engines() {
+    let roles: Vec<&str> = octoflow_engine::pipeline::DEFAULT_WORKFLOW.roles().keys().map(String::as_str).collect();
+    assert_eq!(roles, eval::DEFAULT_WORKFLOW_ROLES);
+    assert_eq!(eval::DEFAULT_HARNESS, octoflow_engine::constants::DEFAULT_HARNESS);
+}
+
+#[test]
+fn a_harness_version_is_its_first_line_or_unknown() {
+    // coreutils' true prints its version and exits 0; false exits 1 whatever it is given.
+    let versions = eval::harness_versions(&strings(&["true", "false", "no-such-harness-octoflow"]));
+    assert!(versions["true"].starts_with("true (GNU coreutils)"), "{versions:?}");
+    assert_eq!(versions["false"], eval::UNKNOWN_VERSION);
+    assert_eq!(versions["no-such-harness-octoflow"], eval::UNKNOWN_VERSION);
+    assert_eq!(versions.len(), 3);
+}
+
+#[test]
+fn existing_records_still_read_as_version_2() {
+    // The records committed before `harnesses`: still JSON lines of version 2, so one series with the new ones.
+    let results = xtask::checkout().join("evals/results");
+    for name in ["2026-11-11-default.jsonl", "2026-11-17-default.jsonl"] {
+        let text = fs::read_to_string(results.join(name)).expect("the record file is read");
+        for line in text.lines() {
+            let value: Value = serde_json::from_str(line).expect("a record is JSON");
+            assert_eq!(value["version"], json!(eval::RECORD_VERSION), "{name}: {line}");
+            assert_eq!(value["harnesses"], Value::Null, "{name}: {line}");
+        }
+    }
 }
