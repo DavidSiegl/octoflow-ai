@@ -1,0 +1,2 @@
+{"version": 2, "date": "2026-12-13", "config": "task-lost", "task": "bugfix", "repeat": 1, "passed": false, "engine_exit": 0, "rounds": 1, "tokens": {"input": 20, "output": 4000, "cache_read": 400000, "cache_write": 46000}}
+{"version": 2, "date": "2026-12-13", "config": "task-lost", "task": "docs", "repeat": 1, "passed": true, "engine_exit": 0, "rounds": 1, "tokens": {"input": 20, "output": 4000, "cache_read": 400000, "cache_write": 46000}}

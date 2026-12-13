@@ -1,0 +1,6 @@
+{"version": 2, "date": "2026-12-13", "config": "fewer-passes", "task": "bugfix", "repeat": 1, "passed": false, "engine_exit": 0, "rounds": 1, "tokens": {"input": 20, "output": 4000, "cache_read": 400000, "cache_write": 46000}}
+{"version": 2, "date": "2026-12-13", "config": "fewer-passes", "task": "bugfix", "repeat": 2, "passed": true, "engine_exit": 0, "rounds": 1, "tokens": {"input": 20, "output": 4000, "cache_read": 400000, "cache_write": 46000}}
+{"version": 2, "date": "2026-12-13", "config": "fewer-passes", "task": "bugfix", "repeat": 3, "passed": true, "engine_exit": 0, "rounds": 1, "tokens": {"input": 20, "output": 4000, "cache_read": 400000, "cache_write": 46000}}
+{"version": 2, "date": "2026-12-13", "config": "fewer-passes", "task": "docs", "repeat": 1, "passed": true, "engine_exit": 0, "rounds": 1, "tokens": {"input": 20, "output": 4000, "cache_read": 400000, "cache_write": 46000}}
+{"version": 2, "date": "2026-12-13", "config": "fewer-passes", "task": "docs", "repeat": 2, "passed": false, "engine_exit": 0, "rounds": 1, "tokens": {"input": 20, "output": 4000, "cache_read": 400000, "cache_write": 46000}}
+{"version": 2, "date": "2026-12-13", "config": "fewer-passes", "task": "docs", "repeat": 3, "passed": true, "engine_exit": 0, "rounds": 1, "tokens": {"input": 20, "output": 4000, "cache_read": 400000, "cache_write": 46000}}
