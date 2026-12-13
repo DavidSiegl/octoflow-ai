@@ -192,8 +192,10 @@ or workflow change can make runs worse without failing a test. `evals/` is a sma
 end to end, each judged by an acceptance test they never see, so that such a change comes with numbers.
 
 **When to run it.** By hand, from a herdr pane, before a release that changes a prompt, a built-in workflow or how a harness is started or its session read; and on the branch of such a change,
-once on its base and once on the branch, so that its pull request carries both. Never on a schedule or in CI: every
-trial is a real run, which spends tokens and needs a herdr pane.
+once on its base and once on the branch, so that its pull request carries both. And once a week, unattended, for
+every harness ([The weekly run](#the-weekly-run)), so that a harness or model that got worse shows without a change of
+ours. Never in CI: every trial is a real run, which spends tokens and needs herdr and logged-in harnesses, which
+Jenkins's agents have neither of.
 
 ```sh
 # Every task once, with the default workflow and harness
@@ -305,6 +307,62 @@ result line was written makes that line incomparable with newer ones.
 
 The runner is a chore of the repository's, `cargo xtask eval`, that runs the engine as a program, not a command of the
 engine, so that it judges whichever binary `EVAL_ENGINE` names, a release's too.
+
+### The weekly run
+
+`evals/weekly.sh [--dry-run]` measures each harness CLI as installed, never upgrading one: in a worktree of its own,
+`~/GitHub/octoflow-ai-evals`, on a freshly fetched origin/main, it runs `cargo xtask eval --repeat 3 --config <kind>
+-- --agent <kind> --permission-mode bypassPermissions` for claude, codex, agy, opencode and pi in turn, then
+`eval-compare`, and opens a pull request from `evals-<date>` adding the week's `<date>-<kind>.jsonl` files, with the
+report as its body. A regression also opens an issue `Eval regression <date>: <configs>`, labelled `needs-triage`,
+which ticket-sync brings into `.scratch/`. bypassPermissions because an unattended trial that asked would wait for
+ever: it gives agy, claude and codex their flags that never ask, and opencode and pi ask nothing anyway. A config whose
+eval fails does not stop the rest, and a run that fails halfway or is stopped still sends what it wrote, the pull
+request naming each config that did not run in full; the script's header has the details, its exit status included.
+`--dry-run` stops before the push, printing the pull request and issue it would open. The records are test records,
+so the pull request needs no change file and, auto-merged on green, releases nothing.
+
+A week costs 75 runs, 5 harnesses × 5 tasks × 3 trials, and takes a few hours, every one real tokens. It runs from a
+systemd user timer on the machine that has herdr and the harnesses logged in, not from Jenkins. The units, for
+reinstalling as `~/.config/systemd/user/octoflow-evals.service` and `octoflow-evals.timer`, beside
+`octoflow-update.timer`:
+
+```ini
+# octoflow-evals.service: the weekly eval (docs/design.md, The weekly run). What it did, or why it failed, is in
+# `journalctl --user -u octoflow-evals`.
+[Unit]
+Description=Run octoflow's evals for every harness and send the records as a pull request
+
+[Service]
+Type=oneshot
+ExecStart=%h/GitHub/octoflow-ai/evals/weekly.sh
+# A user manager's PATH lacks ~/.local/bin, ~/.cargo/bin and ~/.opencode/bin, where the harnesses, cargo, gh and
+# herdr are.
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
+# herdr's default session; Environment=HERDR_SESSION=<name> reaches another.
+# 75 real runs take hours; one that hangs stops at this, sending what it wrote.
+TimeoutStartSec=12h
+# On a stop (a shutdown, the timeout above) the script still pushes what was written and opens its pull request.
+TimeoutStopSec=5min
+Nice=10
+```
+
+```ini
+# octoflow-evals.timer: Sundays at 02:00; Persistent catches up on a week missed while the machine was off.
+[Unit]
+Description=Run octoflow's evals every Sunday
+
+[Timer]
+OnCalendar=Sun 02:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+`systemctl --user daemon-reload && systemctl --user enable --now octoflow-evals.timer` installs it, and `systemctl
+--user disable --now octoflow-evals.timer` stops it; merged records stay as history, and an issue opened in error is
+closed by hand.
 
 ## Provenance trailers
 
