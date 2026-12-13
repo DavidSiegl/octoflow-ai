@@ -1727,9 +1727,10 @@ fn a_permission_gh_fails_to_give_fails_the_read() {
 }
 
 /// A fake gh in bin for issue: `issue view` prints prints-issue and exits with the status in status (0 without
-/// one); a permission ask, `api --hostname H repos/O/R/collaborators/LOGIN/permission`, prints perm-LOGIN, or fails as
-/// GitHub's 404 when there is none; any other `api` call prints prints-repo. Each call's arguments are appended to
-/// gh-calls, as review_gh appends them.
+/// one); `api --hostname H --paginate ...`, the comments' read, prints prints-comments (nothing without it) and exits
+/// with the status in comments-status; a permission ask, `api --hostname H repos/O/R/collaborators/LOGIN/permission`,
+/// prints perm-LOGIN, or fails as GitHub's 404 when there is none; any other `api` call prints prints-repo. Each
+/// call's arguments are appended to gh-calls, as review_gh appends them.
 fn issue_gh(bin: &str) {
     tool(
         bin,
@@ -1737,6 +1738,8 @@ fn issue_gh(bin: &str) {
         "#!/bin/sh\nd=$(dirname \"$0\")\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done >> \"$d/gh-calls\"\n\
          echo >> \"$d/gh-calls\"\n\
          case \"$1\" in issue) cat \"$d/prints-issue\"; exit $(cat \"$d/status\" 2>/dev/null || echo 0);; esac\n\
+         case \"$4\" in --paginate) cat \"$d/prints-comments\" 2>/dev/null\n\
+           exit $(cat \"$d/comments-status\" 2>/dev/null || echo 0);; esac\n\
          case \"$4\" in */permission) login=$(echo \"$4\" | cut -d/ -f5)\n\
            cat \"$d/perm-$login\" 2>/dev/null && exit 0; echo 'gh: Not Found (HTTP 404)' >&2; exit 1;; esac\n\
          cat \"$d/prints-repo\"\n",
@@ -1744,24 +1747,27 @@ fn issue_gh(bin: &str) {
 }
 
 /// `gh issue view 7`'s JSON: issue 7 of o/r on ghe.example in state, its body by author (an author node's JSON, "null"
-/// for none), with comments, each (author node, body).
-fn issue_reply(state: &str, author: &str, comments: &[(&str, &str)]) -> String {
-    let comments: Vec<String> = comments
-        .iter()
-        .map(|(author, body)| {
-            format!("{{\"author\": {author}, \"body\": \"{body}\", \"createdAt\": \"2026-12-01T00:00:00Z\"}}")
-        })
-        .collect();
+/// for none).
+fn issue_reply(state: &str, author: &str) -> String {
     format!(
         "{{\"number\": 7, \"title\": \"Make it faster\", \"body\": \"The body\", \"author\": {author}, \
-         \"comments\": [{}], \"state\": \"{state}\", \"url\": \"https://ghe.example/o/r/issues/7\"}}",
-        comments.join(", ")
+         \"state\": \"{state}\", \"url\": \"https://ghe.example/o/r/issues/7\"}}"
     )
 }
 
-/// An author node of gh issue view's JSON, a bot or not.
+/// The issue's author node in gh issue view's JSON, a bot or not.
 fn issue_author(login: &str, bot: bool) -> String {
     format!("{{\"id\": \"U_1\", \"is_bot\": {bot}, \"login\": \"{login}\", \"name\": \"\"}}")
+}
+
+/// One comment as ISSUE_COMMENTS_JQ prints it: its author's login (None for a deleted account, whose type is then
+/// null too), account type and body.
+fn comment_line(login: Option<&str>, kind: &str, body: &str) -> String {
+    let (login, kind) = match login {
+        Some(login) => (Value::from(login), Value::from(kind)),
+        None => (Value::Null, Value::Null),
+    };
+    serde_json::json!({"login": login, "type": kind, "body": body}).to_string()
 }
 
 #[test]
@@ -1769,17 +1775,20 @@ fn an_issue_is_read_with_its_default_branch_and_each_authors_permission_asked_on
     let bin = TempDir::new();
     issue_gh(&bin.path());
     let comments = [
-        (issue_author("bob", false), "by bob"),
-        (issue_author("alice", false), "by alice"),
-        (issue_author("ci-helper", true), "by a bot"),
-        ("null".to_string(), "by a deleted account"),
-        (issue_author("bob", false), "by bob again"),
-        (issue_author("dave", false), "by dave"),
+        comment_line(Some("bob"), "User", "by bob"),
+        comment_line(Some("alice"), "User", "by alice\non two lines"),
+        // An App may share its login with the writer who owns it; its comments are still a bot's.
+        comment_line(Some("acme"), "Bot", "by a bot"),
+        comment_line(None, "", "by a deleted account"),
+        comment_line(Some("bob"), "User", "by bob again"),
+        comment_line(Some("dave"), "User", "by dave"),
+        comment_line(Some("old-org"), "Organization", "by an organization"),
     ];
-    let comments: Vec<(&str, &str)> = comments.iter().map(|(a, b)| (a.as_str(), *b)).collect();
-    put(&bin.join("prints-issue"), &issue_reply("OPEN", &issue_author("alice", false), &comments));
+    put(&bin.join("prints-issue"), &issue_reply("OPEN", &issue_author("alice", false)));
     put(&bin.join("prints-repo"), "{\"name\": \"r\", \"default_branch\": \"trunk\"}");
+    put(&bin.join("prints-comments"), &(comments.join("\n") + "\n"));
     put(&bin.join("perm-alice"), "{\"permission\": \"write\", \"role_name\": \"write\"}");
+    put(&bin.join("perm-acme"), "{\"permission\": \"admin\", \"role_name\": \"admin\"}");
     put(&bin.join("perm-bob"), "{\"permission\": \"read\", \"role_name\": \"read\"}");
     let issue = host_with_tools(&bin.path()).issue("/", 7).unwrap();
     let text = |author: Option<&str>, body: &str, by_writer| IssueText {
@@ -1797,21 +1806,25 @@ fn an_issue_is_read_with_its_default_branch_and_each_authors_permission_asked_on
             body: text(Some("alice"), "The body", true),
             comments: vec![
                 text(Some("bob"), "by bob", false),
-                text(Some("alice"), "by alice", true),
-                text(Some("ci-helper"), "by a bot", false),
+                text(Some("alice"), "by alice\non two lines", true),
+                text(Some("acme"), "by a bot", false),
                 text(None, "by a deleted account", false),
                 text(Some("bob"), "by bob again", false),
                 // dave is no user GitHub knows (404).
                 text(Some("dave"), "by dave", false),
+                text(Some("old-org"), "by an organization", false),
             ],
             default_branch: "trunk".into(),
         }
     );
     let calls = review_gh_calls(&bin.path());
-    assert_eq!(calls[0], ["issue", "view", "7", "--json", "number,title,body,author,comments,state,url"]);
+    assert_eq!(calls[0], ["issue", "view", "7", "--json", "number,title,body,author,state,url"]);
     assert_eq!(calls[1], ["api", "--hostname", "ghe.example", "repos/o/r"]);
-    // Each user asked once, in the order their texts came; the bot and the deleted account not at all.
-    let asked: Vec<&str> = calls[2..].iter().map(|c| c[3].as_str()).collect();
+    let comments_path = "repos/o/r/issues/7/comments";
+    assert_eq!(calls[2], ["api", "--hostname", "ghe.example", "--paginate", comments_path, "--jq", ISSUE_COMMENTS_JQ]);
+    // Each user asked once, in the order their texts came; the bot, the organization and the deleted account not at
+    // all.
+    let asked: Vec<&str> = calls[3..].iter().map(|c| c[3].as_str()).collect();
     let path = |login: &str| format!("repos/o/r/collaborators/{login}/permission");
     assert_eq!(asked, [path("alice"), path("bob"), path("dave")]);
 }
@@ -1820,31 +1833,34 @@ fn an_issue_is_read_with_its_default_branch_and_each_authors_permission_asked_on
 fn a_closed_issue_reads_as_not_open() {
     let bin = TempDir::new();
     issue_gh(&bin.path());
-    put(&bin.join("prints-issue"), &issue_reply("CLOSED", "null", &[]));
+    put(&bin.join("prints-issue"), &issue_reply("CLOSED", "null"));
     put(&bin.join("prints-repo"), "{\"default_branch\": \"main\"}");
     let issue = host_with_tools(&bin.path()).issue("/", 7).unwrap();
-    assert!(!issue.open);
+    assert!(!issue.open && issue.comments.is_empty());
     assert_eq!((issue.body.author, issue.body.by_writer), (None, false));
 }
 
 #[test]
 fn an_issue_gh_fails_to_give_or_prints_wrong_is_an_error_naming_the_command() {
-    let reply = issue_reply("OPEN", "null", &[]);
-    for (issue, repo, why) in [
-        (reply.replace("\"OPEN\"", "\"MERGED\""), "{\"default_branch\": \"main\"}", "state is \"MERGED\""),
-        (reply.replace("\"number\": 7", "\"number\": 8"), "{\"default_branch\": \"main\"}", "number is 8, not 7"),
-        (reply.replace("/issues/7", "/pull/7"), "{\"default_branch\": \"main\"}", "is not issue 7's page"),
-        (reply.replace("\"comments\": []", "\"comments\": {}"), "{\"default_branch\": \"main\"}", "comments is not"),
-        (reply.clone(), "{\"default_branch\": null}", "gh api repos/o/r printed"),
+    let reply = issue_reply("OPEN", "null");
+    let main = "{\"default_branch\": \"main\"}";
+    for (issue, repo, comments, why) in [
+        (reply.replace("\"OPEN\"", "\"MERGED\""), main, "", "state is \"MERGED\""),
+        (reply.replace("\"number\": 7", "\"number\": 8"), main, "", "number is 8, not 7"),
+        (reply.replace("/issues/7", "/pull/7"), main, "", "is not issue 7's page"),
+        (reply.clone(), "{\"default_branch\": null}", "", "gh api repos/o/r printed"),
+        (reply.clone(), main, "not json\n", "gh api repos/o/r/issues/7/comments printed \"not json\""),
+        (reply.clone(), main, "{\"login\": \"x\", \"type\": 1, \"body\": \"\"}\n", "type is number"),
     ] {
         let bin = TempDir::new();
         issue_gh(&bin.path());
         put(&bin.join("prints-issue"), &issue);
         put(&bin.join("prints-repo"), repo);
+        put(&bin.join("prints-comments"), comments);
         let e = host_with_tools(&bin.path()).issue("/", 7).unwrap_err();
-        assert!(matches!(&e, GhError::Failed(e) if e.0.contains(why)), "{issue}: {e:?}");
+        assert!(matches!(&e, GhError::Failed(e) if e.0.contains(why)), "{issue} {comments}: {e:?}");
     }
-    // gh's own failures: no such issue, and gh logged out.
+    // gh's own failures: no such issue, gh logged out, and a page of comments gh could not read.
     let bin = TempDir::new();
     issue_gh(&bin.path());
     put(&bin.join("prints-issue"), "GraphQL: Could not resolve to an issue or pull request with the number of 7.");
@@ -1854,13 +1870,19 @@ fn an_issue_gh_fails_to_give_or_prints_wrong_is_an_error_naming_the_command() {
     put(&bin.join("status"), "4");
     let e = host_with_tools(&bin.path()).issue("/", 7).unwrap_err();
     assert!(matches!(&e, GhError::Unusable(e) if e.0.contains("gh issue view 7")), "{e:?}");
+    put(&bin.join("prints-issue"), &reply);
+    put(&bin.join("prints-repo"), main);
+    put(&bin.join("status"), "0");
+    put(&bin.join("comments-status"), "1");
+    let e = host_with_tools(&bin.path()).issue("/", 7).unwrap_err();
+    assert!(matches!(&e, GhError::Failed(e) if e.0.contains("repos/o/r/issues/7/comments")), "{e:?}");
 }
 
 #[test]
 fn an_issue_authors_permission_gh_fails_to_give_fails_the_read() {
     let bin = TempDir::new();
     issue_gh(&bin.path());
-    put(&bin.join("prints-issue"), &issue_reply("OPEN", &issue_author("alice", false), &[]));
+    put(&bin.join("prints-issue"), &issue_reply("OPEN", &issue_author("alice", false)));
     put(&bin.join("prints-repo"), "{\"default_branch\": \"main\"}");
     put(&bin.join("perm-alice"), "not json");
     assert!(matches!(host_with_tools(&bin.path()).issue("/", 7), Err(GhError::Failed(_))));

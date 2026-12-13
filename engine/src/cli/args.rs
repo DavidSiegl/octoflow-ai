@@ -344,7 +344,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
         .args(starts_args(config))
         .arg(Arg::new("task").help(
             "What to build, as you would tell the Spec Collector; optional with --spec, which then takes the \
-             spec's title",
+             spec's title, and not given with --issue, whose issue is the task",
         ))
         // Run only: a resumed run already has its spec.
         .arg(Arg::new("spec").long("spec").value_name("FILE").help(

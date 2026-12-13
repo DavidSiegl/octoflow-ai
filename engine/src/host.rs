@@ -302,7 +302,7 @@ pub struct Issue {
     pub open: bool,
     /// Its description, by its author; blank when there is none.
     pub body: IssueText,
-    /// Its comments, oldest first, every one gh gives.
+    /// Its comments, oldest first, every one GitHub's REST API lists.
     pub comments: Vec<IssueText>,
     /// The default branch of the repository the issue is in: GitHub closes the issue on the merge of a pull request
     /// whose body says it closes it only when the pull request is into this branch
@@ -1322,19 +1322,19 @@ pub trait Host {
     }
 
     /// Issue number of the repository gh resolves in cwd, as `run --issue` takes it (Issue): one `gh issue view`, one
-    /// REST ask of the repository for its default branch, and per user who wrote its body or a comment one REST ask
-    /// of their permission, asked once per user, as review_threads asks it.
-    /// Errors: GhError::Unusable when gh is missing or logged out; GhError::Failed when it fails otherwise, as for an
-    /// issue the repository does not have or a number that is a pull request's, or prints what is not issue number,
-    /// each naming the gh command.
+    /// REST ask of the repository for its default branch, the issue's comments over REST, every page of them, and per
+    /// user who wrote its body or a comment one REST ask of their permission, asked once per user, as review_threads
+    /// asks it. Errors: GhError::Unusable when gh is missing or logged out; GhError::Failed when it fails otherwise,
+    /// as for an issue the repository does not have or a number that is a pull request's, or prints what is not issue
+    /// number, each naming the gh command.
     fn issue(&self, cwd: &str, number: u64) -> Result<Issue, GhError> {
         let n = number.to_string();
         let what = format!("gh issue view {n}");
-        let args = ["issue", "view", &n, "--json", "number,title,body,author,comments,state,url"];
+        let args = ["issue", "view", &n, "--json", "number,title,body,author,state,url"];
         let (reply, out) = gh_json(self, cwd, &args, &what)?;
         let printed =
             |why: String| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim())));
-        let (mut issue, users) = read_issue(&reply).map_err(printed)?;
+        let (mut issue, author) = read_issue(&reply).map_err(printed)?;
         if issue.number != number {
             return Err(printed(format!("number is {}, not {number}", issue.number)));
         }
@@ -1350,6 +1350,19 @@ pub trait Host {
         issue.default_branch = text(&reply, "default_branch")
             .map_err(|why| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim()))))?
             .to_string();
+        // gh issue view gives a comment's author as its login alone, so a bot's comment would pass for its login's;
+        // REST gives each author's account type.
+        let path = format!("repos/{owner}/{repo}/issues/{n}/comments");
+        let args = ["api", "--hostname", gh_host, "--paginate", &path, "--jq", ISSUE_COMMENTS_JQ];
+        let out = gh_out(self, cwd, &args)?;
+        let mut users = vec![author];
+        for line in out.lines().filter(|line| !line.trim().is_empty()) {
+            let (comment, user) = read_issue_comment(line).map_err(|why| {
+                GhError::Failed(OrchestratorError(format!("gh api {path} printed {:?}: {why}", line.trim())))
+            })?;
+            issue.comments.push(comment);
+            users.push(user);
+        }
         let mut writers: HashMap<String, bool> = HashMap::new();
         let texts = std::iter::once(&mut issue.body).chain(issue.comments.iter_mut());
         for (said, user) in texts.zip(users) {
@@ -1881,9 +1894,18 @@ fn pr_view<H: Host + ?Sized>(host: &H, cwd: &str, url: &str, json_fields: &str) 
 }
 
 /// The JSON that gh, given args in cwd, printed, and the text it came as; what names the command in an error about
-/// what it printed. Errors: GhError::Unusable when gh is missing or logged out, GhError::Failed when it fails
-/// otherwise or prints what is no JSON.
+/// what it printed. Errors: as gh_out's, and GhError::Failed when it prints what is no JSON.
 fn gh_json<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str], what: &str) -> Result<(Value, String), GhError> {
+    let out = gh_out(host, cwd, args)?;
+    match serde_json::from_str::<Value>(&out) {
+        Ok(json) => Ok((json, out)),
+        Err(e) => Err(GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {e}", out.trim())))),
+    }
+}
+
+/// What gh, given args in cwd, printed on stdout. Errors: GhError::Unusable when gh is missing or logged out,
+/// GhError::Failed when it fails otherwise.
+fn gh_out<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<String, GhError> {
     let proc = host.gh_run(cwd, args).map_err(GhError::Failed)?;
     if GH_UNUSABLE_STATUS.contains(&proc.status) {
         let said = if proc.stderr.is_empty() { &proc.stdout } else { &proc.stderr };
@@ -1896,11 +1918,7 @@ fn gh_json<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str], what: &str) -> 
     }
     let mut argv = vec!["gh"];
     argv.extend(args);
-    let out = checked(host, &argv, proc).map_err(GhError::Failed)?;
-    match serde_json::from_str::<Value>(&out) {
-        Ok(json) => Ok((json, out)),
-        Err(e) => Err(GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {e}", out.trim())))),
-    }
+    checked(host, &argv, proc).map_err(GhError::Failed)
 }
 
 /// The files that conflict when origin's head branch is merged into its base, fetched into the checkout at cwd, as git
@@ -2108,51 +2126,54 @@ fn review_thread_nodes(reply: &Value) -> Result<Vec<(ReviewThread, Vec<Option<St
     Ok(threads)
 }
 
-/// The issue in reply, `gh issue view`'s JSON of number, title, body, author, comments, state and url, its
-/// default_branch blank and no text by_writer yet; with it, per text, the body first and then each comment, the login
-/// of the user whose permission decides by_writer: None for a bot or an author GitHub names none for, who write
-/// nothing. Errors: reply is not that, saying why.
-fn read_issue(reply: &Value) -> Result<(Issue, Vec<Option<String>>), String> {
+/// The jq program Host::issue has gh apply to each page of an issue's comments, GitHub's REST array of them: per
+/// comment, oldest first, one line of compact JSON, {"login", "type", "body"}, its author's login and account type
+/// (User, Bot, Organization, Mannequin) null for a deleted account.
+const ISSUE_COMMENTS_JQ: &str = ".[] | {login: .user.login, type: .user.type, body} | tojson";
+
+/// The issue in reply, `gh issue view`'s JSON of number, title, body, author, state and url, its default_branch
+/// blank, no comments and its body not by_writer yet; with it, the login of the user whose permission decides whether
+/// the body is by a writer: None for a bot (author.is_bot) or an author GitHub names none for, who write nothing.
+/// Errors: reply is not that, saying why.
+fn read_issue(reply: &Value) -> Result<(Issue, Option<String>), String> {
     let number = subscript(reply, "number")?;
     let number = number.as_u64().ok_or_else(|| format!("number is {}, not an issue number", number.kind()))?;
     let state = text(reply, "state")?;
     if !["OPEN", "CLOSED"].contains(&state) {
         return Err(format!("state is {state:?}, not OPEN or CLOSED"));
     }
-    // An author is {"login", "is_bot", ...}, or null.
-    let said = |node: &Value| -> Result<(IssueText, Option<String>), String> {
-        let (author, user) = match subscript(node, "author")? {
-            Value::Null => (None, None),
-            author => {
-                let login = text(author, "login")?.to_string();
-                let bot = author.get("is_bot").and_then(Value::as_bool).unwrap_or(false);
-                (Some(login.clone()), (!bot).then_some(login))
-            }
-        };
-        let body = optional_text(node, "body")?.unwrap_or_default().to_string();
-        Ok((IssueText { author, body, by_writer: false }, user))
+    // The issue's author is {"login", "is_bot", ...}, or null.
+    let (author, user) = match subscript(reply, "author")? {
+        Value::Null => (None, None),
+        author => {
+            let login = text(author, "login")?.to_string();
+            let bot = author.get("is_bot").and_then(Value::as_bool).unwrap_or(false);
+            (Some(login.clone()), (!bot).then_some(login))
+        }
     };
-    let (body, user) = said(reply)?;
-    let mut users = vec![user];
-    let Value::Array(nodes) = subscript(reply, "comments")? else {
-        return Err("comments is not an array".to_string());
-    };
-    let mut comments = vec![];
-    for node in nodes {
-        let (comment, user) = said(node)?;
-        comments.push(comment);
-        users.push(user);
-    }
+    let body = optional_text(reply, "body")?.unwrap_or_default().to_string();
     let issue = Issue {
         number,
         title: text(reply, "title")?.to_string(),
         url: text(reply, "url")?.to_string(),
         open: state == "OPEN",
-        body,
-        comments,
+        body: IssueText { author, body, by_writer: false },
+        comments: vec![],
         default_branch: String::new(),
     };
-    Ok((issue, users))
+    Ok((issue, user))
+}
+
+/// The comment in line, one line ISSUE_COMMENTS_JQ prints, not by_writer yet; with it, the login of the user whose
+/// permission decides whether it is by a writer: None unless its author's account type is User. Errors: line is not
+/// that, saying why.
+fn read_issue_comment(line: &str) -> Result<(IssueText, Option<String>), String> {
+    let node: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    let author = optional_text(&node, "login")?.map(String::from);
+    let kind = optional_text(&node, "type")?;
+    let user = author.clone().filter(|_| kind == Some("User"));
+    let body = optional_text(&node, "body")?.unwrap_or_default().to_string();
+    Ok((IssueText { author, body, by_writer: false }, user))
 }
 
 /// Whether the user login has admin, maintain or write on OWNER/REPO at gh_host, as GitHub's REST API gives their

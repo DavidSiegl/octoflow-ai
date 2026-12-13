@@ -858,3 +858,28 @@ fn a_run_given_a_task_records_no_issue() {
     let (state, _) = new_state(&run_args(&["t"], &config), "/proj", None, &connected(&f, &config)).unwrap();
     assert_eq!(state.issue, None);
 }
+
+#[test]
+fn a_blank_writers_comment_is_no_writers_text() {
+    let e = issue_run(Ok(issue_7(false, vec![said("bob", " \n\t", true), said("eve", "Do it.", false)]))).unwrap_err();
+    assert!(e.0.contains("has no text by anyone with write access"), "{e}");
+}
+
+#[test]
+fn control_and_bidirectional_characters_are_left_out_of_the_title() {
+    let mut issue = issue_7(true, vec![]);
+    issue.title = "Fix\u{1b}[2J the \u{202e}gol\u{2066} pager\u{7}".into();
+    assert!(issue_run(Ok(issue)).unwrap().task.starts_with("Issue #7: Fix[2J the gol pager\n\n"));
+}
+
+#[test]
+fn a_flag_refused_without_the_network_is_refused_before_the_issue_is_read() {
+    let (f, d) = (Fixture::new(vec![]), TempDir::new());
+    let config = ConfigDir::at(&d.path());
+    // The fake host has no issue 7: reading it would fail the test.
+    let args = run_args(&["--issue", "7", "--max-watch-fixes", "2"], &config);
+    let e = new_state(&args, "/proj", None, &connected(&f, &config)).unwrap_err();
+    assert!(e.0.starts_with("--max-watch-fixes applies only to a run that watches"), "{e}");
+    let args = run_args(&["--issue", "7", "--role-model", "nobody=m"], &config);
+    assert!(new_state(&args, "/proj", None, &connected(&f, &config)).is_err());
+}
