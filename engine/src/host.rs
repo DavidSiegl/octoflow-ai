@@ -1968,7 +1968,7 @@ fn not_a_pr_url(url: &str, what: &str) -> GhError {
 /// GitHub pages the rest; a pull request with more is judged by those.
 const REVIEW_THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!) { \
      repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(last: 100) { nodes { \
-     id isResolved path line comments(last: 100) { totalCount nodes { id author { __typename login } body diffHunk } } \
+     id isResolved path line comments(last: 100) { totalCount nodes { id replyTo { id } author { __typename login } body diffHunk } } \
      } } } } }";
 
 /// The GraphQL mutation Host::reply_to_thread sends: body posted in review thread $thread, the reply's id asked back.
@@ -1981,7 +1981,8 @@ type ThreadToAsk = (ReviewThread, Vec<Option<String>>);
 
 /// The unresolved threads in reply, REVIEW_THREADS_QUERY's, each with, by comment, its author's login when that is a
 /// user; a comment is heeded when its author is a bot account named in bots (named_bot) and it opens the thread: no
-/// other author's comment comes before it, and the thread holds no comment older than those read. Every other comment
+/// other author's comment comes before it, the thread holds no comment older than those read, and GitHub gives it no
+/// replyTo. Every other comment
 /// is left unheeded, for review_threads to ask of a user. A thread with no comment is left out. Errors: reply is not
 /// the query's, saying why.
 fn review_thread_nodes(reply: &Value, bots: &[String]) -> Result<Vec<ThreadToAsk>, String> {
@@ -2013,13 +2014,17 @@ fn review_thread_nodes(reply: &Value, bots: &[String]) -> Result<Vec<ThreadToAsk
         // open the thread.
         let from_the_first = total <= comment_nodes.len() as u64;
         for comment in comment_nodes {
+            // A reply GitHub still links to the comment it answers, even when that one is no longer read (deleted),
+            // opens nothing.
+            let replies = !subscript(comment, "replyTo")?.is_null();
             let (author, user, heeded) = match subscript(comment, "author")? {
                 Value::Null => (None, None, false),
                 author => {
                     let login = text(author, "login")?.to_string();
                     let kind = text(author, "__typename")?;
-                    let opens =
-                        from_the_first && comments.iter().all(|c: &ReviewComment| c.author.as_ref() == Some(&login));
+                    let opens = from_the_first
+                        && !replies
+                        && comments.iter().all(|c: &ReviewComment| c.author.as_ref() == Some(&login));
                     let heeded = kind == "Bot" && opens && named_bot(&login, bots);
                     (Some(login.clone()), (kind == "User").then_some(login), heeded)
                 }

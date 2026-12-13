@@ -1596,7 +1596,8 @@ fn thread_node(id: &str, resolved: bool, comments: &[(&str, &str)]) -> String {
         .iter()
         .map(|(cid, author)| {
             format!(
-                "{{\"id\": \"{cid}\", \"author\": {author}, \"body\": \"says {cid}\", \"diffHunk\": \"@@ -1 +1 @@\"}}"
+                "{{\"id\": \"{cid}\", \"replyTo\": null, \"author\": {author}, \"body\": \"says {cid}\", \
+                 \"diffHunk\": \"@@ -1 +1 @@\"}}"
             )
         })
         .collect();
@@ -1719,6 +1720,9 @@ fn a_named_bot_is_heeded_unasked_and_no_user_passes_for_one() {
         // Nor a comment that only looks first because the thread is longer than the comments read.
         thread_node("long", false, &[("c12", &bot("copilot-pull-request-reviewer"))])
             .replace("\"totalCount\": 1", "\"totalCount\": 101"),
+        // Nor its reply left alone once the comment it answers is deleted, while GitHub still links the two.
+        thread_node("orphan", false, &[("c13", &bot("coderabbitai"))])
+            .replace("\"replyTo\": null", "\"replyTo\": {\"id\": \"gone\"}"),
     ];
     put(&bin.join("prints-graphql"), &threads_reply(&nodes));
     put(&bin.join("perm-bob"), "{\"permission\": \"read\", \"role_name\": \"read\"}");
@@ -1738,6 +1742,7 @@ fn a_named_bot_is_heeded_unasked_and_no_user_passes_for_one() {
             flags("prompted", &[true, true, false, false]),
             flags("asked", &[false, false]),
             flags("long", &[false]),
+            flags("orphan", &[false]),
         ]
     );
     let asked: Vec<String> = review_gh_calls(&bin.path())[1..].iter().map(|c| c[3].clone()).collect();
