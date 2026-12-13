@@ -8,7 +8,7 @@ use std::process::ExitStatus;
 use std::rc::Rc;
 
 use super::{
-    ended_status, herdrless_command, parse_args, run_command, run_workflow, ChildExit, ChildRuns, Command, Connected,
+    exit_code, herdrless_command, parse_args, run_command, run_workflow, ChildExit, ChildRuns, Command, Connected,
     Ended, Local, RunWorkflow, Stop,
 };
 use crate::env::ConfigDir;
@@ -118,7 +118,7 @@ impl Cli {
     /// main's exit status for argv's command that ended so, its last line printed as the command's output.
     pub fn status(&self, ended: Result<Ended, Stop>, argv: &[&str]) -> i32 {
         let print = |text: &str| self.out.borrow_mut().push_str(text);
-        ended_status(ended, &self.command(argv), &print, &|text: &str| eprint!("{text}"))
+        exit_code(ended, &self.command(argv), &print, &|text: &str| eprint!("{text}"))
     }
 
     /// The error main prints for argv, without its "error: ", or a panic if it ended otherwise.
@@ -273,11 +273,11 @@ impl ChildRuns for Played<'_> {
 
 /// A child run of args in world, as ChildRuns::start takes them, played in this process instead: main's command
 /// of args, parsed and run on world as main would run it (run_command), its last line, error or interrupted note
-/// printed by world's stdout and stderr (ended_status), and its exit status as the child would exit with it. A usage
+/// printed by world's stdout and stderr (exit_code), and its exit status as the child would exit with it. A usage
 /// error prints its text by world's stderr and exits as main does with it.
 pub(super) fn in_process_child(world: &Connected, args: &[String]) -> Result<ChildExit, OrchestratorError> {
     let status = match parse_args(args.iter().map(OsString::from), world.config) {
-        Ok(command) => ended_status(run_command(&command, world), &command, world.stdout, world.stderr),
+        Ok(command) => exit_code(run_command(&command, world), &command, world.stdout, world.stderr),
         Err(e) => {
             (world.stderr)(&e.to_string());
             e.exit_code()

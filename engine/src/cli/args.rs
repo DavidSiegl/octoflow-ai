@@ -237,8 +237,8 @@ impl RunArgs {
     /// left out, except --workflow, given unless --workflow-file is.
     pub fn argv(&self) -> Vec<String> {
         let mut argv = vec!["run".to_string()];
-        let mut valued = |name: &str, value: Option<String>| {
-            argv.extend(value.map(|value| format!("--{name}={value}")));
+        let mut valued = |name: &str, operand: Option<String>| {
+            argv.extend(operand.map(|operand| format!("--{name}={operand}")));
         };
         let (t, s, st) = (&self.target, &self.settings, &self.starts);
         valued("machine", t.machine.clone());

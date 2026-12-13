@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::acp_adapter::Installs;
-use crate::cli::{ended_status, herdrless_command, parse_args, Local};
+use crate::cli::{exit_code, herdrless_command, parse_args, Local};
 use crate::constants::HARNESS_NAMES;
 use crate::env::ConfigDir;
 use crate::harness::Adapter;
@@ -1107,7 +1107,7 @@ fn needs_no_herdr_pane() {
         interrupt: &interrupt,
     };
     let ended = herdrless_command(&command, &local).expect("doctor needs no herdr pane, and is not connected");
-    assert_eq!(ended_status(ended, &command, &print, &|_| {}), 0);
+    assert_eq!(exit_code(ended, &command, &print, &|_| {}), 0);
     assert_eq!(*machines.borrow(), [Some("box".to_string())]);
     assert!(out.borrow().contains("ok      git checkout: /home/u/proj\n"), "{}", out.borrow());
     assert!(out.borrow().lines().all(|l| l.starts_with("ok      ")), "{}", out.borrow());

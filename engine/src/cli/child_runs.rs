@@ -93,23 +93,23 @@ impl ProcessChildren {
         let mut all = self.running.borrow_mut();
         for i in 0..all.len() {
             let running = &mut all[i];
-            let looked = running.child.try_wait().and_then(|status| {
-                if let (None, Some(signal), false) = (status, signal, running.signalled) {
+            let looked = running.child.try_wait().and_then(|exit| {
+                if let (None, Some(signal), false) = (exit, signal, running.signalled) {
                     send(&running.child, signal)?;
                     running.signalled = true;
                 }
-                Ok(status)
+                Ok(exit)
             });
-            let status = match looked {
+            let exit = match looked {
                 Ok(None) => continue,
-                Ok(Some(status)) => Ok(status),
+                Ok(Some(exit)) => Ok(exit),
                 Err(e) => {
                     let pid = running.child.id();
                     world.with.human.log(&format!("process {pid}: {e}; ending it"));
                     running.child.kill().and_then(|()| running.child.wait())
                 }
             };
-            return Some((all.remove(i), status));
+            return Some((all.remove(i), exit));
         }
         None
     }

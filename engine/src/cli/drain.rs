@@ -141,7 +141,7 @@ fn drain_ready(
 #[derive(Default)]
 struct Stops {
     /// The exit status of the first run that stopped it, having ended; None while none has.
-    status: Option<i32>,
+    exit_code: Option<i32>,
     /// The first error that is not an interrupt.
     failed: Option<Stop>,
     /// Each run that was interrupted, as Stop::Interrupted names it.
@@ -154,8 +154,8 @@ impl Stops {
     fn record(&mut self, world: &Connected, ended: Result<Option<i32>, Stop>) {
         match ended {
             Ok(None) => {}
-            Ok(Some(status)) => {
-                self.status.get_or_insert(status);
+            Ok(Some(code)) => {
+                self.exit_code.get_or_insert(code);
             }
             Err(Stop::Interrupted(run)) => self.interrupted.push(run),
             Err(Stop::Failed(e)) if self.failed.is_some() => world.say_err(&format!("error: {e}")),
@@ -165,7 +165,7 @@ impl Stops {
 
     /// Whether a run has stopped the drain, so that nothing more starts.
     fn any(&self) -> bool {
-        self.status.is_some() || self.failed.is_some() || !self.interrupted.is_empty()
+        self.exit_code.is_some() || self.failed.is_some() || !self.interrupted.is_empty()
     }
 
     /// How the drain ends once every run has, as drain_ready returns it, in world. An error an interrupt takes the
@@ -180,7 +180,7 @@ impl Stops {
             ([], Some(e)) => Err(e),
             // A Ctrl-C that no run took.
             ([], None) if world.with.interrupt.is_raised() => Err(Stop::Interrupted(None)),
-            ([], None) => Ok(self.status),
+            ([], None) => Ok(self.exit_code),
         }
     }
 }
@@ -316,7 +316,7 @@ fn start_run(
 /// Returns None when the run succeeded without conflicts, and the spec is SPEC_IN_REVIEW, SPEC_DONE (a ticket
 /// TICKET_RESOLVED) for a run that watched its pull request merge, or SPEC_FOR_HUMAN for a run that opened no pull
 /// request (SPEC_READY's doc), or gone; otherwise the exit status that stops the drain, having
-/// printed why on standard error: the finished run's own (run_status); EXIT_ERROR, the spec staying SPEC_READY, for a
+/// printed why on standard error: the finished run's own (run_exit_code); EXIT_ERROR, the spec staying SPEC_READY, for a
 /// run another orchestrator took over, which it is still running; and EXIT_ERROR, the spec made SPEC_FOR_HUMAN, for a
 /// run that is not finished otherwise, its own child's crash among them, and for a child that saved no state, whose
 /// exit status, or why it could not be run, is printed, its Run: line removed. A header write to a gone spec is logged
@@ -759,7 +759,7 @@ fn merged_header(item: &Queued, url: &str) -> Entries {
 
 /// How the run run_id on the spec's Run: line ended, as its saved state says, run being the run as Host::run_states
 /// gives it (None for no such run): for a finished one, the header lines to set and the run's exit status
-/// (super::run_status). The lines are SPEC_IN_REVIEW and its pull request for one that succeeded without conflicts
+/// (super::run_exit_code). The lines are SPEC_IN_REVIEW and its pull request for one that succeeded without conflicts
 /// and opened one, SPEC_DONE (a ticket's TICKET_RESOLVED) instead for such a run that watched its pull request,
 /// which it succeeds only once that merged and its merge commit built (Workflow::watch); SPEC_FOR_HUMAN otherwise
 /// (SPEC_READY's doc), with its pull request if it has one. This is how drain records every run's end: one it ran
@@ -780,14 +780,14 @@ fn run_end(
         return Err(unfinished_run(spec, run_id, run, world, cwd, target));
     };
     let pr = s.pr_url.clone().filter(|p| !p.is_empty());
-    let status = super::run_status(s);
+    let code = super::run_exit_code(s);
     let mut entries = match &pr {
-        Some(pr) if status == 0 && s.watch_pr => merged_header(spec, pr),
-        Some(_) if status == 0 => vec![(STATUS_KEY, SPEC_IN_REVIEW.into())],
+        Some(pr) if code == 0 && s.watch_pr => merged_header(spec, pr),
+        Some(_) if code == 0 => vec![(STATUS_KEY, SPEC_IN_REVIEW.into())],
         _ => vec![(STATUS_KEY, SPEC_FOR_HUMAN.into())],
     };
     entries.extend(pr.map(|pr| (PR_KEY, pr)));
-    Ok((entries, status))
+    Ok((entries, code))
 }
 
 /// Why a run on a spec's Run: line is not finished (run_end), and what the human can do about it.

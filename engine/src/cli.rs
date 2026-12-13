@@ -226,14 +226,14 @@ pub fn main(argv: impl IntoIterator<Item = OsString>) -> i32 {
             connect(&command, &local, &LocalHuman::new(notifier))
         }
     };
-    let status = ended_status(ended, &command, &print, &stderr);
+    let code = exit_code(ended, &command, &print, &stderr);
     match unwritten.take() {
-        Some(e) if status != EXIT_INTERRUPTED => {
-            // A line stderr does not take is lost too; the status still tells.
+        Some(e) if code != EXIT_INTERRUPTED => {
+            // A line stderr does not take is lost too; the exit code still tells.
             let _ = writeln!(std::io::stderr(), "error: cannot write standard output: {e}");
             EXIT_ERROR
         }
-        _ => status,
+        _ => code,
     }
 }
 
@@ -261,7 +261,7 @@ fn herdrless_command(command: &Command, local: &Local) -> Option<Result<Ended, S
 
 /// The exit status of a command that ended so, its last line printed: finish's for a run, by print, the command's
 /// own for any other, else the error or the interrupted note, by stderr, which takes text as Local's stderr does.
-fn ended_status(ended: Result<Ended, Stop>, command: &Command, print: &dyn Fn(&str), stderr: &dyn Fn(&str)) -> i32 {
+fn exit_code(ended: Result<Ended, Stop>, command: &Command, print: &dyn Fn(&str), stderr: &dyn Fn(&str)) -> i32 {
     match ended {
         Ok(Ended::Ran(ran)) => finish(&ran.state, &ran.pipeline, print),
         Ok(Ended::Status(status)) => status,
@@ -550,11 +550,11 @@ fn finish(state: &RunState, pipeline: &Pipeline, print: &dyn Fn(&str)) -> i32 {
     let judge = state.verdicts.last().map(|v| v.step.as_str());
     let result = pipeline.result(judge).last_path(&state.dir(), state.round, state.quality_round);
     print(&format!("{verdict}: {}{conflict}\n", state.pr_url.as_deref().filter(|u| !u.is_empty()).unwrap_or(&result)));
-    run_status(state)
+    run_exit_code(state)
 }
 
 /// The exit status of the run of state, as finish gives it.
-fn run_status(state: &RunState) -> i32 {
+fn run_exit_code(state: &RunState) -> i32 {
     if !state.succeeded() {
         return EXIT_CHANGES_REQUESTED;
     }
