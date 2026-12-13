@@ -290,6 +290,38 @@ pub struct ReviewComment {
     pub by_writer: bool,
 }
 
+/// A GitHub issue as [`Host::issue`] reads it, each of its texts with whether its author may write to the repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Issue {
+    pub number: u64,
+    /// As its author wrote it, who wrote body too.
+    pub title: String,
+    /// Its page, https://HOST/OWNER/REPO/issues/N.
+    pub url: String,
+    /// True while it is open; false once closed, as completed or not planned.
+    pub open: bool,
+    /// Its description, by its author; blank when there is none.
+    pub body: IssueText,
+    /// Its comments, oldest first, every one gh gives.
+    pub comments: Vec<IssueText>,
+    /// The default branch of the repository the issue is in: GitHub closes the issue on the merge of a pull request
+    /// whose body says it closes it only when the pull request is into this branch
+    /// (https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue).
+    pub default_branch: String,
+}
+
+/// An issue's body or one of its comments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueText {
+    /// Its author's login; None when GitHub names none, as for a deleted account.
+    pub author: Option<String>,
+    /// Its text, as Markdown.
+    pub body: String,
+    /// Whether its author is a user GitHub gives admin, maintain or write on the repository. A bot, an author GitHub
+    /// names none for, and one GitHub does not know are not.
+    pub by_writer: bool,
+}
+
 /// Where a check stands. A check run that completed as SUCCESS, NEUTRAL or SKIPPED, and a status of SUCCESS, passed;
 /// one that completed otherwise (FAILURE, CANCELLED, TIMED_OUT, ...), and a status of FAILURE or ERROR, failed;
 /// a check run not yet completed, and a status of PENDING or EXPECTED, is pending.
@@ -1289,6 +1321,51 @@ pub trait Host {
         parsed.map_err(|why| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim()))))
     }
 
+    /// Issue number of the repository gh resolves in cwd, as `run --issue` takes it (Issue): one `gh issue view`, one
+    /// REST ask of the repository for its default branch, and per user who wrote its body or a comment one REST ask
+    /// of their permission, asked once per user, as review_threads asks it.
+    /// Errors: GhError::Unusable when gh is missing or logged out; GhError::Failed when it fails otherwise, as for an
+    /// issue the repository does not have or a number that is a pull request's, or prints what is not issue number,
+    /// each naming the gh command.
+    fn issue(&self, cwd: &str, number: u64) -> Result<Issue, GhError> {
+        let n = number.to_string();
+        let what = format!("gh issue view {n}");
+        let args = ["issue", "view", &n, "--json", "number,title,body,author,comments,state,url"];
+        let (reply, out) = gh_json(self, cwd, &args, &what)?;
+        let printed =
+            |why: String| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim())));
+        let (mut issue, users) = read_issue(&reply).map_err(printed)?;
+        if issue.number != number {
+            return Err(printed(format!("number is {}, not {number}", issue.number)));
+        }
+        let Some((gh_host, owner, repo, _)) = repo_page(&issue.url, "issues").filter(|page| page.3 == n) else {
+            return Err(printed(format!(
+                "url {:?} is not issue {number}'s page, https://HOST/OWNER/REPO/issues/{number}",
+                issue.url
+            )));
+        };
+        let path = format!("repos/{owner}/{repo}");
+        let what = format!("gh api {path}");
+        let (reply, out) = gh_json(self, cwd, &["api", "--hostname", gh_host, &path], &what)?;
+        issue.default_branch = text(&reply, "default_branch")
+            .map_err(|why| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim()))))?
+            .to_string();
+        let mut writers: HashMap<String, bool> = HashMap::new();
+        let texts = std::iter::once(&mut issue.body).chain(issue.comments.iter_mut());
+        for (said, user) in texts.zip(users) {
+            let Some(login) = user else { continue };
+            said.by_writer = match writers.get(&login) {
+                Some(&writes) => writes,
+                None => {
+                    let writes = user_writes(self, cwd, gh_host, owner, repo, &login)?;
+                    writers.insert(login, writes);
+                    writes
+                }
+            };
+        }
+        Ok(issue)
+    }
+
     /// Make body the description of the pull request at url, with gh.
     fn edit_pr_body(&self, cwd: &str, url: &str, body: &str) -> Result<(), OrchestratorError> {
         let argv = ["sh", "-c", IN_DIR, "_", cwd, "gh", "pr", "edit", url, "--body-file", "-"];
@@ -1938,10 +2015,17 @@ fn log_tail(log: &str) -> String {
 /// The GitHub host, owner, repository and number of the pull request at url, https://HOST/OWNER/REPO/pull/N; None
 /// for a url of another shape.
 fn pr_repo(url: &str) -> Option<(&str, &str, &str, &str)> {
+    repo_page(url, "pull")
+}
+
+/// The GitHub host, owner, repository and number of the page at url, https://HOST/OWNER/REPO/KIND/N, KIND as given
+/// ("pull", "issues"); None for a url of another shape.
+fn repo_page<'u>(url: &'u str, kind: &str) -> Option<(&'u str, &'u str, &'u str, &'u str)> {
     let parts: Vec<&str> = url.strip_prefix("https://")?.split('/').collect();
     match parts[..] {
-        [gh_host, owner, repo, "pull", n]
-            if [gh_host, owner, repo, n].iter().all(|part| !part.is_empty())
+        [gh_host, owner, repo, page, n]
+            if page == kind
+                && [gh_host, owner, repo, n].iter().all(|part| !part.is_empty())
                 && n.bytes().all(|b| b.is_ascii_digit()) =>
         {
             Some((gh_host, owner, repo, n))
@@ -2022,6 +2106,53 @@ fn review_thread_nodes(reply: &Value) -> Result<Vec<(ReviewThread, Vec<Option<St
         threads.push((thread, users));
     }
     Ok(threads)
+}
+
+/// The issue in reply, `gh issue view`'s JSON of number, title, body, author, comments, state and url, its
+/// default_branch blank and no text by_writer yet; with it, per text, the body first and then each comment, the login
+/// of the user whose permission decides by_writer: None for a bot or an author GitHub names none for, who write
+/// nothing. Errors: reply is not that, saying why.
+fn read_issue(reply: &Value) -> Result<(Issue, Vec<Option<String>>), String> {
+    let number = subscript(reply, "number")?;
+    let number = number.as_u64().ok_or_else(|| format!("number is {}, not an issue number", number.kind()))?;
+    let state = text(reply, "state")?;
+    if !["OPEN", "CLOSED"].contains(&state) {
+        return Err(format!("state is {state:?}, not OPEN or CLOSED"));
+    }
+    // An author is {"login", "is_bot", ...}, or null.
+    let said = |node: &Value| -> Result<(IssueText, Option<String>), String> {
+        let (author, user) = match subscript(node, "author")? {
+            Value::Null => (None, None),
+            author => {
+                let login = text(author, "login")?.to_string();
+                let bot = author.get("is_bot").and_then(Value::as_bool).unwrap_or(false);
+                (Some(login.clone()), (!bot).then_some(login))
+            }
+        };
+        let body = optional_text(node, "body")?.unwrap_or_default().to_string();
+        Ok((IssueText { author, body, by_writer: false }, user))
+    };
+    let (body, user) = said(reply)?;
+    let mut users = vec![user];
+    let Value::Array(nodes) = subscript(reply, "comments")? else {
+        return Err("comments is not an array".to_string());
+    };
+    let mut comments = vec![];
+    for node in nodes {
+        let (comment, user) = said(node)?;
+        comments.push(comment);
+        users.push(user);
+    }
+    let issue = Issue {
+        number,
+        title: text(reply, "title")?.to_string(),
+        url: text(reply, "url")?.to_string(),
+        open: state == "OPEN",
+        body,
+        comments,
+        default_branch: String::new(),
+    };
+    Ok((issue, users))
 }
 
 /// Whether the user login has admin, maintain or write on OWNER/REPO at gh_host, as GitHub's REST API gives their

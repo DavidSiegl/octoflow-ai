@@ -1241,6 +1241,13 @@ impl<'a> Workflow<'a> {
                 self.round_reviews(n)?.into_iter().map(|(step, text)| (step.name(n, 0), text)).collect();
             let s = &self.state;
             let body = pr_body(s, &spec, &report, &reviews, &quality);
+            if let Some(issue) = s.issue.as_ref().filter(|issue| issue.default_branch != base_branch) {
+                self.human.log(&format!(
+                    "the pull request goes into {base_branch}, not {}, its repository's default branch, so merging it \
+                     will not close issue #{}",
+                    issue.default_branch, issue.number
+                ));
+            }
             let draft = !s.succeeded() || !s.conflicts.is_empty();
             let url = self.host.create_pr(&wd, &base_branch, &branch, &title, &body, draft)?;
             self.state.pr_url = Some(url.clone());

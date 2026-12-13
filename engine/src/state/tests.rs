@@ -863,3 +863,30 @@ fn a_turn_with_no_known_start_ends_with_no_length() {
 
     assert_eq!((turn.seconds, turn.session.as_deref()), (None, Some("s1")));
 }
+
+#[test]
+fn the_issue_is_saved_only_when_set_and_keeps_what_it_does_not_know() {
+    let mut state = RunState::new("r", "t", "/proj");
+    let text = state.to_text();
+    assert!(!text.contains("issue"), "{text}");
+    // A state saved without it, as every one before it was, reads it as None.
+    assert_eq!(RunState::from_text(&text).unwrap().issue, None);
+
+    state.issue = Some(SourceIssue {
+        number: 7,
+        url: "https://github.com/o/r/issues/7".into(),
+        default_branch: "main".into(),
+        unknown: Object::new(),
+    });
+    let text = state.to_text();
+    assert!(
+        text.contains(r#""issue":{"number":7,"url":"https://github.com/o/r/issues/7","default_branch":"main"},"#),
+        "{text}"
+    );
+    assert_eq!(RunState::from_text(&text).unwrap(), state);
+    let later = text.replace(r#""default_branch":"main"}"#, r#""default_branch":"main","later":1}"#);
+    let read = RunState::from_text(&later).unwrap();
+    assert_eq!(read.issue.as_ref().unwrap().unknown.get("later"), Some(&Value::from(1)));
+    assert!(read.unknown.is_empty());
+    assert_eq!(read.to_text(), later);
+}

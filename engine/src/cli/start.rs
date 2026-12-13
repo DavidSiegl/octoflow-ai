@@ -11,22 +11,25 @@ use crate::constants::{
 };
 use crate::error::OrchestratorError;
 use crate::harness::harness;
+use crate::host::Issue;
 use crate::json::Object;
 use crate::pipeline::{Pipeline, DONE, QUALITY};
 use crate::prompts::{load_prompts, Prompts};
 use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
 use crate::state::LOCAL_GATE;
-use crate::state::{find_run, run_dir, QualityGate, RunState, SavedRun};
+use crate::state::{find_run, run_dir, QualityGate, RunState, SavedRun, SourceIssue};
 use crate::workflow::{check_gate_mid_run, turn_quality_gate_off, turn_quality_gate_on};
 use crate::workflow_file::{load_workflow_file, named_workflow};
 
 /// A new run's state from run's flags, and its workflow, for the project at cwd; with spec, run --spec's file, the run
-/// starts at the step after the contract step. Its prompts are the prompt files' as they are now (load_prompts), and
+/// starts at the step after the contract step. With --issue, the issue is read through world's host in cwd and is the
+/// task (issue_task), and the state records it. Its prompts are the prompt files' as they are now (load_prompts), and
 /// it is bound to world's agent backend (Agents::bind).
 ///
-/// Errors: as load_prompts; the workflow cannot be found or loaded, or with spec has no step to start at; a
-/// --role-model or --role-agent names a role the workflow lacks; as watches_pr; no run id can be made.
+/// Errors: as load_prompts; the workflow cannot be found or loaded, or with spec has no step to start at; the issue
+/// cannot be read, or is refused (issue_task), naming it; a --role-model or --role-agent names a role the workflow
+/// lacks; as watches_pr; no run id can be made.
 pub fn new_state(
     args: &RunArgs,
     cwd: &str,
@@ -39,11 +42,17 @@ pub fn new_state(
         Some(_) => pipeline.seeded_start()?,
         None => &pipeline.steps()[0],
     };
-    // parse_args leaves the task out only with --spec.
-    let task = match (&args.task, spec) {
-        (Some(task), _) => task.clone(),
-        (None, Some(spec)) => spec.task(),
-        (None, None) => String::new(),
+    let read = |n| {
+        let unread = |e| OrchestratorError(format!("could not read issue #{n}: {}", OrchestratorError::from(e).0));
+        world.with.host.issue(cwd, n).map_err(unread)
+    };
+    let issue = args.issue.map(read).transpose()?;
+    // parse_args leaves the task out only with --spec or --issue.
+    let task = match (&args.task, spec, &issue) {
+        (Some(task), ..) => task.clone(),
+        (None, Some(spec), _) => spec.task(),
+        (None, None, Some(issue)) => issue_task(issue)?,
+        (None, None, None) => String::new(),
     };
     let run_id = match &args.run_id {
         Some(id) => given_run_id(id, cwd, world)?,
@@ -61,6 +70,12 @@ pub fn new_state(
     state.permission_mode = s.permission_mode.clone();
     state.models = merged(pipeline.models(), role_models(s, pipeline.roles())?);
     state.next_harnesses = merged(pipeline.agents(), role_agents(s, pipeline.roles())?);
+    state.issue = issue.map(|i| SourceIssue {
+        number: i.number,
+        url: i.url,
+        default_branch: i.default_branch,
+        unknown: Object::new(),
+    });
     state.pull_request = !args.no_pr;
     state.watch_pr = watches_pr(args, &pipeline)?;
     state.answer_reviews = answers_reviews(args, &pipeline, state.watch_pr)?;
@@ -70,6 +85,33 @@ pub fn new_state(
     state.max_quality_rounds = s.max_quality_rounds.map_or(DEFAULT_MAX_QUALITY_ROUNDS, saturating_u32);
     state.max_watch_fixes = s.max_watch_fixes.map_or(DEFAULT_MAX_WATCH_FIXES, saturating_u32);
     Ok((state, pipeline))
+}
+
+/// The task of a run of issue: `Issue #N: <title>`, then its body when its author writes to the repository
+/// (IssueText::by_writer), then each comment by a writer, oldest first, under a line naming its author; blank texts
+/// are left out. The title is taken whoever wrote it. Errors: the issue is closed; neither its author nor anyone who
+/// commented writes, so nothing in it is a writer's.
+pub(super) fn issue_task(issue: &Issue) -> Result<String, OrchestratorError> {
+    let (n, url) = (issue.number, &issue.url);
+    if !issue.open {
+        return Err(OrchestratorError(format!("issue #{n} ({url}) is closed; reopen it to run it")));
+    }
+    if !issue.body.by_writer && !issue.comments.iter().any(|c| c.by_writer) {
+        let by = issue.body.author.as_deref().map_or("an account GitHub no longer names".into(), |a| format!("@{a}"));
+        return Err(OrchestratorError(format!(
+            "issue #{n} ({url}) has no text by anyone with write access to its repository: it was opened by {by}, \
+             and no writer has commented on it; a writer's comment saying what to build lets it run"
+        )));
+    }
+    let mut parts = vec![format!("Issue #{n}: {}", issue.title.trim())];
+    if issue.body.by_writer && !issue.body.body.trim().is_empty() {
+        parts.push(issue.body.body.trim().to_string());
+    }
+    for comment in issue.comments.iter().filter(|c| c.by_writer && !c.body.trim().is_empty()) {
+        let by = comment.author.as_deref().unwrap_or("?");
+        parts.push(format!("Comment by @{by}:\n\n{}", comment.body.trim()));
+    }
+    Ok(parts.join("\n\n"))
 }
 
 /// Whether a run of args, of workflow pipeline, watches its pull request: --watch-pr or the workflow's watch_pr asks

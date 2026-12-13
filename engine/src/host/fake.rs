@@ -9,7 +9,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use super::{
-    ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, PutBack, RestoreError, ReviewThread,
+    ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, Issue, PutBack, RestoreError, ReviewThread,
     RunFileText, Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
 };
 use crate::constants::WORKTREES_DIR;
@@ -251,6 +251,8 @@ pub(crate) struct FakeState {
     pub watch_calls: Vec<String>,
     /// What failed_checks answers, by the head commit asked about; a commit not here has none.
     pub failed_checks: HashMap<String, Vec<FailedCheck>>,
+    /// What issue answers, by issue number; a number not here panics the test.
+    pub issues: HashMap<u64, Result<Issue, GhError>>,
     /// What review_threads answers, whatever the URL: each call takes the first answer while more than one is left,
     /// and the last answers every call from then on; none answers no thread.
     pub review_threads: VecDeque<Result<Vec<ReviewThread>, GhError>>,
@@ -390,6 +392,7 @@ impl FakeHost {
                 watched: HashMap::new(),
                 watch_calls: vec![],
                 failed_checks: HashMap::new(),
+                issues: HashMap::new(),
                 review_threads: VecDeque::new(),
                 thread_calls: vec![],
                 replies: vec![],
@@ -1222,6 +1225,11 @@ impl Host for FakeHost {
         let answers = s.watched.get_mut(url).unwrap_or_else(|| panic!("FakeHost watches no pull request {url}"));
         let answer = if answers.len() > 1 { answers.pop_front() } else { answers.front().cloned() };
         answer.unwrap_or_else(|| panic!("FakeHost has no answer left for {url}"))
+    }
+
+    /// What FakeState::issues holds for number.
+    fn issue(&self, _cwd: &str, number: u64) -> Result<Issue, GhError> {
+        self.state().issues.get(&number).cloned().unwrap_or_else(|| panic!("FakeHost has no issue {number}"))
     }
 
     /// What FakeState::review_threads answers.

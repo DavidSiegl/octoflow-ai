@@ -32,9 +32,10 @@ pub const NOTHING_TO_PUBLISH: &str = "none: nothing tracked changed since the ba
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
-/// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, and open_questions,
-/// max_watch_fixes and watch_fixes, saved only when not at their defaults; a missing Option is None. The engine's
-/// own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored, ProofRun), each keeping the
+/// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, issue and watch, saved only
+/// when set, and open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a missing
+/// Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored,
+/// ProofRun, SourceIssue), each keeping the
 /// keys it does not know, so a record a later release wrote is written back as it was read, and one that does not
 /// read as its type makes the whole state unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which
 /// crate::workflow_file reads, stay JSON.
@@ -72,6 +73,10 @@ pub struct RunState {
     /// it as NOTHING_TO_PUBLISH. Saved only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_to_publish: bool,
+    /// The GitHub issue the run's task was taken from (`run --issue`); None for a run given its task or spec. Saved
+    /// only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<SourceIssue>,
     /// Whether the run, once its pull request is open, watches it until it is merged and its merge commit's checks
     /// pass (Workflow::watch), as --watch-pr or the workflow's watch_pr asks (cli::start::watches_pr). Only a run with
     /// pull_request has it. Saved only when true.
@@ -210,6 +215,20 @@ pub struct RunState {
     /// a later release of the same format wrote keeps them through a save. to_json writes them, never over a field of
     /// the state's own.
     #[serde(skip)]
+    pub unknown: Object,
+}
+
+/// The GitHub issue a run's task was taken from (RunState::issue), as it was when the run started. Saved with these
+/// fields in this order, then the fields this engine does not know.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceIssue {
+    pub number: u64,
+    /// Its page, https://HOST/OWNER/REPO/issues/N.
+    pub url: String,
+    /// Its repository's default branch: only a pull request into it closes the issue on merge (Issue::default_branch).
+    pub default_branch: String,
+    /// The fields of the record this engine does not know, as read, written after its own.
+    #[serde(flatten)]
     pub unknown: Object,
 }
 
@@ -878,6 +897,7 @@ impl RunState {
             branch: None,
             pr_url: None,
             nothing_to_publish: false,
+            issue: None,
             watch_pr: false,
             answer_reviews: false,
             watch: None,
@@ -1423,10 +1443,11 @@ fn blank_fields() -> Object {
     let Value::Object(mut fields) = RunState::new("", "", "").to_json() else {
         unreachable!("a run state is an object")
     };
-    // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, watch_pr,
+    // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, issue, watch_pr,
     // answer_reviews, watch, open_questions, max_watch_fixes and watch_fixes.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
+    fields.insert("issue".into(), Value::Null);
     fields.insert("watch_pr".into(), Value::Bool(false));
     fields.insert("answer_reviews".into(), Value::Bool(false));
     fields.insert("watch".into(), Value::Null);

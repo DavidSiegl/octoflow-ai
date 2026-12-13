@@ -28,6 +28,7 @@
    "--dangerously-bypass-approvals-and-sandbox",
    "--full-auto",
    "--help",
+   "--issue",
    "--machine",
    "--max-quality-rounds",
    "--max-watch-fixes",

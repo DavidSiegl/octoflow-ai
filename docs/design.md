@@ -407,6 +407,31 @@ that the next `drain` settles the run's spec by it: `done` for a merged one, `re
 mergeability GitHub is still computing, is left as it is, and `refresh` exits `5`; run it again later. It prints
 a line per run.
 
+## A run from a GitHub issue
+
+`run --issue N` takes its task from issue N of the repository `gh` resolves in the project, the same one `gh pr
+create` opens the pull request in, so `Closes #N` names that issue. Before anything else starts, the run reads:
+
+- the issue, with `gh issue view N --json number,title,body,author,comments,state,url`;
+- the repository's default branch, with `gh api repos/OWNER/REPO`, OWNER and REPO taken from the issue's URL;
+- for each user who wrote the body or a comment, once per user, their permission on the repository
+  (`gh api repos/OWNER/REPO/collaborators/LOGIN/permission`, as the watch asks it for review threads). Admin,
+  maintain and write count as write access; a bot, a deleted account and a user GitHub does not know have none.
+
+The task is `Issue #N: <title>`, then the body if its author has write access, then each comment by someone with
+write access, oldest first, under a line naming its author. Text by anyone else is left out because the agents act
+with the project's credentials: an issue anyone can open must not be able to steer them. The title is kept
+whoever wrote it, as the name the run, its branch and its pull request go by. A closed issue is refused, and so is
+one whose author has no write access and on which no one with write access has commented. A failure of any of
+these reads, including gh missing or logged out and an issue the repository does not have, stops the run before it
+starts, naming the issue. The task then goes where a task given on the command line goes, so the Spec Collector
+interviews from it and every workflow takes it.
+
+`state.json` records the issue (`issue`: its number, URL and the default branch read with it), saved only for such a
+run; `show` names it. The pull request's body says `Closes #N` after its first line. GitHub closes the issue on merge
+only for a pull request into the default branch, so a run whose base branch is another one logs that merging will
+not close the issue, just before it opens the pull request; the body still names it. Nothing is written on the issue.
+
 ## Watching the pull request
 
 A run started with `--watch-pr`, or of a workflow whose file says `watch_pr = true` and started without

@@ -150,10 +150,13 @@ pub struct RunArgs {
     pub settings: Settings,
     /// What the run is started with.
     pub starts: Starts,
-    /// What to build; None only with spec, whose title is then the task.
+    /// What to build; None only with spec, whose title is then the task, or with issue, which is then the task.
     pub task: Option<String>,
     /// --spec: the spec file, on this machine, that the run starts from instead of an interview.
     pub spec: Option<String>,
+    /// --issue: the number of the GitHub issue the run's task is taken from (start::issue_task), never given with task
+    /// or spec.
+    pub issue: Option<u64>,
     /// --no-pr: leave the change uncommitted instead of opening a pull request.
     pub no_pr: bool,
     /// --run-id, hidden: the id the run takes instead of a new one, in new_run_id's format (run_id_arg checks it), as
@@ -268,6 +271,7 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
             starts: starts(m),
             task: string(m, "task"),
             spec: string(m, "spec"),
+            issue: m.get_one::<u64>("issue").copied(),
             no_pr: m.get_flag("no-pr"),
             run_id: string(m, "run-id"),
         }),
@@ -278,6 +282,7 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
                 starts: starts(m),
                 task: None,
                 spec: None,
+                issue: None,
                 no_pr: false,
                 run_id: None,
             },
@@ -346,6 +351,20 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
             "Skip the interview: copy the spec at FILE, on this machine, into the run as the first step's file, and \
              start at the step after it. Needs a workflow whose first step writes the spec, as default's does",
         ))
+        // Run only: a resumed run already has its task.
+        .arg(
+            Arg::new("issue")
+                .long("issue")
+                .value_name("N")
+                .value_parser(clap::value_parser!(u64).range(1..))
+                .conflicts_with_all(["task", "spec"])
+                .help(
+                    "Take the task from issue N of the repository gh finds here: its title, then its body and \
+                     comments, oldest first, each only if its author has write access. A closed issue is refused, \
+                     and so is one whose body is by someone without write access until a writer comments on it. The \
+                     pull request says it closes the issue",
+                ),
+        )
         // Run only: a resumed run may already be on its own branch, so whether it ends in a pull request is fixed.
         .arg(Arg::new("no-pr").long("no-pr").action(ArgAction::SetTrue).conflicts_with("watch-pr").help(
             "Leave the change uncommitted in the working tree and the workspace open, instead of opening a pull \
@@ -414,7 +433,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
     let show = clap::Command::new("show")
         .about("Print one run in full: its state, files and last review")
         .long_about(
-            "Print one run: its line as list shows it and its whole task, its workflow, branch and pull request, \
+            "Print one run: its line as list shows it and its whole task, its workflow, branch, issue and pull request, \
              each role's agent, the files in its run directory, and the last review.",
         )
         .args(target_args())
@@ -817,11 +836,11 @@ fn role_agent_arg(text: &str) -> Result<(String, String), String> {
     }
 }
 
-/// A usage error for a run with neither a task nor --spec, or a resume or drain given --spec.
+/// A usage error for a run with no task, --spec or --issue, or a resume or drain given --spec.
 fn check_spec_args(matches: &ArgMatches, p: &mut clap::Command) -> Result<(), clap::Error> {
     match matches.subcommand() {
-        Some(("run", m)) if !m.contains_id("task") && !m.contains_id("spec") => {
-            Err(subcommand_error(p, "run", "a task or --spec FILE is needed"))
+        Some(("run", m)) if !["task", "spec", "issue"].iter().any(|id| m.contains_id(id)) => {
+            Err(subcommand_error(p, "run", "a task, --spec FILE or --issue N is needed"))
         }
         Some(("resume", m)) if m.contains_id("spec") => Err(subcommand_error(
             p,

@@ -195,7 +195,7 @@ fn a_workflow_by_name_is_one_the_configuration_offers() {
 #[test]
 fn usage_errors_exit_2_naming_the_problem() {
     let cases: &[(&[&str], &str)] = &[
-        (&["run"], "a task or --spec FILE is needed"),
+        (&["run"], "a task, --spec FILE or --issue N is needed"),
         (&["resume", "a1b2c3", "--spec"], "unexpected argument '--spec' found; a resumed run keeps the spec it has"),
         (&["resume", "a1b2c3", "--spec", "x.md"], "a resumed run keeps the spec it has"),
         (&["run", "--machine", "box", "t"], "--cwd is required with --machine"),
@@ -212,6 +212,9 @@ fn usage_errors_exit_2_naming_the_problem() {
             "--answer-reviews does not apply with --no-watch-pr",
         ),
         (&["run", "--answer-reviews", "--no-answer-reviews", "t"], "cannot be used with"),
+        (&["run", "--issue", "1", "--spec", "x"], "'--issue <N>' cannot be used with '--spec <FILE>'"),
+        (&["run", "--issue", "1", "task"], "'--issue <N>' cannot be used with '[task]'"),
+        (&["run", "--issue", "0"], "--issue <N>"),
         (&["resume", "a1b2c3", "--max-rounds", "-1"], "--max-rounds must be at least 1"),
         (
             &["run", "--max-quality-rounds", "0", "--quality-gate", "local", "t"],
@@ -350,7 +353,7 @@ fn bad_workflow_file_flags() {
 #[test]
 fn a_task_or_spec_is_needed() {
     let (message, status) = refused(&["run"]);
-    assert!(message.contains("a task or --spec FILE is needed"), "{message}");
+    assert!(message.contains("a task, --spec FILE or --issue N is needed"), "{message}");
     // The run command's usage, not the program's.
     assert!(message.contains("Usage: octoflow run"), "{message}");
     assert_eq!(status, 2);
@@ -619,4 +622,11 @@ fn forget_takes_a_run_or_all_and_not_both() {
     assert_eq!(refused(&["forget"]).1, 2);
     let one = parse(&["forget", "a1b2c3"]).unwrap();
     assert_eq!(one, Command::Forget { target: Target::default(), run_ref: Some("a1b2c3".into()), dry_run: false });
+}
+
+#[test]
+fn issue_takes_the_issue_number_in_place_of_a_task() {
+    let args = run(&["--issue", "42"]);
+    assert_eq!((args.issue, args.task, args.spec), (Some(42), None, None));
+    assert_eq!(run(&["t"]).issue, None);
 }

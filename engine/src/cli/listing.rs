@@ -481,6 +481,7 @@ pub fn show_run(world: &Connected, cwd: &str, run_ref: &str, target: &[String]) 
         ("worktree", s.worktree.clone()),
         ("branch", s.branch.clone()),
         ("base", s.base_branch.clone()),
+        ("issue", s.issue.as_ref().map(|issue| format!("#{} {}", issue.number, issue.url))),
         (
             "pr",
             s.pr_url

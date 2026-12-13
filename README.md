@@ -90,7 +90,8 @@ later runs.
   orchestrator's commands share one SSH connection (OpenSSH's `ControlMaster`) unless the server refuses a second
   session ([Running the agents on another machine](docs/design.md#running-the-agents-on-another-machine)).
 - Unless you use `--no-pr`: a git checkout with an `origin` you can push to, and [`gh`](https://cli.github.com)
-  logged in. `--worktree` needs a branch checked out and an `origin` even with `--no-pr`.
+  logged in. `--worktree` needs a branch checked out and an `origin` even with `--no-pr`. `--issue` needs `gh`
+  logged in even with `--no-pr`.
 - For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.19+ and git 2.36+. Every
   push is first scanned for secrets with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a
   finding. A change git treats as binary ("Binary files ... differ") is not scanned, so a secret in it, such as a
@@ -300,6 +301,9 @@ octoflow run --worktree "add a token-bucket rate limiter"
 # Skip the interview and use a spec you already have
 octoflow run --spec docs/specs/rate-limiter.md
 
+# Take the task from GitHub issue 123; the pull request closes it when merged into the default branch
+octoflow run --issue 123
+
 # Another workflow, by name or by file; `octoflow workflows` lists them
 octoflow run --workflow product-team "add a token-bucket rate limiter"
 octoflow run --workflow quick "fix the off-by-one in the pager"
@@ -361,6 +365,7 @@ only when given `--cwd`.
 | `--workflow NAME` | `run` and `drain`: `default`, `design`, `peer-review`, `quick`, `product-team`, or one of [your own](#your-own-workflows). A resumed run keeps its workflow. |
 | `--workflow-file FILE` | `run` and `drain`: like `--workflow`, for the workflow file at `FILE`. |
 | `--spec FILE` | `run` only: skip the interview. `FILE` is read on this machine, relative to the current directory, not `--cwd`. It becomes the first step's handoff file, and the run starts at the next step. Without a task, the task is the spec's level-one heading on its first line, else `FILE`'s name. Needs a workflow whose first step writes the spec, such as `default` or `product-team`. Later steps that wait for you, such as `design`'s direction and acceptance, still wait. |
+| `--issue N` | `run` only: the task is issue `N` of the repository `gh` finds in the project, the one the pull request opens in. The task's first line is `Issue #N: <title>`. After it come the issue's body and its comments, oldest first, each only if its author has write access (admin, maintain or write) to the repository; bots' text is left out. The issue is refused if it is closed, or if its author has no write access and no one with write access has commented. The Spec Collector interviews you from it. `show` names the issue, and the pull request's body says `Closes #N`, which GitHub honours only for a pull request into the default branch; for any other base the run logs that merging will not close the issue. Not with a task or `--spec`. |
 | `--no-pr` | `run` only: leave the change uncommitted and the workspace open instead of opening a pull request. Works outside git. |
 | `--watch-pr` | `run`, `drain` and `resume`: after opening the pull request, check it every minute until it is merged and its merge commit's checks pass, then end the run done. The Builder fixes a failing check or a conflict with the base in its own worktree and pushes on top. The run fails past `--max-watch-fixes`, if the pull request is closed unmerged, or if the merge commit's checks fail. `resume` picks the watch up from the pull request's current state. A workflow with `watch_pr = true` ([Your own workflows](#your-own-workflows)) watches without the flag. Not with `--no-pr`; see [Watching the pull request](docs/design.md#watching-the-pull-request). |
 | `--max-watch-fixes N` | For a run that watches its pull request: fix rounds, review rounds among them, before a failing check, a conflict or a review thread to answer fails the run (default 3); `0` fails it at the first. |

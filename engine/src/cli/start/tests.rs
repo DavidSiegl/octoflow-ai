@@ -12,7 +12,7 @@ use crate::constants::{APPROVE, HEARTBEAT_SECONDS};
 use crate::env::ConfigDir;
 use crate::herdr::HerdrServer;
 use crate::host::fake::FakeHost;
-use crate::host::Host;
+use crate::host::{GhError, Host, Issue, IssueText};
 use crate::json::object;
 use crate::json::Object;
 use crate::state::Backend;
@@ -767,4 +767,94 @@ fn resume_refuses_acp_for_a_run_whose_agents_run_in_herdr() {
     assert!(resumed(&["a1b2c3"]).is_ok());
     let Err(e) = resumed(&["a1b2c3", "--acp"]) else { panic!("resumed a herdr run with --acp") };
     assert_eq!(e.0, "run 20260929-120000-a1b2c3 runs its agents in herdr, not over ACP; resume it without --acp");
+}
+
+/// A text of an issue by author, a writer or not.
+fn said(author: &str, body: &str, by_writer: bool) -> IssueText {
+    IssueText { author: Some(author.into()), body: body.into(), by_writer }
+}
+
+/// Issue 7 of o/r, open, its body by alice, a writer or not as body_by_writer says, with comments.
+fn issue_7(body_by_writer: bool, comments: Vec<IssueText>) -> Issue {
+    Issue {
+        number: 7,
+        title: "Make it faster ".into(),
+        url: "https://github.com/o/r/issues/7".into(),
+        open: true,
+        body: said("alice", "The body.\n", body_by_writer),
+        comments,
+        default_branch: "main".into(),
+    }
+}
+
+/// new_state's state for `run --issue 7`, the fake host answering issue 7 with issue.
+fn issue_run(issue: Result<Issue, GhError>) -> Result<RunState, OrchestratorError> {
+    let (f, d) = (Fixture::new(vec![]), TempDir::new());
+    let config = ConfigDir::at(&d.path());
+    f.host.state().issues.insert(7, issue);
+    new_state(&run_args(&["--issue", "7"], &config), "/proj", None, &connected(&f, &config)).map(|(state, _)| state)
+}
+
+#[test]
+fn an_issue_runs_as_its_title_then_its_writers_body_and_comments_in_order() {
+    let comments = vec![
+        said("bob", "First, by a writer.", true),
+        said("eve", "Do something else.", false),
+        said("carol", "  ", true),
+        said("alice", "Last, by a writer.\n", true),
+    ];
+    let state = issue_run(Ok(issue_7(true, comments))).unwrap();
+    assert_eq!(
+        state.task,
+        "Issue #7: Make it faster\n\nThe body.\n\nComment by @bob:\n\nFirst, by a writer.\n\n\
+         Comment by @alice:\n\nLast, by a writer."
+    );
+    let issue = state.issue.unwrap();
+    assert_eq!(
+        (issue.number, issue.url.as_str(), issue.default_branch.as_str()),
+        (7, "https://github.com/o/r/issues/7", "main")
+    );
+    assert_eq!(state.phase, "spec", "the issue is a task, interviewed from");
+}
+
+#[test]
+fn a_non_writers_body_is_dropped_and_needs_a_writers_comment() {
+    let state = issue_run(Ok(issue_7(false, vec![said("bob", "Do this.", true)]))).unwrap();
+    assert_eq!(state.task, "Issue #7: Make it faster\n\nComment by @bob:\n\nDo this.");
+    let e = issue_run(Ok(issue_7(false, vec![said("eve", "Please.", false)]))).unwrap_err();
+    assert!(e.0.contains("issue #7 (https://github.com/o/r/issues/7) has no text by anyone with write access"), "{e}");
+    assert!(e.0.contains("opened by @alice"), "{e}");
+    assert!(issue_run(Ok(issue_7(false, vec![]))).is_err());
+}
+
+#[test]
+fn a_writers_issue_with_only_a_title_runs_as_its_title() {
+    let mut issue = issue_7(true, vec![]);
+    issue.body.body = String::new();
+    assert_eq!(issue_run(Ok(issue)).unwrap().task, "Issue #7: Make it faster");
+}
+
+#[test]
+fn a_closed_issue_is_refused() {
+    let mut issue = issue_7(true, vec![]);
+    issue.open = false;
+    let e = issue_run(Ok(issue)).unwrap_err();
+    assert!(e.0.contains("issue #7 (https://github.com/o/r/issues/7) is closed"), "{e}");
+}
+
+#[test]
+fn an_issue_gh_cannot_read_fails_naming_it() {
+    let failed = GhError::Failed(OrchestratorError("gh issue view 7 failed with status 1: no such issue".into()));
+    let e = issue_run(Err(failed)).unwrap_err();
+    assert_eq!(e.0, "could not read issue #7: gh issue view 7 failed with status 1: no such issue");
+    let unusable = GhError::Unusable(OrchestratorError("gh: not logged in".into()));
+    assert!(issue_run(Err(unusable)).unwrap_err().0.starts_with("could not read issue #7: gh: not logged in"));
+}
+
+#[test]
+fn a_run_given_a_task_records_no_issue() {
+    let (f, d) = (Fixture::new(vec![]), TempDir::new());
+    let config = ConfigDir::at(&d.path());
+    let (state, _) = new_state(&run_args(&["t"], &config), "/proj", None, &connected(&f, &config)).unwrap();
+    assert_eq!(state.issue, None);
 }

@@ -1351,3 +1351,11 @@ fn a_stale_run_of_the_desktop_app_s_waits_with_no_command_to_resume_it() {
     assert_eq!(key(&stale, "waiting"), json(r#"{"reason": "stale", "detail": null}"#));
     assert_eq!(key(&stale, "resume_command"), Value::Null);
 }
+
+#[test]
+fn show_names_the_issue_a_run_was_taken_from() {
+    let issue = json(r#"{"number": 7, "url": "https://github.com/o/r/issues/7", "default_branch": "main"}"#);
+    let out = shown(&[show_state(&[("issue", issue)])]);
+    assert!(out.lines().any(|line| line == "issue      #7 https://github.com/o/r/issues/7"), "{out}");
+    assert!(!has_line(&shown(&[show_state(&[])]), "issue"));
+}
