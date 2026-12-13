@@ -52,7 +52,8 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 - **No notice reaches anyone away from herdr or the desktop.** The engine tells of a role needing you, blocked or
   waiting, a run's end and a conflict only through herdr or the fixed desktop command (`DesktopNotify`,
   `engine/src/workflow/system.rs`; docs/design.md, When the orchestrator needs you), and a blocked report waits with
-  no timeout, so an unattended `drain` or a `--machine` run sits until someone looks. What would close it: a notify
+  no timeout, so an unattended `drain` or a `--machine` run sits until someone looks. herdr's own notices (0.9,
+  `[ui.toast] delivery`) reach only an attached client and run no hook, so they don't close this. What would close it: a notify
   command of the user's (a flag or a config key) run with each notice's title and body beside the existing notifier,
   detached so a slow one stalls no turn, its failure reported once as `DesktopNotify` reports a missing command; then
   `curl` to ntfy or a Slack webhook reaches a phone. Change file `minor`. From the project review of 2026-12-13 (P2,
