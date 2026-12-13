@@ -1412,3 +1412,61 @@ fn a_resume_that_stops_answering_reviews_gives_an_unpushed_review_round_up() {
     assert!(f.told.lines().contains(&said), "{:?}", f.told.lines());
     assert_eq!(f.saved()["watch_fixes"][0]["ended"], "dropped");
 }
+
+#[test]
+fn a_fence_never_closed_or_not_a_fence_swallows_no_later_thread() {
+    use crate::workflow::watch::{answers, Answer, AnswerWord};
+    // A backtick run whose info string holds a backtick opens no fence (CommonMark).
+    let inline = "## Thread 1\nAnswer: fixed\n\n```foo()``` is gone now.\n\n## Thread 2\nAnswer: declined\n\nNo.\n";
+    let read = answers(inline, 2);
+    assert_eq!(read[1], Some(Answer { word: AnswerWord::Declined, reply: "No.".into() }));
+    assert!(read[0].is_some());
+    // A suggestion block left open: the report is read as if it held no fence.
+    let open = "## Thread 1\nAnswer: fixed\n\n```suggestion\nfn f() {}\n\n## Thread 2\nAnswer: question\n\nWhich?\n";
+    let read = answers(open, 2);
+    assert_eq!(read[0], Some(Answer { word: AnswerWord::Fixed, reply: "```suggestion\nfn f() {}".into() }));
+    assert_eq!(read[1], Some(Answer { word: AnswerWord::Question, reply: "Which?".into() }));
+}
+
+#[test]
+fn a_resumed_review_round_with_its_threads_file_written_does_not_wait_on_the_thread_read() {
+    use CheckOutcome::Passed;
+    let cause = FixCause::Review(vec!["T1".into()]);
+    let mut f = mid_fix(cause, vec![Ok(open(Passed)), Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))], false);
+    f.state.answer_reviews = true;
+    let refused = GhError::Failed(OrchestratorError("HTTP 403".into()));
+    f.host.state().review_threads = VecDeque::from([Err(refused.clone()), Err(refused)]);
+    let dir = f.state.dir();
+    f.put(&format!("{dir}/watch-fix-1-threads.md"), "# Review threads to answer\n\n## Thread 1\n");
+    f.play("build", vec![review_turn(&f, 1, FIXED_T1, true)]);
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    assert_eq!(f.host.state().replies.len(), 1);
+    assert_eq!(f.saved()["watch_fixes"][0]["ended"], serde_json::json!({"pushed": FIXED}));
+}
+
+#[test]
+fn a_round_that_gave_up_replies_says_how_many_it_answered() {
+    use CheckOutcome::Passed;
+    let cause = FixCause::Review(vec!["T1".into(), "T2".into(), "T3".into()]);
+    let mut f = mid_fix(cause, vec![Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))], true);
+    f.state.answer_reviews = true;
+    f.state.watch_fixes[0].pushed = Some(FIXED.into());
+    f.state.watch_fixes[0].replies = BTreeMap::from([("T1".into(), "reply-0".into())]);
+    f.state.watch_fixes[0].reply_failures = 9;
+    f.host.state().failing_replies = usize::MAX;
+    let report =
+        "## Thread 1\nAnswer: fixed\n\nA.\n\n## Thread 2\nAnswer: fixed\n\nB.\n\n## Thread 3\nAnswer: fixed\n\nC.\n";
+    f.put(&format!("{}/watch-fix-1.md", f.state.dir()), report);
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    let lines = f.told.lines();
+    assert!(
+        lines.contains(
+            &"fix round 1: gave up the replies to threads 2, 3 after 10 looks failed to post them".to_string()
+        ),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&format!("fix round 1 pushed {FIXED} to {URL} and answered 1 of 3 review threads")),
+        "{lines:?}"
+    );
+}

@@ -105,8 +105,13 @@ impl<'a> Workflow<'a> {
         if let Some(fix) = self.state.watch_fixes.last().filter(|fix| fix.ended.is_none()).cloned() {
             let answers = |head: &String| *head == fix.head || fix.pushed.as_ref() == Some(head);
             if matches!(&pr, WatchedPr::Open { head, .. } if answers(head)) {
-                // A review round not yet past its turn needs the threads; it waits for a look that reads them.
-                let needs_threads = matches!(fix.cause, FixCause::Review(_)) && fix.pushed.is_none();
+                // A review round whose threads file is not written yet needs the threads; it waits for a look that
+                // reads them. Once written, the round reads nothing more of them.
+                let k = self.state.watch_fixes.len();
+                let threads_path = format!("{}/watch-fix-{k}-threads.md", self.state.dir());
+                let needs_threads = matches!(fix.cause, FixCause::Review(_))
+                    && fix.pushed.is_none()
+                    && self.host.read(&threads_path)?.is_none();
                 match (threads.as_deref(), needs_threads) {
                     (Some(threads), _) => self.fix_round(url, threads)?,
                     (None, false) => self.fix_round(url, &[])?,
@@ -433,7 +438,11 @@ impl<'a> Workflow<'a> {
                 threads_words(&unposted)
             ));
         }
-        let threads = fix.cause.words();
+        // "3 review threads", or "1 of 3 review threads" where replies were given up.
+        let threads = match unposted.len() {
+            0 => fix.cause.words(),
+            left => format!("{} of {}", ids.len() - left, fix.cause.words()),
+        };
         if pushed == fix.head {
             return self.end_fix_round(FixEnd::Answered, &format!("fix round {k} answered {threads} on {url}"));
         }
@@ -918,32 +927,13 @@ impl Answer {
 /// The answers report, a review round's watch-fix-<k>.md, gives threads 1 to n, in order: thread i's from the first
 /// section headed `## Thread i` whose first line that is not blank is `Answer: fixed`, `Answer: declined` or
 /// `Answer: question` (the word in any case) and that has text after it, the reply; None for a thread with no such
-/// section. A section runs to the next level-2 heading outside a fenced block (``` or ~~~), so a reply may quote one.
+/// section. A section runs to the next level-2 heading outside a fenced block (CommonMark's ``` or ~~~, a backtick
+/// fence's info string holding no backtick), so a reply may quote one; a report that leaves a fence open to its end
+/// is read with every level-2 heading ending a section, as a fence the Builder forgot to close must not swallow the
+/// threads after it.
 pub(super) fn answers(report: &str, n: usize) -> Vec<Option<Answer>> {
     let mut found: Vec<Option<Answer>> = vec![None; n];
-    let mut sections: Vec<(Option<usize>, Vec<&str>)> = vec![];
-    // The open fence's character and length, while inside a fenced block.
-    let mut fence: Option<(char, usize)> = None;
-    for line in report.lines() {
-        let opened = line.trim_start().chars().next().filter(|c| *c == '`' || *c == '~').map(|c| {
-            let run = line.trim_start().chars().take_while(|ch| *ch == c).count();
-            (c, run)
-        });
-        match (fence, opened) {
-            (None, Some((c, run))) if run >= 3 => fence = Some((c, run)),
-            (Some((c, run)), Some((d, len))) if c == d && len >= run && line.trim().chars().all(|ch| ch == c) => {
-                fence = None
-            }
-            _ => {}
-        }
-        let heading = if fence.is_none() && opened.is_none() { line.strip_prefix("## ") } else { None };
-        if let Some(heading) = heading {
-            let number = heading.trim().strip_prefix("Thread ").and_then(|i| i.trim().parse::<usize>().ok());
-            sections.push((number, vec![]));
-        } else if let Some((_, lines)) = sections.last_mut() {
-            lines.push(line);
-        }
-    }
+    let sections = sections(report, true).unwrap_or_else(|| sections(report, false).unwrap_or_default());
     for (number, lines) in sections {
         let Some(i) = number.filter(|i| (1..=n).contains(i)) else { continue };
         if found[i - 1].is_some() {
@@ -963,6 +953,46 @@ pub(super) fn answers(report: &str, n: usize) -> Vec<Option<Answer>> {
         }
     }
     found
+}
+
+/// A report's level-2 sections (answers'), each the thread number its heading names, if it names one, and its lines.
+/// With fences, a heading inside a fenced block is a line of its section; None when a fence is still open at the end.
+fn sections(report: &str, fences: bool) -> Option<Vec<(Option<usize>, Vec<&str>)>> {
+    let mut sections: Vec<(Option<usize>, Vec<&str>)> = vec![];
+    // The open fence's character and length, while inside a fenced block.
+    let mut fence: Option<(char, usize)> = None;
+    for line in report.lines() {
+        let opened = fences.then(|| fence_run(line)).flatten();
+        match (fence, opened) {
+            (None, Some((c, run))) => {
+                let info = &line.trim_start()[run..];
+                if !(c == '`' && info.contains('`')) {
+                    fence = Some((c, run));
+                }
+            }
+            (Some((c, run)), Some((d, len))) if c == d && len >= run && line.trim().chars().all(|ch| ch == c) => {
+                fence = None
+            }
+            _ => {}
+        }
+        let heading = if fence.is_none() && opened.is_none() { line.strip_prefix("## ") } else { None };
+        if let Some(heading) = heading {
+            let number = heading.trim().strip_prefix("Thread ").and_then(|i| i.trim().parse::<usize>().ok());
+            sections.push((number, vec![]));
+        } else if let Some((_, lines)) = sections.last_mut() {
+            lines.push(line);
+        }
+    }
+    fence.is_none().then_some(sections)
+}
+
+/// The fence character and the length of its run that line starts with, indented or not, when that is three or more
+/// backticks or tildes; None for any other line.
+fn fence_run(line: &str) -> Option<(char, usize)> {
+    let trimmed = line.trim_start();
+    let c = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let run = trimmed.chars().take_while(|ch| *ch == c).count();
+    (run >= 3).then_some((c, run))
 }
 
 /// The numbers, from 1, of the threads answers leaves without an answer.

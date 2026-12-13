@@ -755,10 +755,11 @@ fn starts_args(config: &ConfigDir) -> Vec<Arg> {
 /// The --answer-reviews flag of run, drain and resume.
 fn answer_reviews_arg() -> Arg {
     Arg::new("answer-reviews").long("answer-reviews").action(ArgAction::SetTrue).help(
-        "With --watch-pr: also answer the pull request's unresolved review threads whose newest comment is by \
-         someone with write access to the repository. The Builder fixes, declines or asks in each, in a review \
-         round that counts toward --max-watch-fixes; the run pushes what changed, then replies in each thread, \
-         naming the run and round, and never resolves one",
+        "With --watch-pr: also answer the pull request's unresolved review threads where someone with write access \
+         to the repository commented since the run last replied. The Builder fixes, declines or asks in each, in a \
+         review round that counts toward --max-watch-fixes, and sees only the comments of people with write \
+         access; the run pushes what changed, then replies in each thread, naming the run and round, and never \
+         resolves one",
     )
 }
 
