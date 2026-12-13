@@ -50,6 +50,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   prefixed. What would close it: a way for a command to end interrupted with its note already printed
   (a `Stop` case that `ended_status` ends with EXIT_INTERRUPTED and no note), taken by drain when its child saved its
   state, with a test that drain's own standard error carries no note then.
+- **A stop while evals/weekly.sh publishes sends nothing.** Review 517 (F7): "Under the cgroup-wide SIGTERM a stop
+  while publish runs also kills the eval-compare, commit or push in flight, and the trap only exits." The script's
+  header says so (`stopped` in `evals/weekly.sh`); publishing takes seconds of the run's hours, and the next run's
+  `already_sent` lets a week whose push never happened run again. What would close it: KillMode=mixed in the unit
+  (docs/design.md, The weekly run), with the script running each eval in the background so that its trap fires while
+  one runs, and passing the stop on to that eval as the SIGINT xtask waits for (`xtask/src/process.rs`); a test that
+  stops the script during its push.
 - **A run closed a moment ago still reads as running to list's waiting reason and serve's journal and file reads.**
   `run_record` (`engine/src/cli/listing.rs`) takes `running` from `SavedRun::health`, so a run closed while blocked or
   mid-interview shows a `waiting` of blocked or interview until its beat goes late, and serve's `asks`
