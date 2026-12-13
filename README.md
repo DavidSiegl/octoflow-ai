@@ -363,7 +363,9 @@ only when given `--cwd`.
 | `--spec FILE` | `run` only: skip the interview. `FILE` is read on this machine, relative to the current directory, not `--cwd`. It becomes the first step's handoff file, and the run starts at the next step. Without a task, the task is the spec's level-one heading on its first line, else `FILE`'s name. Needs a workflow whose first step writes the spec, such as `default` or `product-team`. Later steps that wait for you, such as `design`'s direction and acceptance, still wait. |
 | `--no-pr` | `run` only: leave the change uncommitted and the workspace open instead of opening a pull request. Works outside git. |
 | `--watch-pr` | `run`, `drain` and `resume`: after opening the pull request, check it every minute until it is merged and its merge commit's checks pass, then end the run done. The Builder fixes a failing check or a conflict with the base in its own worktree and pushes on top. The run fails past `--max-watch-fixes`, if the pull request is closed unmerged, or if the merge commit's checks fail. `resume` picks the watch up from the pull request's current state. A workflow with `watch_pr = true` ([Your own workflows](#your-own-workflows)) watches without the flag. Not with `--no-pr`; see [Watching the pull request](docs/design.md#watching-the-pull-request). |
-| `--max-watch-fixes N` | For a run that watches its pull request: fix rounds before a failing check or a conflict fails the run (default 3); `0` fails it at the first. |
+| `--max-watch-fixes N` | For a run that watches its pull request: fix rounds, review rounds among them, before a failing check, a conflict or a review thread to answer fails the run (default 3); `0` fails it at the first. |
+| `--answer-reviews` | `run`, `drain` and `resume`, for a run that watches its pull request: also answer its unresolved review threads whose newest comment is by someone with write access to the repository. In a review round, the Builder fixes, declines or asks in each thread; the run pushes what changed, then replies in each thread, naming the run and the round, and never resolves one. A writer's later comment in a thread makes it count again. Review rounds come after a conflict and a failing check, and count toward `--max-watch-fixes`. A workflow with `answer_reviews = true` answers without the flag. See [Watching the pull request](docs/design.md#watching-the-pull-request). |
+| `--no-answer-reviews` | `run` and `drain`: don't answer review threads even if the workflow's `answer_reviews` says to. `resume`: stop answering them. |
 | `--no-watch-pr` | `run` and `drain`: don't watch the pull request even if the workflow's `watch_pr` says to. `resume`: stop watching; a run in its watch ends done. |
 | `--worktree` | `run` and `drain`: work in the run's own git worktree; see [Worktree runs](#worktree-runs). |
 | `--quality-gate local` | `run`, `drain` and `resume`: after each Builder turn, run the quality gate on a checkout of the change: the octoflow-gate release the base pins in `ci/gate.pin`, cached in `~/.cache/octoflow/gate/`. It runs the project's tests as you, with no sandbox. `local` is the only value; Jenkins job names, accepted before 0.72.0, are refused. |
@@ -621,7 +623,8 @@ is its name alone, with no conversion, format spec, attribute or index. The file
 saves its own copy, so editing the file does not change a run already started.
 
 A top-level `watch_pr = true` makes the workflow's runs watch their pull request as `--watch-pr` does, unless
-started with `--no-watch-pr` or `--no-pr`.
+started with `--no-watch-pr` or `--no-pr`, and `answer_reviews = true` makes those that watch answer its review
+threads as `--answer-reviews` does, unless started with `--no-answer-reviews`.
 
 The desktop app's workflow editor writes these same files in canonical form: every step written out, with no
 comments and no `use` lines, and a `use` step's text taken from the built-in prompts, not your prompt files. It
@@ -642,6 +645,7 @@ exactly the placeholders of the text it replaces.
 | `REBUILD_NOTE.md`, `REREVIEW_NOTE.md` | to a fresh Builder or Reviewer session in a later round |
 | `QUALITY_FIX_PROMPT.md` | to the quality-gated step when the gate did not pass |
 | `CI_FIX_PROMPT.md`, `CONFLICT_FIX_PROMPT.md` | to the Builder in a fix round of the watch, for failed checks of the pull request or its conflict with the base |
+| `REVIEW_FIX_PROMPT.md`, `RETRY_REVIEW_PROMPT.md` | to the Builder in a review round of the watch (`--answer-reviews`), and after a report of one that left a thread without an answer |
 | `QUALITY_FOLLOWS_NOTE.md`, `QUALITY_FOLLOWS_NO_LIMIT_NOTE.md` | at the end of every prompt of the quality-gated step in a run with the gate, saying the gate follows: the first, with the turn's `--timeout`, for a turn with a time limit, the second for one without (a human-paced step, or any under `--timeout 0`) |
 | `QUALITY_PASSED_NOTE.md`, `QUALITY_UNRESOLVED_NOTE.md`, `QUALITY_STUCK_NOTE.md`, `QUALITY_OFF_NOTE.md` | at the end of the verdict step's prompt, on how the quality gate ended |
 | `LOCKED_NOTE.md`, `PROOFS_NOTE.md`, `CARRIED_PROOFS_NOTE.md` | on restored locked files, and on the Reviewer's failing proofs |

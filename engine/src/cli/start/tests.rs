@@ -106,6 +106,29 @@ fn resume_sets_the_fix_limit_of_a_watching_run_alone() {
 }
 
 #[test]
+fn resume_turns_answering_reviews_on_and_off() {
+    let watching = [("pull_request", Value::Bool(true)), ("watch_pr", Value::Bool(true))];
+    assert!(!resumable(&[], &saved_settings(&watching)).unwrap().answer_reviews);
+    let state = resumable(&["--answer-reviews"], &saved_settings(&watching)).unwrap();
+    assert!(state.answer_reviews);
+    let answering =
+        [("pull_request", Value::Bool(true)), ("watch_pr", Value::Bool(true)), ("answer_reviews", Value::Bool(true))];
+    assert!(resumable(&[], &saved_settings(&answering)).unwrap().answer_reviews);
+    assert!(!resumable(&["--no-answer-reviews"], &saved_settings(&answering)).unwrap().answer_reviews);
+    // A run that stops watching stops answering.
+    let state = resumable(&["--no-watch-pr"], &saved_settings(&answering)).unwrap();
+    assert_eq!((state.watch_pr, state.answer_reviews), (false, false));
+    let more = [("pull_request", Value::Bool(true))];
+    let state = resumable(&["--watch-pr", "--answer-reviews"], &saved_settings(&more)).unwrap();
+    assert_eq!((state.watch_pr, state.answer_reviews), (true, true));
+    let e = resumable(&["--answer-reviews"], &saved_settings(&more)).unwrap_err();
+    assert_eq!(
+        e.0,
+        "run 20260929-120000-a1b2c3 does not watch its pull request, so --answer-reviews does not apply; add --watch-pr"
+    );
+}
+
+#[test]
 fn a_failed_watch_is_resumable() {
     let mut state = saved_run("watch", 1, &["spec", "build", "review"]);
     (state.pull_request, state.watch_pr, state.pr_url) = (true, true, Some("https://github.com/o/r/pull/7".into()));
@@ -532,6 +555,37 @@ fn a_workflow_s_watch_pr_is_the_run_s_unless_a_flag_says_otherwise() {
     );
     let e = new_state(&run_args(&["--max-watch-fixes", "1", "t"], &config), "/proj", None, &world).unwrap_err();
     assert!(e.0.contains("give --watch-pr, or a workflow with watch_pr = true"), "{e}");
+}
+
+#[test]
+fn a_workflow_s_answer_reviews_is_the_run_s_unless_a_flag_says_otherwise() {
+    let (f, d) = (Fixture::new(vec![]), TempDir::new());
+    let (both, alone) = (d.join("answering.toml"), d.join("alone.toml"));
+    std::fs::write(&both, format!("watch_pr = true\nanswer_reviews = true\n{}", workflow_toml(&quick()))).unwrap();
+    std::fs::write(&alone, format!("answer_reviews = true\n{}", workflow_toml(&quick()))).unwrap();
+    let config = ConfigDir::at(&d.path());
+    let world = connected(&f, &config);
+    let answers = |file: &str, flags: &[&str]| {
+        let flags: Vec<&str> = ["--workflow-file", file].iter().chain(flags).copied().collect();
+        new_state(&run_args(&flags, &config), "/proj", None, &world).map(|(state, _)| state.answer_reviews)
+    };
+    assert!(answers(&both, &["t"]).unwrap());
+    assert!(!answers(&both, &["--no-answer-reviews", "t"]).unwrap());
+    // Only a run that watches answers: the workflow's key alone does not make it watch.
+    assert!(!answers(&both, &["--no-watch-pr", "t"]).unwrap());
+    assert!(!answers(&alone, &["t"]).unwrap());
+    assert!(answers(&alone, &["--watch-pr", "t"]).unwrap());
+    let e = answers(&alone, &["--answer-reviews", "t"]).unwrap_err();
+    assert_eq!(
+        e.0,
+        "--answer-reviews applies only to a run that watches its pull request: give --watch-pr, or a workflow with \
+         watch_pr = true"
+    );
+    let e = answers(&both, &["--no-pr", "--answer-reviews", "t"]).unwrap_err();
+    assert!(e.0.ends_with(", and a --no-pr run opens none"), "{e}");
+    // Without either, no run answers.
+    let (state, _) = new_state(&run_args(&["--watch-pr", "t"], &config), "/proj", None, &world).unwrap();
+    assert!(!state.answer_reviews);
 }
 
 // -- resumed_state -------------------------------------------------------------------------------------------------

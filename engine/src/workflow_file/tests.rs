@@ -584,6 +584,31 @@ fn watch_pr_in_a_file() {
     );
 }
 
+#[test]
+fn answer_reviews_in_a_file() {
+    let answering = replaced(&quick(), |s| {
+        s.watch_pr = true;
+        s.answer_reviews = true;
+    })
+    .unwrap();
+    let text = workflow_toml(&answering);
+    assert!(text.lines().any(|line| line == "answer_reviews = true"));
+    let read = parse_workflow("quick", &toml(&text), &built_in()).unwrap();
+    assert!(read.answer_reviews());
+    assert_eq!(read, answering);
+    assert_eq!(workflow_definition(&answering)["answer_reviews"], Value::from(true));
+    assert!(!workflow_toml(&quick()).contains("answer_reviews"));
+    assert!(workflow_definition(&quick()).get("answer_reviews").is_none());
+    let Value::Object(mut definition) = workflow_definition(&quick()) else { panic!("an object") };
+    definition.insert("answer_reviews".into(), Value::from(false));
+    assert!(!parse_workflow("off", &Value::Object(definition.clone()), &built_in()).unwrap().answer_reviews());
+    definition.insert("answer_reviews".into(), Value::from(1));
+    assert_eq!(
+        parse_workflow("bad", &Value::Object(definition), &built_in()).unwrap_err(),
+        "answer_reviews must be true or false"
+    );
+}
+
 // -- Editing a workflow: read_workflow, check_workflow, save_workflow, delete_workflow -------------------------------
 
 /// A workflow file of default's steps by use, with a comment: a workflow not in canonical form.

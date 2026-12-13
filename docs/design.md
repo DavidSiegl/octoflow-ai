@@ -421,12 +421,16 @@ A run started with `--watch-pr`, or of a workflow whose file says `watch_pr = tr
   merge and the files that conflict, and the causes of the rounds taken. GitHub does not list the files, so the watch
   fetches the base and head branches into your checkout and asks `git merge-tree`, which leaves the working tree
   alone; with a git older than 2.38 it names the base only;
+- with `--answer-reviews` (or a workflow's `answer_reviews = true`), and no conflict or failed check: a review
+  thread to answer starts a review round (below). A thread is to answer while unresolved and its newest comment is by
+  a user GitHub gives `admin`, `maintain` or `write` on the repository and is not a reply the run posted;
 - closed without being merged, or a check of the merge commit failed: the run fails saying which, with the URL. A
   merged change is not reverted.
 
 `state.json` keeps where the watch got (`watch`: `checks_pending`, `awaiting_merge`, `merge_building` or `fixing`), which
 `list`, `show` and the app's run record show, a fix round with what it answers and its number ("fixing failing check
-build (round 1 of 3)"). A failed or interrupted watch is resumed with `resume`, which looks
+build (round 1 of 3)", "fixing 3 review threads (round 1 of 3)"). A failed or interrupted watch is resumed with
+`resume`, which looks
 again from where the pull request is then; it does not publish again, as that would switch the checkout back to the
 branch you may have moved on from. `resume --no-watch-pr` ends a watching run done. A `gh` that fails is logged and
 asked again at the next look; one missing or logged out, or a pull request URL it cannot be asked about, fails the run,
@@ -478,6 +482,39 @@ head a round already answered is not answered twice: the watch waits for the che
 changed nothing fails the run at the next look that still finds the failure. A dropped round answered nothing, so a head
 that fails again gets a round of its own. Every round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails
 the run at the first failure, as a watch did before it had fix rounds.
+
+**Review rounds.** A run that answers reviews (`--answer-reviews`, saved as `answer_reviews`) reads, at each look at an
+open pull request, its unresolved review threads with a second `Host` operation, `review_threads`: one GraphQL query of
+`reviewThreads` (the first 100 threads, the last 100 comments of each), then GitHub's REST permission of each user who
+wrote a thread's newest comment, once per user per look. `authorAssociation` would not do: `COLLABORATOR` includes
+read-only collaborators. A bot, a deleted account, and a login GitHub does not know count as no writer. `judge` stays a
+pure function, of the snapshot and the threads, and ranks causes: a conflict, then a failed check, then threads to
+answer, which an open pull request reaches with every check passed or pending. A run without `answer_reviews` reads no
+thread, and a plain conversation comment, not in a review thread, never counts.
+
+The `gh` account the run posts with is usually your own, so authorship cannot tell the run's reply from your comment:
+each round records the id of every reply it posted (`replies`, by thread), and a thread is to answer when its newest
+comment is not one of them. A writer's comment after the reply is then the newest, and the thread counts again.
+
+A review round is a fix round with that cause. The role gets `REVIEW_FIX_PROMPT` and `watch-fix-<k>-threads.md`: each
+thread numbered, with its file, line, diff hunk and comments in order, each comment quoted so that its text cannot pass
+for the file's structure. Its report, `watch-fix-<k>.md`, answers each thread under `## Thread <n>`, `Answer: fixed`,
+`declined` or `question` first and then the reply. A report that leaves a thread out, or gives it no answer word or no
+reply, is moved aside and asked for once more (`RETRY_REVIEW_PROMPT`), as a verdict without its line is; a thread the
+second report leaves out too is answered `question`, "The Builder gave no answer.", so the run posts nothing the role
+did not write but that. With the gate, the change is judged as in a checks round. Then the round commits ("Answer 3
+review threads") and pushes as any round, records the head it reached as `pushed`, and posts one reply per thread with
+the `addPullRequestReviewThreadReply` mutation, each ending with the run's id, the round and the answer word. It never
+resolves a thread; that stays the reviewer's. No verdict step runs in a fix round of any kind.
+
+Each reply is recorded as soon as `gh` posts it, so a resume posts only those missing, never one twice; a reply `gh`
+fails to post is logged and leaves the round under way, and the next look, finding the pull request at the head the
+round started from or the one it pushed, posts the rest. A round that changed nothing, as every thread was declined or
+asked about, ends `answered`, not as a failure, and does not count as having answered its head's checks or conflict. A
+pull request merged, closed or pushed to by someone else mid-round drops the round; replies already posted stay, and
+their threads count again only after a writer's newer comment. Review rounds share `--max-watch-fixes`; with none left,
+the run fails naming each thread to answer by file and line. serve's run request and the app's run form do not offer the
+switch: app runs take it from the workflow's `answer_reviews`, as they take `watch_pr`.
 
 ## Draining specs
 

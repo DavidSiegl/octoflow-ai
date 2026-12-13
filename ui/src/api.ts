@@ -396,6 +396,9 @@ export interface WorkflowDefinition {
   description?: string;
   /** Whether its runs watch their pull request until merged and built unless a run says otherwise; absent for false. */
   watch_pr?: boolean;
+  /** Whether its runs that watch also answer the pull request's review threads unless a run says otherwise; absent
+   * for false. */
+  answer_reviews?: boolean;
   max_files?: number;
   max_lines?: number;
   proof_command?: string;

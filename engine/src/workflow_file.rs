@@ -9,6 +9,7 @@
 //! max_lines = 600                          # when left out
 //! proof_command = "python -m pytest {proofs}"   # optional: runs the Reviewer's proofs (Pipeline)
 //! watch_pr = true                          # optional: a run watches its pull request, as with --watch-pr
+//! answer_reviews = true                    # optional: a watching run answers review threads, as with --answer-reviews
 //! [roles]                                  # optional
 //! build = "Builder"                        # a role's pane label,
 //! tests = { label = "Test Writer", model = "sonnet", agent = "codex" }   # or its label, default model
@@ -37,8 +38,8 @@ use crate::prompts::{files_with_extension, Prompts};
 use serde_json::Value;
 
 /// The keys a workflow definition's top table may have.
-pub const WORKFLOW_KEYS: [&str; 7] =
-    ["description", "roles", "steps", "proof_command", "max_files", "max_lines", "watch_pr"];
+pub const WORKFLOW_KEYS: [&str; 8] =
+    ["description", "roles", "steps", "proof_command", "max_files", "max_lines", "watch_pr", "answer_reviews"];
 /// The keys a role's table may have.
 pub const ROLE_KEYS: [&str; 3] = ["label", "model", "agent"];
 /// A step's keys: Step's fields, in their order.
@@ -228,11 +229,12 @@ pub fn parse_workflow(name: &str, definition: &Value, prompts: &Prompts) -> Resu
         Some(Value::String(s)) => Some(s.clone()),
         Some(_) => return Err("proof_command must be a string".into()),
     };
-    let watch_pr = match definition.get("watch_pr") {
-        None => false,
-        Some(Value::Bool(on)) => *on,
-        Some(_) => return Err("watch_pr must be true or false".into()),
+    let switch = |key: &str| match definition.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(on)) => Ok(*on),
+        Some(_) => Err(format!("{key} must be true or false")),
     };
+    let (watch_pr, answer_reviews) = (switch("watch_pr")?, switch("answer_reviews")?);
     let mut budget = [DEFAULT_MAX_FILES, DEFAULT_MAX_LINES];
     for (key, slot) in BUDGET_KEYS.iter().zip(budget.iter_mut()) {
         if let Some(value) = definition.get(*key) {
@@ -249,6 +251,7 @@ pub fn parse_workflow(name: &str, definition: &Value, prompts: &Prompts) -> Resu
         max_lines: budget[1],
         proof_command,
         watch_pr,
+        answer_reviews,
     };
     Pipeline::with(name, labels, steps, settings)
 }
@@ -436,7 +439,7 @@ pub fn step_fields(st: &Step) -> Object {
 }
 
 /// The canonical definition of a workflow, which parse_workflow turns back into it: description, max_files,
-/// max_lines, proof_command and watch_pr where they are not the default, every role with its label, model and agent,
+/// max_lines, proof_command, watch_pr and answer_reviews where they are not the default, every role with its label, model and agent,
 /// and every step's step_fields.
 pub fn workflow_definition(p: &Pipeline) -> Value {
     let mut d = Object::new();
@@ -454,6 +457,9 @@ pub fn workflow_definition(p: &Pipeline) -> Value {
     }
     if p.watch_pr() {
         d.insert("watch_pr".into(), Value::from(true));
+    }
+    if p.answer_reviews() {
+        d.insert("answer_reviews".into(), Value::from(true));
     }
     let roles = p
         .roles()
@@ -490,8 +496,10 @@ pub fn workflow_toml(p: &Pipeline) -> String {
     if let Some(command) = text("proof_command") {
         lines.push(format!("proof_command = {}", toml_string(command)));
     }
-    if d.get("watch_pr") == Some(&Value::Bool(true)) {
-        lines.push("watch_pr = true".to_string());
+    for key in ["watch_pr", "answer_reviews"] {
+        if d.get(key) == Some(&Value::Bool(true)) {
+            lines.push(format!("{key} = true"));
+        }
     }
     let tables = |key: &str| d.get(key).cloned();
     if let Some(Value::Object(roles)) = tables("roles") {

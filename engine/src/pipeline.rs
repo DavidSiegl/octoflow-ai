@@ -225,6 +225,9 @@ pub struct PipelineSettings {
     /// Whether a run of the workflow watches its pull request once it is open (RunState::watch_pr), unless run or
     /// drain is given --watch-pr or --no-watch-pr, or the run opens no pull request.
     pub watch_pr: bool,
+    /// Whether a run of the workflow that watches its pull request also answers its review threads
+    /// (RunState::answer_reviews), unless run or drain is given --answer-reviews or --no-answer-reviews.
+    pub answer_reviews: bool,
 }
 
 impl Default for PipelineSettings {
@@ -237,6 +240,7 @@ impl Default for PipelineSettings {
             max_lines: DEFAULT_MAX_LINES,
             proof_command: None,
             watch_pr: false,
+            answer_reviews: false,
         }
     }
 }
@@ -656,6 +660,10 @@ impl Pipeline {
 
     pub fn watch_pr(&self) -> bool {
         self.settings.watch_pr
+    }
+
+    pub fn answer_reviews(&self) -> bool {
+        self.settings.answer_reviews
     }
 }
 

@@ -1569,6 +1569,159 @@ fn a_short_log_is_kept_whole() {
     assert_eq!(log_tail("a\nb\n\n"), "a\nb");
 }
 
+/// A fake gh in bin for review_threads: a graphql query prints prints-graphql; a permission ask, `api --hostname H
+/// repos/O/R/collaborators/LOGIN/permission`, prints perm-LOGIN, or fails as GitHub's 404 when there is none. Each
+/// call's arguments are appended to gh-calls, one line each, NUL-separated.
+fn review_gh(bin: &str) {
+    tool(
+        bin,
+        "gh",
+        "#!/bin/sh\nd=$(dirname \"$0\")\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done >> \"$d/gh-calls\"\n\
+         echo >> \"$d/gh-calls\"\n\
+         case \"$4\" in graphql) cat \"$d/prints-graphql\"; exit $(cat \"$d/status\" 2>/dev/null || echo 0);; esac\n\
+         login=$(echo \"$4\" | cut -d/ -f5)\n\
+         cat \"$d/perm-$login\" 2>/dev/null && exit 0\necho 'gh: Not Found (HTTP 404)' >&2\nexit 1\n",
+    );
+}
+
+/// The calls review_gh in bin got, each its arguments.
+fn review_gh_calls(bin: &str) -> Vec<Vec<String>> {
+    read(&format!("{bin}/gh-calls")).lines().map(|l| l.split_terminator('\0').map(String::from).collect()).collect()
+}
+
+/// A review thread node of REVIEW_THREADS_QUERY's reply: id, resolved or not, its comments (id, author node) in
+/// order, the author node's JSON as given ("null" for a deleted account).
+fn thread_node(id: &str, resolved: bool, comments: &[(&str, &str)]) -> String {
+    let comments: Vec<String> = comments
+        .iter()
+        .map(|(cid, author)| {
+            format!(
+                "{{\"id\": \"{cid}\", \"author\": {author}, \"body\": \"says {cid}\", \"diffHunk\": \"@@ -1 +1 @@\"}}"
+            )
+        })
+        .collect();
+    format!(
+        "{{\"id\": \"{id}\", \"isResolved\": {resolved}, \"path\": \"src/{id}.rs\", \"line\": 4, \
+         \"comments\": {{\"nodes\": [{}]}}}}",
+        comments.join(", ")
+    )
+}
+
+/// An author node of a user, or of a bot, by login.
+fn user(login: &str) -> String {
+    format!("{{\"__typename\": \"User\", \"login\": \"{login}\"}}")
+}
+
+/// REVIEW_THREADS_QUERY's reply holding nodes.
+fn threads_reply(nodes: &[String]) -> String {
+    format!(
+        "{{\"data\": {{\"repository\": {{\"pullRequest\": {{\"reviewThreads\": {{\"nodes\": [{}]}}}}}}}}}}",
+        nodes.join(", ")
+    )
+}
+
+#[test]
+fn review_threads_are_the_unresolved_ones_each_newest_author_asked_once() {
+    let bin = TempDir::new();
+    review_gh(&bin.path());
+    let bot = "{\"__typename\": \"Bot\", \"login\": \"helper\"}";
+    let nodes = [
+        thread_node("a", false, &[("c1", &user("bob")), ("c2", &user("alice"))]),
+        thread_node("resolved", true, &[("c3", &user("alice"))]),
+        thread_node("b", false, &[("c4", &user("bob"))]),
+        thread_node("c", false, &[("c5", &user("alice"))]),
+        thread_node("d", false, &[("c6", &user("carol"))]),
+        thread_node("e", false, &[("c7", &user("dave"))]),
+        thread_node("f", false, &[("c8", &user("alice")), ("c9", bot)]),
+        thread_node("g", false, &[("c10", "null")]),
+        thread_node("empty", false, &[]),
+    ];
+    put(&bin.join("prints-graphql"), &threads_reply(&nodes));
+    put(&bin.join("perm-alice"), "{\"permission\": \"admin\", \"role_name\": \"admin\"}");
+    put(&bin.join("perm-bob"), "{\"permission\": \"read\", \"role_name\": \"triage\"}");
+    put(&bin.join("perm-carol"), "{\"permission\": \"write\", \"role_name\": \"maintain\"}");
+    let host = host_with_tools(&bin.path());
+    let threads = host.review_threads("/", "https://ghe.example/o/r/pull/7").unwrap();
+    let read: Vec<(&str, bool)> = threads.iter().map(|t| (t.id.as_str(), t.newest_by_writer)).collect();
+    // dave is no user GitHub knows (404); a bot and a deleted account write nothing.
+    assert_eq!(read, [("a", true), ("b", false), ("c", true), ("d", true), ("e", false), ("f", false), ("g", false)]);
+    assert_eq!(
+        threads[0],
+        ReviewThread {
+            id: "a".into(),
+            path: "src/a.rs".into(),
+            line: Some(4),
+            diff_hunk: "@@ -1 +1 @@".into(),
+            comments: vec![
+                ReviewComment { id: "c1".into(), author: Some("bob".into()), body: "says c1".into() },
+                ReviewComment { id: "c2".into(), author: Some("alice".into()), body: "says c2".into() },
+            ],
+            newest_by_writer: true,
+        }
+    );
+    assert_eq!(threads[6].comments[0].author, None);
+    let calls = review_gh_calls(&bin.path());
+    assert_eq!(calls[0][..4], ["api", "--hostname", "ghe.example", "graphql"]);
+    assert_eq!(calls[0][4..6], ["-f".to_string(), format!("query={REVIEW_THREADS_QUERY}")]);
+    assert_eq!(calls[0][6..], ["-f", "owner=o", "-f", "repo=r", "-F", "number=7"]);
+    // Each user asked once, in the order their threads came.
+    let asked: Vec<&str> = calls[1..].iter().map(|c| c[3].as_str()).collect();
+    let path = |login: &str| format!("repos/o/r/collaborators/{login}/permission");
+    assert_eq!(asked, [path("alice"), path("bob"), path("carol"), path("dave")]);
+}
+
+#[test]
+fn review_threads_unexpected_output() {
+    for (bad, why) in [
+        ("{\"data\": {\"repository\": {\"pullRequest\": null}}}".to_string(), "null where an object"),
+        (threads_reply(&["{\"id\": \"a\", \"isResolved\": \"no\"}".to_string()]), "isResolved is not a boolean"),
+        (threads_reply(&[thread_node("a", false, &[]).replace("4", "\"4\"")]), "line is string, not a line number"),
+        (threads_reply(&[thread_node("a", false, &[("c1", "{\"login\": \"x\"}")])]), "\"__typename\" is missing"),
+    ] {
+        let bin = TempDir::new();
+        review_gh(&bin.path());
+        put(&bin.join("prints-graphql"), &bad);
+        let e = host_with_tools(&bin.path()).review_threads("/", URL).unwrap_err();
+        assert!(matches!(&e, GhError::Failed(e) if e.0.contains(why)), "{bad}: {e:?}");
+    }
+    let bin = TempDir::new();
+    review_gh(&bin.path());
+    put(&bin.join("prints-graphql"), "");
+    put(&bin.join("status"), "4");
+    assert!(matches!(host_with_tools(&bin.path()).review_threads("/", URL), Err(GhError::Unusable(_))));
+    let (host, _bin) = gh_host("", "", 0);
+    assert!(matches!(host.review_threads("/", "https://github.com/o/r/issues/7"), Err(GhError::Unusable(_))));
+}
+
+#[test]
+fn a_permission_gh_fails_to_give_fails_the_read() {
+    let bin = TempDir::new();
+    review_gh(&bin.path());
+    put(&bin.join("prints-graphql"), &threads_reply(&[thread_node("a", false, &[("c1", &user("alice"))])]));
+    put(&bin.join("perm-alice"), "not json");
+    assert!(matches!(host_with_tools(&bin.path()).review_threads("/", URL), Err(GhError::Failed(_))));
+}
+
+#[test]
+fn a_reply_is_posted_to_its_thread_and_its_id_read_back() {
+    let (host, bin) = gh_host("", "", 0);
+    put(
+        &bin.join("prints-api"),
+        "{\"data\": {\"addPullRequestReviewThreadReply\": {\"comment\": {\"id\": \"PRRC_9\"}}}}",
+    );
+    let body = "Renamed it.\n\nthread=x body=y";
+    assert_eq!(host.reply_to_thread("/", URL, "PRRT_1", body).unwrap(), "PRRC_9");
+    let argv = gh_argv(&bin.path());
+    assert_eq!(argv[..6], ["api", "--hostname", "github.com", "graphql", "-f", &format!("query={REPLY_MUTATION}")]);
+    assert_eq!(argv[6..], ["-f", "thread=PRRT_1", "-f", &format!("body={body}")]);
+    put(&bin.join("prints-api"), "{\"data\": {\"addPullRequestReviewThreadReply\": null}}");
+    let e = host.reply_to_thread("/", URL, "PRRT_1", body).unwrap_err();
+    assert!(matches!(&e, GhError::Failed(e) if e.0.contains("null where an object")), "{e:?}");
+    put(&bin.join("status"), "1");
+    assert!(matches!(host.reply_to_thread("/", URL, "PRRT_1", body), Err(GhError::Failed(_))));
+    assert!(matches!(host.reply_to_thread("/", "not a url", "PRRT_1", body), Err(GhError::Unusable(_))));
+}
+
 #[test]
 fn watched_merged_pr_reads_its_merge_commits_checks() {
     let commit = "c".repeat(40);

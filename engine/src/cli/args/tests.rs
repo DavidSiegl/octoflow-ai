@@ -52,6 +52,8 @@ fn a_run_with_nothing_but_its_task_has_every_flag_unset() {
         quality_gate: false,
         watch_pr: false,
         no_watch_pr: false,
+        answer_reviews: false,
+        no_answer_reviews: false,
     };
     assert_eq!(args.starts, starts);
 }
@@ -145,6 +147,24 @@ fn watch_pr_on_run_drain_and_resume() {
 }
 
 #[test]
+fn answer_reviews_on_run_drain_and_resume() {
+    let starts = run(&["--watch-pr", "--answer-reviews", "t"]).starts;
+    assert_eq!((starts.answer_reviews, starts.no_answer_reviews), (true, false));
+    let starts = run(&["--no-answer-reviews", "t"]).starts;
+    assert_eq!((starts.answer_reviews, starts.no_answer_reviews), (false, true));
+    // Whether the run watches is its workflow's to say: new_state checks it.
+    assert!(run(&["--answer-reviews", "t"]).starts.answer_reviews);
+    match parse(&["drain", "--answer-reviews"]) {
+        Ok(Command::Drain(args)) => assert!(args.run.starts.answer_reviews),
+        other => panic!("{other:?}"),
+    }
+    let args = resume(&["a1b2c3", "--answer-reviews"]);
+    assert_eq!((args.answer_reviews, args.no_answer_reviews), (true, false));
+    let args = resume(&["a1b2c3", "--no-answer-reviews"]);
+    assert_eq!((args.answer_reviews, args.no_answer_reviews), (false, true));
+}
+
+#[test]
 fn every_flag_of_resume() {
     let args = resume(&["a1b2c3", "--force", "--quality-gate", "local", "--max-rounds", "5"]);
     assert_eq!((args.run_ref.as_str(), args.force, args.quality_gate), ("a1b2c3", true, true));
@@ -185,6 +205,13 @@ fn usage_errors_exit_2_naming_the_problem() {
         (&["run", "--no-watch-pr", "--max-watch-fixes", "2", "t"], "does not apply with --no-watch-pr"),
         (&["drain", "--no-watch-pr", "--max-watch-fixes", "2", "dir"], "does not apply with --no-watch-pr"),
         (&["resume", "a1b2c3", "--no-watch-pr", "--max-watch-fixes", "2"], "does not apply with --no-watch-pr"),
+        (&["run", "--no-watch-pr", "--answer-reviews", "t"], "--answer-reviews does not apply with --no-watch-pr"),
+        (&["drain", "--no-watch-pr", "--answer-reviews", "dir"], "--answer-reviews does not apply with --no-watch-pr"),
+        (
+            &["resume", "a1b2c3", "--no-watch-pr", "--answer-reviews"],
+            "--answer-reviews does not apply with --no-watch-pr",
+        ),
+        (&["run", "--answer-reviews", "--no-answer-reviews", "t"], "cannot be used with"),
         (&["resume", "a1b2c3", "--max-rounds", "-1"], "--max-rounds must be at least 1"),
         (
             &["run", "--max-quality-rounds", "0", "--quality-gate", "local", "t"],

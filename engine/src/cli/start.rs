@@ -63,6 +63,7 @@ pub fn new_state(
     state.next_harnesses = merged(pipeline.agents(), role_agents(s, pipeline.roles())?);
     state.pull_request = !args.no_pr;
     state.watch_pr = watches_pr(args, &pipeline)?;
+    state.answer_reviews = answers_reviews(args, &pipeline, state.watch_pr)?;
     // Its path from the start, so round 0 creates the worktree there.
     state.worktree = args.starts.worktree.then(|| format!("{cwd}/{WORKTREES_DIR}/{}", state.key()));
     state.quality_gate = if args.starts.quality_gate { QualityGate::local() } else { QualityGate::Never };
@@ -86,6 +87,25 @@ pub(super) fn watches_pr(args: &RunArgs, pipeline: &Pipeline) -> Result<bool, Or
         ": give --watch-pr, or a workflow with watch_pr = true"
     };
     Err(OrchestratorError(format!("--max-watch-fixes applies only to a run that watches its pull request{remedy}")))
+}
+
+/// Whether a run of args, of workflow pipeline, answers its pull request's review threads, watches saying whether it
+/// watches that pull request (watches_pr): --answer-reviews or the workflow's answer_reviews asks it to, and
+/// --no-answer-reviews does not stop it. Errors: --answer-reviews is given to a run that will not watch, which run and
+/// drain refuse before they change anything.
+pub(super) fn answers_reviews(args: &RunArgs, pipeline: &Pipeline, watches: bool) -> Result<bool, OrchestratorError> {
+    let starts = &args.starts;
+    if !watches && starts.answer_reviews {
+        let remedy = if args.no_pr {
+            ", and a --no-pr run opens none"
+        } else {
+            ": give --watch-pr, or a workflow with watch_pr = true"
+        };
+        return Err(OrchestratorError(format!(
+            "--answer-reviews applies only to a run that watches its pull request{remedy}"
+        )));
+    }
+    Ok(watches && !starts.no_answer_reviews && (starts.answer_reviews || pipeline.answer_reviews()))
 }
 
 /// The workflow run's --workflow-file or --workflow names, worded by prompts.
@@ -187,8 +207,8 @@ pub fn resumed_state(
 ///
 /// Errors: no run or several match args.run_ref; resume_gate's, with args' --acp and --force; it is past the round
 /// limit it would have; a --role-model or --role-agent names a role its workflow lacks; its quality round limit
-/// does not hold (resume_quality_limit); --watch-pr is given for a --no-pr run; or --max-watch-fixes for a run that
-/// does not watch its pull request.
+/// does not hold (resume_quality_limit); --watch-pr is given for a --no-pr run; or --max-watch-fixes or
+/// --answer-reviews for a run that does not watch its pull request.
 pub fn resumable_state(
     runs: &[SavedRun],
     args: &ResumeArgs,
@@ -241,7 +261,19 @@ pub fn resumable_state(
         state.watch_pr = true;
     } else if args.no_watch_pr {
         state.watch_pr = false;
+        state.answer_reviews = false;
         state.watch = None;
+    }
+    if args.answer_reviews {
+        if !state.watch_pr {
+            return Err(OrchestratorError(format!(
+                "run {} does not watch its pull request, so --answer-reviews does not apply; add --watch-pr",
+                state.run_id
+            )));
+        }
+        state.answer_reviews = true;
+    } else if args.no_answer_reviews {
+        state.answer_reviews = false;
     }
     if let Some(n) = s.max_watch_fixes {
         if !state.watch_pr {

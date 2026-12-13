@@ -133,6 +133,12 @@ pub struct Starts {
     /// --no-watch-pr: the run does not watch its pull request, whatever the workflow's watch_pr says. With neither
     /// flag, the workflow's watch_pr decides.
     pub no_watch_pr: bool,
+    /// --answer-reviews: a run that watches its pull request also answers its review threads
+    /// (RunState::answer_reviews), whatever the workflow's answer_reviews says.
+    pub answer_reviews: bool,
+    /// --no-answer-reviews: the run answers no review thread, whatever the workflow's answer_reviews says. With
+    /// neither flag, the workflow's answer_reviews decides.
+    pub no_answer_reviews: bool,
 }
 
 /// `run`'s flags and arguments.
@@ -187,6 +193,10 @@ pub struct ResumeArgs {
     pub watch_pr: bool,
     /// --no-watch-pr: have the run stop watching its pull request, or not start.
     pub no_watch_pr: bool,
+    /// --answer-reviews: have the run's watch answer review threads, as run --answer-reviews does.
+    pub answer_reviews: bool,
+    /// --no-answer-reviews: have the run's watch stop answering review threads.
+    pub no_answer_reviews: bool,
 }
 
 impl Command {
@@ -289,6 +299,8 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
             no_quality_gate: m.get_flag("no-quality-gate"),
             watch_pr: m.get_flag("watch-pr"),
             no_watch_pr: m.get_flag("no-watch-pr"),
+            answer_reviews: m.get_flag("answer-reviews"),
+            no_answer_reviews: m.get_flag("no-answer-reviews"),
         }),
         Some(("list", m)) => {
             Command::Runs(target(m), RunsCommand::List { json: m.get_flag("json"), pr_state: m.get_flag("pr-state") })
@@ -370,6 +382,13 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
                 .long("no-watch-pr")
                 .action(ArgAction::SetTrue)
                 .help("Stop watching the run's pull request, or never start: a run in its watch ends done"),
+        )
+        .arg(answer_reviews_arg().conflicts_with("no-answer-reviews"))
+        .arg(
+            Arg::new("no-answer-reviews")
+                .long("no-answer-reviews")
+                .action(ArgAction::SetTrue)
+                .help("Stop answering the pull request's review threads; a review round under way still finishes"),
         );
     let run_ref = || Arg::new("run_ref").value_name("RUN").required(true).help(RUN_REF_HELP);
     let list = clap::Command::new("list")
@@ -687,6 +706,8 @@ fn starts(m: &ArgMatches) -> Starts {
         quality_gate: m.contains_id("quality-gate"),
         watch_pr: m.get_flag("watch-pr"),
         no_watch_pr: m.get_flag("no-watch-pr"),
+        answer_reviews: m.get_flag("answer-reviews"),
+        no_answer_reviews: m.get_flag("no-answer-reviews"),
     }
 }
 
@@ -725,7 +746,22 @@ fn starts_args(config: &ConfigDir) -> Vec<Arg> {
             .long("no-watch-pr")
             .action(ArgAction::SetTrue)
             .help("Do not watch the pull request, though the workflow's watch_pr = true asks to"),
+        answer_reviews_arg().conflicts_with("no-answer-reviews"),
+        Arg::new("no-answer-reviews")
+            .long("no-answer-reviews")
+            .action(ArgAction::SetTrue)
+            .help("Do not answer review threads, though the workflow's answer_reviews = true asks to"),
     ]
+}
+
+/// The --answer-reviews flag of run, drain and resume.
+fn answer_reviews_arg() -> Arg {
+    Arg::new("answer-reviews").long("answer-reviews").action(ArgAction::SetTrue).help(
+        "With --watch-pr: also answer the pull request's unresolved review threads whose newest comment is by \
+         someone with write access to the repository. The Builder fixes, declines or asks in each, in a review \
+         round that counts toward --max-watch-fixes; the run pushes what changed, then replies in each thread, \
+         naming the run and round, and never resolves one",
+    )
 }
 
 /// The --watch-pr flag of run, drain and resume.
@@ -802,8 +838,9 @@ fn check_spec_args(matches: &ArgMatches, p: &mut clap::Command) -> Result<(), cl
 
 /// A usage error for flag values the parser cannot rule out: --machine without --cwd, a --max-rounds or
 /// --max-quality-rounds below 1, a run or drain given --max-quality-rounds without --quality-gate, and a resume given
-/// it with --no-quality-gate; a --max-watch-fixes below 0, or given with --no-watch-pr. Whether a run or drain without
-/// --watch-pr watches is the workflow's to say, so new_state checks --max-watch-fixes against it.
+/// it with --no-quality-gate; a --max-watch-fixes below 0, or given with --no-watch-pr; --answer-reviews given with
+/// --no-watch-pr. Whether a run or drain without --watch-pr watches is the workflow's to say, so new_state checks
+/// --max-watch-fixes and --answer-reviews against it.
 ///
 /// A flag command does not take is not checked.
 fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), clap::Error> {
@@ -818,6 +855,15 @@ fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), cla
         Command::Resume(a) => (a.quality_gate, a.no_quality_gate, a.watch_pr, a.no_watch_pr),
         _ => (false, false, false, false),
     };
+    let answer_reviews = match command {
+        Command::Run(a) => a.starts.answer_reviews,
+        Command::Drain(a) => a.run.starts.answer_reviews,
+        Command::Resume(a) => a.answer_reviews,
+        _ => false,
+    };
+    if answer_reviews && no_watch_pr {
+        return error(p, "--answer-reviews does not apply with --no-watch-pr");
+    }
     let unset = Settings::default();
     let settings = command.settings().unwrap_or(&unset);
     if settings.max_rounds.is_some_and(|n| n < 1) {

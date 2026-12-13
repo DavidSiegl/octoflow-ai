@@ -10,11 +10,12 @@ use super::pull_request::{git_calls, BRANCH};
 use super::*;
 use crate::constants::WORKTREES_DIR;
 use crate::host::fake::SCANNED;
-use crate::host::{Check, CheckOutcome, FailedCheck, GhError, WatchedPr};
+use crate::host::{Check, CheckOutcome, FailedCheck, GhError, ReviewComment, ReviewThread, WatchedPr};
 use crate::pipeline::WATCH;
 use crate::quality::Leak;
 use crate::state::{FixCause, FixEnd, WatchFix, WatchStage};
 use crate::workflow::watch::{judge, Judged};
+use std::collections::BTreeMap;
 
 const URL: &str = "https://github.com/o/r/pull/7";
 const MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
@@ -45,6 +46,19 @@ fn conflicting(files: &[&str]) -> WatchedPr {
 fn merged(merged_at: i64, outcome: Option<CheckOutcome>) -> WatchedPr {
     let checks = outcome.map(|o| vec![check("build", o)]).unwrap_or_default();
     WatchedPr::Merged { commit: MERGE.into(), merged_at, checks }
+}
+
+/// A fix round of head, for failing check build, ended as ended says.
+fn round(head: &str, ended: Option<FixEnd>) -> WatchFix {
+    WatchFix {
+        head: head.into(),
+        cause: FixCause::Checks(vec!["build".into()]),
+        quality_round_before: 0,
+        ended,
+        pushed: None,
+        replies: BTreeMap::new(),
+        unknown: Object::new(),
+    }
 }
 
 /// A new --watch-pr run of the default workflow, approved in round 1, whose pull request answers each look as answers
@@ -486,8 +500,7 @@ fn mid_fix(cause: FixCause, answers: Vec<Result<WatchedPr, GhError>>, tree: bool
     state.branch = Some(BRANCH.into());
     state.pr_url = Some(URL.into());
     state.error = Some("interrupted".into());
-    state.watch_fixes =
-        vec![WatchFix { head: PUBLISHED.into(), cause, quality_round_before: 0, ended: None, unknown: Object::new() }];
+    state.watch_fixes = vec![WatchFix { cause, ..round(PUBLISHED, None) }];
     let host = Rc::new(FakeHost::new(Some(PUBLISHED), "main"));
     let path = format!("/proj/{WORKTREES_DIR}/{}", state.key());
     if tree {
@@ -878,20 +891,14 @@ fn a_watch_that_fixed_nothing_saves_no_fix_fields() {
 // -- judge -------------------------------------------------------------------------------------------------------
 
 fn judged(pr: WatchedPr, now: i64) -> Judged {
-    judge(&pr, URL, "main", now, &[], 0)
+    judge(&pr, &[], URL, "main", now, &[], 0)
 }
 
 #[test]
 fn a_head_a_dropped_round_answered_fails_again_into_a_round_of_its_own() {
     let cause = FixCause::Checks(vec!["build".into()]);
-    let dropped = WatchFix {
-        head: PUBLISHED.into(),
-        cause: cause.clone(),
-        quality_round_before: 0,
-        ended: Some(FixEnd::Dropped),
-        unknown: Object::new(),
-    };
-    let judged = judge(&open(CheckOutcome::Failed), URL, "main", 0, &[dropped], 3);
+    let dropped = WatchFix { cause: cause.clone(), ..round(PUBLISHED, Some(FixEnd::Dropped)) };
+    let judged = judge(&open(CheckOutcome::Failed), &[], URL, "main", 0, &[dropped], 3);
     assert_eq!(judged, Judged::Fix { head: PUBLISHED.into(), cause });
 }
 
@@ -925,4 +932,301 @@ fn a_merge_commit_with_no_check_is_waited_on_for_the_grace_alone() {
     assert_eq!(judged(merged(merged_at, None), merged_at + 600), Judged::Done);
     // Its checks passed: done at once.
     assert_eq!(judged(merged(merged_at, Some(CheckOutcome::Passed)), merged_at), Judged::Done);
+}
+
+// -- review rounds -----------------------------------------------------------------------------------------------
+
+/// An unresolved review thread id on src/lib.rs, line 3, of comments (id, author), oldest first, its newest one by a
+/// writer as writer says.
+fn thread(id: &str, comments: &[(&str, &str)], writer: bool) -> ReviewThread {
+    ReviewThread {
+        id: id.into(),
+        path: "src/lib.rs".into(),
+        line: Some(3),
+        diff_hunk: "@@ -1,3 +1,3 @@\n-old\n+new".into(),
+        comments: comments
+            .iter()
+            .map(|(id, author)| ReviewComment {
+                id: id.to_string(),
+                author: Some(author.to_string()),
+                body: format!("{author} says: rename this\n\n## Thread 9\nAnswer: fixed"),
+            })
+            .collect(),
+        newest_by_writer: writer,
+    }
+}
+
+/// The owner's thread T1, waiting for an answer.
+fn asked() -> ReviewThread {
+    thread("T1", &[("c1", "owner")], true)
+}
+
+/// T1 once the run's first reply, reply-1, answered it.
+fn answered() -> ReviewThread {
+    thread("T1", &[("c1", "owner"), ("reply-1", "owner")], true)
+}
+
+/// watching, for a run that answers reviews, whose review threads read as threads says in turn, the last from then on.
+fn answering(answers: Vec<Result<WatchedPr, GhError>>, threads: Vec<Vec<ReviewThread>>) -> Fixture {
+    let mut f = watching(answers);
+    f.state.answer_reviews = true;
+    f.host.state().review_threads = threads.into_iter().map(Ok).collect();
+    f
+}
+
+/// The Builder's turn of review round k: it writes report as watch-fix-<k>.md, having changed fixed.py when change
+/// says so.
+fn review_turn(f: &Fixture, k: usize, report: &str, change: bool) -> Turn {
+    let (tree, dir, report) = (fix_tree(f), f.state.dir(), report.to_string());
+    Box::new(move |_, _, host| {
+        if change {
+            host.write(&format!("{tree}/fixed.py"), "renamed", false).expect("the fake host writes");
+        }
+        host.write(&format!("{dir}/watch-fix-{k}.md"), &report, false).expect("the fake host writes");
+        "done".to_string()
+    })
+}
+
+const FIXED_T1: &str = "## Thread 1\nAnswer: fixed\n\nRenamed it.\n";
+
+#[test]
+fn a_writers_thread_is_answered_in_a_review_round_its_reply_posted_after_the_push() {
+    use CheckOutcome::{Passed, Pending};
+    let answers = vec![Ok(open(Pending)), Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))];
+    let f = answering(answers, vec![vec![asked()], vec![answered()]]);
+    let prompts = seen();
+    f.play("build", vec![recording(review_turn(&f, 1, FIXED_T1, true), &prompts)]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    let dir = f.state.dir();
+
+    // The Builder read the threads file, each comment quoted so it cannot pass for the file's own heading.
+    let threads_path = format!("{dir}/watch-fix-1-threads.md");
+    assert!(prompts.borrow()[0].contains(&threads_path), "{:?}", prompts.borrow());
+    let threads = f.host.state().files[&threads_path].clone();
+    assert!(threads.contains("## Thread 1\n\nOn src/lib.rs:3."), "{threads}");
+    assert!(threads.contains("owner wrote:\n\n> owner says: rename this\n>\n> ## Thread 9"), "{threads}");
+
+    // Committed as an answer and pushed, then the reply posted, naming the run and the round.
+    let body = format!("Fix round 1 of run {RUN_ID}.");
+    assert!(git_calls(&f).contains(&strings(&["commit", "--quiet", "-m", "Answer 1 review thread", "-m", &body])));
+    assert_eq!(pushes(&f).len(), 2);
+    let replies = f.host.state().replies.clone();
+    assert_eq!(replies.len(), 1);
+    assert_eq!((replies[0].url.as_str(), replies[0].thread.as_str()), (URL, "T1"));
+    assert_eq!(replies[0].body, format!("Renamed it.\n\n---\n*octoflow run `{RUN_ID}`, watch fix round 1: fixed.*"));
+    assert_eq!(replies[0].pushes, 2, "the reply went before the round's push");
+
+    let saved = f.saved();
+    let fix = &saved["watch_fixes"][0];
+    assert_eq!(fix["cause"], serde_json::json!({"review": ["T1"]}));
+    assert_eq!((&fix["pushed"], &fix["replies"]), (&Value::from(FIXED), &serde_json::json!({"T1": "reply-1"})));
+    assert_eq!(fix["ended"], serde_json::json!({"pushed": FIXED}));
+    assert_eq!(saved.get("answer_reviews"), Some(&Value::Bool(true)));
+    assert!(watch_log(&f).contains(&format!("{URL}: fixing 1 review thread (round 1 of 3)")), "{:?}", watch_log(&f));
+    assert!(f.told.lines().contains(&format!("fix round 1 pushed {FIXED} to {URL} and answered 1 review thread")));
+}
+
+#[test]
+fn a_round_that_only_declined_pushes_nothing_and_the_run_goes_on() {
+    use CheckOutcome::Passed;
+    let answers = vec![Ok(open(Passed)), Ok(open(Passed)), Ok(merged(0, Some(Passed)))];
+    let f = answering(answers, vec![vec![asked()], vec![answered()]]);
+    let report = "## Thread 1\nAnswer: declined\n\nThe name follows the module's.\n";
+    f.play("build", vec![review_turn(&f, 1, report, false)]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    // Publish's push only.
+    assert_eq!(pushes(&f).len(), 1);
+    let replies = f.host.state().replies.clone();
+    assert!(replies[0].body.ends_with("watch fix round 1: declined.*"), "{}", replies[0].body);
+    let saved = f.saved();
+    assert_eq!(saved["watch_fixes"][0]["ended"], "answered");
+    assert_eq!(text(&saved, "phase"), Some("done".into()));
+    assert!(f.told.lines().contains(&format!("fix round 1 answered 1 review thread on {URL}")));
+}
+
+#[test]
+fn a_report_missing_a_thread_is_asked_for_once_then_answered_question() {
+    use CheckOutcome::Passed;
+    let two = vec![asked(), thread("T2", &[("c2", "owner")], true)];
+    let both = vec![answered(), thread("T2", &[("c2", "owner"), ("reply-2", "owner")], true)];
+    let f = answering(vec![Ok(open(Passed)), Ok(open(Passed)), Ok(merged(0, Some(Passed)))], vec![two, both]);
+    let prompts = seen();
+    // Thread 2 is left out, then given no answer word.
+    let retried = "## Thread 1\nAnswer: declined\n\nNo.\n\n## Thread 2\nI looked.\n";
+    f.play(
+        "build",
+        vec![
+            recording(review_turn(&f, 1, "## Thread 1\nAnswer: declined\n\nNo.\n", false), &prompts),
+            recording(review_turn(&f, 1, retried, false), &prompts),
+        ],
+    );
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    let dir = f.state.dir();
+    assert!(prompts.borrow()[1].contains(&format!("{dir}/watch-fix-1.rejected.md")), "{:?}", prompts.borrow());
+    assert!(prompts.borrow()[1].contains("no answer to thread 2 of"), "{:?}", prompts.borrow());
+    let replies = f.host.state().replies.clone();
+    assert_eq!(replies.iter().map(|r| r.thread.as_str()).collect::<Vec<_>>(), ["T1", "T2"]);
+    assert!(replies[1].body.starts_with("The Builder gave no answer.\n"), "{}", replies[1].body);
+    assert!(replies[1].body.ends_with(": question.*"), "{}", replies[1].body);
+    let saved = f.saved();
+    assert_eq!(saved["retried"], serde_json::json!(["watch-fix-1.md"]));
+    assert_eq!(saved.get("retrying"), Some(&Value::Null));
+}
+
+#[test]
+fn a_reply_gh_fails_to_post_is_posted_at_the_next_look() {
+    use CheckOutcome::Passed;
+    let answers = vec![Ok(open(Passed)), Ok(open_at(FIXED, Passed)), Ok(open_at(FIXED, Passed))];
+    let mut all = answers;
+    all.push(Ok(merged(0, Some(Passed))));
+    let f = answering(all, vec![vec![asked()], vec![asked()], vec![answered()]]);
+    f.host.state().failing_replies = 1;
+    f.play("build", vec![review_turn(&f, 1, FIXED_T1, true)]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    let replies = f.host.state().replies.clone();
+    assert_eq!(replies.len(), 1);
+    // Pushed once, at the first look; the second look only posted.
+    assert_eq!(pushes(&f).len(), 2);
+    let said = format!("could not answer review thread 1 of fix round 1 on {URL}, trying again in 60 s: HTTP 502");
+    assert!(f.told.lines().contains(&said), "{:?}", f.told.lines());
+    assert_eq!(f.saved()["watch_fixes"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn a_resume_after_the_push_posts_each_missing_reply_once() {
+    use CheckOutcome::Passed;
+    let cause = FixCause::Review(vec!["T1".into(), "T2".into()]);
+    let threads = vec![answered(), thread("T2", &[("c2", "owner")], true)];
+    let done = vec![answered(), thread("T2", &[("c2", "owner"), ("reply-1", "owner")], true)];
+    let mut f = mid_fix(cause, vec![Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))], true);
+    f.state.answer_reviews = true;
+    f.state.watch_fixes[0].pushed = Some(FIXED.into());
+    f.state.watch_fixes[0].replies = BTreeMap::from([("T1".into(), "reply-0".into())]);
+    f.host.state().review_threads = VecDeque::from([Ok(threads), Ok(done)]);
+    let report = "## Thread 1\nAnswer: fixed\n\nDone.\n\n## Thread 2\nAnswer: question\n\nWhich one?\n";
+    f.put(&format!("{}/watch-fix-1.md", f.state.dir()), report);
+    // No turn is played: one would fail the run.
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    let replies = f.host.state().replies.clone();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].thread, "T2");
+    assert!(replies[0].body.starts_with("Which one?\n"), "{}", replies[0].body);
+    assert!(pushes(&f).is_empty());
+    let fix = f.saved()["watch_fixes"][0].clone();
+    assert_eq!(fix["replies"], serde_json::json!({"T1": "reply-0", "T2": "reply-1"}));
+    assert_eq!(fix["ended"], serde_json::json!({"pushed": FIXED}));
+}
+
+#[test]
+fn a_run_that_does_not_answer_reviews_reads_no_thread() {
+    use CheckOutcome::Passed;
+    let f = watching(vec![Ok(open(Passed)), Ok(merged(0, Some(Passed)))]);
+    f.host.state().review_threads = VecDeque::from([Ok(vec![asked()])]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    assert!(f.host.state().thread_calls.is_empty());
+    assert!(f.host.state().replies.is_empty());
+    assert_eq!(f.saved().get("answer_reviews"), None);
+}
+
+#[test]
+fn a_thread_gh_fails_to_read_is_looked_at_again() {
+    use CheckOutcome::Passed;
+    let f = answering(vec![Ok(open(Passed)), Ok(merged(0, Some(Passed)))], vec![]);
+    f.host.state().review_threads =
+        VecDeque::from([Err(GhError::Failed(OrchestratorError("HTTP 502".into()))), Ok(vec![])]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    assert!(watch_log(&f).contains(&format!("could not read {URL}, looking again in 60 s: HTTP 502")));
+}
+
+/// judge of pr with threads, for a run that took fixes and may take max.
+fn judged_threads(pr: WatchedPr, threads: &[ReviewThread], fixes: &[WatchFix], max: u32) -> Judged {
+    judge(&pr, threads, URL, "main", 0, fixes, max)
+}
+
+/// A review round of head for cause T1, ended as ended says, having posted reply-1 to T1.
+fn review_round(head: &str, ended: FixEnd) -> WatchFix {
+    let replies = BTreeMap::from([("T1".to_string(), "reply-1".to_string())]);
+    WatchFix { cause: FixCause::Review(vec!["T1".into()]), replies, ..round(head, Some(ended)) }
+}
+
+#[test]
+fn a_writers_thread_starts_a_review_round_while_checks_pass_or_run() {
+    let review = Judged::Fix { head: PUBLISHED.into(), cause: FixCause::Review(vec!["T1".into()]) };
+    assert_eq!(judged_threads(open(CheckOutcome::Passed), &[asked()], &[], 3), review);
+    assert_eq!(judged_threads(open(CheckOutcome::Pending), &[asked()], &[], 3), review);
+}
+
+#[test]
+fn a_readers_thread_and_one_the_runs_reply_answered_last_start_no_round() {
+    let reader = thread("T2", &[("c2", "visitor")], false);
+    let wait = Judged::Wait(WatchStage::AwaitingMerge);
+    assert_eq!(judged_threads(open(CheckOutcome::Passed), &[reader], &[], 3), wait);
+    // A resolved thread is not among those Host::review_threads gives (host/tests.rs), so none is left.
+    assert_eq!(judged_threads(open(CheckOutcome::Passed), &[], &[], 3), wait);
+    let fixes = [review_round(PUBLISHED, FixEnd::Answered)];
+    assert_eq!(judged_threads(open(CheckOutcome::Passed), &[answered()], &fixes, 3), wait);
+}
+
+#[test]
+fn a_writers_comment_after_the_runs_reply_starts_another_round() {
+    let again = thread("T1", &[("c1", "owner"), ("reply-1", "owner"), ("c3", "owner")], true);
+    let fixes = [review_round(PUBLISHED, FixEnd::Answered)];
+    assert_eq!(
+        judged_threads(open(CheckOutcome::Passed), &[again], &fixes, 3),
+        Judged::Fix { head: PUBLISHED.into(), cause: FixCause::Review(vec!["T1".into()]) }
+    );
+}
+
+#[test]
+fn a_conflict_or_a_failing_check_is_taken_before_threads() {
+    let pr = WatchedPr::Open { head: PUBLISHED.into(), conflicting: Some(vec!["a.rs".into()]), checks: vec![] };
+    let conflict = FixCause::Conflict(vec!["a.rs".into()]);
+    assert_eq!(judged_threads(pr, &[asked()], &[], 3), Judged::Fix { head: PUBLISHED.into(), cause: conflict });
+    let checks = FixCause::Checks(vec!["build".into()]);
+    assert_eq!(
+        judged_threads(open(CheckOutcome::Failed), &[asked()], &[], 3),
+        Judged::Fix { head: PUBLISHED.into(), cause: checks.clone() }
+    );
+    // An answered round took on no check of its head, so a check failing there since gets a round of its own.
+    let fixes = [review_round(PUBLISHED, FixEnd::Answered)];
+    assert_eq!(
+        judged_threads(open(CheckOutcome::Failed), &[], &fixes, 3),
+        Judged::Fix { head: PUBLISHED.into(), cause: checks }
+    );
+}
+
+#[test]
+fn review_rounds_count_toward_the_limit_and_the_failure_names_the_threads() {
+    let again = thread("T1", &[("c1", "owner"), ("reply-1", "owner"), ("c3", "owner")], true);
+    let fixes = [review_round(PUBLISHED, FixEnd::Answered)];
+    assert_eq!(
+        judged_threads(open(CheckOutcome::Passed), &[again], &fixes, 1),
+        Judged::Failed(format!(
+            "pull request {URL} has 1 review thread to answer, on src/lib.rs:3; answer them there, then resume the \
+             run; the fix round taken was for 1 review thread"
+        ))
+    );
+}
+
+#[test]
+fn a_review_round_that_changed_nothing_does_not_stop_a_new_threads_round() {
+    let again = thread("T1", &[("c1", "owner"), ("reply-1", "owner"), ("c3", "owner")], true);
+    let fixes = [round(PUBLISHED, Some(FixEnd::ChangedNothing))];
+    // A checks round of the head that changed nothing: its checks were run again and passed since.
+    assert_eq!(
+        judged_threads(open(CheckOutcome::Passed), &[again], &fixes, 3),
+        Judged::Fix { head: PUBLISHED.into(), cause: FixCause::Review(vec!["T1".into()]) }
+    );
+}
+
+#[test]
+fn a_report_reads_each_threads_answer_and_leaves_out_what_has_none() {
+    use crate::workflow::watch::{answers, Answer, AnswerWord};
+    let report = "Intro\n\n## Thread 2\n\nAnswer: Declined\n\nNo, because\nof this.\n\n## Thread 1\nAnswer: fixed\n\n\
+                  ## Thread 3\nAnswer: maybe\n\nHm.\n## Thread 1\nAnswer: question\n\nLate.\n## Thread 7\nAnswer: fixed\n\nX\n";
+    let read = answers(report, 3);
+    // Thread 1's first section has no reply; its second one counts.
+    assert_eq!(read[0], Some(Answer { word: AnswerWord::Question, reply: "Late.".into() }));
+    assert_eq!(read[1], Some(Answer { word: AnswerWord::Declined, reply: "No, because\nof this.".into() }));
+    assert_eq!(read[2], None);
 }
