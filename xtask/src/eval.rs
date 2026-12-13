@@ -44,7 +44,7 @@ use crate::Error;
 
 /// Where the tasks are, and where the result lines go, relative to the checkout's top.
 const TASKS_SUBDIR: &str = "evals/tasks";
-const RESULTS_SUBDIR: &str = "evals/results";
+pub(crate) const RESULTS_SUBDIR: &str = "evals/results";
 /// The version of a result line's shape (Eval::record), raised when a key changes its meaning or goes. 2 since the
 /// tasks became Rust crates, whose numbers start a new series.
 pub const RECORD_VERSION: u64 = 2;
@@ -754,7 +754,7 @@ pub fn table(trials: &[Trial]) -> String {
 
 /// The mean of the values that are not None, as show writes it; "?" when all are None, and " (k/n)" after it when
 /// only k of the n are known.
-fn mean(values: impl Iterator<Item = Option<f64>>, show: fn(f64) -> String) -> String {
+pub(crate) fn mean(values: impl Iterator<Item = Option<f64>>, show: fn(f64) -> String) -> String {
     let values: Vec<Option<f64>> = values.collect();
     let known: Vec<f64> = values.iter().flatten().copied().collect();
     if known.is_empty() {
@@ -768,7 +768,8 @@ fn mean(values: impl Iterator<Item = Option<f64>>, show: fn(f64) -> String) -> S
     }
 }
 
-fn tenths(x: f64) -> String {
+/// x with one decimal, as the tables write a mean of rounds.
+pub(crate) fn tenths(x: f64) -> String {
     format!("{x:.1}")
 }
 
@@ -777,7 +778,8 @@ fn duration(seconds: f64) -> String {
     format!("{}m{:02}s", whole / 60, whole % 60)
 }
 
-fn count(n: f64) -> String {
+/// n as the tables write a mean of tokens: whole below a thousand, else in k or M with one decimal.
+pub(crate) fn count(n: f64) -> String {
     if n >= 1e6 {
         format!("{:.1}M", n / 1e6)
     } else if n >= 1e3 {

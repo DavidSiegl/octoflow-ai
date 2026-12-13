@@ -277,6 +277,25 @@ jq -c -s 'group_by([.commit, .task]) | map({commit: .[0].commit[:12], task: .[0]
     evals/results/2026-10-31-default.jsonl
 ```
 
+**Telling a regression.** `cargo xtask eval-compare [--results DIR]` compares, for each config with result files in
+DIR (`evals/results/` by default), its newest file with the newest one before it. A file holding a line of a
+version other than 2 is skipped, so the two compared are of the same series, and the report names a skipped file
+newer than the older one compared. It counts a regression when any of these holds, each judged over the whole file:
+
+- the newer file passes at least 2 fewer trials than the older one, whatever their trial counts (`fewer passes`);
+- a task in both files that passed every trial in the older one passes none in the newer one (`task lost`);
+- the mean `rounds` over the trials that have rounds is 0.5 or more above the older file's (`more rounds`);
+- a trial of the newer file has `engine_exit` 1, the engine ending the run with its own error, whatever the older
+  file holds (`eval broken`). A trial whose engine made no run is never recorded, since the runner stops the eval
+  there, so an eval that broke before its first trial shows as a missing file, not here.
+
+It prints a Markdown report: a line naming the configs that regressed, then per config the two files, the harness
+versions their lines record, old → new, a table of passed, mean rounds and mean tokens per task, old → new, and each
+rule that tripped, with its numbers. It exits 0 when no config regressed, a config with a single file included; 1
+when one did; and 2 for a usage error, a directory or result file it cannot read (a line that is not JSON, or lacks
+`version`, `task`, `passed` or `engine_exit`), or a report it cannot write. The rules ask for a shift, not one trial
+more or less, for the small sample's sake (above).
+
 **Changing a task.** A toy repository is source in `xtask/src/toy_repos.rs`, as text, so that neither Cargo nor the
 quality gate takes it for this repository's code; `cargo xtask bundles` rebuilds the bundles, and its `--check` fails
 when one is not of the source. xtask's tests (`cargo nextest run -p xtask`) run that check, and run each hidden test on
