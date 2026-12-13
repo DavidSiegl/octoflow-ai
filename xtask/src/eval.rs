@@ -63,6 +63,7 @@ pub const DEFAULT_ENGINE: &str = "this checkout's build";
 /// names one: the engine's `DEFAULT_WORKFLOW` roles and `DEFAULT_HARNESS`, copied since the xtask does not build the
 /// engine, and held to them by a test.
 pub const DEFAULT_WORKFLOW_ROLES: [&str; 3] = ["spec", "build", "review"];
+/// The harness a role runs in when neither its workflow nor a flag names one; see DEFAULT_WORKFLOW_ROLES.
 pub const DEFAULT_HARNESS: &str = "claude";
 /// How long a harness's `--version` may take before its version is taken as unknown.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -656,8 +657,8 @@ pub struct Eval {
     pub engine: String,
     /// The checkout's HEAD, "-dirty" after it with tracked changes: what the default engine ran with.
     pub commit: String,
-    /// Each harness kind the configuration's roles run in, to what its `--version` printed when the eval started, or
-    /// UNKNOWN_VERSION ([`harness_versions`]).
+    /// Each harness kind the configuration's roles run in, to what its `--version` printed once the engine was built
+    /// and the tasks found, or UNKNOWN_VERSION ([`harness_versions`]); empty until then, before any trial.
     pub harnesses: BTreeMap<String, String>,
 }
 
@@ -805,15 +806,18 @@ pub fn head_commit(checkout: &Path) -> String {
 
 /// The harness kinds the roles of a run given run_args run in, sorted, each once: as the engine's `run` assigns them,
 /// a role's `--role-agent`, else `--agent`, else DEFAULT_HARNESS, over the roles of the default workflow
-/// (DEFAULT_WORKFLOW_ROLES) and any other role a `--role-agent` names. A workflow given in run_args counts as the
-/// default one: a harness its file names for a role is not seen. The flags are read as the engine takes them, by any
-/// start of their names, `--flag VALUE` or `--flag=VALUE`, a later one for the same role replacing an earlier; a
-/// malformed one, which the engine would refuse before making a run, and so before any result line, is passed over.
+/// (DEFAULT_WORKFLOW_ROLES) and any other role a `--role-agent` names. A workflow given in run_args, built in or a
+/// file, is not read: its roles are taken as the default workflow's, so a harness its file names for a role is not
+/// seen, `--agent`'s is missed when every default role has a `--role-agent` but the workflow has another role, and
+/// listed when the workflow has no role left to run in it. The flags are read as the engine takes them, by any start
+/// of their names, `--flag VALUE` or `--flag=VALUE`, a later one for the same role replacing an earlier, up to a `--`,
+/// after which the engine takes no flag; a malformed one, which the engine would refuse before making a run, and so
+/// before any result line, is passed over.
 pub fn harness_kinds(run_args: &[String]) -> Vec<String> {
     let mut agent: Option<&str> = None;
     let mut role_agents: BTreeMap<&str, &str> = BTreeMap::new();
     let mut args = run_args.iter();
-    while let Some(arg) = args.next() {
+    while let Some(arg) = args.next().filter(|arg| *arg != "--") {
         let (given, inline) = match arg.split_once('=') {
             Some((flag, value)) => (flag, Some(value)),
             None => (arg.as_str(), None),
@@ -972,17 +976,17 @@ pub fn run(
             return 2;
         }
     };
-    let evaluation = Eval {
+    let mut evaluation = Eval {
         date: jiff::Zoned::now().date().to_string(),
         config: args.config.clone().unwrap_or_else(|| config_name(&args.run_args)),
         run_args: args.run_args.clone(),
         engine: eval_engine.filter(|e| !e.is_empty()).unwrap_or(DEFAULT_ENGINE).to_string(),
         commit: head_commit(checkout),
-        harnesses: harness_versions(&harness_kinds(&args.run_args)),
+        harnesses: BTreeMap::new(),
     };
     let results_path = evaluation.results_path(&checkout.join(RESULTS_SUBDIR));
     let mut trials = vec![];
-    let halt = run_trials(&args, checkout, eval_engine, claude_config, &evaluation, &results_path, &mut trials);
+    let halt = run_trials(&args, checkout, eval_engine, claude_config, &mut evaluation, &results_path, &mut trials);
     let mut exit = match halt {
         Ok(()) => 0,
         Err(Halt::Failed(e)) => {
@@ -1019,13 +1023,15 @@ fn relative(path: &Path, dir: &Path) -> PathBuf {
 }
 
 /// Every trial args ask for, each pushed onto trials and its line appended to results_path as it ends; stopped at
-/// the first Halt, or at a Ctrl-C between trials.
+/// the first Halt, or at a Ctrl-C between trials. Once the engine is built and the tasks found, and before the first
+/// trial, evaluation's harnesses are asked for their versions, so that an error in either comes without waiting on
+/// them and a Ctrl-C during the probes stops the eval before any trial.
 fn run_trials(
     args: &Args,
     checkout: &Path,
     eval_engine: Option<&str>,
     claude_config: Option<&Path>,
-    evaluation: &Eval,
+    evaluation: &mut Eval,
     results_path: &Path,
     trials: &mut Vec<Trial>,
 ) -> Result<(), Halt> {
@@ -1033,6 +1039,7 @@ fn run_trials(
     let engine =
         engine_command(eval_engine, checkout).map_err(|e| if interrupted() { Halt::Interrupted } else { e.into() })?;
     let tasks = load_tasks(args.tasks.as_deref(), &tasks_dir(checkout))?;
+    evaluation.harnesses = harness_versions(&harness_kinds(&args.run_args));
     for task in &tasks {
         for repeat in 1..=args.repeat {
             if interrupted() {
