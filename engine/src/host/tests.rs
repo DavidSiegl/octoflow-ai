@@ -1590,7 +1590,7 @@ fn review_gh_calls(bin: &str) -> Vec<Vec<String>> {
 }
 
 /// A review thread node of REVIEW_THREADS_QUERY's reply: id, resolved or not, its comments (id, author node) in
-/// order, the author node's JSON as given ("null" for a deleted account).
+/// order, the author node's JSON as given ("null" for a deleted account), all of the thread's.
 fn thread_node(id: &str, resolved: bool, comments: &[(&str, &str)]) -> String {
     let comments: Vec<String> = comments
         .iter()
@@ -1602,7 +1602,8 @@ fn thread_node(id: &str, resolved: bool, comments: &[(&str, &str)]) -> String {
         .collect();
     format!(
         "{{\"id\": \"{id}\", \"isResolved\": {resolved}, \"path\": \"src/{id}.rs\", \"line\": 4, \
-         \"comments\": {{\"nodes\": [{}]}}}}",
+         \"comments\": {{\"totalCount\": {}, \"nodes\": [{}]}}}}",
+        comments.len(),
         comments.join(", ")
     )
 }
@@ -1702,16 +1703,56 @@ fn a_named_bot_is_heeded_unasked_and_no_user_passes_for_one() {
         // A user whose login is a named bot's slug is asked their permission as any user is.
         thread_node("posing", false, &[("c4", &user("copilot-pull-request-reviewer"))]),
         thread_node("reader", false, &[("c5", &user("bob"))]),
+        // The bot's opening comments count; its reply to a reader, who may have prompted it, does not.
+        thread_node(
+            "prompted",
+            false,
+            &[
+                ("c6", &bot("coderabbitai")),
+                ("c7", &bot("coderabbitai")),
+                ("c8", &user("bob")),
+                ("c9", &bot("coderabbitai")),
+            ],
+        ),
+        // Nor its reply in a thread a reader opened.
+        thread_node("asked", false, &[("c10", &user("bob")), ("c11", &bot("copilot-pull-request-reviewer"))]),
+        // Nor a comment that only looks first because the thread is longer than the comments read.
+        thread_node("long", false, &[("c12", &bot("copilot-pull-request-reviewer"))])
+            .replace("\"totalCount\": 1", "\"totalCount\": 101"),
     ];
     put(&bin.join("prints-graphql"), &threads_reply(&nodes));
     put(&bin.join("perm-bob"), "{\"permission\": \"read\", \"role_name\": \"read\"}");
-    let bots = ["copilot-pull-request-reviewer".to_string(), "CodeRabbitAI[bot]".to_string()];
+    let bots = ["copilot-pull-request-reviewer".to_string(), " CodeRabbitAI[BOT] ".to_string()];
     let threads = host_with_tools(&bin.path()).review_threads("/", URL, &bots).unwrap();
-    let heeded: Vec<(&str, bool)> = threads.iter().map(|t| (t.id.as_str(), t.comments[0].heeded)).collect();
-    assert_eq!(heeded, [("copilot", true), ("rabbit", true), ("unnamed", false), ("posing", false), ("reader", false)]);
+    let heeded: Vec<(&str, Vec<bool>)> =
+        threads.iter().map(|t| (t.id.as_str(), t.comments.iter().map(|c| c.heeded).collect())).collect();
+    let flags = |id: &'static str, flags: &[bool]| (id, flags.to_vec());
+    assert_eq!(
+        heeded,
+        [
+            flags("copilot", &[true]),
+            flags("rabbit", &[true]),
+            flags("unnamed", &[false]),
+            flags("posing", &[false]),
+            flags("reader", &[false]),
+            flags("prompted", &[true, true, false, false]),
+            flags("asked", &[false, false]),
+            flags("long", &[false]),
+        ]
+    );
     let asked: Vec<String> = review_gh_calls(&bin.path())[1..].iter().map(|c| c[3].clone()).collect();
     let path = |login: &str| format!("repos/o/r/collaborators/{login}/permission");
     assert_eq!(asked, [path("copilot-pull-request-reviewer"), path("bob")]);
+}
+
+#[test]
+fn review_threads_without_a_comment_count_are_not_read() {
+    let bin = TempDir::new();
+    review_gh(&bin.path());
+    let node = thread_node("a", false, &[("c1", &user("alice"))]).replace("\"totalCount\": 1, ", "");
+    put(&bin.join("prints-graphql"), &threads_reply(&[node]));
+    let e = host_with_tools(&bin.path()).review_threads("/", URL, &[]).unwrap_err();
+    assert!(matches!(&e, GhError::Failed(e) if e.0.contains("\"totalCount\" is missing")), "{e:?}");
 }
 
 #[test]

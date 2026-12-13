@@ -285,9 +285,11 @@ pub struct ReviewComment {
     pub author: Option<String>,
     /// Its text, as Markdown.
     pub body: String,
-    /// Whether the run answers its author ([`Host::review_threads`]): a user GitHub gives admin, maintain or write on
-    /// the repository, or a bot account named among the bots the threads were read for. A deleted account, a bot not
-    /// named and any other author are not heeded.
+    /// Whether the run answers it ([`Host::review_threads`]): its author is a user GitHub gives admin, maintain or
+    /// write on the repository, or it is one of the comments that open the thread, before any other author's, by a bot
+    /// account named among the bots the threads were read for. A named bot's reply to anyone, the run included, is
+    /// not heeded, since whoever it answers may have prompted it; nor is a deleted account's, an unnamed bot's or any
+    /// other author's.
     pub heeded: bool,
 }
 
@@ -1221,8 +1223,9 @@ pub trait Host {
     /// per user who wrote a comment one REST ask of their permission
     /// (https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user), asked once
     /// per user per call; a user GitHub does not know (HTTP 404) does not write. bots are the logins of the bot
-    /// accounts heeded without that ask (RunState::review_bots), each matched as named_bot says; a user is never taken
-    /// for one. Only the pull request's last 100 threads are read, and the last 100 comments of each.
+    /// accounts whose comments that open a thread are heeded without that ask (RunState::review_bots), each matched as
+    /// named_bot says; a user is never taken for one. Only the pull request's last 100 threads are read, and the last
+    /// 100 comments of each.
     /// Errors: GhError::Unusable when gh is missing or logged out, or for a url that is not
     /// https://HOST/OWNER/REPO/pull/N; GhError::Failed when it fails otherwise, or prints what is not that.
     fn review_threads(&self, cwd: &str, url: &str, bots: &[String]) -> Result<Vec<ReviewThread>, GhError> {
@@ -1965,7 +1968,8 @@ fn not_a_pr_url(url: &str, what: &str) -> GhError {
 /// GitHub pages the rest; a pull request with more is judged by those.
 const REVIEW_THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!) { \
      repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(last: 100) { nodes { \
-     id isResolved path line comments(last: 100) { nodes { id author { __typename login } body diffHunk } } } } } } }";
+     id isResolved path line comments(last: 100) { totalCount nodes { id author { __typename login } body diffHunk } } \
+     } } } } }";
 
 /// The GraphQL mutation Host::reply_to_thread sends: body posted in review thread $thread, the reply's id asked back.
 const REPLY_MUTATION: &str = "mutation($thread: ID!, $body: String!) { \
@@ -1976,9 +1980,10 @@ const REPLY_MUTATION: &str = "mutation($thread: ID!, $body: String!) { \
 type ThreadToAsk = (ReviewThread, Vec<Option<String>>);
 
 /// The unresolved threads in reply, REVIEW_THREADS_QUERY's, each with, by comment, its author's login when that is a
-/// user; a comment is heeded when its author is a bot account named in bots (named_bot), and otherwise left unheeded
-/// for review_threads to ask of a user. A thread with no comment is left out. Errors: reply is not the query's, saying
-/// why.
+/// user; a comment is heeded when its author is a bot account named in bots (named_bot) and it opens the thread: no
+/// other author's comment comes before it, and the thread holds no comment older than those read. Every other comment
+/// is left unheeded, for review_threads to ask of a user. A thread with no comment is left out. Errors: reply is not
+/// the query's, saying why.
 fn review_thread_nodes(reply: &Value, bots: &[String]) -> Result<Vec<ThreadToAsk>, String> {
     let pr = subscript(subscript(subscript(reply, "data")?, "repository")?, "pullRequest")?;
     let Value::Array(nodes) = subscript(subscript(pr, "reviewThreads")?, "nodes")? else {
@@ -2001,13 +2006,21 @@ fn review_thread_nodes(reply: &Value, bots: &[String]) -> Result<Vec<ThreadToAsk
         };
         let mut comments = vec![];
         let mut users = vec![];
+        let Some(total) = subscript(subscript(node, "comments")?, "totalCount")?.as_u64() else {
+            return Err("comments.totalCount is not a number".to_string());
+        };
+        // Whether the comments read begin at the thread's first, so that a bot's comment among them can be told to
+        // open the thread.
+        let from_the_first = total <= comment_nodes.len() as u64;
         for comment in comment_nodes {
             let (author, user, heeded) = match subscript(comment, "author")? {
                 Value::Null => (None, None, false),
                 author => {
                     let login = text(author, "login")?.to_string();
                     let kind = text(author, "__typename")?;
-                    let heeded = kind == "Bot" && named_bot(&login, bots);
+                    let opens =
+                        from_the_first && comments.iter().all(|c: &ReviewComment| c.author.as_ref() == Some(&login));
+                    let heeded = kind == "Bot" && opens && named_bot(&login, bots);
                     (Some(login.clone()), (kind == "User").then_some(login), heeded)
                 }
             };
@@ -2035,9 +2048,13 @@ fn review_thread_nodes(reply: &Value, bots: &[String]) -> Result<Vec<ThreadToAsk
 /// Whether login, a bot account's as GitHub's GraphQL API gives it (the app's slug, such as
 /// copilot-pull-request-reviewer), is one of bots: compared without regard to ASCII case, as GitHub compares logins,
 /// and with a trailing "[bot]", which GitHub's REST API and web pages add, left off either side.
+/// Surrounding whitespace in a name of bots is ignored too.
 fn named_bot(login: &str, bots: &[String]) -> bool {
-    let bare = |l: &str| l.strip_suffix("[bot]").unwrap_or(l).to_string();
-    bots.iter().any(|bot| bare(bot).eq_ignore_ascii_case(&bare(login)))
+    let bare = |l: &str| {
+        let l = l.trim().to_ascii_lowercase();
+        l.strip_suffix("[bot]").map(str::to_string).unwrap_or(l)
+    };
+    bots.iter().any(|bot| bare(bot) == bare(login))
 }
 
 /// Whether the user login has admin, maintain or write on OWNER/REPO at gh_host, as GitHub's REST API gives their

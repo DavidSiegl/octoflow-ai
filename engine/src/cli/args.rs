@@ -770,10 +770,12 @@ fn starts_args(config: &ConfigDir) -> Vec<Arg> {
 /// The --review-bot flag of run, drain and resume.
 fn review_bot_arg() -> Arg {
     Arg::new("review-bot").long("review-bot").value_name("LOGIN").action(ArgAction::Append).help(
-        "With --answer-reviews: also answer review threads where the bot LOGIN commented, as GitHub's GraphQL API \
-         names it, the app's slug, such as copilot-pull-request-reviewer; a trailing [bot], as GitHub's pages show \
-         it, is ignored. No bot's comment counts unless named. Repeat for more bots; given, the flags replace the \
-         workflow's review_bots, or for resume the run's",
+        "For a run that answers reviews (--answer-reviews): also answer review threads the bot LOGIN opened, its \
+         opening comments counted as a writer's, though not its replies. LOGIN is as GitHub's GraphQL API names it, \
+         the app's slug, such as copilot-pull-request-reviewer; a trailing [bot], as GitHub's pages show it, is \
+         ignored. No bot's comment counts unless named. Repeat for more bots; given, the flags replace the \
+         workflow's review_bots, or for resume the run's. Saved with the run even while it does not answer \
+         reviews, for a resume --answer-reviews",
     )
 }
 

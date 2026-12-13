@@ -491,9 +491,15 @@ each user who wrote a comment, once per user per look. `authorAssociation` would
 read-only collaborators. A deleted account and a login GitHub does not know count as no writer, and so does a bot,
 which has no permission to ask, unless the run names it (`--review-bot` or the workflow's `review_bots`, saved as
 `review_bots`): a comment whose author GraphQL types as `Bot` and whose login is on that list counts as a writer's,
-unasked. GraphQL gives an app's bot by its slug alone (`copilot-pull-request-reviewer`) where REST and the web add
-`[bot]`, so a trailing `[bot]` is ignored on both sides; and since a user could register that slug as a login, only an
-author typed `Bot` matches. `judge` stays a pure function, of the snapshot and the threads, and ranks causes: a
+unasked, but only among the comments that open its thread, before any other author's. A bot's reply does not count, to
+a reader who may have prompted it, to a writer, or to the run, whose reply it would otherwise answer round after round,
+and whose question to you it would otherwise take as answered; so whoever can make a named bot speak cannot reach the
+Builder through it. A thread longer than the 100 comments read gives no bot's comment that standing, since its first is
+not among them. Naming a bot still trusts whatever it opens a thread with: a bot that comments when others ask it to,
+such as `github-actions` running a fork's `pull_request_target` workflow, extends that trust to them. GraphQL gives an
+app's bot by its slug alone (`copilot-pull-request-reviewer`, `coderabbitai`) where REST and the web add `[bot]`, so a
+trailing `[bot]` is ignored on both sides, as are case and surrounding spaces; and since a user could register that
+slug as a login, only an author typed `Bot` matches. `judge` stays a pure function, of the snapshot and the threads, and ranks causes: a
 conflict, then a failed check, then threads to answer, which an open pull request reaches with every check passed or
 pending. A run without `answer_reviews` reads no thread, and a plain conversation comment, not in a review thread, never
 counts. A read of the threads `gh` fails is logged and the look goes on without them, so a failing check or a conflict

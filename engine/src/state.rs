@@ -82,10 +82,10 @@ pub struct RunState {
     /// Only a run with watch_pr has it. Saved only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answer_reviews: bool,
-    /// The logins of the bot accounts whose review comments the watch answers as it answers a writer's, without asking
-    /// their permission (ReviewComment::heeded), as --review-bot or else the workflow's review_bots gives them; each
-    /// as given, with or without a trailing "[bot]". Kept while answer_reviews is off, for a resume that turns it on.
-    /// Empty heeds no bot. Saved only when not empty.
+    /// The logins of the bot accounts whose comments opening a review thread the watch answers as it answers a
+    /// writer's, without asking their permission (ReviewComment::heeded), as --review-bot or else the workflow's
+    /// review_bots gives them; each as given, with or without a trailing "[bot]". Kept while answer_reviews is off, for
+    /// a resume that turns it on. Empty heeds no bot. Saved only when not empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_bots: Vec<String>,
     /// Where the watch last found the pull request on its way: None before its first poll found it so, once it ended
