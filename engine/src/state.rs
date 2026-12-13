@@ -89,7 +89,8 @@ pub struct RunState {
     /// How many of the pull request's unresolved review threads hold a question the run asked that no writer has
     /// answered yet (WatchFix::questions), as the last look that read the threads found them: watch_words says the run
     /// waits on the human's answer in them in place of an open pull request's plain stage. 0 for a run that does not
-    /// answer reviews and once the pull request is merged. Saved only when not 0.
+    /// answer reviews and once a look finds the pull request merged; kept, as watch is, when the watch fails or a
+    /// resume stops it (TODO.md). Saved only when not 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub open_questions: u32,
     /// How many fix rounds the watch may take (--max-watch-fixes), review rounds among them: a failing check, a

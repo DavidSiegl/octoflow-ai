@@ -14,7 +14,7 @@ use crate::host::{Check, CheckOutcome, FailedCheck, GhError, ReviewComment, Revi
 use crate::pipeline::WATCH;
 use crate::quality::Leak;
 use crate::state::{FixCause, FixEnd, WatchFix, WatchStage};
-use crate::workflow::watch::{judge, Judged};
+use crate::workflow::watch::{judge, open_questions, Judged};
 use std::collections::{BTreeMap, BTreeSet};
 
 const URL: &str = "https://github.com/o/r/pull/7";
@@ -1556,4 +1556,32 @@ fn a_round_that_asks_in_two_threads_names_both_in_one_notice() {
     assert_eq!(asking_notices(&f), [format!("Builder asks in 2 review threads of {URL}")]);
     let log = watch_log(&f);
     assert!(log.contains(&format!("{URL}: waiting on your answer in 2 review threads")), "{log:?}");
+}
+
+#[test]
+fn a_round_dropped_after_posting_a_question_still_notifies_once() {
+    use CheckOutcome::Passed;
+    // Thread 1's reply fails to post, thread 2's question posts; then someone pushes, which drops the round.
+    let two = vec![asked(), thread("T2", &[("c2", "owner")], true)];
+    let resolved_and_asked = vec![thread("T2", &[("c2", "owner"), ("reply-1", "owner")], true)];
+    let answers = vec![Ok(open(Passed)), Ok(open_at("pushed-by-someone", Passed)), Ok(merged(0, Some(Passed)))];
+    let f = answering(answers, vec![two, resolved_and_asked]);
+    f.host.state().failing_replies = 1;
+    let report = "## Thread 1\nAnswer: declined\n\nNo.\n\n## Thread 2\nAnswer: question\n\nWhich one?\n";
+    f.play("build", vec![review_turn(&f, 1, report, false)]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    assert_eq!(f.saved()["watch_fixes"][0]["ended"], "dropped");
+    assert_eq!(asking_notices(&f), [format!("Builder asks in 1 review thread of {URL}")]);
+}
+
+#[test]
+fn a_thread_with_a_writers_comment_left_to_answer_is_not_counted_as_waiting_on_the_human() {
+    // The round read T1 at c1; the owner wrote c2 while the Builder worked; its question, reply-1, came after c2.
+    let mut fix = review_round(PUBLISHED, FixEnd::Answered);
+    fix.replies = BTreeMap::from([("T1".into(), "reply-1".into())]);
+    fix.asked = BTreeMap::from([("T1".into(), "c1".into())]);
+    fix.questions = BTreeSet::from(["T1".to_string()]);
+    let late = thread("T1", &[("c1", "owner"), ("c2", "owner"), ("reply-1", "owner")], true);
+    assert_eq!(open_questions(&[late], std::slice::from_ref(&fix)), 0);
+    assert_eq!(open_questions(&[answered()], &[fix]), 1);
 }

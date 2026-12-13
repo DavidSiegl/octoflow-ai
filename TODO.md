@@ -42,6 +42,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A watch that stopped still words its last stage.** Review 519 (F5): `RunState::watch_words`
+  (`engine/src/state.rs`) reads only `watch` and `open_questions`, which a failed or interrupted watch keeps, and
+  `resume --no-watch-pr` leaves as they were, so `show` says "waiting on your answer in 2 review threads" (or "checks
+  pending") for a run nothing watches any more. Older than the question words, which make it more misleading. What
+  would close it: `watch_words` returning None, or a stopped stage's words, once the run is not in phase watch or not
+  running, `show` and the run record deciding which.
 - **A review round's replies are posted without a secret scan.** Review 514 (S2): "A Builder that puts a secret in its
   reply — through S1's injection, or unprompted, quoting an env value, a token from a config file or a log it read while
   re-running the verification — has it posted as a public comment on the pull request with the human's own gh account;

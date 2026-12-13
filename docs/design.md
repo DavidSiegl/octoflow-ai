@@ -521,8 +521,8 @@ deleted or locked since, the round ends with those replies unposted, so a post G
 watch; their threads still wait, for a later round. A round that changed nothing, as every thread was declined or
 asked about, ends `answered`, not as a failure, and does not count as having answered its head's checks or conflict.
 
-A round that answered one or more threads `question` notifies you once its replies are posted, `Builder asks in 2
-review threads of <pull request URL>` ([When the orchestrator needs you](#when-the-orchestrator-needs-you)), and the
+A round that posted a `question` reply in one or more threads notifies you once it ends, however it ends, `Builder
+asks in 2 review threads of <pull request URL>` ([When the orchestrator needs you](#when-the-orchestrator-needs-you)), and the
 round records those threads (`questions` in `state.json`). A question stands while it is the newest of the run's
 replies in an unresolved thread and no writer has commented after it; a comment by anyone else does not answer it.
 While one stands, `list`, `show` and the app say "waiting on your answer in 2 review threads" in place of the open
@@ -628,7 +628,7 @@ orchestrator polls for the file, and sends a herdr notification when a role:
 - reports that it **waits** on something outside the run, once at the start of each wait: "Builder is waiting on
   <what>";
 - answers one or more **review threads with a question** in a review round of the watch (`--answer-reviews`), once
-  the round's replies are posted: `Builder asks in 2 review threads of <pull request URL>`
+  the round ends: `Builder asks in 2 review threads of <pull request URL>`
   ([Watching the pull request](#watching-the-pull-request)).
 
 Notifications appear in the herdr where the orchestrator runs. Answer in the named pane, and the run continues.

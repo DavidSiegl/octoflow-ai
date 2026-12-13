@@ -68,8 +68,8 @@ impl<'a> Workflow<'a> {
     /// the one a review round pushed (WatchFix::pushed), and otherwise dropped (end_fix_round), as what it answered
     /// has moved on. Then judge decides: each stage it passes is saved as RunState::watch and logged, and a fix it
     /// asks for is recorded in RunState::watch_fixes and taken (fix_round). Threads read count the questions the run
-    /// asked that still stand (RunState::open_questions), and a stage whose words (RunState::watch_words) that count
-    /// changes is saved and logged again. A look gh fails is logged and taken again
+    /// asked that still stand (RunState::open_questions), and a change of that count that changes the stage's words
+    /// (RunState::watch_words) is saved and logged too. A look gh fails is logged and taken again
     /// at the next poll; review threads gh fails to read are logged and the look judged without them, but an
     /// unfinished review round whose threads file (watch-fix-<k>-threads.md) is not written yet waits for a look that
     /// reads them.
@@ -141,10 +141,14 @@ impl<'a> Workflow<'a> {
             }
             Judged::Failed(why) => return Err(Stopped::Failed(OrchestratorError(why))),
             Judged::Wait(stage) => {
+                let moved = self.state.watch != Some(stage);
                 self.state.watch = Some(stage);
-                if let Some(words) = self.state.watch_words().filter(|words| Some(words) != words_before.as_ref()) {
+                let words = self.state.watch_words();
+                if moved || words != words_before {
                     self.save()?;
-                    self.human.log(&format!("{url}: {words}"));
+                }
+                if words != words_before {
+                    self.human.log(&format!("{url}: {}", words.unwrap_or_default()));
                 }
             }
             Judged::Fix { head, cause } => {
@@ -391,8 +395,7 @@ impl<'a> Workflow<'a> {
     /// Post the replies of review round k, the last of RunState::watch_fixes, which pushed already, to the pull request
     /// at url: each thread's answer from its report (review_turn), worded by reply_body, posted to each thread with no
     /// reply recorded in WatchFix::replies yet, which records each as gh posts it, and a question among them in
-    /// WatchFix::questions. Then, once per round, the human is notified of the threads it asked in, if any ("Builder
-    /// asks in 2 review threads of <url>"), and the round ends: FixEnd::Pushed with the commit it pushed, or
+    /// WatchFix::questions. Then the round ends (end_fix_round): FixEnd::Pushed with the commit it pushed, or
     /// FixEnd::Answered when it pushed nothing. A reply gh fails to post is logged, the others still tried, and leaves
     /// the round under way, for the next look to post the rest; a look that fails to post one counts toward
     /// MAX_REPLY_TRIES (WatchFix::reply_failures), at which the round ends with them unposted, so a post GitHub always
@@ -454,11 +457,6 @@ impl<'a> Workflow<'a> {
                 threads_words(&unposted)
             ));
         }
-        let asked = self.state.watch_fixes[k - 1].questions.len();
-        if asked > 0 {
-            let label = self.label(&self.fix_role()?);
-            self.human.notify(&format!("{label} asks in {} of {url}", review_threads_words(asked)), &self.state.task);
-        }
         // "3 review threads", or "1 of 3 review threads" where replies were given up.
         let threads = match unposted.len() {
             0 => fix.cause.words(),
@@ -486,7 +484,9 @@ impl<'a> Workflow<'a> {
     /// later round's open_fix_tree meets it. A round dropped whose worktree is gone moves the run's branch back to the
     /// head it answered, so a commit it made and never pushed does not leave the branch diverged from origin's; a move
     /// git refuses is logged; a review round that pushed already leaves it, as origin has its commit. The round still
-    /// counts toward max_watch_fixes. Errors: saving fails.
+    /// counts toward max_watch_fixes. A review round that posted questions (WatchFix::questions) notifies the human of
+    /// them, "Builder asks in 2 review threads of <url>", however it ends, once its end is saved. Errors: saving fails;
+    /// the workflow has no editing step to name (fix_step).
     fn end_fix_round(&mut self, end: FixEnd, said: &str) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
         let dropped = end == FixEnd::Dropped && self.state.watch_fixes[k - 1].pushed.is_none();
@@ -495,6 +495,13 @@ impl<'a> Workflow<'a> {
         self.state.watch = None;
         self.save()?;
         self.human.log(said);
+        // After the save, so that a resume, finding the round ended, never sends it again.
+        let asked = self.state.watch_fixes[k - 1].questions.len();
+        if asked > 0 {
+            let url = self.state.pr_url.clone().unwrap_or_default();
+            let label = self.label(&self.fix_role()?);
+            self.human.notify(&format!("{label} asks in {} of {url}", review_threads_words(asked)), &self.state.task);
+        }
         self.agents.close(&self.state, self.human);
         let s = &self.state;
         let mut tree_gone = true;
@@ -834,10 +841,11 @@ fn unfixed(url: &str, base: &str, cause: &FixCause, checks: &[Check], threads: &
 }
 
 /// How many of threads, a pull request's unresolved review threads, hold a question the run asked that the human has
-/// not answered: the newest of the replies fixes posted in the thread is a question (WatchFix::questions), and no
-/// writer's comment follows it. A comment by anyone else does not answer it, as it does not make the thread one to
-/// answer either (to_answer).
-fn open_questions(threads: &[ReviewThread], fixes: &[WatchFix]) -> usize {
+/// not answered: the newest of the replies fixes posted in the thread is a question (WatchFix::questions), no writer's
+/// comment follows it, and the thread is not one to answer (to_answer), as it is when a writer commented while the
+/// round that asked worked. A comment by anyone else does not answer it, as it does not make the thread one to answer
+/// either.
+pub(super) fn open_questions(threads: &[ReviewThread], fixes: &[WatchFix]) -> usize {
     // Each reply the run posted -> whether it asks a question.
     let replies: BTreeMap<&str, bool> = fixes
         .iter()
@@ -848,7 +856,8 @@ fn open_questions(threads: &[ReviewThread], fixes: &[WatchFix]) -> usize {
         let Some(last) = comments.iter().rposition(|c| replies.contains_key(c.id.as_str())) else { return false };
         replies[comments[last].id.as_str()] && !comments[last + 1..].iter().any(|c| c.by_writer)
     };
-    threads.iter().filter(asks).count()
+    let waiting: BTreeSet<&str> = to_answer(threads, fixes).iter().map(|t| t.id.as_str()).collect();
+    threads.iter().filter(|t| !waiting.contains(t.id.as_str())).filter(asks).count()
 }
 
 /// The review threads among threads that wait for the run's answer: those with a writer's comment
