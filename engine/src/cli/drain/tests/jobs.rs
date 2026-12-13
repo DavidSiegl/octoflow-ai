@@ -126,6 +126,24 @@ fn a_ctrl_c_interrupts_every_run_and_drain_waits_for_each_to_save() {
 }
 
 #[test]
+fn a_ctrl_c_that_interrupts_one_run_above_one_job_names_it() {
+    let d = Rc::new(Drain::new());
+    d.spec("a", &ready("First"));
+    d.spec("b", &ready("Second"));
+    // a has finished by the time the Ctrl-C comes, so b is the only run it interrupts.
+    let dd = Rc::clone(&d);
+    let second = after(move || dd.cli.f.interrupt.raise(), raising(Stopped::Interrupted));
+    let r = d.drain(vec![approved(PR_A, &[]), second], &["--worktree", "-j", "2"]);
+    assert_eq!(r.status, EXIT_INTERRUPTED, "{}", r.err);
+    assert_eq!(d.header("a"), (some(SPEC_IN_REVIEW), Some(d.run_id(0)), some(PR_A)));
+    let run_id = d.run_id(1);
+    assert_eq!(d.header("b"), (some(SPEC_READY), Some(run_id.clone()), None));
+    // The one run to resume is named, with its command, as at one job.
+    let key = run_id.rsplit('-').next().unwrap();
+    assert!(r.err.ends_with(&format!("resume with: octoflow resume {key} --cwd /proj\n")), "{}", r.err);
+}
+
+#[test]
 fn above_one_job_each_line_a_run_prints_carries_its_slug() {
     let d = Drain::new();
     d.spec("a", &ready("First"));
