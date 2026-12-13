@@ -272,11 +272,8 @@ pub struct ReviewThread {
     pub line: Option<u64>,
     /// The diff hunk GitHub shows above it, as its first comment listed gives it.
     pub diff_hunk: String,
-    /// Its comments, oldest first, at most the last REVIEW_COMMENTS of them; never empty.
+    /// Its comments, oldest first, at most the last 100 of them (REVIEW_THREADS_QUERY); never empty.
     pub comments: Vec<ReviewComment>,
-    /// Whether the newest of comments is by a user GitHub gives admin, maintain or write on the repository. A bot, a
-    /// deleted account and any author that is not a user are not.
-    pub newest_by_writer: bool,
 }
 
 /// One comment of a ReviewThread.
@@ -288,6 +285,9 @@ pub struct ReviewComment {
     pub author: Option<String>,
     /// Its text, as Markdown.
     pub body: String,
+    /// Whether its author is a user GitHub gives admin, maintain or write on the repository. A bot, a deleted account
+    /// and any author that is not a user are not.
+    pub by_writer: bool,
 }
 
 /// Where a check stands. A check run that completed as SUCCESS, NEUTRAL or SKIPPED, and a status of SUCCESS, passed;
@@ -1215,12 +1215,12 @@ pub trait Host {
         Ok(failed)
     }
 
-    /// The unresolved review threads of the pull request at url, in the order GitHub lists them, each with whether its
-    /// newest comment's author may write to the repository (ReviewThread::newest_by_writer): one gh api graphql query,
-    /// REVIEW_THREADS_QUERY, then per user who wrote a thread's newest comment one REST ask of their permission
+    /// The unresolved review threads of the pull request at url, in the order GitHub lists them, each comment with
+    /// whether its author may write to the repository (ReviewComment::by_writer): one gh api graphql query,
+    /// REVIEW_THREADS_QUERY, then per user who wrote a comment one REST ask of their permission
     /// (https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user), asked once
-    /// per user per call; a user GitHub does not know (HTTP 404) does not write. Threads past the first
-    /// REVIEW_THREADS GitHub lists are not read, nor comments before a thread's last REVIEW_COMMENTS.
+    /// per user per call; a user GitHub does not know (HTTP 404) does not write. Only the pull request's last 100
+    /// threads are read, and the last 100 comments of each.
     /// Errors: GhError::Unusable when gh is missing or logged out, or for a url that is not
     /// https://HOST/OWNER/REPO/pull/N; GhError::Failed when it fails otherwise, or prints what is not that.
     fn review_threads(&self, cwd: &str, url: &str) -> Result<Vec<ReviewThread>, GhError> {
@@ -1253,19 +1253,19 @@ pub trait Host {
             .map_err(|why| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim()))))?;
         let mut writers: HashMap<String, bool> = HashMap::new();
         let mut read = vec![];
-        for (thread, newest_user) in threads {
-            let newest_by_writer = match newest_user {
-                None => false,
-                Some(login) => match writers.get(&login) {
+        for (mut thread, users) in threads {
+            for (comment, user) in thread.comments.iter_mut().zip(users) {
+                let Some(login) = user else { continue };
+                comment.by_writer = match writers.get(&login) {
                     Some(&writes) => writes,
                     None => {
                         let writes = user_writes(self, cwd, gh_host, owner, repo, &login)?;
                         writers.insert(login, writes);
                         writes
                     }
-                },
-            };
-            read.push(ReviewThread { newest_by_writer, ..thread });
+                };
+            }
+            read.push(thread);
         }
         Ok(read)
     }
@@ -1958,26 +1958,21 @@ fn not_a_pr_url(url: &str, what: &str) -> GhError {
     )))
 }
 
-/// How many review threads REVIEW_THREADS_QUERY reads: the first GitHub lists.
-pub const REVIEW_THREADS: usize = 100;
-/// How many comments of each review thread REVIEW_THREADS_QUERY reads: the last.
-pub const REVIEW_COMMENTS: usize = 100;
-
 /// The GraphQL query Host::review_threads sends: the review threads of pull request $number of $owner/$repo, and of
-/// each the comments ReviewThread keeps. REVIEW_THREADS and REVIEW_COMMENTS are its limits, as GitHub pages the
-/// rest.
+/// each the comments ReviewThread keeps. The last 100 threads only, the newest, and the last 100 comments of each, as
+/// GitHub pages the rest; a pull request with more is judged by those.
 const REVIEW_THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!) { \
-     repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes { \
+     repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(last: 100) { nodes { \
      id isResolved path line comments(last: 100) { nodes { id author { __typename login } body diffHunk } } } } } } }";
 
 /// The GraphQL mutation Host::reply_to_thread sends: body posted in review thread $thread, the reply's id asked back.
 const REPLY_MUTATION: &str = "mutation($thread: ID!, $body: String!) { \
      addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { id } } }";
 
-/// The unresolved threads in reply, REVIEW_THREADS_QUERY's, each with the login of its newest comment's author when
-/// that is a user; their newest_by_writer false, for review_threads to ask. A thread with no comment is left out.
-/// Errors: reply is not the query's, saying why.
-fn review_thread_nodes(reply: &Value) -> Result<Vec<(ReviewThread, Option<String>)>, String> {
+/// The unresolved threads in reply, REVIEW_THREADS_QUERY's, each with, by comment, its author's login when that is a
+/// user; every comment's by_writer false, for review_threads to ask. A thread with no comment is left out. Errors:
+/// reply is not the query's, saying why.
+fn review_thread_nodes(reply: &Value) -> Result<Vec<(ReviewThread, Vec<Option<String>>)>, String> {
     let pr = subscript(subscript(subscript(reply, "data")?, "repository")?, "pullRequest")?;
     let Value::Array(nodes) = subscript(subscript(pr, "reviewThreads")?, "nodes")? else {
         return Err("reviewThreads.nodes is not an array".to_string());
@@ -1998,7 +1993,7 @@ fn review_thread_nodes(reply: &Value) -> Result<Vec<(ReviewThread, Option<String
             return Err("comments.nodes is not an array".to_string());
         };
         let mut comments = vec![];
-        let mut newest_user = None;
+        let mut users = vec![];
         for comment in comment_nodes {
             let (author, user) = match subscript(comment, "author")? {
                 Value::Null => (None, None),
@@ -2008,11 +2003,12 @@ fn review_thread_nodes(reply: &Value) -> Result<Vec<(ReviewThread, Option<String
                     (Some(login.clone()), user.then_some(login))
                 }
             };
-            newest_user = user;
+            users.push(user);
             comments.push(ReviewComment {
                 id: text(comment, "id")?.to_string(),
                 author,
                 body: text(comment, "body")?.to_string(),
+                by_writer: false,
             });
         }
         let Some(first) = comment_nodes.first() else { continue };
@@ -2022,9 +2018,8 @@ fn review_thread_nodes(reply: &Value) -> Result<Vec<(ReviewThread, Option<String
             line,
             diff_hunk: text(first, "diffHunk")?.to_string(),
             comments,
-            newest_by_writer: false,
         };
-        threads.push((thread, newest_user));
+        threads.push((thread, users));
     }
     Ok(threads)
 }
@@ -2041,8 +2036,9 @@ fn user_writes<H: Host + ?Sized>(
     repo: &str,
     login: &str,
 ) -> Result<bool, GhError> {
-    // A login is letters, digits and single hyphens; anything else would change the path asked.
-    if login.is_empty() || !login.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+    // A login is letters, digits, hyphens and, for an Enterprise Managed User (handle_shortcode), underscores; anything
+    // else could change the path asked.
+    if login.is_empty() || !login.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return Ok(false);
     }
     let path = format!("repos/{owner}/{repo}/collaborators/{login}/permission");

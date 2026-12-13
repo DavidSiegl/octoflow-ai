@@ -19,7 +19,7 @@ use crate::paths::file_name;
 use crate::pipeline::WATCH;
 use crate::prompts::Prompt;
 use crate::quality::QUALITY_OK;
-use crate::state::{FixCause, FixEnd, WatchFix, WatchStage};
+use crate::state::{FixCause, FixEnd, WatchFix, WatchStage, MAX_REPLY_TRIES};
 
 /// Seconds between two looks at the pull request.
 pub(super) const POLL_SECONDS: u64 = 60;
@@ -68,22 +68,14 @@ impl<'a> Workflow<'a> {
     /// the one a review round pushed (WatchFix::pushed), and otherwise dropped (end_fix_round), as what it answered
     /// has moved on. Then judge decides: each stage it passes is saved as RunState::watch and logged, and a fix it
     /// asks for is recorded in RunState::watch_fixes and taken (fix_round). A look gh fails is logged and taken again
-    /// at the next poll.
+    /// at the next poll; review threads gh fails to read are logged and the look judged without them, but a review
+    /// round not yet past its turn waits for a look that reads them.
     ///
     /// Errors: the run fails as judge says, or gh cannot be used (GhError::Unusable: gh missing or logged out, a URL
     /// gh cannot be asked about); fix_round's and end_fix_round's; saving fails.
     fn look(&mut self, url: &str, base: &str) -> Outcome<bool> {
-        let read = self.host.watched_pr(&self.state.cwd, url).and_then(|pr| {
-            let threads = match &pr {
-                WatchedPr::Open { .. } if self.state.answer_reviews => {
-                    self.host.review_threads(&self.state.cwd, url)?
-                }
-                _ => vec![],
-            };
-            Ok((pr, threads))
-        });
-        let (pr, threads) = match read {
-            Ok(read) => read,
+        let pr = match self.host.watched_pr(&self.state.cwd, url) {
+            Ok(pr) => pr,
             Err(GhError::Unusable(e)) => {
                 return Err(Stopped::Failed(OrchestratorError(format!("cannot watch {url}: {e}"))));
             }
@@ -92,10 +84,34 @@ impl<'a> Workflow<'a> {
                 return Ok(false);
             }
         };
+        // None when gh failed to read them: the look goes on without threads, so that a check or a conflict is still
+        // answered while they cannot be read.
+        let threads = match &pr {
+            WatchedPr::Open { .. } if self.state.answer_reviews => match self.host.review_threads(&self.state.cwd, url)
+            {
+                Ok(threads) => Some(threads),
+                Err(GhError::Unusable(e)) => {
+                    return Err(Stopped::Failed(OrchestratorError(format!("cannot watch {url}: {e}"))));
+                }
+                Err(GhError::Failed(e)) => {
+                    self.human.log(&format!(
+                        "could not read the review threads of {url}, looking again in {POLL_SECONDS} s: {e}"
+                    ));
+                    None
+                }
+            },
+            _ => Some(vec![]),
+        };
         if let Some(fix) = self.state.watch_fixes.last().filter(|fix| fix.ended.is_none()).cloned() {
             let answers = |head: &String| *head == fix.head || fix.pushed.as_ref() == Some(head);
             if matches!(&pr, WatchedPr::Open { head, .. } if answers(head)) {
-                self.fix_round(url, &threads)?;
+                // A review round not yet past its turn needs the threads; it waits for a look that reads them.
+                let needs_threads = matches!(fix.cause, FixCause::Review(_)) && fix.pushed.is_none();
+                match (threads.as_deref(), needs_threads) {
+                    (Some(threads), _) => self.fix_round(url, threads)?,
+                    (None, false) => self.fix_round(url, &[])?,
+                    (None, true) => {}
+                }
                 return Ok(false);
             }
             let k = self.state.watch_fixes.len();
@@ -103,6 +119,7 @@ impl<'a> Workflow<'a> {
             self.end_fix_round(FixEnd::Dropped, &said)?;
         }
         let s = &self.state;
+        let threads = threads.unwrap_or_default();
         match judge(&pr, &threads, url, base, self.clocks.wall() as i64, &s.watch_fixes, s.max_watch_fixes) {
             Judged::Done => {
                 self.state.watch = None;
@@ -125,6 +142,8 @@ impl<'a> Workflow<'a> {
                     ended: None,
                     pushed: None,
                     replies: BTreeMap::new(),
+                    asked: BTreeMap::new(),
+                    reply_failures: 0,
                     unknown: Object::new(),
                 };
                 self.state.watch_fixes.push(fix);
@@ -168,6 +187,10 @@ impl<'a> Workflow<'a> {
         let fix = self.state.watch_fixes[k - 1].clone();
         if fix.pushed.is_some() {
             return self.post_replies(url);
+        }
+        if matches!(fix.cause, FixCause::Review(_)) && !self.state.answer_reviews {
+            let said = format!("gave up fix round {k}: the run no longer answers review threads (--no-answer-reviews)");
+            return self.end_fix_round(FixEnd::Dropped, &said);
         }
         // As check_start would for a run with work ahead, which it does not take for a watch.
         self.host.check_gitleaks(Scanned::Unpublished)?;
@@ -301,6 +324,9 @@ impl<'a> Workflow<'a> {
                 ids.iter().map(|id| threads.iter().find(|thread| thread.id == *id)).collect();
             let Some(asked) = asked else { return Ok(None) };
             self.host.write(&threads_path, &threads_file(head, &asked), false)?;
+            let newest = asked.iter().filter_map(|t| Some((t.id.clone(), t.comments.last()?.id.clone()))).collect();
+            self.state.watch_fixes[k - 1].asked = newest;
+            self.save()?;
         }
         let values = [("threads_path", threads_path.as_str()), ("report_path", report_path)];
         Ok(Some(self.prompts.fill(Prompt::ReviewFixPrompt, &values)?))
@@ -350,9 +376,11 @@ impl<'a> Workflow<'a> {
     /// Post the replies of review round k, the last of RunState::watch_fixes, which pushed already, to the pull request
     /// at url: each thread's answer from its report (review_turn), worded by reply_body, posted to each thread with no
     /// reply recorded in WatchFix::replies yet, which records each as gh posts it. Then the round ends: FixEnd::Pushed
-    /// with the commit it pushed, or FixEnd::Answered when it pushed nothing. A reply gh fails to post is logged and
-    /// leaves the round under way, for the next look to post the rest. Errors: gh cannot be used (GhError::Unusable);
-    /// the round's report is gone; saving fails.
+    /// with the commit it pushed, or FixEnd::Answered when it pushed nothing. A reply gh fails to post is logged, the
+    /// others still tried, and leaves the round under way, for the next look to post the rest; a look that fails to
+    /// post one counts toward MAX_REPLY_TRIES (WatchFix::reply_failures), at which the round ends with them unposted,
+    /// so a post GitHub always refuses does not hold the watch. Errors: gh cannot be used (GhError::Unusable); the
+    /// round's report is gone; saving fails.
     fn post_replies(&mut self, url: &str) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
         let fix = self.state.watch_fixes[k - 1].clone();
@@ -367,6 +395,7 @@ impl<'a> Workflow<'a> {
         };
         // Its retry is over by now (review_turn), so a thread still without an answer gets the fallback.
         let answered = answers(&report, ids.len()).into_iter().map(|a| a.unwrap_or_else(Answer::fallback));
+        let mut unposted = vec![];
         for ((id, answer), i) in ids.iter().zip(answered).zip(1..) {
             if fix.replies.contains_key(id) {
                 continue;
@@ -383,13 +412,26 @@ impl<'a> Workflow<'a> {
                     ))));
                 }
                 Err(GhError::Failed(e)) => {
-                    self.human.log(&format!(
-                        "could not answer review thread {i} of fix round {k} on {url}, trying again in \
-                         {POLL_SECONDS} s: {e}"
-                    ));
-                    return Ok(());
+                    self.human.log(&format!("could not answer review thread {i} of fix round {k} on {url}: {e}"));
+                    unposted.push(i);
                 }
             }
+        }
+        if !unposted.is_empty() {
+            self.state.watch_fixes[k - 1].reply_failures += 1;
+            self.save()?;
+            let tries = self.state.watch_fixes[k - 1].reply_failures;
+            if tries < MAX_REPLY_TRIES {
+                self.human.log(&format!(
+                    "fix round {k}: trying the replies to {} again in {POLL_SECONDS} s",
+                    threads_words(&unposted)
+                ));
+                return Ok(());
+            }
+            self.human.log(&format!(
+                "fix round {k}: gave up the replies to {} after {tries} looks failed to post them",
+                threads_words(&unposted)
+            ));
         }
         let threads = fix.cause.words();
         if pushed == fix.head {
@@ -752,7 +794,8 @@ fn unfixed(url: &str, base: &str, cause: &FixCause, checks: &[Check], threads: &
         FixCause::Review(_) => {
             let named: Vec<String> = threads.iter().map(|thread| place(thread)).collect();
             format!(
-                "pull request {url} has {} to answer, on {}; answer them there, then resume the run",
+                "pull request {url} has {} to answer, on {}; resolve them there, or resume the run with a higher \
+                 --max-watch-fixes, or with --no-answer-reviews",
                 cause.words(),
                 named.join(", ")
             )
@@ -760,16 +803,38 @@ fn unfixed(url: &str, base: &str, cause: &FixCause, checks: &[Check], threads: &
     }
 }
 
-/// The review threads among threads that wait for the run's answer: those whose newest comment is by a writer
-/// (ReviewThread::newest_by_writer) and is not a reply one of fixes posted (WatchFix::replies). The comments come
-/// oldest first, so a writer's comment after the run's reply is the newest, and the thread waits again.
+/// The review threads among threads that wait for the run's answer: those with a writer's comment
+/// (ReviewComment::by_writer) that no reply one of fixes posted answers. A reply (WatchFix::replies) answers the
+/// comments of its thread up to the newest one its round gave the Builder (WatchFix::asked), or, where that comment is
+/// not among those read, every comment before it; so a writer's comment after the reply, or one written while the
+/// round worked, still waits. The comments come oldest first.
 fn to_answer<'t>(threads: &'t [ReviewThread], fixes: &[WatchFix]) -> Vec<&'t ReviewThread> {
-    let replies: BTreeSet<&str> = fixes.iter().flat_map(|fix| fix.replies.values()).map(String::as_str).collect();
-    threads
+    // Each reply the run posted -> the comment its round read last in that thread, where recorded.
+    let answered: BTreeMap<&str, Option<&str>> = fixes
         .iter()
-        .filter(|thread| thread.newest_by_writer)
-        .filter(|thread| thread.comments.last().is_some_and(|newest| !replies.contains(newest.id.as_str())))
-        .collect()
+        .flat_map(|fix| {
+            fix.replies.iter().map(|(thread, reply)| (reply.as_str(), fix.asked.get(thread).map(String::as_str)))
+        })
+        .collect();
+    threads.iter().filter(|thread| waits(thread, &answered)).collect()
+}
+
+/// Whether thread has a writer's comment that no reply in answered (to_answer's) answers.
+fn waits(thread: &ReviewThread, answered: &BTreeMap<&str, Option<&str>>) -> bool {
+    let comments = &thread.comments;
+    // Indices of the writers' comments no reply has answered yet.
+    let mut waiting: Vec<usize> = vec![];
+    for (i, comment) in comments.iter().enumerate() {
+        match answered.get(comment.id.as_str()) {
+            Some(read) => {
+                let upto = read.and_then(|read| comments.iter().position(|c| c.id == read)).unwrap_or(i);
+                waiting.retain(|&w| w > upto);
+            }
+            None if comment.by_writer => waiting.push(i),
+            None => {}
+        }
+    }
+    !waiting.is_empty()
 }
 
 /// Where thread comments: "src/a.rs:12", or "src/a.rs (outdated)" once its line is gone.
@@ -781,17 +846,24 @@ fn place(thread: &ReviewThread) -> String {
 }
 
 /// The text of watch-fix-<k>-threads.md, what a review round's Builder reads of the threads to answer on head: each,
-/// numbered from 1 in the order given, with where it comments, its diff hunk and its comments, oldest first, each
-/// quoted, so that no comment's text reads as the file's own structure.
+/// numbered from 1 in the order given, with where it comments, its diff hunk, fenced longer than any run of backticks
+/// it holds, and its comments, oldest first, each quoted, so that no comment's text reads as the file's own structure.
+/// Only writers' comments are given: a comment by anyone else, who could not have started the round, is named and its
+/// text left out, so that it cannot instruct the Builder.
 fn threads_file(head: &str, threads: &[&ReviewThread]) -> String {
     let mut text = format!("# Review threads to answer on {head}\n");
     for (thread, n) in threads.iter().zip(1..) {
         text.push_str(&format!("\n## Thread {n}\n\nOn {}.\n", place(thread)));
         if !thread.diff_hunk.is_empty() {
-            text.push_str(&format!("\n````diff\n{}\n````\n", thread.diff_hunk.trim_end()));
+            let fence = "`".repeat(longest_run(&thread.diff_hunk, '`').max(2) + 1);
+            text.push_str(&format!("\n{fence}diff\n{}\n{fence}\n", thread.diff_hunk.trim_end()));
         }
         for comment in &thread.comments {
             let author = comment.author.as_deref().unwrap_or("a deleted account");
+            if !comment.by_writer {
+                text.push_str(&format!("\n{author}, who cannot write to the repository, commented; left out.\n"));
+                continue;
+            }
             text.push_str(&format!("\n{author} wrote:\n\n"));
             for line in comment.body.trim_end().lines() {
                 text.push_str(&format!("> {line}\n").replace("> \n", ">\n"));
@@ -799,6 +871,11 @@ fn threads_file(head: &str, threads: &[&ReviewThread]) -> String {
         }
     }
     text
+}
+
+/// The length of the longest run of c in text; 0 for none.
+fn longest_run(text: &str, c: char) -> usize {
+    text.split(|ch| ch != c).map(str::len).max().unwrap_or(0)
 }
 
 /// How a review round's Builder answered a thread, the word its report gives.
@@ -841,12 +918,26 @@ impl Answer {
 /// The answers report, a review round's watch-fix-<k>.md, gives threads 1 to n, in order: thread i's from the first
 /// section headed `## Thread i` whose first line that is not blank is `Answer: fixed`, `Answer: declined` or
 /// `Answer: question` (the word in any case) and that has text after it, the reply; None for a thread with no such
-/// section. A section runs to the next level-2 heading.
+/// section. A section runs to the next level-2 heading outside a fenced block (``` or ~~~), so a reply may quote one.
 pub(super) fn answers(report: &str, n: usize) -> Vec<Option<Answer>> {
     let mut found: Vec<Option<Answer>> = vec![None; n];
     let mut sections: Vec<(Option<usize>, Vec<&str>)> = vec![];
+    // The open fence's character and length, while inside a fenced block.
+    let mut fence: Option<(char, usize)> = None;
     for line in report.lines() {
-        if let Some(heading) = line.strip_prefix("## ") {
+        let opened = line.trim_start().chars().next().filter(|c| *c == '`' || *c == '~').map(|c| {
+            let run = line.trim_start().chars().take_while(|ch| *ch == c).count();
+            (c, run)
+        });
+        match (fence, opened) {
+            (None, Some((c, run))) if run >= 3 => fence = Some((c, run)),
+            (Some((c, run)), Some((d, len))) if c == d && len >= run && line.trim().chars().all(|ch| ch == c) => {
+                fence = None
+            }
+            _ => {}
+        }
+        let heading = if fence.is_none() && opened.is_none() { line.strip_prefix("## ") } else { None };
+        if let Some(heading) = heading {
             let number = heading.trim().strip_prefix("Thread ").and_then(|i| i.trim().parse::<usize>().ok());
             sections.push((number, vec![]));
         } else if let Some((_, lines)) = sections.last_mut() {

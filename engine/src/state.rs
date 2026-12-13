@@ -252,10 +252,19 @@ pub struct WatchFix {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pushed: Option<String>,
     /// For a review round, the reply it posted to each thread: the thread's GraphQL node id -> the reply comment's,
-    /// each entered as soon as gh says it was posted, so that no reply is posted twice. A thread whose newest comment
-    /// is one of these is answered. Saved only when not empty.
+    /// each entered as soon as gh says it was posted, so that no reply is posted twice. A reply answers the comments
+    /// of its thread up to the one asked names. Saved only when not empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub replies: BTreeMap<String, String>,
+    /// For a review round, the newest comment of each thread its threads file gave the Builder: the thread's GraphQL
+    /// node id -> that comment's, entered when the file is written. A writer's comment after it and before the round's
+    /// reply was not seen, so the thread waits for an answer again. Saved only when not empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub asked: BTreeMap<String, String>,
+    /// For a review round, how many times gh failed to post one of its replies; at MAX_REPLY_TRIES the round ends with
+    /// the rest unposted. Saved only when not 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reply_failures: u32,
     /// The fields of the record this engine does not know, as read, written after its own.
     #[serde(flatten)]
     pub unknown: Object,
@@ -306,6 +315,15 @@ impl FixCause {
         }
     }
 }
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// How many times gh may fail to post a review round's replies, one look apart, before the round ends with them
+/// unposted (WatchFix::reply_failures): a post GitHub refuses every time, to a thread deleted or locked since, would
+/// otherwise hold the watch in the round for as long as the pull request is open.
+pub const MAX_REPLY_TRIES: u32 = 10;
 
 fn default_max_watch_fixes() -> u32 {
     DEFAULT_MAX_WATCH_FIXES

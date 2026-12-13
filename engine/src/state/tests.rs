@@ -227,6 +227,8 @@ fn answering_reviews_and_a_review_rounds_fields_are_saved_only_when_set() {
         ended: Some(FixEnd::ChangedNothing),
         pushed: None,
         replies: BTreeMap::new(),
+        asked: BTreeMap::new(),
+        reply_failures: 0,
         unknown: Object::new(),
     };
     state.watch_fixes = vec![fix.clone()];
@@ -269,6 +271,8 @@ fn a_review_round_is_worded_by_its_threads() {
         ended: None,
         pushed: None,
         replies: BTreeMap::new(),
+        asked: BTreeMap::new(),
+        reply_failures: 0,
         unknown: Object::new(),
     };
     state.watch_fixes = vec![fix(&["a", "b", "c"])];
@@ -289,6 +293,8 @@ fn a_fix_round_is_worded_with_its_cause_and_number_past_a_lowered_limit_too() {
         ended: None,
         pushed: None,
         replies: BTreeMap::new(),
+        asked: BTreeMap::new(),
+        reply_failures: 0,
         unknown: Object::new(),
     };
     state.watch_fixes = vec![fix(FixCause::Conflict(vec![])), fix(FixCause::Checks(vec!["build".into()]))];

@@ -42,12 +42,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
-- **A review round's replies are posted without a secret scan.** A review round (`--answer-reviews`,
-  `engine/src/workflow/watch.rs`, `post_replies`) posts the Builder's reply text to the pull request as written; its
-  commits are scanned with gitleaks before the push, its replies are not, and `REVIEW_FIX_PROMPT` only tells the Builder
-  not to reveal what is outside the repository. Found while building watch-pr-review-comments/01. What would close it:
-  a `Host` scan of a text with the run's gitleaks rules (`gitleaks stdin`), a reply with a finding left unposted and the
-  round stopped for the human, as a secret in a fix round's commit stops its push.
+- **A review round's replies are posted without a secret scan.** Review 514 (S2): "A Builder that puts a secret in its
+  reply — through S1's injection, or unprompted, quoting an env value, a token from a config file or a log it read while
+  re-running the verification — has it posted as a public comment on the pull request with the human's own gh account;
+  the run's every other route to GitHub (commits) passes gitleaks first." `post_replies`
+  (`engine/src/workflow/watch.rs`) posts the Builder's text as written; strangers' comments no longer reach the Builder
+  (S1), which narrows the injection, not the leak. What would close it: a `Host` scan of a text with the run's gitleaks
+  rules (`gitleaks stdin`), a reply with a finding left unposted and the round stopped for the human, as a secret in a
+  fix round's commit stops its push.
 - **A run closed a moment ago still reads as running to list's waiting reason and serve's journal and file reads.**
   `run_record` (`engine/src/cli/listing.rs`) takes `running` from `SavedRun::health`, so a run closed while blocked or
   mid-interview shows a `waiting` of blocked or interview until its beat goes late, and serve's `asks`

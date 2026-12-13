@@ -1634,17 +1634,37 @@ fn review_threads_are_the_unresolved_ones_each_newest_author_asked_once() {
         thread_node("e", false, &[("c7", &user("dave"))]),
         thread_node("f", false, &[("c8", &user("alice")), ("c9", bot)]),
         thread_node("g", false, &[("c10", "null")]),
+        // An Enterprise Managed User's login.
+        thread_node("h", false, &[("c11", &user("jdoe_acme"))]),
+        thread_node("i", false, &[("c12", &user("x/../admin"))]),
         thread_node("empty", false, &[]),
     ];
     put(&bin.join("prints-graphql"), &threads_reply(&nodes));
     put(&bin.join("perm-alice"), "{\"permission\": \"admin\", \"role_name\": \"admin\"}");
     put(&bin.join("perm-bob"), "{\"permission\": \"read\", \"role_name\": \"triage\"}");
+    put(&bin.join("perm-jdoe_acme"), "{\"permission\": \"write\", \"role_name\": \"write\"}");
     put(&bin.join("perm-carol"), "{\"permission\": \"write\", \"role_name\": \"maintain\"}");
     let host = host_with_tools(&bin.path());
     let threads = host.review_threads("/", "https://ghe.example/o/r/pull/7").unwrap();
-    let read: Vec<(&str, bool)> = threads.iter().map(|t| (t.id.as_str(), t.newest_by_writer)).collect();
+    let read: Vec<(&str, Vec<bool>)> =
+        threads.iter().map(|t| (t.id.as_str(), t.comments.iter().map(|c| c.by_writer).collect())).collect();
     // dave is no user GitHub knows (404); a bot and a deleted account write nothing.
-    assert_eq!(read, [("a", true), ("b", false), ("c", true), ("d", true), ("e", false), ("f", false), ("g", false)]);
+    let writes = |id: &'static str, flags: &[bool]| (id, flags.to_vec());
+    assert_eq!(
+        read,
+        [
+            writes("a", &[false, true]),
+            writes("b", &[false]),
+            writes("c", &[true]),
+            writes("d", &[true]),
+            writes("e", &[false]),
+            writes("f", &[true, false]),
+            writes("g", &[false]),
+            writes("h", &[true]),
+            // A login that would change the path asked is asked nothing.
+            writes("i", &[false]),
+        ]
+    );
     assert_eq!(
         threads[0],
         ReviewThread {
@@ -1653,10 +1673,14 @@ fn review_threads_are_the_unresolved_ones_each_newest_author_asked_once() {
             line: Some(4),
             diff_hunk: "@@ -1 +1 @@".into(),
             comments: vec![
-                ReviewComment { id: "c1".into(), author: Some("bob".into()), body: "says c1".into() },
-                ReviewComment { id: "c2".into(), author: Some("alice".into()), body: "says c2".into() },
+                ReviewComment { id: "c1".into(), author: Some("bob".into()), body: "says c1".into(), by_writer: false },
+                ReviewComment {
+                    id: "c2".into(),
+                    author: Some("alice".into()),
+                    body: "says c2".into(),
+                    by_writer: true
+                },
             ],
-            newest_by_writer: true,
         }
     );
     assert_eq!(threads[6].comments[0].author, None);
@@ -1664,10 +1688,10 @@ fn review_threads_are_the_unresolved_ones_each_newest_author_asked_once() {
     assert_eq!(calls[0][..4], ["api", "--hostname", "ghe.example", "graphql"]);
     assert_eq!(calls[0][4..6], ["-f".to_string(), format!("query={REVIEW_THREADS_QUERY}")]);
     assert_eq!(calls[0][6..], ["-f", "owner=o", "-f", "repo=r", "-F", "number=7"]);
-    // Each user asked once, in the order their threads came.
+    // Each user asked once, in the order their comments came.
     let asked: Vec<&str> = calls[1..].iter().map(|c| c[3].as_str()).collect();
     let path = |login: &str| format!("repos/o/r/collaborators/{login}/permission");
-    assert_eq!(asked, [path("alice"), path("bob"), path("carol"), path("dave")]);
+    assert_eq!(asked, [path("bob"), path("alice"), path("carol"), path("dave"), path("jdoe_acme")]);
 }
 
 #[test]

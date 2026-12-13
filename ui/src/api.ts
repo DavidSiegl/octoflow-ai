@@ -195,7 +195,7 @@ export interface RunRecord {
   nothing_to_publish: boolean;
   /** Where the watch of a --watch-pr run last found its pull request on its way to merged and built: null outside the
    * watch, and before its first look; a failed watch keeps the stage it last saw. "fixing" while a fix round answers
-   * a failing check or a conflict. */
+   * a failing check, a conflict or review threads. */
   watch: "checks_pending" | "awaiting_merge" | "merge_building" | "fixing" | null;
   /** watch as `show` words it, a fix round with its cause and number ("fixing failing check build (round 1 of 3)");
    * null where watch is. */

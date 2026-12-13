@@ -384,12 +384,10 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
                 .help("Stop watching the run's pull request, or never start: a run in its watch ends done"),
         )
         .arg(answer_reviews_arg().conflicts_with("no-answer-reviews"))
-        .arg(
-            Arg::new("no-answer-reviews")
-                .long("no-answer-reviews")
-                .action(ArgAction::SetTrue)
-                .help("Stop answering the pull request's review threads; a review round under way still finishes"),
-        );
+        .arg(Arg::new("no-answer-reviews").long("no-answer-reviews").action(ArgAction::SetTrue).help(
+            "Stop answering the pull request's review threads: a review round not yet pushed is given up, one \
+                     pushed still posts its replies",
+        ));
     let run_ref = || Arg::new("run_ref").value_name("RUN").required(true).help(RUN_REF_HELP);
     let list = clap::Command::new("list")
         .about("List the runs in the project directory")
@@ -690,8 +688,8 @@ fn settings_args() -> Vec<Arg> {
             .allow_negative_numbers(true)
             .help(format!(
                 "With --watch-pr: times the watch has the Builder fix a failing check or a conflict with the base, \
-                 committing and pushing on top, before such a failure fails the run; 0 fails it at the first \
-                 (default {DEFAULT_MAX_WATCH_FIXES})"
+                 or answer review threads (--answer-reviews), committing and pushing on top, before such a cause \
+                 fails the run; 0 fails it at the first (default {DEFAULT_MAX_WATCH_FIXES})"
             )),
     ]);
     args

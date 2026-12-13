@@ -49,8 +49,8 @@ base, failing checks, or, in a review round, review threads to answer; each roun
 _Avoid_: retry, repair
 
 **Review round**:
-A fix round whose cause is the pull request's unresolved review threads whose newest comment is a writer's and not the
-run's own reply (`--answer-reviews`): the role answers each `fixed`, `declined` or `question` with the reply to post,
+A fix round whose cause is the pull request's unresolved review threads holding a writer's comment no reply of the
+run's answers (`--answer-reviews`): the role answers each `fixed`, `declined` or `question` with the reply to post,
 and the run pushes, then replies in each thread, recording each reply's id. It never resolves a thread, and one that
 only declined or asked is answered, not failed.
 _Avoid_: review (that is a verdict step's), re-review
