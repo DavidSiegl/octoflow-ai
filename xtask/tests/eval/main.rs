@@ -740,9 +740,9 @@ fn existing_records_still_read_as_version_2() {
     for name in ["2026-11-11-default.jsonl", "2026-11-17-default.jsonl"] {
         let text = fs::read_to_string(results.join(name)).expect("the record file is read");
         for line in text.lines() {
-            let value: Value = serde_json::from_str(line).expect("a record is JSON");
-            assert_eq!(value["version"], json!(eval::RECORD_VERSION), "{name}: {line}");
-            assert_eq!(value["harnesses"], Value::Null, "{name}: {line}");
+            let record: Value = serde_json::from_str(line).expect("a record is JSON");
+            assert_eq!(record["version"], json!(eval::RECORD_VERSION), "{name}: {line}");
+            assert_eq!(record["harnesses"], Value::Null, "{name}: {line}");
         }
     }
 }

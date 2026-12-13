@@ -126,8 +126,9 @@ impl Weekly {
         self.path("home/GitHub/octoflow-ai-evals")
     }
 
-    fn set(&mut self, name: &'static str, value: &str) {
-        self.env.push((name, value.to_string()));
+    /// Give each later run the stubs' environment variable name, set to `to`; the stubs' comment says what each holds.
+    fn set(&mut self, name: &'static str, to: &str) {
+        self.env.push((name, to.to_string()));
     }
 
     /// Run the script with args, from the clone's top.

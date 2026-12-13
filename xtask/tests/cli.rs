@@ -15,12 +15,19 @@ fn xtask(args: &[&str]) -> std::process::Output {
 
 #[test]
 fn usage_errors_exit_2() {
-    for args in
-        [&[][..], &["nope"], &["bundles", "--nope"], &["eval", "--repeat", "0"], &["eval-compare", "--no-such-flag"]]
-    {
+    // Each with the usage of the command it reached, so that a known command's error is not the unknown command's.
+    let cases: [(&[&str], &str); 5] = [
+        (&[], "usage: cargo xtask <command>"),
+        (&["nope"], "usage: cargo xtask <command>"),
+        (&["bundles", "--nope"], "usage: cargo xtask bundles "),
+        (&["eval", "--repeat", "0"], "usage: cargo xtask eval "),
+        (&["eval-compare", "--no-such-flag"], "usage: cargo xtask eval-compare "),
+    ];
+    for (args, usage) in cases {
         let output = xtask(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("usage: cargo xtask"), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with(usage), "{args:?}: {stderr}");
     }
 }
 
