@@ -429,7 +429,8 @@ A run started with `--watch-pr`, or of a workflow whose file says `watch_pr = tr
 
 `state.json` keeps where the watch got (`watch`: `checks_pending`, `awaiting_merge`, `merge_building` or `fixing`), which
 `list`, `show` and the app's run record show, a fix round with what it answers and its number ("fixing failing check
-build (round 1 of 3)", "fixing 3 review threads (round 1 of 3)"). A failed or interrupted watch is resumed with
+build (round 1 of 3)", "fixing 3 review threads (round 1 of 3)"), or, while a question the run asked in a review
+thread stands, "waiting on your answer in 2 review threads" (below). A failed or interrupted watch is resumed with
 `resume`, which looks
 again from where the pull request is then; it does not publish again, as that would switch the checkout back to the
 branch you may have moved on from. `resume --no-watch-pr` ends a watching run done. A `gh` that fails is logged and
@@ -518,8 +519,19 @@ fails to post is logged and leaves the round under way, and the next look, findi
 round started from or the one it pushed, posts the rest. After 10 looks that failed to post one, as for a thread
 deleted or locked since, the round ends with those replies unposted, so a post GitHub always refuses does not hold the
 watch; their threads still wait, for a later round. A round that changed nothing, as every thread was declined or
-asked about, ends `answered`, not as a failure, and does not count as having answered its head's checks or conflict. A
-pull request merged, closed or pushed to by someone else mid-round drops the round; replies already posted stay, and
+asked about, ends `answered`, not as a failure, and does not count as having answered its head's checks or conflict.
+
+A round that answered one or more threads `question` notifies you once its replies are posted, `Builder asks in 2
+review threads of <pull request URL>` ([When the orchestrator needs you](#when-the-orchestrator-needs-you)), and the
+round records those threads (`questions` in `state.json`). A question stands while it is the newest of the run's
+replies in an unresolved thread and no writer has commented after it; a comment by anyone else does not answer it.
+While one stands, `list`, `show` and the app say "waiting on your answer in 2 review threads" in place of the open
+pull request's stage (`open_questions` in `state.json` counts them, as the last look that read the threads found),
+and the watch goes on following the checks and the merge. Your answer, a newer comment by a writer, makes the thread
+one to answer again, in a round of its own; resolving the thread ends the wait too. No notice is sent again while a
+question stands.
+
+A pull request merged, closed or pushed to by someone else mid-round drops the round; replies already posted stay, and
 their threads count again only after a writer's newer comment. `resume --no-answer-reviews` gives up a review round not
 yet pushed. Review rounds share `--max-watch-fixes`; with none left, the run fails naming each thread to answer by file
 and line, and how to go on: resolve them, or resume with a higher `--max-watch-fixes` or with `--no-answer-reviews`.
@@ -614,7 +626,10 @@ orchestrator polls for the file, and sends a herdr notification when a role:
 - writes a report whose first non-blank line starts with **`BLOCKED:`**, because it cannot go on without a
   decision from you;
 - reports that it **waits** on something outside the run, once at the start of each wait: "Builder is waiting on
-  <what>".
+  <what>";
+- answers one or more **review threads with a question** in a review round of the watch (`--answer-reviews`), once
+  the round's replies are posted: `Builder asks in 2 review threads of <pull request URL>`
+  ([Watching the pull request](#watching-the-pull-request)).
 
 Notifications appear in the herdr where the orchestrator runs. Answer in the named pane, and the run continues.
 

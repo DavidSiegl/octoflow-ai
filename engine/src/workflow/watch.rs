@@ -19,7 +19,7 @@ use crate::paths::file_name;
 use crate::pipeline::WATCH;
 use crate::prompts::Prompt;
 use crate::quality::QUALITY_OK;
-use crate::state::{FixCause, FixEnd, WatchFix, WatchStage, MAX_REPLY_TRIES};
+use crate::state::{review_threads_words, FixCause, FixEnd, WatchFix, WatchStage, MAX_REPLY_TRIES};
 
 /// Seconds between two looks at the pull request.
 pub(super) const POLL_SECONDS: u64 = 60;
@@ -67,7 +67,9 @@ impl<'a> Workflow<'a> {
     /// orchestrator left unfinished is finished first while the pull request's head is still the one it answers, or
     /// the one a review round pushed (WatchFix::pushed), and otherwise dropped (end_fix_round), as what it answered
     /// has moved on. Then judge decides: each stage it passes is saved as RunState::watch and logged, and a fix it
-    /// asks for is recorded in RunState::watch_fixes and taken (fix_round). A look gh fails is logged and taken again
+    /// asks for is recorded in RunState::watch_fixes and taken (fix_round). Threads read count the questions the run
+    /// asked that still stand (RunState::open_questions), and a stage whose words (RunState::watch_words) that count
+    /// changes is saved and logged again. A look gh fails is logged and taken again
     /// at the next poll; review threads gh fails to read are logged and the look judged without them, but an
     /// unfinished review round whose threads file (watch-fix-<k>-threads.md) is not written yet waits for a look that
     /// reads them.
@@ -104,6 +106,10 @@ impl<'a> Workflow<'a> {
             },
             _ => Some(vec![]),
         };
+        let words_before = self.state.watch_words();
+        if let Some(threads) = &threads {
+            self.state.open_questions = open_questions(threads, &self.state.watch_fixes) as u32;
+        }
         if let Some(fix) = self.state.watch_fixes.last().filter(|fix| fix.ended.is_none()).cloned() {
             let answers = |head: &String| *head == fix.head || fix.pushed.as_ref() == Some(head);
             if matches!(&pr, WatchedPr::Open { head, .. } if answers(head)) {
@@ -134,12 +140,13 @@ impl<'a> Workflow<'a> {
                 return Ok(true);
             }
             Judged::Failed(why) => return Err(Stopped::Failed(OrchestratorError(why))),
-            Judged::Wait(stage) if self.state.watch != Some(stage) => {
+            Judged::Wait(stage) => {
                 self.state.watch = Some(stage);
-                self.save()?;
-                self.human.log(&format!("{url}: {}", stage.words()));
+                if let Some(words) = self.state.watch_words().filter(|words| Some(words) != words_before.as_ref()) {
+                    self.save()?;
+                    self.human.log(&format!("{url}: {words}"));
+                }
             }
-            Judged::Wait(_) => {}
             Judged::Fix { head, cause } => {
                 let quality_round_before = self.state.quality_round;
                 let fix = WatchFix {
@@ -151,6 +158,7 @@ impl<'a> Workflow<'a> {
                     replies: BTreeMap::new(),
                     asked: BTreeMap::new(),
                     reply_failures: 0,
+                    questions: BTreeSet::new(),
                     unknown: Object::new(),
                 };
                 self.state.watch_fixes.push(fix);
@@ -382,11 +390,13 @@ impl<'a> Workflow<'a> {
 
     /// Post the replies of review round k, the last of RunState::watch_fixes, which pushed already, to the pull request
     /// at url: each thread's answer from its report (review_turn), worded by reply_body, posted to each thread with no
-    /// reply recorded in WatchFix::replies yet, which records each as gh posts it. Then the round ends: FixEnd::Pushed
-    /// with the commit it pushed, or FixEnd::Answered when it pushed nothing. A reply gh fails to post is logged, the
-    /// others still tried, and leaves the round under way, for the next look to post the rest; a look that fails to
-    /// post one counts toward MAX_REPLY_TRIES (WatchFix::reply_failures), at which the round ends with them unposted,
-    /// so a post GitHub always refuses does not hold the watch. Errors: gh cannot be used (GhError::Unusable); the
+    /// reply recorded in WatchFix::replies yet, which records each as gh posts it, and a question among them in
+    /// WatchFix::questions. Then, once per round, the human is notified of the threads it asked in, if any ("Builder
+    /// asks in 2 review threads of <url>"), and the round ends: FixEnd::Pushed with the commit it pushed, or
+    /// FixEnd::Answered when it pushed nothing. A reply gh fails to post is logged, the others still tried, and leaves
+    /// the round under way, for the next look to post the rest; a look that fails to post one counts toward
+    /// MAX_REPLY_TRIES (WatchFix::reply_failures), at which the round ends with them unposted, so a post GitHub always
+    /// refuses does not hold the watch. Errors: gh cannot be used (GhError::Unusable); the
     /// round's report is gone; saving fails.
     fn post_replies(&mut self, url: &str) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
@@ -410,7 +420,11 @@ impl<'a> Workflow<'a> {
             let body = reply_body(&answer, &self.state.run_id, k);
             match self.host.reply_to_thread(&self.state.cwd, url, id, &body) {
                 Ok(reply) => {
-                    self.state.watch_fixes[k - 1].replies.insert(id.clone(), reply);
+                    let fix = &mut self.state.watch_fixes[k - 1];
+                    fix.replies.insert(id.clone(), reply);
+                    if answer.word == AnswerWord::Question {
+                        fix.questions.insert(id.clone());
+                    }
                     self.save()?;
                 }
                 Err(GhError::Unusable(e)) => {
@@ -439,6 +453,11 @@ impl<'a> Workflow<'a> {
                 "fix round {k}: gave up the replies to {} after {tries} looks failed to post them",
                 threads_words(&unposted)
             ));
+        }
+        let asked = self.state.watch_fixes[k - 1].questions.len();
+        if asked > 0 {
+            let label = self.label(&self.fix_role()?);
+            self.human.notify(&format!("{label} asks in {} of {url}", review_threads_words(asked)), &self.state.task);
         }
         // "3 review threads", or "1 of 3 review threads" where replies were given up.
         let threads = match unposted.len() {
@@ -812,6 +831,24 @@ fn unfixed(url: &str, base: &str, cause: &FixCause, checks: &[Check], threads: &
             )
         }
     }
+}
+
+/// How many of threads, a pull request's unresolved review threads, hold a question the run asked that the human has
+/// not answered: the newest of the replies fixes posted in the thread is a question (WatchFix::questions), and no
+/// writer's comment follows it. A comment by anyone else does not answer it, as it does not make the thread one to
+/// answer either (to_answer).
+fn open_questions(threads: &[ReviewThread], fixes: &[WatchFix]) -> usize {
+    // Each reply the run posted -> whether it asks a question.
+    let replies: BTreeMap<&str, bool> = fixes
+        .iter()
+        .flat_map(|fix| fix.replies.iter().map(|(thread, reply)| (reply.as_str(), fix.questions.contains(thread))))
+        .collect();
+    let asks = |thread: &&ReviewThread| {
+        let comments = &thread.comments;
+        let Some(last) = comments.iter().rposition(|c| replies.contains_key(c.id.as_str())) else { return false };
+        replies[comments[last].id.as_str()] && !comments[last + 1..].iter().any(|c| c.by_writer)
+    };
+    threads.iter().filter(asks).count()
 }
 
 /// The review threads among threads that wait for the run's answer: those with a writer's comment

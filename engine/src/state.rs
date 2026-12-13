@@ -1,6 +1,6 @@
 //! RunState: what a run has done so far, saved as state.json in its run directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::IndexMap;
 
@@ -32,8 +32,8 @@ pub const NOTHING_TO_PUBLISH: &str = "none: nothing tracked changed since the ba
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
-/// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, and max_watch_fixes and
-/// watch_fixes, saved only when not at their defaults; a missing Option is None. The engine's
+/// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, and open_questions,
+/// max_watch_fixes and watch_fixes, saved only when not at their defaults; a missing Option is None. The engine's
 /// own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored, ProofRun), each keeping the
 /// keys it does not know, so a record a later release wrote is written back as it was read, and one that does not
 /// read as its type makes the whole state unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which
@@ -86,6 +86,12 @@ pub struct RunState {
     /// done, and outside phase watch. A watch that failed keeps the stage it last saw. Saved only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<WatchStage>,
+    /// How many of the pull request's unresolved review threads hold a question the run asked that no writer has
+    /// answered yet (WatchFix::questions), as the last look that read the threads found them: watch_words says the run
+    /// waits on the human's answer in them in place of an open pull request's plain stage. 0 for a run that does not
+    /// answer reviews and once the pull request is merged. Saved only when not 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub open_questions: u32,
     /// How many fix rounds the watch may take (--max-watch-fixes), review rounds among them: a failing check, a
     /// conflict or a review thread to answer it finds once that many have ended fails the run. Saved only when not DEFAULT_MAX_WATCH_FIXES, which a state without it reads as.
     #[serde(default = "default_max_watch_fixes", skip_serializing_if = "is_default_max_watch_fixes")]
@@ -265,6 +271,10 @@ pub struct WatchFix {
     /// the rest unposted. Saved only when not 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub reply_failures: u32,
+    /// For a review round, the threads, by GraphQL node id, whose posted reply (replies) asks the reviewer a question
+    /// (answered `question`), entered with the reply. Saved only when not empty.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub questions: BTreeSet<String>,
     /// The fields of the record this engine does not know, as read, written after its own.
     #[serde(flatten)]
     pub unknown: Object,
@@ -310,9 +320,16 @@ impl FixCause {
             FixCause::Checks(names) => format!("failing checks {}", names.join(", ")),
             FixCause::Conflict(files) if files.is_empty() => "a conflict with the base".to_string(),
             FixCause::Conflict(files) => format!("a conflict with the base in {}", files.join(", ")),
-            FixCause::Review(threads) if threads.len() == 1 => "1 review thread".to_string(),
-            FixCause::Review(threads) => format!("{} review threads", threads.len()),
+            FixCause::Review(threads) => review_threads_words(threads.len()),
         }
+    }
+}
+
+/// n review threads as the run's words count them: "1 review thread", "3 review threads".
+pub fn review_threads_words(n: usize) -> String {
+    match n {
+        1 => "1 review thread".to_string(),
+        n => format!("{n} review threads"),
     }
 }
 
@@ -863,6 +880,7 @@ impl RunState {
             watch_pr: false,
             answer_reviews: false,
             watch: None,
+            open_questions: 0,
             max_watch_fixes: DEFAULT_MAX_WATCH_FIXES,
             watch_fixes: Vec::new(),
             verdict: None,
@@ -1087,7 +1105,8 @@ impl RunState {
 
     /// Where the watch is (watch), as `show` and the run's log word it: the stage's words, for
     /// WatchStage::Fixing with what the round answers and its number, "fixing failing check build (round 2 of 3)", or
-    /// "(round 3, past the limit of 1)" for a round a resume lowered --max-watch-fixes under. None outside a stage.
+    /// "(round 3, past the limit of 1)" for a round a resume lowered --max-watch-fixes under; for an open pull request
+    /// not being fixed, "waiting on your answer in 2 review threads" while open_questions stand. None outside a stage.
     pub fn watch_words(&self) -> Option<String> {
         match self.watch? {
             WatchStage::Fixing => {
@@ -1099,6 +1118,9 @@ impl RunState {
                 };
                 let cause = self.watch_fixes.last().map_or(String::new(), |fix| fix.cause.words());
                 Some(format!("fixing {cause} ({round})"))
+            }
+            WatchStage::ChecksPending | WatchStage::AwaitingMerge if self.open_questions > 0 => {
+                Some(format!("waiting on your answer in {}", review_threads_words(self.open_questions as usize)))
             }
             stage => Some(stage.words().to_string()),
         }
@@ -1401,12 +1423,13 @@ fn blank_fields() -> Object {
         unreachable!("a run state is an object")
     };
     // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, watch_pr,
-    // answer_reviews, watch, max_watch_fixes and watch_fixes.
+    // answer_reviews, watch, open_questions, max_watch_fixes and watch_fixes.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
     fields.insert("watch_pr".into(), Value::Bool(false));
     fields.insert("answer_reviews".into(), Value::Bool(false));
     fields.insert("watch".into(), Value::Null);
+    fields.insert("open_questions".into(), Value::from(0));
     fields.insert("max_watch_fixes".into(), Value::from(DEFAULT_MAX_WATCH_FIXES));
     fields.insert("watch_fixes".into(), Value::Array(vec![]));
     fields

@@ -15,7 +15,7 @@ use crate::pipeline::WATCH;
 use crate::quality::Leak;
 use crate::state::{FixCause, FixEnd, WatchFix, WatchStage};
 use crate::workflow::watch::{judge, Judged};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const URL: &str = "https://github.com/o/r/pull/7";
 const MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
@@ -59,6 +59,7 @@ fn round(head: &str, ended: Option<FixEnd>) -> WatchFix {
         replies: BTreeMap::new(),
         asked: BTreeMap::new(),
         reply_failures: 0,
+        questions: BTreeSet::new(),
         unknown: Object::new(),
     }
 }
@@ -1026,6 +1027,7 @@ fn a_writers_thread_is_answered_in_a_review_round_its_reply_posted_after_the_pus
     assert_eq!(saved.get("answer_reviews"), Some(&Value::Bool(true)));
     assert!(watch_log(&f).contains(&format!("{URL}: fixing 1 review thread (round 1 of 3)")), "{:?}", watch_log(&f));
     assert!(f.told.lines().contains(&format!("fix round 1 pushed {FIXED} to {URL} and answered 1 review thread")));
+    assert!(asking_notices(&f).is_empty());
 }
 
 #[test]
@@ -1044,6 +1046,7 @@ fn a_round_that_only_declined_pushes_nothing_and_the_run_goes_on() {
     assert_eq!(saved["watch_fixes"][0]["ended"], "answered");
     assert_eq!(text(&saved, "phase"), Some("done".into()));
     assert!(f.told.lines().contains(&format!("fix round 1 answered 1 review thread on {URL}")));
+    assert!(asking_notices(&f).is_empty());
 }
 
 #[test]
@@ -1469,4 +1472,88 @@ fn a_round_that_gave_up_replies_says_how_many_it_answered() {
         lines.contains(&format!("fix round 1 pushed {FIXED} to {URL} and answered 1 of 3 review threads")),
         "{lines:?}"
     );
+}
+
+const QUESTION_T1: &str = "## Thread 1\nAnswer: question\n\nWhich name do you want?\n";
+
+/// The notices that a review round asked in a thread.
+fn asking_notices(f: &Fixture) -> Vec<String> {
+    f.told.titles().into_iter().filter(|t| t.contains(" asks in ")).collect()
+}
+
+/// thread with a comment c added after the others, by author, a writer as writer says.
+fn and_then(mut thread: ReviewThread, c: &str, author: &str, writer: bool) -> ReviewThread {
+    let body = format!("{author} says: see above");
+    thread.comments.push(ReviewComment { id: c.into(), author: Some(author.into()), body, by_writer: writer });
+    thread
+}
+
+#[test]
+fn a_round_that_asks_notifies_once_and_the_watch_waits_on_the_answer_until_the_thread_is_resolved() {
+    use CheckOutcome::Passed;
+    let mut answers: Vec<_> = (0..4).map(|_| Ok(open(Passed))).collect();
+    answers.push(Ok(merged(0, Some(Passed))));
+    // Asked, the run's question standing for two looks, then resolved by the human.
+    let f = answering(answers, vec![vec![asked()], vec![answered()], vec![answered()], vec![]]);
+    f.play("build", vec![review_turn(&f, 1, QUESTION_T1, false)]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+
+    assert_eq!(asking_notices(&f), [format!("Builder asks in 1 review thread of {URL}")]);
+    let body = f.told.notes.borrow().iter().find(|(t, _)| t.contains(" asks in ")).map(|(_, b)| b.clone());
+    assert_eq!(body.as_deref(), Some(f.state.task.as_str()));
+    let saved = f.saved();
+    assert_eq!(saved["watch_fixes"][0]["questions"], serde_json::json!(["T1"]));
+    assert_eq!(saved["watch_fixes"][0]["ended"], "answered");
+    assert_eq!(saved.get("open_questions"), None, "0 once merged, and left out");
+    let log = watch_log(&f);
+    let waiting = format!("{URL}: waiting on your answer in 1 review thread");
+    assert_eq!(log.iter().filter(|line| **line == waiting).count(), 1, "{log:?}");
+    let after = log.iter().position(|line| *line == waiting).expect("logged");
+    assert_eq!(log[after + 1], format!("{URL}: waiting for the merge"), "{log:?}");
+}
+
+#[test]
+fn the_humans_answer_ends_the_wait_and_a_round_that_only_declines_notifies_nothing() {
+    use CheckOutcome::Passed;
+    let mut answers: Vec<_> = (0..5).map(|_| Ok(open(Passed))).collect();
+    answers.push(Ok(merged(0, Some(Passed))));
+    // A reader's comment after the question does not answer it; the owner's does, and round 2 declines.
+    let read = and_then(answered(), "x1", "reader", false);
+    let owner = and_then(read.clone(), "c2", "owner", true);
+    let declined = and_then(owner.clone(), "reply-2", "owner", true);
+    let f = answering(answers, vec![vec![asked()], vec![answered()], vec![read], vec![owner], vec![declined]]);
+    let report = "## Thread 1\nAnswer: declined\n\nThe old name stays.\n";
+    f.play("build", vec![review_turn(&f, 1, QUESTION_T1, false), review_turn(&f, 2, report, false)]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+
+    assert_eq!(asking_notices(&f), [format!("Builder asks in 1 review thread of {URL}")]);
+    let saved = f.saved();
+    assert_eq!(saved["watch_fixes"][1]["ended"], "answered");
+    assert_eq!(saved["watch_fixes"][1].get("questions"), None);
+    let log = watch_log(&f);
+    let words: Vec<&str> = log.iter().filter_map(|line| line.strip_prefix(&format!("{URL}: "))).collect();
+    assert_eq!(
+        words,
+        [
+            "fixing 1 review thread (round 1 of 3)",
+            "waiting on your answer in 1 review thread",
+            "fixing 1 review thread (round 2 of 3)",
+            "waiting for the merge",
+        ],
+        "{log:?}"
+    );
+}
+
+#[test]
+fn a_round_that_asks_in_two_threads_names_both_in_one_notice() {
+    use CheckOutcome::Passed;
+    let two = vec![asked(), thread("T2", &[("c2", "owner")], true)];
+    let both = vec![answered(), thread("T2", &[("c2", "owner"), ("reply-2", "owner")], true)];
+    let f = answering(vec![Ok(open(Passed)), Ok(open(Passed)), Ok(merged(0, Some(Passed)))], vec![two, both]);
+    let report = "## Thread 1\nAnswer: question\n\nWhich?\n\n## Thread 2\nAnswer: question\n\nWhere?\n";
+    f.play("build", vec![review_turn(&f, 1, report, false)]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    assert_eq!(asking_notices(&f), [format!("Builder asks in 2 review threads of {URL}")]);
+    let log = watch_log(&f);
+    assert!(log.contains(&format!("{URL}: waiting on your answer in 2 review threads")), "{log:?}");
 }

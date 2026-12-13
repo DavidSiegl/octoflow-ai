@@ -297,6 +297,11 @@ fn a_watching_run_says_where_its_pull_request_is() {
         with(run("watch"), &[("owner", me()), ("watch_pr", Value::Bool(true)), ("watch", "awaiting_merge".into())]);
     assert_eq!(key(&record(&watching, 40, true, &[]), "watch"), Value::from("awaiting_merge"));
     assert_eq!(key(&record(&watching, 40, true, &[]), "watch_words"), Value::from("waiting for the merge"));
+    let asking = with(watching.clone(), &[("open_questions", Value::from(2))]);
+    assert_eq!(
+        key(&record(&asking, 40, true, &[]), "watch_words"),
+        Value::from("waiting on your answer in 2 review threads")
+    );
     let fix = json(r#"[{"head": "h", "cause": {"checks": ["build"]}, "quality_round_before": 0, "ended": null}]"#);
     let fixing = with(
         run("watch"),
