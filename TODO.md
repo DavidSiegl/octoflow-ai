@@ -57,6 +57,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   detached so a slow one stalls no turn, its failure reported once as `DesktopNotify` reports a missing command; then
   `curl` to ntfy or a Slack webhook reaches a phone. Change file `minor`. From the project review of 2026-12-13 (P2,
   chosen).
+- **What a run cost shows nowhere without jq.** Turns' tokens are in metrics.json only (`engine/src/summary.rs`,
+  `run_metrics`), totalled by the README's `jq` recipe, and summary.md's turn table has no tokens column. A herdr run
+  of agy, codex or opencode records `"unknown"` (docs/design.md, Token usage), and ACP's `usage_update` cost is not
+  read. What would close it, smallest first: `metrics --summary` (a table, `--json` for scripts) of totals per run,
+  role and model, and a tokens column in summary.md; then the cost an ACP agent reports, where any does; then codex's
+  rollout files (`~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<session>.jsonl`, `token_count` events, as of 0.160.1)
+  behind a drift test. Change file `minor`. Deferred 2026-12-13: a convenience over data already recorded for claude,
+  pi and every ACP run, not worth tickets ahead of the review's other proposals (project review 2026-12-13, P5).
 
 ## Open issues
 
