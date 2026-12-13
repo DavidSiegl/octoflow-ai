@@ -2,7 +2,8 @@
 //! run's pull request until it is merged and its merge commit's checks pass, and fails the run on what would stop it
 //! getting there; a failing check or a conflict with the base it first has the Builder fix, in a fix round, up to
 //! RunState::max_watch_fixes times. A run that answers reviews (RunState::answer_reviews) also has the Builder answer
-//! the review threads its writers leave unanswered, in review rounds, which count toward the same limit.
+//! the review threads its writers and named bots (RunState::review_bots) leave unanswered, in review rounds, which
+//! count toward the same limit.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -91,19 +92,20 @@ impl<'a> Workflow<'a> {
         // None when gh failed to read them: the look goes on without threads, so that a check or a conflict is still
         // answered while they cannot be read.
         let threads = match &pr {
-            WatchedPr::Open { .. } if self.state.answer_reviews => match self.host.review_threads(&self.state.cwd, url)
-            {
-                Ok(threads) => Some(threads),
-                Err(GhError::Unusable(e)) => {
-                    return Err(Stopped::Failed(OrchestratorError(format!("cannot watch {url}: {e}"))));
+            WatchedPr::Open { .. } if self.state.answer_reviews => {
+                match self.host.review_threads(&self.state.cwd, url, &self.state.review_bots) {
+                    Ok(threads) => Some(threads),
+                    Err(GhError::Unusable(e)) => {
+                        return Err(Stopped::Failed(OrchestratorError(format!("cannot watch {url}: {e}"))));
+                    }
+                    Err(GhError::Failed(e)) => {
+                        self.human.log(&format!(
+                            "could not read the review threads of {url}, looking again in {POLL_SECONDS} s: {e}"
+                        ));
+                        None
+                    }
                 }
-                Err(GhError::Failed(e)) => {
-                    self.human.log(&format!(
-                        "could not read the review threads of {url}, looking again in {POLL_SECONDS} s: {e}"
-                    ));
-                    None
-                }
-            },
+            }
             _ => Some(vec![]),
         };
         let words_before = self.state.watch_words();
@@ -841,10 +843,10 @@ fn unfixed(url: &str, base: &str, cause: &FixCause, checks: &[Check], threads: &
 }
 
 /// How many of threads, a pull request's unresolved review threads, hold a question the run asked that the human has
-/// not answered: the newest of the replies fixes posted in the thread is a question (WatchFix::questions), no writer's
-/// comment follows it, and the thread is not one to answer (to_answer), as it is when a writer commented while the
-/// round that asked worked. A comment by anyone else does not answer it, as it does not make the thread one to answer
-/// either.
+/// not answered: the newest of the replies fixes posted in the thread is a question (WatchFix::questions), no heeded
+/// comment (ReviewComment::heeded) follows it, and the thread is not one to answer (to_answer), as it is when a heeded
+/// author commented while the round that asked worked. A comment by anyone else does not answer it, as it does not
+/// make the thread one to answer either.
 pub(super) fn open_questions(threads: &[ReviewThread], fixes: &[WatchFix]) -> usize {
     // Each reply the run posted -> whether it asks a question.
     let replies: BTreeMap<&str, bool> = fixes
@@ -854,16 +856,16 @@ pub(super) fn open_questions(threads: &[ReviewThread], fixes: &[WatchFix]) -> us
     let asks = |thread: &&ReviewThread| {
         let comments = &thread.comments;
         let Some(last) = comments.iter().rposition(|c| replies.contains_key(c.id.as_str())) else { return false };
-        replies[comments[last].id.as_str()] && !comments[last + 1..].iter().any(|c| c.by_writer)
+        replies[comments[last].id.as_str()] && !comments[last + 1..].iter().any(|c| c.heeded)
     };
     let waiting: BTreeSet<&str> = to_answer(threads, fixes).iter().map(|t| t.id.as_str()).collect();
     threads.iter().filter(|t| !waiting.contains(t.id.as_str())).filter(asks).count()
 }
 
-/// The review threads among threads that wait for the run's answer: those with a writer's comment
-/// (ReviewComment::by_writer) that no reply one of fixes posted answers. A reply (WatchFix::replies) answers the
+/// The review threads among threads that wait for the run's answer: those with a heeded comment
+/// (ReviewComment::heeded) that no reply one of fixes posted answers. A reply (WatchFix::replies) answers the
 /// comments of its thread up to the newest one its round gave the Builder (WatchFix::asked), or, where that comment is
-/// not among those read, every comment before it; so a writer's comment after the reply, or one written while the
+/// not among those read, every comment before it; so a heeded comment after the reply, or one written while the
 /// round worked, still waits. The comments come oldest first.
 fn to_answer<'t>(threads: &'t [ReviewThread], fixes: &[WatchFix]) -> Vec<&'t ReviewThread> {
     // Each reply the run posted -> the comment its round read last in that thread, where recorded.
@@ -876,10 +878,10 @@ fn to_answer<'t>(threads: &'t [ReviewThread], fixes: &[WatchFix]) -> Vec<&'t Rev
     threads.iter().filter(|thread| waits(thread, &answered)).collect()
 }
 
-/// Whether thread has a writer's comment that no reply in answered (to_answer's) answers.
+/// Whether thread has a heeded comment that no reply in answered (to_answer's) answers.
 fn waits(thread: &ReviewThread, answered: &BTreeMap<&str, Option<&str>>) -> bool {
     let comments = &thread.comments;
-    // Indices of the writers' comments no reply has answered yet.
+    // Indices of the heeded comments no reply has answered yet.
     let mut waiting: Vec<usize> = vec![];
     for (i, comment) in comments.iter().enumerate() {
         match answered.get(comment.id.as_str()) {
@@ -887,7 +889,7 @@ fn waits(thread: &ReviewThread, answered: &BTreeMap<&str, Option<&str>>) -> bool
                 let upto = read.and_then(|read| comments.iter().position(|c| c.id == read)).unwrap_or(i);
                 waiting.retain(|&w| w > upto);
             }
-            None if comment.by_writer => waiting.push(i),
+            None if comment.heeded => waiting.push(i),
             None => {}
         }
     }
@@ -905,8 +907,8 @@ fn place(thread: &ReviewThread) -> String {
 /// The text of watch-fix-<k>-threads.md, what a review round's Builder reads of the threads to answer on head: each,
 /// numbered from 1 in the order given, with where it comments, its diff hunk, fenced longer than any run of backticks
 /// it holds, and its comments, oldest first, each quoted, so that no comment's text reads as the file's own structure.
-/// Only writers' comments are given: a comment by anyone else, who could not have started the round, is named and its
-/// text left out, so that it cannot instruct the Builder.
+/// Only heeded comments (ReviewComment::heeded) are given: a comment by anyone else, who could not have started the
+/// round, is named and its text left out, so that it cannot instruct the Builder.
 fn threads_file(head: &str, threads: &[&ReviewThread]) -> String {
     let mut text = format!("# Review threads to answer on {head}\n");
     for (thread, n) in threads.iter().zip(1..) {
@@ -917,7 +919,7 @@ fn threads_file(head: &str, threads: &[&ReviewThread]) -> String {
         }
         for comment in &thread.comments {
             let author = comment.author.as_deref().unwrap_or("a deleted account");
-            if !comment.by_writer {
+            if !comment.heeded {
                 text.push_str(&format!("\n{author}, who cannot write to the repository, commented; left out.\n"));
                 continue;
             }

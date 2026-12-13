@@ -609,6 +609,28 @@ fn answer_reviews_in_a_file() {
     );
 }
 
+#[test]
+fn review_bots_in_a_file() {
+    let bots = vec!["copilot-pull-request-reviewer".to_string(), "coderabbitai[bot]".to_string()];
+    let naming = replaced(&quick(), |s| s.review_bots = bots.clone()).unwrap();
+    let text = workflow_toml(&naming);
+    assert!(text.lines().any(|line| line == r#"review_bots = ["copilot-pull-request-reviewer", "coderabbitai[bot]"]"#));
+    let read = parse_workflow("quick", &toml(&text), &built_in()).unwrap();
+    assert_eq!((read.review_bots(), &read), (bots.as_slice(), &naming));
+    assert_eq!(workflow_definition(&naming)["review_bots"], Value::from(bots));
+    assert!(!workflow_toml(&quick()).contains("review_bots"));
+    assert!(workflow_definition(&quick()).get("review_bots").is_none());
+    let Value::Object(mut definition) = workflow_definition(&quick()) else { panic!("an object") };
+    for bad in [Value::from("copilot-pull-request-reviewer"), serde_json::json!(["a", 1]), Value::from(true)] {
+        definition.insert("review_bots".into(), bad.clone());
+        assert_eq!(
+            parse_workflow("bad", &Value::Object(definition.clone()), &built_in()).unwrap_err(),
+            "review_bots must be a list of bot logins, each a string",
+            "{bad}"
+        );
+    }
+}
+
 // -- Editing a workflow: read_workflow, check_workflow, save_workflow, delete_workflow -------------------------------
 
 /// A workflow file of default's steps by use, with a comment: a workflow not in canonical form.

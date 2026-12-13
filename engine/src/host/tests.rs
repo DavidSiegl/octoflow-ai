@@ -1645,9 +1645,9 @@ fn review_threads_are_the_unresolved_ones_each_newest_author_asked_once() {
     put(&bin.join("perm-jdoe_acme"), "{\"permission\": \"write\", \"role_name\": \"write\"}");
     put(&bin.join("perm-carol"), "{\"permission\": \"write\", \"role_name\": \"maintain\"}");
     let host = host_with_tools(&bin.path());
-    let threads = host.review_threads("/", "https://ghe.example/o/r/pull/7").unwrap();
+    let threads = host.review_threads("/", "https://ghe.example/o/r/pull/7", &[]).unwrap();
     let read: Vec<(&str, Vec<bool>)> =
-        threads.iter().map(|t| (t.id.as_str(), t.comments.iter().map(|c| c.by_writer).collect())).collect();
+        threads.iter().map(|t| (t.id.as_str(), t.comments.iter().map(|c| c.heeded).collect())).collect();
     // dave is no user GitHub knows (404); a bot and a deleted account write nothing.
     let writes = |id: &'static str, flags: &[bool]| (id, flags.to_vec());
     assert_eq!(
@@ -1673,13 +1673,8 @@ fn review_threads_are_the_unresolved_ones_each_newest_author_asked_once() {
             line: Some(4),
             diff_hunk: "@@ -1 +1 @@".into(),
             comments: vec![
-                ReviewComment { id: "c1".into(), author: Some("bob".into()), body: "says c1".into(), by_writer: false },
-                ReviewComment {
-                    id: "c2".into(),
-                    author: Some("alice".into()),
-                    body: "says c2".into(),
-                    by_writer: true
-                },
+                ReviewComment { id: "c1".into(), author: Some("bob".into()), body: "says c1".into(), heeded: false },
+                ReviewComment { id: "c2".into(), author: Some("alice".into()), body: "says c2".into(), heeded: true },
             ],
         }
     );
@@ -1695,6 +1690,31 @@ fn review_threads_are_the_unresolved_ones_each_newest_author_asked_once() {
 }
 
 #[test]
+fn a_named_bot_is_heeded_unasked_and_no_user_passes_for_one() {
+    let bin = TempDir::new();
+    review_gh(&bin.path());
+    let bot = |login: &str| format!("{{\"__typename\": \"Bot\", \"login\": \"{login}\"}}");
+    let nodes = [
+        thread_node("copilot", false, &[("c1", &bot("copilot-pull-request-reviewer"))]),
+        // Named with [bot] and in another case: GitHub's GraphQL API gives the slug alone.
+        thread_node("rabbit", false, &[("c2", &bot("coderabbitai"))]),
+        thread_node("unnamed", false, &[("c3", &bot("helper"))]),
+        // A user whose login is a named bot's slug is asked their permission as any user is.
+        thread_node("posing", false, &[("c4", &user("copilot-pull-request-reviewer"))]),
+        thread_node("reader", false, &[("c5", &user("bob"))]),
+    ];
+    put(&bin.join("prints-graphql"), &threads_reply(&nodes));
+    put(&bin.join("perm-bob"), "{\"permission\": \"read\", \"role_name\": \"read\"}");
+    let bots = ["copilot-pull-request-reviewer".to_string(), "CodeRabbitAI[bot]".to_string()];
+    let threads = host_with_tools(&bin.path()).review_threads("/", URL, &bots).unwrap();
+    let heeded: Vec<(&str, bool)> = threads.iter().map(|t| (t.id.as_str(), t.comments[0].heeded)).collect();
+    assert_eq!(heeded, [("copilot", true), ("rabbit", true), ("unnamed", false), ("posing", false), ("reader", false)]);
+    let asked: Vec<String> = review_gh_calls(&bin.path())[1..].iter().map(|c| c[3].clone()).collect();
+    let path = |login: &str| format!("repos/o/r/collaborators/{login}/permission");
+    assert_eq!(asked, [path("copilot-pull-request-reviewer"), path("bob")]);
+}
+
+#[test]
 fn review_threads_unexpected_output() {
     for (bad, why) in [
         ("{\"data\": {\"repository\": {\"pullRequest\": null}}}".to_string(), "null where an object"),
@@ -1705,16 +1725,16 @@ fn review_threads_unexpected_output() {
         let bin = TempDir::new();
         review_gh(&bin.path());
         put(&bin.join("prints-graphql"), &bad);
-        let e = host_with_tools(&bin.path()).review_threads("/", URL).unwrap_err();
+        let e = host_with_tools(&bin.path()).review_threads("/", URL, &[]).unwrap_err();
         assert!(matches!(&e, GhError::Failed(e) if e.0.contains(why)), "{bad}: {e:?}");
     }
     let bin = TempDir::new();
     review_gh(&bin.path());
     put(&bin.join("prints-graphql"), "");
     put(&bin.join("status"), "4");
-    assert!(matches!(host_with_tools(&bin.path()).review_threads("/", URL), Err(GhError::Unusable(_))));
+    assert!(matches!(host_with_tools(&bin.path()).review_threads("/", URL, &[]), Err(GhError::Unusable(_))));
     let (host, _bin) = gh_host("", "", 0);
-    assert!(matches!(host.review_threads("/", "https://github.com/o/r/issues/7"), Err(GhError::Unusable(_))));
+    assert!(matches!(host.review_threads("/", "https://github.com/o/r/issues/7", &[]), Err(GhError::Unusable(_))));
 }
 
 #[test]
@@ -1723,7 +1743,7 @@ fn a_permission_gh_fails_to_give_fails_the_read() {
     review_gh(&bin.path());
     put(&bin.join("prints-graphql"), &threads_reply(&[thread_node("a", false, &[("c1", &user("alice"))])]));
     put(&bin.join("perm-alice"), "not json");
-    assert!(matches!(host_with_tools(&bin.path()).review_threads("/", URL), Err(GhError::Failed(_))));
+    assert!(matches!(host_with_tools(&bin.path()).review_threads("/", URL, &[]), Err(GhError::Failed(_))));
 }
 
 #[test]

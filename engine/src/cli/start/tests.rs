@@ -106,6 +106,22 @@ fn resume_sets_the_fix_limit_of_a_watching_run_alone() {
 }
 
 #[test]
+fn resume_keeps_the_saved_review_bots_unless_review_bot_is_given() {
+    let saved = [
+        ("pull_request", Value::Bool(true)),
+        ("watch_pr", Value::Bool(true)),
+        ("answer_reviews", Value::Bool(true)),
+        ("review_bots", serde_json::json!(["copilot-pull-request-reviewer"])),
+    ];
+    assert_eq!(resumable(&[], &saved_settings(&saved)).unwrap().review_bots, ["copilot-pull-request-reviewer"]);
+    let state = resumable(&["--review-bot", "a", "--review-bot", "b"], &saved_settings(&saved)).unwrap();
+    assert_eq!(state.review_bots, ["a", "b"]);
+    // Kept while the run stops answering, for a resume that turns it on again.
+    let state = resumable(&["--no-answer-reviews"], &saved_settings(&saved)).unwrap();
+    assert_eq!((state.answer_reviews, state.review_bots.len()), (false, 1));
+}
+
+#[test]
 fn resume_turns_answering_reviews_on_and_off() {
     let watching = [("pull_request", Value::Bool(true)), ("watch_pr", Value::Bool(true))];
     assert!(!resumable(&[], &saved_settings(&watching)).unwrap().answer_reviews);
@@ -586,6 +602,26 @@ fn a_workflow_s_answer_reviews_is_the_run_s_unless_a_flag_says_otherwise() {
     // Without either, no run answers.
     let (state, _) = new_state(&run_args(&["--watch-pr", "t"], &config), "/proj", None, &world).unwrap();
     assert!(!state.answer_reviews);
+}
+
+#[test]
+fn review_bot_flags_replace_the_workflow_s_review_bots() {
+    let (f, d) = (Fixture::new(vec![]), TempDir::new());
+    let naming = d.join("naming.toml");
+    let key = "review_bots = [\"copilot-pull-request-reviewer\", \"coderabbitai\"]";
+    std::fs::write(&naming, format!("watch_pr = true\nanswer_reviews = true\n{key}\n{}", workflow_toml(&quick())))
+        .unwrap();
+    let config = ConfigDir::at(&d.path());
+    let world = connected(&f, &config);
+    let bots = |flags: &[&str]| {
+        let (state, _) = new_state(&run_args(flags, &config), "/proj", None, &world).unwrap();
+        state.review_bots
+    };
+    assert_eq!(bots(&["--workflow-file", &naming, "t"]), ["copilot-pull-request-reviewer", "coderabbitai"]);
+    let flagged = ["--workflow-file", &naming, "--review-bot", "sourcery-ai", "--review-bot", "x[bot]", "t"];
+    assert_eq!(bots(&flagged), ["sourcery-ai", "x[bot]"]);
+    assert!(bots(&["--watch-pr", "--answer-reviews", "t"]).is_empty());
+    assert_eq!(bots(&["--watch-pr", "--answer-reviews", "--review-bot", "a", "t"]), ["a"]);
 }
 
 // -- resumed_state -------------------------------------------------------------------------------------------------

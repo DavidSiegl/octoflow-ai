@@ -64,6 +64,11 @@ pub fn new_state(
     state.pull_request = !args.no_pr;
     state.watch_pr = watches_pr(args, &pipeline)?;
     state.answer_reviews = answers_reviews(args, &pipeline, state.watch_pr)?;
+    state.review_bots = if args.starts.review_bots.is_empty() {
+        pipeline.review_bots().to_vec()
+    } else {
+        args.starts.review_bots.clone()
+    };
     // Its path from the start, so round 0 creates the worktree there.
     state.worktree = args.starts.worktree.then(|| format!("{cwd}/{WORKTREES_DIR}/{}", state.key()));
     state.quality_gate = if args.starts.quality_gate { QualityGate::local() } else { QualityGate::Never };
@@ -274,6 +279,9 @@ pub fn resumable_state(
         state.answer_reviews = true;
     } else if args.no_answer_reviews {
         state.answer_reviews = false;
+    }
+    if !args.review_bots.is_empty() {
+        state.review_bots = args.review_bots.clone();
     }
     if let Some(n) = s.max_watch_fixes {
         if !state.watch_pr {

@@ -488,11 +488,16 @@ the run at the first failure, as a watch did before it had fix rounds.
 open pull request, its unresolved review threads with a second `Host` operation, `review_threads`: one GraphQL query of
 `reviewThreads` (the last 100 threads, the newest, and the last 100 comments of each), then GitHub's REST permission of
 each user who wrote a comment, once per user per look. `authorAssociation` would not do: `COLLABORATOR` includes
-read-only collaborators. A bot, a deleted account, and a login GitHub does not know count as no writer. `judge` stays a
-pure function, of the snapshot and the threads, and ranks causes: a conflict, then a failed check, then threads to
-answer, which an open pull request reaches with every check passed or pending. A run without `answer_reviews` reads no
-thread, and a plain conversation comment, not in a review thread, never counts. A read of the threads `gh` fails is
-logged and the look goes on without them, so a failing check or a conflict is still answered while they cannot be read.
+read-only collaborators. A deleted account and a login GitHub does not know count as no writer, and so does a bot,
+which has no permission to ask, unless the run names it (`--review-bot` or the workflow's `review_bots`, saved as
+`review_bots`): a comment whose author GraphQL types as `Bot` and whose login is on that list counts as a writer's,
+unasked. GraphQL gives an app's bot by its slug alone (`copilot-pull-request-reviewer`) where REST and the web add
+`[bot]`, so a trailing `[bot]` is ignored on both sides; and since a user could register that slug as a login, only an
+author typed `Bot` matches. `judge` stays a pure function, of the snapshot and the threads, and ranks causes: a
+conflict, then a failed check, then threads to answer, which an open pull request reaches with every check passed or
+pending. A run without `answer_reviews` reads no thread, and a plain conversation comment, not in a review thread, never
+counts. A read of the threads `gh` fails is logged and the look goes on without them, so a failing check or a conflict
+is still answered while they cannot be read.
 
 The `gh` account the run posts with is usually your own, so authorship cannot tell the run's reply from your comment:
 each round records the id of every reply it posted (`replies`, by thread) and the newest comment of each thread it gave
