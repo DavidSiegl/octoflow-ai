@@ -68,11 +68,13 @@ impl<'a> Workflow<'a> {
     /// the one a review round pushed (WatchFix::pushed), and otherwise dropped (end_fix_round), as what it answered
     /// has moved on. Then judge decides: each stage it passes is saved as RunState::watch and logged, and a fix it
     /// asks for is recorded in RunState::watch_fixes and taken (fix_round). A look gh fails is logged and taken again
-    /// at the next poll; review threads gh fails to read are logged and the look judged without them, but a review
-    /// round not yet past its turn waits for a look that reads them.
+    /// at the next poll; review threads gh fails to read are logged and the look judged without them, but an
+    /// unfinished review round whose threads file (watch-fix-<k>-threads.md) is not written yet waits for a look that
+    /// reads them.
     ///
     /// Errors: the run fails as judge says, or gh cannot be used (GhError::Unusable: gh missing or logged out, a URL
-    /// gh cannot be asked about); fix_round's and end_fix_round's; saving fails.
+    /// gh cannot be asked about); reading an unfinished review round's threads file fails; fix_round's and
+    /// end_fix_round's; saving fails.
     fn look(&mut self, url: &str, base: &str) -> Outcome<bool> {
         let pr = match self.host.watched_pr(&self.state.cwd, url) {
             Ok(pr) => pr,
