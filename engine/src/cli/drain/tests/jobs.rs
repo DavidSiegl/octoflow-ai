@@ -82,6 +82,8 @@ fn a_failure_starts_nothing_new_while_the_running_one_finishes_and_is_recorded()
     assert_eq!(d.header("b"), (some(SPEC_IN_REVIEW), Some(d.run_id(1)), some(PR_B)));
     assert_eq!(d.header("c"), (some(SPEC_READY), None, None));
     assert!(r.err.contains("a is ready-for-human\n"), "{}", r.err);
+    // The run's own error, on its standard error, carries its slug as its output lines do.
+    assert!(r.err.contains("[a] error: the Builder's pane is gone\n"), "{}", r.err);
     assert!(r.out.contains(&format!("b: ready-for-agent -> in-review  {PR_B}\n")), "{}", r.out);
     assert!(!r.out.contains("all specs cleared"), "{}", r.out);
 }
@@ -166,4 +168,31 @@ fn jobs_default_to_one_and_above_one_need_a_worktree() {
     let e = parsed(&["drain", "-j", "2", "--dry-run"]).unwrap_err().to_string();
     assert!(e.contains("--jobs above 1 needs --worktree"), "{e}");
     assert!(parsed(&["drain", "-j", "0", "--worktree"]).is_err());
+}
+
+#[test]
+fn of_two_errors_the_first_is_returned_and_the_other_printed() {
+    let failed = |e: &str| Err(Stop::Failed(OrchestratorError::new(e)));
+    let cli = Cli::new();
+    let ended = cli.with(|world| {
+        let mut stops = Stops::default();
+        stops.record(world, failed("first"));
+        stops.record(world, failed("second"));
+        stops.end(world)
+    });
+    assert!(matches!(ended, Err(Stop::Failed(e)) if e.0 == "first"));
+    assert_eq!(*cli.err.borrow(), "error: second\n");
+}
+
+#[test]
+fn an_error_an_interrupt_takes_the_place_of_is_printed() {
+    let cli = Cli::new();
+    let ended = cli.with(|world| {
+        let mut stops = Stops::default();
+        stops.record(world, Err(Stop::Failed(OrchestratorError::new("a header that cannot be written"))));
+        stops.record(world, Err(Stop::Interrupted(None)));
+        stops.end(world)
+    });
+    assert!(matches!(ended, Err(Stop::Interrupted(None))));
+    assert_eq!(*cli.err.borrow(), "error: a header that cannot be written\n");
 }

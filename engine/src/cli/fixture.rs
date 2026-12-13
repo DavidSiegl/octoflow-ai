@@ -1,7 +1,7 @@
 //! What the CLI's tests run a command on, in place of a real host and herdr: a workflow Fixture's fakes and the
 //! program's standard output as text.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
@@ -247,13 +247,27 @@ impl ChildRuns for Played<'_> {
     fn wait_any(&self, world: &Connected) -> Option<(usize, Result<ChildExit, OrchestratorError>)> {
         let (key, args, prefix) = self.waiting.borrow_mut().pop_front()?;
         let Some(prefix) = prefix else { return Some((key, (self.child)(world, &args))) };
-        let prefixed = |to: &dyn Fn(&str), text: &str| {
-            for line in text.split_inclusive('\n') {
-                to(&format!("[{prefix}] {line}"));
+        // As copy_prefixed writes them: each line after the prefix, whatever pieces it was printed in, the last given
+        // a line end. Each stream's flag is true at the start of a line.
+        let prefixed = |to: &dyn Fn(&str), at_start: &Cell<bool>, text: &str| {
+            for piece in text.split_inclusive('\n') {
+                if at_start.get() {
+                    to(&format!("[{prefix}] "));
+                }
+                to(piece);
+                at_start.set(piece.ends_with('\n'));
             }
         };
-        let (stdout, stderr) = (|text: &str| prefixed(world.stdout, text), |text: &str| prefixed(world.stderr, text));
-        Some((key, (self.child)(&Connected { stdout: &stdout, stderr: &stderr, ..*world }, &args)))
+        let (out_at_start, err_at_start) = (Cell::new(true), Cell::new(true));
+        let stdout = |text: &str| prefixed(world.stdout, &out_at_start, text);
+        let stderr = |text: &str| prefixed(world.stderr, &err_at_start, text);
+        let exited = (self.child)(&Connected { stdout: &stdout, stderr: &stderr, ..*world }, &args);
+        for (to, at_start) in [(world.stdout, &out_at_start), (world.stderr, &err_at_start)] {
+            if !at_start.get() {
+                to("\n");
+            }
+        }
+        Some((key, exited))
     }
 }
 

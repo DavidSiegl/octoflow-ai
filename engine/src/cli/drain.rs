@@ -41,10 +41,10 @@ pub const TICKET_WONTFIX: &str = "wontfix";
 
 /// Run the specs and tickets in args.dir that are ready (queue::read_queue), up to args.jobs at once (drain_ready),
 /// recording each in its header, in world on the project at cwd, and say how drain ended (drain_end): with exit status
-/// 0 once none it drains is SPEC_READY, EXIT_ERROR when one is held for the human (held), EXIT_WAITING when those left are blocked or
-/// gone; or the status of the run that stopped the drain. With args.dry_run, print what it would change and run, and
-/// each held for the human, and change nothing, exiting EXIT_ERROR when one is held, else 0. Prints the header
-/// changes it made, however it ended.
+/// 0 once none it drains is SPEC_READY, EXIT_ERROR when one is held for the human (held), EXIT_WAITING when those left
+/// are blocked or gone; or the status of the run that stopped the drain. With args.dry_run, print what it would change
+/// and run, and each held for the human, and change nothing, exiting EXIT_ERROR when one is held, else 0. Prints the
+/// header changes it made, however it ended.
 ///
 /// Errors (Stop::Failed), before any run starts: the workflow cannot take a spec (Pipeline::seeded_start), or as
 /// watches_pr refuses its flags, before anything is changed or printed; and as
@@ -124,17 +124,17 @@ fn drain_ready(
                     running.insert(key, (i, run_id));
                 }
                 Ok(Some((run_id, Err(e)))) => {
-                    stops.record(record_end(args, world, cwd, &mut queue[i], &run_id, Err(e)))
+                    stops.record(world, record_end(args, world, cwd, &mut queue[i], &run_id, Err(e)))
                 }
                 Ok(None) => {}
-                Err(e) => stops.record(Err(e)),
+                Err(e) => stops.record(world, Err(e)),
             }
         }
         let Some((key, exited)) = world.child_runs.wait_any(world) else { break };
         let (i, run_id) = running.remove(&key).expect("wait_any gives a child that start gave");
-        stops.record(record_end(args, world, cwd, &mut queue[i], &run_id, exited));
+        stops.record(world, record_end(args, world, cwd, &mut queue[i], &run_id, exited));
     }
-    stops.end(interrupt)
+    stops.end(world)
 }
 
 /// How the runs drain_ready recorded so far stopped the drain, each kind's first: as record_end returns it.
@@ -149,17 +149,17 @@ struct Stops {
 }
 
 impl Stops {
-    /// Take in how one run ended, as record_end or start_run gives it.
-    fn record(&mut self, ended: Result<Option<i32>, Stop>) {
+    /// Take in how one run ended, as record_end or start_run gives it. An error after the first is printed on world's
+    /// standard error, as main prints the one returned, since only one is.
+    fn record(&mut self, world: &Connected, ended: Result<Option<i32>, Stop>) {
         match ended {
             Ok(None) => {}
             Ok(Some(status)) => {
                 self.status.get_or_insert(status);
             }
             Err(Stop::Interrupted(run)) => self.interrupted.push(run),
-            Err(e) => {
-                self.failed.get_or_insert(e);
-            }
+            Err(Stop::Failed(e)) if self.failed.is_some() => world.say_err(&format!("error: {e}")),
+            Err(e) => self.failed = Some(e),
         }
     }
 
@@ -168,14 +168,18 @@ impl Stops {
         self.status.is_some() || self.failed.is_some() || !self.interrupted.is_empty()
     }
 
-    /// How the drain ends once every run has, as drain_ready returns it; interrupt is the drain's.
-    fn end(self, interrupt: &crate::interrupt::Interrupt) -> Result<Option<i32>, Stop> {
+    /// How the drain ends once every run has, as drain_ready returns it, in world. An error an interrupt takes the
+    /// place of is printed as record prints one.
+    fn end(self, world: &Connected) -> Result<Option<i32>, Stop> {
+        if let (Some(Stop::Failed(e)), false) = (&self.failed, self.interrupted.is_empty()) {
+            world.say_err(&format!("error: {e}"));
+        }
         match (self.interrupted.as_slice(), self.failed) {
             ([only], _) => Err(Stop::Interrupted(only.clone())),
             ([_, ..], _) => Err(Stop::Interrupted(None)),
             ([], Some(e)) => Err(e),
             // A Ctrl-C that no run took.
-            ([], None) if interrupt.is_raised() => Err(Stop::Interrupted(None)),
+            ([], None) if world.with.interrupt.is_raised() => Err(Stop::Interrupted(None)),
             ([], None) => Ok(self.status),
         }
     }
@@ -284,8 +288,8 @@ type Started = (String, Result<usize, OrchestratorError>);
 
 /// Start the spec or ticket as run --spec would with args's flags, in a child process of world's, prefixed so
 /// (ChildRuns::start), given the run id drain picks, once its Run: line names that id. Returns that id with the key
-/// world's ChildRuns gave the child, or why it could not be started, whose end record_end is then to record; None when the
-/// spec is found gone before its Run: line is written, which then starts nothing.
+/// world's ChildRuns gave the child, or why it could not be started, whose end record_end is then to record; None
+/// when the spec is found gone before its Run: line is written, which then starts nothing.
 ///
 /// Errors (Stop::Failed): no run id can be made (new_run_id), or the spec cannot be written.
 fn start_run(

@@ -32,12 +32,28 @@ fn a_sigterm_that_reached_drain_alone_is_passed_on_to_each_child_once() {
 #[test]
 fn a_sigint_is_not_passed_on_to_the_child_which_the_terminal_reached_itself() {
     let cli = Cli::new();
-    cli.f.interrupt.raise();
     cli.with(|world| {
         let children = ProcessChildren::of("sleep", || None);
         children.start(world, &args(&["0.3"]), None).unwrap();
+        // The Ctrl-C comes once the child runs, so the terminal gave it the SIGINT, and a second could cut its
+        // release short.
+        cli.f.interrupt.raise();
         let (_, exited) = children.wait_any(world).unwrap();
         assert_eq!(exited.unwrap().status.code(), Some(0));
+    });
+}
+
+#[test]
+fn a_child_started_after_a_ctrl_c_is_sent_the_sigint_it_missed() {
+    let cli = Cli::new();
+    cli.f.interrupt.raise();
+    cli.with(|world| {
+        let children = ProcessChildren::of("sleep", || None);
+        let started = Instant::now();
+        children.start(world, &args(&["30"]), Some("a")).unwrap();
+        let (_, exited) = children.wait_any(world).unwrap();
+        assert_eq!(exited.unwrap().status.signal(), Some(Signal::SIGINT as i32));
+        assert!(started.elapsed() < Duration::from_secs(10));
     });
 }
 
@@ -90,4 +106,41 @@ fn each_line_is_copied_after_its_prefix_the_last_given_a_line_end() {
         copy_prefixed(from, "a/02", &mut to).unwrap();
         assert_eq!(to, expected, "{:?}", String::from_utf8_lossy(from));
     }
+}
+
+/// A writer whose bytes the test reads once the threads that write to it have ended.
+#[derive(Clone, Default)]
+struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Write for Shared {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Shared {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+#[test]
+fn a_childs_output_and_error_each_reach_their_own_stream_prefixed() {
+    let mut child = Command::new("sh")
+        .args(["-c", "echo out; echo err >&2; printf last"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (out, err) = (Shared::default(), Shared::default());
+    let copies = pass_on(&mut child, "s/01", out.clone(), err.clone()).unwrap();
+    assert!(child.wait().unwrap().success());
+    for copy in copies {
+        copy.join().unwrap().unwrap();
+    }
+    assert_eq!((out.text(), err.text()), ("[s/01] out\n[s/01] last\n".into(), "[s/01] err\n".into()));
 }

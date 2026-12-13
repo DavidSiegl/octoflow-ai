@@ -539,7 +539,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              by a {TICKET_WONTFIX} spec or with a ticket drain cannot read, with its tickets; drain runs the rest and \
              then exits {EXIT_ERROR}, and --dry-run, which lists them too, exits {EXIT_ERROR} as well. A status is \
              read by its first word. With --watch-pr, each run watches its pull request until it is merged and \
-             built before the next spec starts. With --jobs N above 1 and --worktree, up to N runs go at once, each \
+             built before the next spec takes its place. With --jobs N above 1 and --worktree, up to N runs go at once, each \
              started once what it waits for is done; once one stops the drain, none more starts, and drain waits for \
              those running and records them."
         ))
@@ -868,10 +868,10 @@ fn check_spec_args(matches: &ArgMatches, p: &mut clap::Command) -> Result<(), cl
 }
 
 /// A usage error for flag values the parser cannot rule out: --machine without --cwd, a drain's --jobs above 1
-/// without --worktree, a --max-rounds or
-/// --max-quality-rounds below 1, a run or drain given --max-quality-rounds without --quality-gate, and a resume given
-/// it with --no-quality-gate; a --max-watch-fixes below 0, or given with --no-watch-pr. Whether a run or drain without
-/// --watch-pr watches is the workflow's to say, so new_state checks --max-watch-fixes against it.
+/// without --worktree, a --max-rounds or --max-quality-rounds below 1, a run or drain given --max-quality-rounds
+/// without --quality-gate, and a resume given it with --no-quality-gate; a --max-watch-fixes below 0, or given with
+/// --no-watch-pr. Whether a run or drain without --watch-pr watches is the workflow's to say, so new_state checks
+/// --max-watch-fixes against it.
 ///
 /// A flag command does not take is not checked.
 fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), clap::Error> {
