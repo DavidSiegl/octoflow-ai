@@ -524,7 +524,7 @@ fn each_help_names_the_flags_cli_json_records() {
             .collect();
         // Flags added since cli.json was recorded: --version (run-usability/01), doctor's --setup-gate and the
         // --quality-gate its help names (doctor-gate-setup/01), close's --all and --dry-run (close-all-runs/01),
-        // doctor's --pin-gate (gate-pin-follows/04).
+        // doctor's --pin-gate (gate-pin-follows/04), drain's --jobs (parallel-drain/02).
         if name.is_empty() {
             expected.insert("--version".into());
         }
@@ -533,6 +533,9 @@ fn each_help_names_the_flags_cli_json_records() {
         }
         if name == "close" {
             expected.extend(["--all".into(), "--dry-run".into()]);
+        }
+        if name == "drain" {
+            expected.insert("--jobs".into());
         }
         // --permission-mode's help names agy's flags, which replaced gemini's (GitHub issue #125).
         if expected.remove("--approval-mode") {

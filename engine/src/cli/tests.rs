@@ -49,7 +49,7 @@ fn run_on(f: &Fixture, argv: &[&str]) -> Result<Ran, Stop> {
         stdout: &|_| {},
         stderr: &|_| {},
         workflow: &run_workflow,
-        run_child: &crate::cli::child_run,
+        child_runs: &crate::cli::ProcessChildren::new(),
         acp: false,
     };
     match run_command(&command(argv), &world)? {
@@ -798,25 +798,4 @@ fn record_in_state_refuses_a_changed_file_naming_what_it_does_not_record() {
         assert_eq!(e.0, format!("{path} changed while it was closed; {end}"));
     }
     assert!(host.state().writes.is_empty());
-}
-
-#[test]
-fn a_sigterm_that_reached_drain_alone_is_passed_on_to_its_child_once() {
-    use std::os::unix::process::ExitStatusExt;
-    let interrupt = Interrupt::new();
-    interrupt.raise();
-    let mut child = std::process::Command::new("sleep").arg("30").spawn().expect("sleep starts");
-    let started = std::time::Instant::now();
-    let status = wait_forwarding(&mut child, &interrupt, || Some(nix::sys::signal::Signal::SIGTERM)).unwrap();
-    assert_eq!(status.signal(), Some(nix::sys::signal::Signal::SIGTERM as i32));
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
-}
-
-#[test]
-fn a_sigint_is_not_passed_on_to_the_child_which_the_terminal_reached_itself() {
-    let interrupt = Interrupt::new();
-    interrupt.raise();
-    let mut child = std::process::Command::new("sleep").arg("0.3").spawn().expect("sleep starts");
-    let status = wait_forwarding(&mut child, &interrupt, || None).unwrap();
-    assert_eq!(status.code(), Some(0));
 }

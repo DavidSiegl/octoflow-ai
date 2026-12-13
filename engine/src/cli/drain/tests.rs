@@ -3,7 +3,7 @@
 //! as Workflow leaves it (save_as_left).
 //!
 //! A case that asks whether drain swept gives the project a run whose sweep asks gh about a pull request no other step
-//! asks about (Drain::sweepable). a_spec_deleted_before_its_run_line_is_written_is_not_run runs drain_one on a spec
+//! asks about (Drain::sweepable). a_spec_deleted_before_its_run_line_is_written_is_not_run runs start_run on a spec
 //! deleted after it was read; a_spec_that_cannot_be_written_stops_the_drain_and_keeps_the_old_file blocks the file
 //! written aside with a directory of its name, which fails as a full disk would, for root too. That a relative DIR is
 //! the shell's goes untested: read_queue reads DIR with std::fs, relative to the process's directory, which a test
@@ -16,8 +16,8 @@ use std::rc::Rc;
 
 use super::queue::*;
 use super::*;
-use crate::cli::fixture::{in_process_child, Cli};
-use crate::cli::{interrupted_note, run_command, ChildExit, Ran, RunChild, RunWorkflow};
+use crate::cli::fixture::{in_process_child, Cli, Played, RunChild};
+use crate::cli::{interrupted_note, run_command, ChildExit, Ran, RunWorkflow};
 use crate::constants::{
     APPROVE, CHANGES_REQUESTED, EXIT_CHANGES_REQUESTED, EXIT_CONFLICT, EXIT_INTERRUPTED, FINISHED, HEARTBEAT_SECONDS,
     QUALITY_GATE_FAILED, STALE_SECONDS, WORKTREES_DIR,
@@ -256,8 +256,9 @@ impl Drain {
                 Ok(Ran { state, pipeline })
             };
         let command = self.cli.command(argv);
+        let children = Played::by(child);
         let ended = self.cli.with_workflow(&workflow as &RunWorkflow<'_>, |world| {
-            run_command(&command, &Connected { run_child: child, ..*world })
+            run_command(&command, &Connected { child_runs: &children, ..*world })
         });
         assert!(script.borrow().is_empty(), "every scripted run ran");
         let mut err: String = self.cli.f.told.lines().iter().map(|l| format!("{l}\n")).collect();
@@ -577,7 +578,7 @@ fn a_spec_deleted_before_its_run_line_is_written_is_not_run() {
     let d = Drain::new();
     d.spec("a", &ready("First"));
     let mut specs = read_queue(&d.dir()).unwrap();
-    // The human deletes the spec after drain read it, just before drain_one writes its Run: line.
+    // The human deletes the spec after drain read it, just before start_run writes its Run: line.
     d.remove("a");
     let args = match d.cli.command(&["drain", &d.dir(), "--cwd", "/proj"]) {
         crate::cli::Command::Drain(args) => args,
@@ -587,8 +588,9 @@ fn a_spec_deleted_before_its_run_line_is_written_is_not_run() {
         |_: &Connected, _: RunState, _: Pipeline, _: Option<SpecFile>, _: &RunCommands| -> Result<Ran, Stopped> {
             panic!("a run started")
         };
-    let ran = d.cli.with_workflow(&workflow, |world| drain_one(&args, world, "/proj", &mut specs[0]));
-    assert!(matches!(ran, Ok(None)));
+    let started =
+        d.cli.with_workflow(&workflow, |world| start_run(&args, world, &mut specs[0], None).map(|s| s.is_none()));
+    assert!(matches!(started, Ok(true)));
     let log = d.cli.f.told.lines();
     let [line] = &log[..] else { panic!("{log:?}") };
     let prefix = format!("a: {}; not recording Run: ", d.gone("a"));
@@ -1707,4 +1709,5 @@ fn a_blocker_with_an_empty_status_waits_as_one_with_none() {
     assert!(r.out.ends_with(&format!("b waits on:\n    a: no status  {PR_A}\n")), "{}", r.out);
 }
 
+mod jobs;
 mod tickets;

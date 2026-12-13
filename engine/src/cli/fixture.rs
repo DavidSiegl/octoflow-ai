@@ -8,8 +8,8 @@ use std::process::ExitStatus;
 use std::rc::Rc;
 
 use super::{
-    ended_status, herdrless_command, parse_args, run_command, run_workflow, ChildExit, Command, Connected, Ended,
-    Local, RunWorkflow, Stop,
+    ended_status, herdrless_command, parse_args, run_command, run_workflow, ChildExit, ChildRuns, Command, Connected,
+    Ended, Local, RunWorkflow, Stop,
 };
 use crate::env::ConfigDir;
 use crate::error::OrchestratorError;
@@ -71,7 +71,7 @@ impl Cli {
             stdout: &print,
             stderr: &stderr,
             workflow,
-            run_child: &in_process_child,
+            child_runs: &Played::by(&in_process_child),
             acp: false,
         };
         f(&world)
@@ -211,7 +211,53 @@ impl Cli {
     }
 }
 
-/// A child run of args in world, as Connected::run_child takes them, played in this process instead: main's command
+/// Plays one child run of args in world to its end, in this process, as in_process_child does, and gives how it
+/// exited. Errors: as ChildRuns::start's and wait_any's.
+pub(super) type RunChild<'w> = dyn Fn(&Connected, &[String]) -> Result<ChildExit, OrchestratorError> + 'w;
+
+/// ChildRuns played in this process by a RunChild, in the order they were started: start only notes a child, and
+/// wait_any plays the first not yet played to its end, its lines prefixed as ChildRuns says. So a child started
+/// before another ends before it, and a drain's starts and ends come in an order a test can tell.
+pub(super) struct Played<'c> {
+    child: &'c RunChild<'c>,
+    /// Each child started and not yet played, first started first.
+    waiting: RefCell<std::collections::VecDeque<Waiting>>,
+    /// The key the next child started gets.
+    next_key: std::cell::Cell<usize>,
+}
+
+/// A child Played has yet to play: its key, its args and its prefix, as ChildRuns::start gave and was given them.
+type Waiting = (usize, Vec<String>, Option<String>);
+
+impl<'c> Played<'c> {
+    /// No children yet, each to be played by child.
+    pub fn by(child: &'c RunChild<'c>) -> Played<'c> {
+        Played { child, waiting: Default::default(), next_key: Default::default() }
+    }
+}
+
+impl ChildRuns for Played<'_> {
+    fn start(&self, _: &Connected, args: &[String], prefix: Option<&str>) -> Result<usize, OrchestratorError> {
+        let key = self.next_key.get();
+        self.next_key.set(key + 1);
+        self.waiting.borrow_mut().push_back((key, args.to_vec(), prefix.map(String::from)));
+        Ok(key)
+    }
+
+    fn wait_any(&self, world: &Connected) -> Option<(usize, Result<ChildExit, OrchestratorError>)> {
+        let (key, args, prefix) = self.waiting.borrow_mut().pop_front()?;
+        let Some(prefix) = prefix else { return Some((key, (self.child)(world, &args))) };
+        let prefixed = |to: &dyn Fn(&str), text: &str| {
+            for line in text.split_inclusive('\n') {
+                to(&format!("[{prefix}] {line}"));
+            }
+        };
+        let (stdout, stderr) = (|text: &str| prefixed(world.stdout, text), |text: &str| prefixed(world.stderr, text));
+        Some((key, (self.child)(&Connected { stdout: &stdout, stderr: &stderr, ..*world }, &args)))
+    }
+}
+
+/// A child run of args in world, as ChildRuns::start takes them, played in this process instead: main's command
 /// of args, parsed and run on world as main would run it (run_command), its last line, error or interrupted note
 /// printed by world's stdout and stderr (ended_status), and its exit status as the child would exit with it. A usage
 /// error prints its text by world's stderr and exits as main does with it.

@@ -44,9 +44,10 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 - **One Ctrl-C of a drain prints the interrupted note twice.** Review 515 (F9): "On one Ctrl-C the interrupted note
   prints twice: once from the child, through its own `ended_status`, and once from drain for
-  `Stop::Interrupted(Some(..))`." The child run shares drain's terminal (`child_run`, `engine/src/cli.rs`) and prints
-  its own note; drain's `drain_one` (`engine/src/cli/drain.rs`) then ends interrupted naming the same run, and `main`
-  prints the note again. What would close it: a way for a command to end interrupted with its note already printed
+  `Stop::Interrupted(Some(..))`." The child run shares drain's terminal (`ProcessChildren`, `engine/src/cli/child_runs.rs`) and
+  prints its own note; drain's `record_end` (`engine/src/cli/drain.rs`) then ends interrupted naming the same run, and
+  `main` prints the note again. With `--jobs` above 1 and a single run interrupted it is the same, the child's copy
+  prefixed. What would close it: a way for a command to end interrupted with its note already printed
   (a `Stop` case that `ended_status` ends with EXIT_INTERRUPTED and no note), taken by drain when its child saved its
   state, with a test that drain's own standard error carries no note then.
 - **A run closed a moment ago still reads as running to list's waiting reason and serve's journal and file reads.**

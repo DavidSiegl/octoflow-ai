@@ -494,6 +494,18 @@ said), makes the spec `ready-for-human`; and a child that exits interrupted ends
 process of its own is what lets a drain later keep several going; the child also copies the spec with the `Run:`
 line drain wrote, and, being `run --spec`, sweeps earlier runs' branches before it starts.
 
+With `--jobs N` drain keeps up to N such children at once. It starts the first startable item while a slot is free,
+and when a child exits it records that run's end, reads the queue again and fills the slot, until nothing is
+startable and nothing runs. An item with a child running is not startable itself, and what waits for it waits until
+its run has ended and recorded it finished, so the blocking rule is the one a single run follows. Above one job
+each child gets `/dev/null` for standard input, as serve's do, and its output goes through pipes that drain copies
+to its own, each line prefixed `[<slug>] ` and written whole, so lines from different runs do not mix; the children
+stay in drain's process group, so the terminal's Ctrl-C reaches each. Above one job `--worktree` is required, since
+two runs in one checkout would write over each other. Failure stops scheduling, not the runs: once a run's end
+stops the drain (as it would with one job), or the interrupt is raised, nothing new starts, and drain waits for every
+child and records it before it ends, with the first stopping run's exit status, or interrupted. A drain that ends
+interrupted with several runs names none to resume: each keeps its `Run:` line, which the next drain takes up.
+
 A spec is tied to its run by the `Run:` line in its header, written before the run starts, and not by a field in
 `RunState`. The spec is where the human looks, and the saved state format stays as it is. The line is what lets a
 drain that was interrupted be picked up: the next drain finds the run, takes its ending if it is done, and

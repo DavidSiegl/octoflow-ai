@@ -181,7 +181,7 @@ impl World {
             stdout: &|_| {},
             stderr: &|_| {},
             workflow: &run_workflow,
-            run_child: &crate::cli::child_run,
+            child_runs: &crate::cli::ProcessChildren::new(),
             acp: false,
         };
         if !resume {

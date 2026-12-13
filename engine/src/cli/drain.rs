@@ -1,19 +1,19 @@
 //! `drain`: run each ready spec in a directory, or each ready ticket of a ready spec that has tickets, one after
-//! another, each as run --spec runs it in a process of its own, recording each run and how it ended in its header. First it follows the pull
-//! requests and runs that earlier drains left behind (refreshed_headers). The specs and tickets, and their headers, are
-//! crate::cli::drain::queue's.
+//! another or, with --jobs, several at once, each as run --spec runs it in a process of its own, recording each run
+//! and how it ended in its header. First it follows the pull requests and runs that earlier drains left behind
+//! (refreshed_headers). The specs and tickets, and their headers, are crate::cli::drain::queue's.
 
 use std::collections::HashMap;
 
 use super::args::{DrainArgs, RunArgs};
 use super::refresh::{has_conflict, refresh_conflict};
 use super::start::{flagged_workflow, watches_pr};
-use super::{new_run_id, prune, record_in_state, resume_command, Connected, Ended, Stop};
+use super::{new_run_id, prune, record_in_state, resume_command, ChildExit, Connected, Ended, Stop};
 use crate::constants::{EXIT_ERROR, EXIT_INTERRUPTED, EXIT_WAITING, RUNS_DIR};
 use crate::error::OrchestratorError;
 use crate::prompts::load_prompts;
 use crate::runs::{Condition, Health, RUNNING, STALE};
-use crate::state::{RunState, SavedRun};
+use crate::state::{Backend, RunState, SavedRun};
 
 pub mod queue;
 
@@ -39,9 +39,9 @@ pub const SPEC_FOR_HUMAN: &str = "ready-for-human";
 pub const TICKET_RESOLVED: &str = "resolved";
 pub const TICKET_WONTFIX: &str = "wontfix";
 
-/// Run the specs and tickets in args.dir that are ready (queue::read_queue), one after another, recording each in its
-/// header, in world on the project at cwd, and say how drain ended (drain_end): with exit status 0 once none it drains
-/// is SPEC_READY, EXIT_ERROR when one is held for the human (held), EXIT_WAITING when those left are blocked or
+/// Run the specs and tickets in args.dir that are ready (queue::read_queue), up to args.jobs at once (drain_ready),
+/// recording each in its header, in world on the project at cwd, and say how drain ended (drain_end): with exit status
+/// 0 once none it drains is SPEC_READY, EXIT_ERROR when one is held for the human (held), EXIT_WAITING when those left are blocked or
 /// gone; or the status of the run that stopped the drain. With args.dry_run, print what it would change and run, and
 /// each held for the human, and change nothing, exiting EXIT_ERROR when one is held, else 0. Prints the header
 /// changes it made, however it ended.
@@ -49,8 +49,8 @@ pub const TICKET_WONTFIX: &str = "wontfix";
 /// Errors (Stop::Failed), before any run starts: the workflow cannot take a spec (Pipeline::seeded_start), or as
 /// watches_pr refuses its flags, before anything is changed or printed; and as
 /// read_queue and refreshed_headers fail, and a taken-up run's state that changed since the pass read it or cannot be
-/// written (forget_cleared); at any point, a spec header that cannot be written, and drain_one's errors. A Ctrl-C ends
-/// it interrupted, with the run it stopped.
+/// written (forget_cleared); at any point, a spec header that cannot be written, and drain_ready's errors. A Ctrl-C
+/// ends it interrupted, with the run it stopped when there was one.
 pub(super) fn drain_command(args: &DrainArgs, world: &Connected, cwd: &str) -> Result<Ended, Stop> {
     let interrupt = world.with.interrupt;
     let stopped = |e: OrchestratorError| super::stop(e, interrupt, None);
@@ -77,7 +77,7 @@ pub(super) fn drain_command(args: &DrainArgs, world: &Connected, cwd: &str) -> R
     let by_slug = slug_indexes(&queue);
     let ended_with = if args.dry_run {
         print_changes(&queue, world);
-        dry_run_end(&queue, &by_slug, world)
+        dry_run_end(&queue, &by_slug, args.jobs, world)
     } else {
         prune::sweep_branches(world, cwd).map_err(stopped)?;
         let drained = drain_ready(args, world, cwd, &mut queue, &by_slug);
@@ -94,9 +94,14 @@ pub(super) fn drain_command(args: &DrainArgs, world: &Connected, cwd: &str) -> R
     Ok(Ended::Status(ended_with))
 }
 
-/// Run each of queue that is startable, in turn, until none is (None) or one stops the drain (its exit status), as
-/// drain_one runs it; by_slug indexes queue by slug. Errors: as drain_one's, and the interrupt raised between runs
-/// (Stop::Interrupted, no run named).
+/// Run each of queue that is startable, up to args.jobs at once, each in a child process of its own (start_run),
+/// starting the next whenever one ends, until none is startable and none is running; by_slug indexes queue by slug.
+/// Once a run stops the drain (record_end), or the interrupt is raised, nothing more starts: those running are waited
+/// for and each run's end recorded.
+///
+/// Returns None, or the exit status of the first run that stopped the drain. Errors, once every run has ended: a run
+/// was interrupted (Stop::Interrupted, naming the run when it was the only one, so that the next drain is what picks up
+/// several), or the interrupt was raised while no run was (no run named); else the first of record_end's other errors.
 fn drain_ready(
     args: &DrainArgs,
     world: &Connected,
@@ -104,14 +109,74 @@ fn drain_ready(
     queue: &mut [Queued],
     by_slug: &HashMap<String, usize>,
 ) -> Result<Option<i32>, Stop> {
+    let interrupt = world.with.interrupt;
+    // Each child running, by the key ChildRuns::start gave it: the index in queue of its spec or ticket, and its run id.
+    let mut running: HashMap<usize, (usize, String)> = HashMap::new();
+    let mut stops = Stops::default();
     loop {
-        // A Ctrl-C between runs, which no run took.
-        if world.with.interrupt.is_raised() {
-            return Err(Stop::Interrupted(None));
+        // Fill each free slot, while nothing has stopped the drain.
+        while running.len() < args.jobs && !stops.any() && !interrupt.is_raised() {
+            let busy: Vec<usize> = running.values().map(|(i, _)| *i).collect();
+            let Some(i) = next_startable(queue, by_slug, world, &busy) else { break };
+            let prefix = (args.jobs > 1).then(|| queue[i].slug.clone());
+            match start_run(args, world, &mut queue[i], prefix.as_deref()) {
+                Ok(Some((run_id, Ok(key)))) => {
+                    running.insert(key, (i, run_id));
+                }
+                Ok(Some((run_id, Err(e)))) => {
+                    stops.record(record_end(args, world, cwd, &mut queue[i], &run_id, Err(e)))
+                }
+                Ok(None) => {}
+                Err(e) => stops.record(Err(e)),
+            }
         }
-        let Some(ready) = next_startable(queue, by_slug, world) else { return Ok(None) };
-        if let Some(stopped_with) = drain_one(args, world, cwd, &mut queue[ready])? {
-            return Ok(Some(stopped_with));
+        let Some((key, exited)) = world.child_runs.wait_any(world) else { break };
+        let (i, run_id) = running.remove(&key).expect("wait_any gives a child that start gave");
+        stops.record(record_end(args, world, cwd, &mut queue[i], &run_id, exited));
+    }
+    stops.end(interrupt)
+}
+
+/// How the runs drain_ready recorded so far stopped the drain, each kind's first: as record_end returns it.
+#[derive(Default)]
+struct Stops {
+    /// The exit status of the first run that stopped it, having ended; None while none has.
+    status: Option<i32>,
+    /// The first error that is not an interrupt.
+    failed: Option<Stop>,
+    /// Each run that was interrupted, as Stop::Interrupted names it.
+    interrupted: Vec<Option<(String, Backend)>>,
+}
+
+impl Stops {
+    /// Take in how one run ended, as record_end or start_run gives it.
+    fn record(&mut self, ended: Result<Option<i32>, Stop>) {
+        match ended {
+            Ok(None) => {}
+            Ok(Some(status)) => {
+                self.status.get_or_insert(status);
+            }
+            Err(Stop::Interrupted(run)) => self.interrupted.push(run),
+            Err(e) => {
+                self.failed.get_or_insert(e);
+            }
+        }
+    }
+
+    /// Whether a run has stopped the drain, so that nothing more starts.
+    fn any(&self) -> bool {
+        self.status.is_some() || self.failed.is_some() || !self.interrupted.is_empty()
+    }
+
+    /// How the drain ends once every run has, as drain_ready returns it; interrupt is the drain's.
+    fn end(self, interrupt: &crate::interrupt::Interrupt) -> Result<Option<i32>, Stop> {
+        match (self.interrupted.as_slice(), self.failed) {
+            ([only], _) => Err(Stop::Interrupted(only.clone())),
+            ([_, ..], _) => Err(Stop::Interrupted(None)),
+            ([], Some(e)) => Err(e),
+            // A Ctrl-C that no run took.
+            ([], None) if interrupt.is_raised() => Err(Stop::Interrupted(None)),
+            ([], None) => Ok(self.status),
         }
     }
 }
@@ -193,9 +258,15 @@ fn needs_human_line(item: &Queued, why: &str) -> String {
     format!("{} needs the human: {why}", item.slug)
 }
 
-/// The index of the first of queue drain runs next (startable), each read again from disk first, so a status the
-/// human changed while an earlier one ran counts; None when there is none. Logs each that has become gone.
-fn next_startable(queue: &mut [Queued], by_slug: &HashMap<String, usize>, world: &Connected) -> Option<usize> {
+/// The index of the first of queue drain runs next (startable), but those whose indexes are in running, each read
+/// again from disk first, so a status the human changed while an earlier one ran counts; None when there is none.
+/// Logs each that has become gone.
+fn next_startable(
+    queue: &mut [Queued],
+    by_slug: &HashMap<String, usize>,
+    world: &Connected,
+    running: &[usize],
+) -> Option<usize> {
     for spec in queue.iter_mut() {
         let was_gone = spec.gone.is_some();
         if !spec.reread() && !was_gone {
@@ -204,39 +275,65 @@ fn next_startable(queue: &mut [Queued], by_slug: &HashMap<String, usize>, world:
             world.with.human.log(&format!("{}: {gone}; {what}", spec.slug));
         }
     }
-    queue.iter().position(|s| startable(s, queue, by_slug))
+    // One running is still SPEC_READY on disk, with its Run: line, until its end is recorded.
+    (0..queue.len()).find(|i| !running.contains(i) && startable(&queue[*i], queue, by_slug))
 }
 
-/// Run the spec or ticket as run --spec would with args's flags, in a child process (Connected::run_child) given the
-/// run id drain picks, once its Run: line names that id; then record how the run ended in its header, from its saved
-/// state, as run_end reads it.
+/// A run start_run started: its id, and the key ChildRuns::start gave its child, or why the child could not start.
+type Started = (String, Result<usize, OrchestratorError>);
+
+/// Start the spec or ticket as run --spec would with args's flags, in a child process of world's, prefixed so
+/// (ChildRuns::start), given the run id drain picks, once its Run: line names that id. Returns that id with the key
+/// world's ChildRuns gave the child, or why it could not be started, whose end record_end is then to record; None when the
+/// spec is found gone before its Run: line is written, which then starts nothing.
+///
+/// Errors (Stop::Failed): no run id can be made (new_run_id), or the spec cannot be written.
+fn start_run(
+    args: &DrainArgs,
+    world: &Connected,
+    spec: &mut Queued,
+    prefix: Option<&str>,
+) -> Result<Option<Started>, Stop> {
+    let interrupt = world.with.interrupt;
+    let clocks = world.with.clocks;
+    let stopped = |e: OrchestratorError| super::stop(e, interrupt, None);
+    let run_id = new_run_id(clocks.wall(), &clocks.zone()).map_err(stopped)?;
+    if !spec.update(&vec![(RUN_KEY, run_id.clone())], true, world.with.human).map_err(stopped)? {
+        return Ok(None);
+    }
+    let run = RunArgs { spec: Some(spec.file.path.clone()), run_id: Some(run_id.clone()), ..args.run.clone() };
+    let started = world.child_runs.start(world, &run.argv(), prefix);
+    Ok(Some((run_id, started)))
+}
+
+/// Record in the spec's header how its run run_id, started by start_run, ended, from its saved state, as run_end reads
+/// it; exited is how its child exited, or why it could not be started or waited for.
 ///
 /// Returns None when the run succeeded without conflicts, and the spec is SPEC_IN_REVIEW, SPEC_DONE (a ticket
 /// TICKET_RESOLVED) for a run that watched its pull request merge, or SPEC_FOR_HUMAN for a run that opened no pull
-/// request (SPEC_READY's doc), or gone; or when the spec is found gone before the run starts,
-/// which it then does not; otherwise the exit status that stops the drain, having
+/// request (SPEC_READY's doc), or gone; otherwise the exit status that stops the drain, having
 /// printed why on standard error: the finished run's own (run_status); EXIT_ERROR, the spec staying SPEC_READY, for a
 /// run another orchestrator took over, which it is still running; and EXIT_ERROR, the spec made SPEC_FOR_HUMAN, for a
 /// run that is not finished otherwise, its own child's crash among them, and for a child that saved no state, whose
 /// exit status, or why it could not be run, is printed, its Run: line removed. A header write to a gone spec is logged
 /// instead (Queued::update).
 ///
-/// Errors: no run id can be made (new_run_id), the run's state cannot be listed, or the spec cannot be written
-/// (Stop::Failed); the run was interrupted (Stop::Interrupted, with its id once it saved its state, its Run: line
-/// removed before), by drain's Ctrl-C or as the child's exit says (interrupted_exit), unless it finished first, which
-/// is then recorded, or another orchestrator took it over.
-fn drain_one(args: &DrainArgs, world: &Connected, cwd: &str, spec: &mut Queued) -> Result<Option<i32>, Stop> {
+/// Errors: the run's state cannot be listed, or the spec cannot be written (Stop::Failed); the run was interrupted
+/// (Stop::Interrupted, with its id once it saved its state, its Run: line removed before), by drain's Ctrl-C or as the
+/// child's exit says (interrupted_exit), unless it finished first, which is then recorded, or another orchestrator
+/// took it over.
+fn record_end(
+    args: &DrainArgs,
+    world: &Connected,
+    cwd: &str,
+    spec: &mut Queued,
+    run_id: &str,
+    exited: Result<ChildExit, OrchestratorError>,
+) -> Result<Option<i32>, Stop> {
     let interrupt = world.with.interrupt;
     let human = world.with.human;
-    let clocks = world.with.clocks;
-    let run_id = new_run_id(clocks.wall(), &clocks.zone()).map_err(|e| super::stop(e, interrupt, None))?;
     let stopped = |e: OrchestratorError| super::stop(e, interrupt, None);
-    if !spec.update(&vec![(RUN_KEY, run_id.clone())], true, human).map_err(stopped)? {
-        return Ok(None);
-    }
-    let run = RunArgs { spec: Some(spec.file.path.clone()), run_id: Some(run_id.clone()), ..args.run.clone() };
-    let exited = (world.run_child)(world, &run.argv());
-    let saved = world.with.host.run_state(cwd, &run_id).map_err(stopped)?;
+    let saved = world.with.host.run_state(cwd, run_id).map_err(stopped)?;
     let interrupted = interrupt.is_raised() || exited.as_ref().is_ok_and(|child| interrupted_exit(&child.status));
     let target = args.run.target.flags();
     let Some(saved) = saved else {
@@ -252,13 +349,13 @@ fn drain_one(args: &DrainArgs, world: &Connected, cwd: &str, spec: &mut Queued) 
         let why = format!("{} {}: run {run_id} saved no state ({how})", spec.noun(), spec.slug);
         return for_human(world, spec, &why).map_err(stopped);
     };
-    let stopped = |e: OrchestratorError| super::stop(e, interrupt, Some((&run_id, saved.shown().backend)));
-    let ended = match (run_end(spec, &run_id, Some(&saved), world, cwd, &target), &exited) {
+    let stopped = |e: OrchestratorError| super::stop(e, interrupt, Some((run_id, saved.shown().backend)));
+    let ended = match (run_end(spec, run_id, Some(&saved), world, cwd, &target), &exited) {
         // A run its own child still owns, whose beat is fresh, reads as running though that child exited without
         // releasing it, as a panic or a kill leaves it.
         (Err(unfinished), Ok(child)) if unfinished.running && owned_by(saved.shown(), world, child.pid) => {
             let why = format!("was left unreleased by its process {}, which exited ({})", child.pid, child.status);
-            Err(Unfinished { why, remedy: resume_remedy(spec, &run_id, &target), running: false })
+            Err(Unfinished { why, remedy: resume_remedy(spec, run_id, &target), running: false })
         }
         (ended, _) => ended,
     };
@@ -269,12 +366,12 @@ fn drain_one(args: &DrainArgs, world: &Connected, cwd: &str, spec: &mut Queued) 
         }
         Err(unfinished) if unfinished.running => {
             // Another orchestrator drives the run now; the next drain finds it by the Run: line and records its end.
-            world.say_err(&unfinished.sentence(spec, &run_id));
+            world.say_err(&unfinished.sentence(spec, run_id));
             world.say_err(&format!("{} stays {SPEC_READY}; run drain again once that run has ended", spec.slug));
             Ok(Some(EXIT_ERROR))
         }
-        Err(_) if interrupted => Err(Stop::Interrupted(Some((run_id, saved.shown().backend)))),
-        Err(unfinished) => for_human(world, spec, &unfinished.sentence(spec, &run_id)).map_err(stopped),
+        Err(_) if interrupted => Err(Stop::Interrupted(Some((run_id.to_string(), saved.shown().backend)))),
+        Err(unfinished) => for_human(world, spec, &unfinished.sentence(spec, run_id)).map_err(stopped),
     }
 }
 
@@ -318,15 +415,19 @@ fn left<'q>(queue: &'q [Queued], by_slug: &HashMap<String, usize>) -> Vec<&'q Qu
     queue.iter().filter(|s| (ready(s) && (drains(s, queue, by_slug) || held_ticketed(s))) || unread_ticket(s)).collect()
 }
 
-/// Print, for a dry run, the specs and tickets of queue a drain would run, in order, then each it would hold for the
-/// human (held) with why, and return its exit status: EXIT_ERROR when one is held, else 0. by_slug indexes queue.
-fn dry_run_end(queue: &[Queued], by_slug: &HashMap<String, usize>, world: &Connected) -> i32 {
+/// Print, for a dry run, the specs and tickets of queue a drain would run, in order; with jobs, drain's --jobs, above
+/// 1, the first jobs of them, which it would start at once; then each it would hold for the human (held) with why.
+/// Return its exit status: EXIT_ERROR when one is held, else 0. by_slug indexes queue.
+fn dry_run_end(queue: &[Queued], by_slug: &HashMap<String, usize>, jobs: usize, world: &Connected) -> i32 {
     let order: Vec<&str> = queue.iter().filter(|s| startable(s, queue, by_slug)).map(|s| s.slug.as_str()).collect();
     world.say(&if order.is_empty() {
         "would run no spec".to_string()
     } else {
         format!("would run, in order: {}", order.join(", "))
     });
+    if jobs > 1 && !order.is_empty() {
+        world.say(&format!("would start at once: {}", order[..jobs.min(order.len())].join(", ")));
+    }
     let mut ended_with = 0;
     for item in left(queue, by_slug) {
         if let Some(why) = held(item, queue, by_slug) {
@@ -658,7 +759,7 @@ fn merged_header(item: &Queued, url: &str) -> Entries {
 /// and opened one, SPEC_DONE (a ticket's TICKET_RESOLVED) instead for such a run that watched its pull request,
 /// which it succeeds only once that merged and its merge commit built (Workflow::watch); SPEC_FOR_HUMAN otherwise
 /// (SPEC_READY's doc), with its pull request if it has one. This is how drain records every run's end: one it ran
-/// (drain_one) and one an earlier drain left (settled_header).
+/// (record_end) and one an earlier drain left (settled_header).
 ///
 /// world and cwd are the project's, as refreshed_headers says; target is the --machine and --cwd flags as given, for
 /// a resume command. Errors (Unfinished): the run is not finished, being running, stale, failed, closed or not among
