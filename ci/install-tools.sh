@@ -1,9 +1,9 @@
 #!/bin/sh
 # install-tools.sh <dir> [<tool>...]: put the pinned releases below into <dir>, the tools named or, when none is named,
-# all of them, each once, and exit 0. Exit 2 on a name that is none of them, before downloading anything; exit 1,
-# saying why on standard error, when one cannot be downloaded, does not match its pinned sha256 or cannot be
-# extracted. Jenkins's Install stage runs it, naming none, with a directory the Jenkinsfile puts first on PATH, for
-# tools the agent image does not provide; octoflow-gate's ci/octoflow-check.sh names only the gitleaks it runs:
+# all of them, each once, and exit 0. Exit 2 on a name that is none of them, before downloading anything; exit 1, saying
+# why on standard error, when one cannot be downloaded, does not match its pinned sha256, cannot be extracted or does
+# not run. Jenkins's Install stage runs it, naming none, with a directory the Jenkinsfile puts first on PATH, for tools
+# the agent image does not provide; octoflow-gate's ci/octoflow-check.sh names only the gitleaks it runs:
 #
 # - gitleaks, which the e2e scenarios (engine/e2e) run for real, failing where there is none. Its version is the
 #   one their recordings were made with.
@@ -21,9 +21,10 @@
 # build for linux x86_64.
 set -eu
 
-# pin TOOL: set version, url, sha256, folder (the archive's top-level folder holding TOOL, empty for its top level)
-# and check (the arguments TOOL is run with to show it works) for TOOL; return 1 when TOOL is none of the tools this
-# script pins. The one list of them: a new tool is a new arm, and a name to `set --` below.
+# pin TOOL: set version, url, sha256, folder (the archive's top-level folder holding TOOL, empty for its top level) and
+# check (the arguments TOOL is run with to show it works) for TOOL, and release, a scratch value of some arms; return 1
+# when TOOL is none of the tools this script pins. The one list of them: a new tool is a new arm, and a name to `set --`
+# below.
 pin() {
     folder=
     case $1 in
@@ -104,5 +105,8 @@ for tool in "$@"; do
         exit 1
     }
     # shellcheck disable=SC2086 # $check is the tool's arguments, split on purpose; none globs.
-    "$dir/$tool" $check
+    "$dir/$tool" $check || {
+        echo "install-tools.sh: $tool $version, as installed, does not run" >&2
+        exit 1
+    }
 done
