@@ -56,7 +56,7 @@ pub struct Comparison {
     /// The Markdown report, ending in a line end.
     pub report: String,
     /// Each config that had an earlier file to compare with, to the rules its newer file tripped, in Rule's order;
-    /// empty when none did. A config with a single version-2 file is not here.
+    /// empty when none did. A config with fewer than two version-2 files is not here.
     pub tripped: BTreeMap<String, Vec<Rule>>,
 }
 
@@ -99,9 +99,10 @@ pub fn main(argv: &[String]) -> i32 {
 
 /// Compare, for each config with result files in dir, its newest file of RECORD_VERSION with the newest of that
 /// version before it. Files whose name is not `YYYY-MM-DD-<config>.jsonl` are ignored; a file holding any line of
-/// another version is skipped, and the report names it when it is newer than the older file compared. Errors: dir
-/// cannot be listed, or a result file cannot be read, has a line that is not JSON, or one without a number `version`,
-/// a string `task`, a boolean `passed` or an integer `engine_exit`; the message names the file.
+/// another version is skipped, whatever that version's keys, and the report names it when it is newer than the older
+/// file compared. Errors: dir cannot be listed, or a result file cannot be read, has a line that is not JSON or has
+/// no number `version`, or has a line of RECORD_VERSION without a string `task`, a boolean `passed` or an integer
+/// `engine_exit`; the message names the file.
 pub fn compare(dir: &Path) -> Result<Comparison, Error> {
     let listed = |e: io::Error| Error(format!("could not read the directory {}: {e}", dir.display()));
     let mut by_config: BTreeMap<String, Vec<ResultFile>> = BTreeMap::new();
@@ -148,16 +149,21 @@ struct ResultFile {
     name: String,
     /// YYYY-MM-DD, from the name.
     date: String,
+    /// The config the eval ran with, from the name: config_name's, or its --config.
     config: String,
     /// Whether every line has `version` RECORD_VERSION.
     current: bool,
+    /// One per trial, in the file's order; empty when not current, whose lines are not read past their version.
     lines: Vec<Line>,
 }
 
 /// What compare reads of a result line (Eval::record), and nothing of the keys it does not need.
 struct Line {
+    /// The name of the task under evals/tasks/ the trial ran.
     task: String,
+    /// Whether the hidden test accepted what the run left.
     passed: bool,
+    /// The engine's exit status for the run; minus the signal's number when a signal ended it.
     engine_exit: i64,
     /// None for null or absent, as a run without metrics.json has.
     rounds: Option<u64>,
@@ -182,18 +188,23 @@ impl ResultFile {
         let mut lines = vec![];
         for (i, text) in text.lines().enumerate().filter(|(_, text)| !text.trim().is_empty()) {
             let value: Value = serde_json::from_str(text).map_err(|e| unreadable(format!("line {}: {e}", i + 1)))?;
-            let (Some(version), Some(task), Some(passed), Some(engine_exit)) = (
-                value["version"].as_u64(),
-                value["task"].as_str(),
-                value["passed"].as_bool(),
-                value["engine_exit"].as_i64(),
-            ) else {
+            let line_no = i + 1;
+            let Some(version) = value["version"].as_u64() else {
+                return Err(unreadable(format!("line {line_no}: it lacks a number version")));
+            };
+            // A line of another version may name its keys otherwise, so nothing past its version is read, and the
+            // file is skipped.
+            current &= version == RECORD_VERSION;
+            if !current {
+                continue;
+            }
+            let (Some(task), Some(passed), Some(engine_exit)) =
+                (value["task"].as_str(), value["passed"].as_bool(), value["engine_exit"].as_i64())
+            else {
                 return Err(unreadable(format!(
-                    "line {}: it lacks a number version, a string task, a boolean passed or an integer engine_exit",
-                    i + 1
+                    "line {line_no}: it lacks a string task, a boolean passed or an integer engine_exit"
                 )));
             };
-            current &= version == RECORD_VERSION;
             let tokens = ["input", "output", "cache_read", "cache_write"]
                 .iter()
                 .map(|key| value["tokens"][key].as_u64())
@@ -208,6 +219,9 @@ impl ResultFile {
                 harnesses: harnesses.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
             });
         }
+        if !current {
+            lines.clear();
+        }
         Ok(Some(ResultFile {
             name: name.to_string(),
             date: date.to_string(),
@@ -219,18 +233,23 @@ impl ResultFile {
 
     /// The tasks of the file's lines, in the order they first appear.
     fn tasks(&self) -> Vec<&str> {
-        let mut tasks: Vec<&str> = vec![];
-        for line in &self.lines {
-            if !tasks.contains(&line.task.as_str()) {
-                tasks.push(&line.task);
-            }
-        }
-        tasks
+        tasks_of(&self.lines)
     }
 
     fn of_task<'a>(&'a self, task: &'a str) -> impl Iterator<Item = &'a Line> + 'a {
         self.lines.iter().filter(move |line| line.task == task)
     }
+}
+
+/// The tasks of lines, each once, in the order they first appear.
+fn tasks_of<'a>(lines: impl IntoIterator<Item = &'a Line>) -> Vec<&'a str> {
+    let mut tasks: Vec<&str> = vec![];
+    for line in lines {
+        if !tasks.contains(&line.task.as_str()) {
+            tasks.push(&line.task);
+        }
+    }
+    tasks
 }
 
 /// The rules newer trips against older, in Rule's order, each with the sentence that says how.
@@ -269,12 +288,7 @@ fn findings(older: &ResultFile, newer: &ResultFile) -> Vec<(Rule, String)> {
     }
     let broken: Vec<&Line> = newer.lines.iter().filter(|line| line.engine_exit == ENGINE_ERROR_EXIT).collect();
     if !broken.is_empty() {
-        let mut tasks: Vec<&str> = vec![];
-        for line in &broken {
-            if !tasks.contains(&line.task.as_str()) {
-                tasks.push(&line.task);
-            }
-        }
+        let tasks = tasks_of(broken.iter().copied());
         found.push((
             Rule::EvalBroken,
             format!(

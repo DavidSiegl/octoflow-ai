@@ -41,7 +41,10 @@ fn fewer_passes_trips_alone() {
 
 #[test]
 fn a_task_lost_trips_alone() {
+    // `feature` passed every trial before and is not in the newer file: not run is not lost.
     assert_eq!(tripped("task-lost"), [Rule::TaskLost]);
+    let report = compare(&fixtures()).expect("the fixtures compare").report;
+    assert!(report.contains("- **task lost**: passed every trial before, none now: bugfix.\n"), "{report}");
 }
 
 #[test]
@@ -51,6 +54,7 @@ fn more_rounds_trips_alone() {
 
 #[test]
 fn an_engine_error_trips_eval_broken_alone() {
+    // The older file's same trial ended in an engine error too: the rule reads the newer file alone.
     assert_eq!(tripped("eval-broken"), [Rule::EvalBroken]);
 }
 
@@ -78,7 +82,8 @@ fn a_config_with_one_file_exits_0_and_says_so() {
 
 #[test]
 fn a_file_of_an_older_version_is_skipped() {
-    // The skipped file between them fails every trial; compared, it would trip fewer passes and task lost.
+    // The skipped file between them fails every trial; compared, it would trip fewer passes and task lost. Its lines
+    // name the exit status `exit_status`, as a version without engine_exit could, which must not make it unreadable.
     assert_eq!(tripped("old-version"), []);
     let report = compare(&fixtures()).expect("the fixtures compare").report;
     assert!(report.contains("`2026-11-29-old-version.jsonl` → `2026-12-13-old-version.jsonl`"), "{report}");

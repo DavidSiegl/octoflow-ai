@@ -279,8 +279,8 @@ jq -c -s 'group_by([.commit, .task]) | map({commit: .[0].commit[:12], task: .[0]
 
 **Telling a regression.** `cargo xtask eval-compare [--results DIR]` compares, for each config with result files in
 DIR (`evals/results/` by default), its newest file with the newest one before it. A file holding a line of a
-version other than 2 is skipped, so the two compared are of the same series, and the report names a skipped file
-newer than the older one compared. It counts a regression when any of these holds, each judged over the whole file:
+version other than 2 is skipped, whatever that version's keys, so the two compared are of the same series, and the
+report names a skipped file newer than the older one compared. It counts a regression when any of these holds, each judged over the whole file:
 
 - the newer file passes at least 2 fewer trials than the older one, whatever their trial counts (`fewer passes`);
 - a task in both files that passed every trial in the older one passes none in the newer one (`task lost`);
@@ -292,8 +292,8 @@ newer than the older one compared. It counts a regression when any of these hold
 It prints a Markdown report: a line naming the configs that regressed, then per config the two files, the harness
 versions their lines record, old → new, a table of passed, mean rounds and mean tokens per task, old → new, and each
 rule that tripped, with its numbers. It exits 0 when no config regressed, a config with a single file included; 1
-when one did; and 2 for a usage error, a directory or result file it cannot read (a line that is not JSON, or lacks
-`version`, `task`, `passed` or `engine_exit`), or a report it cannot write. The rules ask for a shift, not one trial
+when one did; and 2 for a usage error, a directory or result file it cannot read (a line that is not JSON or lacks
+`version`, or a version-2 line that lacks `task`, `passed` or `engine_exit`), or a report it cannot write. The rules ask for a shift, not one trial
 more or less, for the small sample's sake (above).
 
 **Changing a task.** A toy repository is source in `xtask/src/toy_repos.rs`, as text, so that neither Cargo nor the
