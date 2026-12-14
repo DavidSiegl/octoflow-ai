@@ -498,7 +498,9 @@ Builder through it. A thread longer than the 100 comments read gives no bot's co
 not among them. Naming a bot still trusts whatever it opens a thread with: a bot that comments when others ask it to,
 such as `github-actions` running a fork's `pull_request_target` workflow, or a reviewer bot that takes commands from
 anyone who mentions it (CodeRabbit's chat commands, unless limited to members), extends that trust to them. A comment
-GitHub gives a `replyTo` opens nothing, even when the comment it answers is no longer read. GraphQL gives an app's bot
+GitHub gives a `replyTo` opens nothing, even when the comment it answers is no longer read. Whether GitHub keeps a
+reply's `replyTo` once the comment it answers is deleted is unverified; if it drops it, that reply passes for the
+thread's opener (TODO.md, "A named bot's reply may open its thread"). GraphQL gives an app's bot
 by its slug alone (`copilot-pull-request-reviewer`, `coderabbitai`) where REST and the web add `[bot]`, so a trailing
 `[bot]` is ignored on both sides, as are case and surrounding spaces; and since a user could register that slug as a
 login, only an author typed `Bot` matches. `judge` stays a pure function, of the snapshot and the threads, and ranks
