@@ -1,13 +1,15 @@
 //! What the CLI's tests run a command on, in place of a real host and herdr: a workflow Fixture's fakes and the
 //! program's standard output as text.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
+use std::os::unix::process::ExitStatusExt;
+use std::process::ExitStatus;
 use std::rc::Rc;
 
 use super::{
-    ended_status, herdrless_command, parse_args, run_command, run_workflow, Command, Connected, Ended, Local,
-    RunWorkflow, Stop,
+    exit_code, herdrless_command, parse_args, run_command, run_workflow, ChildExit, ChildRuns, Command, Connected,
+    Ended, Local, RunWorkflow, Stop,
 };
 use crate::env::ConfigDir;
 use crate::error::OrchestratorError;
@@ -69,6 +71,7 @@ impl Cli {
             stdout: &print,
             stderr: &stderr,
             workflow,
+            child_runs: &Played::by(&in_process_child),
             acp: false,
         };
         f(&world)
@@ -114,7 +117,8 @@ impl Cli {
 
     /// main's exit status for argv's command that ended so, its last line printed as the command's output.
     pub fn status(&self, ended: Result<Ended, Stop>, argv: &[&str]) -> i32 {
-        ended_status(ended, &self.command(argv), &|text: &str| self.out.borrow_mut().push_str(text))
+        let print = |text: &str| self.out.borrow_mut().push_str(text);
+        exit_code(ended, &self.command(argv), &print, &|text: &str| eprint!("{text}"))
     }
 
     /// The error main prints for argv, without its "error: ", or a panic if it ended otherwise.
@@ -205,4 +209,80 @@ impl Cli {
         let text = self.f.host.state().files.get(&path).cloned().unwrap_or_else(|| panic!("no {path}"));
         serde_json::from_str::<Value>(&text).expect("state.json is JSON")
     }
+}
+
+/// Plays one child run of args in world to its end, in this process, as in_process_child does, and gives how it
+/// exited. Errors: as ChildRuns::start's and wait_any's.
+pub(super) type RunChild<'w> = dyn Fn(&Connected, &[String]) -> Result<ChildExit, OrchestratorError> + 'w;
+
+/// ChildRuns played in this process by a RunChild, in the order they were started: start only notes a child, and
+/// wait_any plays the first not yet played to its end, its lines prefixed as ChildRuns says. So a child started
+/// before another ends before it, and a drain's starts and ends come in an order a test can tell.
+pub(super) struct Played<'c> {
+    child: &'c RunChild<'c>,
+    /// Each child started and not yet played, first started first.
+    waiting: RefCell<std::collections::VecDeque<Waiting>>,
+    /// The key the next child started gets.
+    next_key: std::cell::Cell<usize>,
+}
+
+/// A child Played has yet to play: its key, its args and its prefix, as ChildRuns::start gave and was given them.
+type Waiting = (usize, Vec<String>, Option<String>);
+
+impl<'c> Played<'c> {
+    /// No children yet, each to be played by child.
+    pub fn by(child: &'c RunChild<'c>) -> Played<'c> {
+        Played { child, waiting: Default::default(), next_key: Default::default() }
+    }
+}
+
+impl ChildRuns for Played<'_> {
+    fn start(&self, _: &Connected, args: &[String], prefix: Option<&str>) -> Result<usize, OrchestratorError> {
+        let key = self.next_key.get();
+        self.next_key.set(key + 1);
+        self.waiting.borrow_mut().push_back((key, args.to_vec(), prefix.map(String::from)));
+        Ok(key)
+    }
+
+    fn wait_any(&self, world: &Connected) -> Option<(usize, Result<ChildExit, OrchestratorError>)> {
+        let (key, args, prefix) = self.waiting.borrow_mut().pop_front()?;
+        let Some(prefix) = prefix else { return Some((key, (self.child)(world, &args))) };
+        // As copy_prefixed writes them: each line after the prefix, whatever pieces it was printed in, the last given
+        // a line end. Each stream's flag is true at the start of a line.
+        let prefixed = |to: &dyn Fn(&str), at_start: &Cell<bool>, text: &str| {
+            for piece in text.split_inclusive('\n') {
+                if at_start.get() {
+                    to(&format!("[{prefix}] "));
+                }
+                to(piece);
+                at_start.set(piece.ends_with('\n'));
+            }
+        };
+        let (out_at_start, err_at_start) = (Cell::new(true), Cell::new(true));
+        let stdout = |text: &str| prefixed(world.stdout, &out_at_start, text);
+        let stderr = |text: &str| prefixed(world.stderr, &err_at_start, text);
+        let exited = (self.child)(&Connected { stdout: &stdout, stderr: &stderr, ..*world }, &args);
+        for (to, at_start) in [(world.stdout, &out_at_start), (world.stderr, &err_at_start)] {
+            if !at_start.get() {
+                to("\n");
+            }
+        }
+        Some((key, exited))
+    }
+}
+
+/// A child run of args in world, as ChildRuns::start takes them, played in this process instead: main's command
+/// of args, parsed and run on world as main would run it (run_command), its last line, error or interrupted note
+/// printed by world's stdout and stderr (exit_code), and its exit status as the child would exit with it. A usage
+/// error prints its text by world's stderr and exits as main does with it.
+pub(super) fn in_process_child(world: &Connected, args: &[String]) -> Result<ChildExit, OrchestratorError> {
+    let status = match parse_args(args.iter().map(OsString::from), world.config) {
+        Ok(command) => exit_code(run_command(&command, world), &command, world.stdout, world.stderr),
+        Err(e) => {
+            (world.stderr)(&e.to_string());
+            e.exit_code()
+        }
+    };
+    // A wait status: the exit code in its second byte (wait(2)). The child is this process.
+    Ok(ChildExit { pid: std::process::id(), status: ExitStatus::from_raw(status << 8) })
 }

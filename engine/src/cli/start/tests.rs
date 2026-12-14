@@ -415,6 +415,8 @@ fn connected<'a>(f: &'a Fixture, config: &'a ConfigDir) -> Connected<'a> {
         stdout: &|_| {},
         stderr: &|_| {},
         workflow: &crate::cli::run_workflow,
+        // None is started: new_state's tests start no run.
+        child_runs: Box::leak(Box::new(crate::cli::ProcessChildren::new())),
         acp: false,
     }
 }

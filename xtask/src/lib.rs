@@ -1,11 +1,12 @@
 //! The repository's chores in Rust, run as `cargo xtask <command>` through `.cargo/config.toml`'s alias: the eval
-//! set's runner, `eval` ([`eval`]), the builder of its tasks' bundles, `bundles` ([`bundles`]), and the raise of the
-//! octoflow-gate pin, `raise-gate-pin` ([`raise_gate_pin`]). src/main.rs reads the command line and hands each command
-//! its arguments.
+//! set's runner, `eval` ([`eval`]), the comparison of its newest results, `eval-compare` ([`eval_compare`]), the
+//! builder of its tasks' bundles, `bundles` ([`bundles`]), and the raise of the octoflow-gate pin, `raise-gate-pin`
+//! ([`raise_gate_pin`]). src/main.rs reads the command line and hands each command its arguments.
 
 pub mod bundles;
 pub mod claude_trust;
 pub mod eval;
+pub mod eval_compare;
 mod process;
 pub mod raise_gate_pin;
 pub mod toy_repos;

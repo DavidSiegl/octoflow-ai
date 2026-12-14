@@ -192,8 +192,10 @@ or workflow change can make runs worse without failing a test. `evals/` is a sma
 end to end, each judged by an acceptance test they never see, so that such a change comes with numbers.
 
 **When to run it.** By hand, from a herdr pane, before a release that changes a prompt, a built-in workflow or how a harness is started or its session read; and on the branch of such a change,
-once on its base and once on the branch, so that its pull request carries both. Never on a schedule or in CI: every
-trial is a real run, which spends tokens and needs a herdr pane.
+once on its base and once on the branch, so that its pull request carries both. And once a week, unattended, for
+every harness ([The weekly run](#the-weekly-run)), so that a harness or model that got worse shows without a change of
+ours. Never in CI: every trial is a real run, which spends tokens and needs herdr and logged-in harnesses, which
+Jenkins's agents have neither of.
 
 ```sh
 # Every task once, with the default workflow and harness
@@ -251,7 +253,11 @@ for none). Commit that file with the change it measures.
 A mean is over the trials that know the value, `?` when none does, and `(k/n)` says it is over k of the row's n. A
 run that failed or was interrupted has no `metrics.json`, so it adds to `passed` and `wall time` only. Five tasks
 and a few repeats are a small sample: one trial more or less passed is noise, a shift across tasks and repeats is
-not. Compare results of the same tasks only; a line's `commit`, this checkout's HEAD, says which. The Rust series'
+not. Compare results of the same tasks only; a line's `commit`, this checkout's HEAD, says which, and its
+`harnesses` which harness CLIs its roles ran in, each kind to the first line its `--version` printed before the
+first trial, or `"unknown"` when that failed (lines before 2026-12-13 have none); the kinds are those `--agent` and
+`--role-agent` give, else the default workflow's, over the default workflow's roles even when `--workflow` or
+`--workflow-file` names another, whose own roles and harnesses `harnesses` does not read. The Rust series'
 first trial, `bugfix` in `evals/results/2026-11-11-default.jsonl`, is no baseline for wall time or tokens: an unknown
 part of its 73m49s was its Builder's pane waiting on Claude Code's trust question, which later trials are not asked,
 and its `tokens` are `null` because one turn's are unknown, most likely that waiting turn's; which turn cannot be
@@ -273,6 +279,26 @@ jq -c -s 'group_by([.commit, .task]) | map({commit: .[0].commit[:12], task: .[0]
     evals/results/2026-10-31-default.jsonl
 ```
 
+**Telling a regression.** `cargo xtask eval-compare [--results DIR]` compares, for each config with result files in DIR
+(`evals/results/` by default), its newest file with the newest one before it. A file holding a line of a version other
+than 2 is skipped, whatever that version's keys, so the two compared are of the same series, and the report names a
+skipped file newer than the older one compared. It counts a regression when any of these holds, each judged over the
+whole file:
+
+- the newer file passes at least 2 fewer trials than the older one, whatever their trial counts (`fewer passes`);
+- a task in both files that passed every trial in the older one passes none in the newer one (`task lost`);
+- the mean `rounds` over the trials that have rounds is 0.5 or more above the older file's (`more rounds`);
+- a trial of the newer file has `engine_exit` 1, the engine ending the run with its own error, whatever the older
+  file holds (`eval broken`). A trial whose engine made no run is never recorded, since the runner stops the eval
+  there, so an eval that broke before its first trial shows as a missing file, not here.
+
+It prints a Markdown report: a line naming the configs that regressed, then per config the two files, the harness
+versions their lines record, old → new, a table of passed, mean rounds and mean tokens per task, old → new, and each
+rule that tripped, with its numbers. It exits 0 when no config regressed, a config with a single file included; 1 when
+one did; and 2 for a usage error, a directory or result file it cannot read (a line that is not JSON or lacks `version`,
+or a version-2 line that lacks `task`, `passed` or `engine_exit`), or a report it cannot write. The rules ask for a
+shift, not one trial more or less, for the small sample's sake (above).
+
 **Changing a task.** A toy repository is source in `xtask/src/toy_repos.rs`, as text, so that neither Cargo nor the
 quality gate takes it for this repository's code; `cargo xtask bundles` rebuilds the bundles, and its `--check` fails
 when one is not of the source. xtask's tests (`cargo nextest run -p xtask`) run that check, and run each hidden test on
@@ -281,6 +307,68 @@ result line was written makes that line incomparable with newer ones.
 
 The runner is a chore of the repository's, `cargo xtask eval`, that runs the engine as a program, not a command of the
 engine, so that it judges whichever binary `EVAL_ENGINE` names, a release's too.
+
+### The weekly run
+
+`evals/weekly.sh [--dry-run]` measures each harness CLI as installed, never upgrading one: in a worktree of its own,
+`~/GitHub/octoflow-ai-evals`, on a freshly fetched origin/main, it runs `cargo xtask eval --repeat 3 --config <kind>
+-- --agent <kind> --permission-mode bypassPermissions` for claude, codex, agy, opencode and pi in turn, then
+`eval-compare`, and opens a pull request from `evals-<date>` adding the week's `<date>-<kind>.jsonl` files, with the
+report as its body. A regression also opens an issue `Eval regression <date>: <configs>`, labelled `needs-triage`,
+which ticket-sync brings into `.scratch/`. bypassPermissions because an unattended trial that asked would wait for
+ever: it gives agy, claude and codex their flags that never ask, and opencode and pi ask nothing anyway. A config whose
+eval fails does not stop the rest, and a run that fails halfway or is stopped still sends what it wrote, the pull
+request naming each config that did not run in full; the script's header has the details, its exit status included.
+`--dry-run` stops before the push, printing the pull request and issue it would open. The records are test records,
+so the pull request needs no change file and, auto-merged on green, releases nothing.
+
+A week costs 75 runs, 5 harnesses × 5 tasks × 3 trials, and takes a few hours, every one real tokens. It runs from a
+systemd user timer on the machine that has herdr and the harnesses logged in, not from Jenkins. The units, for
+reinstalling as `~/.config/systemd/user/octoflow-evals.service` and `octoflow-evals.timer`, beside
+`octoflow-update.timer`:
+
+```ini
+# octoflow-evals.service: the weekly eval (docs/design.md, The weekly run). What it did, or why it failed, is in
+# `journalctl --user -u octoflow-evals`.
+[Unit]
+Description=Run octoflow's evals for every harness and send the records as a pull request
+
+[Service]
+Type=oneshot
+# Up to an hour for herdr, which a catch-up after a boot (Persistent, in the timer) often fires before; still none, and
+# the script refuses, saying why.
+ExecStartPre=/bin/sh -c 'for i in $$(seq 60); do \
+    herdr status server | grep -qx "status: running" && exit 0; sleep 60; done'
+# The main checkout's copy of the script, so that checkout stays on main.
+ExecStart=%h/GitHub/octoflow-ai/evals/weekly.sh
+# A user manager's PATH lacks ~/.local/bin, ~/.cargo/bin and ~/.opencode/bin, where the harnesses, cargo, gh and
+# herdr are.
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
+# herdr's default session; Environment=HERDR_SESSION=<name> reaches another.
+# 75 real runs take hours; one that hangs stops at this, sending what it wrote.
+TimeoutStartSec=12h
+# On a stop (a shutdown, the timeout above) the script still pushes what was written and opens its pull request.
+TimeoutStopSec=5min
+Nice=10
+```
+
+```ini
+# octoflow-evals.timer: Sundays at 02:00; Persistent catches up on a week missed while the machine was off, once herdr
+# runs within the hour the service waits for it.
+[Unit]
+Description=Run octoflow's evals every Sunday
+
+[Timer]
+OnCalendar=Sun 02:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+`systemctl --user daemon-reload && systemctl --user enable --now octoflow-evals.timer` installs it, and `systemctl
+--user disable --now octoflow-evals.timer` stops it; merged records stay as history, and an issue opened in error is
+closed by hand.
 
 ## Provenance trailers
 
@@ -596,8 +684,28 @@ leaves those runs to be finished by a release that has them, or closed.
 
 `drain` is a command of its own, not a workflow. A workflow is the steps of one run, with its verdict loops, and a
 run ends in one pull request; looping over specs is a level above that. Each spec drain starts is an ordinary
-`run --spec` run, built by the same `new_state` and driven by the same `run_workflow`, so it can be listed, shown,
-resumed and closed like any other.
+`run --spec` run, so it can be listed, shown, resumed and closed like any other: drain picks its run id, writes it
+on the spec's `Run:` line, and starts its own program as a child, `run --spec <file>` with drain's run flags and
+that id, as serve starts the desktop app's runs. The child shares drain's terminal and process group, so its output,
+its prompts and the terminal's Ctrl-C reach it as they would a `run` typed there. When the child exits, drain reads
+the run's saved state and records its end through the same code that takes up an earlier drain's run, so one path
+records every run's end: a finished run's header as before; a run another orchestrator took over keeps its spec
+`ready-for-agent`; one that ended unfinished, or a child that exited before it saved any state (its exit status
+said), makes the spec `ready-for-human`; and a child that exits interrupted ends the drain interrupted. A run in a
+process of its own is what lets a drain later keep several going; the child also copies the spec with the `Run:`
+line drain wrote, and, being `run --spec`, sweeps earlier runs' branches before it starts.
+
+With `--jobs N` drain keeps up to N such children at once. It starts the first startable item while a slot is free, and
+when a child exits it records that run's end, reads the queue again and fills the slot, until nothing is startable and
+nothing runs. An item with a child running is not startable itself, and what waits for it waits until its run has ended
+and recorded it finished, so the blocking rule is the one a single run follows. Above one job each child gets
+`/dev/null` for standard input, as serve's do, and its output goes through pipes that drain copies to its own, each line
+prefixed `[<slug>]` and a space and written whole, so lines from different runs do not mix; the children stay in drain's
+process group, so the terminal's Ctrl-C reaches each. Above one job `--worktree` is required, since two runs in one
+checkout would write over each other. Failure stops scheduling, not the runs: once a run's end stops the drain (as it
+would with one job), or the interrupt is raised, nothing new starts, and drain waits for every child and records it
+before it ends, with the first stopping run's exit status, or interrupted. A drain that ends interrupted with several
+runs names none to resume: each keeps its `Run:` line, which the next drain takes up.
 
 A spec is tied to its run by the `Run:` line in its header, written before the run starts, and not by a field in
 `RunState`. The spec is where the human looks, and the saved state format stays as it is. The line is what lets a
