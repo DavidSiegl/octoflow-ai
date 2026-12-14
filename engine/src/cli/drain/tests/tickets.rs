@@ -26,7 +26,9 @@ fn a_specs_tickets_run_in_number_order_each_as_its_own_run_and_pull_request() {
     assert_eq!(r.status, 0, "{}", r.err);
     assert_eq!(d.tasks(), ["First", "Second", "Tenth"]);
     let given = d.runs.borrow()[0].1.clone();
-    assert_eq!(given, Some(SpecFile { path: d.ticket_path("s", "01-first"), text: ready_ticket("First") }));
+    // The run reads its ticket once drain has written the Run: line naming it.
+    let text = spec_text("First", Some(SPEC_READY), &[&format!("Run: {}", d.run_id(0))]);
+    assert_eq!(given, Some(SpecFile { path: d.ticket_path("s", "01-first"), text }));
     for (n, (name, pr)) in [("01-first", PR_A), ("02-second", PR_B), ("10-tenth", PR_C)].into_iter().enumerate() {
         assert_eq!(d.ticket_header("s", name), (some(SPEC_IN_REVIEW), Some(d.run_id(n)), some(pr)), "{name}");
     }

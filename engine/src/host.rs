@@ -22,7 +22,8 @@ mod scan;
 
 pub use process::ProcessHost;
 pub(crate) use process::{
-    kill_group, own_group, run_process, spawn_detached, start_time, Detached, ProcessError, INTERRUPT_GRACE_MS,
+    kill_group, own_group, run_process, spawn_detached, start_time, unblock_signals, Detached, ProcessError,
+    INTERRUPT_GRACE_MS,
 };
 pub use saved_runs::RunScope;
 pub(crate) use saved_runs::{run_dirs_not_utf8_in, run_states_in};

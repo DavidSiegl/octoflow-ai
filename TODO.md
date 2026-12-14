@@ -42,6 +42,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **One Ctrl-C of a drain prints the interrupted note twice.** Review 515 (F9): "On one Ctrl-C the interrupted note
+  prints twice: once from the child, through its own `exit_code`, and once from drain for
+  `Stop::Interrupted(Some(..))`." The child run shares drain's terminal (`ProcessChildren`, `engine/src/cli/child_runs.rs`) and
+  prints its own note; drain's `record_end` (`engine/src/cli/drain.rs`) then ends interrupted naming the same run, and
+  `main` prints the note again. With `--jobs` above 1 and a single run interrupted it is the same, the child's copy
+  prefixed. What would close it: a way for a command to end interrupted with its note already printed
+  (a `Stop` case that `exit_code` ends with EXIT_INTERRUPTED and no note), taken by drain when its child saved its
+  state, with a test that drain's own standard error carries no note then.
 - **A stop while evals/weekly.sh publishes sends nothing.** Review 517 (F7): "Under the cgroup-wide SIGTERM a stop
   while publish runs also kills the eval-compare, commit or push in flight, and the trap only exits." The script's
   header says so (`stopped` in `evals/weekly.sh`); publishing takes seconds of the run's hours, and the next run's

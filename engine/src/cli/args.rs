@@ -166,6 +166,9 @@ pub struct DrainArgs {
     pub dir: String,
     /// --dry-run: print what would change and run, and write, run and delete nothing.
     pub dry_run: bool,
+    /// -j/--jobs: the most runs drain keeps going at once, at least 1; above 1 only with run's --worktree
+    /// (check_flag_values).
+    pub jobs: usize,
 }
 
 /// `resume`'s flags and arguments.
@@ -227,6 +230,55 @@ impl Command {
     }
 }
 
+impl RunArgs {
+    /// The command line, after the program's name, that parse_args reads back as these args: `run`, then each flag
+    /// that is set, each with its value as one `--flag=value` word so that a value starting with `-` stays a value
+    /// (--acp among them, unlike Target::flags), then `--` and the task when there is one. A flag at its default is
+    /// left out, except --workflow, given unless --workflow-file is.
+    pub fn argv(&self) -> Vec<String> {
+        let mut argv = vec!["run".to_string()];
+        let mut valued = |name: &str, operand: Option<String>| {
+            argv.extend(operand.map(|operand| format!("--{name}={operand}")));
+        };
+        let (t, s, st) = (&self.target, &self.settings, &self.starts);
+        valued("machine", t.machine.clone());
+        valued("cwd", t.cwd.clone());
+        valued("max-rounds", s.max_rounds.map(|n| n.to_string()));
+        valued("timeout", s.timeout.map(|n| n.to_string()));
+        valued("permission-mode", s.permission_mode.clone());
+        valued("model", s.model.clone());
+        for (role, model) in &s.label_models {
+            valued(&format!("{role}-model"), Some(model.clone()));
+        }
+        for (role, model) in &s.role_model {
+            valued("role-model", Some(format!("{role}={model}")));
+        }
+        valued("agent", s.agent.clone());
+        for (role, kind) in &s.role_agent {
+            valued("role-agent", Some(format!("{role}={kind}")));
+        }
+        valued("max-quality-rounds", s.max_quality_rounds.map(|n| n.to_string()));
+        valued("max-watch-fixes", s.max_watch_fixes.map(|n| n.to_string()));
+        valued("workflow", st.workflow_file.is_none().then(|| st.workflow.clone()));
+        valued("workflow-file", st.workflow_file.clone());
+        valued("quality-gate", st.quality_gate.then(|| LOCAL_GATE.to_string()));
+        valued("spec", self.spec.clone());
+        valued("run-id", self.run_id.clone());
+        let switches = [
+            (t.acp, "--acp"),
+            (st.worktree, "--worktree"),
+            (st.watch_pr, "--watch-pr"),
+            (st.no_watch_pr, "--no-watch-pr"),
+            (self.no_pr, "--no-pr"),
+        ];
+        argv.extend(switches.into_iter().filter(|(on, _)| *on).map(|(_, flag)| flag.to_string()));
+        if let Some(task) = &self.task {
+            argv.extend(["--".to_string(), task.clone()]);
+        }
+        argv
+    }
+}
+
 impl Target {
     /// The --machine and --cwd flags as the human gave them, to repeat in a command the human is told to run; never
     /// --acp, which is serve's, not the human's.
@@ -273,6 +325,7 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
             },
             dir: string(m, "dir").unwrap_or_else(|| DRAIN_DIR.to_string()),
             dry_run: m.get_flag("dry-run"),
+            jobs: m.get_one::<usize>("jobs").copied().unwrap_or(1),
         }),
         Some(("refresh", m)) => Command::Refresh(target(m), string(m, "run_ref")),
         Some(("doctor", m)) => Command::Doctor {
@@ -486,7 +539,9 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              by a {TICKET_WONTFIX} spec or with a ticket drain cannot read, with its tickets; drain runs the rest and \
              then exits {EXIT_ERROR}, and --dry-run, which lists them too, exits {EXIT_ERROR} as well. A status is \
              read by its first word. With --watch-pr, each run watches its pull request until it is merged and \
-             built before the next spec starts."
+             built before the next spec takes its place. With --jobs N above 1 and --worktree, up to N runs go at once, each \
+             started once what it waits for is done; once one stops the drain, none more starts, and drain waits for \
+             those running and records them."
         ))
         .args(target_args())
         .args(settings_args())
@@ -498,8 +553,20 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
         )
         .arg(Arg::new("dry-run").long("dry-run").action(ArgAction::SetTrue).help(
             "Print the changes to the specs' and tickets' status and the specs and tickets it would run, in order, and \
-             write, run and delete nothing",
+             write, run and delete nothing; with --jobs above 1, also those it would start at once",
         ))
+        .arg(
+            Arg::new("jobs")
+                .short('j')
+                .long("jobs")
+                .value_name("N")
+                .value_parser(clap::builder::RangedU64ValueParser::<usize>::new().range(1..))
+                .default_value("1")
+                .help(
+                    "Runs to keep going at once, each starting as soon as what it waits for is done; above 1 needs \
+                     --worktree, gives the runs no terminal input and prefixes each line a run prints with [<slug>]",
+                ),
+        )
         // Hidden and refused by check_spec_args, as for resume.
         .arg(Arg::new("spec").long("spec").num_args(0..=1).default_missing_value("").hide(true));
     let refresh = clap::Command::new("refresh")
@@ -800,10 +867,11 @@ fn check_spec_args(matches: &ArgMatches, p: &mut clap::Command) -> Result<(), cl
     }
 }
 
-/// A usage error for flag values the parser cannot rule out: --machine without --cwd, a --max-rounds or
-/// --max-quality-rounds below 1, a run or drain given --max-quality-rounds without --quality-gate, and a resume given
-/// it with --no-quality-gate; a --max-watch-fixes below 0, or given with --no-watch-pr. Whether a run or drain without
-/// --watch-pr watches is the workflow's to say, so new_state checks --max-watch-fixes against it.
+/// A usage error for flag values the parser cannot rule out: --machine without --cwd, a drain's --jobs above 1
+/// without --worktree, a --max-rounds or --max-quality-rounds below 1, a run or drain given --max-quality-rounds
+/// without --quality-gate, and a resume given it with --no-quality-gate; a --max-watch-fixes below 0, or given with
+/// --no-watch-pr. Whether a run or drain without --watch-pr watches is the workflow's to say, so new_state checks
+/// --max-watch-fixes against it.
 ///
 /// A flag command does not take is not checked.
 fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), clap::Error> {
@@ -818,6 +886,10 @@ fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), cla
         Command::Resume(a) => (a.quality_gate, a.no_quality_gate, a.watch_pr, a.no_watch_pr),
         _ => (false, false, false, false),
     };
+    // Two runs in one checkout would write over each other's files.
+    if matches!(command, Command::Drain(a) if a.jobs > 1 && !a.run.starts.worktree) {
+        return error(p, "--jobs above 1 needs --worktree, so that each run has a checkout of its own");
+    }
     let unset = Settings::default();
     let settings = command.settings().unwrap_or(&unset);
     if settings.max_rounds.is_some_and(|n| n < 1) {

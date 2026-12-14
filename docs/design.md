@@ -571,8 +571,28 @@ the run at the first failure, as a watch did before it had fix rounds.
 
 `drain` is a command of its own, not a workflow. A workflow is the steps of one run, with its verdict loops, and a
 run ends in one pull request; looping over specs is a level above that. Each spec drain starts is an ordinary
-`run --spec` run, built by the same `new_state` and driven by the same `run_workflow`, so it can be listed, shown,
-resumed and closed like any other.
+`run --spec` run, so it can be listed, shown, resumed and closed like any other: drain picks its run id, writes it
+on the spec's `Run:` line, and starts its own program as a child, `run --spec <file>` with drain's run flags and
+that id, as serve starts the desktop app's runs. The child shares drain's terminal and process group, so its output,
+its prompts and the terminal's Ctrl-C reach it as they would a `run` typed there. When the child exits, drain reads
+the run's saved state and records its end through the same code that takes up an earlier drain's run, so one path
+records every run's end: a finished run's header as before; a run another orchestrator took over keeps its spec
+`ready-for-agent`; one that ended unfinished, or a child that exited before it saved any state (its exit status
+said), makes the spec `ready-for-human`; and a child that exits interrupted ends the drain interrupted. A run in a
+process of its own is what lets a drain later keep several going; the child also copies the spec with the `Run:`
+line drain wrote, and, being `run --spec`, sweeps earlier runs' branches before it starts.
+
+With `--jobs N` drain keeps up to N such children at once. It starts the first startable item while a slot is free, and
+when a child exits it records that run's end, reads the queue again and fills the slot, until nothing is startable and
+nothing runs. An item with a child running is not startable itself, and what waits for it waits until its run has ended
+and recorded it finished, so the blocking rule is the one a single run follows. Above one job each child gets
+`/dev/null` for standard input, as serve's do, and its output goes through pipes that drain copies to its own, each line
+prefixed `[<slug>]` and a space and written whole, so lines from different runs do not mix; the children stay in drain's
+process group, so the terminal's Ctrl-C reaches each. Above one job `--worktree` is required, since two runs in one
+checkout would write over each other. Failure stops scheduling, not the runs: once a run's end stops the drain (as it
+would with one job), or the interrupt is raised, nothing new starts, and drain waits for every child and records it
+before it ends, with the first stopping run's exit status, or interrupted. A drain that ends interrupted with several
+runs names none to resume: each keeps its `Run:` line, which the next drain takes up.
 
 A spec is tied to its run by the `Run:` line in its header, written before the run starts, and not by a field in
 `RunState`. The spec is where the human looks, and the saved state format stays as it is. The line is what lets a

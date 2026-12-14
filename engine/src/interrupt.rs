@@ -218,6 +218,12 @@ pub(crate) const SIGNALS: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal
 /// The first SIGTERM or SIGHUP the signal thread took, which exit ends the process by; unset while none came.
 static ENDING: OnceLock<Signal> = OnceLock::new();
 
+/// The first SIGTERM or SIGHUP by_signals' Interrupt was raised by, which exit ends the process by; None while none
+/// came, as when only a SIGINT did.
+pub(crate) fn ending_signal() -> Option<Signal> {
+    ENDING.get().copied()
+}
+
 /// The Interrupt this process's SIGINT, SIGTERM and SIGHUP raise (SIGNALS): the terminal's Ctrl-C, the desktop app's
 /// Stop, which sends the engine's process group SIGINT, a kill, and a closed terminal. Each such signal raises it, and
 /// none ends the process any more, so whatever runs must check it, and the program must end by [`exit`], which ends
