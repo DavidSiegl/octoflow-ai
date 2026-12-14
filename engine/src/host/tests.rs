@@ -1590,13 +1590,20 @@ fn review_gh_calls(bin: &str) -> Vec<Vec<String>> {
 }
 
 /// A review thread node of REVIEW_THREADS_QUERY's reply: id, resolved or not, its comments (id, author node) in
-/// order, the author node's JSON as given ("null" for a deleted account), all of the thread's.
+/// order, the author node's JSON as given ("null" for a deleted account), all of the thread's; each after the first
+/// a reply to the first, as GitHub links replies.
 fn thread_node(id: &str, resolved: bool, comments: &[(&str, &str)]) -> String {
+    let first = comments.first().map(|(cid, _)| *cid);
     let comments: Vec<String> = comments
         .iter()
-        .map(|(cid, author)| {
+        .enumerate()
+        .map(|(i, (cid, author))| {
+            let reply_to = match first {
+                Some(first) if i > 0 => format!("{{\"id\": \"{first}\"}}"),
+                _ => "null".to_string(),
+            };
             format!(
-                "{{\"id\": \"{cid}\", \"replyTo\": null, \"author\": {author}, \"body\": \"says {cid}\", \
+                "{{\"id\": \"{cid}\", \"replyTo\": {reply_to}, \"author\": {author}, \"body\": \"says {cid}\", \
                  \"diffHunk\": \"@@ -1 +1 @@\"}}"
             )
         })
@@ -1704,7 +1711,8 @@ fn a_named_bot_is_heeded_unasked_and_no_user_passes_for_one() {
         // A user whose login is a named bot's slug is asked their permission as any user is.
         thread_node("posing", false, &[("c4", &user("copilot-pull-request-reviewer"))]),
         thread_node("reader", false, &[("c5", &user("bob"))]),
-        // The bot's opening comments count; its reply to a reader, who may have prompted it, does not.
+        // The bot's comment that opens the thread counts; its replies, to itself or to a reader who may have prompted it,
+        // do not. GitHub gives every reply a replyTo.
         thread_node(
             "prompted",
             false,
@@ -1739,7 +1747,7 @@ fn a_named_bot_is_heeded_unasked_and_no_user_passes_for_one() {
             flags("unnamed", &[false]),
             flags("posing", &[false]),
             flags("reader", &[false]),
-            flags("prompted", &[true, true, false, false]),
+            flags("prompted", &[true, false, false, false]),
             flags("asked", &[false, false]),
             flags("long", &[false]),
             flags("orphan", &[false]),

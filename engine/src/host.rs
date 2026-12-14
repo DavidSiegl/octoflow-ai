@@ -286,10 +286,9 @@ pub struct ReviewComment {
     /// Its text, as Markdown.
     pub body: String,
     /// Whether the run answers it ([`Host::review_threads`]): its author is a user GitHub gives admin, maintain or
-    /// write on the repository, or it is one of the comments that open the thread, before any other author's, by a bot
-    /// account named among the bots the threads were read for. A named bot's reply to anyone, the run included, is
-    /// not heeded, since whoever it answers may have prompted it; nor is a deleted account's, an unnamed bot's or any
-    /// other author's.
+    /// write on the repository, or it is the comment that opens the thread, by a bot account named among the bots the
+    /// threads were read for. A named bot's reply to anyone, itself and the run included, is not heeded, since whoever
+    /// it answers may have prompted it; nor is a deleted account's, an unnamed bot's or any other author's.
     pub heeded: bool,
 }
 
@@ -1223,7 +1222,7 @@ pub trait Host {
     /// per user who wrote a comment one REST ask of their permission
     /// (https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user), asked once
     /// per user per call; a user GitHub does not know (HTTP 404) does not write. bots are the logins of the bot
-    /// accounts whose comments that open a thread are heeded without that ask (RunState::review_bots), each matched as
+    /// accounts whose comment that opens a thread is heeded without that ask (RunState::review_bots), each matched as
     /// named_bot says; a user is never taken for one. Only the pull request's last 100 threads are read, and the last
     /// 100 comments of each.
     /// Errors: GhError::Unusable when gh is missing or logged out, or for a url that is not
@@ -1980,9 +1979,9 @@ const REPLY_MUTATION: &str = "mutation($thread: ID!, $body: String!) { \
 type ThreadToAsk = (ReviewThread, Vec<Option<String>>);
 
 /// The unresolved threads in reply, REVIEW_THREADS_QUERY's, each with, by comment, its author's login when that is a
-/// user; a comment is heeded when its author is a bot account named in bots (named_bot) and it opens the thread: no
-/// other author's comment comes before it, the thread holds no comment older than those read, and GitHub gives it no
-/// replyTo. Every other comment
+/// user; a comment is heeded when its author is a bot account named in bots (named_bot) and it opens the thread: it is
+/// the first read, the thread holds no comment older than those read, and GitHub gives it no replyTo, as it gives every
+/// reply (https://docs.github.com/en/rest/pulls/comments, "replies to replies are not supported"). Every other comment
 /// is left unheeded, for review_threads to ask of a user. A thread with no comment is left out. Errors: reply is not
 /// the query's, saying why.
 fn review_thread_nodes(reply: &Value, bots: &[String]) -> Result<Vec<ThreadToAsk>, String> {
@@ -2010,10 +2009,9 @@ fn review_thread_nodes(reply: &Value, bots: &[String]) -> Result<Vec<ThreadToAsk
         let Some(total) = subscript(subscript(node, "comments")?, "totalCount")?.as_u64() else {
             return Err("comments.totalCount is not a number".to_string());
         };
-        // Whether the comments read begin at the thread's first, so that a bot's comment among them can be told to
-        // open the thread.
+        // Whether the comments read begin at the thread's first, so that the first of them opens the thread.
         let from_the_first = total <= comment_nodes.len() as u64;
-        for comment in comment_nodes {
+        for (i, comment) in comment_nodes.iter().enumerate() {
             // A reply GitHub still links to the comment it answers, even when that one is no longer read (deleted),
             // opens nothing.
             let replies = !subscript(comment, "replyTo")?.is_null();
@@ -2022,9 +2020,7 @@ fn review_thread_nodes(reply: &Value, bots: &[String]) -> Result<Vec<ThreadToAsk
                 author => {
                     let login = text(author, "login")?.to_string();
                     let kind = text(author, "__typename")?;
-                    let opens = from_the_first
-                        && !replies
-                        && comments.iter().all(|c: &ReviewComment| c.author.as_ref() == Some(&login));
+                    let opens = from_the_first && i == 0 && !replies;
                     let heeded = kind == "Bot" && opens && named_bot(&login, bots);
                     (Some(login.clone()), (kind == "User").then_some(login), heeded)
                 }

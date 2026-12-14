@@ -491,13 +491,14 @@ each user who wrote a comment, once per user per look. `authorAssociation` would
 read-only collaborators. A deleted account and a login GitHub does not know count as no writer, and so does a bot,
 which has no permission to ask, unless the run names it (`--review-bot` or the workflow's `review_bots`, saved as
 `review_bots`): a comment whose author GraphQL types as `Bot` and whose login is on that list counts as a writer's,
-unasked, but only among the comments that open its thread, before any other author's. A bot's reply does not count, to
-a reader who may have prompted it, to a writer, or to the run, whose reply it would otherwise answer round after round,
-and whose question to you it would otherwise take as answered; so whoever can make a named bot speak cannot reach the
-Builder through it. A thread longer than the 100 comments read gives no bot's comment that standing, since its first is
-not among them. Naming a bot still trusts whatever it opens a thread with: a bot that comments when others ask it to,
-such as `github-actions` running a fork's `pull_request_target` workflow, or a reviewer bot that takes commands from
-anyone who mentions it (CodeRabbit's chat commands, unless limited to members), extends that trust to them. A comment
+unasked, but only the comment that opens its thread: the first, with no `replyTo`, which GitHub sets on every reply. A
+bot's reply does not count, to itself, to a reader who may have prompted it, to a writer, or to the run, whose reply it
+would otherwise answer round after round, and whose question to you it would otherwise take as answered; so whoever
+can make a named bot speak cannot reach the Builder through it. A thread longer than the 100 comments read gives no
+bot's comment that standing, since its first is not among them. Naming a bot still trusts whatever it opens a thread
+with: a bot that comments when others ask it to, such as `github-actions` running a fork's `pull_request_target`
+workflow, or a reviewer bot that takes commands from anyone who mentions it (CodeRabbit's chat commands, unless limited
+to members), extends that trust to them. A comment
 GitHub gives a `replyTo` opens nothing, even when the comment it answers is no longer read. Whether GitHub keeps a
 reply's `replyTo` once the comment it answers is deleted is unverified; if it drops it, that reply passes for the
 thread's opener (TODO.md, "A named bot's reply may open its thread"). GraphQL gives an app's bot
