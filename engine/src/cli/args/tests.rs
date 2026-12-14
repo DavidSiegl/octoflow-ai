@@ -54,6 +54,7 @@ fn a_run_with_nothing_but_its_task_has_every_flag_unset() {
         no_watch_pr: false,
         answer_reviews: false,
         no_answer_reviews: false,
+        review_bots: vec![],
     };
     assert_eq!(args.starts, starts);
 }
@@ -162,6 +163,24 @@ fn answer_reviews_on_run_drain_and_resume() {
     assert_eq!((args.answer_reviews, args.no_answer_reviews), (true, false));
     let args = resume(&["a1b2c3", "--no-answer-reviews"]);
     assert_eq!((args.answer_reviews, args.no_answer_reviews), (false, true));
+}
+
+#[test]
+fn review_bot_repeats_on_run_drain_and_resume_and_each_help_lists_it() {
+    let bots = |given: &[&str]| given.iter().map(|b| b.to_string()).collect::<Vec<_>>();
+    let starts =
+        run(&["--review-bot", "copilot-pull-request-reviewer", "--review-bot", "coderabbitai[bot]", "t"]).starts;
+    assert_eq!(starts.review_bots, bots(&["copilot-pull-request-reviewer", "coderabbitai[bot]"]));
+    match parse(&["drain", "--review-bot", "a", "--review-bot", "b"]) {
+        Ok(Command::Drain(args)) => assert_eq!(args.run.starts.review_bots, bots(&["a", "b"])),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(resume(&["a1b2c3", "--review-bot", "a"]).review_bots, bots(&["a"]));
+    assert!(resume(&["a1b2c3"]).review_bots.is_empty());
+    for command in ["run", "drain", "resume"] {
+        let help = parse(&[command, "--help"]).unwrap_err().to_string();
+        assert!(help.contains("--review-bot <LOGIN>"), "{command}: {help}");
+    }
 }
 
 #[test]

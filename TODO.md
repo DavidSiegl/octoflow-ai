@@ -42,6 +42,16 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A named bot's reply may open its thread once the comment it answers is deleted.** Review 521 (R2-F1, S3; deferred
+  by the user, 2026-12-14): "a reader who deletes their opening comment turns the bot's prompted reply into the
+  thread's opener". `review_thread_nodes` (`engine/src/host.rs`) heeds a named bot's comment only when it opens its
+  thread and GitHub gives it no `replyTo`; if GitHub drops a reply's `replyTo` once its parent is deleted, and keeps
+  the reply, a reader without write access can prompt a named bot, delete their own comment, and have the bot's reply
+  reach the Builder as a writer's and start a review round. GitHub's docs do not say which. What would close it: a
+  one-off check on a scratch pull request (open a review thread, reply from another account, delete the first comment,
+  read the reply's GraphQL `replyTo` and REST `in_reply_to_id`, or see the thread gone); then, if `replyTo` survives,
+  delete this entry, and if it does not, heed bot comments by a signal the deletion keeps (REST `in_reply_to_id`, if
+  that survives) or by none.
 - **A watch that stopped still words its last stage.** Review 519 (F5): `RunState::watch_words`
   (`engine/src/state.rs`) reads only `watch` and `open_questions`, which a failed or interrupted watch keeps, and
   `resume --no-watch-pr` leaves as they were, so `show` says "waiting on your answer in 2 review threads" (or "checks

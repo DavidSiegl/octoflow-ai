@@ -33,12 +33,11 @@ pub const NOTHING_TO_PUBLISH: &str = "none: nothing tracked changed since the ba
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
 /// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, issue and watch, saved only
-/// when set, and open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a missing
-/// Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored,
-/// ProofRun, SourceIssue), each keeping the
-/// keys it does not know, so a record a later release wrote is written back as it was read, and one that does not
-/// read as its type makes the whole state unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which
-/// crate::workflow_file reads, stay JSON.
+/// when set, and review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a
+/// missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked,
+/// Restored, ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later release wrote is
+/// written back as it was read, and one that does not read as its type makes the whole state unreadable (from_saved).
+/// ci, a dropped Jenkins build, and workflow_definition, which crate::workflow_file reads, stay JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     pub run_id: String,
@@ -87,6 +86,12 @@ pub struct RunState {
     /// Only a run with watch_pr has it. Saved only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answer_reviews: bool,
+    /// The logins of the bot accounts whose comment opening a review thread the watch answers as it answers a
+    /// writer's, without asking their permission (ReviewComment::heeded), as --review-bot or else the workflow's
+    /// review_bots gives them; each as given, with or without a trailing "[bot]". Kept while answer_reviews is off, for
+    /// a resume that turns it on. Empty heeds no bot. Saved only when not empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_bots: Vec<String>,
     /// Where the watch last found the pull request on its way: None before its first poll found it so, once it ended
     /// done, and outside phase watch. A watch that failed keeps the stage it last saw. Saved only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -900,6 +905,7 @@ impl RunState {
             issue: None,
             watch_pr: false,
             answer_reviews: false,
+            review_bots: Vec::new(),
             watch: None,
             open_questions: 0,
             max_watch_fixes: DEFAULT_MAX_WATCH_FIXES,
@@ -1444,12 +1450,13 @@ fn blank_fields() -> Object {
         unreachable!("a run state is an object")
     };
     // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, issue, watch_pr,
-    // answer_reviews, watch, open_questions, max_watch_fixes and watch_fixes.
+    // answer_reviews, review_bots, watch, open_questions, max_watch_fixes and watch_fixes.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
     fields.insert("issue".into(), Value::Null);
     fields.insert("watch_pr".into(), Value::Bool(false));
     fields.insert("answer_reviews".into(), Value::Bool(false));
+    fields.insert("review_bots".into(), Value::Array(vec![]));
     fields.insert("watch".into(), Value::Null);
     fields.insert("open_questions".into(), Value::from(0));
     fields.insert("max_watch_fixes".into(), Value::from(DEFAULT_MAX_WATCH_FIXES));

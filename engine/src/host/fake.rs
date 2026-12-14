@@ -256,8 +256,8 @@ pub(crate) struct FakeState {
     /// What review_threads answers, whatever the URL: each call takes the first answer while more than one is left,
     /// and the last answers every call from then on; none answers no thread.
     pub review_threads: VecDeque<Result<Vec<ReviewThread>, GhError>>,
-    /// The URL of each review_threads call, in order.
-    pub thread_calls: Vec<String>,
+    /// The URL of each review_threads call, in order, with the bots it named.
+    pub thread_calls: Vec<(String, Vec<String>)>,
     /// Each reply reply_to_thread posted, in order. The nth one's id is "reply-<n>".
     pub replies: Vec<PostedReply>,
     /// How many of the next reply_to_thread calls fail, with GhError::Failed, posting nothing.
@@ -1233,9 +1233,9 @@ impl Host for FakeHost {
     }
 
     /// What FakeState::review_threads answers.
-    fn review_threads(&self, _cwd: &str, url: &str) -> Result<Vec<ReviewThread>, GhError> {
+    fn review_threads(&self, _cwd: &str, url: &str, bots: &[String]) -> Result<Vec<ReviewThread>, GhError> {
         let mut s = self.state();
-        s.thread_calls.push(url.to_string());
+        s.thread_calls.push((url.to_string(), bots.to_vec()));
         let answers = &mut s.review_threads;
         let answer = if answers.len() > 1 { answers.pop_front() } else { answers.front().cloned() };
         answer.unwrap_or(Ok(vec![]))

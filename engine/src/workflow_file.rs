@@ -10,6 +10,8 @@
 //! proof_command = "python -m pytest {proofs}"   # optional: runs the Reviewer's proofs (Pipeline)
 //! watch_pr = true                          # optional: a run watches its pull request, as with --watch-pr
 //! answer_reviews = true                    # optional: a watching run answers review threads, as with --answer-reviews
+//! review_bots = ["copilot-pull-request-reviewer"]   # optional: bots whose review threads it answers too, as with
+//!                                                   # --review-bot
 //! [roles]                                  # optional
 //! build = "Builder"                        # a role's pane label,
 //! tests = { label = "Test Writer", model = "sonnet", agent = "codex" }   # or its label, default model
@@ -38,8 +40,17 @@ use crate::prompts::{files_with_extension, Prompts};
 use serde_json::Value;
 
 /// The keys a workflow definition's top table may have.
-pub const WORKFLOW_KEYS: [&str; 8] =
-    ["description", "roles", "steps", "proof_command", "max_files", "max_lines", "watch_pr", "answer_reviews"];
+pub const WORKFLOW_KEYS: [&str; 9] = [
+    "description",
+    "roles",
+    "steps",
+    "proof_command",
+    "max_files",
+    "max_lines",
+    "watch_pr",
+    "answer_reviews",
+    "review_bots",
+];
 /// The keys a role's table may have.
 pub const ROLE_KEYS: [&str; 3] = ["label", "model", "agent"];
 /// A step's keys: Step's fields, in their order.
@@ -235,6 +246,12 @@ pub fn parse_workflow(name: &str, definition: &Value, prompts: &Prompts) -> Resu
         Some(_) => Err(format!("{key} must be true or false")),
     };
     let (watch_pr, answer_reviews) = (switch("watch_pr")?, switch("answer_reviews")?);
+    let review_bots = match definition.get("review_bots") {
+        None => Some(vec![]),
+        Some(Value::Array(logins)) => logins.iter().map(|login| login.as_str().map(String::from)).collect(),
+        Some(_) => None,
+    };
+    let review_bots = review_bots.ok_or("review_bots must be a list of bot logins, each a string")?;
     let mut budget = [DEFAULT_MAX_FILES, DEFAULT_MAX_LINES];
     for (key, slot) in BUDGET_KEYS.iter().zip(budget.iter_mut()) {
         if let Some(value) = definition.get(*key) {
@@ -252,6 +269,7 @@ pub fn parse_workflow(name: &str, definition: &Value, prompts: &Prompts) -> Resu
         proof_command,
         watch_pr,
         answer_reviews,
+        review_bots,
     };
     Pipeline::with(name, labels, steps, settings)
 }
@@ -439,7 +457,7 @@ pub fn step_fields(st: &Step) -> Object {
 }
 
 /// The canonical definition of a workflow, which parse_workflow turns back into it: description, max_files,
-/// max_lines, proof_command, watch_pr and answer_reviews where they are not the default, every role with its label, model and agent,
+/// max_lines, proof_command, watch_pr, answer_reviews and review_bots where they are not the default, every role with its label, model and agent,
 /// and every step's step_fields.
 pub fn workflow_definition(p: &Pipeline) -> Value {
     let mut d = Object::new();
@@ -460,6 +478,9 @@ pub fn workflow_definition(p: &Pipeline) -> Value {
     }
     if p.answer_reviews() {
         d.insert("answer_reviews".into(), Value::from(true));
+    }
+    if !p.review_bots().is_empty() {
+        d.insert("review_bots".into(), Value::from(p.review_bots()));
     }
     let roles = p
         .roles()
@@ -500,6 +521,10 @@ pub fn workflow_toml(p: &Pipeline) -> String {
         if d.get(key) == Some(&Value::Bool(true)) {
             lines.push(format!("{key} = true"));
         }
+    }
+    if let Some(Value::Array(logins)) = d.get("review_bots") {
+        let logins: Vec<String> = logins.iter().map(|login| toml_string(login.as_str().unwrap_or_default())).collect();
+        lines.push(format!("review_bots = [{}]", logins.join(", ")));
     }
     let tables = |key: &str| d.get(key).cloned();
     if let Some(Value::Object(roles)) = tables("roles") {

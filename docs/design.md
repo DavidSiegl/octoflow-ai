@@ -522,11 +522,27 @@ the run at the first failure, as a watch did before it had fix rounds.
 open pull request, its unresolved review threads with a second `Host` operation, `review_threads`: one GraphQL query of
 `reviewThreads` (the last 100 threads, the newest, and the last 100 comments of each), then GitHub's REST permission of
 each user who wrote a comment, once per user per look. `authorAssociation` would not do: `COLLABORATOR` includes
-read-only collaborators. A bot, a deleted account, and a login GitHub does not know count as no writer. `judge` stays a
-pure function, of the snapshot and the threads, and ranks causes: a conflict, then a failed check, then threads to
-answer, which an open pull request reaches with every check passed or pending. A run without `answer_reviews` reads no
-thread, and a plain conversation comment, not in a review thread, never counts. A read of the threads `gh` fails is
-logged and the look goes on without them, so a failing check or a conflict is still answered while they cannot be read.
+read-only collaborators. A deleted account and a login GitHub does not know count as no writer, and so does a bot,
+which has no permission to ask, unless the run names it (`--review-bot` or the workflow's `review_bots`, saved as
+`review_bots`): a comment whose author GraphQL types as `Bot` and whose login is on that list counts as a writer's,
+unasked, but only the comment that opens its thread: the first, with no `replyTo`, which GitHub sets on every reply. A
+bot's reply does not count, to itself, to a reader who may have prompted it, to a writer, or to the run, whose reply it
+would otherwise answer round after round, and whose question to you it would otherwise take as answered; so whoever
+can make a named bot speak cannot reach the Builder through it. A thread longer than the 100 comments read gives no
+bot's comment that standing, since its first is not among them. Naming a bot still trusts whatever it opens a thread
+with: a bot that comments when others ask it to, such as `github-actions` running a fork's `pull_request_target`
+workflow, or a reviewer bot that takes commands from anyone who mentions it (CodeRabbit's chat commands, unless limited
+to members), extends that trust to them. A comment
+GitHub gives a `replyTo` opens nothing, even when the comment it answers is no longer read. Whether GitHub keeps a
+reply's `replyTo` once the comment it answers is deleted is unverified; if it drops it, that reply passes for the
+thread's opener (TODO.md, "A named bot's reply may open its thread"). GraphQL gives an app's bot
+by its slug alone (`copilot-pull-request-reviewer`, `coderabbitai`) where REST and the web add `[bot]`, so a trailing
+`[bot]` is ignored on both sides, as are case and surrounding spaces; and since a user could register that slug as a
+login, only an author typed `Bot` matches. `judge` stays a pure function, of the snapshot and the threads, and ranks
+causes: a conflict, then a failed check, then threads to answer, which an open pull request reaches with every check
+passed or pending. A run without `answer_reviews` reads no thread, and a plain conversation comment, not in a review
+thread, never counts. A read of the threads `gh` fails is logged and the look goes on without them, so a failing check
+or a conflict is still answered while they cannot be read.
 
 The `gh` account the run posts with is usually your own, so authorship cannot tell the run's reply from your comment:
 each round records the id of every reply it posted (`replies`, by thread) and the newest comment of each thread it gave

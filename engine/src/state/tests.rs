@@ -267,6 +267,20 @@ fn answering_reviews_and_a_review_rounds_fields_are_saved_only_when_set() {
 }
 
 #[test]
+fn review_bots_are_saved_only_when_named_and_a_state_without_them_reads_back() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    state.watch_pr = true;
+    state.answer_reviews = true;
+    let text = state.to_text();
+    assert!(!text.contains("review_bots"), "{text}");
+    assert!(RunState::from_text(&text).unwrap().review_bots.is_empty());
+    state.review_bots = vec!["copilot-pull-request-reviewer".into()];
+    let text = state.to_text();
+    assert!(text.contains(r#""answer_reviews":true,"review_bots":["copilot-pull-request-reviewer"],"#), "{text}");
+    assert_eq!(RunState::from_text(&text).unwrap(), state);
+}
+
+#[test]
 fn a_review_round_is_worded_by_its_threads() {
     let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
     state.watch = Some(WatchStage::Fixing);

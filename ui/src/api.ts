@@ -399,6 +399,8 @@ export interface WorkflowDefinition {
   /** Whether its runs that watch also answer the pull request's review threads unless a run says otherwise; absent
    * for false. */
   answer_reviews?: boolean;
+  /** The bot logins whose review threads those runs answer too unless a run names others; absent for none. */
+  review_bots?: string[];
   max_files?: number;
   max_lines?: number;
   proof_command?: string;

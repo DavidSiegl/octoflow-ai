@@ -139,6 +139,9 @@ pub struct Starts {
     /// --no-answer-reviews: the run answers no review thread, whatever the workflow's answer_reviews says. With
     /// neither flag, the workflow's answer_reviews decides.
     pub no_answer_reviews: bool,
+    /// --review-bot, each one given, in order: the bots whose review threads the run answers
+    /// (RunState::review_bots) in place of the workflow's review_bots; empty leaves those.
+    pub review_bots: Vec<String>,
 }
 
 /// `run`'s flags and arguments.
@@ -200,6 +203,9 @@ pub struct ResumeArgs {
     pub answer_reviews: bool,
     /// --no-answer-reviews: have the run's watch stop answering review threads.
     pub no_answer_reviews: bool,
+    /// --review-bot, each one given, in order: the bots the run's watch answers in place of the saved ones; empty
+    /// keeps those.
+    pub review_bots: Vec<String>,
 }
 
 impl Command {
@@ -306,6 +312,7 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
             no_watch_pr: m.get_flag("no-watch-pr"),
             answer_reviews: m.get_flag("answer-reviews"),
             no_answer_reviews: m.get_flag("no-answer-reviews"),
+            review_bots: review_bots(m),
         }),
         Some(("list", m)) => {
             Command::Runs(target(m), RunsCommand::List { json: m.get_flag("json"), pr_state: m.get_flag("pr-state") })
@@ -406,7 +413,8 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
         .arg(Arg::new("no-answer-reviews").long("no-answer-reviews").action(ArgAction::SetTrue).help(
             "Stop answering the pull request's review threads: a review round not yet pushed is given up, one \
                      pushed still posts its replies",
-        ));
+        ))
+        .arg(review_bot_arg());
     let run_ref = || Arg::new("run_ref").value_name("RUN").required(true).help(RUN_REF_HELP);
     let list = clap::Command::new("list")
         .about("List the runs in the project directory")
@@ -725,7 +733,13 @@ fn starts(m: &ArgMatches) -> Starts {
         no_watch_pr: m.get_flag("no-watch-pr"),
         answer_reviews: m.get_flag("answer-reviews"),
         no_answer_reviews: m.get_flag("no-answer-reviews"),
+        review_bots: review_bots(m),
     }
+}
+
+/// The --review-bot logins in m, in the order given.
+fn review_bots(m: &ArgMatches) -> Vec<String> {
+    m.get_many::<String>("review-bot").into_iter().flatten().cloned().collect()
 }
 
 /// The flags of Starts. --workflow offers the workflows in config, or the built-in ones where that cannot be listed,
@@ -768,7 +782,20 @@ fn starts_args(config: &ConfigDir) -> Vec<Arg> {
             .long("no-answer-reviews")
             .action(ArgAction::SetTrue)
             .help("Do not answer review threads, though the workflow's answer_reviews = true asks to"),
+        review_bot_arg(),
     ]
+}
+
+/// The --review-bot flag of run, drain and resume.
+fn review_bot_arg() -> Arg {
+    Arg::new("review-bot").long("review-bot").value_name("LOGIN").action(ArgAction::Append).help(
+        "For a run that answers reviews (--answer-reviews): also answer review threads the bot LOGIN opened, the \
+         comment that opens one counted as a writer's, though not the bot's replies. LOGIN is as GitHub's GraphQL \
+         API names it, the app's slug, such as copilot-pull-request-reviewer; a trailing [bot], as GitHub's pages show it, is \
+         ignored. No bot's comment counts unless named. Repeat for more bots; given, the flags replace the \
+         workflow's review_bots, or for resume the run's. Saved with the run even while it does not answer \
+         reviews, for a resume --answer-reviews",
+    )
 }
 
 /// The --answer-reviews flag of run, drain and resume.
