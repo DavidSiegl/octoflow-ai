@@ -96,11 +96,12 @@ fn flagged_task(
     Ok((task, Some(source)))
 }
 
-/// The task of a run of issue: `Issue #N: <title>`, the title without control or bidirectional formatting
-/// characters, which would make a terminal show other text than the agents read; then its body when its author
-/// writes to the repository (IssueText::by_writer); then each comment by a writer, oldest first, under a line naming
-/// its author. Blank texts are left out. The title is taken whoever wrote it. Errors: the issue is closed; it has no
-/// writer's text: its author does not write, and no writer's comment is other than blank.
+/// The task of a run of issue: when its author writes to the repository (IssueText::by_writer), `Issue #N: <title>`,
+/// the title without control or bidirectional formatting characters, which would make a terminal show other text than
+/// the agents read, then its body; otherwise `Issue #N` alone, since a title its author could edit at any time is no
+/// writer's text. Then each comment by a writer, oldest first, under a line naming its author. Blank texts are left
+/// out. Errors: the issue is closed; it has no writer's text: its author does not write, and no writer's comment is
+/// other than blank.
 pub(super) fn issue_task(issue: &Issue) -> Result<String, OrchestratorError> {
     let (n, url) = (issue.number, &issue.url);
     if !issue.open {
@@ -115,8 +116,11 @@ pub(super) fn issue_task(issue: &Issue) -> Result<String, OrchestratorError> {
              and no writer has commented on it; a writer's comment saying what to build lets it run"
         )));
     }
-    let title: String = issue.title.chars().filter(|&c| !c.is_control() && !is_bidi_format(c)).collect();
-    let mut parts = vec![format!("Issue #{n}: {}", title.trim())];
+    let mut parts = vec![format!("Issue #{n}")];
+    if issue.body.by_writer {
+        let title: String = issue.title.chars().filter(|&c| !c.is_control() && !is_bidi_format(c)).collect();
+        parts[0] = format!("Issue #{n}: {}", title.trim());
+    }
     if said(&&issue.body) {
         parts.push(issue.body.body.trim().to_string());
     }

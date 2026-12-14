@@ -423,11 +423,13 @@ checks that need no network, and before anything starts, the run reads:
   maintain and write count as write access; a bot, an organization, a deleted account and a user GitHub does not
   know have none.
 
-The task is `Issue #N: <title>`, then the body if its author has write access, then each comment by someone with
-write access, oldest first, under a line naming its author. Text by anyone else is left out because the agents act
-with the project's credentials: an issue anyone can open must not be able to steer them. The title is kept
-whoever wrote it, as the name the run, its branch and its pull request go by, less any control or bidirectional
-formatting character, which would make a terminal show other text than the agents read. A closed issue is refused,
+When the issue's author has write access, the task is `Issue #N: <title>`, the title less any control or
+bidirectional formatting character, which would make a terminal show other text than the agents read, then the
+body; otherwise it starts `Issue #N` alone. Then comes each comment by someone with write access, oldest first,
+under a line naming its author. Text by anyone else is left out because the agents act with the project's
+credentials: an issue anyone can open must not be able to steer them. That holds for a non-writer's title too,
+which they can edit at any time, also after a writer has commented and after you read it. The first line is the
+name the run, its branch and its pull request go by. A closed issue is refused,
 and so is one whose author has no write access and on which no one with write access has commented other than with
 a blank comment. A failure of any of
 these reads, including gh missing or logged out and an issue the repository does not have, stops the run before it

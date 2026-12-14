@@ -359,9 +359,9 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
                 .value_parser(clap::value_parser!(u64).range(1..))
                 .conflicts_with_all(["task", "spec"])
                 .help(
-                    "Take the task from issue N of the repository gh finds here: its title, then its body and \
-                     comments, oldest first, each only if its author has write access. A closed issue is refused, \
-                     and so is one whose body is by someone without write access until a writer comments on it. The \
+                    "Take the task from issue N of the repository gh finds here: its title and body if its author \
+                     has write access, then the comments of those who have, oldest first. A closed issue is \
+                     refused, and so is one whose author has no write access until a writer comments on it. The \
                      pull request says it closes the issue",
                 ),
         )

@@ -818,9 +818,10 @@ fn an_issue_runs_as_its_title_then_its_writers_body_and_comments_in_order() {
 }
 
 #[test]
-fn a_non_writers_body_is_dropped_and_needs_a_writers_comment() {
+fn a_non_writers_body_and_title_are_dropped_and_need_a_writers_comment() {
     let state = issue_run(Ok(issue_7(false, vec![said("bob", "Do this.", true)]))).unwrap();
-    assert_eq!(state.task, "Issue #7: Make it faster\n\nComment by @bob:\n\nDo this.");
+    // The title is the non-writer's too, editable at any time: left out.
+    assert_eq!(state.task, "Issue #7\n\nComment by @bob:\n\nDo this.");
     let e = issue_run(Ok(issue_7(false, vec![said("eve", "Please.", false)]))).unwrap_err();
     assert!(e.0.contains("issue #7 (https://github.com/o/r/issues/7) has no text by anyone with write access"), "{e}");
     assert!(e.0.contains("opened by @alice"), "{e}");
