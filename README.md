@@ -90,7 +90,8 @@ later runs.
   orchestrator's commands share one SSH connection (OpenSSH's `ControlMaster`) unless the server refuses a second
   session ([Running the agents on another machine](docs/design.md#running-the-agents-on-another-machine)).
 - Unless you use `--no-pr`: a git checkout with an `origin` you can push to, and [`gh`](https://cli.github.com)
-  logged in. `--worktree` needs a branch checked out and an `origin` even with `--no-pr`.
+  logged in. `--worktree` needs a branch checked out and an `origin` even with `--no-pr`. `--issue` needs `gh`
+  logged in even with `--no-pr`.
 - For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.19+ and git 2.36+. Every
   push is first scanned for secrets with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a
   finding. A change git treats as binary ("Binary files ... differ") is not scanned, so a secret in it, such as a
@@ -300,6 +301,9 @@ octoflow run --worktree "add a token-bucket rate limiter"
 # Skip the interview and use a spec you already have
 octoflow run --spec docs/specs/rate-limiter.md
 
+# Take the task from GitHub issue 123; the pull request closes it when merged into the default branch
+octoflow run --issue 123
+
 # Another workflow, by name or by file; `octoflow workflows` lists them
 octoflow run --workflow product-team "add a token-bucket rate limiter"
 octoflow run --workflow quick "fix the off-by-one in the pager"
@@ -361,9 +365,13 @@ only when given `--cwd`.
 | `--workflow NAME` | `run` and `drain`: `default`, `design`, `peer-review`, `quick`, `product-team`, or one of [your own](#your-own-workflows). A resumed run keeps its workflow. |
 | `--workflow-file FILE` | `run` and `drain`: like `--workflow`, for the workflow file at `FILE`. |
 | `--spec FILE` | `run` only: skip the interview. `FILE` is read on this machine, relative to the current directory, not `--cwd`. It becomes the first step's handoff file, and the run starts at the next step. Without a task, the task is the spec's level-one heading on its first line, else `FILE`'s name. Needs a workflow whose first step writes the spec, such as `default` or `product-team`. Later steps that wait for you, such as `design`'s direction and acceptance, still wait. |
+| `--issue N` | `run` only: the task is issue `N` of the repository `gh` finds in the project, the one the pull request opens in. The task's first line is `Issue #N: <title>`, then comes the issue's body, if the issue's author has write access (admin, maintain or write) to the repository; otherwise the first line is `Issue #N` alone, since the author can edit the title at any time. Then come the comments by people with write access, oldest first; bots' text is left out. The issue is refused if it is closed, or if its author has no write access and no one with write access has commented. The Spec Collector interviews you from it. `show` names the issue, and the pull request's body says `Closes #N`, which GitHub honours only for a pull request into the default branch; for any other base the run logs that merging will not close the issue. Not with a task or `--spec`. |
 | `--no-pr` | `run` only: leave the change uncommitted and the workspace open instead of opening a pull request. Works outside git. |
 | `--watch-pr` | `run`, `drain` and `resume`: after opening the pull request, check it every minute until it is merged and its merge commit's checks pass, then end the run done. The Builder fixes a failing check or a conflict with the base in its own worktree and pushes on top. The run fails past `--max-watch-fixes`, if the pull request is closed unmerged, or if the merge commit's checks fail. `resume` picks the watch up from the pull request's current state. A workflow with `watch_pr = true` ([Your own workflows](#your-own-workflows)) watches without the flag. Not with `--no-pr`; see [Watching the pull request](docs/design.md#watching-the-pull-request). |
-| `--max-watch-fixes N` | For a run that watches its pull request: fix rounds before a failing check or a conflict fails the run (default 3); `0` fails it at the first. |
+| `--max-watch-fixes N` | For a run that watches its pull request: fix rounds, review rounds among them, before a failing check, a conflict or a review thread to answer fails the run (default 3); `0` fails it at the first. |
+| `--answer-reviews` | `run`, `drain` and `resume`: for a run that watches its pull request, also answer its unresolved review threads where someone with write access to the repository commented since the run last replied. In a review round, the Builder fixes, declines or asks in each thread, and sees only the comments of people with write access; the run pushes what changed, then replies in each thread, naming the run and the round, and never resolves one. A writer's later comment in a thread makes it count again. A round that asks in a thread notifies you (`Builder asks in 2 review threads of <pull request URL>`), and `list`, `show` and the app say "waiting on your answer in 2 review threads" until you answer or resolve them. Review rounds come after a conflict and a failing check, and count toward `--max-watch-fixes`. A workflow with `answer_reviews = true` answers without the flag. See [Watching the pull request](docs/design.md#watching-the-pull-request). |
+| `--no-answer-reviews` | `run` and `drain`: don't answer review threads even if the workflow's `answer_reviews` says to. `resume`: stop answering them; a review round not yet pushed is given up, one pushed still posts its replies. |
+| `--review-bot LOGIN` | `run`, `drain` and `resume`: for a run that answers reviews, also answer threads the bot `LOGIN` opened that the run has not yet replied in, as if a writer had, though a bot has no write access. Bots count only when named. Only the bot's comment that opens the thread counts: its replies, to anyone, itself and the run included, do not, since whoever it answers may have asked for it. Even so, name only bots that comment of their own accord, such as a code reviewer, never one that people without write access can make comment, such as `github-actions` running a fork's `pull_request_target` workflow, or a reviewer bot that takes commands from anyone who mentions it (CodeRabbit's chat commands, unless its settings limit them to members): what such a bot opens a thread with reaches the Builder as a writer's comment would. One gap is known: if someone deletes the comment a named bot replied to, the bot's reply may pass for the thread's opener, depending on what GitHub keeps of the reply, which is unverified ([TODO.md](TODO.md)). `LOGIN` is the app's slug, as GitHub's GraphQL API gives a bot's login: `copilot-pull-request-reviewer` for Copilot's code review, `coderabbitai` for CodeRabbit. A trailing `[bot]`, as GitHub's pages and REST API show it (`coderabbitai[bot]`), may be given or left off. Only a bot account matches, never a user who took the same login. Repeatable; given, it replaces the workflow's `review_bots`, and for `resume` the list the run saved. |
 | `--no-watch-pr` | `run` and `drain`: don't watch the pull request even if the workflow's `watch_pr` says to. `resume`: stop watching; a run in its watch ends done. |
 | `--worktree` | `run` and `drain`: work in the run's own git worktree; see [Worktree runs](#worktree-runs). |
 | `--quality-gate local` | `run`, `drain` and `resume`: after each Builder turn, run the quality gate on a checkout of the change: the octoflow-gate release the base pins in `ci/gate.pin`, cached in `~/.cache/octoflow/gate/`. It runs the project's tests as you, with no sandbox. `local` is the only value; Jenkins job names, accepted before 0.72.0, are refused. |
@@ -506,6 +514,18 @@ would otherwise keep its branch.
 in slug order, one after another, as `run --spec` would, each ending in its own pull request. Merge the pull
 requests and run `drain` again until every spec is done.
 
+`drain --worktree --jobs N` (`-j N`) keeps up to N runs going at once, each in its own worktree, and starts the next
+ready spec whenever one ends; a spec still waits until everything it is blocked by is done. `--jobs` above 1 needs
+`--worktree`, since two runs in one checkout would collide. Those runs get no terminal input, and each line a run prints
+starts with `[<slug>]` and a space; you watch its agents in their herdr workspace as usual. Once a run fails or stops
+the drain, nothing new starts: drain waits for the runs still going, records them, and exits with the first one's
+status. A Ctrl-C interrupts them all, and the next drain picks each up by its `Run:` line. `--dry-run` with `--jobs`
+also lists the specs that would start at once.
+
+Each run builds and tests on this machine, so N runs mean N test suites at a time. This project's own suites
+began to fail by timing at load averages of 8 and above; pick N to match how many test suites the machine can run
+at once, not its core count.
+
 Drain reads and writes only the spec's header, the lines before its first `##` heading:
 
 ```markdown
@@ -621,7 +641,9 @@ is its name alone, with no conversion, format spec, attribute or index. The file
 saves its own copy, so editing the file does not change a run already started.
 
 A top-level `watch_pr = true` makes the workflow's runs watch their pull request as `--watch-pr` does, unless
-started with `--no-watch-pr` or `--no-pr`.
+started with `--no-watch-pr` or `--no-pr`, and `answer_reviews = true` makes those that watch answer its review
+threads as `--answer-reviews` does, unless started with `--no-answer-reviews`. `review_bots =
+["copilot-pull-request-reviewer"]` names the bots whose threads they answer too, as `--review-bot` does.
 
 The desktop app's workflow editor writes these same files in canonical form: every step written out, with no
 comments and no `use` lines, and a `use` step's text taken from the built-in prompts, not your prompt files. It
@@ -642,6 +664,7 @@ exactly the placeholders of the text it replaces.
 | `REBUILD_NOTE.md`, `REREVIEW_NOTE.md` | to a fresh Builder or Reviewer session in a later round |
 | `QUALITY_FIX_PROMPT.md` | to the quality-gated step when the gate did not pass |
 | `CI_FIX_PROMPT.md`, `CONFLICT_FIX_PROMPT.md` | to the Builder in a fix round of the watch, for failed checks of the pull request or its conflict with the base |
+| `REVIEW_FIX_PROMPT.md`, `RETRY_REVIEW_PROMPT.md` | to the Builder in a review round of the watch (`--answer-reviews`), and after a report of one that left a thread without an answer |
 | `QUALITY_FOLLOWS_NOTE.md`, `QUALITY_FOLLOWS_NO_LIMIT_NOTE.md` | at the end of every prompt of the quality-gated step in a run with the gate, saying the gate follows: the first, with the turn's `--timeout`, for a turn with a time limit, the second for one without (a human-paced step, or any under `--timeout 0`) |
 | `QUALITY_PASSED_NOTE.md`, `QUALITY_UNRESOLVED_NOTE.md`, `QUALITY_STUCK_NOTE.md`, `QUALITY_OFF_NOTE.md` | at the end of the verdict step's prompt, on how the quality gate ended |
 | `LOCKED_NOTE.md`, `PROOFS_NOTE.md`, `CARRIED_PROOFS_NOTE.md` | on restored locked files, and on the Reviewer's failing proofs |

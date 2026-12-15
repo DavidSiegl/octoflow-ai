@@ -1,4 +1,4 @@
-//! main's dispatch on the fixture's fakes (run_command), its exit statuses (finish, ended_status) and the resume hint,
+//! main's dispatch on the fixture's fakes (run_command), its exit statuses (finish, exit_code) and the resume hint,
 //! with the cases of main that start or resume a run: what the flags, a spec, a workflow file and the quality gate
 //! hand the Workflow, and what stops a run before any agent. Parsing alone is crate::cli::args', the gate switch on
 //! resume crate::workflow's gate_switch tests', the list crate::cli::listing's, the workflows command
@@ -49,6 +49,7 @@ fn run_on(f: &Fixture, argv: &[&str]) -> Result<Ran, Stop> {
         stdout: &|_| {},
         stderr: &|_| {},
         workflow: &run_workflow,
+        child_runs: &crate::cli::ProcessChildren::new(),
         acp: false,
     };
     match run_command(&command(argv), &world)? {
@@ -57,9 +58,9 @@ fn run_on(f: &Fixture, argv: &[&str]) -> Result<Ran, Stop> {
     }
 }
 
-/// ended_status of a run that ended so.
+/// exit_code of a run that ended so.
 fn ran_status(ran: Result<Ran, Stop>, command: &Command) -> i32 {
-    ended_status(ran.map(|ran| Ended::Ran(Box::new(ran))), command, &|_| {})
+    exit_code(ran.map(|ran| Ended::Ran(Box::new(ran))), command, &|_| {}, &|_| {})
 }
 
 #[test]

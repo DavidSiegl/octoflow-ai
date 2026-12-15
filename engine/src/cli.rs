@@ -13,6 +13,8 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::OnceLock;
 
+pub use child_runs::{ChildExit, ChildRuns, ProcessChildren};
+
 use crate::acp::{AcpAgents, LeftoverGroups};
 use crate::agents::{Agents, EitherBackend, RunPlaces};
 use crate::constants::{
@@ -35,6 +37,7 @@ use crate::workflow::{Collaborators, DesktopNotify, LocalHuman, RunSettings, Sto
 use serde_json::Value;
 
 pub mod args;
+pub mod child_runs;
 pub mod close;
 pub mod complete;
 pub mod doctor;
@@ -69,6 +72,9 @@ pub struct Connected<'a> {
     pub stderr: &'a dyn Fn(&str),
     /// How a run is driven to its verdict: run_workflow, which a test replaces to script the run.
     pub workflow: &'a RunWorkflow<'a>,
+    /// What keeps a drain's runs going, each in a process of its own: a ProcessChildren, which a test replaces with
+    /// runs played in this process.
+    pub child_runs: &'a dyn ChildRuns,
     /// True when the command was given --acp (Target::acp), which only serve passes: its agents run over ACP, and it
     /// may act on the desktop app's runs, which the CLI's commands otherwise refuse (refuse_app_run).
     pub acp: bool,
@@ -220,14 +226,14 @@ pub fn main(argv: impl IntoIterator<Item = OsString>) -> i32 {
             connect(&command, &local, &LocalHuman::new(notifier))
         }
     };
-    let status = ended_status(ended, &command, &print);
+    let code = exit_code(ended, &command, &print, &stderr);
     match unwritten.take() {
-        Some(e) if status != EXIT_INTERRUPTED => {
-            // A line stderr does not take is lost too; the status still tells.
+        Some(e) if code != EXIT_INTERRUPTED => {
+            // A line stderr does not take is lost too; the exit code still tells.
             let _ = writeln!(std::io::stderr(), "error: cannot write standard output: {e}");
             EXIT_ERROR
         }
-        _ => status,
+        _ => code,
     }
 }
 
@@ -254,19 +260,18 @@ fn herdrless_command(command: &Command, local: &Local) -> Option<Result<Ended, S
 }
 
 /// The exit status of a command that ended so, its last line printed: finish's for a run, by print, the command's
-/// own for any other, else the error or the interrupted note, on stderr.
-fn ended_status(ended: Result<Ended, Stop>, command: &Command, print: &dyn Fn(&str)) -> i32 {
+/// own for any other, else the error or the interrupted note, by stderr, which takes text as Local's stderr does.
+fn exit_code(ended: Result<Ended, Stop>, command: &Command, print: &dyn Fn(&str), stderr: &dyn Fn(&str)) -> i32 {
     match ended {
         Ok(Ended::Ran(ran)) => finish(&ran.state, &ran.pipeline, print),
         Ok(Ended::Status(status)) => status,
-        // A line stderr does not take is lost, as after a hangup; the status still tells.
         Err(Stop::Failed(e)) => {
-            let _ = writeln!(std::io::stderr(), "error: {e}");
+            stderr(&format!("error: {e}\n"));
             EXIT_ERROR
         }
         Err(Stop::Interrupted(run)) => {
             let run = run.as_ref().map(|(id, backend)| (id.as_str(), *backend));
-            let _ = writeln!(std::io::stderr(), "{}", interrupted_note(run, command.target()));
+            stderr(&format!("{}\n", interrupted_note(run, command.target())));
             EXIT_INTERRUPTED
         }
     }
@@ -312,6 +317,7 @@ fn connect(command: &Command, local: &Local, human: &LocalHuman) -> Result<Ended
         stdout,
         stderr,
         workflow: &run_workflow,
+        child_runs: &ProcessChildren::new(),
         acp,
     };
     run_command(command, &world)
@@ -544,6 +550,11 @@ fn finish(state: &RunState, pipeline: &Pipeline, print: &dyn Fn(&str)) -> i32 {
     let judge = state.verdicts.last().map(|v| v.step.as_str());
     let result = pipeline.result(judge).last_path(&state.dir(), state.round, state.quality_round);
     print(&format!("{verdict}: {}{conflict}\n", state.pr_url.as_deref().filter(|u| !u.is_empty()).unwrap_or(&result)));
+    run_exit_code(state)
+}
+
+/// The exit status of the run of state, as finish gives it.
+fn run_exit_code(state: &RunState) -> i32 {
     if !state.succeeded() {
         return EXIT_CHANGES_REQUESTED;
     }

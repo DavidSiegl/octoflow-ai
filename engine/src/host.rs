@@ -14,7 +14,7 @@ use crate::harness::{harness, SessionLog};
 use crate::json::ValueExt;
 use crate::paths::file_name;
 use serde_json::Value;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod process;
 mod saved_runs;
@@ -22,7 +22,8 @@ mod scan;
 
 pub use process::ProcessHost;
 pub(crate) use process::{
-    kill_group, own_group, run_process, spawn_detached, start_time, Detached, ProcessError, INTERRUPT_GRACE_MS,
+    kill_group, own_group, run_process, spawn_detached, start_time, unblock_signals, Detached, ProcessError,
+    INTERRUPT_GRACE_MS,
 };
 pub use saved_runs::RunScope;
 pub(crate) use saved_runs::{run_dirs_not_utf8_in, run_states_in};
@@ -258,6 +259,70 @@ pub struct FailedCheck {
     /// For a GitHub Actions job: the end of its failed steps' log, at most FAILED_LOG_LINES lines, or, where gh could
     /// not give it, why. None for a check of any other CI, which has no log GitHub can give.
     pub log: Option<String>,
+}
+
+/// An unresolved review thread of a pull request, as [`Host::review_threads`] reads it: comments on a line of the
+/// change, answered in place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewThread {
+    /// Its GraphQL node id, which [`Host::reply_to_thread`] posts to.
+    pub id: String,
+    /// The file it comments on, as the pull request's diff names it.
+    pub path: String,
+    /// The line of path it comments on, in the pull request's head; None once the line is outdated.
+    pub line: Option<u64>,
+    /// The diff hunk GitHub shows above it, as its first comment listed gives it.
+    pub diff_hunk: String,
+    /// Its comments, oldest first, at most the last 100 of them (REVIEW_THREADS_QUERY); never empty.
+    pub comments: Vec<ReviewComment>,
+}
+
+/// One comment of a ReviewThread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewComment {
+    /// Its GraphQL node id, as [`Host::reply_to_thread`] returns a reply's.
+    pub id: String,
+    /// Its author's login; None for a deleted account.
+    pub author: Option<String>,
+    /// Its text, as Markdown.
+    pub body: String,
+    /// Whether the run answers it ([`Host::review_threads`]): its author is a user GitHub gives admin, maintain or
+    /// write on the repository, or it is the comment that opens the thread, by a bot account named among the bots the
+    /// threads were read for. A named bot's reply to anyone, itself and the run included, is not heeded, since whoever
+    /// it answers may have prompted it; nor is a deleted account's, an unnamed bot's or any other author's.
+    pub heeded: bool,
+}
+
+/// A GitHub issue as [`Host::issue`] reads it, each of its texts with whether its author may write to the repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Issue {
+    pub number: u64,
+    /// As its author wrote it, who wrote body too.
+    pub title: String,
+    /// Its page, https://HOST/OWNER/REPO/issues/N.
+    pub url: String,
+    /// True while it is open; false once closed, as completed or not planned.
+    pub open: bool,
+    /// Its description, by its author; blank when there is none.
+    pub body: IssueText,
+    /// Its comments, oldest first, every one GitHub's REST API lists.
+    pub comments: Vec<IssueText>,
+    /// The default branch of the repository the issue is in: GitHub closes the issue on the merge of a pull request
+    /// whose body says it closes it only when the pull request is into this branch
+    /// (https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue).
+    pub default_branch: String,
+}
+
+/// An issue's body or one of its comments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueText {
+    /// Its author's login; None when GitHub names none, as for a deleted account.
+    pub author: Option<String>,
+    /// Its text, as Markdown.
+    pub body: String,
+    /// Whether its author is a user GitHub gives admin, maintain or write on the repository. A bot, an author GitHub
+    /// names none for, and one GitHub does not know are not.
+    pub by_writer: bool,
 }
 
 /// Where a check stands. A check run that completed as SUCCESS, NEUTRAL or SKIPPED, and a status of SUCCESS, passed;
@@ -1185,6 +1250,96 @@ pub trait Host {
         Ok(failed)
     }
 
+    /// The unresolved review threads of the pull request at url, in the order GitHub lists them, each comment with
+    /// whether the run answers its author (ReviewComment::heeded): one gh api graphql query, REVIEW_THREADS_QUERY, then
+    /// per user who wrote a comment one REST ask of their permission
+    /// (https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user), asked once
+    /// per user per call; a user GitHub does not know (HTTP 404) does not write. bots are the logins of the bot
+    /// accounts whose comment that opens a thread is heeded without that ask (RunState::review_bots), each matched as
+    /// named_bot says; a user is never taken for one. Only the pull request's last 100 threads are read, and the last
+    /// 100 comments of each.
+    /// Errors: GhError::Unusable when gh is missing or logged out, or for a url that is not
+    /// https://HOST/OWNER/REPO/pull/N; GhError::Failed when it fails otherwise, or prints what is not that.
+    fn review_threads(&self, cwd: &str, url: &str, bots: &[String]) -> Result<Vec<ReviewThread>, GhError> {
+        let Some((gh_host, owner, repo, number)) = pr_repo(url) else {
+            return Err(not_a_pr_url(url, "its review threads"));
+        };
+        let what = format!("gh api graphql for the review threads of {url}");
+        let vars = [("owner", Var::Text(owner)), ("repo", Var::Text(repo)), ("number", Var::Int(number))];
+        let (reply, out) = gh_graphql(self, cwd, gh_host, REVIEW_THREADS_QUERY, &vars, &what)?;
+        let mut threads = review_thread_nodes(&reply, bots)
+            .map_err(|why| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim()))))?;
+        let heeded = threads.iter_mut().flat_map(|(thread, users)| {
+            thread.comments.iter_mut().map(|comment| &mut comment.heeded).zip(std::mem::take(users))
+        });
+        mark_writers(self, cwd, gh_host, owner, repo, heeded)?;
+        Ok(threads.into_iter().map(|(thread, _)| thread).collect())
+    }
+
+    /// Post body as a reply in the review thread whose GraphQL node id is thread, of the pull request at url, with gh
+    /// (the addPullRequestReviewThreadReply mutation); returns the reply's node id. The thread is left as it was,
+    /// resolved or not. Errors: as review_threads', GhError::Failed also for a reply that names no comment.
+    fn reply_to_thread(&self, cwd: &str, url: &str, thread: &str, body: &str) -> Result<String, GhError> {
+        let Some((gh_host, ..)) = pr_repo(url) else {
+            return Err(not_a_pr_url(url, "a review thread's reply"));
+        };
+        let what = format!("gh api graphql for a reply in review thread {thread}");
+        let vars = [("thread", Var::Text(thread)), ("body", Var::Text(body))];
+        let (reply, out) = gh_graphql(self, cwd, gh_host, REPLY_MUTATION, &vars, &what)?;
+        let parsed = (|| {
+            let added = subscript(subscript(&reply, "data")?, "addPullRequestReviewThreadReply")?;
+            text(subscript(added, "comment")?, "id").map(String::from)
+        })();
+        parsed.map_err(|why| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim()))))
+    }
+
+    /// Issue number of the repository gh resolves in cwd, as `run --issue` takes it (Issue): one `gh issue view`, one
+    /// REST ask of the repository for its default branch, the issue's comments over REST, every page of them, and per
+    /// user who wrote its body or a comment one REST ask of their permission, asked once per user, as review_threads
+    /// asks it. Errors: GhError::Unusable when gh is missing or logged out; GhError::Failed when it fails otherwise,
+    /// as for an issue the repository does not have or a number that is a pull request's, or prints what is not issue
+    /// number, each naming the gh command.
+    fn issue(&self, cwd: &str, number: u64) -> Result<Issue, GhError> {
+        let n = number.to_string();
+        let what = format!("gh issue view {n}");
+        let args = ["issue", "view", &n, "--json", "number,title,body,author,state,url"];
+        let (reply, out) = gh_json(self, cwd, &args, &what)?;
+        let printed =
+            |why: String| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim())));
+        let (mut issue, author) = read_issue(&reply).map_err(printed)?;
+        if issue.number != number {
+            return Err(printed(format!("number is {}, not {number}", issue.number)));
+        }
+        let Some((gh_host, owner, repo, _)) = repo_page(&issue.url, "issues").filter(|page| page.3 == n) else {
+            return Err(printed(format!(
+                "url {:?} is not issue {number}'s page, https://HOST/OWNER/REPO/issues/{number}",
+                issue.url
+            )));
+        };
+        let path = format!("repos/{owner}/{repo}");
+        let what = format!("gh api {path}");
+        let (reply, out) = gh_json(self, cwd, &["api", "--hostname", gh_host, &path], &what)?;
+        issue.default_branch = text(&reply, "default_branch")
+            .map_err(|why| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim()))))?
+            .to_string();
+        // gh issue view gives a comment's author as its login alone, so a bot's comment would pass for its login's;
+        // REST gives each author's account type.
+        let path = format!("repos/{owner}/{repo}/issues/{n}/comments");
+        let args = ["api", "--hostname", gh_host, "--paginate", &path, "--jq", ISSUE_COMMENTS_JQ];
+        let out = gh_out(self, cwd, &args)?;
+        let mut users = vec![author];
+        for line in out.lines().filter(|line| !line.trim().is_empty()) {
+            let (comment, user) = read_issue_comment(line).map_err(|why| {
+                GhError::Failed(OrchestratorError(format!("gh api {path} printed {:?}: {why}", line.trim())))
+            })?;
+            issue.comments.push(comment);
+            users.push(user);
+        }
+        let texts = std::iter::once(&mut issue.body).chain(issue.comments.iter_mut());
+        mark_writers(self, cwd, gh_host, owner, repo, texts.map(|said| &mut said.by_writer).zip(users))?;
+        Ok(issue)
+    }
+
     /// Make body the description of the pull request at url, with gh.
     fn edit_pr_body(&self, cwd: &str, url: &str, body: &str) -> Result<(), OrchestratorError> {
         let argv = ["sh", "-c", IN_DIR, "_", cwd, "gh", "pr", "edit", url, "--body-file", "-"];
@@ -1699,10 +1854,52 @@ fn pr_view<H: Host + ?Sized>(host: &H, cwd: &str, url: &str, json_fields: &str) 
     gh_json(host, cwd, &["pr", "view", url, "--json", json_fields], &format!("gh pr view {url}"))
 }
 
+/// A GraphQL variable as gh_graphql passes it to gh.
+enum Var<'a> {
+    /// A string, passed as it is (`gh api -f`): `-F` would read a value starting with `@` from a file, and take
+    /// `true` or a number for that JSON type.
+    Text(&'a str),
+    /// An integer, as its decimal digits (`gh api -F`).
+    Int(&'a str),
+}
+
+/// The JSON gh printed for query, a GraphQL query or mutation sent to GitHub at gh_host with gh in cwd, with vars,
+/// each a variable's name and value, and the text it came as; what names the call in an error. Errors: as gh_json's.
+fn gh_graphql<H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    gh_host: &str,
+    query: &str,
+    vars: &[(&str, Var)],
+    what: &str,
+) -> Result<(Value, String), GhError> {
+    let mut fields = vec![("-f", format!("query={query}"))];
+    for (name, var) in vars {
+        fields.push(match var {
+            Var::Text(text) => ("-f", format!("{name}={text}")),
+            Var::Int(n) => ("-F", format!("{name}={n}")),
+        });
+    }
+    let mut args = vec!["api", "--hostname", gh_host, "graphql"];
+    for (flag, field) in &fields {
+        args.extend([*flag, field.as_str()]);
+    }
+    gh_json(host, cwd, &args, what)
+}
+
 /// The JSON that gh, given args in cwd, printed, and the text it came as; what names the command in an error about
-/// what it printed. Errors: GhError::Unusable when gh is missing or logged out, GhError::Failed when it fails
-/// otherwise or prints what is no JSON.
+/// what it printed. Errors: as gh_out's, and GhError::Failed when it prints what is no JSON.
 fn gh_json<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str], what: &str) -> Result<(Value, String), GhError> {
+    let out = gh_out(host, cwd, args)?;
+    match serde_json::from_str::<Value>(&out) {
+        Ok(json) => Ok((json, out)),
+        Err(e) => Err(GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {e}", out.trim())))),
+    }
+}
+
+/// What gh, given args in cwd, printed on stdout. Errors: GhError::Unusable when gh is missing or logged out,
+/// GhError::Failed when it fails otherwise.
+fn gh_out<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<String, GhError> {
     let proc = host.gh_run(cwd, args).map_err(GhError::Failed)?;
     if GH_UNUSABLE_STATUS.contains(&proc.status) {
         let said = if proc.stderr.is_empty() { &proc.stdout } else { &proc.stderr };
@@ -1715,11 +1912,7 @@ fn gh_json<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str], what: &str) -> 
     }
     let mut argv = vec!["gh"];
     argv.extend(args);
-    let out = checked(host, &argv, proc).map_err(GhError::Failed)?;
-    match serde_json::from_str::<Value>(&out) {
-        Ok(json) => Ok((json, out)),
-        Err(e) => Err(GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {e}", out.trim())))),
-    }
+    checked(host, &argv, proc).map_err(GhError::Failed)
 }
 
 /// The files that conflict when origin's head branch is merged into its base, fetched into the checkout at cwd, as git
@@ -1778,21 +1971,12 @@ fn rollup_nodes<H: Host + ?Sized>(
     commit: &str,
     whose: &str,
 ) -> Result<Vec<Value>, GhError> {
-    let Some((gh_host, owner, repo)) = pr_repo(url) else {
-        return Err(GhError::Unusable(OrchestratorError(format!(
-            "{url} is not a pull request's URL, https://HOST/OWNER/REPO/pull/N, so the checks of {whose} cannot be \
-             asked for"
-        ))));
+    let Some((gh_host, owner, repo, _)) = pr_repo(url) else {
+        return Err(not_a_pr_url(url, &format!("the checks of {whose}")));
     };
-    let (query, owner, repo, oid) = (
-        format!("query={COMMIT_CHECKS_QUERY}"),
-        format!("owner={owner}"),
-        format!("repo={repo}"),
-        format!("oid={commit}"),
-    );
-    let args = ["api", "--hostname", gh_host, "graphql", "-f", &query, "-f", &owner, "-f", &repo, "-f", &oid];
     let what = format!("gh api graphql for the checks of {commit}");
-    let (reply, out) = gh_json(host, cwd, &args, &what)?;
+    let vars = [("owner", Var::Text(owner)), ("repo", Var::Text(repo)), ("oid", Var::Text(commit))];
+    let (reply, out) = gh_graphql(host, cwd, gh_host, COMMIT_CHECKS_QUERY, &vars, &what)?;
     let parsed = (|| {
         let object = subscript(subscript(subscript(&reply, "data")?, "repository")?, "object")?;
         match subscript(object, "statusCheckRollup")? {
@@ -1834,19 +2018,244 @@ fn log_tail(log: &str) -> String {
     }
 }
 
-/// The GitHub host, owner and repository of the pull request at url, https://HOST/OWNER/REPO/pull/N; None for a url
-/// of another shape.
-fn pr_repo(url: &str) -> Option<(&str, &str, &str)> {
+/// The GitHub host, owner, repository and number of the pull request at url, https://HOST/OWNER/REPO/pull/N; None
+/// for a url of another shape.
+fn pr_repo(url: &str) -> Option<(&str, &str, &str, &str)> {
+    repo_page(url, "pull")
+}
+
+/// The GitHub host, owner, repository and number of the page at url, https://HOST/OWNER/REPO/KIND/N, KIND as given
+/// ("pull", "issues"); None for a url of another shape.
+fn repo_page<'u>(url: &'u str, kind: &str) -> Option<(&'u str, &'u str, &'u str, &'u str)> {
     let parts: Vec<&str> = url.strip_prefix("https://")?.split('/').collect();
     match parts[..] {
-        [gh_host, owner, repo, "pull", n]
-            if [gh_host, owner, repo, n].iter().all(|part| !part.is_empty())
+        [gh_host, owner, repo, page, n]
+            if page == kind
+                && [gh_host, owner, repo, n].iter().all(|part| !part.is_empty())
                 && n.bytes().all(|b| b.is_ascii_digit()) =>
         {
-            Some((gh_host, owner, repo))
+            Some((gh_host, owner, repo, n))
         }
         _ => None,
     }
+}
+
+/// The error of a call about url, which is not a pull request's URL, so that what, worded for the error, cannot be
+/// asked of gh.
+fn not_a_pr_url(url: &str, what: &str) -> GhError {
+    GhError::Unusable(OrchestratorError(format!(
+        "{url} is not a pull request's URL, https://HOST/OWNER/REPO/pull/N, so {what} cannot be asked for"
+    )))
+}
+
+/// The GraphQL query Host::review_threads sends: the review threads of pull request $number of $owner/$repo, and of
+/// each the comments ReviewThread keeps. The last 100 threads only, the newest, and the last 100 comments of each, as
+/// GitHub pages the rest; a pull request with more is judged by those.
+const REVIEW_THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!) { \
+     repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(last: 100) { nodes { \
+     id isResolved path line comments(last: 100) { totalCount nodes { id replyTo { id } author { __typename login } body diffHunk } } \
+     } } } } }";
+
+/// The GraphQL mutation Host::reply_to_thread sends: body posted in review thread $thread, the reply's id asked back.
+const REPLY_MUTATION: &str = "mutation($thread: ID!, $body: String!) { \
+     addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { id } } }";
+
+/// A review thread as review_thread_nodes reads it, with, by comment, its author's login when review_threads is to ask
+/// that user's permission, else None.
+type ThreadToAsk = (ReviewThread, Vec<Option<String>>);
+
+/// The unresolved threads in reply, REVIEW_THREADS_QUERY's, each with, by comment, its author's login when that is a
+/// user, read as read_review_thread reads them, with bots the bot accounts named. A thread with no comment is left out.
+/// Errors: reply is not the query's, saying why.
+fn review_thread_nodes(reply: &Value, bots: &[String]) -> Result<Vec<ThreadToAsk>, String> {
+    let pr = subscript(subscript(subscript(reply, "data")?, "repository")?, "pullRequest")?;
+    let Value::Array(nodes) = subscript(subscript(pr, "reviewThreads")?, "nodes")? else {
+        return Err("reviewThreads.nodes is not an array".to_string());
+    };
+    let threads = nodes.iter().map(|node| read_review_thread(node, bots));
+    threads.filter_map(Result::transpose).collect()
+}
+
+/// The review thread node, one of REVIEW_THREADS_QUERY's reviewThreads.nodes, with, by comment, its author's login
+/// when that is a user; None when it is resolved or holds no comment. A comment is heeded when its author is a bot
+/// account named in bots (named_bot) and it opens the thread: it is the first read, the thread holds no comment older
+/// than those read, and GitHub gives it no replyTo, as it gives every reply
+/// (https://docs.github.com/en/rest/pulls/comments, "replies to replies are not supported"). Every other comment is
+/// left unheeded, for review_threads to ask of a user. Errors: node is not such a node, saying why.
+fn read_review_thread(node: &Value, bots: &[String]) -> Result<Option<ThreadToAsk>, String> {
+    let Some(resolved) = subscript(node, "isResolved")?.as_bool() else {
+        return Err("isResolved is not a boolean".to_string());
+    };
+    if resolved {
+        return Ok(None);
+    }
+    let line = match subscript(node, "line")? {
+        Value::Null => None,
+        line => Some(line.as_u64().ok_or_else(|| format!("line is {}, not a line number", line.kind()))?),
+    };
+    let Value::Array(comment_nodes) = subscript(subscript(node, "comments")?, "nodes")? else {
+        return Err("comments.nodes is not an array".to_string());
+    };
+    let Some(total) = subscript(subscript(node, "comments")?, "totalCount")?.as_u64() else {
+        return Err("comments.totalCount is not a number".to_string());
+    };
+    // Whether the comments read begin at the thread's first, so that the first of them opens the thread.
+    let from_the_first = total <= comment_nodes.len() as u64;
+    let read = comment_nodes.iter().enumerate().map(|(i, c)| read_review_comment(c, from_the_first && i == 0, bots));
+    let (comments, users) = read.collect::<Result<Vec<_>, _>>()?.into_iter().unzip();
+    let Some(first) = comment_nodes.first() else { return Ok(None) };
+    let thread = ReviewThread {
+        id: text(node, "id")?.to_string(),
+        path: text(node, "path")?.to_string(),
+        line,
+        diff_hunk: text(first, "diffHunk")?.to_string(),
+        comments,
+    };
+    Ok(Some((thread, users)))
+}
+
+/// The review comment node, one of REVIEW_THREADS_QUERY's comments.nodes, heeded as read_review_thread says, first
+/// being whether it is the thread's first comment; with it, its author's login when that is a user, else None.
+/// Errors: node is not such a node, saying why.
+fn read_review_comment(node: &Value, first: bool, bots: &[String]) -> Result<(ReviewComment, Option<String>), String> {
+    // A reply GitHub still links to the comment it answers, even when that one is no longer read (deleted), opens
+    // nothing.
+    let replies = !subscript(node, "replyTo")?.is_null();
+    let opens = first && !replies;
+    let (author, user, heeded) = match subscript(node, "author")? {
+        Value::Null => (None, None, false),
+        author => {
+            let login = text(author, "login")?.to_string();
+            let kind = text(author, "__typename")?;
+            let heeded = kind == "Bot" && opens && named_bot(&login, bots);
+            (Some(login.clone()), (kind == "User").then_some(login), heeded)
+        }
+    };
+    let comment =
+        ReviewComment { id: text(node, "id")?.to_string(), author, body: text(node, "body")?.to_string(), heeded };
+    Ok((comment, user))
+}
+
+/// The jq program Host::issue has gh apply to each page of an issue's comments, GitHub's REST array of them: per
+/// comment, oldest first, one line of compact JSON, {"login", "type", "body"}, its author's login and account type
+/// (User, Bot, Organization, Mannequin) null for a deleted account.
+const ISSUE_COMMENTS_JQ: &str = ".[] | {login: .user.login, type: .user.type, body} | tojson";
+
+/// The issue in reply, `gh issue view`'s JSON of number, title, body, author, state and url, its default_branch
+/// blank, no comments and its body not by_writer yet; with it, the login of the user whose permission decides whether
+/// the body is by a writer: None for a bot (author.is_bot) or an author GitHub names none for, who write nothing.
+/// Errors: reply is not that, saying why.
+fn read_issue(reply: &Value) -> Result<(Issue, Option<String>), String> {
+    let number = subscript(reply, "number")?;
+    let number = number.as_u64().ok_or_else(|| format!("number is {}, not an issue number", number.kind()))?;
+    let state = text(reply, "state")?;
+    if !["OPEN", "CLOSED"].contains(&state) {
+        return Err(format!("state is {state:?}, not OPEN or CLOSED"));
+    }
+    // The issue's author is {"login", "is_bot", ...}, or null.
+    let (author, user) = match subscript(reply, "author")? {
+        Value::Null => (None, None),
+        author => {
+            let login = text(author, "login")?.to_string();
+            let bot = author.get("is_bot").and_then(Value::as_bool).unwrap_or(false);
+            (Some(login.clone()), (!bot).then_some(login))
+        }
+    };
+    let body = optional_text(reply, "body")?.unwrap_or_default().to_string();
+    let issue = Issue {
+        number,
+        title: text(reply, "title")?.to_string(),
+        url: text(reply, "url")?.to_string(),
+        open: state == "OPEN",
+        body: IssueText { author, body, by_writer: false },
+        comments: vec![],
+        default_branch: String::new(),
+    };
+    Ok((issue, user))
+}
+
+/// The comment in line, one line ISSUE_COMMENTS_JQ prints, not by_writer yet; with it, the login of the user whose
+/// permission decides whether it is by a writer: None unless its author's account type is User. Errors: line is not
+/// that, saying why.
+fn read_issue_comment(line: &str) -> Result<(IssueText, Option<String>), String> {
+    let node: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    let author = optional_text(&node, "login")?.map(String::from);
+    let kind = optional_text(&node, "type")?;
+    let user = author.clone().filter(|_| kind == Some("User"));
+    let body = optional_text(&node, "body")?.unwrap_or_default().to_string();
+    Ok((IssueText { author, body, by_writer: false }, user))
+}
+
+/// Whether login, a bot account's as GitHub's GraphQL API gives it (the app's slug, such as
+/// copilot-pull-request-reviewer), is one of bots: compared without regard to ASCII case, as GitHub compares logins,
+/// and with a trailing "[bot]", which GitHub's REST API and web pages add, left off either side.
+/// Surrounding whitespace in a name of bots is ignored too.
+fn named_bot(login: &str, bots: &[String]) -> bool {
+    let bare = |l: &str| {
+        let l = l.trim().to_ascii_lowercase();
+        l.strip_suffix("[bot]").map(str::to_string).unwrap_or(l)
+    };
+    bots.iter().any(|bot| bare(bot) == bare(login))
+}
+
+/// Set each flag of flags to whether its login is a user with admin, maintain or write on OWNER/REPO at gh_host
+/// (user_writes), asking gh in cwd once per login; a flag whose login is None, no user's, is left as it is. Errors: as
+/// user_writes'.
+fn mark_writers<'a, H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    gh_host: &str,
+    owner: &str,
+    repo: &str,
+    flags: impl IntoIterator<Item = (&'a mut bool, Option<String>)>,
+) -> Result<(), GhError> {
+    let mut writers: HashMap<String, bool> = HashMap::new();
+    for (flag, user) in flags {
+        let Some(login) = user else { continue };
+        *flag = match writers.get(&login) {
+            Some(&writes) => writes,
+            None => {
+                let writes = user_writes(host, cwd, gh_host, owner, repo, &login)?;
+                writers.insert(login, writes);
+                writes
+            }
+        };
+    }
+    Ok(())
+}
+
+/// Whether the user login has admin, maintain or write on OWNER/REPO at gh_host, as GitHub's REST API gives their
+/// permission through gh in cwd: `permission` admin or write (maintain reads as write there), or `role_name` admin,
+/// maintain or write. A login that is not one GitHub could have, or that GitHub does not know (HTTP 404), does not
+/// write. Errors: as gh_json's.
+fn user_writes<H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    gh_host: &str,
+    owner: &str,
+    repo: &str,
+    login: &str,
+) -> Result<bool, GhError> {
+    // A login is letters, digits, hyphens and, for an Enterprise Managed User (handle_shortcode), underscores; anything
+    // else could change the path asked.
+    if login.is_empty() || !login.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Ok(false);
+    }
+    let path = format!("repos/{owner}/{repo}/collaborators/{login}/permission");
+    let args = ["api", "--hostname", gh_host, &path];
+    let what = format!("gh api {path}");
+    let (reply, out) = match gh_json(host, cwd, &args, &what) {
+        Err(GhError::Failed(e)) if e.0.contains("HTTP 404") => return Ok(false),
+        other => other?,
+    };
+    let parsed = (|| {
+        let permission = optional_text(&reply, "permission")?;
+        let role = reply.get("role_name").and_then(Value::as_str);
+        Ok::<_, String>(
+            matches!(permission, Some("admin" | "write")) || matches!(role, Some("admin" | "maintain" | "write")),
+        )
+    })();
+    parsed.map_err(|why| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim()))))
 }
 
 /// The checks in nodes, an array of check runs and statuses as GitHub's statusCheckRollup gives them (CheckOutcome

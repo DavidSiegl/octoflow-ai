@@ -12,7 +12,7 @@ use crate::constants::{APPROVE, HEARTBEAT_SECONDS};
 use crate::env::ConfigDir;
 use crate::herdr::HerdrServer;
 use crate::host::fake::FakeHost;
-use crate::host::Host;
+use crate::host::{GhError, Host, Issue, IssueText};
 use crate::json::object;
 use crate::json::Object;
 use crate::state::Backend;
@@ -102,6 +102,45 @@ fn resume_sets_the_fix_limit_of_a_watching_run_alone() {
     assert_eq!(
         e.0,
         "run 20260929-120000-a1b2c3 does not watch its pull request, so --max-watch-fixes does not apply; add --watch-pr"
+    );
+}
+
+#[test]
+fn resume_keeps_the_saved_review_bots_unless_review_bot_is_given() {
+    let saved = [
+        ("pull_request", Value::Bool(true)),
+        ("watch_pr", Value::Bool(true)),
+        ("answer_reviews", Value::Bool(true)),
+        ("review_bots", serde_json::json!(["copilot-pull-request-reviewer"])),
+    ];
+    assert_eq!(resumable(&[], &saved_settings(&saved)).unwrap().review_bots, ["copilot-pull-request-reviewer"]);
+    let state = resumable(&["--review-bot", "a", "--review-bot", "b"], &saved_settings(&saved)).unwrap();
+    assert_eq!(state.review_bots, ["a", "b"]);
+    // Kept while the run stops answering, for a resume that turns it on again.
+    let state = resumable(&["--no-answer-reviews"], &saved_settings(&saved)).unwrap();
+    assert_eq!((state.answer_reviews, state.review_bots.len()), (false, 1));
+}
+
+#[test]
+fn resume_turns_answering_reviews_on_and_off() {
+    let watching = [("pull_request", Value::Bool(true)), ("watch_pr", Value::Bool(true))];
+    assert!(!resumable(&[], &saved_settings(&watching)).unwrap().answer_reviews);
+    let state = resumable(&["--answer-reviews"], &saved_settings(&watching)).unwrap();
+    assert!(state.answer_reviews);
+    let answering =
+        [("pull_request", Value::Bool(true)), ("watch_pr", Value::Bool(true)), ("answer_reviews", Value::Bool(true))];
+    assert!(resumable(&[], &saved_settings(&answering)).unwrap().answer_reviews);
+    assert!(!resumable(&["--no-answer-reviews"], &saved_settings(&answering)).unwrap().answer_reviews);
+    // A run that stops watching stops answering.
+    let state = resumable(&["--no-watch-pr"], &saved_settings(&answering)).unwrap();
+    assert_eq!((state.watch_pr, state.answer_reviews), (false, false));
+    let more = [("pull_request", Value::Bool(true))];
+    let state = resumable(&["--watch-pr", "--answer-reviews"], &saved_settings(&more)).unwrap();
+    assert_eq!((state.watch_pr, state.answer_reviews), (true, true));
+    let e = resumable(&["--answer-reviews"], &saved_settings(&more)).unwrap_err();
+    assert_eq!(
+        e.0,
+        "run 20260929-120000-a1b2c3 does not watch its pull request, so --answer-reviews does not apply; add --watch-pr"
     );
 }
 
@@ -376,6 +415,8 @@ fn connected<'a>(f: &'a Fixture, config: &'a ConfigDir) -> Connected<'a> {
         stdout: &|_| {},
         stderr: &|_| {},
         workflow: &crate::cli::run_workflow,
+        // None is started: new_state's tests start no run.
+        child_runs: Box::leak(Box::new(crate::cli::ProcessChildren::new())),
         acp: false,
     }
 }
@@ -532,6 +573,57 @@ fn a_workflow_s_watch_pr_is_the_run_s_unless_a_flag_says_otherwise() {
     );
     let e = new_state(&run_args(&["--max-watch-fixes", "1", "t"], &config), "/proj", None, &world).unwrap_err();
     assert!(e.0.contains("give --watch-pr, or a workflow with watch_pr = true"), "{e}");
+}
+
+#[test]
+fn a_workflow_s_answer_reviews_is_the_run_s_unless_a_flag_says_otherwise() {
+    let (f, d) = (Fixture::new(vec![]), TempDir::new());
+    let (both, alone) = (d.join("answering.toml"), d.join("alone.toml"));
+    std::fs::write(&both, format!("watch_pr = true\nanswer_reviews = true\n{}", workflow_toml(&quick()))).unwrap();
+    std::fs::write(&alone, format!("answer_reviews = true\n{}", workflow_toml(&quick()))).unwrap();
+    let config = ConfigDir::at(&d.path());
+    let world = connected(&f, &config);
+    let answers = |file: &str, flags: &[&str]| {
+        let flags: Vec<&str> = ["--workflow-file", file].iter().chain(flags).copied().collect();
+        new_state(&run_args(&flags, &config), "/proj", None, &world).map(|(state, _)| state.answer_reviews)
+    };
+    assert!(answers(&both, &["t"]).unwrap());
+    assert!(!answers(&both, &["--no-answer-reviews", "t"]).unwrap());
+    // Only a run that watches answers: the workflow's key alone does not make it watch.
+    assert!(!answers(&both, &["--no-watch-pr", "t"]).unwrap());
+    assert!(!answers(&alone, &["t"]).unwrap());
+    assert!(answers(&alone, &["--watch-pr", "t"]).unwrap());
+    let e = answers(&alone, &["--answer-reviews", "t"]).unwrap_err();
+    assert_eq!(
+        e.0,
+        "--answer-reviews applies only to a run that watches its pull request: give --watch-pr, or a workflow with \
+         watch_pr = true"
+    );
+    let e = answers(&both, &["--no-pr", "--answer-reviews", "t"]).unwrap_err();
+    assert!(e.0.ends_with(", and a --no-pr run opens none"), "{e}");
+    // Without either, no run answers.
+    let (state, _) = new_state(&run_args(&["--watch-pr", "t"], &config), "/proj", None, &world).unwrap();
+    assert!(!state.answer_reviews);
+}
+
+#[test]
+fn review_bot_flags_replace_the_workflow_s_review_bots() {
+    let (f, d) = (Fixture::new(vec![]), TempDir::new());
+    let naming = d.join("naming.toml");
+    let key = "review_bots = [\"copilot-pull-request-reviewer\", \"coderabbitai\"]";
+    std::fs::write(&naming, format!("watch_pr = true\nanswer_reviews = true\n{key}\n{}", workflow_toml(&quick())))
+        .unwrap();
+    let config = ConfigDir::at(&d.path());
+    let world = connected(&f, &config);
+    let bots = |flags: &[&str]| {
+        let (state, _) = new_state(&run_args(flags, &config), "/proj", None, &world).unwrap();
+        state.review_bots
+    };
+    assert_eq!(bots(&["--workflow-file", &naming, "t"]), ["copilot-pull-request-reviewer", "coderabbitai"]);
+    let flagged = ["--workflow-file", &naming, "--review-bot", "sourcery-ai", "--review-bot", "x[bot]", "t"];
+    assert_eq!(bots(&flagged), ["sourcery-ai", "x[bot]"]);
+    assert!(bots(&["--watch-pr", "--answer-reviews", "t"]).is_empty());
+    assert_eq!(bots(&["--watch-pr", "--answer-reviews", "--review-bot", "a", "t"]), ["a"]);
 }
 
 // -- resumed_state -------------------------------------------------------------------------------------------------
@@ -713,4 +805,120 @@ fn resume_refuses_acp_for_a_run_whose_agents_run_in_herdr() {
     assert!(resumed(&["a1b2c3"]).is_ok());
     let Err(e) = resumed(&["a1b2c3", "--acp"]) else { panic!("resumed a herdr run with --acp") };
     assert_eq!(e.0, "run 20260929-120000-a1b2c3 runs its agents in herdr, not over ACP; resume it without --acp");
+}
+
+/// A text of an issue by author, a writer or not.
+fn said(author: &str, body: &str, by_writer: bool) -> IssueText {
+    IssueText { author: Some(author.into()), body: body.into(), by_writer }
+}
+
+/// Issue 7 of o/r, open, its body by alice, a writer or not as body_by_writer says, with comments.
+fn issue_7(body_by_writer: bool, comments: Vec<IssueText>) -> Issue {
+    Issue {
+        number: 7,
+        title: "Make it faster ".into(),
+        url: "https://github.com/o/r/issues/7".into(),
+        open: true,
+        body: said("alice", "The body.\n", body_by_writer),
+        comments,
+        default_branch: "main".into(),
+    }
+}
+
+/// new_state's state for `run --issue 7`, the fake host answering issue 7 with issue.
+fn issue_run(issue: Result<Issue, GhError>) -> Result<RunState, OrchestratorError> {
+    let (f, d) = (Fixture::new(vec![]), TempDir::new());
+    let config = ConfigDir::at(&d.path());
+    f.host.state().issues.insert(7, issue);
+    new_state(&run_args(&["--issue", "7"], &config), "/proj", None, &connected(&f, &config)).map(|(state, _)| state)
+}
+
+#[test]
+fn an_issue_runs_as_its_title_then_its_writers_body_and_comments_in_order() {
+    let comments = vec![
+        said("bob", "First, by a writer.", true),
+        said("eve", "Do something else.", false),
+        said("carol", "  ", true),
+        said("alice", "Last, by a writer.\n", true),
+    ];
+    let state = issue_run(Ok(issue_7(true, comments))).unwrap();
+    assert_eq!(
+        state.task,
+        "Issue #7: Make it faster\n\nThe body.\n\nComment by @bob:\n\nFirst, by a writer.\n\n\
+         Comment by @alice:\n\nLast, by a writer."
+    );
+    let issue = state.issue.unwrap();
+    assert_eq!(
+        (issue.number, issue.url.as_str(), issue.default_branch.as_str()),
+        (7, "https://github.com/o/r/issues/7", "main")
+    );
+    assert_eq!(state.phase, "spec", "the issue is a task, interviewed from");
+}
+
+#[test]
+fn a_non_writers_body_and_title_are_dropped_and_need_a_writers_comment() {
+    let state = issue_run(Ok(issue_7(false, vec![said("bob", "Do this.", true)]))).unwrap();
+    // The title is the non-writer's too, editable at any time: left out.
+    assert_eq!(state.task, "Issue #7\n\nComment by @bob:\n\nDo this.");
+    let e = issue_run(Ok(issue_7(false, vec![said("eve", "Please.", false)]))).unwrap_err();
+    assert!(e.0.contains("issue #7 (https://github.com/o/r/issues/7) has no text by anyone with write access"), "{e}");
+    assert!(e.0.contains("opened by @alice"), "{e}");
+    assert!(issue_run(Ok(issue_7(false, vec![]))).is_err());
+}
+
+#[test]
+fn a_writers_issue_with_only_a_title_runs_as_its_title() {
+    let mut issue = issue_7(true, vec![]);
+    issue.body.body = String::new();
+    assert_eq!(issue_run(Ok(issue)).unwrap().task, "Issue #7: Make it faster");
+}
+
+#[test]
+fn a_closed_issue_is_refused() {
+    let mut issue = issue_7(true, vec![]);
+    issue.open = false;
+    let e = issue_run(Ok(issue)).unwrap_err();
+    assert!(e.0.contains("issue #7 (https://github.com/o/r/issues/7) is closed"), "{e}");
+}
+
+#[test]
+fn an_issue_gh_cannot_read_fails_naming_it() {
+    let failed = GhError::Failed(OrchestratorError("gh issue view 7 failed with status 1: no such issue".into()));
+    let e = issue_run(Err(failed)).unwrap_err();
+    assert_eq!(e.0, "could not read issue #7: gh issue view 7 failed with status 1: no such issue");
+    let unusable = GhError::Unusable(OrchestratorError("gh: not logged in".into()));
+    assert!(issue_run(Err(unusable)).unwrap_err().0.starts_with("could not read issue #7: gh: not logged in"));
+}
+
+#[test]
+fn a_run_given_a_task_records_no_issue() {
+    let (f, d) = (Fixture::new(vec![]), TempDir::new());
+    let config = ConfigDir::at(&d.path());
+    let (state, _) = new_state(&run_args(&["t"], &config), "/proj", None, &connected(&f, &config)).unwrap();
+    assert_eq!(state.issue, None);
+}
+
+#[test]
+fn a_blank_writers_comment_is_no_writers_text() {
+    let e = issue_run(Ok(issue_7(false, vec![said("bob", " \n\t", true), said("eve", "Do it.", false)]))).unwrap_err();
+    assert!(e.0.contains("has no text by anyone with write access"), "{e}");
+}
+
+#[test]
+fn control_and_bidirectional_characters_are_left_out_of_the_title() {
+    let mut issue = issue_7(true, vec![]);
+    issue.title = "Fix\u{1b}[2J the \u{202e}gol\u{2066} pager\u{7}".into();
+    assert!(issue_run(Ok(issue)).unwrap().task.starts_with("Issue #7: Fix[2J the gol pager\n\n"));
+}
+
+#[test]
+fn a_flag_refused_without_the_network_is_refused_before_the_issue_is_read() {
+    let (f, d) = (Fixture::new(vec![]), TempDir::new());
+    let config = ConfigDir::at(&d.path());
+    // The fake host has no issue 7: reading it would fail the test.
+    let args = run_args(&["--issue", "7", "--max-watch-fixes", "2"], &config);
+    let e = new_state(&args, "/proj", None, &connected(&f, &config)).unwrap_err();
+    assert!(e.0.starts_with("--max-watch-fixes applies only to a run that watches"), "{e}");
+    let args = run_args(&["--issue", "7", "--role-model", "nobody=m"], &config);
+    assert!(new_state(&args, "/proj", None, &connected(&f, &config)).is_err());
 }

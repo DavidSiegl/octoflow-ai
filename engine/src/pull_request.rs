@@ -268,8 +268,9 @@ fn review_details(state: &RunState, reviews: &[(String, String)]) -> Vec<String>
 }
 
 /// The pull request's body: the conflict warning and the note on a gate turned off where they apply, how the run
-/// ended, its provenance as a table, the spec, the last report, the last quality file, the reviews and the run's
-/// timings. The spec's section is left out when spec is blank, as it is for a run with no contract step, or one whose
+/// ended, `Closes #N` for a run of an issue (RunState::issue), which GitHub honours only for a pull request into its
+/// repository's default branch, its provenance as a table, the spec, the last report, the last quality file, the
+/// reviews and the run's timings. The spec's section is left out when spec is blank, as it is for a run with no contract step, or one whose
 /// spec file is missing or empty. reviews are the verdict files of the last round, as review_details takes them.
 /// quality is what the gate said of the change, as provenance takes it. state must have a verdict, as every run that
 /// publishes has.
@@ -298,6 +299,9 @@ pub fn pr_body(
         parts.push(format!("> [!NOTE]\n> The quality gate was turned off (`resume --no-quality-gate`) {when}."));
     }
     parts.push(head);
+    if let Some(issue) = &s.issue {
+        parts.push(format!("Closes #{}", issue.number));
+    }
     parts.push(table.join("\n"));
     if !spec.trim().is_empty() {
         parts.push(details("Spec", spec, true));

@@ -1,5 +1,7 @@
 //! RunState: what a run has done so far, saved as state.json in its run directory.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use indexmap::IndexMap;
 
 use crate::constants::{
@@ -30,12 +32,12 @@ pub const NOTHING_TO_PUBLISH: &str = "none: nothing tracked changed since the ba
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
-/// release lacks, nothing_to_publish and watch_pr, saved only when true, and max_watch_fixes and watch_fixes, saved only
-/// when not at their defaults; a missing Option is None. The engine's
-/// own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored, ProofRun), each keeping the
-/// keys it does not know, so a record a later release wrote is written back as it was read, and one that does not
-/// read as its type makes the whole state unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which
-/// crate::workflow_file reads, stay JSON.
+/// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, issue and watch, saved only
+/// when set, and review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a
+/// missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked,
+/// Restored, ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later release wrote is
+/// written back as it was read, and one that does not read as its type makes the whole state unreadable (from_saved).
+/// ci, a dropped Jenkins build, and workflow_definition, which crate::workflow_file reads, stay JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     pub run_id: String,
@@ -70,17 +72,39 @@ pub struct RunState {
     /// it as NOTHING_TO_PUBLISH. Saved only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_to_publish: bool,
+    /// The GitHub issue the run's task was taken from (`run --issue`); None for a run given its task or spec. Saved
+    /// only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<SourceIssue>,
     /// Whether the run, once its pull request is open, watches it until it is merged and its merge commit's checks
     /// pass (Workflow::watch), as --watch-pr or the workflow's watch_pr asks (cli::start::watches_pr). Only a run with
     /// pull_request has it. Saved only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub watch_pr: bool,
+    /// Whether the watch also answers the pull request's unresolved review threads by its writers, in review rounds
+    /// (FixCause::Review), as --answer-reviews or the workflow's answer_reviews asks (cli::start::answers_reviews).
+    /// Only a run with watch_pr has it. Saved only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer_reviews: bool,
+    /// The logins of the bot accounts whose comment opening a review thread the watch answers as it answers a
+    /// writer's, without asking their permission (ReviewComment::heeded), as --review-bot or else the workflow's
+    /// review_bots gives them; each as given, with or without a trailing "[bot]". Kept while answer_reviews is off, for
+    /// a resume that turns it on. Empty heeds no bot. Saved only when not empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_bots: Vec<String>,
     /// Where the watch last found the pull request on its way: None before its first poll found it so, once it ended
     /// done, and outside phase watch. A watch that failed keeps the stage it last saw. Saved only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<WatchStage>,
-    /// How many fix rounds the watch may take (--max-watch-fixes): a failing check or a conflict it finds once that
-    /// many have ended fails the run. Saved only when not DEFAULT_MAX_WATCH_FIXES, which a state without it reads as.
+    /// How many of the pull request's unresolved review threads hold a question the run asked that no writer has
+    /// answered yet (WatchFix::questions), as the last look that read the threads found them: watch_words says the run
+    /// waits on the human's answer in them in place of an open pull request's plain stage. 0 for a run that does not
+    /// answer reviews and once a look finds the pull request merged; kept, as watch is, when the watch fails or a
+    /// resume stops it (TODO.md). Saved only when not 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub open_questions: u32,
+    /// How many fix rounds the watch may take (--max-watch-fixes), review rounds among them: a failing check, a
+    /// conflict or a review thread to answer it finds once that many have ended fails the run. Saved only when not DEFAULT_MAX_WATCH_FIXES, which a state without it reads as.
     #[serde(default = "default_max_watch_fixes", skip_serializing_if = "is_default_max_watch_fixes")]
     pub max_watch_fixes: u32,
     /// The watch's fix rounds, in order, the kth one's files watch-fix-<k>*; the last one under way while its ended
@@ -127,7 +151,8 @@ pub struct RunState {
     pub pull_request: bool,
     /// Basename of the handoff file whose prompt was delivered, so a resume does not prompt for it again.
     pub prompted: Option<String>,
-    /// Basenames of the verdict files whose one retry was used, and the one whose retry turn is under way, so a
+    /// Basenames of the verdict files and review rounds' reports whose one retry was used, and the one whose retry turn
+    /// is under way, so a
     /// resume neither grants a second retry nor sends the step's own prompt in place of the retry prompt.
     pub retried: Vec<String>,
     pub retrying: Option<String>,
@@ -198,6 +223,20 @@ pub struct RunState {
     pub unknown: Object,
 }
 
+/// The GitHub issue a run's task was taken from (RunState::issue), as it was when the run started. Saved with these
+/// fields in this order, then the fields this engine does not know.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceIssue {
+    pub number: u64,
+    /// Its page, https://HOST/OWNER/REPO/issues/N.
+    pub url: String,
+    /// Its repository's default branch: only a pull request into it closes the issue on merge (Issue::default_branch).
+    pub default_branch: String,
+    /// The fields of the record this engine does not know, as read, written after its own.
+    #[serde(flatten)]
+    pub unknown: Object,
+}
+
 /// Where a watched pull request is on its way to merged and built (RunState::watch).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,7 +247,8 @@ pub enum WatchStage {
     AwaitingMerge,
     /// Merged, with a check of its merge commit still running, or none reported yet.
     MergeBuilding,
-    /// Open, and the Builder fixing a failing check or a conflict, in the last of RunState::watch_fixes.
+    /// Open, and the Builder fixing a failing check or a conflict, or answering review threads, in the last of
+    /// RunState::watch_fixes.
     Fixing,
 }
 
@@ -228,21 +268,45 @@ impl WatchStage {
 /// these fields in this order, then the fields this engine does not know.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchFix {
-    /// The pull request's head commit, full id, whose failing checks or conflict the round answers.
+    /// The pull request's head commit, full id, whose failing checks, conflict or review threads the round answers.
     pub head: String,
-    /// The failing checks or the conflict head showed.
+    /// The failing checks, the conflict or the review threads head showed.
     pub cause: FixCause,
     /// The run's quality_round when the round started: the round's own quality rounds, with the gate, are the ones
     /// after it.
     pub quality_round_before: u32,
     /// How the round ended; None while it is under way.
     pub ended: Option<FixEnd>,
+    /// For a review round, the pull request's head once the round's push went through, or head when it had nothing to
+    /// push: from then on the round only posts its replies, and a look finding the pull request at either commit
+    /// lets it go on. None before that, and for every other round. Saved only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<String>,
+    /// For a review round, the reply it posted to each thread: the thread's GraphQL node id -> the reply comment's,
+    /// each entered as soon as gh says it was posted, so that no reply is posted twice. A reply answers the comments
+    /// of its thread up to the one asked names. Saved only when not empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub replies: BTreeMap<String, String>,
+    /// For a review round, the newest comment of each thread its threads file gave the Builder: the thread's GraphQL
+    /// node id -> that comment's, entered when the file is written. A writer's comment after it and before the round's
+    /// reply was not seen, so the thread waits for an answer again. Saved only when not empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub asked: BTreeMap<String, String>,
+    /// For a review round, how many times gh failed to post one of its replies; at MAX_REPLY_TRIES the round ends with
+    /// the rest unposted. Saved only when not 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reply_failures: u32,
+    /// For a review round, the threads, by GraphQL node id, whose posted reply (replies) asks the reviewer a question
+    /// (answered `question`), entered with the reply. Saved only when not empty.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub questions: BTreeSet<String>,
     /// The fields of the record this engine does not know, as read, written after its own.
     #[serde(flatten)]
     pub unknown: Object,
 }
 
-/// How a fix round ended (WatchFix::ended). Saved as {"pushed": "<commit>"}, "changed_nothing" or "dropped".
+/// How a fix round ended (WatchFix::ended). Saved as {"pushed": "<commit>"}, "changed_nothing", "answered" or
+/// "dropped".
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FixEnd {
@@ -250,12 +314,16 @@ pub enum FixEnd {
     Pushed(String),
     /// Its turns changed nothing, so head still fails as it did.
     ChangedNothing,
+    /// A review round whose turns changed nothing, as every thread was declined or asked about: it posted its replies
+    /// and pushed nothing, which is no failure. It answered no check or conflict of head.
+    Answered,
     /// It answered nothing: GitHub listed no failed check of head any more when it asked, or a resume gave it up as
     /// the pull request was no longer open at head. A later failure of head starts a round of its own.
     Dropped,
 }
 
-/// What a fix round of the watch answers (WatchFix::cause). Saved as {"checks": [...]} or {"conflict": [...]}.
+/// What a fix round of the watch answers (WatchFix::cause). Saved as {"checks": [...]}, {"conflict": [...]} or
+/// {"review": [...]}.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FixCause {
@@ -263,20 +331,41 @@ pub enum FixCause {
     Checks(Vec<String>),
     /// A conflict with the base branch, in these files, sorted; empty where they could not be told.
     Conflict(Vec<String>),
+    /// Review threads to answer (crate::host::ReviewThread), by GraphQL node id, in the order GitHub lists them; the
+    /// round's files number them from 1 in this order.
+    Review(Vec<String>),
 }
 
 impl FixCause {
     /// The cause as the run's log and errors word it: "failing check build", "failing checks build, test", "a conflict
-    /// with the base in a.rs" or "a conflict with the base".
+    /// with the base in a.rs", "a conflict with the base", "1 review thread" or "3 review threads".
     pub fn words(&self) -> String {
         match self {
             FixCause::Checks(names) if names.len() == 1 => format!("failing check {}", names[0]),
             FixCause::Checks(names) => format!("failing checks {}", names.join(", ")),
             FixCause::Conflict(files) if files.is_empty() => "a conflict with the base".to_string(),
             FixCause::Conflict(files) => format!("a conflict with the base in {}", files.join(", ")),
+            FixCause::Review(threads) => review_threads_words(threads.len()),
         }
     }
 }
+
+/// n review threads as the run's words count them: "1 review thread", "3 review threads".
+pub fn review_threads_words(n: usize) -> String {
+    match n {
+        1 => "1 review thread".to_string(),
+        n => format!("{n} review threads"),
+    }
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// How many times gh may fail to post a review round's replies, one look apart, before the round ends with them
+/// unposted (WatchFix::reply_failures): a post GitHub refuses every time, to a thread deleted or locked since, would
+/// otherwise hold the watch in the round for as long as the pull request is open.
+pub const MAX_REPLY_TRIES: u32 = 10;
 
 fn default_max_watch_fixes() -> u32 {
     DEFAULT_MAX_WATCH_FIXES
@@ -813,8 +902,12 @@ impl RunState {
             branch: None,
             pr_url: None,
             nothing_to_publish: false,
+            issue: None,
             watch_pr: false,
+            answer_reviews: false,
+            review_bots: Vec::new(),
             watch: None,
+            open_questions: 0,
             max_watch_fixes: DEFAULT_MAX_WATCH_FIXES,
             watch_fixes: Vec::new(),
             verdict: None,
@@ -1039,7 +1132,8 @@ impl RunState {
 
     /// Where the watch is (watch), as `show` and the run's log word it: the stage's words, for
     /// WatchStage::Fixing with what the round answers and its number, "fixing failing check build (round 2 of 3)", or
-    /// "(round 3, past the limit of 1)" for a round a resume lowered --max-watch-fixes under. None outside a stage.
+    /// "(round 3, past the limit of 1)" for a round a resume lowered --max-watch-fixes under; for an open pull request
+    /// not being fixed, "waiting on your answer in 2 review threads" while open_questions stand. None outside a stage.
     pub fn watch_words(&self) -> Option<String> {
         match self.watch? {
             WatchStage::Fixing => {
@@ -1051,6 +1145,9 @@ impl RunState {
                 };
                 let cause = self.watch_fixes.last().map_or(String::new(), |fix| fix.cause.words());
                 Some(format!("fixing {cause} ({round})"))
+            }
+            WatchStage::ChecksPending | WatchStage::AwaitingMerge if self.open_questions > 0 => {
+                Some(format!("waiting on your answer in {}", review_threads_words(self.open_questions as usize)))
             }
             stage => Some(stage.words().to_string()),
         }
@@ -1352,12 +1449,16 @@ fn blank_fields() -> Object {
     let Value::Object(mut fields) = RunState::new("", "", "").to_json() else {
         unreachable!("a run state is an object")
     };
-    // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, watch_pr,
-    // watch, max_watch_fixes and watch_fixes.
+    // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, issue, watch_pr,
+    // answer_reviews, review_bots, watch, open_questions, max_watch_fixes and watch_fixes.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
+    fields.insert("issue".into(), Value::Null);
     fields.insert("watch_pr".into(), Value::Bool(false));
+    fields.insert("answer_reviews".into(), Value::Bool(false));
+    fields.insert("review_bots".into(), Value::Array(vec![]));
     fields.insert("watch".into(), Value::Null);
+    fields.insert("open_questions".into(), Value::from(0));
     fields.insert("max_watch_fixes".into(), Value::from(DEFAULT_MAX_WATCH_FIXES));
     fields.insert("watch_fixes".into(), Value::Array(vec![]));
     fields

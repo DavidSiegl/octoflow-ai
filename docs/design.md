@@ -192,8 +192,10 @@ or workflow change can make runs worse without failing a test. `evals/` is a sma
 end to end, each judged by an acceptance test they never see, so that such a change comes with numbers.
 
 **When to run it.** By hand, from a herdr pane, before a release that changes a prompt, a built-in workflow or how a harness is started or its session read; and on the branch of such a change,
-once on its base and once on the branch, so that its pull request carries both. Never on a schedule or in CI: every
-trial is a real run, which spends tokens and needs a herdr pane.
+once on its base and once on the branch, so that its pull request carries both. And once a week, unattended, for
+every harness ([The weekly run](#the-weekly-run)), so that a harness or model that got worse shows without a change of
+ours. Never in CI: every trial is a real run, which spends tokens and needs herdr and logged-in harnesses, which
+Jenkins's agents have neither of.
 
 ```sh
 # Every task once, with the default workflow and harness
@@ -251,7 +253,11 @@ for none). Commit that file with the change it measures.
 A mean is over the trials that know the value, `?` when none does, and `(k/n)` says it is over k of the row's n. A
 run that failed or was interrupted has no `metrics.json`, so it adds to `passed` and `wall time` only. Five tasks
 and a few repeats are a small sample: one trial more or less passed is noise, a shift across tasks and repeats is
-not. Compare results of the same tasks only; a line's `commit`, this checkout's HEAD, says which. The Rust series'
+not. Compare results of the same tasks only; a line's `commit`, this checkout's HEAD, says which, and its
+`harnesses` which harness CLIs its roles ran in, each kind to the first line its `--version` printed before the
+first trial, or `"unknown"` when that failed (lines before 2026-12-13 have none); the kinds are those `--agent` and
+`--role-agent` give, else the default workflow's, over the default workflow's roles even when `--workflow` or
+`--workflow-file` names another, whose own roles and harnesses `harnesses` does not read. The Rust series'
 first trial, `bugfix` in `evals/results/2026-11-11-default.jsonl`, is no baseline for wall time or tokens: an unknown
 part of its 73m49s was its Builder's pane waiting on Claude Code's trust question, which later trials are not asked,
 and its `tokens` are `null` because one turn's are unknown, most likely that waiting turn's; which turn cannot be
@@ -273,6 +279,26 @@ jq -c -s 'group_by([.commit, .task]) | map({commit: .[0].commit[:12], task: .[0]
     evals/results/2026-10-31-default.jsonl
 ```
 
+**Telling a regression.** `cargo xtask eval-compare [--results DIR]` compares, for each config with result files in DIR
+(`evals/results/` by default), its newest file with the newest one before it. A file holding a line of a version other
+than 2 is skipped, whatever that version's keys, so the two compared are of the same series, and the report names a
+skipped file newer than the older one compared. It counts a regression when any of these holds, each judged over the
+whole file:
+
+- the newer file passes at least 2 fewer trials than the older one, whatever their trial counts (`fewer passes`);
+- a task in both files that passed every trial in the older one passes none in the newer one (`task lost`);
+- the mean `rounds` over the trials that have rounds is 0.5 or more above the older file's (`more rounds`);
+- a trial of the newer file has `engine_exit` 1, the engine ending the run with its own error, whatever the older
+  file holds (`eval broken`). A trial whose engine made no run is never recorded, since the runner stops the eval
+  there, so an eval that broke before its first trial shows as a missing file, not here.
+
+It prints a Markdown report: a line naming the configs that regressed, then per config the two files, the harness
+versions their lines record, old → new, a table of passed, mean rounds and mean tokens per task, old → new, and each
+rule that tripped, with its numbers. It exits 0 when no config regressed, a config with a single file included; 1 when
+one did; and 2 for a usage error, a directory or result file it cannot read (a line that is not JSON or lacks `version`,
+or a version-2 line that lacks `task`, `passed` or `engine_exit`), or a report it cannot write. The rules ask for a
+shift, not one trial more or less, for the small sample's sake (above).
+
 **Changing a task.** A toy repository is source in `xtask/src/toy_repos.rs`, as text, so that neither Cargo nor the
 quality gate takes it for this repository's code; `cargo xtask bundles` rebuilds the bundles, and its `--check` fails
 when one is not of the source. xtask's tests (`cargo nextest run -p xtask`) run that check, and run each hidden test on
@@ -281,6 +307,68 @@ result line was written makes that line incomparable with newer ones.
 
 The runner is a chore of the repository's, `cargo xtask eval`, that runs the engine as a program, not a command of the
 engine, so that it judges whichever binary `EVAL_ENGINE` names, a release's too.
+
+### The weekly run
+
+`evals/weekly.sh [--dry-run]` measures each harness CLI as installed, never upgrading one: in a worktree of its own,
+`~/GitHub/octoflow-ai-evals`, on a freshly fetched origin/main, it runs `cargo xtask eval --repeat 3 --config <kind>
+-- --agent <kind> --permission-mode bypassPermissions` for claude, codex, agy, opencode and pi in turn, then
+`eval-compare`, and opens a pull request from `evals-<date>` adding the week's `<date>-<kind>.jsonl` files, with the
+report as its body. A regression also opens an issue `Eval regression <date>: <configs>`, labelled `needs-triage`,
+which ticket-sync brings into `.scratch/`. bypassPermissions because an unattended trial that asked would wait for
+ever: it gives agy, claude and codex their flags that never ask, and opencode and pi ask nothing anyway. A config whose
+eval fails does not stop the rest, and a run that fails halfway or is stopped still sends what it wrote, the pull
+request naming each config that did not run in full; the script's header has the details, its exit status included.
+`--dry-run` stops before the push, printing the pull request and issue it would open. The records are test records,
+so the pull request needs no change file and, auto-merged on green, releases nothing.
+
+A week costs 75 runs, 5 harnesses × 5 tasks × 3 trials, and takes a few hours, every one real tokens. It runs from a
+systemd user timer on the machine that has herdr and the harnesses logged in, not from Jenkins. The units, for
+reinstalling as `~/.config/systemd/user/octoflow-evals.service` and `octoflow-evals.timer`, beside
+`octoflow-update.timer`:
+
+```ini
+# octoflow-evals.service: the weekly eval (docs/design.md, The weekly run). What it did, or why it failed, is in
+# `journalctl --user -u octoflow-evals`.
+[Unit]
+Description=Run octoflow's evals for every harness and send the records as a pull request
+
+[Service]
+Type=oneshot
+# Up to an hour for herdr, which a catch-up after a boot (Persistent, in the timer) often fires before; still none, and
+# the script refuses, saying why.
+ExecStartPre=/bin/sh -c 'for i in $$(seq 60); do \
+    herdr status server | grep -qx "status: running" && exit 0; sleep 60; done'
+# The main checkout's copy of the script, so that checkout stays on main.
+ExecStart=%h/GitHub/octoflow-ai/evals/weekly.sh
+# A user manager's PATH lacks ~/.local/bin, ~/.cargo/bin and ~/.opencode/bin, where the harnesses, cargo, gh and
+# herdr are.
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
+# herdr's default session; Environment=HERDR_SESSION=<name> reaches another.
+# 75 real runs take hours; one that hangs stops at this, sending what it wrote.
+TimeoutStartSec=12h
+# On a stop (a shutdown, the timeout above) the script still pushes what was written and opens its pull request.
+TimeoutStopSec=5min
+Nice=10
+```
+
+```ini
+# octoflow-evals.timer: Sundays at 02:00; Persistent catches up on a week missed while the machine was off, once herdr
+# runs within the hour the service waits for it.
+[Unit]
+Description=Run octoflow's evals every Sunday
+
+[Timer]
+OnCalendar=Sun 02:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+`systemctl --user daemon-reload && systemctl --user enable --now octoflow-evals.timer` installs it, and `systemctl
+--user disable --now octoflow-evals.timer` stops it; merged records stay as history, and an issue opened in error is
+closed by hand.
 
 ## Provenance trailers
 
@@ -407,6 +495,40 @@ that the next `drain` settles the run's spec by it: `done` for a merged one, `re
 mergeability GitHub is still computing, is left as it is, and `refresh` exits `5`; run it again later. It prints
 a line per run.
 
+## A run from a GitHub issue
+
+`run --issue N` takes its task from issue N of the repository `gh` resolves in the project, the same one `gh pr
+create` opens the pull request in, so `Closes #N` names that issue. Once the run's other flags have passed the
+checks that need no network, and before anything starts, the run reads:
+
+- the issue, with `gh issue view N --json number,title,body,author,state,url`;
+- the repository's default branch, with `gh api repos/OWNER/REPO`, OWNER and REPO taken from the issue's URL;
+- the issue's comments, every page of them, with `gh api --paginate repos/OWNER/REPO/issues/N/comments`: unlike
+  `gh issue view`, which gives a comment's author as a login alone, it gives each author's account type, so a bot
+  is told from the user whose login it shares;
+- for each user who wrote the body or a comment, once per user, their permission on the repository
+  (`gh api repos/OWNER/REPO/collaborators/LOGIN/permission`, as the watch asks it for review threads). Admin,
+  maintain and write count as write access; a bot, an organization, a deleted account and a user GitHub does not
+  know have none.
+
+When the issue's author has write access, the task is `Issue #N: <title>`, the title less any control or
+bidirectional formatting character, which would make a terminal show other text than the agents read, then the
+body; otherwise it starts `Issue #N` alone. Then comes each comment by someone with write access, oldest first,
+under a line naming its author. Text by anyone else is left out because the agents act with the project's
+credentials: an issue anyone can open must not be able to steer them. That holds for a non-writer's title too,
+which they can edit at any time, also after a writer has commented and after you read it. The first line is the
+name the run, its branch and its pull request go by. A closed issue is refused,
+and so is one whose author has no write access and on which no one with write access has commented other than with
+a blank comment. A failure of any of
+these reads, including gh missing or logged out and an issue the repository does not have, stops the run before it
+starts, naming the issue. The task then goes where a task given on the command line goes, so the Spec Collector
+interviews from it and every workflow takes it.
+
+`state.json` records the issue (`issue`: its number, URL and the default branch read with it), saved only for such a
+run; `show` names it. The pull request's body says `Closes #N` after its first line. GitHub closes the issue on merge
+only for a pull request into the default branch, so a run whose base branch is another one logs that merging will
+not close the issue, just before it opens the pull request; the body still names it. Nothing is written on the issue.
+
 ## Watching the pull request
 
 A run started with `--watch-pr`, or of a workflow whose file says `watch_pr = true` and started without
@@ -421,12 +543,17 @@ A run started with `--watch-pr`, or of a workflow whose file says `watch_pr = tr
   merge and the files that conflict, and the causes of the rounds taken. GitHub does not list the files, so the watch
   fetches the base and head branches into your checkout and asks `git merge-tree`, which leaves the working tree
   alone; with a git older than 2.38 it names the base only;
+- with `--answer-reviews` (or a workflow's `answer_reviews = true`), and no conflict or failed check: a review
+  thread to answer starts a review round (below). A thread is to answer while unresolved and it holds a comment by a
+  user GitHub gives `admin`, `maintain` or `write` on the repository that no reply the run posted answers;
 - closed without being merged, or a check of the merge commit failed: the run fails saying which, with the URL. A
   merged change is not reverted.
 
 `state.json` keeps where the watch got (`watch`: `checks_pending`, `awaiting_merge`, `merge_building` or `fixing`), which
 `list`, `show` and the app's run record show, a fix round with what it answers and its number ("fixing failing check
-build (round 1 of 3)"). A failed or interrupted watch is resumed with `resume`, which looks
+build (round 1 of 3)", "fixing 3 review threads (round 1 of 3)"), or, while a question the run asked in a review
+thread stands, "waiting on your answer in 2 review threads" (below). A failed or interrupted watch is resumed with
+`resume`, which looks
 again from where the pull request is then; it does not publish again, as that would switch the checkout back to the
 branch you may have moved on from. `resume --no-watch-pr` ends a watching run done. A `gh` that fails is logged and
 asked again at the next look; one missing or logged out, or a pull request URL it cannot be asked about, fails the run,
@@ -479,12 +606,106 @@ changed nothing fails the run at the next look that still finds the failure. A d
 that fails again gets a round of its own. Every round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails
 the run at the first failure, as a watch did before it had fix rounds.
 
+**Review rounds.** A run that answers reviews (`--answer-reviews`, saved as `answer_reviews`) reads, at each look at an
+open pull request, its unresolved review threads with a second `Host` operation, `review_threads`: one GraphQL query of
+`reviewThreads` (the last 100 threads, the newest, and the last 100 comments of each), then GitHub's REST permission of
+each user who wrote a comment, once per user per look. `authorAssociation` would not do: `COLLABORATOR` includes
+read-only collaborators. A deleted account and a login GitHub does not know count as no writer, and so does a bot,
+which has no permission to ask, unless the run names it (`--review-bot` or the workflow's `review_bots`, saved as
+`review_bots`): a comment whose author GraphQL types as `Bot` and whose login is on that list counts as a writer's,
+unasked, but only the comment that opens its thread: the first, with no `replyTo`, which GitHub sets on every reply. A
+bot's reply does not count, to itself, to a reader who may have prompted it, to a writer, or to the run, whose reply it
+would otherwise answer round after round, and whose question to you it would otherwise take as answered; so whoever
+can make a named bot speak cannot reach the Builder through it. A thread longer than the 100 comments read gives no
+bot's comment that standing, since its first is not among them. Naming a bot still trusts whatever it opens a thread
+with: a bot that comments when others ask it to, such as `github-actions` running a fork's `pull_request_target`
+workflow, or a reviewer bot that takes commands from anyone who mentions it (CodeRabbit's chat commands, unless limited
+to members), extends that trust to them. A comment
+GitHub gives a `replyTo` opens nothing, even when the comment it answers is no longer read. Whether GitHub keeps a
+reply's `replyTo` once the comment it answers is deleted is unverified; if it drops it, that reply passes for the
+thread's opener (TODO.md, "A named bot's reply may open its thread"). GraphQL gives an app's bot
+by its slug alone (`copilot-pull-request-reviewer`, `coderabbitai`) where REST and the web add `[bot]`, so a trailing
+`[bot]` is ignored on both sides, as are case and surrounding spaces; and since a user could register that slug as a
+login, only an author typed `Bot` matches. `judge` stays a pure function, of the snapshot and the threads, and ranks
+causes: a conflict, then a failed check, then threads to answer, which an open pull request reaches with every check
+passed or pending. A run without `answer_reviews` reads no thread, and a plain conversation comment, not in a review
+thread, never counts. A read of the threads `gh` fails is logged and the look goes on without them, so a failing check
+or a conflict is still answered while they cannot be read.
+
+The `gh` account the run posts with is usually your own, so authorship cannot tell the run's reply from your comment:
+each round records the id of every reply it posted (`replies`, by thread) and the newest comment of each thread it gave
+the Builder (`asked`). A reply answers the comments of its thread up to that one; a writer's comment after the reply,
+or one written while the round worked, still waits, and the thread counts again.
+
+A review round is a fix round with that cause. The role gets `REVIEW_FIX_PROMPT` and `watch-fix-<k>-threads.md`: each
+thread numbered, with its file, line, diff hunk and comments in order, each comment quoted so that its text cannot pass
+for the file's structure. Only writers' comments are given in full: anyone can comment on a public repository's pull
+request, and a writer's word in a thread would otherwise hand the Builder a stranger's instructions, so a comment by
+anyone else is named and its text left out. Its report, `watch-fix-<k>.md`, answers each thread under
+`## Thread <n>`, `Answer: fixed`, `declined` or `question` first and then the reply, which may quote a heading inside a
+fenced block. A report that leaves a thread out, or gives it no answer word or no reply, is moved aside and asked for
+once more (`RETRY_REVIEW_PROMPT`), as a verdict without its line is; a thread the second report leaves out too is
+answered `question`, "The Builder gave no answer.", so the run posts nothing the role did not write but that. With the
+gate, the change is judged as in a checks round. Then the round commits ("Answer 3 review threads") and pushes as any
+round, records the head it reached as `pushed`, and posts one reply per thread with the
+`addPullRequestReviewThreadReply` mutation, each ending with the run's id, the round and the answer word. It never
+resolves a thread; that stays the reviewer's. No verdict step runs in a fix round of any kind. Replies are not scanned
+for secrets, as the round's commits are (TODO.md).
+
+Each reply is recorded as soon as `gh` posts it, so a resume posts only those missing, never one twice; a reply `gh`
+fails to post is logged and leaves the round under way, and the next look, finding the pull request at the head the
+round started from or the one it pushed, posts the rest. After 10 looks that failed to post one, as for a thread
+deleted or locked since, the round ends with those replies unposted, so a post GitHub always refuses does not hold the
+watch; their threads still wait, for a later round. A round that changed nothing, as every thread was declined or
+asked about, ends `answered`, not as a failure, and does not count as having answered its head's checks or conflict.
+
+A round that posted a `question` reply in one or more threads notifies you once it ends, however it ends, `Builder
+asks in 2 review threads of <pull request URL>` ([When the orchestrator needs you](#when-the-orchestrator-needs-you)), and the
+round records those threads (`questions` in `state.json`). A question stands while it is the newest of the run's
+replies in an unresolved thread and no writer has commented after it; a comment by anyone else does not answer it.
+While one stands, `list`, `show` and the app say "waiting on your answer in 2 review threads" in place of the open
+pull request's stage (`open_questions` in `state.json` counts them, as the last look that read the threads found),
+and the watch goes on following the checks and the merge. Your answer, a newer comment by a writer, makes the thread
+one to answer again, in a round of its own; resolving the thread ends the wait too. No notice is sent again while a
+question stands.
+
+A pull request merged, closed or pushed to by someone else mid-round drops the round; replies already posted stay, and
+their threads count again only after a writer's newer comment. `resume --no-answer-reviews` gives up a review round not
+yet pushed. Review rounds share `--max-watch-fixes`; with none left, the run fails naming each thread to answer by file
+and line, and how to go on: resolve them, or resume with a higher `--max-watch-fixes` or with `--no-answer-reviews`.
+serve's run request and the app's run form do not offer the switch: app runs take it from the workflow's
+`answer_reviews`, as they take `watch_pr`.
+
+A run that took a review round saves a cause (`{"review": [...]}`) and an end (`"answered"`) an engine before
+`--answer-reviews` does not know, so such an engine cannot read its `state.json`: a release taking review rounds back
+leaves those runs to be finished by a release that has them, or closed.
+
 ## Draining specs
 
 `drain` is a command of its own, not a workflow. A workflow is the steps of one run, with its verdict loops, and a
 run ends in one pull request; looping over specs is a level above that. Each spec drain starts is an ordinary
-`run --spec` run, built by the same `new_state` and driven by the same `run_workflow`, so it can be listed, shown,
-resumed and closed like any other.
+`run --spec` run, so it can be listed, shown, resumed and closed like any other: drain picks its run id, writes it
+on the spec's `Run:` line, and starts its own program as a child, `run --spec <file>` with drain's run flags and
+that id, as serve starts the desktop app's runs. The child shares drain's terminal and process group, so its output,
+its prompts and the terminal's Ctrl-C reach it as they would a `run` typed there. When the child exits, drain reads
+the run's saved state and records its end through the same code that takes up an earlier drain's run, so one path
+records every run's end: a finished run's header as before; a run another orchestrator took over keeps its spec
+`ready-for-agent`; one that ended unfinished, or a child that exited before it saved any state (its exit status
+said), makes the spec `ready-for-human`; and a child that exits interrupted ends the drain interrupted. A run in a
+process of its own is what lets a drain later keep several going; the child also copies the spec with the `Run:`
+line drain wrote, and, being `run --spec`, sweeps earlier runs' branches before it starts.
+
+With `--jobs N` drain keeps up to N such children at once. It starts the first startable item while a slot is free, and
+when a child exits it records that run's end, reads the queue again and fills the slot, until nothing is startable and
+nothing runs. An item with a child running is not startable itself, and what waits for it waits until its run has ended
+and recorded it finished, so the blocking rule is the one a single run follows. Above one job each child gets
+`/dev/null` for standard input, as serve's do, and its output goes through pipes that drain copies to its own, each line
+prefixed `[<slug>]` and a space and written whole, so lines from different runs do not mix; the children stay in drain's
+process group, so the terminal's Ctrl-C reaches each. Above one job `--worktree` is required, since two runs in one
+checkout would write over each other. Failure stops scheduling, not the runs: once a run's end stops the drain (as it
+would with one job), or the interrupt is raised, nothing new starts, and drain waits for every child and records it
+before it ends, with the first stopping run's exit status, or interrupted. A drain that ends interrupted with several
+runs names none to resume: each keeps its `Run:` line, which the next drain takes up.
 
 A spec is tied to its run by the `Run:` line in its header, written before the run starts, and not by a field in
 `RunState`. The spec is where the human looks, and the saved state format stays as it is. The line is what lets a
@@ -563,7 +784,10 @@ orchestrator polls for the file, and sends a herdr notification when a role:
 - writes a report whose first non-blank line starts with **`BLOCKED:`**, because it cannot go on without a
   decision from you;
 - reports that it **waits** on something outside the run, once at the start of each wait: "Builder is waiting on
-  <what>".
+  <what>";
+- answers one or more **review threads with a question** in a review round of the watch (`--answer-reviews`), once
+  the round ends: `Builder asks in 2 review threads of <pull request URL>`
+  ([Watching the pull request](#watching-the-pull-request)).
 
 Notifications appear in the herdr where the orchestrator runs. Answer in the named pane, and the run continues.
 

@@ -421,6 +421,38 @@ fn a_resume_at_publish_keeps_the_outcome() {
     assert!(!f.host.state().prs[0].draft);
 }
 
+/// The log of a run of issue 7, whose repository's default branch is main, resumed at publish on base branch base,
+/// and the body of the pull request it opened.
+fn issue_published_on(base: &str) -> (Vec<String>, String) {
+    let mut state = saved_run("publish", 1, &["build"]);
+    state.pull_request = true;
+    (state.base_branch, state.branch) = (Some(base.into()), Some("orchestrator/x-a1b2c3".into()));
+    (state.verdict, state.workflow) = (Some(FINISHED.into()), "solo".into());
+    state.issue = Some(crate::state::SourceIssue {
+        number: 7,
+        url: "https://github.com/o/r/issues/7".into(),
+        default_branch: "main".into(),
+        unknown: crate::json::Object::new(),
+    });
+    let host = FakeHost::new(Some("def456"), "orchestrator/x-a1b2c3");
+    let f = Fixture::resume(Rc::new(host), state, vec![], &[], &[]);
+    assert_eq!(f.workflow(RunSettings { pipeline: Some(solo()), ..f.as_saved() }).run(), verdict(FINISHED));
+    let body = f.host.state().prs[0].body.clone();
+    (f.told.lines(), body)
+}
+
+#[test]
+fn a_run_of_an_issue_into_another_branch_than_the_default_says_merging_will_not_close_it() {
+    let (log, body) = issue_published_on("release");
+    let warning = "the pull request goes into release, not main, its repository's default branch, so merging it will \
+                   not close issue #7";
+    assert!(log.iter().any(|line| line == warning), "{log:?}");
+    assert!(body.contains("\n\nCloses #7\n\n"), "{body}");
+    let (log, body) = issue_published_on("main");
+    assert!(!log.iter().any(|line| line.contains("will not close")), "{log:?}");
+    assert!(body.contains("\n\nCloses #7\n\n"), "{body}");
+}
+
 /// A run of a one-step gated workflow, with up to two quality rounds playing outcomes: its verdict and fixture.
 fn gated_solo(outcomes: Vec<Outcome>) -> (Result<Option<String>, Stopped>, Fixture) {
     let mut step = Step::new("impl", "impl", "impl-{n}.md", "Implement {task}; report to {path}.");

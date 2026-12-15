@@ -69,6 +69,45 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A named bot's reply may open its thread once the comment it answers is deleted.** Review 521 (R2-F1, S3; deferred
+  by the user, 2026-12-14): "a reader who deletes their opening comment turns the bot's prompted reply into the
+  thread's opener". `review_thread_nodes` (`engine/src/host.rs`) heeds a named bot's comment only when it opens its
+  thread and GitHub gives it no `replyTo`; if GitHub drops a reply's `replyTo` once its parent is deleted, and keeps
+  the reply, a reader without write access can prompt a named bot, delete their own comment, and have the bot's reply
+  reach the Builder as a writer's and start a review round. GitHub's docs do not say which. What would close it: a
+  one-off check on a scratch pull request (open a review thread, reply from another account, delete the first comment,
+  read the reply's GraphQL `replyTo` and REST `in_reply_to_id`, or see the thread gone); then, if `replyTo` survives,
+  delete this entry, and if it does not, heed bot comments by a signal the deletion keeps (REST `in_reply_to_id`, if
+  that survives) or by none.
+- **A watch that stopped still words its last stage.** Review 519 (F5): `RunState::watch_words`
+  (`engine/src/state.rs`) reads only `watch` and `open_questions`, which a failed or interrupted watch keeps, and
+  `resume --no-watch-pr` leaves as they were, so `show` says "waiting on your answer in 2 review threads" (or "checks
+  pending") for a run nothing watches any more. Older than the question words, which make it more misleading. What
+  would close it: `watch_words` returning None, or a stopped stage's words, once the run is not in phase watch or not
+  running, `show` and the run record deciding which.
+- **A review round's replies are posted without a secret scan.** Review 514 (S2): "A Builder that puts a secret in its
+  reply — through S1's injection, or unprompted, quoting an env value, a token from a config file or a log it read while
+  re-running the verification — has it posted as a public comment on the pull request with the human's own gh account;
+  the run's every other route to GitHub (commits) passes gitleaks first." `post_replies`
+  (`engine/src/workflow/watch.rs`) posts the Builder's text as written; strangers' comments no longer reach the Builder
+  (S1), which narrows the injection, not the leak. What would close it: a `Host` scan of a text with the run's gitleaks
+  rules (`gitleaks stdin`), a reply with a finding left unposted and the round stopped for the human, as a secret in a
+  fix round's commit stops its push.
+- **One Ctrl-C of a drain prints the interrupted note twice.** Review 515 (F9): "On one Ctrl-C the interrupted note
+  prints twice: once from the child, through its own `exit_code`, and once from drain for
+  `Stop::Interrupted(Some(..))`." The child run shares drain's terminal (`ProcessChildren`, `engine/src/cli/child_runs.rs`) and
+  prints its own note; drain's `record_end` (`engine/src/cli/drain.rs`) then ends interrupted naming the same run, and
+  `main` prints the note again. With `--jobs` above 1 and a single run interrupted it is the same, the child's copy
+  prefixed. What would close it: a way for a command to end interrupted with its note already printed
+  (a `Stop` case that `exit_code` ends with EXIT_INTERRUPTED and no note), taken by drain when its child saved its
+  state, with a test that drain's own standard error carries no note then.
+- **A stop while evals/weekly.sh publishes sends nothing.** Review 517 (F7): "Under the cgroup-wide SIGTERM a stop
+  while publish runs also kills the eval-compare, commit or push in flight, and the trap only exits." The script's
+  header says so (`stopped` in `evals/weekly.sh`); publishing takes seconds of the run's hours, and the next run's
+  `already_sent` lets a week whose push never happened run again. What would close it: KillMode=mixed in the unit
+  (docs/design.md, The weekly run), with the script running each eval in the background so that its trap fires while
+  one runs, and passing the stop on to that eval as the SIGINT xtask waits for (`xtask/src/process.rs`); a test that
+  stops the script during its push.
 - **A run closed a moment ago still reads as running to list's waiting reason and serve's journal and file reads.**
   `run_record` (`engine/src/cli/listing.rs`) takes `running` from `SavedRun::health`, so a run closed while blocked or
   mid-interview shows a `waiting` of blocked or interview until its beat goes late, and serve's `asks`

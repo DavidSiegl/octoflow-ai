@@ -64,6 +64,7 @@ const OTHER_PROGRAMS_NAMES: &[(&str, &str)] = &[
     ("CHANGE_TARGET", "an environment variable Jenkins sets"),
     ("OPTIONS", "an HTTP method"),
     ("NAME", "the README's placeholder for a prompt's name"),
+    ("COLLABORATOR", "a value of GitHub's authorAssociation, which docs/design.md says the watch does not read"),
 ];
 
 /// Backticked names the docs give that read as Type.member but are file names, with whose files they are.

@@ -195,7 +195,7 @@ export interface RunRecord {
   nothing_to_publish: boolean;
   /** Where the watch of a --watch-pr run last found its pull request on its way to merged and built: null outside the
    * watch, and before its first look; a failed watch keeps the stage it last saw. "fixing" while a fix round answers
-   * a failing check or a conflict. */
+   * a failing check, a conflict or review threads. */
   watch: "checks_pending" | "awaiting_merge" | "merge_building" | "fixing" | null;
   /** watch as `show` words it, a fix round with its cause and number ("fixing failing check build (round 1 of 3)");
    * null where watch is. */
@@ -396,6 +396,11 @@ export interface WorkflowDefinition {
   description?: string;
   /** Whether its runs watch their pull request until merged and built unless a run says otherwise; absent for false. */
   watch_pr?: boolean;
+  /** Whether its runs that watch also answer the pull request's review threads unless a run says otherwise; absent
+   * for false. */
+  answer_reviews?: boolean;
+  /** The bot logins whose review threads those runs answer too unless a run names others; absent for none. */
+  review_bots?: string[];
   max_files?: number;
   max_lines?: number;
   proof_command?: string;

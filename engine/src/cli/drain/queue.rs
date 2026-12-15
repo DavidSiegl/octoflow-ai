@@ -25,7 +25,8 @@ pub const PR_KEY: &str = "PR";
 /// A Blocked by: value that names no blocker, as the specs and tickets here write it, in lowercase.
 const NO_BLOCKERS: [&str; 2] = ["-", "none"];
 
-/// Header lines to set, each a key of the header and its entry, in the order set; a key set again keeps its place.
+/// Header lines to set, each a key of the header and its entry, in the order set; a key set again keeps its place,
+/// and one set to an empty entry loses its line (with_header_field).
 pub type Entries = Vec<(&'static str, String)>;
 
 /// Set each of more in entries: a key entries has keeps its place and takes the new entry.
@@ -61,37 +62,41 @@ pub fn header_field(text: &str, key: &str) -> Option<String> {
 }
 
 /// text with the header's first key line made `<key>: <entry>`, or with that line added directly below its Status:
-/// line when it has none. Every other line, and every line's ending, stays as it was; an added line ends as the
-/// Status: line does, and below a Status: line that ends the file unterminated, ends the file so instead. Errors: the
-/// header has neither line.
+/// line when it has none; for an empty entry, with that line removed, text as it is when it has none. Every other
+/// line, and every line's ending, stays as it was; an added line ends as the Status: line does, and below a Status:
+/// line that ends the file unterminated, ends the file so instead. Errors: the header has neither line, for an entry
+/// that is not empty.
 pub fn with_header_field(text: &str, key: &str, entry: &str) -> Result<String, OrchestratorError> {
     let mut lines: Vec<String> = text.split_inclusive('\n').map(String::from).collect();
     let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let end = header_end(&borrowed);
-    let mut status_at = None;
-    for (i, line) in borrowed[..end].iter().enumerate() {
-        let ending = &line[line.trim_end_matches(['\r', '\n']).len()..];
-        if keyed_text(line, key).is_some() {
-            lines[i] = format!("{key}: {entry}{ending}");
-            return Ok(lines.concat());
+    let header = &borrowed[..header_end(&borrowed)];
+    let key_at = header.iter().position(|line| keyed_text(line, key).is_some());
+    let status_at = header.iter().position(|line| keyed_text(line, STATUS_KEY).is_some());
+    match (key_at, status_at) {
+        (Some(i), _) if entry.is_empty() => {
+            lines.remove(i);
         }
-        if status_at.is_none() && keyed_text(line, STATUS_KEY).is_some() {
-            status_at = Some(i);
+        (Some(i), _) => lines[i] = format!("{key}: {entry}{}", line_ending(&lines[i])),
+        (None, _) if entry.is_empty() => {}
+        (None, None) => {
+            return Err(OrchestratorError(format!("the spec has no {STATUS_KEY}: line to add {key}: below")));
         }
-    }
-    let Some(status_at) = status_at else {
-        return Err(OrchestratorError(format!("the spec has no {STATUS_KEY}: line to add {key}: below")));
-    };
-    let status_line = &lines[status_at];
-    let ending = status_line[status_line.trim_end_matches(['\r', '\n']).len()..].to_string();
-    if ending.is_empty() {
-        // The Status: line ends the file without a line ending: the new line takes its place as the last.
-        lines[status_at].push_str(if text.contains("\r\n") { "\r\n" } else { "\n" });
-        lines.push(format!("{key}: {entry}"));
-    } else {
-        lines.insert(status_at + 1, format!("{key}: {entry}{ending}"));
+        (None, Some(at)) if line_ending(&lines[at]).is_empty() => {
+            // The Status: line ends the file without a line ending: the new line takes its place as the last.
+            lines[at].push_str(if text.contains("\r\n") { "\r\n" } else { "\n" });
+            lines.push(format!("{key}: {entry}"));
+        }
+        (None, Some(at)) => {
+            let line = format!("{key}: {entry}{}", line_ending(&lines[at]));
+            lines.insert(at + 1, line);
+        }
     }
     Ok(lines.concat())
+}
+
+/// The `\r` and `\n` characters that end line, as they stand; empty for a line that ends with neither.
+fn line_ending(line: &str) -> &str {
+    &line[line.trim_end_matches(['\r', '\n']).len()..]
 }
 
 /// The entries of a Blocked by: line's value, in order, blanks at their ends removed. Each explanation in parentheses

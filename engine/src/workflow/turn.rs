@@ -379,6 +379,15 @@ impl Workflow<'_> {
         if self.state.retried.contains(&file) {
             return Err(self.reject(path, &format!("{why}, and its one retry was already used")));
         }
+        self.set_aside(role, path, &why)
+    }
+
+    /// Use the one retry of the handoff file at path, the role's, which why says is wrong: move it to its rejected
+    /// path (rejected_path), so that the role writes it again, and record the retry in RunState::retried and as
+    /// RunState::retrying, under way, until the caller's next turn writes it. The caller checks first that the retry is
+    /// unused. Errors: the rename's; saving fails.
+    pub(super) fn set_aside(&mut self, role: &str, path: &str, why: &str) -> Outcome<()> {
+        let file = file_name(path).to_string();
         let rejected = rejected_path(path);
         // Saved around the rename, so dying at any point leaves the malformed file with its retry unused, no file and
         // no prompt counted as delivered, or the retry under way; never a used retry the role was not asked for.
@@ -918,8 +927,9 @@ pub(super) fn waiting_path(path: &str) -> String {
     format!("{stem}.waiting")
 }
 
-/// Where a malformed verdict file is moved, for its retry.
-fn rejected_path(path: &str) -> String {
+/// Where a malformed handoff file is moved for its retry (Workflow::set_aside): a verdict file, or a review round's
+/// report.
+pub(super) fn rejected_path(path: &str) -> String {
     let (stem, ext) = split_extension(path);
     format!("{stem}.rejected{ext}")
 }

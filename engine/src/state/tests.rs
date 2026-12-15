@@ -217,12 +217,126 @@ fn the_watch_is_saved_only_by_a_run_that_has_one() {
 }
 
 #[test]
+fn answering_reviews_and_a_review_rounds_fields_are_saved_only_when_set() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    state.watch_pr = true;
+    let fix = WatchFix {
+        head: "h".into(),
+        cause: FixCause::Checks(vec!["build".into()]),
+        quality_round_before: 0,
+        ended: Some(FixEnd::ChangedNothing),
+        pushed: None,
+        replies: BTreeMap::new(),
+        asked: BTreeMap::new(),
+        reply_failures: 0,
+        questions: BTreeSet::new(),
+        unknown: Object::new(),
+    };
+    state.watch_fixes = vec![fix.clone()];
+    let text = state.to_text();
+    assert!(!text.contains("answer_reviews") && !text.contains("pushed") && !text.contains("replies"), "{text}");
+    assert!(!text.contains("questions"), "{text}");
+    // A state saved before them reads them at their defaults.
+    let read = RunState::from_text(&text).unwrap();
+    assert_eq!((read.answer_reviews, read.open_questions, &read.watch_fixes[0]), (false, 0, &fix));
+    assert!(read.unknown.is_empty() && read.watch_fixes[0].unknown.is_empty());
+
+    state.answer_reviews = true;
+    let replies = BTreeMap::from([("T1".to_string(), "R1".to_string())]);
+    let answered = WatchFix {
+        cause: FixCause::Review(vec!["T1".into()]),
+        ended: Some(FixEnd::Answered),
+        pushed: Some("h".into()),
+        replies,
+        questions: BTreeSet::from(["T1".to_string()]),
+        ..fix
+    };
+    state.watch_fixes = vec![answered];
+    state.watch = Some(WatchStage::AwaitingMerge);
+    state.open_questions = 1;
+    let text = state.to_text();
+    assert!(text.contains("\"watch_pr\":true,\"answer_reviews\":true,"), "{text}");
+    assert!(text.contains("\"watch\":\"awaiting_merge\",\"open_questions\":1,"), "{text}");
+    assert!(
+        text.contains(
+            r#"{"head":"h","cause":{"review":["T1"]},"quality_round_before":0,"ended":"answered","pushed":"h","replies":{"T1":"R1"},"questions":["T1"]}"#
+        ),
+        "{text}"
+    );
+    assert_eq!(RunState::from_text(&text).unwrap(), state);
+}
+
+#[test]
+fn review_bots_are_saved_only_when_named_and_a_state_without_them_reads_back() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    state.watch_pr = true;
+    state.answer_reviews = true;
+    let text = state.to_text();
+    assert!(!text.contains("review_bots"), "{text}");
+    assert!(RunState::from_text(&text).unwrap().review_bots.is_empty());
+    state.review_bots = vec!["copilot-pull-request-reviewer".into()];
+    let text = state.to_text();
+    assert!(text.contains(r#""answer_reviews":true,"review_bots":["copilot-pull-request-reviewer"],"#), "{text}");
+    assert_eq!(RunState::from_text(&text).unwrap(), state);
+}
+
+#[test]
+fn a_review_round_is_worded_by_its_threads() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    state.watch = Some(WatchStage::Fixing);
+    let fix = |threads: &[&str]| WatchFix {
+        head: "h".into(),
+        cause: FixCause::Review(threads.iter().map(|t| t.to_string()).collect()),
+        quality_round_before: 0,
+        ended: None,
+        pushed: None,
+        replies: BTreeMap::new(),
+        asked: BTreeMap::new(),
+        reply_failures: 0,
+        questions: BTreeSet::new(),
+        unknown: Object::new(),
+    };
+    state.watch_fixes = vec![fix(&["a", "b", "c"])];
+    assert_eq!(state.watch_words().as_deref(), Some("fixing 3 review threads (round 1 of 3)"));
+    state.watch_fixes = vec![fix(&["a"])];
+    assert_eq!(state.watch_words().as_deref(), Some("fixing 1 review thread (round 1 of 3)"));
+}
+
+#[test]
+fn an_open_pull_request_with_questions_standing_is_worded_as_waiting_on_the_answer() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    state.open_questions = 2;
+    for stage in [WatchStage::ChecksPending, WatchStage::AwaitingMerge] {
+        state.watch = Some(stage);
+        assert_eq!(state.watch_words().as_deref(), Some("waiting on your answer in 2 review threads"));
+    }
+    state.open_questions = 1;
+    assert_eq!(state.watch_words().as_deref(), Some("waiting on your answer in 1 review thread"));
+    // A round under way and a merge building keep their own words.
+    state.watch = Some(WatchStage::MergeBuilding);
+    assert_eq!(state.watch_words().as_deref(), Some("merge commit building"));
+    state.open_questions = 0;
+    state.watch = Some(WatchStage::AwaitingMerge);
+    assert_eq!(state.watch_words().as_deref(), Some("waiting for the merge"));
+}
+
+#[test]
 fn a_fix_round_is_worded_with_its_cause_and_number_past_a_lowered_limit_too() {
     let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
     assert_eq!(state.watch_words(), None);
     state.watch = Some(WatchStage::Fixing);
-    let fix =
-        |cause| WatchFix { head: "h".into(), cause, quality_round_before: 0, ended: None, unknown: Object::new() };
+    let fix = |cause| WatchFix {
+        head: "h".into(),
+        cause,
+        quality_round_before: 0,
+        ended: None,
+        pushed: None,
+        replies: BTreeMap::new(),
+        asked: BTreeMap::new(),
+        reply_failures: 0,
+        questions: BTreeSet::new(),
+        unknown: Object::new(),
+    };
     state.watch_fixes = vec![fix(FixCause::Conflict(vec![])), fix(FixCause::Checks(vec!["build".into()]))];
     state.max_watch_fixes = 3;
     assert_eq!(state.watch_words().as_deref(), Some("fixing failing check build (round 2 of 3)"));
@@ -762,4 +876,31 @@ fn a_turn_with_no_known_start_ends_with_no_length() {
     turn.end(START, Some("s1"), None).unwrap();
 
     assert_eq!((turn.seconds, turn.session.as_deref()), (None, Some("s1")));
+}
+
+#[test]
+fn the_issue_is_saved_only_when_set_and_keeps_what_it_does_not_know() {
+    let mut state = RunState::new("r", "t", "/proj");
+    let text = state.to_text();
+    assert!(!text.contains("issue"), "{text}");
+    // A state saved without it, as every one before it was, reads it as None.
+    assert_eq!(RunState::from_text(&text).unwrap().issue, None);
+
+    state.issue = Some(SourceIssue {
+        number: 7,
+        url: "https://github.com/o/r/issues/7".into(),
+        default_branch: "main".into(),
+        unknown: Object::new(),
+    });
+    let text = state.to_text();
+    assert!(
+        text.contains(r#""issue":{"number":7,"url":"https://github.com/o/r/issues/7","default_branch":"main"},"#),
+        "{text}"
+    );
+    assert_eq!(RunState::from_text(&text).unwrap(), state);
+    let later = text.replace(r#""default_branch":"main"}"#, r#""default_branch":"main","later":1}"#);
+    let read = RunState::from_text(&later).unwrap();
+    assert_eq!(read.issue.as_ref().unwrap().unknown.get("later"), Some(&Value::from(1)));
+    assert!(read.unknown.is_empty());
+    assert_eq!(read.to_text(), later);
 }
