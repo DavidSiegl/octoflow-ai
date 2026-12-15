@@ -413,7 +413,10 @@
      "--timeout",
      "60000",
      "--",
-     "--full-auto"
+     "--sandbox",
+     "workspace-write",
+     "--ask-for-approval",
+     "on-request"
     ]
    },
    {
@@ -887,7 +890,10 @@
      "--timeout",
      "60000",
      "--",
-     "--full-auto"
+     "--sandbox",
+     "workspace-write",
+     "--ask-for-approval",
+     "on-request"
     ]
    },
    {
@@ -1413,7 +1419,10 @@
      "--timeout",
      "60000",
      "--",
-     "--full-auto",
+     "--sandbox",
+     "workspace-write",
+     "--ask-for-approval",
+     "on-request",
      "--model",
      "opus"
     ]

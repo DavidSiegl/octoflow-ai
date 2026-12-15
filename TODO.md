@@ -40,15 +40,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   none, so `quality rounds` stays 0; a `--worktree` or `--machine` run, which the runner refuses; and an interview, which `--spec` skips.
   Decided 2026-10-28.
 
-- **codex's acceptEdits passes a flag codex no longer takes, and nothing checks a harness's flags before a run.**
-  `--permission-mode acceptEdits` gives codex `--full-auto` (`engine/src/harness.rs`, the codex definition;
-  `engine/src/cli/args.rs`'s `--permission-mode` help; README.md's harness table), which codex-cli 0.160.1 refuses:
-  `codex --full-auto --version` prints "error: unexpected argument '--full-auto' found", so such a run cannot start
-  codex. Its replacements are `--sandbox workspace-write` and `--approve-for-me`
-  (https://learn.chatgpt.com/docs/non-interactive-mode, read 2026-12-13); which matches acceptEdits is to choose by
-  their docs. What would close it: the new flag, and `doctor` starting each harness a run uses with the flags it would
-  pass plus `--version`, reporting one the harness refuses, so the next upstream rename shows before a run's first
-  turn. Change file `patch`. From the project review of 2026-12-13 (P1, chosen).
 - **No notice reaches anyone away from herdr or the desktop.** The engine tells of a role needing you, blocked or
   waiting, a run's end and a conflict only through herdr or the fixed desktop command (`DesktopNotify`,
   `engine/src/workflow/system.rs`; docs/design.md, When the orchestrator needs you), and a blocked report waits with

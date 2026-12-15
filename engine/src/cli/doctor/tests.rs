@@ -206,8 +206,14 @@ impl FakeTools {
             }
             return Err(ProcessError::Start(std::io::ErrorKind::NotFound.into()));
         }
-        let answer = t.answers.get(&argv).cloned().unwrap_or_else(|| panic!("FakeTools got an unscripted {argv:?}"));
-        played(&answer)
+        if let Some(answer) = t.answers.get(&argv) {
+            return played(answer);
+        }
+        // A harness takes any flags it is given before --version unless a test says otherwise.
+        if HARNESS_NAMES.contains(&argv[0].as_str()) && argv.last().map(String::as_str) == Some("--version") {
+            return ran(0, &format!("{} 1.0.0\n", argv[0]), "");
+        }
+        panic!("FakeTools got an unscripted {argv:?}")
     }
 
     /// A Host on this machine whose commands these tools play, in an environment of its own with set added.
@@ -471,6 +477,61 @@ fn integrations_not_installed() {
         "{out}"
     );
     assert!(out.contains("warn    codex integration: not installed;"), "{out}");
+}
+
+#[test]
+fn each_harness_cli_is_started_with_every_flag_set_a_run_passes_it_and_passes_when_it_takes_them() {
+    let tools = FakeTools::new();
+    let checks = setup(&tools, None, None);
+    assert!(checks["codex CLI"].ok && checks["claude CLI"].ok, "{checks:?}");
+    assert_eq!(checks["codex CLI"].detail, "/usr/bin/codex");
+    for h in &HARNESSES {
+        for flags in h.launch_flag_sets("octoflow-doctor") {
+            let argv = [h.kind].into_iter().chain(flags.iter().map(String::as_str)).chain(["--version"]);
+            let argv = argv.collect::<Vec<_>>().join(" ");
+            assert!(tools.ran(None, &argv), "{argv}");
+        }
+    }
+    assert!(tools
+        .ran(None, "codex resume octoflow-doctor --sandbox workspace-write --ask-for-approval on-request --version"));
+    assert!(tools.ran(None, "claude --permission-mode plan --resume octoflow-doctor --version"));
+}
+
+#[test]
+fn a_harness_cli_that_refuses_a_flag_set_a_run_passes_it_fails_its_check_naming_the_command_and_its_error() {
+    let tools = FakeTools::new();
+    let refused = "error: unexpected argument '--ask-for-approval' found\n\nUsage: codex [OPTIONS] [PROMPT]\n";
+    tools.answer("codex --sandbox workspace-write --ask-for-approval on-request --version", failing(refused, 2));
+    tools.answer("claude --permission-mode plan --version", Answer::Ran(1, "unknown mode plan\n".into(), "".into()));
+    let order = names(&tools, None);
+    let checks = setup(&tools, None, None);
+    let fix = "update the codex CLI where the agents run, or octoflow if codex is already current";
+    let detail = "codex refuses the flags a run passes it: `codex --sandbox workspace-write --ask-for-approval \
+                  on-request --version` exits 2: error: unexpected argument '--ask-for-approval' found; needed only \
+                  for a role that runs in codex";
+    assert_eq!(checks["codex CLI"], check_of("codex CLI", Level::Optional, false, detail, fix));
+    // The first flag set refused ends the check: codex's resumed form of it is not tried.
+    assert!(!tools
+        .ran(None, "codex resume octoflow-doctor --sandbox workspace-write --ask-for-approval on-request --version"));
+    // A refusal by the default harness, with only stdout to go by, is missing, not a warning.
+    let claude = &checks["claude CLI"];
+    assert_eq!((claude.level, claude.ok), (Level::Required, false));
+    assert!(
+        claude.detail.ends_with("`claude --permission-mode plan --version` exits 1: unknown mode plan"),
+        "{claude:?}"
+    );
+    let (out, status) = reported(&checks, &order);
+    assert_eq!(status, EXIT_ERROR);
+    assert!(out.contains(&format!("warn    codex CLI: {detail}\n        fix: {fix}\n")), "{out}");
+}
+
+#[test]
+fn a_harness_cli_not_on_path_is_not_started() {
+    let tools = FakeTools::new();
+    tools.remove("codex");
+    let checks = setup(&tools, None, None);
+    assert_eq!(checks["codex CLI"].detail, "codex is not on PATH; needed only for a role that runs in codex");
+    assert!(!tools.tools().calls.iter().any(|(_, argv)| argv[0] == "codex"));
 }
 
 #[test]
@@ -1009,6 +1070,8 @@ fn on_a_machine() {
         assert!(remote.contains(&words(argv)), "{argv}");
     }
     assert!(remote.contains(&lookup("codex")));
+    // The harnesses are started with a run's flags where the agents run, too.
+    assert!(remote.contains(&words("codex --sandbox read-only --version")));
 }
 
 #[test]

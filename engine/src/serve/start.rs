@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::constants::{DEFAULT_HARNESS, HARNESS_NAMES};
 use crate::env::ConfigDir;
 use crate::error::OrchestratorError;
-use crate::harness::harness;
+use crate::harness::{harness, PERMISSION_MODES};
 use crate::interrupt::Interrupt;
 use crate::pipeline::Pipeline;
 use crate::prompts::Prompts;
@@ -99,11 +99,6 @@ const FIELDS: [&str; 10] = [
     "worktree",
     "watch_pr",
 ];
-
-/// The permission modes a run started from serve may ask for, by Claude Code's names as `run --permission-mode`
-/// takes them, in the order the app offers them. `run` itself takes any name; serve takes only these four, the ones
-/// harness.rs maps to each harness's own flags (harness::Permissions).
-pub const PERMISSION_MODES: [&str; 4] = ["default", "acceptEdits", "plan", "bypassPermissions"];
 
 impl RunRequest {
     /// The run body asks for: a JSON object with "task", a string that is not empty, and any of "workflow", "agent" and

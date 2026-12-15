@@ -630,8 +630,8 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
         .about("Check what a run needs, and say what to run for each that is missing")
         .long_about(format!(
             "Check what a run needs where the agents run, on this machine or with --machine on that one: herdr {} or \
-             later and a way to reach it, each harness's CLI and herdr integration, git {} or later, gh logged in, \
-             gitleaks, and with --cwd a git checkout with an {REMOTE}, then what --quality-gate local needs and \
+             later and a way to reach it, each harness's CLI, taking every flag a run may pass it, and herdr \
+             integration, git {} or later, gh logged in, gitleaks, and with --cwd a git checkout with an {REMOTE}, then what --quality-gate local needs and \
              which gate release judges the project. Prints a \
              line each, ok, missing, or warn for one only some runs need, with a fix under each that is not ok. \
              Installs nothing and writes nothing into the project, unless --setup-gate asks it to write the local \
@@ -726,7 +726,7 @@ fn settings_args() -> Vec<Arg> {
             "Permission mode for every role, by Claude Code's names, e.g. auto or acceptEdits. claude takes any as \
              it is. agy gets nothing for default, --mode accept-edits for acceptEdits, \
              --dangerously-skip-permissions for bypassPermissions and --mode plan for plan; codex nothing for \
-             default, --full-auto for acceptEdits, --dangerously-bypass-approvals-and-sandbox for bypassPermissions \
+             default, --sandbox workspace-write --ask-for-approval on-request for acceptEdits, --dangerously-bypass-approvals-and-sandbox for bypassPermissions \
              and --sandbox read-only for plan. Any other mode, and every mode for opencode and pi, is not passed, \
              and the log says so",
         ),

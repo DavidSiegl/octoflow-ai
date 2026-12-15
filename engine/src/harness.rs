@@ -205,6 +205,11 @@ pub enum LogFormat {
     Pi,
 }
 
+/// The permission modes, by Claude Code's names as `run --permission-mode` takes them, that each harness's row maps to
+/// its own flags (Permissions), in the order the app offers them. `run` takes any name, passing claude any as it is; a
+/// run started from serve takes only these.
+pub const PERMISSION_MODES: [&str; 4] = ["default", "acceptEdits", "plan", "bypassPermissions"];
+
 /// Every harness a role can run in, in HARNESS_NAMES' order.
 pub const HARNESSES: [Harness; 5] = [
     Harness {
@@ -261,10 +266,11 @@ pub const HARNESSES: [Harness; 5] = [
     Harness {
         kind: "codex",
         integration: "codex",
-        // Codex asks before acting by default, so its default needs no flag.
+        // Codex asks before acting by default, so its default needs no flag. acceptEdits is what the old full-auto
+        // flag stood for until codex-cli 0.160.1, which refuses that flag; `codex` and `codex resume` both take these.
         permissions: Permissions::Equivalents(&[
             ("default", &[]),
-            ("acceptEdits", &["--full-auto"]),
+            ("acceptEdits", &["--sandbox", "workspace-write", "--ask-for-approval", "on-request"]),
             ("bypassPermissions", &["--dangerously-bypass-approvals-and-sandbox"]),
             ("plan", &["--sandbox", "read-only"]),
         ]),
@@ -410,6 +416,23 @@ impl Harness {
             }
         }
         Launch { args, env }
+    }
+
+    /// Each distinct argument list launch gives a run's agent of this harness under no permission mode and under each
+    /// of PERMISSION_MODES, fresh and resumed into session, with no model and no directory granted, whose values are
+    /// a run's own: the flags `doctor` checks the harness's CLI takes. In that order, each once.
+    pub fn launch_flag_sets(&self, session: &str) -> Vec<Vec<String>> {
+        let modes = std::iter::once(None).chain(PERMISSION_MODES.map(Some));
+        let mut sets: Vec<Vec<String>> = Vec::new();
+        for mode in modes {
+            for session in [None, Some(session)] {
+                let args = self.launch(mode, None, session, None).args;
+                if !sets.contains(&args) {
+                    sets.push(args);
+                }
+            }
+        }
+        sets
     }
 
     /// The log's sentence for an agent of this harness started without mode, a permission mode it has no equivalent of.

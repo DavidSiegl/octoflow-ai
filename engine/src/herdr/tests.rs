@@ -820,7 +820,7 @@ fn fakeherdr_plays_each_role_s_scripted_turns() {
     // A role blocked at its start, an agent that drops its prompt, and one resumed into a session it lost.
     herdr.state().blocked_at_start.insert("build".to_string());
     herdr.state().dropped.insert("build".to_string(), 1);
-    let resume = argv(&["resume", "s-1", "--full-auto"]);
+    let resume = argv(&["resume", "s-1", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"]);
     assert_eq!(herdr.start_agent("build-a1b2c3", &pane, "codex", &resume), Ok(false));
     assert_eq!(herdr.agent("build-a1b2c3").unwrap().unwrap().session.as_deref(), Some("s-1"));
     herdr.prompt("build-a1b2c3", "first").unwrap();
@@ -886,8 +886,8 @@ fn fakeherdr_plays_each_role_s_scripted_turns() {
 fn a_resumed_session_is_read_in_each_harness_s_syntax() {
     for (kind, args, session) in [
         ("claude", vec!["--permission-mode", "plan", "--resume", "s"], Some("s")),
-        ("codex", vec!["resume", "s", "--full-auto"], Some("s")),
-        ("codex", vec!["--full-auto", "resume", "s"], None),
+        ("codex", vec!["resume", "s", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"], Some("s")),
+        ("codex", vec!["--sandbox", "workspace-write", "resume", "s"], None),
         ("agy", vec!["--conversation", "s"], Some("s")),
         ("opencode", vec!["--session", "s"], Some("s")),
         ("pi", vec!["--model", "m"], None),

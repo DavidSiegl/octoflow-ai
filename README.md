@@ -76,7 +76,9 @@ later runs.
 - The orchestrator itself is a single [binary](#install), with nothing else to install. Building it from a checkout
   needs Rust, at the version `rust-toolchain.toml` pins. [Running the gate by hand](docs/quality-gate.md#the-gate) needs
   [uv](https://github.com/astral-sh/uv).
-- The CLI of each harness a run uses, on `PATH` where the agents run: `claude` by default.
+- The CLI of each harness a run uses, on `PATH` where the agents run: `claude` by default. `doctor` starts each one
+  it finds with every set of permission and resume flags a run may pass it, plus `--version`, and reports one the
+  harness refuses, as after an upstream rename of a flag.
 - Each harness able to start in the project directory without asking first. Claude Code asks once per folder
   whether to trust it: open `claude` there once, or answer in the pane when the run says the role "needs your answer
   before it starts". A `--worktree` run starts its agents in `.octoflow-ai/worktrees/<key>`, which a harness may ask
@@ -398,7 +400,7 @@ takes `export NAME='value'`, which `doctor` checks ([Requirements](#requirements
 | `--permission-mode` | claude | agy | codex | pi, opencode |
 |---|---|---|---|---|
 | `default` | `--permission-mode default` | (nothing) | (nothing) | dropped |
-| `acceptEdits` | `--permission-mode acceptEdits` | `--mode accept-edits` | `--full-auto` | dropped |
+| `acceptEdits` | `--permission-mode acceptEdits` | `--mode accept-edits` | `--sandbox workspace-write --ask-for-approval on-request` | dropped |
 | `bypassPermissions` | `--permission-mode bypassPermissions` | `--dangerously-skip-permissions` | `--dangerously-bypass-approvals-and-sandbox` | dropped |
 | `plan` | `--permission-mode plan` | `--mode plan` | `--sandbox read-only` | dropped |
 | `auto`, `dontAsk`, any other | passed through | dropped | dropped | dropped |
