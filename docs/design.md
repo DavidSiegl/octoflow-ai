@@ -883,6 +883,20 @@ The desktop app in `ui/` ([architecture](architecture.md#the-desktop-app-ui)) is
 runs drive their agents over ACP, as children of their own orchestrator, so it needs no herdr; herdr is the CLI's.
 Runs it started in herdr before 0.94.0 stay herdr runs, which it lists and shows and the CLI resumes.
 
+The app updates itself through Tauri's updater, from the `latest.json` of GitHub's latest release, whose downloads
+must carry a signature by the key whose public half is in `ui/src-tauri/tauri.conf.json`. The page checks through the
+shell's `check_update` when it starts and then at most once a day, keeping the time of the last check and what it found
+in its local storage, so a restart neither checks again within the day nor loses the offer; a dev build, whose version
+is the tree's `0.0.0`, never checks, and a failed check shows nothing, so the app stays quiet offline. A release counts
+as newer by the engine's version, the one a release build stamps (`ci/stamp-version.sh`), not the app's own package
+version, which is the same in every build. A newer one shows a banner with **Update and restart** and Dismiss, which
+hides it until a still newer release. The click goes the way closing the window goes: `CloseGuard`'s leave asks about
+unsaved work and the runs running, with the same choices and the saved one, and only once the window could close does
+the shell's `install_update` download, verify, install and restart; Stay open or Escape cancels. Keep running lets the
+install go ahead, since the runs are detached from the app's process (`spawn_detached`) and outlive its restart as they
+outlive the window's close. A failed download or install leaves the app as it was, and the banner says why. The page
+calls the shell's two commands rather than the plugin's, none of which the capability grants.
+
 ## Builds and releases
 
 Jenkins does the building and releasing: the tests, the Linux binary (on every pull request and every `main` build

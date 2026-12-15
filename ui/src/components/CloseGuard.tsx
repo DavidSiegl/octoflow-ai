@@ -1,5 +1,5 @@
 import type { UserAttentionType } from "@tauri-apps/api/window";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 import { type Api, type Project, type StoppedRun, withDeadline } from "../api";
 import type { UnsavedWork } from "../unsaved";
 import { Dialog } from "./Dialog";
@@ -20,6 +20,19 @@ export interface AppWindow {
    * Linux the window's focus does not stop it. */
   requestUserAttention(kind: UserAttentionType | null): Promise<void>;
 }
+
+/** What the app may ask of the close guard besides guarding the window's close (CloseGuard's ref). */
+export interface CloseGuardHandle {
+  /** Ask what a close of the window asks, in dialogs titled title, and resolve to true once the app may go as a closed
+   * window would: with nothing to ask, once unsaved work is dropped and the runs running are kept (Keep running, or a
+   * saved "keep") or stopped (Stop all, or a saved "stop"), or on Close anyway; or to false on Stay open or Escape. It
+   * never closes the window: the caller does what the app goes for, such as installing an update and restarting. Asked
+   * while a close or another leave is under way, resolves to false at once. */
+  leave(title: string): Promise<boolean>;
+}
+
+/** The title of the close dialogs when the window's own close asks. */
+const CLOSE_TITLE = "Close the app?";
 
 /** How long, in milliseconds, a close waits to learn whether the open projects' runs are running before it closes
  * anyway, as it does when the server cannot be asked, how long the close dialog waits for its choice to be saved
@@ -62,19 +75,29 @@ type Closing = (
  * could not be, beside those runs, which it does too when the window has not closed within CLOSE_CHECK_WAIT. Asked to
  * close again while it checks, asks or stops, it carries on with that. A
  * run keeps running whether or not the app does. When the window will not let it hear the close, the window closes
- * without asking, and it renders, in its place in the window, a notice saying so for as long as it is mounted. */
+ * without asking, and it renders, in its place in the window, a notice saying so for as long as it is mounted.
+ *
+ * ref gets its CloseGuardHandle, whose leave asks the same for another way out of the app, such as restarting it on an
+ * update (UpdateBanner), and leaves the window to the caller where a close would destroy it. */
 export function CloseGuard({
   api,
   projects,
   appWindow,
   unsaved,
+  ref,
 }: {
   api: Api;
   projects: Project[];
   appWindow: AppWindow;
   unsaved: UnsavedWork;
+  ref?: Ref<CloseGuardHandle>;
 }) {
   const [closing, setClosing] = useState<Closing | null>(null);
+  // The title of the dialogs of the close or leave under way: CLOSE_TITLE for the window's own close, leave's for one.
+  const [title, setTitle] = useState(CLOSE_TITLE);
+  // Settles the promise of the leave under way, true when the app may go and false when it stays; null while none is,
+  // as when the close under way is the window's own. Cleared as it settles.
+  const leaving = useRef<((left: boolean) => void) | null>(null);
   // Why the window's close could not be listened to, null while it can be or before that is known: with a why, the
   // window closes unguarded, and no close step is ever entered.
   const [unguarded, setUnguarded] = useState<string | null>(null);
@@ -134,15 +157,23 @@ export function CloseGuard({
     }
   }, []);
 
-  // Destroys the window, once while a close step is on screen however often it is called before the destroy fails;
-  // every caller has one on screen. A destroy not answered within CLOSE_CHECK_WAIT counts as failed, so a hung one
-  // cannot leave the dialog inert; should it answer later, the window still closes, as a destroy cannot be called off.
-  // A stop under way when the window could not close goes on, to be acted on as it ends, and the window says why
-  // beside it: the step keeps its running list, the one the stop effect started on, so it is not stopped again. The
-  // why goes beside the runs a stop that ended left running too. As this destroy starts, the stopping step drops the
-  // why of an earlier one, as its "Stopping" line still says what goes on; the failed step keeps it, so the dialog
-  // never stands empty, until this destroy's own failure replaces it.
+  // For a leave, ends it, letting the app go. Otherwise destroys the window, once while a close step is on screen
+  // however often it is called before the destroy fails; every caller has one on screen. A destroy not answered
+  // within CLOSE_CHECK_WAIT counts as failed, so a hung one cannot leave the dialog inert; should it answer later,
+  // the window still closes, as a destroy cannot be called off. A stop under way when the window could not close
+  // goes on, to be acted on as it ends, and the window says why beside it: the step keeps its running list, the one
+  // the stop effect started on, so it is not stopped again. The why goes beside the runs a stop that ended left
+  // running too. As this destroy starts, the stopping step drops the why of an earlier one, as its "Stopping" line
+  // still says what goes on; the failed step keeps it, so the dialog never stands empty, until this destroy's own
+  // failure replaces it.
   const close = useCallback(() => {
+    const leave = leaving.current;
+    if (leave) {
+      leaving.current = null;
+      moveTo(null);
+      leave(true);
+      return;
+    }
     const shownStep = closingNow.current;
     if (shownStep?.destroying) {
       return;
@@ -174,10 +205,33 @@ export function CloseGuard({
     return runsQuestion();
   }, [moveTo, runsQuestion]);
 
-  // Unsaved work is asked about at once, as no server is needed for it; the runs only once it is dropped.
-  const discard = useCallback(() => {
+  // Unsaved work is asked about at once, as no server is needed for it; the runs only once it is dropped, or when there
+  // was none: asks about them, or closes with none to ask about.
+  const checkRuns = useCallback(() => {
     void check().then((question) => (question ? moveTo(question) : close()));
   }, [check, moveTo, close]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      leave: (leaveTitle) => {
+        if (closingNow.current) {
+          return Promise.resolve(false);
+        }
+        return new Promise<boolean>((settle) => {
+          leaving.current = settle;
+          setTitle(leaveTitle);
+          const held = props.current.unsaved.list();
+          if (held.length > 0) {
+            moveTo({ step: "unsaved", unsaved: held });
+          } else {
+            checkRuns();
+          }
+        });
+      },
+    }),
+    [checkRuns, moveTo],
+  );
 
   useEffect(() => {
     let mounted = true;
@@ -186,6 +240,7 @@ export function CloseGuard({
         event.preventDefault();
         return;
       }
+      setTitle(CLOSE_TITLE);
       const held = props.current.unsaved.list();
       if (held.length > 0) {
         event.preventDefault();
@@ -254,8 +309,14 @@ export function CloseGuard({
     };
   }, [stopping, api, close, moveTo]);
 
-  const stay = useCallback(() => moveTo(null), [moveTo]);
-  if (unguarded !== null) {
+  const stay = useCallback(() => {
+    const leave = leaving.current;
+    leaving.current = null;
+    moveTo(null);
+    leave?.(false);
+  }, [moveTo]);
+  // A leave's dialogs show even with the close unguarded, as a leave needs no close to be heard.
+  if (unguarded !== null && !closing) {
     return (
       <p className="problem" role="alert">
         Closing the window is not guarded: it closes without asking about unsaved work or runs still running, as the
@@ -275,11 +336,11 @@ export function CloseGuard({
         : null;
   const shown = listed ? only(listed)?.project : only(projects);
   if (closing.step === "unsaved") {
-    return <UnsavedDialog unsaved={closing.unsaved} onStay={stay} onDiscard={discard} />;
+    return <UnsavedDialog title={title} unsaved={closing.unsaved} onStay={stay} onDiscard={checkRuns} />;
   }
   if (closing.step === "checking") {
     return (
-      <Dialog title="Close the app?" project={shown} className="close-app">
+      <Dialog title={title} project={shown} className="close-app">
         <p className="loading">Looking for runs still running…</p>
       </Dialog>
     );
@@ -287,6 +348,7 @@ export function CloseGuard({
   if (closing.step === "ask") {
     return (
       <AskDialog
+        title={title}
         api={api}
         project={shown}
         running={closing.running}
@@ -367,10 +429,20 @@ function CloseWhenLate({ onClose, destroying }: { onClose: () => void; destroyin
   );
 }
 
-/** What closing the window would drop, with "Stay open" (focused, and Escape) or "Discard and close". */
-function UnsavedDialog({ unsaved, onStay, onDiscard }: { unsaved: string[]; onStay: () => void; onDiscard: () => void }) {
+/** What closing the window would drop, under title, with "Stay open" (focused, and Escape) or "Discard and close". */
+function UnsavedDialog({
+  title,
+  unsaved,
+  onStay,
+  onDiscard,
+}: {
+  title: string;
+  unsaved: string[];
+  onStay: () => void;
+  onDiscard: () => void;
+}) {
   return (
-    <Dialog title="Close the app?" className="close-app" onEscape={onStay}>
+    <Dialog title={title} className="close-app" onEscape={onStay}>
       <p>Closing the app drops what is not saved:</p>
       <ul>
         {unsaved.map((what, i) => (
@@ -390,11 +462,12 @@ function UnsavedDialog({ unsaved, onStay, onDiscard }: { unsaved: string[]; onSt
   );
 }
 
-/** "Keep running" (focused), "Stop all" or "Stay open" (and Escape), with "Don't ask again", which saves the choice
+/** Under title, "Keep running" (focused), "Stop all" or "Stay open" (and Escape), with "Don't ask again", which saves the choice
  * made of the first two; Stay open saves nothing. A choice that cannot be saved, or whose save is not answered within
  * CLOSE_CHECK_WAIT, still goes ahead: the next close asks again. Once Keep running or Stop all is clicked, nothing in
  * the dialog can be until it acts, so that one choice is saved and acted on. */
 function AskDialog({
+  title,
   api,
   project,
   running,
@@ -402,6 +475,7 @@ function AskDialog({
   onKeep,
   onStop,
 }: {
+  title: string;
   api: Api;
   project: Project | undefined;
   running: Listed[];
@@ -422,7 +496,7 @@ function AskDialog({
   };
   return (
     <Dialog
-      title="Close the app?"
+      title={title}
       project={project}
       className="close-app"
       onEscape={chosen ? undefined : onStay}

@@ -1,0 +1,253 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import { CONNECTION, FakeEventSource, FakeWindow, stubServer, type FakeStop } from "../test/fakes";
+import { DEV_VERSION, RESTART_TITLE, UPDATE_CHECK_EVERY, UpdateBanner, type Offer } from "./UpdateBanner";
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
+const RUN = "20261024-140000-c0ffee";
+
+/** The newer release the faked check_update offers, above CONNECTION's version. */
+const OFFER: Offer = { version: "0.76.0", notes: "Runs resume faster." };
+
+/** Fakes the shell's commands: check_update answers with each of offers in turn, the last one again once they run out,
+ * and install_update with install, which a test replaces to fail. */
+function fakeShell(offers: (Offer | null)[], install: () => Promise<void> = () => new Promise(() => {})) {
+  let checks = 0;
+  invoke.mockReset().mockImplementation((command: string) => {
+    if (command === "check_update") {
+      return Promise.resolve(offers[Math.min(checks++, offers.length - 1)] ?? null);
+    }
+    if (command === "install_update") {
+      return install();
+    }
+    return Promise.resolve(undefined);
+  });
+}
+
+/** How many times the page asked the shell for command. */
+function calls(command: string): number {
+  return invoke.mock.calls.filter(([called]) => called === command).length;
+}
+
+/** Advance the fake clock by ms, settling what the app does meanwhile. */
+async function pass(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+/** The banner alone, for version, on a clock the test advances, its leave answering with left. */
+async function showBanner(version: string, left = true) {
+  const leave = vi.fn(() => Promise.resolve(left));
+  const shown = render(<UpdateBanner version={version} leave={leave} />);
+  await pass(0);
+  return { ...shown, leave };
+}
+
+/** The app at CONNECTION's version in win, on a server whose /stop and /close-choice answer as stop says, with the
+ * banner up. */
+async function openApp(stop: FakeStop, win = new FakeWindow()) {
+  stubServer({}, {}, {}, {}, {}, {}, {}, {}, stop);
+  render(<App connect={() => Promise.resolve(CONNECTION)} appWindow={win} />);
+  await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+  await screen.findByText(`Octoflow v${OFFER.version} is available.`);
+  return win;
+}
+
+/** Click Update and restart, settling what follows. */
+async function clickUpdate() {
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Update and restart" })));
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("checking for an update", () => {
+  it("never checks in a dev build", async () => {
+    vi.useFakeTimers();
+    fakeShell([OFFER]);
+    const { container } = await showBanner(DEV_VERSION);
+    await pass(2 * UPDATE_CHECK_EVERY);
+    expect(calls("check_update")).toBe(0);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("checks on start, not again within a day even across a restart, and again once a day has passed", async () => {
+    vi.useFakeTimers();
+    fakeShell([null]);
+    const first = await showBanner(CONNECTION.version);
+    expect(calls("check_update")).toBe(1);
+    first.unmount();
+    await pass(UPDATE_CHECK_EVERY / 2);
+    await showBanner(CONNECTION.version);
+    expect(calls("check_update")).toBe(1);
+    await pass(UPDATE_CHECK_EVERY / 2);
+    expect(calls("check_update")).toBe(2);
+    await pass(UPDATE_CHECK_EVERY);
+    expect(calls("check_update")).toBe(3);
+  });
+
+  it("shows nothing when a check fails", async () => {
+    vi.useFakeTimers();
+    invoke.mockReset().mockRejectedValue("cannot check for an update: offline");
+    const { container } = await showBanner(CONNECTION.version);
+    expect(calls("check_update")).toBe(1);
+    expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe("the update banner", () => {
+  it("shows a newer version, still after a restart, and once dismissed only for a still newer one", async () => {
+    vi.useFakeTimers();
+    const newer = { version: "0.77.0", notes: null };
+    fakeShell([OFFER, OFFER, newer]);
+    const first = await showBanner(CONNECTION.version);
+    const banner = screen.getByRole("status");
+    expect(banner).toHaveTextContent(`Octoflow v${OFFER.version} is available.`);
+    expect(within(banner).getByText("Runs resume faster.")).toBeInTheDocument();
+    first.unmount();
+    await showBanner(CONNECTION.version);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    // The next day's check offers the same version: still dismissed.
+    await pass(UPDATE_CHECK_EVERY);
+    expect(calls("check_update")).toBe(2);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    await pass(UPDATE_CHECK_EVERY);
+    expect(screen.getByRole("status")).toHaveTextContent("Octoflow v0.77.0 is available.");
+  });
+
+  it("offers nothing that is not above the app's own version", async () => {
+    vi.useFakeTimers();
+    fakeShell([{ version: CONNECTION.version, notes: null }]);
+    const { container } = await showBanner(CONNECTION.version);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("installs only once the close guard lets the app go, and not when it does not", async () => {
+    vi.useFakeTimers();
+    fakeShell([OFFER]);
+    const stays = await showBanner(CONNECTION.version, false);
+    await clickUpdate();
+    expect(stays.leave).toHaveBeenCalledTimes(1);
+    expect(calls("install_update")).toBe(0);
+    expect(screen.getByRole("button", { name: "Update and restart" })).toBeEnabled();
+    stays.unmount();
+    const goes = await showBanner(CONNECTION.version, true);
+    await clickUpdate();
+    expect(goes.leave).toHaveBeenCalledTimes(1);
+    expect(calls("install_update")).toBe(1);
+    expect(screen.getByRole("status")).toHaveTextContent(`Installing Octoflow v${OFFER.version}…`);
+    expect(screen.getByRole("button", { name: "Update and restart" })).toBeDisabled();
+  });
+
+  it("says why the install failed, and offers the update again", async () => {
+    vi.useFakeTimers();
+    fakeShell([OFFER], () => Promise.reject("cannot install v0.76.0: the signature does not match"));
+    await showBanner(CONNECTION.version);
+    await clickUpdate();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The update failed, and Octoflow stays on v0.75.0: cannot install v0.76.0: the signature does not match",
+    );
+    expect(screen.getByRole("button", { name: "Update and restart" })).toBeEnabled();
+  });
+});
+
+describe("updating with runs running", () => {
+  it("asks the close guard's question about the runs running when Update and restart is clicked", async () => {
+    fakeShell([OFFER]);
+    await openApp({ running: [{ run: RUN, error: null }] });
+    await clickUpdate();
+    const dialog = await screen.findByRole("dialog", { name: RESTART_TITLE });
+    expect(dialog).toHaveTextContent(`1 run is running: ${RUN}.`);
+    expect(calls("install_update")).toBe(0);
+  });
+
+  it("cancels the install on Stay open and on Escape, the runs left running", async () => {
+    fakeShell([OFFER]);
+    const stop: FakeStop = { running: [{ run: RUN, error: null }] };
+    const win = await openApp(stop);
+    await clickUpdate();
+    fireEvent.click(within(await screen.findByRole("dialog", { name: RESTART_TITLE })).getByRole("button", { name: "Stay open" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: RESTART_TITLE })).not.toBeInTheDocument());
+    await clickUpdate();
+    await screen.findByRole("dialog", { name: RESTART_TITLE });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: RESTART_TITLE })).not.toBeInTheDocument());
+    expect(calls("install_update")).toBe(0);
+    expect(stop.stops).toBeUndefined();
+    expect(win.destroyed).toBe(false);
+    expect(screen.getByRole("button", { name: "Update and restart" })).toBeEnabled();
+  });
+
+  it("installs on Keep running, the runs left running and the window not closed by the page", async () => {
+    fakeShell([OFFER]);
+    const stop: FakeStop = { running: [{ run: RUN, error: null }] };
+    const win = await openApp(stop);
+    await clickUpdate();
+    const dialog = await screen.findByRole("dialog", { name: RESTART_TITLE });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep running" }));
+    await waitFor(() => expect(calls("install_update")).toBe(1));
+    expect(screen.queryByRole("dialog", { name: RESTART_TITLE })).not.toBeInTheDocument();
+    expect(stop.stops).toBeUndefined();
+    expect(win.destroyed).toBe(false);
+  });
+
+  it("installs at once with a saved choice to keep the runs running, asking nothing", async () => {
+    fakeShell([OFFER]);
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], choice: "keep" };
+    await openApp(stop);
+    await clickUpdate();
+    await waitFor(() => expect(calls("install_update")).toBe(1));
+    expect(screen.queryByRole("dialog", { name: RESTART_TITLE })).not.toBeInTheDocument();
+    expect(stop.stops).toBeUndefined();
+  });
+
+  it("installs once Stop all has stopped the runs", async () => {
+    fakeShell([OFFER]);
+    const stop: FakeStop = { running: [{ run: RUN, error: null }], stopped: [{ run: RUN, error: null }] };
+    await openApp(stop);
+    await clickUpdate();
+    const dialog = await screen.findByRole("dialog", { name: RESTART_TITLE });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop all" }));
+    await waitFor(() => expect(calls("install_update")).toBe(1));
+    expect(stop.stops).toBe(1);
+  });
+
+  it("installs at once with no run running", async () => {
+    fakeShell([OFFER]);
+    await openApp({});
+    await clickUpdate();
+    await waitFor(() => expect(calls("install_update")).toBe(1));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("still guards the window's own close after an update was cancelled", async () => {
+    fakeShell([OFFER]);
+    const win = await openApp({ running: [{ run: RUN, error: null }] });
+    await clickUpdate();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: RESTART_TITLE })).not.toBeInTheDocument());
+    await act(() => win.requestClose());
+    const dialog = screen.getByRole("dialog", { name: "Close the app?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep running" }));
+    await waitFor(() => expect(win.destroyed).toBe(true));
+    expect(calls("install_update")).toBe(0);
+  });
+
+  it("asks about the runs even when the window's own close cannot be listened to", async () => {
+    fakeShell([OFFER]);
+    const win = new FakeWindow();
+    win.listenError = "not allowed";
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await openApp({ running: [{ run: RUN, error: null }] }, win);
+    await clickUpdate();
+    const dialog = await screen.findByRole("dialog", { name: RESTART_TITLE });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep running" }));
+    await waitFor(() => expect(calls("install_update")).toBe(1));
+  });
+});

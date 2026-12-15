@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { Api, type Connection, type Project } from "./api";
 import { About } from "./components/About";
 import { CleanUpDialog } from "./components/CleanUpDialog";
-import { CloseGuard, type AppWindow } from "./components/CloseGuard";
+import { CloseGuard, type AppWindow, type CloseGuardHandle } from "./components/CloseGuard";
 import { ForgetDialog } from "./components/ForgetDialog";
 import { NeedsYouDialog } from "./components/NeedsYouDialog";
 import { RunDetail, type RunDetailView } from "./components/RunDetail";
@@ -14,6 +14,7 @@ import { RunsOverview } from "./components/RunsOverview";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { SetupDialog } from "./components/SetupDialog";
 import { Tabs } from "./components/Tabs";
+import { RESTART_TITLE, UpdateBanner } from "./components/UpdateBanner";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
 import { focusChosenAgent, focusOnShow, focusRunButton, runButton, useAskNotices, useMediaQuery, useRunStream } from "./hooks";
 import { useProjectTabs, tabLabel } from "./projectTabs";
@@ -74,6 +75,7 @@ function Connected({
 }) {
   const api = useMemo(() => new Api(connection), [connection]);
   const [unsaved] = useState(() => new UnsavedWork());
+  const closeGuard = useRef<CloseGuardHandle>(null);
   const projects = useProjectTabs(api, connection.project, home);
   const { tabs, active, note } = projects;
   // Each open tab's state, by tabKey; a tab without an entry is NEW_TAB. Removed as the tab closes, so that a project
@@ -179,9 +181,19 @@ function Connected({
             </button>
           </p>
         )}
+        <UpdateBanner
+          version={connection.version}
+          leave={() => closeGuard.current?.leave(RESTART_TITLE) ?? Promise.resolve(false)}
+        />
         {/* Here, under the top bar, for the notice it shows when the close cannot be guarded; its dialogs are drawn over
             the window wherever it sits. */}
-        <CloseGuard api={api} projects={tabs.map((t) => t.project)} appWindow={appWindow} unsaved={unsaved} />
+        <CloseGuard
+          ref={closeGuard}
+          api={api}
+          projects={tabs.map((t) => t.project)}
+          appWindow={appWindow}
+          unsaved={unsaved}
+        />
         {active ? (
           <div className="projects">
             <Tabs

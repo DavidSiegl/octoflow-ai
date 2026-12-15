@@ -335,6 +335,11 @@ a {
   color: var(--text-muted);
 }
 
+/* Release notes as latest.json gives them, Markdown shown as its text: its line breaks kept. */
+.update-notes {
+  white-space: pre-wrap;
+}
+
 .empty,
 .loading {
   color: var(--text-muted);
