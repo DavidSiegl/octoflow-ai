@@ -211,11 +211,14 @@ export interface RunRecord {
 /** What one role's agent of a running "acp" run asks of the human (RunRecord.asks): each permission it asked for
  * that is unanswered, oldest first, with the title of the tool it asks to run (null when the agent gave none) and the
  * options to answer it with (Api.answerPermission); and why it waits on the human's message (a WAITING_FOR key of
- * Conversation.tsx, Api.messageAgent), null when it does not. */
+ * Conversation.tsx, Api.messageAgent), null when it does not; with that wait, message, the text the agent last sent
+ * before it, and message_cut, whether message is only the end of it (the engine's Asks::message says what it holds). */
 export interface RoleAsks {
   role: string;
   permissions: { request: number; title: string | null; options: AcpPermissionOption[] }[];
   waiting: string | null;
+  message: string | null;
+  message_cut: boolean;
 }
 
 /** A file in a run directory; mtime is in seconds since the epoch, size in bytes. */

@@ -117,7 +117,10 @@ fn a_change_of_what_a_running_acp_run_asks_is_an_event() {
     w.host.state().files.insert(journal, format!("{asking}{{\"seq\": 2, \"kind\": \"prompt\", \"text\": \"go\"}}\n"));
     let prompted = watch.poll();
 
-    assert_eq!(asks(&first), serde_json::json!([{"role": "build", "permissions": [], "waiting": "idle"}]));
+    assert_eq!(
+        asks(&first),
+        serde_json::json!([{"role": "build", "permissions": [], "waiting": "idle", "message": null, "message_cut": false}])
+    );
     assert_eq!(unchanged, vec![]);
     // The journal is one of the run's files, so its growth is told of too.
     assert_eq!(kinds(&prompted), ["record", "files"]);
@@ -147,7 +150,10 @@ fn a_role_whose_journal_cannot_be_told_is_left_out_of_what_the_run_asks() {
     let records = w.project.records().expect("a run with a journal of another version still lists");
 
     let asks = serde_json::to_value(&records[0].asks).unwrap();
-    assert_eq!(asks, serde_json::json!([{"role": "build", "permissions": [], "waiting": "interview"}]));
+    assert_eq!(
+        asks,
+        serde_json::json!([{"role": "build", "permissions": [], "waiting": "interview", "message": null, "message_cut": false}])
+    );
 }
 
 #[test]
@@ -184,7 +190,10 @@ fn a_journal_that_could_not_be_read_is_read_again_though_it_did_not_change() {
 
     assert_eq!(failed[0].asks, Some(vec![]));
     let asks = serde_json::to_value(&records[0].asks).unwrap();
-    assert_eq!(asks, serde_json::json!([{"role": "build", "permissions": [], "waiting": "interview"}]));
+    assert_eq!(
+        asks,
+        serde_json::json!([{"role": "build", "permissions": [], "waiting": "interview", "message": null, "message_cut": false}])
+    );
 }
 
 #[test]

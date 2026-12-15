@@ -1,4 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { type Api, HttpError } from "../api";
 import { useTypingFocus } from "../hooks";
 import { placedId, type PlacedAsk } from "../runs";
@@ -34,6 +36,8 @@ type Answer = { state: "sending" } | { state: "taken"; said: string } | { state:
  * that held it are gone. An answer refused for another reason leaves them to answer again, and says why as a `Failure`
  * while its ask is shown: once the dialog shows another, or closes, the refusal goes, as does one that comes meanwhile,
  * so that the ask, shown again, is unanswered and a screen reader does not announce the refusal a second time.
+ * A message request shows the text the agent last sent before it waited (Ask.said), as Markdown above the message
+ * box; one cut (Ask.saidCut) starts with "…" and says so, with a Read in run button that does what Open run does.
  * A message typed here is kept, by ask, while the ask stands. All the dialog holds of an ask goes once it leaves asks, so that a later ask
  * with the same id, such as a role's next wait for a message, is a new one. */
 export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
@@ -110,6 +114,10 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
     );
   };
   const close = () => setOpen(false);
+  const openRun = () => {
+    close();
+    onOpenRun(shown);
+  };
   const title = `Run ${ask.record.key} needs you`;
   const sending = answer?.state === "sending";
   const taken = answer?.state === "taken";
@@ -144,6 +152,20 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
           )}
         </div>
       )}
+      {ask.kind === "message" && ask.said !== null && (
+        <>
+          <div className="agent-said markdown" tabIndex={0} role="region" aria-label="The agent's message">
+            <Markdown remarkPlugins={[remarkGfm]} skipHtml>
+              {ask.saidCut ? `…${ask.said}` : ask.said}
+            </Markdown>
+          </div>
+          {ask.saidCut && (
+            <p className="agent-said-cut">
+              Shortened. Read the whole message in the run. <button type="button" onClick={openRun}>Read in run</button>
+            </p>
+          )}
+        </>
+      )}
       {ask.kind === "message" && !taken && (
         <MessageBox
           role={role}
@@ -176,13 +198,7 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
       </p>
       {answer?.state === "failed" && <Failure>{answer.problem}</Failure>}
       <footer>
-        <button
-          type="button"
-          onClick={() => {
-            close();
-            onOpenRun(shown);
-          }}
-        >
+        <button type="button" onClick={openRun}>
           Open run
         </button>
         <button ref={later} type="button" onClick={close} autoFocus={ask.kind !== "message" || taken}>

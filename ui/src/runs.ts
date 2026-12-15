@@ -155,8 +155,10 @@ export function runLook(record: RunRecord): RunLook {
 export type Ask = { record: RunRecord; role: string | null; id: string } & (
   /** An ACP agent's permission request, answered with one of options' optionId (Api.answerPermission). */
   | { kind: "permission"; request: number; title: string | null; options: AcpPermissionOption[] }
-  /** An ACP agent's wait for the user's message (Api.messageAgent), why a key of the conversation's WAITING_FOR. */
-  | { kind: "message"; why: string }
+  /** An ACP agent's wait for the user's message (Api.messageAgent), why a key of the conversation's WAITING_FOR;
+   * said, the text the agent last sent before it (RoleAsks.message), null when it sent none, and saidCut, whether
+   * said is only the end of it. */
+  | { kind: "message"; why: string; said: string | null; saidCut: boolean }
   /** A wait the app cannot answer in place, of a herdr run: a blocked run's question or an interview's role, detail
    * as RunRecord.waiting has it. */
   | { kind: "waiting"; reason: "blocked" | "interview"; detail: string | null }
@@ -209,12 +211,12 @@ export function runAsks(runs: RunEntry[]): Ask[] {
     }
     const at = (role: string | null, what: string) => `${record.id}/${role ?? ""}/${what}`;
     if (record.backend === "acp") {
-      for (const { role, permissions, waiting } of record.asks) {
+      for (const { role, permissions, waiting, message, message_cut } of record.asks) {
         for (const p of permissions) {
           out.push({ record, role, id: at(role, `permission ${p.request}`), kind: "permission", ...p });
         }
         if (waiting) {
-          out.push({ record, role, id: at(role, `message ${waiting}`), kind: "message", why: waiting });
+          out.push({ record, role, id: at(role, `message ${waiting}`), kind: "message", why: waiting, said: message, saidCut: message_cut });
         }
       }
       continue;

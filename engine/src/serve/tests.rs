@@ -3315,8 +3315,9 @@ fn a_running_acp_run_s_record_asks_what_its_agents_ask_until_it_is_answered() {
     let after = asks();
 
     let options = json!([{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]);
+    let permissions = json!([{"request": 1, "title": "rm", "options": options}]);
     let asked =
-        json!([{"role": "build", "permissions": [{"request": 1, "title": "rm", "options": options}], "waiting": null}]);
+        json!([{"role": "build", "permissions": permissions, "waiting": null, "message": null, "message_cut": false}]);
     assert_eq!(before[SERVE_ID], asked);
     assert_eq!((&before[finished], &before[herdr]), (&json!([]), &json!([])));
     assert_eq!(after[SERVE_ID], json!([]));

@@ -109,7 +109,7 @@ describe("runLook", () => {
       ["running", { condition: "running" }, "Running", "running"],
       ["blocked", { condition: "running", waiting: { reason: "blocked", detail: "which client?" } }, "Needs you", "waiting"],
       ["interview", { condition: "running", waiting: { reason: "interview", detail: "spec" } }, "Needs you", "waiting"],
-      ["asking", { condition: "running", backend: "acp", asks: [{ role: "build", permissions: [], waiting: "idle" }] }, "Needs you", "waiting"],
+      ["asking", { condition: "running", backend: "acp", asks: [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }] }, "Needs you", "waiting"],
       ["finished", { condition: "finished", health: null, phase: "done", verdict: "APPROVE" }, "Finished", "finished"],
       ["closed", { condition: "closed", health: null, closed: "workspace closed" }, "Closed", "finished"],
     ];
@@ -139,7 +139,7 @@ describe("runGroups", () => {
   const closedFailed = entry("08", { error: "boom", health: null, condition: "closed", closed: "workspace closed" });
   const watching = entry("09", { phase: "watch", watch: "awaiting_merge", watch_words: "waiting for the merge" });
   const watchFailed = entry("10", { phase: "watch", health: null, condition: "failed", error: "pull request failed check build" });
-  const asking = entry("11", { backend: "acp", asks: [{ role: "build", permissions: [], waiting: "idle" }] });
+  const asking = entry("11", { backend: "acp", asks: [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }] });
   const names = (groups: ReturnType<typeof runGroups>) => groups.map((g) => [g.name, g.runs.map((e) => e.record.key)]);
 
   it("puts the failed, waiting and stale runs under Needs you, then the running, then the rest, in the given order", () => {
@@ -184,11 +184,11 @@ describe("runAsks", () => {
     const newer = entry("02", {
       backend: "acp",
       asks: [
-        { role: "build", permissions: [{ request: 3, title: "cargo test", options }, { request: 5, title: null, options }], waiting: null },
-        { role: "review", permissions: [], waiting: "idle" },
+        { role: "build", permissions: [{ request: 3, title: "cargo test", options }, { request: 5, title: null, options }], waiting: null, message: null, message_cut: false },
+        { role: "review", permissions: [], waiting: "idle", message: null, message_cut: false },
       ],
     });
-    const older = entry("01", { backend: "acp", asks: [{ role: "spec", permissions: [], waiting: "interview" }] });
+    const older = entry("01", { backend: "acp", asks: [{ role: "spec", permissions: [], waiting: "interview", message: null, message_cut: false }] });
 
     expect(listed([newer, older])).toEqual([
       ["01", "spec", "message interview"],
@@ -211,7 +211,7 @@ describe("runAsks", () => {
   });
 
   it("leaves out closed runs, and gives each ask an id that a later record of it keeps", () => {
-    const asks = [{ role: "build", permissions: [{ request: 3, title: "ls", options }], waiting: "idle" }];
+    const asks = [{ role: "build", permissions: [{ request: 3, title: "ls", options }], waiting: "idle", message: null, message_cut: false }];
     const closed = entry("01", { closed: "workspace closed", waiting: { reason: "blocked", detail: null } });
     const before = runAsks([entry("02", { backend: "acp", asks })]).map((a) => a.id);
     const after = runAsks([closed, entry("02", { backend: "acp", asks, heartbeat_age: 9 })]).map((a) => a.id);
