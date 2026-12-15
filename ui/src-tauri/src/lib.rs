@@ -1010,14 +1010,17 @@ const UPDATE_STALL: Duration = Duration::from_secs(30);
 /// (`octoflow_engine::VERSION`): the release version this build carries, `0.0.0` in a dev build, which
 /// ci/stamp-version.sh replaces in a release's. Not the app's own version, which the updater would compare by
 /// default: tauri.conf.json takes that from ui/package.json, the same in every build. Its requests fail once they wait
-/// UPDATE_STALL for a connection or a byte. Errors, as a line: the updater cannot be set up, as on a platform it does
-/// not support.
-fn updater<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<tauri_plugin_updater::Updater, String> {
+/// stall for a connection or a byte: UPDATE_STALL for the app's commands. Errors, as a line: the updater cannot be set
+/// up, as on a platform it does not support.
+fn updater<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    stall: Duration,
+) -> Result<tauri_plugin_updater::Updater, String> {
     let current = semver::Version::parse(octoflow_engine::VERSION)
         .map_err(|e| format!("this build's version {} is not x.y.z: {e}", octoflow_engine::VERSION))?;
     app.updater_builder()
         .version_comparator(move |_, release| release.version > current)
-        .configure_client(|client| client.connect_timeout(UPDATE_STALL).read_timeout(UPDATE_STALL))
+        .configure_client(move |client| client.connect_timeout(stall).read_timeout(stall))
         .build()
         .map_err(|e| format!("cannot set up the updater: {e}"))
 }
@@ -1027,7 +1030,7 @@ fn updater<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<tauri_plugin_
 /// latest.json cannot be fetched or read, or it announces a newer release with no download for this platform.
 #[tauri::command]
 async fn check_update<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Option<Offer>, String> {
-    let update = updater(&app)?.check().await.map_err(|e| format!("cannot check for an update: {e}"))?;
+    let update = updater(&app, UPDATE_STALL)?.check().await.map_err(|e| format!("cannot check for an update: {e}"))?;
     Ok(update.map(|update| Offer { version: update.version, notes: update.body }))
 }
 
@@ -1057,7 +1060,8 @@ async fn install_update<R: tauri::Runtime>(
     if !kind.updates_itself() {
         return Err("this install does not update itself: download the release from its page".to_string());
     }
-    let checked = updater(&app)?.check().await.map_err(|e| format!("cannot check for the update: {e}"))?;
+    let checked =
+        updater(&app, UPDATE_STALL)?.check().await.map_err(|e| format!("cannot check for the update: {e}"))?;
     let update = checked.ok_or("no newer release is offered now")?;
     update
         .download_and_install(|_, _| {}, || {})

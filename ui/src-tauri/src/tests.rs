@@ -1252,11 +1252,12 @@ fn serve_files(files: Vec<(&'static str, Vec<u8>)>) -> String {
             }
             let head = String::from_utf8_lossy(&head);
             let path = head.split_whitespace().nth(1).unwrap_or_default();
-            let (status, body) = match files.iter().find(|(served, _)| *served == path) {
+            let (code_and_reason, body) = match files.iter().find(|(served, _)| *served == path) {
                 Some((_, body)) => ("200 OK", body.as_slice()),
                 None => ("404 Not Found", &b""[..]),
             };
-            let reply = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let reply =
+                format!("HTTP/1.1 {code_and_reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
             // A client gone before the reply is the client's failure, which its test reports.
             let _ = stream.write_all(reply.as_bytes()).and_then(|()| stream.write_all(body));
         }
@@ -1405,7 +1406,7 @@ const RELEASE_SIGNING_TEST_PUBKEY: &str = include_str!("../tests/fixtures/update
 fn verify_release_signed_download_announced_as(version: &str) -> Result<(), tauri_plugin_updater::Error> {
     let (app, _window) = mock_app_announcing(version, RELEASE_SIGNED_FOR_9_9_9, Some(RELEASE_SIGNING_TEST_PUBKEY));
     assert_eq!(app.config().plugins.0["updater"]["requireSignedVersion"], serde_json::json!(true));
-    let checked = tauri::async_runtime::block_on(updater(app.handle()).expect("the updater").check());
+    let checked = tauri::async_runtime::block_on(updater(app.handle(), UPDATE_STALL).expect("the updater").check());
     let update = checked.expect("the check").expect("a newer release offered");
     update.verify(RELEASE_SIGNED_DOWNLOAD)
 }
@@ -1434,13 +1435,15 @@ fn a_check_whose_server_stops_answering_fails_once_it_stalls() {
             held.push(stream);
         }
     });
-    let (_app, window) =
+    let (app, _window) =
         mock_app_of(context_with_endpoint(format!("http://{address}/latest.json")), InstallKind::Other);
+    // A second in place of the app's UPDATE_STALL, which check_update and install_update pass, so the test stays short.
+    let stall = Duration::from_secs(1);
     let started = Instant::now();
-    let refused = invoke(&window, "check_update", serde_json::json!({})).unwrap_err().to_string();
-    assert!(refused.starts_with("\"cannot check for an update: "), "{refused}");
+    let checked = tauri::async_runtime::block_on(updater(app.handle(), stall).expect("the updater").check());
+    assert!(checked.is_err(), "the check did not fail");
     let waited = started.elapsed();
-    assert!(waited >= UPDATE_STALL && waited < UPDATE_STALL * 2, "failed after {waited:?}");
+    assert!(waited >= stall && waited < stall * 2, "failed after {waited:?}");
 }
 
 #[test]
