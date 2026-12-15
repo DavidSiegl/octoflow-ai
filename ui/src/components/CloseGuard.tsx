@@ -21,14 +21,26 @@ export interface AppWindow {
   requestUserAttention(kind: UserAttentionType | null): Promise<void>;
 }
 
+/** A way out of the app other than closing its window, as CloseGuardHandle.leave takes it. */
+export interface Leave {
+  /** The title of the dialogs that ask before it goes and of the one shown while it goes. */
+  title: string;
+  /** What the dialog shown while go runs says, such as "Installing Octoflow v0.76.0…". */
+  going: string;
+  /** Takes the app out, such as by installing an update and restarting it; rejects, saying why, when it cannot. */
+  go: () => Promise<void>;
+}
+
 /** What the app may ask of the close guard besides guarding the window's close (CloseGuard's ref). */
 export interface CloseGuardHandle {
-  /** Ask what a close of the window asks, in dialogs titled title, and resolve to true once the app may go as a closed
-   * window would: with nothing to ask, once unsaved work is dropped and the runs running are kept (Keep running, or a
-   * saved "keep") or stopped (Stop all, or a saved "stop"), or on Close anyway; or to false on Stay open or Escape. It
-   * never closes the window: the caller does what the app goes for, such as installing an update and restarting. Asked
-   * while a close or another leave is under way, resolves to false at once. */
-  leave(title: string): Promise<boolean>;
+  /** Ask what a close of the window asks, then take the app out by way where a close would destroy the window: with
+   * nothing to ask, once unsaved work is dropped and the runs running are kept (Keep running, or a saved "keep") or
+   * stopped (Stop all, or a saved "stop"), or on Close anyway. While way.go runs, the window is held as during a close:
+   * inert behind a dialog saying way.going, its close refused. Resolves to false on Stay open or Escape, without
+   * calling way.go; to true once way.go resolves, the window left held, as the app is going; rejects with way.go's
+   * error when it rejects, the window let go again. Asked while a close or another leave is under way, resolves to
+   * false at once. */
+  leave(way: Leave): Promise<boolean>;
 }
 
 /** The title of the close dialogs when the window's own close asks. */
@@ -46,19 +58,22 @@ interface Listed {
   runs: StoppedRun[];
 }
 
-/** Where the close dialog is: asking whether to drop the unsaved work (UnsavedWork.list) there was when the window
- * was asked to close; checking which runs are running, once that work is dropped or when there was none, the window
- * inert meanwhile; asking about the runs running then, by project; stopping the projects asked about; or failed, with
- * the runs that did not stop, by project, empty when the stop left none or there was no stop. problem, on the last two,
- * is a sentence saying why the window did not close when it was asked to. At any step, destroying true means the
- * window's destroy was asked for and has not failed: the step stays on screen with nothing in it to act on, and a stop
- * that ends meanwhile leaves the window to that destroy, moving to failed only to list the runs it left running. */
+/** Where the close dialog is: asking whether to drop the unsaved work (UnsavedWork.list) there was when the window was
+ * asked to close; checking which runs are running, once that work is dropped or when there was none, the window inert
+ * meanwhile; asking about the runs running then, by project; stopping the projects asked about; or failed, with the
+ * runs that did not stop, by project, empty when the stop left none or there was no stop. problem, on the last two, is
+ * a sentence saying why the window did not close when it was asked to. Or, for a leave (CloseGuardHandle.leave) only,
+ * going: its way out runs, the window inert and its close refused, going saying what it does. At any step, destroying
+ * true means the window's destroy was asked for and has not failed: the step stays on screen with nothing in it to act
+ * on, and a stop that ends meanwhile leaves the window to that destroy, moving to failed only to list the runs it left
+ * running. */
 type Closing = (
   | { step: "unsaved"; unsaved: string[] }
   | { step: "checking" }
   | { step: "ask"; running: Listed[] }
   | { step: "stopping"; running: Listed[]; problem?: string }
   | { step: "failed"; failed: Listed[]; problem?: string }
+  | { step: "going"; going: string }
 ) & { destroying?: boolean };
 
 /** Guards the window's close while unsaved holds work or one of projects, those open, has "acp" runs running
@@ -78,7 +93,7 @@ type Closing = (
  * without asking, and it renders, in its place in the window, a notice saying so for as long as it is mounted.
  *
  * ref gets its CloseGuardHandle, whose leave asks the same for another way out of the app, such as restarting it on an
- * update (UpdateBanner), and leaves the window to the caller where a close would destroy it. */
+ * update (UpdateBanner), and takes that way where a close would destroy the window. */
 export function CloseGuard({
   api,
   projects,
@@ -95,9 +110,9 @@ export function CloseGuard({
   const [closing, setClosing] = useState<Closing | null>(null);
   // The title of the dialogs of the close or leave under way: CLOSE_TITLE for the window's own close, leave's for one.
   const [title, setTitle] = useState(CLOSE_TITLE);
-  // Settles the promise of the leave under way, true when the app may go and false when it stays; null while none is,
-  // as when the close under way is the window's own. Cleared as it settles.
-  const leaving = useRef<((left: boolean) => void) | null>(null);
+  // The leave under way: its way out, and what settles its promise, resolving or rejecting it; null while none is, as
+  // when the close under way is the window's own. Cleared as it settles, except on resolving, as the app is going.
+  const leaving = useRef<{ way: Leave; settle: (left: boolean) => void; fail: (error: unknown) => void } | null>(null);
   // Why the window's close could not be listened to, null while it can be or before that is known: with a why, the
   // window closes unguarded, and no close step is ever entered.
   const [unguarded, setUnguarded] = useState<string | null>(null);
@@ -157,21 +172,33 @@ export function CloseGuard({
     }
   }, []);
 
-  // For a leave, ends it, letting the app go. Otherwise destroys the window, once while a close step is on screen
-  // however often it is called before the destroy fails; every caller has one on screen. A destroy not answered
-  // within CLOSE_CHECK_WAIT counts as failed, so a hung one cannot leave the dialog inert; should it answer later,
-  // the window still closes, as a destroy cannot be called off. A stop under way when the window could not close
-  // goes on, to be acted on as it ends, and the window says why beside it: the step keeps its running list, the one
-  // the stop effect started on, so it is not stopped again. The why goes beside the runs a stop that ended left
+  // For a leave, takes its way out (once, however often it is called). Otherwise destroys the window, once while a
+  // close step is on screen however often it is called before the destroy fails; every caller has one on screen. A
+  // destroy not answered within CLOSE_CHECK_WAIT counts as failed, so a hung one cannot leave the dialog inert; should
+  // it answer later, the window still closes, as a destroy cannot be called off. A stop under way when the window could
+  // not close goes on, to be acted on as it ends, and the window says why beside it: the step keeps its running list,
+  // the one the stop effect started on, so it is not stopped again. The why goes beside the runs a stop that ended left
   // running too. As this destroy starts, the stopping step drops the why of an earlier one, as its "Stopping" line
   // still says what goes on; the failed step keeps it, so the dialog never stands empty, until this destroy's own
   // failure replaces it.
   const close = useCallback(() => {
     const leave = leaving.current;
     if (leave) {
-      leaving.current = null;
-      moveTo(null);
-      leave(true);
+      if (closingNow.current?.step === "going") {
+        return;
+      }
+      moveTo({ step: "going", going: leave.way.going });
+      // A go that throws rather than rejecting fails the leave the same way.
+      Promise.resolve()
+        .then(() => leave.way.go())
+        .then(
+          () => leave.settle(true),
+          (error: unknown) => {
+            leaving.current = null;
+            moveTo(null);
+            leave.fail(error);
+          },
+        );
       return;
     }
     const shownStep = closingNow.current;
@@ -214,13 +241,13 @@ export function CloseGuard({
   useImperativeHandle(
     ref,
     () => ({
-      leave: (leaveTitle) => {
+      leave: (way) => {
         if (closingNow.current) {
           return Promise.resolve(false);
         }
-        return new Promise<boolean>((settle) => {
-          leaving.current = settle;
-          setTitle(leaveTitle);
+        return new Promise<boolean>((settle, fail) => {
+          leaving.current = { way, settle, fail };
+          setTitle(way.title);
           const held = props.current.unsaved.list();
           if (held.length > 0) {
             moveTo({ step: "unsaved", unsaved: held });
@@ -313,7 +340,7 @@ export function CloseGuard({
     const leave = leaving.current;
     leaving.current = null;
     moveTo(null);
-    leave?.(false);
+    leave?.settle(false);
   }, [moveTo]);
   // A leave's dialogs show even with the close unguarded, as a leave needs no close to be heard.
   if (unguarded !== null && !closing) {
@@ -337,6 +364,13 @@ export function CloseGuard({
   const shown = listed ? only(listed)?.project : only(projects);
   if (closing.step === "unsaved") {
     return <UnsavedDialog title={title} unsaved={closing.unsaved} onStay={stay} onDiscard={checkRuns} />;
+  }
+  if (closing.step === "going") {
+    return (
+      <Dialog title={title} className="close-app">
+        <p className="loading">{closing.going}</p>
+      </Dialog>
+    );
   }
   if (closing.step === "checking") {
     return (

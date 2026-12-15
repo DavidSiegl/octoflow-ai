@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Leave } from "./CloseGuard";
 
 /** A release newer than the app, as the Tauri shell's `check_update` offers it (`Offer`, ui/src-tauri/src/lib.rs): its
  * version, `x.y.z`, and its release notes in Markdown, null when it has none. */
@@ -30,9 +31,9 @@ interface Saved {
   dismissed: string | null;
 }
 
-/** Where the banner is: offering the update; asking the close guard whether the app may go (leave); installing, which
- * restarts the app when it succeeds; or failed, saying why, with the update offered again. */
-type Phase = { step: "offered" } | { step: "leaving" } | { step: "installing" } | { step: "failed"; problem: string };
+/** Where the banner is: offering the update; updating, from the click until leave settles; or failed, saying why the
+ * install failed, with the update offered again. */
+type Phase = { step: "offered" } | { step: "updating" } | { step: "failed"; problem: string };
 
 /** The banner offering a newer release than version, the app's own (`Connection.version`), with "Update and restart"
  * and "Dismiss"; nothing while there is none to offer, and always nothing in a dev build (DEV_VERSION).
@@ -43,65 +44,77 @@ type Phase = { step: "offered" } | { step: "leaving" } | { step: "installing" } 
  * changes nothing and shows nothing, so the app stays quiet offline. Dismiss hides the banner until a still newer
  * release is offered.
  *
- * "Update and restart" first calls leave, which asks what closing the window asks (CloseGuard's leave) and resolves to
- * whether the app may go; only then is the shell's `install_update` called, which installs the release and restarts the
- * app on it. When the install fails, the app stays as it is and the banner says why, offering the update again. */
-export function UpdateBanner({ version, leave }: { version: string; leave: () => Promise<boolean> }) {
+ * "Update and restart" takes the app out by leave (CloseGuardHandle.leave), which asks what closing the window asks and
+ * only then calls the shell's `install_update`, which installs the release and restarts the app on it. When the
+ * install fails, the app stays as it is and the banner says why, offering the update again. */
+export function UpdateBanner({ version, leave }: { version: string; leave: (way: Leave) => Promise<boolean> }) {
   const [saved, setSaved] = useState<Saved>(readSaved);
+  // Saved as last kept, for keep, which may run after the banner has unmounted and between renders.
+  const latest = useRef(saved);
   const [phase, setPhase] = useState<Phase>({ step: "offered" });
   const dev = version === DEV_VERSION;
+  // Keeps change over what the banner holds, in its state and in localStorage, where a store that cannot be written
+  // keeps nothing: the banner then holds it for this run only.
+  const keep = useCallback((change: Partial<Saved>) => {
+    latest.current = { ...latest.current, ...change };
+    store(latest.current);
+    setSaved(latest.current);
+  }, []);
 
   useEffect(() => {
     if (dev) {
       return;
     }
-    let current = true;
     let timer: ReturnType<typeof setTimeout>;
     const check = () => {
-      save({ checked: Date.now() });
-      invoke<Offer | null>("check_update").then(
-        (answer) => {
-          const offer = isOffer(answer) ? { version: answer.version, notes: answer.notes } : null;
-          const now = save({ offer });
-          if (current) {
-            setSaved(now);
-          }
-        },
-        // The app works offline: a failed check is retried at the next.
-        () => {},
-      );
       timer = setTimeout(check, UPDATE_CHECK_EVERY);
+      keep({ checked: Date.now() });
+      // Through a promise, so that an invoke that throws, as outside the Tauri shell, fails the check as a rejection
+      // does.
+      Promise.resolve()
+        .then(() => invoke<Offer | null>("check_update"))
+        .then(
+          (answer) => keep({ offer: isOffer(answer) ? { version: answer.version, notes: answer.notes } : null }),
+          // The app works offline: a failed check is retried at the next.
+          () => {},
+        );
     };
-    timer = setTimeout(check, Math.max(0, readSaved().checked + UPDATE_CHECK_EVERY - Date.now()));
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [dev]);
+    timer = setTimeout(check, Math.max(0, latest.current.checked + UPDATE_CHECK_EVERY - Date.now()));
+    return () => clearTimeout(timer);
+  }, [dev, keep]);
 
   const offer = saved.offer;
   if (dev || !offer || !newer(offer.version, version) || (saved.dismissed !== null && !newer(offer.version, saved.dismissed))) {
     return null;
   }
-  const busy = phase.step === "leaving" || phase.step === "installing";
-  const update = async () => {
-    setPhase({ step: "leaving" });
-    if (!(await leave())) {
-      setPhase({ step: "offered" });
-      return;
-    }
-    setPhase({ step: "installing" });
-    // On success the shell restarts the app, which ends this page.
-    await invoke("install_update").catch((error: unknown) => setPhase({ step: "failed", problem: String(error) }));
+  const busy = phase.step === "updating";
+  const update = () => {
+    setPhase({ step: "updating" });
+    const way = {
+      title: RESTART_TITLE,
+      going: `Installing Octoflow v${offer.version}…`,
+      // On success the shell restarts the app, which ends this page.
+      go: async () => {
+        await invoke("install_update");
+      },
+    };
+    leave(way).then(
+      (left) => {
+        if (!left) {
+          setPhase({ step: "offered" });
+        }
+      },
+      (error: unknown) => setPhase({ step: "failed", problem: String(error) }),
+    );
   };
   return (
     <div className="notice update-banner" role="status">
       <p>
-        {phase.step === "installing" ? `Installing Octoflow v${offer.version}…` : `Octoflow v${offer.version} is available.`}{" "}
-        <button type="button" className="primary" disabled={busy} onClick={() => void update()}>
+        Octoflow v{offer.version} is available.{" "}
+        <button type="button" className="primary" disabled={busy} onClick={update}>
           Update and restart
         </button>{" "}
-        <button type="button" disabled={busy} onClick={() => setSaved(save({ dismissed: offer.version }))}>
+        <button type="button" disabled={busy} onClick={() => keep({ dismissed: offer.version })}>
           Dismiss
         </button>
       </p>
@@ -156,14 +169,12 @@ function readSaved(): Saved {
   };
 }
 
-/** Keeps change over what localStorage keeps, and returns the whole. A store that cannot be written keeps nothing: the
- * app then checks at each start, as on a first run. */
-function save(change: Partial<Saved>): Saved {
-  const now = { ...readSaved(), ...change };
+/** Writes saved to localStorage under UPDATE_KEY; a store that cannot be written keeps nothing, and the app then checks
+ * at each start, as on a first run. */
+function store(saved: Saved): void {
   try {
-    localStorage.setItem(UPDATE_KEY, JSON.stringify(now));
+    localStorage.setItem(UPDATE_KEY, JSON.stringify(saved));
   } catch {
-    // Kept for this run only, in the banner's state.
+    // Nothing kept across restarts; the caller holds it for this run.
   }
-  return now;
 }

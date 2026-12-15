@@ -14,7 +14,7 @@ import { RunsOverview } from "./components/RunsOverview";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { SetupDialog } from "./components/SetupDialog";
 import { Tabs } from "./components/Tabs";
-import { RESTART_TITLE, UpdateBanner } from "./components/UpdateBanner";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
 import { focusChosenAgent, focusOnShow, focusRunButton, runButton, useAskNotices, useMediaQuery, useRunStream } from "./hooks";
 import { useProjectTabs, tabLabel } from "./projectTabs";
@@ -183,7 +183,7 @@ function Connected({
         )}
         <UpdateBanner
           version={connection.version}
-          leave={() => closeGuard.current?.leave(RESTART_TITLE) ?? Promise.resolve(false)}
+          leave={(way) => closeGuard.current?.leave(way) ?? Promise.resolve(false)}
         />
         {/* Here, under the top bar, for the notice it shows when the close cannot be guarded; its dialogs are drawn over
             the window wherever it sits. */}

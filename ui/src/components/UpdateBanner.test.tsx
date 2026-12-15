@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { CONNECTION, FakeEventSource, FakeWindow, stubServer, type FakeStop } from "../test/fakes";
+import type { Leave } from "./CloseGuard";
 import { DEV_VERSION, RESTART_TITLE, UPDATE_CHECK_EVERY, UpdateBanner, type Offer } from "./UpdateBanner";
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -39,9 +40,10 @@ async function pass(ms: number) {
   });
 }
 
-/** The banner alone, for version, on a clock the test advances, its leave answering with left. */
+/** The banner alone, for version, on a clock the test advances, its leave taking the way out when left, as the close
+ * guard does once it lets the app go, and answering false without it otherwise. */
 async function showBanner(version: string, left = true) {
-  const leave = vi.fn(() => Promise.resolve(left));
+  const leave = vi.fn((way: Leave) => (left ? way.go().then(() => true) : Promise.resolve(false)));
   const shown = render(<UpdateBanner version={version} leave={leave} />);
   await pass(0);
   return { ...shown, leave };
@@ -89,6 +91,33 @@ describe("checking for an update", () => {
     expect(calls("check_update")).toBe(2);
     await pass(UPDATE_CHECK_EVERY);
     expect(calls("check_update")).toBe(3);
+  });
+
+  it("retries at the next check when the shell's invoke throws rather than rejecting", async () => {
+    vi.useFakeTimers();
+    invoke.mockReset().mockImplementation(() => {
+      throw new Error("not in the Tauri shell");
+    });
+    const { container } = await showBanner(CONNECTION.version);
+    expect(calls("check_update")).toBe(1);
+    await pass(UPDATE_CHECK_EVERY);
+    expect(calls("check_update")).toBe(2);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("keeps a dismissal for the run when localStorage cannot be written", async () => {
+    vi.useFakeTimers();
+    // Restored at the end: the suite's setup restores no spy.
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("quota exceeded");
+    });
+    fakeShell([OFFER]);
+    await showBanner(CONNECTION.version);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await pass(UPDATE_CHECK_EVERY);
+    expect(calls("check_update")).toBe(2);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    setItem.mockRestore();
   });
 
   it("shows nothing when a check fails", async () => {
@@ -141,7 +170,7 @@ describe("the update banner", () => {
     await clickUpdate();
     expect(goes.leave).toHaveBeenCalledTimes(1);
     expect(calls("install_update")).toBe(1);
-    expect(screen.getByRole("status")).toHaveTextContent(`Installing Octoflow v${OFFER.version}…`);
+    expect(goes.leave.mock.calls[0]?.[0]).toMatchObject({ title: RESTART_TITLE, going: `Installing Octoflow v${OFFER.version}…` });
     expect(screen.getByRole("button", { name: "Update and restart" })).toBeDisabled();
   });
 
@@ -192,7 +221,7 @@ describe("updating with runs running", () => {
     const dialog = await screen.findByRole("dialog", { name: RESTART_TITLE });
     fireEvent.click(within(dialog).getByRole("button", { name: "Keep running" }));
     await waitFor(() => expect(calls("install_update")).toBe(1));
-    expect(screen.queryByRole("dialog", { name: RESTART_TITLE })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: RESTART_TITLE })).toHaveTextContent(`Installing Octoflow v${OFFER.version}…`);
     expect(stop.stops).toBeUndefined();
     expect(win.destroyed).toBe(false);
   });
@@ -203,7 +232,7 @@ describe("updating with runs running", () => {
     await openApp(stop);
     await clickUpdate();
     await waitFor(() => expect(calls("install_update")).toBe(1));
-    expect(screen.queryByRole("dialog", { name: RESTART_TITLE })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Keep running" })).not.toBeInTheDocument();
     expect(stop.stops).toBeUndefined();
   });
 
@@ -223,7 +252,28 @@ describe("updating with runs running", () => {
     await openApp({});
     await clickUpdate();
     await waitFor(() => expect(calls("install_update")).toBe(1));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: RESTART_TITLE })).toHaveTextContent(`Installing Octoflow v${OFFER.version}…`);
+  });
+
+  it("holds the window while the update installs, refusing its close", async () => {
+    fakeShell([OFFER]);
+    const win = await openApp({});
+    await clickUpdate();
+    await waitFor(() => expect(calls("install_update")).toBe(1));
+    await act(() => win.requestClose());
+    expect(win.destroyed).toBe(false);
+    expect(screen.getByRole("dialog", { name: RESTART_TITLE })).toHaveTextContent(`Installing Octoflow v${OFFER.version}…`);
+    expect(screen.queryByRole("dialog", { name: "Close the app?" })).not.toBeInTheDocument();
+  });
+
+  it("lets the window go again when the install fails, the banner saying why", async () => {
+    fakeShell([OFFER], () => Promise.reject("cannot install v0.76.0: no space left"));
+    const win = await openApp({});
+    await clickUpdate();
+    expect(await screen.findByRole("alert")).toHaveTextContent("cannot install v0.76.0: no space left");
+    expect(screen.queryByRole("dialog", { name: RESTART_TITLE })).not.toBeInTheDocument();
+    await act(() => win.requestClose());
+    expect(win.destroyed).toBe(true);
   });
 
   it("still guards the window's own close after an update was cancelled", async () => {
@@ -243,11 +293,12 @@ describe("updating with runs running", () => {
     fakeShell([OFFER]);
     const win = new FakeWindow();
     win.listenError = "not allowed";
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await openApp({ running: [{ run: RUN, error: null }] }, win);
     await clickUpdate();
     const dialog = await screen.findByRole("dialog", { name: RESTART_TITLE });
     fireEvent.click(within(dialog).getByRole("button", { name: "Keep running" }));
     await waitFor(() => expect(calls("install_update")).toBe(1));
+    warn.mockRestore();
   });
 });
