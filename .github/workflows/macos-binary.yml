@@ -186,7 +186,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release download "$TAG" --pattern octoflow-desktop-linux-x86_64.AppImage --dir dist
 
-      # tauri signer sign writes FILE.sig beside each file.
+      # tauri signer sign writes FILE.sig beside each file. --app-version puts version:<the tag without v> in its
+      # trusted comment, which the signature covers: the app refuses a signature whose version is not latest.json's
+      # (requireSignedVersion), so a rewritten latest.json cannot pair a new version with an older signed build.
       - name: Sign the updates
         working-directory: ui
         env:
@@ -194,7 +196,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           for file in octoflow-desktop-macos-arm64.app.tar.gz octoflow-desktop-linux-x86_64.AppImage; do
-            npx --no-install tauri signer sign "../dist/$file"
+            npx --no-install tauri signer sign --app-version "${TAG#v}" "../dist/$file"
           done
 
       # A re-run's: see the job's comment. gh release delete-asset fails on an asset that is not there.
