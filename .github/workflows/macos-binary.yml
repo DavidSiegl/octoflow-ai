@@ -121,7 +121,9 @@ jobs:
 
   upload:
     needs: build
-    if: github.event_name != 'pull_request'
+    # Also when build failed after storing macos-assets, in the updater's tarball steps, so that the binary and the .dmg
+    # still reach the release; when it failed before, there is no artifact and the download fails this job too.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -139,9 +141,11 @@ jobs:
         run: gh release upload "$TAG" dist/* --clobber
 
   # The desktop app's update: signs the macOS app's tarball and the AppImage Jenkins released, and publishes them with
-  # latest.json, which the desktop app reads from the Latest release to find a newer version. latest.json goes up last,
-  # in the job's last step, so a run that fails before it leaves the release without one, and apps offer nothing of it
-  # rather than half; a dispatch for the tag finishes it, replacing what a failed run uploaded.
+  # latest.json, which the desktop app reads from the Latest release to find a newer version. A release has a
+  # latest.json only while it names the assets and signatures beside it: a re-run takes the old one down before it
+  # replaces the tarball, which a rebuild changes, and puts the new one up in the job's last step. So a run that fails
+  # leaves the release without one, a first run's and a re-run's alike, and apps offer nothing of it rather than half;
+  # a dispatch for the tag finishes it, replacing what a failed run uploaded.
   updater:
     needs: upload
     if: github.event_name != 'pull_request'
@@ -152,8 +156,8 @@ jobs:
     environment: release
     permissions:
       contents: write
+    # GH_TOKEN goes only to the steps that run gh, not to npm or the Tauri CLI.
     env:
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       # The workflow's own commit, for ci/updater-manifest.sh and the Tauri CLI's pin: a release's tag, or for a
@@ -177,6 +181,8 @@ jobs:
           path: dist
 
       - name: Download the release's AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: gh release download "$TAG" --pattern octoflow-desktop-linux-x86_64.AppImage --dir dist
 
       # tauri signer sign writes FILE.sig beside each file.
@@ -190,12 +196,27 @@ jobs:
             npx --no-install tauri signer sign "../dist/$file"
           done
 
+      # A re-run's: see the job's comment. gh release delete-asset fails on an asset that is not there.
+      - name: Take down the release's latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Read first, so that a failed read fails the step rather than looking like no latest.json.
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if printf '%s\n' "$assets" | grep -qx latest.json; then
+            gh release delete-asset "$TAG" latest.json --yes
+          fi
+
       - name: Upload the updates and their signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: >-
           gh release upload "$TAG" --clobber dist/octoflow-desktop-macos-arm64.app.tar.gz
           dist/octoflow-desktop-macos-arm64.app.tar.gz.sig dist/octoflow-desktop-linux-x86_64.AppImage.sig
 
       - name: Write latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$TAG" --json body --jq .body > notes.md
           ci/updater-manifest.sh "$TAG" notes.md dist/octoflow-desktop-linux-x86_64.AppImage.sig \
@@ -203,4 +224,6 @@ jobs:
 
       # Last: see the job's comment.
       - name: Upload latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" --clobber latest.json

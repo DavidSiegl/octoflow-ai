@@ -896,9 +896,10 @@ unsigned, apart from the ad-hoc signature Apple's linker gives every arm64 binar
 Action's smoke tests are its check. The same Action publishes the desktop app's update, in a job of its own,
 `updater`: the only one holding the updater's signing key, as secrets of the GitHub environment `release`, which
 deploys only from `main` and `v*` tags. It signs the macOS app's tarball, which the build packed, and the AppImage
-Jenkins released, uploads both with their `.sig` files, and uploads `latest.json` (`ci/updater-manifest.sh`) last, so
-a release whose run failed has no `latest.json` and no app is offered half of it. A failed run, `updater`'s or an
-earlier job's, is finished by running the workflow by hand (`workflow_dispatch`) with the release's tag, which
+Jenkins released, uploads both with their `.sig` files, and uploads `latest.json` (`ci/updater-manifest.sh`) last; a
+re-run first takes the release's old `latest.json` down, since a rebuilt tarball no longer matches it. So a release
+whose run failed, first or again, has no `latest.json`, and no app is offered half of it. A failed run, `updater`'s
+or an earlier job's, is finished by running the workflow by hand (`workflow_dispatch`) with the release's tag, which
 replaces what the failed run uploaded. A second Action merges a pull request into `main` once Jenkins passes it,
 unless a human is to merge it; the orchestrator's own pull requests merge the same way, except a draft, which a run
 opens when it did not succeed or conflicts (`.github/workflows/automerge.yml` says which wait).
