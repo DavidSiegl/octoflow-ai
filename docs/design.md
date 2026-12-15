@@ -893,9 +893,15 @@ that exists. It also builds, without uploading, every pull request that touches 
 change that breaks the macOS build fails before it is merged too. Both build with `packaging/build-binary.sh`, so
 the binaries cannot be built or smoke-tested differently. The macOS binary is built only for Apple Silicon and is
 unsigned, apart from the ad-hoc signature Apple's linker gives every arm64 binary, and nobody tests it by hand: the
-Action's smoke tests are its check. A second Action merges a pull request into `main` once Jenkins passes it, unless a human is to merge it;
-the orchestrator's own pull requests merge the same way, except a draft, which a run opens when it did not succeed
-or conflicts (`.github/workflows/automerge.yml` says which wait).
+Action's smoke tests are its check. The same Action publishes the desktop app's update, in a job of its own,
+`updater`: the only one holding the updater's signing key, as secrets of the GitHub environment `release`, which
+deploys only from `main` and `v*` tags. It signs the macOS app's tarball, which the build packed, and the AppImage
+Jenkins released, uploads both with their `.sig` files, and uploads `latest.json` (`ci/updater-manifest.sh`) last, so
+a release whose run failed has no `latest.json` and no app is offered half of it. A failed run, `updater`'s or an
+earlier job's, is finished by running the workflow by hand (`workflow_dispatch`) with the release's tag, which
+replaces what the failed run uploaded. A second Action merges a pull request into `main` once Jenkins passes it,
+unless a human is to merge it; the orchestrator's own pull requests merge the same way, except a draft, which a run
+opens when it did not succeed or conflicts (`.github/workflows/automerge.yml` says which wait).
 
 ## Design decisions
 

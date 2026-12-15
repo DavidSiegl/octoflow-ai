@@ -524,8 +524,10 @@ is of its source, and each hidden test rejects its task's starting point and acc
 - `.github/workflows/macos-binary.yml`: Jenkins has no Mac, so it runs `packaging/build-binary.sh` and
   `packaging/build-desktop.sh` on `macos-latest`. When a release is published, or by hand for an existing tag, a
   second job uploads `octoflow-macos-arm64`, `octoflow-desktop-macos-arm64.dmg` and their `.sha256` to that release
-  with `gh release upload --clobber`; with only `contents: write`, it never creates a release or a tag. For a pull
-  request that touches the packaging, the UI or the engine, it only builds, with
-  `contents: read`, as an advisory check. Everything else stays in Jenkins.
+  with `gh release upload --clobber`; with only `contents: write`, it never creates a release or a tag. A third job,
+  `updater`, the only one given the `release` environment and so the updater's signing key, signs the macOS app's
+  tarball and the release's AppImage with `tauri signer sign`, uploads them with their `.sig` files, and uploads
+  `latest.json`, which `ci/updater-manifest.sh` writes, last. For a pull request that touches the packaging, the UI
+  or the engine, it only builds, with `contents: read`, as an advisory check. Everything else stays in Jenkins.
 
 How to set Jenkins up for it is in [quality-gate.md](quality-gate.md).
