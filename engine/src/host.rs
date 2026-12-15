@@ -2082,71 +2082,75 @@ const REPLY_MUTATION: &str = "mutation($thread: ID!, $body: String!) { \
 type ThreadToAsk = (ReviewThread, Vec<Option<String>>);
 
 /// The unresolved threads in reply, REVIEW_THREADS_QUERY's, each with, by comment, its author's login when that is a
-/// user; a comment is heeded when its author is a bot account named in bots (named_bot) and it opens the thread: it is
-/// the first read, the thread holds no comment older than those read, and GitHub gives it no replyTo, as it gives every
-/// reply (https://docs.github.com/en/rest/pulls/comments, "replies to replies are not supported"). Every other comment
-/// is left unheeded, for review_threads to ask of a user. A thread with no comment is left out. Errors: reply is not
-/// the query's, saying why.
+/// user, read as read_review_thread reads them, with bots the bot accounts named. A thread with no comment is left out.
+/// Errors: reply is not the query's, saying why.
 fn review_thread_nodes(reply: &Value, bots: &[String]) -> Result<Vec<ThreadToAsk>, String> {
     let pr = subscript(subscript(subscript(reply, "data")?, "repository")?, "pullRequest")?;
     let Value::Array(nodes) = subscript(subscript(pr, "reviewThreads")?, "nodes")? else {
         return Err("reviewThreads.nodes is not an array".to_string());
     };
-    let mut threads = vec![];
-    for node in nodes {
-        let Some(resolved) = subscript(node, "isResolved")?.as_bool() else {
-            return Err("isResolved is not a boolean".to_string());
-        };
-        if resolved {
-            continue;
-        }
-        let line = match subscript(node, "line")? {
-            Value::Null => None,
-            line => Some(line.as_u64().ok_or_else(|| format!("line is {}, not a line number", line.kind()))?),
-        };
-        let Value::Array(comment_nodes) = subscript(subscript(node, "comments")?, "nodes")? else {
-            return Err("comments.nodes is not an array".to_string());
-        };
-        let mut comments = vec![];
-        let mut users = vec![];
-        let Some(total) = subscript(subscript(node, "comments")?, "totalCount")?.as_u64() else {
-            return Err("comments.totalCount is not a number".to_string());
-        };
-        // Whether the comments read begin at the thread's first, so that the first of them opens the thread.
-        let from_the_first = total <= comment_nodes.len() as u64;
-        for (i, comment) in comment_nodes.iter().enumerate() {
-            // A reply GitHub still links to the comment it answers, even when that one is no longer read (deleted),
-            // opens nothing.
-            let replies = !subscript(comment, "replyTo")?.is_null();
-            let (author, user, heeded) = match subscript(comment, "author")? {
-                Value::Null => (None, None, false),
-                author => {
-                    let login = text(author, "login")?.to_string();
-                    let kind = text(author, "__typename")?;
-                    let opens = from_the_first && i == 0 && !replies;
-                    let heeded = kind == "Bot" && opens && named_bot(&login, bots);
-                    (Some(login.clone()), (kind == "User").then_some(login), heeded)
-                }
-            };
-            users.push(user);
-            comments.push(ReviewComment {
-                id: text(comment, "id")?.to_string(),
-                author,
-                body: text(comment, "body")?.to_string(),
-                heeded,
-            });
-        }
-        let Some(first) = comment_nodes.first() else { continue };
-        let thread = ReviewThread {
-            id: text(node, "id")?.to_string(),
-            path: text(node, "path")?.to_string(),
-            line,
-            diff_hunk: text(first, "diffHunk")?.to_string(),
-            comments,
-        };
-        threads.push((thread, users));
+    let threads = nodes.iter().map(|node| read_review_thread(node, bots));
+    threads.filter_map(Result::transpose).collect()
+}
+
+/// The review thread node, one of REVIEW_THREADS_QUERY's reviewThreads.nodes, with, by comment, its author's login
+/// when that is a user; None when it is resolved or holds no comment. A comment is heeded when its author is a bot
+/// account named in bots (named_bot) and it opens the thread: it is the first read, the thread holds no comment older
+/// than those read, and GitHub gives it no replyTo, as it gives every reply
+/// (https://docs.github.com/en/rest/pulls/comments, "replies to replies are not supported"). Every other comment is
+/// left unheeded, for review_threads to ask of a user. Errors: node is not such a node, saying why.
+fn read_review_thread(node: &Value, bots: &[String]) -> Result<Option<ThreadToAsk>, String> {
+    let Some(resolved) = subscript(node, "isResolved")?.as_bool() else {
+        return Err("isResolved is not a boolean".to_string());
+    };
+    if resolved {
+        return Ok(None);
     }
-    Ok(threads)
+    let line = match subscript(node, "line")? {
+        Value::Null => None,
+        line => Some(line.as_u64().ok_or_else(|| format!("line is {}, not a line number", line.kind()))?),
+    };
+    let Value::Array(comment_nodes) = subscript(subscript(node, "comments")?, "nodes")? else {
+        return Err("comments.nodes is not an array".to_string());
+    };
+    let Some(total) = subscript(subscript(node, "comments")?, "totalCount")?.as_u64() else {
+        return Err("comments.totalCount is not a number".to_string());
+    };
+    // Whether the comments read begin at the thread's first, so that the first of them opens the thread.
+    let from_the_first = total <= comment_nodes.len() as u64;
+    let read = comment_nodes.iter().enumerate().map(|(i, c)| read_review_comment(c, from_the_first && i == 0, bots));
+    let (comments, users) = read.collect::<Result<Vec<_>, _>>()?.into_iter().unzip();
+    let Some(first) = comment_nodes.first() else { return Ok(None) };
+    let thread = ReviewThread {
+        id: text(node, "id")?.to_string(),
+        path: text(node, "path")?.to_string(),
+        line,
+        diff_hunk: text(first, "diffHunk")?.to_string(),
+        comments,
+    };
+    Ok(Some((thread, users)))
+}
+
+/// The review comment node, one of REVIEW_THREADS_QUERY's comments.nodes, heeded as read_review_thread says, first
+/// being whether it is the thread's first comment; with it, its author's login when that is a user, else None.
+/// Errors: node is not such a node, saying why.
+fn read_review_comment(node: &Value, first: bool, bots: &[String]) -> Result<(ReviewComment, Option<String>), String> {
+    // A reply GitHub still links to the comment it answers, even when that one is no longer read (deleted), opens
+    // nothing.
+    let replies = !subscript(node, "replyTo")?.is_null();
+    let opens = first && !replies;
+    let (author, user, heeded) = match subscript(node, "author")? {
+        Value::Null => (None, None, false),
+        author => {
+            let login = text(author, "login")?.to_string();
+            let kind = text(author, "__typename")?;
+            let heeded = kind == "Bot" && opens && named_bot(&login, bots);
+            (Some(login.clone()), (kind == "User").then_some(login), heeded)
+        }
+    };
+    let comment =
+        ReviewComment { id: text(node, "id")?.to_string(), author, body: text(node, "body")?.to_string(), heeded };
+    Ok((comment, user))
 }
 
 /// The jq program Host::issue has gh apply to each page of an issue's comments, GitHub's REST array of them: per

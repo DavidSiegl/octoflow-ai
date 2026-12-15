@@ -64,16 +64,14 @@ impl<'a> Workflow<'a> {
     }
 
     /// One look at the pull request at url, into base, and what it calls for; true once it is done. For a run that
-    /// answers reviews, an open pull request's unresolved review threads are read with it. A fix round an earlier
-    /// orchestrator left unfinished is finished first while the pull request's head is still the one it answers, or
-    /// the one a review round pushed (WatchFix::pushed), and otherwise dropped (end_fix_round), as what it answered
-    /// has moved on. Then judge decides: each stage it passes is saved as RunState::watch and logged, and a fix it
-    /// asks for is recorded in RunState::watch_fixes and taken (fix_round). Threads read count the questions the run
-    /// asked that still stand (RunState::open_questions), and a change of that count that changes the stage's words
-    /// (RunState::watch_words) is saved and logged too. A look gh fails is logged and taken again
-    /// at the next poll; review threads gh fails to read are logged and the look judged without them, but an
-    /// unfinished review round whose threads file (watch-fix-<k>-threads.md) is not written yet waits for a look that
-    /// reads them.
+    /// answers reviews, an open pull request's unresolved review threads are read with it (read_threads). A fix round
+    /// an earlier orchestrator left unfinished is taken up first (take_up_left_round): finished, or dropped as what it
+    /// answered has moved on. Then judge decides: each stage it passes is saved as RunState::watch and logged, and a
+    /// fix it asks for is recorded in RunState::watch_fixes and taken (fix_round). Threads read count the questions
+    /// the run asked that still stand (RunState::open_questions), and a change of that count that changes the stage's
+    /// words (RunState::watch_words) is saved and logged too. A look gh fails is logged and taken again at the next
+    /// poll; review threads gh fails to read are logged and the look judged without them, but an unfinished review
+    /// round whose threads file (watch-fix-<k>-threads.md) is not written yet waits for a look that reads them.
     ///
     /// Errors: the run fails as judge says, or gh cannot be used (GhError::Unusable: gh missing or logged out, a URL
     /// gh cannot be asked about); reading an unfinished review round's threads file fails; fix_round's and
@@ -89,49 +87,13 @@ impl<'a> Workflow<'a> {
                 return Ok(false);
             }
         };
-        // None when gh failed to read them: the look goes on without threads, so that a check or a conflict is still
-        // answered while they cannot be read.
-        let threads = match &pr {
-            WatchedPr::Open { .. } if self.state.answer_reviews => {
-                match self.host.review_threads(&self.state.cwd, url, &self.state.review_bots) {
-                    Ok(threads) => Some(threads),
-                    Err(GhError::Unusable(e)) => {
-                        return Err(Stopped::Failed(OrchestratorError(format!("cannot watch {url}: {e}"))));
-                    }
-                    Err(GhError::Failed(e)) => {
-                        self.human.log(&format!(
-                            "could not read the review threads of {url}, looking again in {POLL_SECONDS} s: {e}"
-                        ));
-                        None
-                    }
-                }
-            }
-            _ => Some(vec![]),
-        };
+        let threads = self.read_threads(&pr, url)?;
         let words_before = self.state.watch_words();
         if let Some(threads) = &threads {
             self.state.open_questions = open_questions(threads, &self.state.watch_fixes) as u32;
         }
-        if let Some(fix) = self.state.watch_fixes.last().filter(|fix| fix.ended.is_none()).cloned() {
-            let answers = |head: &String| *head == fix.head || fix.pushed.as_ref() == Some(head);
-            if matches!(&pr, WatchedPr::Open { head, .. } if answers(head)) {
-                // A review round whose threads file is not written yet needs the threads; it waits for a look that
-                // reads them. Once written, the round reads nothing more of them.
-                let k = self.state.watch_fixes.len();
-                let threads_path = format!("{}/watch-fix-{k}-threads.md", self.state.dir());
-                let needs_threads = matches!(fix.cause, FixCause::Review(_))
-                    && fix.pushed.is_none()
-                    && self.host.read(&threads_path)?.is_none();
-                match (threads.as_deref(), needs_threads) {
-                    (Some(threads), _) => self.fix_round(url, threads)?,
-                    (None, false) => self.fix_round(url, &[])?,
-                    (None, true) => {}
-                }
-                return Ok(false);
-            }
-            let k = self.state.watch_fixes.len();
-            let said = format!("gave up fix round {k}: {url} is no longer open at {}", fix.head);
-            self.end_fix_round(FixEnd::Dropped, &said)?;
+        if self.take_up_left_round(&pr, threads.as_deref(), url)? {
+            return Ok(false);
         }
         let s = &self.state;
         let threads = threads.unwrap_or_default();
@@ -174,6 +136,58 @@ impl<'a> Workflow<'a> {
                 self.fix_round(url, &threads)?;
             }
         }
+        Ok(false)
+    }
+
+    /// The unresolved review threads of the pull request at url, which pr is, for a look to judge with: none unless it
+    /// is open and the run answers reviews; None when gh failed to read them, which is logged, so that the look still
+    /// answers a check or a conflict while they cannot be read. Errors: gh cannot be used (GhError::Unusable).
+    fn read_threads(&mut self, pr: &WatchedPr, url: &str) -> Outcome<Option<Vec<ReviewThread>>> {
+        if !matches!(pr, WatchedPr::Open { .. }) || !self.state.answer_reviews {
+            return Ok(Some(vec![]));
+        }
+        match self.host.review_threads(&self.state.cwd, url, &self.state.review_bots) {
+            Ok(threads) => Ok(Some(threads)),
+            Err(GhError::Unusable(e)) => Err(Stopped::Failed(OrchestratorError(format!("cannot watch {url}: {e}")))),
+            Err(GhError::Failed(e)) => {
+                self.human.log(&format!(
+                    "could not read the review threads of {url}, looking again in {POLL_SECONDS} s: {e}"
+                ));
+                Ok(None)
+            }
+        }
+    }
+
+    /// The fix round an earlier orchestrator left unfinished, if the last of RunState::watch_fixes is one, taken up
+    /// for the pull request at url, which pr is, with its review threads as the look read them (None when gh failed
+    /// to read them): finished while the pull request's head is still the one it answers, or the one a review round
+    /// pushed (WatchFix::pushed), but a review round whose threads file (watch-fix-<k>-threads.md) is not written yet
+    /// waits for a look that reads the threads; otherwise dropped (end_fix_round). True when the look ends with it,
+    /// taken or waiting; false when there is none or it was dropped. Errors: reading the threads file fails;
+    /// fix_round's and end_fix_round's.
+    fn take_up_left_round(&mut self, pr: &WatchedPr, threads: Option<&[ReviewThread]>, url: &str) -> Outcome<bool> {
+        let Some(fix) = self.state.watch_fixes.last().filter(|fix| fix.ended.is_none()).cloned() else {
+            return Ok(false);
+        };
+        let answers = |head: &String| *head == fix.head || fix.pushed.as_ref() == Some(head);
+        if matches!(pr, WatchedPr::Open { head, .. } if answers(head)) {
+            // A review round whose threads file is not written yet needs the threads; it waits for a look that
+            // reads them. Once written, the round reads nothing more of them.
+            let k = self.state.watch_fixes.len();
+            let threads_path = format!("{}/watch-fix-{k}-threads.md", self.state.dir());
+            let needs_threads = matches!(fix.cause, FixCause::Review(_))
+                && fix.pushed.is_none()
+                && self.host.read(&threads_path)?.is_none();
+            match (threads, needs_threads) {
+                (Some(threads), _) => self.fix_round(url, threads)?,
+                (None, false) => self.fix_round(url, &[])?,
+                (None, true) => {}
+            }
+            return Ok(true);
+        }
+        let k = self.state.watch_fixes.len();
+        let said = format!("gave up fix round {k}: {url} is no longer open at {}", fix.head);
+        self.end_fix_round(FixEnd::Dropped, &said)?;
         Ok(false)
     }
 
@@ -238,13 +252,7 @@ impl<'a> Workflow<'a> {
             },
         };
         if let Some(text) = text {
-            match &fix.cause {
-                FixCause::Review(ids) => self.review_turn(k, &report_path, text, ids.len())?,
-                _ => self.fix_turn(&report_path, text).map(drop)?,
-            }
-            if self.state.quality_gate.is_on() {
-                self.fix_quality(k, &fix)?;
-            }
+            self.answer_round(k, &fix, &report_path, text)?;
         }
         let pushed = self.push_fix(k, &fix)?;
         if let FixCause::Review(_) = fix.cause {
@@ -257,6 +265,20 @@ impl<'a> Workflow<'a> {
         }
         let said = format!("fix round {k} pushed {pushed} to {url}");
         self.end_fix_round(FixEnd::Pushed(pushed), &said)
+    }
+
+    /// Have the role take fix round k, for fix, on its prompt text, its report to go to report_path: a review round's
+    /// turn (review_turn) or another round's (fix_turn); then, with the quality gate, the round's quality rounds
+    /// (fix_quality). Errors: the turn's and the quality rounds'.
+    fn answer_round(&mut self, k: usize, fix: &WatchFix, report_path: &str, text: String) -> Outcome<()> {
+        match &fix.cause {
+            FixCause::Review(ids) => self.review_turn(k, report_path, text, ids.len())?,
+            _ => self.fix_turn(report_path, text).map(drop)?,
+        }
+        if self.state.quality_gate.is_on() {
+            self.fix_quality(k, fix)?;
+        }
+        Ok(())
     }
 
     /// The prompt of a conflict round answering head, in the fix round's worktree, which open_fix_tree left at head or

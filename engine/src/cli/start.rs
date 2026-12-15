@@ -321,6 +321,17 @@ pub fn resumable_state(
         )));
     }
     resume_quality_limit(&mut state, &pipeline, args)?;
+    resume_watch(&mut state, args)?;
+    // The herdr this resume addresses: the saved one may name the same herdr reached another way.
+    state.machine = args.target.machine.clone();
+    Ok((state, pipeline))
+}
+
+/// Apply resume's watch flags to state: --watch-pr and --no-watch-pr, the latter also ending its answering of reviews
+/// and its watch's stage; --answer-reviews and --no-answer-reviews; --review-bot, given, replacing the saved bots; and
+/// --max-watch-fixes. Errors: --watch-pr for a --no-pr run; --answer-reviews or --max-watch-fixes for a run that does
+/// not watch its pull request, with the flags applied.
+fn resume_watch(state: &mut RunState, args: &ResumeArgs) -> Result<(), OrchestratorError> {
     if args.watch_pr {
         if !state.pull_request {
             return Err(OrchestratorError(format!(
@@ -348,7 +359,7 @@ pub fn resumable_state(
     if !args.review_bots.is_empty() {
         state.review_bots = args.review_bots.clone();
     }
-    if let Some(n) = s.max_watch_fixes {
+    if let Some(n) = args.settings.max_watch_fixes {
         if !state.watch_pr {
             return Err(OrchestratorError(format!(
                 "run {} does not watch its pull request, so --max-watch-fixes does not apply; add --watch-pr",
@@ -357,9 +368,7 @@ pub fn resumable_state(
         }
         state.max_watch_fixes = saturating_u32(n);
     }
-    // The herdr this resume addresses: the saved one may name the same herdr reached another way.
-    state.machine = args.target.machine.clone();
-    Ok((state, pipeline))
+    Ok(())
 }
 
 /// Apply resume's --max-quality-rounds to state, of workflow pipeline, and check the limit, given or saved, against

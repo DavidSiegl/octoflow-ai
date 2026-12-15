@@ -985,26 +985,63 @@ fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), cla
     if settings.max_rounds.is_some_and(|n| n < 1) {
         return error(p, "--max-rounds must be at least 1");
     }
-    // Each limit with its least value and the switch it bounds: given that switch's --no- form, or to a run or drain
-    // without the switch, the limit has nothing to bound.
     let starts = matches!(command, Command::Run(_) | Command::Drain(_));
     let limits = [
-        ("--max-quality-rounds", settings.max_quality_rounds, 1, "quality-gate", quality_gate, no_quality_gate),
-        ("--max-watch-fixes", settings.max_watch_fixes, 0, "watch-pr", watch_pr, no_watch_pr),
+        FlagLimit {
+            flag: "--max-quality-rounds",
+            n: settings.max_quality_rounds,
+            least: 1,
+            switch: "quality-gate",
+            on: quality_gate,
+            off: no_quality_gate,
+        },
+        FlagLimit {
+            flag: "--max-watch-fixes",
+            n: settings.max_watch_fixes,
+            least: 0,
+            switch: "watch-pr",
+            on: watch_pr,
+            off: no_watch_pr,
+        },
     ];
-    for (flag, n, least, switch, on, off) in limits {
-        let Some(n) = n else { continue };
-        if n < least {
-            return error(p, &format!("{flag} must be at least {least}"));
-        }
-        if starts && !on {
-            return error(p, &format!("{flag} needs --{switch}"));
-        }
-        if off {
-            return error(p, &format!("{flag} does not apply with --no-{switch}"));
+    match limits.iter().find_map(|limit| limit.error(starts)) {
+        Some(message) => error(p, &message),
+        None => Ok(()),
+    }
+}
+
+/// A limit flag as a command gave it, with the switch whose rounds it bounds.
+struct FlagLimit {
+    /// The flag, as typed: "--max-quality-rounds".
+    flag: &'static str,
+    /// Its value; None when it was not given.
+    n: Option<i64>,
+    /// The least value it takes.
+    least: i64,
+    /// The switch it bounds, without its leading "--": "quality-gate".
+    switch: &'static str,
+    /// Whether the command turns the switch on, or may: a run or drain is taken as watching (check_flag_values).
+    on: bool,
+    /// Whether the command was given the switch's --no- form.
+    off: bool,
+}
+
+impl FlagLimit {
+    /// The usage error of the limit, None when it has none: it is below its least value, or given to a run or drain
+    /// (starts) without its switch, or given with the switch's --no- form; in both of those it has nothing to bound.
+    fn error(&self, starts: bool) -> Option<String> {
+        let (flag, switch) = (self.flag, self.switch);
+        let n = self.n?;
+        if n < self.least {
+            Some(format!("{flag} must be at least {}", self.least))
+        } else if starts && !self.on {
+            Some(format!("{flag} needs --{switch}"))
+        } else if self.off {
+            Some(format!("{flag} does not apply with --no-{switch}"))
+        } else {
+            None
         }
     }
-    Ok(())
 }
 
 /// A usage error of the subcommand name, one parser defines, with its usage.
