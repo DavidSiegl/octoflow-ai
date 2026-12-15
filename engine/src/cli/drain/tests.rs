@@ -577,7 +577,7 @@ fn the_running_spec_emptied_during_a_failed_run_is_not_recorded() {
 fn a_spec_deleted_before_its_run_line_is_written_is_not_run() {
     let d = Drain::new();
     d.spec("a", &ready("First"));
-    let mut specs = read_queue(&d.dir()).unwrap();
+    let mut specs = SpecBacklog::new(read_queue(&d.dir()).unwrap());
     // The human deletes the spec after drain read it, just before start_run writes its Run: line.
     d.remove("a");
     let args = match d.cli.command(&["drain", &d.dir(), "--cwd", "/proj"]) {
@@ -589,16 +589,15 @@ fn a_spec_deleted_before_its_run_line_is_written_is_not_run() {
             panic!("a run started")
         };
     let started =
-        d.cli.with_workflow(&workflow, |world| start_run(&args, world, &mut specs[0], None).map(|s| s.is_none()));
+        d.cli.with_workflow(&workflow, |world| start_run(&args, world, &mut specs, 0, None).map(|s| s.is_none()));
     assert!(matches!(started, Ok(true)));
     let log = d.cli.f.told.lines();
     let [line] = &log[..] else { panic!("{log:?}") };
     let prefix = format!("a: {}; not recording Run: ", d.gone("a"));
     let run_id = line.strip_prefix(&prefix).unwrap_or_else(|| panic!("{line}"));
     assert_eq!(run_id.len(), "20261024-100000-aaaaaa".len(), "{line}");
-    assert!(!specs[0].changed);
-    let by_slug = [("a".to_string(), 0)].into_iter().collect();
-    let status = d.cli.with(|world| drain_end(&specs, &by_slug, world));
+    assert!(!specs.queue[0].changed);
+    let status = d.cli.with(|world| drain_end(&specs.queue, &specs.by_slug, world));
     assert_eq!((status, d.cli.take_out()), (EXIT_WAITING, format!("a: gone ({})\n", d.gone("a"))));
 }
 
@@ -1560,7 +1559,7 @@ fn drain_takes_no_task_spec_or_no_pr() {
     match parse(&["drain", "--spec-model", "opus"]).unwrap() {
         crate::cli::Command::Drain(args) => {
             assert_eq!(args.run.settings.label_models, [("spec".to_string(), "opus".to_string())]);
-            assert_eq!(args.dir, DRAIN_DIR);
+            assert_eq!(args.backlog, crate::cli::args::DrainBacklog::Specs(DRAIN_DIR.into()));
             assert_eq!((args.run.task, args.run.spec, args.run.no_pr), (None, None, false));
         }
         other => panic!("{other:?}"),
@@ -1709,5 +1708,7 @@ fn a_blocker_with_an_empty_status_waits_as_one_with_none() {
     assert!(r.out.ends_with(&format!("b waits on:\n    a: no status  {PR_A}\n")), "{}", r.out);
 }
 
+mod backlog;
+mod issues;
 mod jobs;
 mod tickets;

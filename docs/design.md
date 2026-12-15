@@ -771,6 +771,31 @@ Drain does not check that its directory is ignored by git. If it is inside the p
 ignored, the header edits dirty the tree, and an in-place run refuses to start on it: ignore the directory, or use
 `--worktree`.
 
+**Issues.** `drain --issues LABEL` runs the open issues with a label instead of specs, never both in one drain: issue
+blockers name only issues and spec blockers only specs, so neither ever waits on the other. The loop is the specs' loop
+(`drain_ready`), and so is the reading of how each run ended; what to run and what to record is a *backlog*'s, the
+specs' or the issues', behind one trait (`Backlog`, `engine/src/cli/drain.rs`). The issues' backlog writes nothing,
+on GitHub or anywhere else: GitHub (open, labelled, blockers, the pull requests that close an issue) and the
+project's runs, each of which records the issue it was started from in `state.json`, are its record. So it needs no
+refresh step and no `Run:` line: before choosing each next issue it lists both again, with one
+`gh issue list --label LABEL --state open --search sort:created-asc --json
+number,url,createdAt,blockedBy,closedByPullRequestsReferences` and the project's runs. A listing that fails mid-drain
+is logged and the last one kept.
+
+Each issue runs as `run --issue N --issue-as-spec` (a hidden flag): the run reads the issue as `run --issue` does
+([A run from a GitHub issue](#a-run-from-a-github-issue)) and seeds that text as the contract step's file, as `--spec`
+seeds a spec, so there is no interview. Oldest first, an issue starts once it is open and labelled, this drain has not
+started it, no run of it is open (any run of it whose state, as far as it reads, does not record that `close` closed
+it, so an unreadable done run is not started over), no open pull request closes it, each issue blocking it is closed,
+and a run would take it: drain reads it as the run would, once per listing, and skips one the run would refuse, such
+as one with no writer's text, since such a run saves no state and would fail every later drain at the same issue.
+GitHub's `closedByPullRequestsReferences` lists merged pull requests too, without their state, so drain asks `gh` about
+each, once per listing; one `gh` cannot answer for counts as open. A
+labelled issue with a failed run stops a drain before it starts anything, naming the run and how to resume, close or
+forget it, as a spec's `Run:` line naming an unfinished run does: a second run of the issue would race or repeat the
+first. Once nothing more can start, drain prints each issue it skipped with why, and each left waiting with its open
+blockers, and exits `5`, or `0` when none waits.
+
 ## When the orchestrator needs you
 
 A role's turn ends when it writes its handoff file, not when herdr reports it `idle` or `done`: an agent can

@@ -25,6 +25,7 @@ static ROOT: LazyLock<PathBuf> = LazyLock::new(octoflow_e2e::checkout);
 const NOT_IN_THE_PARSER: &[(&str, &str, Option<&str>, &str)] = &[
     ("roadmap.md", "resume", Some("--workflow"), "a planned feature, K"),
     ("architecture.md", "run", Some("--run-id"), "hidden from run's help: serve's, for the runs POST /run starts"),
+    ("design.md", "run", Some("--issue-as-spec"), "hidden from run's help: drain's, for a run of an issue"),
     (
         "architecture.md",
         "serve",
