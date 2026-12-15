@@ -904,8 +904,10 @@ the banner says why. Only an AppImage started by its own runtime and a macOS app
 `$APPIMAGE` names, or the `.app` bundle, and nothing else. Any other install (a `.deb`, which is apt's, a build from
 source, an AppImage extracted by hand, or a program that inherited another AppImage's `$APPIMAGE`, which the updater
 would overwrite) gets the same banner with **Download**, which opens the release's GitHub page through `open_outside`
-and asks nothing, since nothing closes; `check_update`'s offer says which (`InstallKind`). The page calls the shell's two
-commands rather than the plugin's, none of which the capability grants.
+and asks nothing, since nothing closes. The shell tells the kind once at start (`InstallKind`); the page asks it through
+`updates_itself` each run rather than saving it with the offer, since an AppImage and a `.deb` of the app share the
+page's storage, and `install_update` refuses any other kind before it fetches anything, whatever the page asks. The page
+calls the shell's commands rather than the plugin's, none of which the capability grants.
 
 ## Builds and releases
 

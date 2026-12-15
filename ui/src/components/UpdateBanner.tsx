@@ -5,12 +5,10 @@ import type { Leave } from "./CloseGuard";
 import { OutsideLink } from "./OutsideLink";
 
 /** A release newer than the app, as the Tauri shell's `check_update` offers it (`Offer`, ui/src-tauri/src/lib.rs): its
- * version, `x.y.z`, its release notes in Markdown, null when it has none, and whether `install_update` can install it
- * here, as under an AppImage or a macOS app; false for a `.deb` or a build from source. */
+ * version, `x.y.z`, and its release notes in Markdown, null when it has none. */
 export interface Offer {
   version: string;
   notes: string | null;
-  installs: boolean;
 }
 
 /** The least time, in milliseconds, between two checks for an update, whether the app ran between them or not. */
@@ -40,7 +38,8 @@ interface Saved {
 type Phase = { step: "offered" } | { step: "updating" } | { step: "failed"; problem: string };
 
 /** The banner offering a newer release than version, the app's own (`Connection.version`), with "Update and restart",
- * or "Download" where the app cannot install it (Offer.installs), and "Dismiss"; nothing while there is none to offer,
+ * or "Download" where the shell's `updates_itself` says this install cannot install it (a `.deb`, a build from source),
+ * and "Dismiss"; nothing while there is none to offer,
  * and always nothing in a dev build (DEV_VERSION).
  *
  * It asks the shell's `check_update` when it mounts, unless the last check, in this run of the app or an earlier one,
@@ -59,6 +58,10 @@ export function UpdateBanner({ version, leave }: { version: string; leave: (way:
   const latest = useRef(saved);
   const [phase, setPhase] = useState<Phase>({ step: "offered" });
   const dev = version === DEV_VERSION;
+  // Whether this install updates itself, as the shell answers at mount; null until it has. Asked each run, never
+  // saved: an AppImage and a .deb of the app share localStorage. An answer that fails is taken as false, so the banner
+  // links the release rather than offering an install the shell may refuse.
+  const [installs, setInstalls] = useState<boolean | null>(null);
   // Keeps change over what the banner holds, in its state and in localStorage, where a store that cannot be written
   // keeps nothing: the banner then holds it for this run only.
   const keep = useCallback((change: Partial<Saved>) => {
@@ -66,6 +69,22 @@ export function UpdateBanner({ version, leave }: { version: string; leave: (way:
     store(latest.current);
     setSaved(latest.current);
   }, []);
+
+  useEffect(() => {
+    if (dev) {
+      return;
+    }
+    let mounted = true;
+    Promise.resolve()
+      .then(() => invoke<boolean>("updates_itself"))
+      .then(
+        (answer) => mounted && setInstalls(answer === true),
+        () => mounted && setInstalls(false),
+      );
+    return () => {
+      mounted = false;
+    };
+  }, [dev]);
 
   useEffect(() => {
     if (dev) {
@@ -80,10 +99,7 @@ export function UpdateBanner({ version, leave }: { version: string; leave: (way:
       Promise.resolve()
         .then(() => invoke<Offer | null>("check_update"))
         .then(
-          (answer) =>
-            keep({
-              offer: isOffer(answer) ? { version: answer.version, notes: answer.notes, installs: answer.installs } : null,
-            }),
+          (answer) => keep({ offer: isOffer(answer) ? { version: answer.version, notes: answer.notes } : null }),
           // The app works offline: a failed check is retried at the next.
           () => {},
         );
@@ -93,7 +109,7 @@ export function UpdateBanner({ version, leave }: { version: string; leave: (way:
   }, [dev, keep]);
 
   const offer = saved.offer;
-  if (dev || !offer || !newer(offer.version, version) || (saved.dismissed !== null && !newer(offer.version, saved.dismissed))) {
+  if (dev || installs === null || !offer || !newer(offer.version, version) || (saved.dismissed !== null && !newer(offer.version, saved.dismissed))) {
     return null;
   }
   const busy = phase.step === "updating";
@@ -120,7 +136,7 @@ export function UpdateBanner({ version, leave }: { version: string; leave: (way:
     <div className="notice update-banner" role="status">
       <p>
         Octoflow v{offer.version} is available.{" "}
-        {offer.installs ? (
+        {installs ? (
           <button type="button" className="primary" disabled={busy} onClick={update}>
             Update and restart
           </button>
@@ -164,11 +180,7 @@ function newer(a: string, b: string): boolean {
 /** Whether answer is an Offer, as `check_update` answers for a newer release. */
 function isOffer(answer: unknown): answer is Offer {
   const offer = answer as Partial<Offer> | null | undefined;
-  return (
-    typeof offer?.version === "string" &&
-    (offer.notes === null || typeof offer.notes === "string") &&
-    typeof offer.installs === "boolean"
-  );
+  return typeof offer?.version === "string" && (offer.notes === null || typeof offer.notes === "string");
 }
 
 /** What localStorage keeps under UPDATE_KEY, each part that is missing or not of its kind as for a first run. */

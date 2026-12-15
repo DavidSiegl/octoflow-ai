@@ -204,6 +204,11 @@ fn install_kind_of_a_program_its_own_appimage_s_runtime_started_is_appimage() {
     let extracted = Some(Path::new("/tmp/appimage_extracted_0123/usr/bin/octoflow-desktop"));
     assert_eq!(InstallKind::of(&extracted_at_start(), extracted), InstallKind::AppImage);
     assert!(InstallKind::AppImage.updates_itself());
+    // An empty $APPIMAGE names no file for the updater to replace (Launch::Mounted).
+    let empty = Launch::Mounted { appimage: OsString::new(), bundle: bundle("/tmp/.mount_Octofl") };
+    assert_eq!(InstallKind::of(&empty, mount), InstallKind::Other);
+    let empty = Launch::ExtractedAtStart { appimage: OsString::new(), bundle: bundle("/tmp/appimage_extracted_0123") };
+    assert_eq!(InstallKind::of(&empty, extracted), InstallKind::Other);
 }
 
 #[test]
@@ -1098,16 +1103,18 @@ fn only_the_apps_own_pages_are_in_the_app() {
 }
 
 /// The app as `run` builds it, on Tauri's mock runtime, and its main window, opened from tauri.conf.json as the app
-/// opens it once it runs. The app is not run, so no sidecar starts: the server command has no state to answer from.
+/// opens it once it runs, for an install that does not update itself. The app is not run, so no sidecar starts: the
+/// server command has no state to answer from.
 fn mock_app() -> (tauri::App<tauri::test::MockRuntime>, tauri::WebviewWindow<tauri::test::MockRuntime>) {
-    mock_app_of(tauri::generate_context!())
+    mock_app_of(tauri::generate_context!(), InstallKind::Other)
 }
 
-/// As mock_app, but the app built from context.
+/// As mock_app, but the app built from context, for an install of kind.
 fn mock_app_of(
     context: tauri::Context<tauri::test::MockRuntime>,
+    kind: InstallKind,
 ) -> (tauri::App<tauri::test::MockRuntime>, tauri::WebviewWindow<tauri::test::MockRuntime>) {
-    let app = app(tauri::test::mock_builder(), context).expect("the app builds on the mock runtime");
+    let app = app(tauri::test::mock_builder(), context, kind).expect("the app builds on the mock runtime");
     let main = app.config().app.windows.iter().find(|w| w.label == "main").expect("tauri.conf.json has a main window");
     let window = tauri::WebviewWindowBuilder::from_config(app.handle(), main)
         .and_then(|builder| builder.build())
@@ -1287,7 +1294,8 @@ const TEST_SIGNED_FOR_1_0_0: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9
 
 /// The mock app with its updater on a server whose latest.json, as the release's `updater` job writes it, announces
 /// version, with notes, and for each platform a test may run on a download, the bytes `not an AppImage`, under
-/// signature; with pubkey, the updater checks signatures against it in place of tauri.conf.json's key.
+/// signature; with pubkey, the updater checks signatures against it in place of tauri.conf.json's key. The app is an
+/// AppImage's, which installs a release.
 fn mock_app_announcing(
     version: &str,
     signature: &str,
@@ -1308,7 +1316,7 @@ fn mock_app_announcing(
             context.config_mut().plugins.0.get_mut("updater").expect("tauri.conf.json configures the updater");
         updater["pubkey"] = serde_json::json!(pubkey);
     }
-    mock_app_of(context)
+    mock_app_of(context, InstallKind::AppImage)
 }
 
 #[test]
@@ -1324,9 +1332,30 @@ fn no_update_is_offered_for_a_release_not_above_the_build_s_version() {
 #[test]
 fn a_newer_release_is_offered_with_its_version_and_notes() {
     let (_app, window) = mock_app_announcing("9.9.9", FORGED_SIGNATURE, None);
-    // The test's program is no AppImage and no macOS app, so the release is linked, not installed.
-    let offered = serde_json::json!({ "version": "9.9.9", "notes": "Runs resume faster.", "installs": false });
+    let offered = serde_json::json!({ "version": "9.9.9", "notes": "Runs resume faster." });
     assert_eq!(invoke(&window, "check_update", serde_json::json!({})), Ok(offered));
+}
+
+#[test]
+fn the_window_is_told_whether_this_install_updates_itself() {
+    for (kind, updates) in [(InstallKind::AppImage, true), (InstallKind::MacApp, true), (InstallKind::Other, false)] {
+        let (_app, window) = mock_app_of(tauri::generate_context!(), kind);
+        assert_eq!(
+            invoke(&window, "updates_itself", serde_json::json!({})),
+            Ok(serde_json::json!(updates)),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn an_install_that_does_not_update_itself_refuses_to_install_before_fetching_anything() {
+    // The release's server is never reached: a port nothing listens on.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("a free port");
+    let context = context_with_endpoint(format!("http://{closed}/latest.json"));
+    let (_app, window) = mock_app_of(context, InstallKind::Other);
+    let refused = serde_json::json!("this install does not update itself: download the release from its page");
+    assert_eq!(invoke(&window, "install_update", serde_json::json!({})), Err(refused));
 }
 
 #[test]
@@ -1405,7 +1434,8 @@ fn a_check_whose_server_stops_answering_fails_once_it_stalls() {
             held.push(stream);
         }
     });
-    let (_app, window) = mock_app_of(context_with_endpoint(format!("http://{address}/latest.json")));
+    let (_app, window) =
+        mock_app_of(context_with_endpoint(format!("http://{address}/latest.json")), InstallKind::Other);
     let started = Instant::now();
     let refused = invoke(&window, "check_update", serde_json::json!({})).unwrap_err().to_string();
     assert!(refused.starts_with("\"cannot check for an update: "), "{refused}");
@@ -1417,7 +1447,7 @@ fn a_check_whose_server_stops_answering_fails_once_it_stalls() {
 fn a_failed_check_says_why() {
     // A port nothing listens on: the server's, closed again.
     let closed = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("a free port");
-    let (_app, window) = mock_app_of(context_with_endpoint(format!("http://{closed}/latest.json")));
+    let (_app, window) = mock_app_of(context_with_endpoint(format!("http://{closed}/latest.json")), InstallKind::Other);
     let refused = invoke(&window, "check_update", serde_json::json!({})).unwrap_err().to_string();
     assert!(refused.starts_with("\"cannot check for an update: "), "{refused}");
 }

@@ -10,23 +10,26 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 const RUN = "20261024-140000-c0ffee";
 
-/** The newer release the faked check_update offers, above CONNECTION's version, to an AppImage or macOS app, which
- * installs it. */
-const OFFER: Offer = { version: "0.76.0", notes: "Runs resume faster.", installs: true };
-
-/** OFFER as check_update offers it to a `.deb` or a build from source, which cannot install it. */
-const DEB_OFFER: Offer = { ...OFFER, installs: false };
+/** The newer release the faked check_update offers, above CONNECTION's version. */
+const OFFER: Offer = { version: "0.76.0", notes: "Runs resume faster." };
 
 /** OFFER's release page on GitHub. */
 const RELEASE_PAGE = "https://github.com/DavidSiegl/octoflow-ai/releases/tag/v0.76.0";
 
 /** Fakes the shell's commands: check_update answers with each of offers in turn, the last one again once they run out,
- * and install_update with install, which a test replaces to fail. */
-function fakeShell(offers: (Offer | null)[], install: () => Promise<void> = () => new Promise(() => {})) {
+ * install_update with install, which a test replaces to fail, and updates_itself with updates, false for a `.deb`. */
+function fakeShell(
+  offers: (Offer | null)[],
+  install: () => Promise<void> = () => new Promise(() => {}),
+  updates: () => Promise<boolean> = () => Promise.resolve(true),
+) {
   let checks = 0;
   invoke.mockReset().mockImplementation((command: string) => {
     if (command === "check_update") {
       return Promise.resolve(offers[Math.min(checks++, offers.length - 1)] ?? null);
+    }
+    if (command === "updates_itself") {
+      return updates();
     }
     if (command === "install_update") {
       return install();
@@ -139,7 +142,7 @@ describe("checking for an update", () => {
 describe("the update banner", () => {
   it("shows a newer version, still after a restart, and once dismissed only for a still newer one", async () => {
     vi.useFakeTimers();
-    const newer = { version: "0.77.0", notes: null, installs: true };
+    const newer = { version: "0.77.0", notes: null };
     fakeShell([OFFER, OFFER, newer]);
     const first = await showBanner(CONNECTION.version);
     const banner = screen.getByRole("status");
@@ -159,7 +162,7 @@ describe("the update banner", () => {
 
   it("offers nothing that is not above the app's own version", async () => {
     vi.useFakeTimers();
-    fakeShell([{ version: CONNECTION.version, notes: null, installs: true }]);
+    fakeShell([{ version: CONNECTION.version, notes: null }]);
     const { container } = await showBanner(CONNECTION.version);
     expect(container).toBeEmptyDOMElement();
   });
@@ -310,10 +313,13 @@ describe("updating with runs running", () => {
   });
 });
 
+/** The shell's updates_itself answer for a `.deb` or a build from source. */
+const linksOnly = () => Promise.resolve(false);
+
 describe("a .deb install, which the app cannot update", () => {
   it("offers Download, which opens the release's page through open_outside and installs nothing", async () => {
     vi.useFakeTimers();
-    fakeShell([DEB_OFFER]);
+    fakeShell([OFFER], undefined, linksOnly);
     const { leave } = await showBanner(CONNECTION.version);
     expect(screen.getByRole("status")).toHaveTextContent(`Octoflow v${OFFER.version} is available.`);
     expect(screen.queryByRole("button", { name: "Update and restart" })).not.toBeInTheDocument();
@@ -324,7 +330,7 @@ describe("a .deb install, which the app cannot update", () => {
   });
 
   it("asks nothing about the runs running and stops none on Download", async () => {
-    fakeShell([DEB_OFFER]);
+    fakeShell([OFFER], undefined, linksOnly);
     const stop: FakeStop = { running: [{ run: RUN, error: null }] };
     const win = await openApp(stop);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Download" })));
@@ -337,24 +343,35 @@ describe("a .deb install, which the app cannot update", () => {
 
   it("says why the release's page could not be opened", async () => {
     vi.useFakeTimers();
-    fakeShell([DEB_OFFER]);
-    invoke.mockImplementation((command: string) =>
-      command === "check_update" ? Promise.resolve(DEB_OFFER) : Promise.reject("cannot run xdg-open"),
+    fakeShell([OFFER], undefined, linksOnly);
+    const shell = invoke.getMockImplementation();
+    invoke.mockImplementation((command: string, body: unknown) =>
+      command === "open_outside" ? Promise.reject("cannot run xdg-open") : shell?.(command, body),
     );
     await showBanner(CONNECTION.version);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Download" })));
     expect(screen.getByRole("alert")).toHaveTextContent("Could not open it: cannot run xdg-open");
   });
 
-  it("drops an offer an older app kept without saying whether it installs, until the next check", async () => {
+  it("asks each run whether it installs, so an offer saved by an AppImage's run shows Download in a .deb's", async () => {
     vi.useFakeTimers();
-    localStorage.setItem(
-      "orchestrator.update",
-      JSON.stringify({ checked: Date.now(), offer: { version: OFFER.version, notes: null }, dismissed: null }),
-    );
-    fakeShell([DEB_OFFER]);
-    const { container } = await showBanner(CONNECTION.version);
+    fakeShell([OFFER]);
+    const appImage = await showBanner(CONNECTION.version);
+    expect(screen.getByRole("button", { name: "Update and restart" })).toBeInTheDocument();
+    appImage.unmount();
+    fakeShell([OFFER], undefined, linksOnly);
+    await showBanner(CONNECTION.version);
+    // Within the day: the offer is the saved one, not checked again.
     expect(calls("check_update")).toBe(0);
-    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByRole("button", { name: "Update and restart" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
+  });
+
+  it("links the release when the shell cannot say whether it installs", async () => {
+    vi.useFakeTimers();
+    fakeShell([OFFER], undefined, () => Promise.reject("unknown command updates_itself"));
+    await showBanner(CONNECTION.version);
+    expect(screen.queryByRole("button", { name: "Update and restart" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
   });
 });
