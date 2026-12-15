@@ -898,11 +898,12 @@ Action's smoke tests are its check. The same Action publishes the desktop app's 
 deploys only from `main` and `v*` tags. It signs the macOS app's tarball, which the build packed, and the AppImage
 Jenkins released, uploads both with their `.sig` files, and uploads `latest.json` (`ci/updater-manifest.sh`) last; a
 re-run first takes the release's old `latest.json` down, since a rebuilt tarball no longer matches it. So a release
-whose run failed, first or again, has no `latest.json`, and no app is offered half of it. A failed run, `updater`'s
-or an earlier job's, is finished by running the workflow by hand (`workflow_dispatch`) with the release's tag, which
-replaces what the failed run uploaded. A second Action merges a pull request into `main` once Jenkins passes it,
-unless a human is to merge it; the orchestrator's own pull requests merge the same way, except a draft, which a run
-opens when it did not succeed or conflicts (`.github/workflows/automerge.yml` says which wait).
+whose run failed has no `latest.json`, or keeps the one before it while that still names what is there (a re-run that
+failed before the take-down), and no app is offered half of it. A failed run, `updater`'s or an earlier job's, is
+finished by running the workflow by hand (`workflow_dispatch`) with the release's tag, which replaces what the failed
+run uploaded. A second Action merges a pull request into `main` once Jenkins passes it, unless a human is to merge it;
+the orchestrator's own pull requests merge the same way, except a draft, which a run opens when it did not succeed or
+conflicts (`.github/workflows/automerge.yml` says which wait).
 
 ## Design decisions
 

@@ -144,8 +144,9 @@ jobs:
   # latest.json, which the desktop app reads from the Latest release to find a newer version. A release has a
   # latest.json only while it names the assets and signatures beside it: a re-run takes the old one down before it
   # replaces the tarball, which a rebuild changes, and puts the new one up in the job's last step. So a run that fails
-  # leaves the release without one, a first run's and a re-run's alike, and apps offer nothing of it rather than half;
-  # a dispatch for the tag finishes it, replacing what a failed run uploaded.
+  # leaves the release with no latest.json, or with the one before it while that still names what is there (a re-run
+  # that failed before the take-down), never one naming a replaced tarball: apps offer nothing of it rather than half.
+  # A dispatch for the tag finishes it, replacing what a failed run uploaded.
   updater:
     needs: upload
     if: github.event_name != 'pull_request'
