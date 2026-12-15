@@ -60,6 +60,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **doctor cannot see a renamed flag of claude, agy, pi or opencode.** Review 523 (F1, ruled 2026-12-15): "Only
+  codex (clap) validates the other arguments before acting on `--version`. … `claude --bogus-flag --version` prints
+  `2.1.347 (Claude Code)` and exits 0. The same holds for `opencode` (v2.0.24), `pi` (1.5.0) and `agy` (1.5.11)." So
+  doctor's flag check (`takes_its_flags`, `engine/src/cli/doctor.rs`) skips a harness that takes an unknown flag
+  beside `--version`, and an upstream rename of `--permission-mode`, `--resume`, `--mode` or `--session` still shows
+  only at a run's first turn. What would close it: matching each flag set's flags against `<kind> [resume] --help`
+  for those harnesses, behind a drift test of each help's shape.
 - **A named bot's reply may open its thread once the comment it answers is deleted.** Review 521 (R2-F1, S3; deferred
   by the user, 2026-12-14): "a reader who deletes their opening comment turns the bot's prompted reply into the
   thread's opener". `review_thread_nodes` (`engine/src/host.rs`) heeds a named bot's comment only when it opens its

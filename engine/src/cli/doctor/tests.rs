@@ -25,6 +25,21 @@ fn integrations_current() -> String {
     format!("{current}letta (experimental): not installed (/l)\n")
 }
 
+/// What each harness's CLI answers beside `--version`, as codex 0.160.1 does: it refuses UNKNOWN_FLAG, so takes_its_flags
+/// asks it, and takes each of its flag sets.
+fn harness_versions() -> Vec<(Vec<String>, Answer)> {
+    let mut answers = Vec::new();
+    for h in &HARNESSES {
+        let refused = format!("error: unexpected argument '{UNKNOWN_FLAG}' found\n");
+        answers.push((vec![h.kind.to_string(), UNKNOWN_FLAG.into(), "--version".into()], failing(&refused, 2)));
+        for flags in h.launch_flag_sets(PROBED_SESSION) {
+            let argv = std::iter::once(h.kind.to_string()).chain(flags).chain(["--version".to_string()]).collect();
+            answers.push((argv, completed(&format!("{} 1.0.0\n", h.kind))));
+        }
+    }
+    answers
+}
+
 /// How a command FakeTools plays ends.
 #[derive(Clone, Debug)]
 enum Answer {
@@ -111,6 +126,7 @@ impl FakeTools {
         ]
         .into_iter()
         .map(|(words, answer)| (argv(words), answer))
+        .chain(harness_versions())
         .collect();
         FakeTools(Arc::new(Mutex::new(Tools {
             paths,
@@ -206,14 +222,8 @@ impl FakeTools {
             }
             return Err(ProcessError::Start(std::io::ErrorKind::NotFound.into()));
         }
-        if let Some(answer) = t.answers.get(&argv) {
-            return played(answer);
-        }
-        // A harness takes any flags it is given before --version unless a test says otherwise.
-        if HARNESS_NAMES.contains(&argv[0].as_str()) && argv.last().map(String::as_str) == Some("--version") {
-            return ran(0, &format!("{} 1.0.0\n", argv[0]), "");
-        }
-        panic!("FakeTools got an unscripted {argv:?}")
+        let answer = t.answers.get(&argv).cloned().unwrap_or_else(|| panic!("FakeTools got an unscripted {argv:?}"));
+        played(&answer)
     }
 
     /// A Host on this machine whose commands these tools play, in an environment of its own with set added.
@@ -523,6 +533,19 @@ fn a_harness_cli_that_refuses_a_flag_set_a_run_passes_it_fails_its_check_naming_
     let (out, status) = reported(&checks, &order);
     assert_eq!(status, EXIT_ERROR);
     assert!(out.contains(&format!("warn    codex CLI: {detail}\n        fix: {fix}\n")), "{out}");
+}
+
+#[test]
+fn a_harness_cli_that_takes_an_unknown_flag_beside_version_is_not_started_with_its_flag_sets() {
+    let tools = FakeTools::new();
+    tools.answer(&format!("claude {UNKNOWN_FLAG} --version"), completed("2.1.347 (Claude Code)\n"));
+    let checks = setup(&tools, None, None);
+    assert_eq!(checks["claude CLI"], check_of("claude CLI", Level::Required, true, "/usr/bin/claude", ""));
+    let started: Vec<Vec<String>> =
+        tools.tools().calls.iter().filter(|(_, argv)| argv[0] == "claude").map(|(_, argv)| argv.clone()).collect();
+    assert_eq!(started, [vec!["claude".to_string(), UNKNOWN_FLAG.into(), "--version".into()]]);
+    // A harness that refuses the unknown flag is still asked for each flag set.
+    assert!(tools.ran(None, "codex --sandbox read-only --version"));
 }
 
 #[test]

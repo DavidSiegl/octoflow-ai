@@ -76,9 +76,11 @@ later runs.
 - The orchestrator itself is a single [binary](#install), with nothing else to install. Building it from a checkout
   needs Rust, at the version `rust-toolchain.toml` pins. [Running the gate by hand](docs/quality-gate.md#the-gate) needs
   [uv](https://github.com/astral-sh/uv).
-- The CLI of each harness a run uses, on `PATH` where the agents run: `claude` by default. `doctor` starts each one
-  it finds with every set of permission and resume flags a run may pass it, plus `--version`, and reports one the
-  harness refuses, as after an upstream rename of a flag.
+- The CLI of each harness a run uses, on `PATH` where the agents run: `claude` by default. For a harness whose CLI
+  refuses an unknown flag beside `--version` (codex), `doctor` starts it with the flags of each permission mode
+  octoflow maps for it ([Harnesses](#harnesses)), fresh and resumed, plus `--version`, and reports a set it refuses,
+  as after an upstream rename of a flag. The other harnesses print their version whatever else they are given, so a
+  renamed flag of theirs still shows only at a run's first turn.
 - Each harness able to start in the project directory without asking first. Claude Code asks once per folder
   whether to trust it: open `claude` there once, or answer in the pane when the run says the role "needs your answer
   before it starts". A `--worktree` run starts its agents in `.octoflow-ai/worktrees/<key>`, which a harness may ask

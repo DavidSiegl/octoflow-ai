@@ -630,9 +630,11 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
         .about("Check what a run needs, and say what to run for each that is missing")
         .long_about(format!(
             "Check what a run needs where the agents run, on this machine or with --machine on that one: herdr {} or \
-             later and a way to reach it, each harness's CLI, taking every flag a run may pass it, and herdr \
-             integration, git {} or later, gh logged in, gitleaks, and with --cwd a git checkout with an {REMOTE}, then what --quality-gate local needs and \
-             which gate release judges the project. Prints a \
+             later and a way to reach it, each harness's CLI, taking the flags of each permission mode a run \
+             maps for it, fresh and resumed, where that CLI refuses an unknown flag even when asked its version, \
+             and its herdr integration, git {} or later, gh logged in, gitleaks, and with --cwd a git checkout \
+             with an {REMOTE}, then what --quality-gate local needs and which gate release judges the project. \
+             Prints a \
              line each, ok, missing, or warn for one only some runs need, with a fix under each that is not ok. \
              Installs nothing and writes nothing into the project, unless --setup-gate asks it to write the local \
              quality gate's files there; checking the gate makes the gate's cache directory, as a gated run does. Exit status 0 when nothing is missing and any setup succeeded, {EXIT_ERROR} otherwise.",

@@ -155,8 +155,8 @@ pub(super) fn doctor_command(
 }
 
 /// A Check of each thing a run needs, in this order: herdr, reaching herdr, with herdr's machine herdr on that machine,
-/// the shell herdr's panes start (crate::herdr::pane_shell), each harness's CLI, taking every flag set a run may start
-/// it with (takes_its_flags), and herdr integration, git, gh, gitleaks, with cwd the project's git checkout and its
+/// the shell herdr's panes start (crate::herdr::pane_shell), each harness's CLI, taking the flag sets a run may start
+/// it with where its CLI checks them (takes_its_flags), and herdr integration, git, gh, gitleaks, with cwd the project's git checkout and its
 /// origin, and the local quality gate, with the release that judges the project.
 ///
 /// host runs commands on this machine, where the orchestrator runs and whose herdr a run drives. Without a machine the
@@ -503,10 +503,19 @@ fn tool_version(host: &dyn Host, command: &str, minimum: &[u64]) -> Probed {
 /// read by no harness under `--version`.
 const PROBED_SESSION: &str = "octoflow-doctor";
 
-/// That h's CLI, which on_path found on host's PATH, takes every flag set a run may start it with (Harness::launch_flag_sets): each, with
-/// `--version` after it, exits 0. Unmet, naming the command and the first line it printed, at the first that exits
-/// otherwise, times out or cannot be run.
+/// A flag no harness has, given beside `--version` to learn whether a harness's CLI checks the flags it is given then.
+const UNKNOWN_FLAG: &str = "--octoflow-doctor-no-such-flag";
+
+/// That h's CLI, which on_path found on host's PATH, takes every flag set a run may start it with
+/// (Harness::launch_flag_sets): each, with `--version` after it, exits 0. Only a CLI that refuses UNKNOWN_FLAG beside
+/// `--version` is asked: one that takes it, printing its version whatever else it is given (claude, agy, pi and
+/// opencode as of December 2026), tells nothing that way, so its flag sets are not started and it passes. Unmet,
+/// naming the command and the first line it printed, at the first flag set that exits otherwise; and with the error
+/// for any run that times out or cannot be started.
 fn takes_its_flags(host: &dyn Host, h: &Harness) -> Result<(), Unmet> {
+    if run_found(host, &[h.kind, UNKNOWN_FLAG, "--version"], DEFAULT_TIMEOUT)?.status == 0 {
+        return Ok(());
+    }
     for flags in h.launch_flag_sets(PROBED_SESSION) {
         let argv: Vec<&str> =
             std::iter::once(h.kind).chain(flags.iter().map(String::as_str)).chain(["--version"]).collect();
