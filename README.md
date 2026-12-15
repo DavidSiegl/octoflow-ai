@@ -199,6 +199,11 @@ refuses to open it the first time if a browser downloaded it.
   the agent's tab, and Later, which hides it until something new comes up. For a run in herdr it offers only Open
   run and Later. While the window is in the background, a new request also shows a system notification, "Run <key>
   needs you", and flags the taskbar entry.
+- **Updates.** The AppImage and the macOS app update themselves: when a newer release is out, a banner under the top
+  bar offers it (checked at start, then at most once a day; a check that fails, as offline, shows nothing). **Update
+  and restart** asks about unsaved work and running runs as closing the window does, then downloads the release,
+  checks its signature, installs it and restarts; Stay open cancels. Dismiss hides the banner until the next newer
+  release.
 - **About.** Click the logo or name at the top for the version, copyright, license, and links to this repository,
   its releases, Ko-fi, and the bundled third-party licenses.
 - **Projects.** One tab per open project folder on this computer (for another machine, use the CLI's

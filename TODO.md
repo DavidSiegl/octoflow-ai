@@ -60,6 +60,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **The desktop bundles carry version 0.1.0 whatever the release.** Found in desktop-auto-update/03:
+  `ui/src-tauri/tauri.conf.json` takes its `version` from `ui/package.json`, `0.1.0`, which `ci/stamp-version.sh`
+  does not stamp, so the `.deb`'s package version, the macOS bundle's `Info.plist` and Tauri's `package_info()` say
+  0.1.0 in every release. The updater compares against the engine's version instead (`updater`,
+  `ui/src-tauri/src/lib.rs`), so updates are unaffected. What would close it: stamping the release's version into the
+  Tauri config at build time too (packaging/build-desktop.sh already merges a release config over it).
+
 - **doctor cannot see a renamed flag of claude, agy, pi or opencode.** Review 523 (F1, ruled 2026-12-15): "Only
   codex (clap) validates the other arguments before acting on `--version`. … `claude --bogus-flag --version` prints
   `2.1.347 (Claude Code)` and exits 0. The same holds for `opencode` (v2.0.24), `pi` (1.5.0) and `agy` (1.5.11)." So
