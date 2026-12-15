@@ -900,8 +900,12 @@ install, with two limits: a window whose close the page cannot listen to (`Close
 download that stalls for 30 s fails, letting the window go again, rather than holding it for good; Stay open or Escape
 cancels. Keep running lets the install go ahead, since the runs are detached from the app's process (`spawn_detached`)
 and outlive its restart as they outlive the window's close. A failed download or install leaves the app as it was, and
-the banner says why. The page calls the shell's two commands rather than the plugin's, none of which the capability
-grants.
+the banner says why. Only an AppImage started by its own runtime and a macOS app install: the updater replaces the file
+`$APPIMAGE` names, or the `.app` bundle, and nothing else. Any other install (a `.deb`, which is apt's, a build from
+source, an AppImage extracted by hand, or a program that inherited another AppImage's `$APPIMAGE`, which the updater
+would overwrite) gets the same banner with **Download**, which opens the release's GitHub page through `open_outside`
+and asks nothing, since nothing closes; `check_update`'s offer says which (`InstallKind`). The page calls the shell's two
+commands rather than the plugin's, none of which the capability grants.
 
 ## Builds and releases
 

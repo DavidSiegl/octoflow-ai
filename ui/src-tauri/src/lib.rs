@@ -940,12 +940,60 @@ fn run_opener(opener: &Path, target: &OsStr, shell: &UserShell) -> Result<(), St
     Ok(())
 }
 
-/// A release newer than this build, as `check_update` offers it to the window: its version, `x.y.z`, and its release
-/// notes in Markdown, null when latest.json gives none.
+/// A release newer than this build, as `check_update` offers it to the window: its version, `x.y.z`, its release notes
+/// in Markdown, null when latest.json gives none, and whether `install_update` can put it in place of this install
+/// (`InstallKind::updates_itself`); where it cannot, the window links the release's page instead.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 struct Offer {
     version: String,
     notes: Option<String>,
+    installs: bool,
+}
+
+/// What this install of the app is, as far as updating it goes. Tauri's updater replaces only an AppImage or a macOS
+/// app (https://v2.tauri.app/plugin/updater/); anything else belongs to a package manager, or to whoever built it.
+#[derive(Debug, PartialEq)]
+enum InstallKind {
+    /// Started by its own AppImage's runtime, mounted or extracted at start-up, so `$APPIMAGE` names the file this
+    /// program came from, which the updater replaces.
+    AppImage,
+    /// Run from a macOS app bundle: the program is `<name>.app/Contents/MacOS/<program>`.
+    MacApp,
+    /// Anything else: a `.deb`, a build from source, an AppImage extracted by hand, or a program that inherited another
+    /// AppImage's `$APPIMAGE`, which the updater would overwrite.
+    Other,
+}
+
+impl InstallKind {
+    /// This process's install kind, its program being exe (None when it cannot be told), mount_root telling whether a
+    /// directory is a FUSE mount's root (`fuse_mount_root`).
+    fn current(exe: Option<&Path>, mount_root: impl Fn(&Path) -> bool) -> InstallKind {
+        InstallKind::of(&Launch::current(exe, mount_root), exe)
+    }
+
+    /// The install kind of a program exe (None when it cannot be told) started as launch.
+    fn of(launch: &Launch, exe: Option<&Path>) -> InstallKind {
+        if matches!(launch, Launch::Mounted { .. } | Launch::ExtractedAtStart { .. }) {
+            return InstallKind::AppImage;
+        }
+        let in_mac_app = exe.and_then(Path::parent).is_some_and(|macos| {
+            let contents = macos.parent();
+            let app = contents.and_then(Path::parent);
+            macos.file_name() == Some(OsStr::new("MacOS"))
+                && contents.and_then(Path::file_name) == Some(OsStr::new("Contents"))
+                && app.and_then(Path::extension) == Some(OsStr::new("app"))
+        });
+        if in_mac_app {
+            InstallKind::MacApp
+        } else {
+            InstallKind::Other
+        }
+    }
+
+    /// Whether Tauri's updater can install a release in place of this install: an AppImage's or a macOS app's.
+    fn updates_itself(&self) -> bool {
+        *self != InstallKind::Other
+    }
 }
 
 /// How long the updater waits for a connection, and then for any byte of an answer, before its request fails: long
@@ -971,23 +1019,25 @@ fn updater<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<tauri_plugin_
         .map_err(|e| format!("cannot set up the updater: {e}"))
 }
 
-/// The release latest.json announces, when it is newer than this build (`updater`), else null. A dev build checks as
-/// any other; the window does not ask one to (UpdateBanner). Errors, as a line: the updater cannot be set up,
-/// latest.json cannot be fetched or read, or it announces a newer release with no download for this platform.
+/// The release latest.json announces, when it is newer than this build (`updater`), else null; offered for this
+/// install's kind (`InstallKind::current`). A dev build checks as any other; the window does not ask one to
+/// (UpdateBanner). Errors, as a line: the updater cannot be set up, latest.json cannot be fetched or read, or it
+/// announces a newer release with no download for this platform.
 #[tauri::command]
 async fn check_update<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Option<Offer>, String> {
     let update = updater(&app)?.check().await.map_err(|e| format!("cannot check for an update: {e}"))?;
-    Ok(update.map(|update| Offer { version: update.version, notes: update.body }))
+    let installs = InstallKind::current(std::env::current_exe().ok().as_deref(), fuse_mount_root).updates_itself();
+    Ok(update.map(|update| Offer { version: update.version, notes: update.body, installs }))
 }
 
 /// Install the release latest.json announces now, when it is newer than this build, and restart the app on it:
 /// download it, check its signature against tauri.conf.json's public key, put it in place of the running AppImage or
 /// macOS app, and ask for the restart, which comes after the command has answered (null), through the app's exit,
 /// which stops the sidecar (`stop_sidecar_at_exit`). The release is checked again, so it may be newer than the one
-/// `check_update` offered. Call it only once the window may close (CloseGuard): runs go on through the restart, as they
-/// do when the window closes, but what the window holds unsaved is lost. Errors, as a line, the app left on the
-/// version it runs: no newer release is announced now, or the updater cannot be set up, or the check, the download,
-/// the signature or the install fails.
+/// `check_update` offered. Call it only for an offer that installs (`Offer`), and only once the window may close
+/// (CloseGuard): runs go on through the restart, as they do when the window closes, but what the window holds unsaved
+/// is lost. Errors, as a line, the app left on the version it runs: no newer release is announced now, or the updater
+/// cannot be set up, or the check, the download, the signature or the install fails.
 #[tauri::command]
 async fn install_update<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
     let checked = updater(&app)?.check().await.map_err(|e| format!("cannot check for the update: {e}"))?;

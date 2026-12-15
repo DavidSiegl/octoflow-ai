@@ -198,6 +198,41 @@ fn outside_an_appimage_the_gtk_theme_is_left_alone() {
 }
 
 #[test]
+fn install_kind_of_a_program_its_own_appimage_s_runtime_started_is_appimage() {
+    let mount = Some(Path::new("/tmp/.mount_Octofl/usr/bin/octoflow-desktop"));
+    assert_eq!(InstallKind::of(&mounted(), mount), InstallKind::AppImage);
+    let extracted = Some(Path::new("/tmp/appimage_extracted_0123/usr/bin/octoflow-desktop"));
+    assert_eq!(InstallKind::of(&extracted_at_start(), extracted), InstallKind::AppImage);
+    assert!(InstallKind::AppImage.updates_itself());
+}
+
+#[test]
+fn install_kind_of_a_program_in_a_macos_app_bundle_is_mac_app() {
+    let exe = Some(Path::new("/Applications/Octoflow.app/Contents/MacOS/octoflow-desktop"));
+    assert_eq!(InstallKind::of(&Launch::Plain, exe), InstallKind::MacApp);
+    assert!(InstallKind::MacApp.updates_itself());
+}
+
+#[test]
+fn install_kind_of_anything_else_is_other() {
+    let deb = Some(Path::new("/usr/bin/octoflow-desktop"));
+    assert_eq!(InstallKind::of(&Launch::Plain, deb), InstallKind::Other, "the .deb");
+    let source = Some(Path::new("/home/u/octoflow-ai/target/release/octoflow-desktop"));
+    assert_eq!(InstallKind::of(&Launch::Plain, source), InstallKind::Other, "a build from source");
+    assert_eq!(InstallKind::of(&Launch::Plain, None), InstallKind::Other, "a program that cannot be told");
+    // The updater would replace the file $APPIMAGE names, which is not this program's.
+    assert_eq!(InstallKind::of(&leaked(), deb), InstallKind::Other, "another AppImage's variables");
+    assert_eq!(InstallKind::of(&unbundled(), deb), InstallKind::Other, "an APPIMAGE no runtime set");
+    let by_hand = Some(Path::new("/home/u/apps/squashfs-root/usr/bin/octoflow-desktop"));
+    assert_eq!(InstallKind::of(&extracted_by_hand(), by_hand), InstallKind::Other, "an AppImage extracted by hand");
+    // Only a bundle's own Contents/MacOS is one.
+    for exe in ["/Applications/Octoflow.app/octoflow-desktop", "/opt/Contents/MacOS/octoflow-desktop", "/x/MacOS/app"] {
+        assert_eq!(InstallKind::of(&Launch::Plain, Some(Path::new(exe))), InstallKind::Other, "{exe}");
+    }
+    assert!(!InstallKind::Other.updates_itself());
+}
+
+#[test]
 fn an_appimage_whose_program_is_on_its_mount_is_mounted() {
     let exe = "/tmp/.mount_Octofl/usr/bin/octoflow-desktop";
     assert_eq!(launch_of(Some(APPIMAGE), Some("/tmp/.mount_Octofl"), exe), mounted());
@@ -1289,7 +1324,8 @@ fn no_update_is_offered_for_a_release_not_above_the_build_s_version() {
 #[test]
 fn a_newer_release_is_offered_with_its_version_and_notes() {
     let (_app, window) = mock_app_announcing("9.9.9", FORGED_SIGNATURE, None);
-    let offered = serde_json::json!({ "version": "9.9.9", "notes": "Runs resume faster." });
+    // The test's program is no AppImage and no macOS app, so the release is linked, not installed.
+    let offered = serde_json::json!({ "version": "9.9.9", "notes": "Runs resume faster.", "installs": false });
     assert_eq!(invoke(&window, "check_update", serde_json::json!({})), Ok(offered));
 }
 

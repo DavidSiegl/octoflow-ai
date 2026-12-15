@@ -1,12 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { REPOSITORY } from "./About";
 import type { Leave } from "./CloseGuard";
+import { OutsideLink } from "./OutsideLink";
 
 /** A release newer than the app, as the Tauri shell's `check_update` offers it (`Offer`, ui/src-tauri/src/lib.rs): its
- * version, `x.y.z`, and its release notes in Markdown, null when it has none. */
+ * version, `x.y.z`, its release notes in Markdown, null when it has none, and whether `install_update` can install it
+ * here, as under an AppImage or a macOS app; false for a `.deb` or a build from source. */
 export interface Offer {
   version: string;
   notes: string | null;
+  installs: boolean;
 }
 
 /** The least time, in milliseconds, between two checks for an update, whether the app ran between them or not. */
@@ -35,8 +39,9 @@ interface Saved {
  * install failed, with the update offered again. */
 type Phase = { step: "offered" } | { step: "updating" } | { step: "failed"; problem: string };
 
-/** The banner offering a newer release than version, the app's own (`Connection.version`), with "Update and restart"
- * and "Dismiss"; nothing while there is none to offer, and always nothing in a dev build (DEV_VERSION).
+/** The banner offering a newer release than version, the app's own (`Connection.version`), with "Update and restart",
+ * or "Download" where the app cannot install it (Offer.installs), and "Dismiss"; nothing while there is none to offer,
+ * and always nothing in a dev build (DEV_VERSION).
  *
  * It asks the shell's `check_update` when it mounts, unless the last check, in this run of the app or an earlier one,
  * was less than UPDATE_CHECK_EVERY ago, and then each UPDATE_CHECK_EVERY while it stays mounted. The newer release the
@@ -46,7 +51,8 @@ type Phase = { step: "offered" } | { step: "updating" } | { step: "failed"; prob
  *
  * "Update and restart" takes the app out by leave (CloseGuardHandle.leave), which asks what closing the window asks and
  * only then calls the shell's `install_update`, which installs the release and restarts the app on it. When the
- * install fails, the app stays as it is and the banner says why, offering the update again. */
+ * install fails, the app stays as it is and the banner says why, offering the update again. "Download" only opens the
+ * release's GitHub page outside the app, from which the user updates by hand. */
 export function UpdateBanner({ version, leave }: { version: string; leave: (way: Leave) => Promise<boolean> }) {
   const [saved, setSaved] = useState<Saved>(readSaved);
   // Saved as last kept, for keep, which may run after the banner has unmounted and between renders.
@@ -74,7 +80,10 @@ export function UpdateBanner({ version, leave }: { version: string; leave: (way:
       Promise.resolve()
         .then(() => invoke<Offer | null>("check_update"))
         .then(
-          (answer) => keep({ offer: isOffer(answer) ? { version: answer.version, notes: answer.notes } : null }),
+          (answer) =>
+            keep({
+              offer: isOffer(answer) ? { version: answer.version, notes: answer.notes, installs: answer.installs } : null,
+            }),
           // The app works offline: a failed check is retried at the next.
           () => {},
         );
@@ -111,9 +120,13 @@ export function UpdateBanner({ version, leave }: { version: string; leave: (way:
     <div className="notice update-banner" role="status">
       <p>
         Octoflow v{offer.version} is available.{" "}
-        <button type="button" className="primary" disabled={busy} onClick={update}>
-          Update and restart
-        </button>{" "}
+        {offer.installs ? (
+          <button type="button" className="primary" disabled={busy} onClick={update}>
+            Update and restart
+          </button>
+        ) : (
+          <OutsideLink target={{ page: `${REPOSITORY}/releases/tag/v${offer.version}` }}>Download</OutsideLink>
+        )}{" "}
         <button type="button" disabled={busy} onClick={() => keep({ dismissed: offer.version })}>
           Dismiss
         </button>
@@ -151,7 +164,11 @@ function newer(a: string, b: string): boolean {
 /** Whether answer is an Offer, as `check_update` answers for a newer release. */
 function isOffer(answer: unknown): answer is Offer {
   const offer = answer as Partial<Offer> | null | undefined;
-  return typeof offer?.version === "string" && (offer.notes === null || typeof offer.notes === "string");
+  return (
+    typeof offer?.version === "string" &&
+    (offer.notes === null || typeof offer.notes === "string") &&
+    typeof offer.installs === "boolean"
+  );
 }
 
 /** What localStorage keeps under UPDATE_KEY, each part that is missing or not of its kind as for a first run. */
