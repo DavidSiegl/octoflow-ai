@@ -297,6 +297,11 @@ fn a_watching_run_says_where_its_pull_request_is() {
         with(run("watch"), &[("owner", me()), ("watch_pr", Value::Bool(true)), ("watch", "awaiting_merge".into())]);
     assert_eq!(key(&record(&watching, 40, true, &[]), "watch"), Value::from("awaiting_merge"));
     assert_eq!(key(&record(&watching, 40, true, &[]), "watch_words"), Value::from("waiting for the merge"));
+    let asking = with(watching.clone(), &[("open_questions", Value::from(2))]);
+    assert_eq!(
+        key(&record(&asking, 40, true, &[]), "watch_words"),
+        Value::from("waiting on your answer in 2 review threads")
+    );
     let fix = json(r#"[{"head": "h", "cause": {"checks": ["build"]}, "quality_round_before": 0, "ended": null}]"#);
     let fixing = with(
         run("watch"),
@@ -1345,4 +1350,12 @@ fn a_stale_run_of_the_desktop_app_s_waits_with_no_command_to_resume_it() {
     let stale = record(&app, STALE_SECONDS + 1, true, &[]);
     assert_eq!(key(&stale, "waiting"), json(r#"{"reason": "stale", "detail": null}"#));
     assert_eq!(key(&stale, "resume_command"), Value::Null);
+}
+
+#[test]
+fn show_names_the_issue_a_run_was_taken_from() {
+    let issue = json(r#"{"number": 7, "url": "https://github.com/o/r/issues/7", "default_branch": "main"}"#);
+    let out = shown(&[show_state(&[("issue", issue)])]);
+    assert!(out.lines().any(|line| line == "issue      #7 https://github.com/o/r/issues/7"), "{out}");
+    assert!(!has_line(&shown(&[show_state(&[])]), "issue"));
 }

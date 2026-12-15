@@ -40,3 +40,17 @@ The orchestrator, a pid on a host, that claimed a run and drives it until it rel
 names it, and a save by any other orchestrator finds the run taken over. `workflow::owner`'s `RunOwner` claims,
 saves and releases a run as its owner.
 _Avoid_: lock holder, me
+
+**Fix round**:
+One turn of the watch (`--watch-pr`) at the pull request: the last editing step's role answers one cause on its head,
+in a worktree of the run's branch, and the run commits and pushes what changed on top. Its cause is a conflict with the
+base, failing checks, or, in a review round, review threads to answer; each round counts toward `--max-watch-fixes`.
+`state.json`'s `watch_fixes` records each.
+_Avoid_: retry, repair
+
+**Review round**:
+A fix round whose cause is the pull request's unresolved review threads holding a writer's comment no reply of the
+run's answers (`--answer-reviews`): the role answers each `fixed`, `declined` or `question` with the reply to post,
+and the run pushes, then replies in each thread, recording each reply's id. It never resolves a thread, and one that
+only declined or asked is answered, not failed.
+_Avoid_: review (that is a verdict step's), re-review

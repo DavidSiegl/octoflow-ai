@@ -495,6 +495,40 @@ that the next `drain` settles the run's spec by it: `done` for a merged one, `re
 mergeability GitHub is still computing, is left as it is, and `refresh` exits `5`; run it again later. It prints
 a line per run.
 
+## A run from a GitHub issue
+
+`run --issue N` takes its task from issue N of the repository `gh` resolves in the project, the same one `gh pr
+create` opens the pull request in, so `Closes #N` names that issue. Once the run's other flags have passed the
+checks that need no network, and before anything starts, the run reads:
+
+- the issue, with `gh issue view N --json number,title,body,author,state,url`;
+- the repository's default branch, with `gh api repos/OWNER/REPO`, OWNER and REPO taken from the issue's URL;
+- the issue's comments, every page of them, with `gh api --paginate repos/OWNER/REPO/issues/N/comments`: unlike
+  `gh issue view`, which gives a comment's author as a login alone, it gives each author's account type, so a bot
+  is told from the user whose login it shares;
+- for each user who wrote the body or a comment, once per user, their permission on the repository
+  (`gh api repos/OWNER/REPO/collaborators/LOGIN/permission`, as the watch asks it for review threads). Admin,
+  maintain and write count as write access; a bot, an organization, a deleted account and a user GitHub does not
+  know have none.
+
+When the issue's author has write access, the task is `Issue #N: <title>`, the title less any control or
+bidirectional formatting character, which would make a terminal show other text than the agents read, then the
+body; otherwise it starts `Issue #N` alone. Then comes each comment by someone with write access, oldest first,
+under a line naming its author. Text by anyone else is left out because the agents act with the project's
+credentials: an issue anyone can open must not be able to steer them. That holds for a non-writer's title too,
+which they can edit at any time, also after a writer has commented and after you read it. The first line is the
+name the run, its branch and its pull request go by. A closed issue is refused,
+and so is one whose author has no write access and on which no one with write access has commented other than with
+a blank comment. A failure of any of
+these reads, including gh missing or logged out and an issue the repository does not have, stops the run before it
+starts, naming the issue. The task then goes where a task given on the command line goes, so the Spec Collector
+interviews from it and every workflow takes it.
+
+`state.json` records the issue (`issue`: its number, URL and the default branch read with it), saved only for such a
+run; `show` names it. The pull request's body says `Closes #N` after its first line. GitHub closes the issue on merge
+only for a pull request into the default branch, so a run whose base branch is another one logs that merging will
+not close the issue, just before it opens the pull request; the body still names it. Nothing is written on the issue.
+
 ## Watching the pull request
 
 A run started with `--watch-pr`, or of a workflow whose file says `watch_pr = true` and started without
@@ -509,12 +543,17 @@ A run started with `--watch-pr`, or of a workflow whose file says `watch_pr = tr
   merge and the files that conflict, and the causes of the rounds taken. GitHub does not list the files, so the watch
   fetches the base and head branches into your checkout and asks `git merge-tree`, which leaves the working tree
   alone; with a git older than 2.38 it names the base only;
+- with `--answer-reviews` (or a workflow's `answer_reviews = true`), and no conflict or failed check: a review
+  thread to answer starts a review round (below). A thread is to answer while unresolved and it holds a comment by a
+  user GitHub gives `admin`, `maintain` or `write` on the repository that no reply the run posted answers;
 - closed without being merged, or a check of the merge commit failed: the run fails saying which, with the URL. A
   merged change is not reverted.
 
 `state.json` keeps where the watch got (`watch`: `checks_pending`, `awaiting_merge`, `merge_building` or `fixing`), which
 `list`, `show` and the app's run record show, a fix round with what it answers and its number ("fixing failing check
-build (round 1 of 3)"). A failed or interrupted watch is resumed with `resume`, which looks
+build (round 1 of 3)", "fixing 3 review threads (round 1 of 3)"), or, while a question the run asked in a review
+thread stands, "waiting on your answer in 2 review threads" (below). A failed or interrupted watch is resumed with
+`resume`, which looks
 again from where the pull request is then; it does not publish again, as that would switch the checkout back to the
 branch you may have moved on from. `resume --no-watch-pr` ends a watching run done. A `gh` that fails is logged and
 asked again at the next look; one missing or logged out, or a pull request URL it cannot be asked about, fails the run,
@@ -566,6 +605,80 @@ head a round already answered is not answered twice: the watch waits for the che
 changed nothing fails the run at the next look that still finds the failure. A dropped round answered nothing, so a head
 that fails again gets a round of its own. Every round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails
 the run at the first failure, as a watch did before it had fix rounds.
+
+**Review rounds.** A run that answers reviews (`--answer-reviews`, saved as `answer_reviews`) reads, at each look at an
+open pull request, its unresolved review threads with a second `Host` operation, `review_threads`: one GraphQL query of
+`reviewThreads` (the last 100 threads, the newest, and the last 100 comments of each), then GitHub's REST permission of
+each user who wrote a comment, once per user per look. `authorAssociation` would not do: `COLLABORATOR` includes
+read-only collaborators. A deleted account and a login GitHub does not know count as no writer, and so does a bot,
+which has no permission to ask, unless the run names it (`--review-bot` or the workflow's `review_bots`, saved as
+`review_bots`): a comment whose author GraphQL types as `Bot` and whose login is on that list counts as a writer's,
+unasked, but only the comment that opens its thread: the first, with no `replyTo`, which GitHub sets on every reply. A
+bot's reply does not count, to itself, to a reader who may have prompted it, to a writer, or to the run, whose reply it
+would otherwise answer round after round, and whose question to you it would otherwise take as answered; so whoever
+can make a named bot speak cannot reach the Builder through it. A thread longer than the 100 comments read gives no
+bot's comment that standing, since its first is not among them. Naming a bot still trusts whatever it opens a thread
+with: a bot that comments when others ask it to, such as `github-actions` running a fork's `pull_request_target`
+workflow, or a reviewer bot that takes commands from anyone who mentions it (CodeRabbit's chat commands, unless limited
+to members), extends that trust to them. A comment
+GitHub gives a `replyTo` opens nothing, even when the comment it answers is no longer read. Whether GitHub keeps a
+reply's `replyTo` once the comment it answers is deleted is unverified; if it drops it, that reply passes for the
+thread's opener (TODO.md, "A named bot's reply may open its thread"). GraphQL gives an app's bot
+by its slug alone (`copilot-pull-request-reviewer`, `coderabbitai`) where REST and the web add `[bot]`, so a trailing
+`[bot]` is ignored on both sides, as are case and surrounding spaces; and since a user could register that slug as a
+login, only an author typed `Bot` matches. `judge` stays a pure function, of the snapshot and the threads, and ranks
+causes: a conflict, then a failed check, then threads to answer, which an open pull request reaches with every check
+passed or pending. A run without `answer_reviews` reads no thread, and a plain conversation comment, not in a review
+thread, never counts. A read of the threads `gh` fails is logged and the look goes on without them, so a failing check
+or a conflict is still answered while they cannot be read.
+
+The `gh` account the run posts with is usually your own, so authorship cannot tell the run's reply from your comment:
+each round records the id of every reply it posted (`replies`, by thread) and the newest comment of each thread it gave
+the Builder (`asked`). A reply answers the comments of its thread up to that one; a writer's comment after the reply,
+or one written while the round worked, still waits, and the thread counts again.
+
+A review round is a fix round with that cause. The role gets `REVIEW_FIX_PROMPT` and `watch-fix-<k>-threads.md`: each
+thread numbered, with its file, line, diff hunk and comments in order, each comment quoted so that its text cannot pass
+for the file's structure. Only writers' comments are given in full: anyone can comment on a public repository's pull
+request, and a writer's word in a thread would otherwise hand the Builder a stranger's instructions, so a comment by
+anyone else is named and its text left out. Its report, `watch-fix-<k>.md`, answers each thread under
+`## Thread <n>`, `Answer: fixed`, `declined` or `question` first and then the reply, which may quote a heading inside a
+fenced block. A report that leaves a thread out, or gives it no answer word or no reply, is moved aside and asked for
+once more (`RETRY_REVIEW_PROMPT`), as a verdict without its line is; a thread the second report leaves out too is
+answered `question`, "The Builder gave no answer.", so the run posts nothing the role did not write but that. With the
+gate, the change is judged as in a checks round. Then the round commits ("Answer 3 review threads") and pushes as any
+round, records the head it reached as `pushed`, and posts one reply per thread with the
+`addPullRequestReviewThreadReply` mutation, each ending with the run's id, the round and the answer word. It never
+resolves a thread; that stays the reviewer's. No verdict step runs in a fix round of any kind. Replies are not scanned
+for secrets, as the round's commits are (TODO.md).
+
+Each reply is recorded as soon as `gh` posts it, so a resume posts only those missing, never one twice; a reply `gh`
+fails to post is logged and leaves the round under way, and the next look, finding the pull request at the head the
+round started from or the one it pushed, posts the rest. After 10 looks that failed to post one, as for a thread
+deleted or locked since, the round ends with those replies unposted, so a post GitHub always refuses does not hold the
+watch; their threads still wait, for a later round. A round that changed nothing, as every thread was declined or
+asked about, ends `answered`, not as a failure, and does not count as having answered its head's checks or conflict.
+
+A round that posted a `question` reply in one or more threads notifies you once it ends, however it ends, `Builder
+asks in 2 review threads of <pull request URL>` ([When the orchestrator needs you](#when-the-orchestrator-needs-you)), and the
+round records those threads (`questions` in `state.json`). A question stands while it is the newest of the run's
+replies in an unresolved thread and no writer has commented after it; a comment by anyone else does not answer it.
+While one stands, `list`, `show` and the app say "waiting on your answer in 2 review threads" in place of the open
+pull request's stage (`open_questions` in `state.json` counts them, as the last look that read the threads found),
+and the watch goes on following the checks and the merge. Your answer, a newer comment by a writer, makes the thread
+one to answer again, in a round of its own; resolving the thread ends the wait too. No notice is sent again while a
+question stands.
+
+A pull request merged, closed or pushed to by someone else mid-round drops the round; replies already posted stay, and
+their threads count again only after a writer's newer comment. `resume --no-answer-reviews` gives up a review round not
+yet pushed. Review rounds share `--max-watch-fixes`; with none left, the run fails naming each thread to answer by file
+and line, and how to go on: resolve them, or resume with a higher `--max-watch-fixes` or with `--no-answer-reviews`.
+serve's run request and the app's run form do not offer the switch: app runs take it from the workflow's
+`answer_reviews`, as they take `watch_pr`.
+
+A run that took a review round saves a cause (`{"review": [...]}`) and an end (`"answered"`) an engine before
+`--answer-reviews` does not know, so such an engine cannot read its `state.json`: a release taking review rounds back
+leaves those runs to be finished by a release that has them, or closed.
 
 ## Draining specs
 
@@ -671,7 +784,10 @@ orchestrator polls for the file, and sends a herdr notification when a role:
 - writes a report whose first non-blank line starts with **`BLOCKED:`**, because it cannot go on without a
   decision from you;
 - reports that it **waits** on something outside the run, once at the start of each wait: "Builder is waiting on
-  <what>".
+  <what>";
+- answers one or more **review threads with a question** in a review round of the watch (`--answer-reviews`), once
+  the round ends: `Builder asks in 2 review threads of <pull request URL>`
+  ([Watching the pull request](#watching-the-pull-request)).
 
 Notifications appear in the herdr where the orchestrator runs. Answer in the named pane, and the run continues.
 

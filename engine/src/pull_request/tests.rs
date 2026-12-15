@@ -350,3 +350,21 @@ fn a_role_trailer_names_the_model_its_agent_ran_on_and_the_one_not_offered() {
         ["spec=claude/default", "build=claude/default (o3 not offered)", "review=claude/sonnet (opus not offered)"]
     );
 }
+
+#[test]
+fn a_run_of_an_issue_says_it_closes_it_after_how_it_ended() {
+    let s = state(|s| {
+        s.issue = Some(crate::state::SourceIssue {
+            number: 7,
+            url: "https://github.com/o/r/issues/7".into(),
+            default_branch: "main".into(),
+            unknown: crate::json::Object::new(),
+        })
+    });
+    let body = pr_body(&s, "spec", "r", &one("VERDICT: APPROVE"), &GateEvidence::default());
+    let parts: Vec<&str> = body.split("\n\n").collect();
+    assert!(parts[0].starts_with("Opened by Octoflow AI run `r`."), "{body}");
+    assert_eq!(parts[1], "Closes #7");
+    let plain = pr_body(&state(|_| {}), "spec", "r", &one("VERDICT: APPROVE"), &GateEvidence::default());
+    assert!(!plain.contains("Closes"), "{plain}");
+}

@@ -1,20 +1,26 @@
 //! The watch of a run that watches its pull request (docs/design.md, "Watching the pull request"): after publish, phase watch polls the
 //! run's pull request until it is merged and its merge commit's checks pass, and fails the run on what would stop it
 //! getting there; a failing check or a conflict with the base it first has the Builder fix, in a fix round, up to
-//! RunState::max_watch_fixes times.
+//! RunState::max_watch_fixes times. A run that answers reviews (RunState::answer_reviews) also has the Builder answer
+//! the review threads its writers and named bots (RunState::review_bots) leave unanswered, in review rounds, which
+//! count toward the same limit.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use super::turn::rejected_path;
 use super::{turn, Outcome, Stopped, Workflow};
 use crate::constants::{REMOTE, WORKTREES_DIR};
 use crate::error::OrchestratorError;
-use crate::host::{git_status, Check, CheckOutcome, FailedCheck, GhError, Scanned, WatchedPr, FAILED_LOG_LINES};
+use crate::host::{
+    git_status, Check, CheckOutcome, FailedCheck, GhError, ReviewThread, Scanned, WatchedPr, FAILED_LOG_LINES,
+};
 use crate::json::Object;
 use crate::local_gate;
+use crate::paths::file_name;
 use crate::pipeline::WATCH;
 use crate::prompts::Prompt;
 use crate::quality::QUALITY_OK;
-use crate::state::{FixCause, FixEnd, WatchFix, WatchStage};
+use crate::state::{review_threads_words, FixCause, FixEnd, WatchFix, WatchStage, MAX_REPLY_TRIES};
 
 /// Seconds between two looks at the pull request.
 pub(super) const POLL_SECONDS: u64 = 60;
@@ -32,7 +38,8 @@ pub(super) enum Judged {
     Done,
     /// It will not get there without the human: why, for the run's error.
     Failed(String),
-    /// Open, its head commit (full id) failing as cause says, and a fix round may answer that.
+    /// Open, its head commit (full id) failing as cause says, or with review threads to answer, and a fix round may
+    /// answer that.
     Fix { head: String, cause: FixCause },
 }
 
@@ -56,14 +63,19 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
-    /// One look at the pull request at url, into base, and what it calls for; true once it is done. A fix round an
-    /// earlier orchestrator left unpushed is finished first while the pull request's head is still the one it
-    /// answers, and otherwise dropped (end_fix_round), as what it answered has moved on. Then judge decides: each
-    /// stage it passes is saved as RunState::watch and logged, and a fix it asks for is recorded in
-    /// RunState::watch_fixes and taken (fix_round). A look gh fails is logged and taken again at the next poll.
+    /// One look at the pull request at url, into base, and what it calls for; true once it is done. For a run that
+    /// answers reviews, an open pull request's unresolved review threads are read with it (read_threads). A fix round
+    /// an earlier orchestrator left unfinished is taken up first (take_up_left_round): finished, or dropped as what it
+    /// answered has moved on. Then judge decides: each stage it passes is saved as RunState::watch and logged, and a
+    /// fix it asks for is recorded in RunState::watch_fixes and taken (fix_round). Threads read count the questions
+    /// the run asked that still stand (RunState::open_questions), and a change of that count that changes the stage's
+    /// words (RunState::watch_words) is saved and logged too. A look gh fails is logged and taken again at the next
+    /// poll; review threads gh fails to read are logged and the look judged without them, but an unfinished review
+    /// round whose threads file (watch-fix-<k>-threads.md) is not written yet waits for a look that reads them.
     ///
     /// Errors: the run fails as judge says, or gh cannot be used (GhError::Unusable: gh missing or logged out, a URL
-    /// gh cannot be asked about); fix_round's and end_fix_round's; saving fails.
+    /// gh cannot be asked about); reading an unfinished review round's threads file fails; fix_round's and
+    /// end_fix_round's; saving fails.
     fn look(&mut self, url: &str, base: &str) -> Outcome<bool> {
         let pr = match self.host.watched_pr(&self.state.cwd, url) {
             Ok(pr) => pr,
@@ -75,66 +87,146 @@ impl<'a> Workflow<'a> {
                 return Ok(false);
             }
         };
-        if let Some(fix) = self.state.watch_fixes.last().filter(|fix| fix.ended.is_none()).cloned() {
-            if matches!(&pr, WatchedPr::Open { head, .. } if *head == fix.head) {
-                self.fix_round(url)?;
-                return Ok(false);
-            }
-            let k = self.state.watch_fixes.len();
-            let said = format!("gave up fix round {k}: {url} is no longer open at {}", fix.head);
-            self.end_fix_round(FixEnd::Dropped, &said)?;
+        let threads = self.read_threads(&pr, url)?;
+        let words_before = self.state.watch_words();
+        if let Some(threads) = &threads {
+            self.state.open_questions = open_questions(threads, &self.state.watch_fixes) as u32;
+        }
+        if self.take_up_left_round(&pr, threads.as_deref(), url)? {
+            return Ok(false);
         }
         let s = &self.state;
-        match judge(&pr, url, base, self.clocks.wall() as i64, &s.watch_fixes, s.max_watch_fixes) {
+        let threads = threads.unwrap_or_default();
+        match judge(&pr, &threads, url, base, self.clocks.wall() as i64, &s.watch_fixes, s.max_watch_fixes) {
             Judged::Done => {
                 self.state.watch = None;
                 self.human.log(&format!("{url} is merged and its merge commit's checks passed"));
                 return Ok(true);
             }
             Judged::Failed(why) => return Err(Stopped::Failed(OrchestratorError(why))),
-            Judged::Wait(stage) if self.state.watch != Some(stage) => {
+            Judged::Wait(stage) => {
+                let moved = self.state.watch != Some(stage);
                 self.state.watch = Some(stage);
-                self.save()?;
-                self.human.log(&format!("{url}: {}", stage.words()));
+                let words = self.state.watch_words();
+                if moved || words != words_before {
+                    self.save()?;
+                }
+                if words != words_before {
+                    self.human.log(&format!("{url}: {}", words.unwrap_or_default()));
+                }
             }
-            Judged::Wait(_) => {}
             Judged::Fix { head, cause } => {
                 let quality_round_before = self.state.quality_round;
-                let fix = WatchFix { head, cause, quality_round_before, ended: None, unknown: Object::new() };
+                let fix = WatchFix {
+                    head,
+                    cause,
+                    quality_round_before,
+                    ended: None,
+                    pushed: None,
+                    replies: BTreeMap::new(),
+                    asked: BTreeMap::new(),
+                    reply_failures: 0,
+                    questions: BTreeSet::new(),
+                    unknown: Object::new(),
+                };
                 self.state.watch_fixes.push(fix);
                 self.state.watch = Some(WatchStage::Fixing);
                 self.save()?;
                 self.human.log(&format!("{url}: {}", self.state.watch_words().unwrap_or_default()));
-                self.fix_round(url)?;
+                self.fix_round(url, &threads)?;
             }
         }
         Ok(false)
     }
 
-    /// Fix round k, the last of RunState::watch_fixes, for the pull request at url: in a worktree of the run's branch
-    /// at origin's (open_fix_tree), merge the base in for a conflict, then have the last editing step's role fix the
-    /// failing checks or the merge's conflicts, writing watch-fix-<k>.md; with the quality gate, judge the result
+    /// The unresolved review threads of the pull request at url, which pr is, for a look to judge with: none unless it
+    /// is open and the run answers reviews; None when gh failed to read them, which is logged, so that the look still
+    /// answers a check or a conflict while they cannot be read. Errors: gh cannot be used (GhError::Unusable).
+    fn read_threads(&mut self, pr: &WatchedPr, url: &str) -> Outcome<Option<Vec<ReviewThread>>> {
+        if !matches!(pr, WatchedPr::Open { .. }) || !self.state.answer_reviews {
+            return Ok(Some(vec![]));
+        }
+        match self.host.review_threads(&self.state.cwd, url, &self.state.review_bots) {
+            Ok(threads) => Ok(Some(threads)),
+            Err(GhError::Unusable(e)) => Err(Stopped::Failed(OrchestratorError(format!("cannot watch {url}: {e}")))),
+            Err(GhError::Failed(e)) => {
+                self.human.log(&format!(
+                    "could not read the review threads of {url}, looking again in {POLL_SECONDS} s: {e}"
+                ));
+                Ok(None)
+            }
+        }
+    }
+
+    /// The fix round an earlier orchestrator left unfinished, if the last of RunState::watch_fixes is one, taken up
+    /// for the pull request at url, which pr is, with its review threads as the look read them (None when gh failed
+    /// to read them): finished while the pull request's head is still the one it answers, or the one a review round
+    /// pushed (WatchFix::pushed), but a review round whose threads file (watch-fix-<k>-threads.md) is not written yet
+    /// waits for a look that reads the threads; otherwise dropped (end_fix_round). True when the look ends with it,
+    /// taken or waiting; false when there is none or it was dropped. Errors: reading the threads file fails;
+    /// fix_round's and end_fix_round's.
+    fn take_up_left_round(&mut self, pr: &WatchedPr, threads: Option<&[ReviewThread]>, url: &str) -> Outcome<bool> {
+        let Some(fix) = self.state.watch_fixes.last().filter(|fix| fix.ended.is_none()).cloned() else {
+            return Ok(false);
+        };
+        let answers = |head: &String| *head == fix.head || fix.pushed.as_ref() == Some(head);
+        if matches!(pr, WatchedPr::Open { head, .. } if answers(head)) {
+            // A review round whose threads file is not written yet needs the threads; it waits for a look that
+            // reads them. Once written, the round reads nothing more of them.
+            let k = self.state.watch_fixes.len();
+            let threads_path = format!("{}/watch-fix-{k}-threads.md", self.state.dir());
+            let needs_threads = matches!(fix.cause, FixCause::Review(_))
+                && fix.pushed.is_none()
+                && self.host.read(&threads_path)?.is_none();
+            match (threads, needs_threads) {
+                (Some(threads), _) => self.fix_round(url, threads)?,
+                (None, false) => self.fix_round(url, &[])?,
+                (None, true) => {}
+            }
+            return Ok(true);
+        }
+        let k = self.state.watch_fixes.len();
+        let said = format!("gave up fix round {k}: {url} is no longer open at {}", fix.head);
+        self.end_fix_round(FixEnd::Dropped, &said)?;
+        Ok(false)
+    }
+
+    /// Fix round k, the last of RunState::watch_fixes, for the pull request at url, whose unresolved review threads,
+    /// read with the look, are threads: in a worktree of the run's branch at origin's (open_fix_tree), merge the base
+    /// in for a conflict, then have the last editing step's role fix the failing checks or the merge's conflicts, or
+    /// answer the review threads (review_turn), writing watch-fix-<k>.md; with the quality gate, judge the result
     /// as a quality round (numbered on from WatchFix::quality_round_before) and have the role answer each one it
     /// fails, writing watch-fix-<k>-<a>.md for answer a, up to max_quality_rounds analyses or until it is stuck, as
     /// in the steps; then commit what changed on top, scan it for secrets and push it, never forced, and end the
-    /// round (end_fix_round) as FixEnd::Pushed, or FixEnd::ChangedNothing for a round that changed nothing.
+    /// round (end_fix_round) as FixEnd::Pushed, or FixEnd::ChangedNothing for a round that changed nothing. A review
+    /// round records what it pushed (WatchFix::pushed) instead and goes on to post its replies (post_replies), which
+    /// end it.
     ///
     /// Every part is taken again only if not done yet, by the files it left and the branch's state, so a resume
     /// finishes the round: a merge in progress is the round's, its turn owed until its report is written; a merge
-    /// already committed is not made again. A merge that conflicts in nothing takes no turn, and a checks round of
-    /// a head GitHub lists no failed check of any more (one run again, say) ends at once, dropped.
+    /// already committed is not made again; a review round that pushed only posts the replies it has not posted. A
+    /// merge that conflicts in nothing takes no turn, and a checks round of a head GitHub lists no failed check of any
+    /// more (one run again, say), or a review round one of whose threads threads no longer holds (resolved since),
+    /// ends at once, dropped.
     ///
     /// The run's base (RunState::base) moves to where the change leaves the base branch: for a conflict round, the
-    /// base's commit it merges; with the gate, for a checks round, the merge-base of the branch and origin's base,
-    /// which publish may have merged in. The gate judges the change from there.
+    /// base's commit it merges; with the gate, for a checks or review round, the merge-base of the branch and origin's
+    /// base, which publish may have merged in. The gate judges the change from there.
     ///
     /// Errors: gitleaks or, with the gate, its tools cannot run here; the worktree cannot be opened; gh cannot be used
-    /// for the checks (GhError::Unusable); a turn's, a quality round's or git's errors; a merge that still holds
-    /// conflict markers, and a secret in the round's commits, both left local, the error saying what to do before a
-    /// resume; saving fails.
-    fn fix_round(&mut self, url: &str) -> Outcome<()> {
+    /// for the checks or the replies (GhError::Unusable); a turn's, a quality round's or git's errors; a merge that
+    /// still holds conflict markers, and a secret in the round's commits, both left local, the error saying what to do
+    /// before a resume; post_replies'; saving fails.
+    fn fix_round(&mut self, url: &str, threads: &[ReviewThread]) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
         let fix = self.state.watch_fixes[k - 1].clone();
+        if fix.pushed.is_some() {
+            return self.post_replies(url);
+        }
+        if matches!(fix.cause, FixCause::Review(_)) && !self.state.answer_reviews {
+            let said = format!("gave up fix round {k}: the run no longer answers review threads (--no-answer-reviews)");
+            return self.end_fix_round(FixEnd::Dropped, &said);
+        }
         // As check_start would for a run with work ahead, which it does not take for a watch.
         self.host.check_gitleaks(Scanned::Unpublished)?;
         if self.state.quality_gate.is_on() {
@@ -151,19 +243,42 @@ impl<'a> Workflow<'a> {
                     return self.end_fix_round(FixEnd::Dropped, &said);
                 }
             },
+            FixCause::Review(ids) => match self.review_prompt(k, &fix.head, ids, threads, &report_path)? {
+                Some(text) => Some(text),
+                None => {
+                    let said = format!("fix round {k} ended: a review thread it answers is no longer unresolved");
+                    return self.end_fix_round(FixEnd::Dropped, &said);
+                }
+            },
         };
         if let Some(text) = text {
-            self.fix_turn(&report_path, text)?;
-            if self.state.quality_gate.is_on() {
-                self.fix_quality(k, &fix)?;
-            }
+            self.answer_round(k, &fix, &report_path, text)?;
         }
         let pushed = self.push_fix(k, &fix)?;
+        if let FixCause::Review(_) = fix.cause {
+            self.state.watch_fixes[k - 1].pushed = Some(pushed);
+            self.save()?;
+            return self.post_replies(url);
+        }
         if pushed == fix.head {
             return self.end_fix_round(FixEnd::ChangedNothing, &format!("fix round {k} changed nothing"));
         }
         let said = format!("fix round {k} pushed {pushed} to {url}");
         self.end_fix_round(FixEnd::Pushed(pushed), &said)
+    }
+
+    /// Have the role take fix round k, for fix, on its prompt text, its report to go to report_path: a review round's
+    /// turn (review_turn) or another round's (fix_turn); then, with the quality gate, the round's quality rounds
+    /// (fix_quality). Errors: the turn's and the quality rounds'.
+    fn answer_round(&mut self, k: usize, fix: &WatchFix, report_path: &str, text: String) -> Outcome<()> {
+        match &fix.cause {
+            FixCause::Review(ids) => self.review_turn(k, report_path, text, ids.len())?,
+            _ => self.fix_turn(report_path, text).map(drop)?,
+        }
+        if self.state.quality_gate.is_on() {
+            self.fix_quality(k, fix)?;
+        }
+        Ok(())
     }
 
     /// The prompt of a conflict round answering head, in the fix round's worktree, which open_fix_tree left at head or
@@ -206,13 +321,7 @@ impl<'a> Workflow<'a> {
     /// Errors: gh cannot be used for the checks (GhError::Unusable); git's, a fetch's or a write's; the prompt cannot
     /// be filled; saving fails.
     fn checks_prompt(&mut self, url: &str, k: usize, head: &str, report_path: &str) -> Outcome<Option<String>> {
-        let wd = self.state.work_dir().to_string();
-        if self.state.quality_gate.is_on() {
-            let base_branch = self.base_branch()?;
-            let upstream = self.reaching_origin(|| self.host.fetch(&wd, &base_branch))?;
-            let base = self.host.git(&wd, &["merge-base", "HEAD", &upstream])?;
-            self.set_base(base.trim())?;
-        }
+        self.gate_base_at_merge_base()?;
         let checks_path = format!("{}/watch-fix-{k}-checks.md", self.state.dir());
         if self.host.read(&checks_path)?.is_none() {
             let failed = self.failed_checks(url, head)?;
@@ -223,6 +332,165 @@ impl<'a> Workflow<'a> {
         }
         let values = [("checks_path", checks_path.as_str()), ("report_path", report_path)];
         Ok(Some(self.prompts.fill(Prompt::CiFixPrompt, &values)?))
+    }
+
+    /// With the gate, the run's base moved to the merge-base of the fix tree's branch and origin's base branch
+    /// (set_base), for a round that merges nothing in. Errors: git's or a fetch's; saving fails.
+    fn gate_base_at_merge_base(&mut self) -> Outcome<()> {
+        if !self.state.quality_gate.is_on() {
+            return Ok(());
+        }
+        let wd = self.state.work_dir().to_string();
+        let base_branch = self.base_branch()?;
+        let upstream = self.reaching_origin(|| self.host.fetch(&wd, &base_branch))?;
+        let base = self.host.git(&wd, &["merge-base", "HEAD", &upstream])?;
+        self.set_base(base.trim())
+    }
+
+    /// The prompt of review round k answering head, its report to go to report_path: it points the role at
+    /// watch-fix-<k>-threads.md, written here with the threads ids names, as threads gives them (threads_file),
+    /// unless a resumed round wrote it already. None when one of ids is not among threads, as it was resolved since.
+    /// With the gate, moves the run's base as a checks round does. Errors: git's, a fetch's or a write's; the prompt
+    /// cannot be filled; saving fails.
+    fn review_prompt(
+        &mut self,
+        k: usize,
+        head: &str,
+        ids: &[String],
+        threads: &[ReviewThread],
+        report_path: &str,
+    ) -> Outcome<Option<String>> {
+        self.gate_base_at_merge_base()?;
+        let threads_path = format!("{}/watch-fix-{k}-threads.md", self.state.dir());
+        if self.host.read(&threads_path)?.is_none() {
+            let asked: Option<Vec<&ReviewThread>> =
+                ids.iter().map(|id| threads.iter().find(|thread| thread.id == *id)).collect();
+            let Some(asked) = asked else { return Ok(None) };
+            self.host.write(&threads_path, &threads_file(head, &asked), false)?;
+            let newest = asked.iter().filter_map(|t| Some((t.id.clone(), t.comments.last()?.id.clone()))).collect();
+            self.state.watch_fixes[k - 1].asked = newest;
+            self.save()?;
+        }
+        let values = [("threads_path", threads_path.as_str()), ("report_path", report_path)];
+        Ok(Some(self.prompts.fill(Prompt::ReviewFixPrompt, &values)?))
+    }
+
+    /// The turn of review round k that writes its report at report_path, prompted with text, answering n threads
+    /// (answers reads it). A report that leaves a thread without an answer is set aside and asked for once more
+    /// (set_aside, RETRY_REVIEW_PROMPT); a thread the retry leaves unanswered too gets Answer::fallback when the
+    /// replies are posted. Errors: the turns'; the retry prompt cannot be filled; saving fails.
+    fn review_turn(&mut self, k: usize, report_path: &str, text: String, n: usize) -> Outcome<()> {
+        let file = file_name(report_path).to_string();
+        let retry_text = |w: &Self, missing: &[usize]| {
+            let threads = threads_words(missing);
+            let threads_path = format!("{}/watch-fix-{k}-threads.md", w.state.dir());
+            let rejected = rejected_path(report_path);
+            let values = [
+                ("rejected_path", rejected.as_str()),
+                ("threads", &threads),
+                ("threads_path", &threads_path),
+                ("report_path", report_path),
+            ];
+            w.prompts.fill(Prompt::RetryReviewPrompt, &values)
+        };
+        let mut text = text;
+        if self.state.retrying.as_deref() == Some(&file) {
+            // A resume while the retry turn is owed: the threads it asks about are in the report set aside.
+            let rejected = self.host.read(&rejected_path(report_path))?.unwrap_or_default();
+            text = retry_text(self, &unanswered(&answers(&rejected, n)))?;
+        }
+        loop {
+            let out = self.fix_turn(report_path, text)?;
+            let missing = unanswered(&answers(&out, n));
+            if missing.is_empty() || self.state.retried.contains(&file) {
+                break;
+            }
+            let role = self.fix_role()?;
+            self.set_aside(&role, report_path, &format!("gives no answer to {}", threads_words(&missing)))?;
+            text = retry_text(self, &missing)?;
+        }
+        if self.state.retrying.as_deref() == Some(&file) {
+            self.state.retrying = None;
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Post the replies of review round k, the last of RunState::watch_fixes, which pushed already, to the pull request
+    /// at url: each thread's answer from its report (review_turn), worded by reply_body, posted to each thread with no
+    /// reply recorded in WatchFix::replies yet, which records each as gh posts it, and a question among them in
+    /// WatchFix::questions. Then the round ends (end_fix_round): FixEnd::Pushed with the commit it pushed, or
+    /// FixEnd::Answered when it pushed nothing. A reply gh fails to post is logged, the others still tried, and leaves
+    /// the round under way, for the next look to post the rest; a look that fails to post one counts toward
+    /// MAX_REPLY_TRIES (WatchFix::reply_failures), at which the round ends with them unposted, so a post GitHub always
+    /// refuses does not hold the watch. Errors: gh cannot be used (GhError::Unusable); the
+    /// round's report is gone; saving fails.
+    fn post_replies(&mut self, url: &str) -> Outcome<()> {
+        let k = self.state.watch_fixes.len();
+        let fix = self.state.watch_fixes[k - 1].clone();
+        let (FixCause::Review(ids), Some(pushed)) = (&fix.cause, fix.pushed.clone()) else {
+            unreachable!("only a review round that pushed posts replies")
+        };
+        let report_path = format!("{}/watch-fix-{k}.md", self.state.dir());
+        let Some(report) = self.host.read(&report_path)? else {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "fix round {k} pushed, but its report {report_path}, which holds the replies to post, is gone"
+            ))));
+        };
+        // Its retry is over by now (review_turn), so a thread still without an answer gets the fallback.
+        let answered = answers(&report, ids.len()).into_iter().map(|a| a.unwrap_or_else(Answer::fallback));
+        let mut unposted = vec![];
+        for ((id, answer), i) in ids.iter().zip(answered).zip(1..) {
+            if fix.replies.contains_key(id) {
+                continue;
+            }
+            let body = reply_body(&answer, &self.state.run_id, k);
+            match self.host.reply_to_thread(&self.state.cwd, url, id, &body) {
+                Ok(reply) => {
+                    let fix = &mut self.state.watch_fixes[k - 1];
+                    fix.replies.insert(id.clone(), reply);
+                    if answer.word == AnswerWord::Question {
+                        fix.questions.insert(id.clone());
+                    }
+                    self.save()?;
+                }
+                Err(GhError::Unusable(e)) => {
+                    return Err(Stopped::Failed(OrchestratorError(format!(
+                        "cannot answer review thread {i} of fix round {k} on {url}: {e}"
+                    ))));
+                }
+                Err(GhError::Failed(e)) => {
+                    self.human.log(&format!("could not answer review thread {i} of fix round {k} on {url}: {e}"));
+                    unposted.push(i);
+                }
+            }
+        }
+        if !unposted.is_empty() {
+            self.state.watch_fixes[k - 1].reply_failures += 1;
+            self.save()?;
+            let tries = self.state.watch_fixes[k - 1].reply_failures;
+            if tries < MAX_REPLY_TRIES {
+                self.human.log(&format!(
+                    "fix round {k}: trying the replies to {} again in {POLL_SECONDS} s",
+                    threads_words(&unposted)
+                ));
+                return Ok(());
+            }
+            self.human.log(&format!(
+                "fix round {k}: gave up the replies to {} after {tries} looks failed to post them",
+                threads_words(&unposted)
+            ));
+        }
+        // "3 review threads", or "1 of 3 review threads" where replies were given up.
+        let threads = match unposted.len() {
+            0 => fix.cause.words(),
+            left => format!("{} of {}", ids.len() - left, fix.cause.words()),
+        };
+        if pushed == fix.head {
+            return self.end_fix_round(FixEnd::Answered, &format!("fix round {k} answered {threads} on {url}"));
+        }
+        let said = format!("fix round {k} pushed {pushed} to {url} and answered {threads}");
+        self.end_fix_round(FixEnd::Pushed(pushed), &said)
     }
 
     /// RunState::base set to base, the commit the quality gate judges the change from, saved when it changed.
@@ -239,15 +507,25 @@ impl<'a> Workflow<'a> {
     /// holding changes, is logged and left, never forced: it may hold a resolution the human was sent to finish, and a
     /// later round's open_fix_tree meets it. A round dropped whose worktree is gone moves the run's branch back to the
     /// head it answered, so a commit it made and never pushed does not leave the branch diverged from origin's; a move
-    /// git refuses is logged. The round still counts toward max_watch_fixes. Errors: saving fails.
+    /// git refuses is logged; a review round that pushed already leaves it, as origin has its commit. The round still
+    /// counts toward max_watch_fixes. A review round that posted questions (WatchFix::questions) notifies the human of
+    /// them, "Builder asks in 2 review threads of <url>", however it ends, once its end is saved. Errors: saving fails;
+    /// the workflow has no editing step to name (fix_step).
     fn end_fix_round(&mut self, end: FixEnd, said: &str) -> Outcome<()> {
-        let dropped = end == FixEnd::Dropped;
         let k = self.state.watch_fixes.len();
+        let dropped = end == FixEnd::Dropped && self.state.watch_fixes[k - 1].pushed.is_none();
         let head = self.state.watch_fixes[k - 1].head.clone();
         self.state.watch_fixes[k - 1].ended = Some(end);
         self.state.watch = None;
         self.save()?;
         self.human.log(said);
+        // After the save, so that a resume, finding the round ended, never sends it again.
+        let asked = self.state.watch_fixes[k - 1].questions.len();
+        if asked > 0 {
+            let url = self.state.pr_url.clone().unwrap_or_default();
+            let label = self.label(&self.fix_role()?);
+            self.human.notify(&format!("{label} asks in {} of {url}", review_threads_words(asked)), &self.state.task);
+        }
         self.agents.close(&self.state, self.human);
         let s = &self.state;
         let mut tree_gone = true;
@@ -341,9 +619,7 @@ impl<'a> Workflow<'a> {
 
     /// The turn of the last editing step's role in a fix round that writes path, prompted with text.
     fn fix_turn(&mut self, path: &str, text: String) -> Outcome<String> {
-        let step = self.pipeline.last_edit().cloned().ok_or_else(|| {
-            OrchestratorError(format!("a fix round in workflow {}, which has no editing step", self.pipeline.name()))
-        })?;
+        let step = self.fix_step()?;
         let t = turn::Turn {
             role: step.role.clone(),
             path: path.to_string(),
@@ -355,6 +631,18 @@ impl<'a> Workflow<'a> {
             judged: turn::Judged::AsWritten,
         };
         self.turn(t)
+    }
+
+    /// The last editing step, whose role takes the turns of fix rounds. Errors: the workflow has none.
+    fn fix_step(&self) -> Result<crate::pipeline::Step, OrchestratorError> {
+        self.pipeline.last_edit().cloned().ok_or_else(|| {
+            OrchestratorError(format!("a fix round in workflow {}, which has no editing step", self.pipeline.name()))
+        })
+    }
+
+    /// The role that takes the turns of fix rounds (fix_step). Errors: as fix_step's.
+    fn fix_role(&self) -> Result<String, OrchestratorError> {
+        Ok(self.fix_step()?.role)
     }
 
     /// The quality rounds of fix round k, fix: each judges the fix tree as quality round quality_round_before + a + 1
@@ -441,6 +729,7 @@ impl<'a> Workflow<'a> {
             let body = format!("Fix round {k} of run {}.", self.state.run_id);
             let title = match &fix.cause {
                 FixCause::Conflict(_) if merging => format!("Merge {REMOTE}/{} into {branch}", self.base_branch()?),
+                FixCause::Review(_) => format!("Answer {}", fix.cause.words()),
                 cause => format!("Fix {}", cause.words()),
             };
             self.host.git(&wd, &["commit", "--quiet", "-m", &title, "-m", &body])?;
@@ -475,20 +764,31 @@ fn checks_file(head: &str, failed: &[FailedCheck]) -> String {
 }
 
 /// What pr, the pull request at url into base, says of a run watching it, now (seconds since the epoch), that has taken
-/// fixes, its fix rounds so far, and may take max_fixes. Open and conflicting, or else with a failed check: a fix of
-/// its head, unless a fix round already took that head on (one dropped did not), which then waits for GitHub to show
-/// the round's push or, for a round that changed nothing, fails; or unless max_fixes rounds were taken, which fails
-/// naming the files that conflict where known, or the checks that failed, and the causes of the rounds taken. Open
-/// otherwise: waiting on its checks, then on the merge. Merged: failed as a check of the merge commit failed, else
-/// waiting on them and, for NO_CHECKS_GRACE_SECONDS after the merge, on the first of them; done once all passed. Closed
-/// unmerged: failed.
-pub(super) fn judge(pr: &WatchedPr, url: &str, base: &str, now: i64, fixes: &[WatchFix], max_fixes: u32) -> Judged {
+/// fixes, its fix rounds so far, and may take max_fixes; threads are an open pull request's unresolved review
+/// threads, read for a run that answers reviews, else empty. Open and conflicting, or else with a failed check, or
+/// else with threads to answer (to_answer): a fix of its head, unless a fix round already took that head on
+/// (answered_before), which then waits for GitHub to show the round's push or, for a round that changed nothing,
+/// fails; or unless max_fixes rounds were taken, which fails naming the files that conflict where known, the checks
+/// that failed or the threads to answer, and the causes of the rounds taken. Open otherwise: waiting on its checks,
+/// then on the merge. Merged: failed as a check of the merge commit failed, else waiting on them and, for
+/// NO_CHECKS_GRACE_SECONDS after the merge, on the first of them; done once all passed. Closed unmerged: failed.
+pub(super) fn judge(
+    pr: &WatchedPr,
+    threads: &[ReviewThread],
+    url: &str,
+    base: &str,
+    now: i64,
+    fixes: &[WatchFix],
+    max_fixes: u32,
+) -> Judged {
     match pr {
         WatchedPr::Open { head, conflicting, checks } => {
             let failed_names = || checks.iter().filter(|c| c.outcome == CheckOutcome::Failed).map(|c| c.name.clone());
+            let unanswered = to_answer(threads, fixes);
             let cause = match conflicting {
                 Some(files) => FixCause::Conflict(files.clone()),
                 None if failed(checks).is_some() => FixCause::Checks(failed_names().collect()),
+                None if !unanswered.is_empty() => FixCause::Review(unanswered.iter().map(|t| t.id.clone()).collect()),
                 None if pending(checks) => return Judged::Wait(WatchStage::ChecksPending),
                 None => return Judged::Wait(WatchStage::AwaitingMerge),
             };
@@ -498,7 +798,7 @@ pub(super) fn judge(pr: &WatchedPr, url: &str, base: &str, now: i64, fixes: &[Wa
             if fixes.len() < max_fixes as usize {
                 return Judged::Fix { head: head.clone(), cause };
             }
-            Judged::Failed(unfixed(url, base, conflicting.as_deref(), checks) + &tried(fixes))
+            Judged::Failed(unfixed(url, base, &cause, checks, &unanswered) + &tried(fixes))
         }
         WatchedPr::Merged { commit, merged_at, checks } => match failed(checks) {
             Some(failed) => Judged::Failed(format!(
@@ -517,9 +817,19 @@ pub(super) fn judge(pr: &WatchedPr, url: &str, base: &str, now: i64, fixes: &[Wa
 
 /// What the watch does about head, failing with cause on the pull request at url, when one of fixes, the fix rounds
 /// so far, already took head on: waits for GitHub to show its push, or fails the run when it changed nothing. None when
-/// no round took head on; a dropped round answered nothing, so it does not count.
+/// no round took head on. A dropped round answered nothing, and an answered one no check or conflict, so neither
+/// counts; nor does one that changed nothing for review threads to answer, which are new since, as the ones it took
+/// on would have been answered.
 fn answered_before(head: &str, cause: &FixCause, url: &str, fixes: &[WatchFix]) -> Option<Judged> {
-    let k = fixes.iter().rposition(|fix| fix.head == head && fix.ended != Some(FixEnd::Dropped))?;
+    let review = matches!(cause, FixCause::Review(_));
+    let k = fixes.iter().rposition(|fix| {
+        fix.head == head
+            && match fix.ended {
+                Some(FixEnd::Dropped | FixEnd::Answered) => false,
+                Some(FixEnd::ChangedNothing) => !review,
+                _ => true,
+            }
+    })?;
     if fixes[k].ended != Some(FixEnd::ChangedNothing) {
         return Some(Judged::Wait(WatchStage::ChecksPending));
     }
@@ -532,16 +842,249 @@ fn answered_before(head: &str, cause: &FixCause, url: &str, fixes: &[WatchFix]) 
     )))
 }
 
-/// Why the run fails on the open pull request at url into base that no fix round is left for: it conflicts, in the
-/// files conflicting names when it names any, or else some of checks failed.
-fn unfixed(url: &str, base: &str, conflicting: Option<&[String]>, checks: &[Check]) -> String {
-    match conflicting {
-        Some(files) => {
+/// Why the run fails on the open pull request at url into base that no fix round is left for cause: it conflicts, in
+/// the files the cause names when it names any; or some of checks failed; or threads, the review threads to answer,
+/// wait for an answer, each named by its file and line.
+fn unfixed(url: &str, base: &str, cause: &FixCause, checks: &[Check], threads: &[&ReviewThread]) -> String {
+    match cause {
+        FixCause::Conflict(files) => {
             let files = if files.is_empty() { String::new() } else { format!(" in {}", files.join(", ")) };
             format!("pull request {url} conflicts with {base}{files}; merge {base} into its branch and push, then resume the run")
         }
-        None => format!("pull request {url} failed {}", failed(checks).unwrap_or_default()),
+        FixCause::Checks(_) => format!("pull request {url} failed {}", failed(checks).unwrap_or_default()),
+        FixCause::Review(_) => {
+            let named: Vec<String> = threads.iter().map(|thread| place(thread)).collect();
+            format!(
+                "pull request {url} has {} to answer, on {}; resolve them there, or resume the run with a higher \
+                 --max-watch-fixes, or with --no-answer-reviews",
+                cause.words(),
+                named.join(", ")
+            )
+        }
     }
+}
+
+/// How many of threads, a pull request's unresolved review threads, hold a question the run asked that the human has
+/// not answered: the newest of the replies fixes posted in the thread is a question (WatchFix::questions), no heeded
+/// comment (ReviewComment::heeded) follows it, and the thread is not one to answer (to_answer), as it is when a heeded
+/// author commented while the round that asked worked. A comment by anyone else does not answer it, as it does not
+/// make the thread one to answer either.
+pub(super) fn open_questions(threads: &[ReviewThread], fixes: &[WatchFix]) -> usize {
+    // Each reply the run posted -> whether it asks a question.
+    let replies: BTreeMap<&str, bool> = fixes
+        .iter()
+        .flat_map(|fix| fix.replies.iter().map(|(thread, reply)| (reply.as_str(), fix.questions.contains(thread))))
+        .collect();
+    let asks = |thread: &&ReviewThread| {
+        let comments = &thread.comments;
+        let Some(last) = comments.iter().rposition(|c| replies.contains_key(c.id.as_str())) else { return false };
+        replies[comments[last].id.as_str()] && !comments[last + 1..].iter().any(|c| c.heeded)
+    };
+    let waiting: BTreeSet<&str> = to_answer(threads, fixes).iter().map(|t| t.id.as_str()).collect();
+    threads.iter().filter(|t| !waiting.contains(t.id.as_str())).filter(asks).count()
+}
+
+/// The review threads among threads that wait for the run's answer: those with a heeded comment
+/// (ReviewComment::heeded) that no reply one of fixes posted answers. A reply (WatchFix::replies) answers the
+/// comments of its thread up to the newest one its round gave the Builder (WatchFix::asked), or, where that comment is
+/// not among those read, every comment before it; so a heeded comment after the reply, or one written while the
+/// round worked, still waits. The comments come oldest first.
+fn to_answer<'t>(threads: &'t [ReviewThread], fixes: &[WatchFix]) -> Vec<&'t ReviewThread> {
+    // Each reply the run posted -> the comment its round read last in that thread, where recorded.
+    let answered: BTreeMap<&str, Option<&str>> = fixes
+        .iter()
+        .flat_map(|fix| {
+            fix.replies.iter().map(|(thread, reply)| (reply.as_str(), fix.asked.get(thread).map(String::as_str)))
+        })
+        .collect();
+    threads.iter().filter(|thread| waits(thread, &answered)).collect()
+}
+
+/// Whether thread has a heeded comment that no reply in answered (to_answer's) answers.
+fn waits(thread: &ReviewThread, answered: &BTreeMap<&str, Option<&str>>) -> bool {
+    let comments = &thread.comments;
+    // Indices of the heeded comments no reply has answered yet.
+    let mut waiting: Vec<usize> = vec![];
+    for (i, comment) in comments.iter().enumerate() {
+        match answered.get(comment.id.as_str()) {
+            Some(read) => {
+                let upto = read.and_then(|read| comments.iter().position(|c| c.id == read)).unwrap_or(i);
+                waiting.retain(|&w| w > upto);
+            }
+            None if comment.heeded => waiting.push(i),
+            None => {}
+        }
+    }
+    !waiting.is_empty()
+}
+
+/// Where thread comments: "src/a.rs:12", or "src/a.rs (outdated)" once its line is gone.
+fn place(thread: &ReviewThread) -> String {
+    match thread.line {
+        Some(line) => format!("{}:{line}", thread.path),
+        None => format!("{} (outdated)", thread.path),
+    }
+}
+
+/// The text of watch-fix-<k>-threads.md, what a review round's Builder reads of the threads to answer on head: each,
+/// numbered from 1 in the order given, with where it comments, its diff hunk, fenced longer than any run of backticks
+/// it holds, and its comments, oldest first, each quoted, so that no comment's text reads as the file's own structure.
+/// Only heeded comments (ReviewComment::heeded) are given: a comment by anyone else, who could not have started the
+/// round, is named and its text left out, so that it cannot instruct the Builder.
+fn threads_file(head: &str, threads: &[&ReviewThread]) -> String {
+    let mut text = format!("# Review threads to answer on {head}\n");
+    for (thread, n) in threads.iter().zip(1..) {
+        text.push_str(&format!("\n## Thread {n}\n\nOn {}.\n", place(thread)));
+        if !thread.diff_hunk.is_empty() {
+            let fence = "`".repeat(longest_run(&thread.diff_hunk, '`').max(2) + 1);
+            text.push_str(&format!("\n{fence}diff\n{}\n{fence}\n", thread.diff_hunk.trim_end()));
+        }
+        for comment in &thread.comments {
+            let author = comment.author.as_deref().unwrap_or("a deleted account");
+            if !comment.heeded {
+                text.push_str(&format!("\n{author}, who cannot write to the repository, commented; left out.\n"));
+                continue;
+            }
+            text.push_str(&format!("\n{author} wrote:\n\n"));
+            for line in comment.body.trim_end().lines() {
+                text.push_str(&format!("> {line}\n").replace("> \n", ">\n"));
+            }
+        }
+    }
+    text
+}
+
+/// The length of the longest run of c in text; 0 for none.
+fn longest_run(text: &str, c: char) -> usize {
+    text.split(|ch| ch != c).map(str::len).max().unwrap_or(0)
+}
+
+/// How a review round's Builder answered a thread, the word its report gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AnswerWord {
+    /// It changed the change as the thread asked.
+    Fixed,
+    /// It made no change, saying why.
+    Declined,
+    /// It needs to know more.
+    Question,
+}
+
+impl AnswerWord {
+    /// The word as a report and a reply write it.
+    fn word(self) -> &'static str {
+        match self {
+            AnswerWord::Fixed => "fixed",
+            AnswerWord::Declined => "declined",
+            AnswerWord::Question => "question",
+        }
+    }
+}
+
+/// One thread's answer in a review round's report: its word, and the reply to post, Markdown, not empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Answer {
+    pub word: AnswerWord,
+    pub reply: String,
+}
+
+impl Answer {
+    /// The answer a thread gets when the Builder gave it none, its one retry used: a question saying so, so that no
+    /// reply is posted that the Builder did not write.
+    fn fallback() -> Answer {
+        Answer { word: AnswerWord::Question, reply: "The Builder gave no answer.".to_string() }
+    }
+}
+
+/// The answers report, a review round's watch-fix-<k>.md, gives threads 1 to n, in order: thread i's from the first
+/// section headed `## Thread i` whose first line that is not blank is `Answer: fixed`, `Answer: declined` or
+/// `Answer: question` (the word in any case) and that has text after it, the reply; None for a thread with no such
+/// section. A section runs to the next level-2 heading outside a fenced block (CommonMark's ``` or ~~~, a backtick
+/// fence's info string holding no backtick), so a reply may quote one; a report that leaves a fence open to its end
+/// is read with every level-2 heading ending a section, as a fence the Builder forgot to close must not swallow the
+/// threads after it.
+pub(super) fn answers(report: &str, n: usize) -> Vec<Option<Answer>> {
+    let mut found: Vec<Option<Answer>> = vec![None; n];
+    let sections = sections(report, true).unwrap_or_else(|| sections(report, false).unwrap_or_default());
+    for (number, lines) in sections {
+        let Some(i) = number.filter(|i| (1..=n).contains(i)) else { continue };
+        if found[i - 1].is_some() {
+            continue;
+        }
+        let mut rest = lines.iter().skip_while(|line| line.trim().is_empty());
+        let Some(first) = rest.next() else { continue };
+        let word = match first.trim().strip_prefix("Answer:").map(|w| w.trim().to_ascii_lowercase()).as_deref() {
+            Some("fixed") => AnswerWord::Fixed,
+            Some("declined") => AnswerWord::Declined,
+            Some("question") => AnswerWord::Question,
+            _ => continue,
+        };
+        let reply = rest.copied().collect::<Vec<&str>>().join("\n").trim().to_string();
+        if !reply.is_empty() {
+            found[i - 1] = Some(Answer { word, reply });
+        }
+    }
+    found
+}
+
+/// A report's level-2 sections (answers'), each the thread number its heading names, if it names one, and its lines.
+/// With fences, a heading inside a fenced block is a line of its section; None when a fence is still open at the end.
+fn sections(report: &str, fences: bool) -> Option<Vec<(Option<usize>, Vec<&str>)>> {
+    let mut sections: Vec<(Option<usize>, Vec<&str>)> = vec![];
+    // The open fence's character and length, while inside a fenced block.
+    let mut fence: Option<(char, usize)> = None;
+    for line in report.lines() {
+        let opened = fences.then(|| fence_run(line)).flatten();
+        match (fence, opened) {
+            (None, Some((c, run))) => {
+                let info = &line.trim_start()[run..];
+                if !(c == '`' && info.contains('`')) {
+                    fence = Some((c, run));
+                }
+            }
+            (Some((c, run)), Some((d, len))) if c == d && len >= run && line.trim().chars().all(|ch| ch == c) => {
+                fence = None
+            }
+            _ => {}
+        }
+        let heading = if fence.is_none() && opened.is_none() { line.strip_prefix("## ") } else { None };
+        if let Some(heading) = heading {
+            let number = heading.trim().strip_prefix("Thread ").and_then(|i| i.trim().parse::<usize>().ok());
+            sections.push((number, vec![]));
+        } else if let Some((_, lines)) = sections.last_mut() {
+            lines.push(line);
+        }
+    }
+    fence.is_none().then_some(sections)
+}
+
+/// The fence character and the length of its run that line starts with, indented or not, when that is three or more
+/// backticks or tildes; None for any other line.
+fn fence_run(line: &str) -> Option<(char, usize)> {
+    let trimmed = line.trim_start();
+    let c = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let run = trimmed.chars().take_while(|ch| *ch == c).count();
+    (run >= 3).then_some((c, run))
+}
+
+/// The numbers, from 1, of the threads answers leaves without an answer.
+fn unanswered(answers: &[Option<Answer>]) -> Vec<usize> {
+    answers.iter().zip(1..).filter(|(answer, _)| answer.is_none()).map(|(_, i)| i).collect()
+}
+
+/// Threads by their numbers, as the run's log and the retry prompt name them: "thread 2", "threads 2, 3".
+fn threads_words(numbers: &[usize]) -> String {
+    let numbers: Vec<String> = numbers.iter().map(usize::to_string).collect();
+    match numbers.len() {
+        1 => format!("thread {}", numbers[0]),
+        _ => format!("threads {}", numbers.join(", ")),
+    }
+}
+
+/// The reply review round k of run run_id posts for answer: its text, then a line saying which run and round wrote
+/// it and how it answered.
+pub(super) fn reply_body(answer: &Answer, run_id: &str, k: usize) -> String {
+    format!("{}\n\n---\n*octoflow run `{run_id}`, watch fix round {k}: {}.*", answer.reply, answer.word.word())
 }
 
 /// The failed ones among checks, worded as "check NAME (URL)" or "checks NAME (URL), NAME", the URL left out where

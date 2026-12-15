@@ -9,8 +9,8 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use super::{
-    ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, PutBack, RestoreError, RunFileText, Scanned,
-    WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
+    ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, Issue, PutBack, RestoreError, ReviewThread,
+    RunFileText, Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
 };
 use crate::constants::WORKTREES_DIR;
 use crate::error::OrchestratorError;
@@ -148,6 +148,16 @@ pub(crate) struct OpenedPr {
     pub draft: bool,
 }
 
+/// A reply reply_to_thread posted in a review thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PostedReply {
+    pub url: String,
+    pub thread: String,
+    pub body: String,
+    /// How many git pushes had been made when it was posted.
+    pub pushes: usize,
+}
+
 /// An edit of a pull request: its body, or out of draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PrEdit {
@@ -241,6 +251,17 @@ pub(crate) struct FakeState {
     pub watch_calls: Vec<String>,
     /// What failed_checks answers, by the head commit asked about; a commit not here has none.
     pub failed_checks: HashMap<String, Vec<FailedCheck>>,
+    /// What issue answers, by issue number; a number not here panics the test.
+    pub issues: HashMap<u64, Result<Issue, GhError>>,
+    /// What review_threads answers, whatever the URL: each call takes the first answer while more than one is left,
+    /// and the last answers every call from then on; none answers no thread.
+    pub review_threads: VecDeque<Result<Vec<ReviewThread>, GhError>>,
+    /// The URL of each review_threads call, in order, with the bots it named.
+    pub thread_calls: Vec<(String, Vec<String>)>,
+    /// Each reply reply_to_thread posted, in order. The nth one's id is "reply-<n>".
+    pub replies: Vec<PostedReply>,
+    /// How many of the next reply_to_thread calls fail, with GhError::Failed, posting nothing.
+    pub failing_replies: usize,
     /// The stderr of a failing `git worktree remove`.
     pub remove_error: Option<String>,
     /// The error of a `git worktree remove` that cannot be run to its end, as an interrupt or a timeout gives.
@@ -371,6 +392,11 @@ impl FakeHost {
                 watched: HashMap::new(),
                 watch_calls: vec![],
                 failed_checks: HashMap::new(),
+                issues: HashMap::new(),
+                review_threads: VecDeque::new(),
+                thread_calls: vec![],
+                replies: vec![],
+                failing_replies: 0,
                 remove_error: None,
                 remove_unrun: None,
                 gh_calls: vec![],
@@ -1199,6 +1225,32 @@ impl Host for FakeHost {
         let answers = s.watched.get_mut(url).unwrap_or_else(|| panic!("FakeHost watches no pull request {url}"));
         let answer = if answers.len() > 1 { answers.pop_front() } else { answers.front().cloned() };
         answer.unwrap_or_else(|| panic!("FakeHost has no answer left for {url}"))
+    }
+
+    /// What FakeState::issues holds for number.
+    fn issue(&self, _cwd: &str, number: u64) -> Result<Issue, GhError> {
+        self.state().issues.get(&number).cloned().unwrap_or_else(|| panic!("FakeHost has no issue {number}"))
+    }
+
+    /// What FakeState::review_threads answers.
+    fn review_threads(&self, _cwd: &str, url: &str, bots: &[String]) -> Result<Vec<ReviewThread>, GhError> {
+        let mut s = self.state();
+        s.thread_calls.push((url.to_string(), bots.to_vec()));
+        let answers = &mut s.review_threads;
+        let answer = if answers.len() > 1 { answers.pop_front() } else { answers.front().cloned() };
+        answer.unwrap_or(Ok(vec![]))
+    }
+
+    /// Records the reply in FakeState::replies, or fails as FakeState::failing_replies says.
+    fn reply_to_thread(&self, _cwd: &str, url: &str, thread: &str, body: &str) -> Result<String, GhError> {
+        let mut s = self.state();
+        if s.failing_replies > 0 {
+            s.failing_replies -= 1;
+            return Err(GhError::Failed(OrchestratorError("HTTP 502".into())));
+        }
+        let pushes = s.git_calls.iter().filter(|call| call[0] == "push").count();
+        s.replies.push(PostedReply { url: url.into(), thread: thread.into(), body: body.into(), pushes });
+        Ok(format!("reply-{}", s.replies.len()))
     }
 
     fn edit_pr_body(&self, _cwd: &str, url: &str, body: &str) -> Result<(), OrchestratorError> {

@@ -133,6 +133,15 @@ pub struct Starts {
     /// --no-watch-pr: the run does not watch its pull request, whatever the workflow's watch_pr says. With neither
     /// flag, the workflow's watch_pr decides.
     pub no_watch_pr: bool,
+    /// --answer-reviews: a run that watches its pull request also answers its review threads
+    /// (RunState::answer_reviews), whatever the workflow's answer_reviews says.
+    pub answer_reviews: bool,
+    /// --no-answer-reviews: the run answers no review thread, whatever the workflow's answer_reviews says. With
+    /// neither flag, the workflow's answer_reviews decides.
+    pub no_answer_reviews: bool,
+    /// --review-bot, each one given, in order: the bots whose review threads the run answers
+    /// (RunState::review_bots) in place of the workflow's review_bots; empty leaves those.
+    pub review_bots: Vec<String>,
 }
 
 /// `run`'s flags and arguments.
@@ -144,10 +153,13 @@ pub struct RunArgs {
     pub settings: Settings,
     /// What the run is started with.
     pub starts: Starts,
-    /// What to build; None only with spec, whose title is then the task.
+    /// What to build; None only with spec, whose title is then the task, or with issue, which is then the task.
     pub task: Option<String>,
     /// --spec: the spec file, on this machine, that the run starts from instead of an interview.
     pub spec: Option<String>,
+    /// --issue: the number of the GitHub issue the run's task is taken from (start::issue_task), never given with task
+    /// or spec.
+    pub issue: Option<u64>,
     /// --no-pr: leave the change uncommitted instead of opening a pull request.
     pub no_pr: bool,
     /// --run-id, hidden: the id the run takes instead of a new one, in new_run_id's format (run_id_arg checks it), as
@@ -190,6 +202,13 @@ pub struct ResumeArgs {
     pub watch_pr: bool,
     /// --no-watch-pr: have the run stop watching its pull request, or not start.
     pub no_watch_pr: bool,
+    /// --answer-reviews: have the run's watch answer review threads, as run --answer-reviews does.
+    pub answer_reviews: bool,
+    /// --no-answer-reviews: have the run's watch stop answering review threads.
+    pub no_answer_reviews: bool,
+    /// --review-bot, each one given, in order: the bots the run's watch answers in place of the saved ones; empty
+    /// keeps those.
+    pub review_bots: Vec<String>,
 }
 
 impl Command {
@@ -310,6 +329,7 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
             starts: starts(m),
             task: string(m, "task"),
             spec: string(m, "spec"),
+            issue: m.get_one::<u64>("issue").copied(),
             no_pr: m.get_flag("no-pr"),
             run_id: string(m, "run-id"),
         }),
@@ -320,6 +340,7 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
                 starts: starts(m),
                 task: None,
                 spec: None,
+                issue: None,
                 no_pr: false,
                 run_id: None,
             },
@@ -342,6 +363,9 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
             no_quality_gate: m.get_flag("no-quality-gate"),
             watch_pr: m.get_flag("watch-pr"),
             no_watch_pr: m.get_flag("no-watch-pr"),
+            answer_reviews: m.get_flag("answer-reviews"),
+            no_answer_reviews: m.get_flag("no-answer-reviews"),
+            review_bots: review_bots(m),
         }),
         Some(("list", m)) => {
             Command::Runs(target(m), RunsCommand::List { json: m.get_flag("json"), pr_state: m.get_flag("pr-state") })
@@ -380,13 +404,27 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
         .args(starts_args(config))
         .arg(Arg::new("task").help(
             "What to build, as you would tell the Spec Collector; optional with --spec, which then takes the \
-             spec's title",
+             spec's title, and not given with --issue, whose issue is the task",
         ))
         // Run only: a resumed run already has its spec.
         .arg(Arg::new("spec").long("spec").value_name("FILE").help(
             "Skip the interview: copy the spec at FILE, on this machine, into the run as the first step's file, and \
              start at the step after it. Needs a workflow whose first step writes the spec, as default's does",
         ))
+        // Run only: a resumed run already has its task.
+        .arg(
+            Arg::new("issue")
+                .long("issue")
+                .value_name("N")
+                .value_parser(clap::value_parser!(u64).range(1..))
+                .conflicts_with_all(["task", "spec"])
+                .help(
+                    "Take the task from issue N of the repository gh finds here: its title and body if its author \
+                     has write access, then the comments of those who have, oldest first. A closed issue is \
+                     refused, and so is one whose author has no write access until a writer comments on it. The \
+                     pull request says it closes the issue",
+                ),
+        )
         // Run only: a resumed run may already be on its own branch, so whether it ends in a pull request is fixed.
         .arg(Arg::new("no-pr").long("no-pr").action(ArgAction::SetTrue).conflicts_with("watch-pr").help(
             "Leave the change uncommitted in the working tree and the workspace open, instead of opening a pull \
@@ -423,7 +461,13 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
                 .long("no-watch-pr")
                 .action(ArgAction::SetTrue)
                 .help("Stop watching the run's pull request, or never start: a run in its watch ends done"),
-        );
+        )
+        .arg(answer_reviews_arg().conflicts_with("no-answer-reviews"))
+        .arg(Arg::new("no-answer-reviews").long("no-answer-reviews").action(ArgAction::SetTrue).help(
+            "Stop answering the pull request's review threads: a review round not yet pushed is given up, one \
+                     pushed still posts its replies",
+        ))
+        .arg(review_bot_arg());
     let run_ref = || Arg::new("run_ref").value_name("RUN").required(true).help(RUN_REF_HELP);
     let list = clap::Command::new("list")
         .about("List the runs in the project directory")
@@ -450,7 +494,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
     let show = clap::Command::new("show")
         .about("Print one run in full: its state, files and last review")
         .long_about(
-            "Print one run: its line as list shows it and its whole task, its workflow, branch and pull request, \
+            "Print one run: its line as list shows it and its whole task, its workflow, branch, issue and pull request, \
              each role's agent, the files in its run directory, and the last review.",
         )
         .args(target_args())
@@ -738,8 +782,8 @@ fn settings_args() -> Vec<Arg> {
             .allow_negative_numbers(true)
             .help(format!(
                 "With --watch-pr: times the watch has the Builder fix a failing check or a conflict with the base, \
-                 committing and pushing on top, before such a failure fails the run; 0 fails it at the first \
-                 (default {DEFAULT_MAX_WATCH_FIXES})"
+                 or answer review threads (--answer-reviews), committing and pushing on top, before such a cause \
+                 fails the run; 0 fails it at the first (default {DEFAULT_MAX_WATCH_FIXES})"
             )),
     ]);
     args
@@ -754,7 +798,15 @@ fn starts(m: &ArgMatches) -> Starts {
         quality_gate: m.contains_id("quality-gate"),
         watch_pr: m.get_flag("watch-pr"),
         no_watch_pr: m.get_flag("no-watch-pr"),
+        answer_reviews: m.get_flag("answer-reviews"),
+        no_answer_reviews: m.get_flag("no-answer-reviews"),
+        review_bots: review_bots(m),
     }
+}
+
+/// The --review-bot logins in m, in the order given.
+fn review_bots(m: &ArgMatches) -> Vec<String> {
+    m.get_many::<String>("review-bot").into_iter().flatten().cloned().collect()
 }
 
 /// The flags of Starts. --workflow offers the workflows in config, or the built-in ones where that cannot be listed,
@@ -792,7 +844,36 @@ fn starts_args(config: &ConfigDir) -> Vec<Arg> {
             .long("no-watch-pr")
             .action(ArgAction::SetTrue)
             .help("Do not watch the pull request, though the workflow's watch_pr = true asks to"),
+        answer_reviews_arg().conflicts_with("no-answer-reviews"),
+        Arg::new("no-answer-reviews")
+            .long("no-answer-reviews")
+            .action(ArgAction::SetTrue)
+            .help("Do not answer review threads, though the workflow's answer_reviews = true asks to"),
+        review_bot_arg(),
     ]
+}
+
+/// The --review-bot flag of run, drain and resume.
+fn review_bot_arg() -> Arg {
+    Arg::new("review-bot").long("review-bot").value_name("LOGIN").action(ArgAction::Append).help(
+        "For a run that answers reviews (--answer-reviews): also answer review threads the bot LOGIN opened, the \
+         comment that opens one counted as a writer's, though not the bot's replies. LOGIN is as GitHub's GraphQL \
+         API names it, the app's slug, such as copilot-pull-request-reviewer; a trailing [bot], as GitHub's pages show it, is \
+         ignored. No bot's comment counts unless named. Repeat for more bots; given, the flags replace the \
+         workflow's review_bots, or for resume the run's. Saved with the run even while it does not answer \
+         reviews, for a resume --answer-reviews",
+    )
+}
+
+/// The --answer-reviews flag of run, drain and resume.
+fn answer_reviews_arg() -> Arg {
+    Arg::new("answer-reviews").long("answer-reviews").action(ArgAction::SetTrue).help(
+        "With --watch-pr: also answer the pull request's unresolved review threads where someone with write access \
+         to the repository commented since the run last replied. The Builder fixes, declines or asks in each, in a \
+         review round that counts toward --max-watch-fixes, and sees only the comments of people with write \
+         access; the run pushes what changed, then replies in each thread, naming the run and round, and never \
+         resolves one",
+    )
 }
 
 /// The --watch-pr flag of run, drain and resume.
@@ -849,11 +930,11 @@ fn role_agent_arg(text: &str) -> Result<(String, String), String> {
     }
 }
 
-/// A usage error for a run with neither a task nor --spec, or a resume or drain given --spec.
+/// A usage error for a run with no task, --spec or --issue, or a resume or drain given --spec.
 fn check_spec_args(matches: &ArgMatches, p: &mut clap::Command) -> Result<(), clap::Error> {
     match matches.subcommand() {
-        Some(("run", m)) if !m.contains_id("task") && !m.contains_id("spec") => {
-            Err(subcommand_error(p, "run", "a task or --spec FILE is needed"))
+        Some(("run", m)) if !["task", "spec", "issue"].iter().any(|id| m.contains_id(id)) => {
+            Err(subcommand_error(p, "run", "a task, --spec FILE or --issue N is needed"))
         }
         Some(("resume", m)) if m.contains_id("spec") => Err(subcommand_error(
             p,
@@ -870,8 +951,8 @@ fn check_spec_args(matches: &ArgMatches, p: &mut clap::Command) -> Result<(), cl
 /// A usage error for flag values the parser cannot rule out: --machine without --cwd, a drain's --jobs above 1
 /// without --worktree, a --max-rounds or --max-quality-rounds below 1, a run or drain given --max-quality-rounds
 /// without --quality-gate, and a resume given it with --no-quality-gate; a --max-watch-fixes below 0, or given with
-/// --no-watch-pr. Whether a run or drain without --watch-pr watches is the workflow's to say, so new_state checks
-/// --max-watch-fixes against it.
+/// --no-watch-pr; --answer-reviews given with --no-watch-pr. Whether a run or drain without --watch-pr watches is the
+/// workflow's to say, so new_state checks --max-watch-fixes and --answer-reviews against it.
 ///
 /// A flag command does not take is not checked.
 fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), clap::Error> {
@@ -886,6 +967,15 @@ fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), cla
         Command::Resume(a) => (a.quality_gate, a.no_quality_gate, a.watch_pr, a.no_watch_pr),
         _ => (false, false, false, false),
     };
+    let answer_reviews = match command {
+        Command::Run(a) => a.starts.answer_reviews,
+        Command::Drain(a) => a.run.starts.answer_reviews,
+        Command::Resume(a) => a.answer_reviews,
+        _ => false,
+    };
+    if answer_reviews && no_watch_pr {
+        return error(p, "--answer-reviews does not apply with --no-watch-pr");
+    }
     // Two runs in one checkout would write over each other's files.
     if matches!(command, Command::Drain(a) if a.jobs > 1 && !a.run.starts.worktree) {
         return error(p, "--jobs above 1 needs --worktree, so that each run has a checkout of its own");
@@ -895,26 +985,63 @@ fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), cla
     if settings.max_rounds.is_some_and(|n| n < 1) {
         return error(p, "--max-rounds must be at least 1");
     }
-    // Each limit with its least value and the switch it bounds: given that switch's --no- form, or to a run or drain
-    // without the switch, the limit has nothing to bound.
     let starts = matches!(command, Command::Run(_) | Command::Drain(_));
     let limits = [
-        ("--max-quality-rounds", settings.max_quality_rounds, 1, "quality-gate", quality_gate, no_quality_gate),
-        ("--max-watch-fixes", settings.max_watch_fixes, 0, "watch-pr", watch_pr, no_watch_pr),
+        FlagLimit {
+            flag: "--max-quality-rounds",
+            n: settings.max_quality_rounds,
+            least: 1,
+            switch: "quality-gate",
+            on: quality_gate,
+            off: no_quality_gate,
+        },
+        FlagLimit {
+            flag: "--max-watch-fixes",
+            n: settings.max_watch_fixes,
+            least: 0,
+            switch: "watch-pr",
+            on: watch_pr,
+            off: no_watch_pr,
+        },
     ];
-    for (flag, n, least, switch, on, off) in limits {
-        let Some(n) = n else { continue };
-        if n < least {
-            return error(p, &format!("{flag} must be at least {least}"));
-        }
-        if starts && !on {
-            return error(p, &format!("{flag} needs --{switch}"));
-        }
-        if off {
-            return error(p, &format!("{flag} does not apply with --no-{switch}"));
+    match limits.iter().find_map(|limit| limit.error(starts)) {
+        Some(message) => error(p, &message),
+        None => Ok(()),
+    }
+}
+
+/// A limit flag as a command gave it, with the switch whose rounds it bounds.
+struct FlagLimit {
+    /// The flag, as typed: "--max-quality-rounds".
+    flag: &'static str,
+    /// Its value; None when it was not given.
+    n: Option<i64>,
+    /// The least value it takes.
+    least: i64,
+    /// The switch it bounds, without its leading "--": "quality-gate".
+    switch: &'static str,
+    /// Whether the command turns the switch on, or may: a run or drain is taken as watching (check_flag_values).
+    on: bool,
+    /// Whether the command was given the switch's --no- form.
+    off: bool,
+}
+
+impl FlagLimit {
+    /// The usage error of the limit, None when it has none: it is below its least value, or given to a run or drain
+    /// (starts) without its switch, or given with the switch's --no- form; in both of those it has nothing to bound.
+    fn error(&self, starts: bool) -> Option<String> {
+        let (flag, switch) = (self.flag, self.switch);
+        let n = self.n?;
+        if n < self.least {
+            Some(format!("{flag} must be at least {}", self.least))
+        } else if starts && !self.on {
+            Some(format!("{flag} needs --{switch}"))
+        } else if self.off {
+            Some(format!("{flag} does not apply with --no-{switch}"))
+        } else {
+            None
         }
     }
-    Ok(())
 }
 
 /// A usage error of the subcommand name, one parser defines, with its usage.

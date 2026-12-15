@@ -584,6 +584,53 @@ fn watch_pr_in_a_file() {
     );
 }
 
+#[test]
+fn answer_reviews_in_a_file() {
+    let answering = replaced(&quick(), |s| {
+        s.watch_pr = true;
+        s.answer_reviews = true;
+    })
+    .unwrap();
+    let text = workflow_toml(&answering);
+    assert!(text.lines().any(|line| line == "answer_reviews = true"));
+    let read = parse_workflow("quick", &toml(&text), &built_in()).unwrap();
+    assert!(read.answer_reviews());
+    assert_eq!(read, answering);
+    assert_eq!(workflow_definition(&answering)["answer_reviews"], Value::from(true));
+    assert!(!workflow_toml(&quick()).contains("answer_reviews"));
+    assert!(workflow_definition(&quick()).get("answer_reviews").is_none());
+    let Value::Object(mut definition) = workflow_definition(&quick()) else { panic!("an object") };
+    definition.insert("answer_reviews".into(), Value::from(false));
+    assert!(!parse_workflow("off", &Value::Object(definition.clone()), &built_in()).unwrap().answer_reviews());
+    definition.insert("answer_reviews".into(), Value::from(1));
+    assert_eq!(
+        parse_workflow("bad", &Value::Object(definition), &built_in()).unwrap_err(),
+        "answer_reviews must be true or false"
+    );
+}
+
+#[test]
+fn review_bots_in_a_file() {
+    let bots = vec!["copilot-pull-request-reviewer".to_string(), "coderabbitai[bot]".to_string()];
+    let naming = replaced(&quick(), |s| s.review_bots = bots.clone()).unwrap();
+    let text = workflow_toml(&naming);
+    assert!(text.lines().any(|line| line == r#"review_bots = ["copilot-pull-request-reviewer", "coderabbitai[bot]"]"#));
+    let read = parse_workflow("quick", &toml(&text), &built_in()).unwrap();
+    assert_eq!((read.review_bots(), &read), (bots.as_slice(), &naming));
+    assert_eq!(workflow_definition(&naming)["review_bots"], Value::from(bots));
+    assert!(!workflow_toml(&quick()).contains("review_bots"));
+    assert!(workflow_definition(&quick()).get("review_bots").is_none());
+    let Value::Object(mut definition) = workflow_definition(&quick()) else { panic!("an object") };
+    for bad in [Value::from("copilot-pull-request-reviewer"), serde_json::json!(["a", 1]), Value::from(true)] {
+        definition.insert("review_bots".into(), bad.clone());
+        assert_eq!(
+            parse_workflow("bad", &Value::Object(definition.clone()), &built_in()).unwrap_err(),
+            "review_bots must be a list of bot logins, each a string",
+            "{bad}"
+        );
+    }
+}
+
 // -- Editing a workflow: read_workflow, check_workflow, save_workflow, delete_workflow -------------------------------
 
 /// A workflow file of default's steps by use, with a comment: a workflow not in canonical form.

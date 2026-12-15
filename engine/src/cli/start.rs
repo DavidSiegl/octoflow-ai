@@ -11,22 +11,24 @@ use crate::constants::{
 };
 use crate::error::OrchestratorError;
 use crate::harness::harness;
+use crate::host::{Issue, IssueText};
 use crate::json::Object;
 use crate::pipeline::{Pipeline, DONE, QUALITY};
 use crate::prompts::{load_prompts, Prompts};
 use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
 use crate::state::LOCAL_GATE;
-use crate::state::{find_run, run_dir, QualityGate, RunState, SavedRun};
+use crate::state::{find_run, run_dir, QualityGate, RunState, SavedRun, SourceIssue};
 use crate::workflow::{check_gate_mid_run, turn_quality_gate_off, turn_quality_gate_on};
 use crate::workflow_file::{load_workflow_file, named_workflow};
 
 /// A new run's state from run's flags, and its workflow, for the project at cwd; with spec, run --spec's file, the run
-/// starts at the step after the contract step. Its prompts are the prompt files' as they are now (load_prompts), and
-/// it is bound to world's agent backend (Agents::bind).
+/// starts at the step after the contract step. Its task, and with --issue the issue, are flagged_task's, asked last.
+/// Its prompts are the prompt files' as they are now (load_prompts), and it is bound to world's agent backend
+/// (Agents::bind).
 ///
-/// Errors: as load_prompts; the workflow cannot be found or loaded, or with spec has no step to start at; a
-/// --role-model or --role-agent names a role the workflow lacks; as watches_pr; no run id can be made.
+/// Errors: as load_prompts; the workflow cannot be found or loaded, or with spec has no step to start at; no run id
+/// can be made; a --role-model or --role-agent names a role the workflow lacks; as watches_pr; as flagged_task.
 pub fn new_state(
     args: &RunArgs,
     cwd: &str,
@@ -39,17 +41,11 @@ pub fn new_state(
         Some(_) => pipeline.seeded_start()?,
         None => &pipeline.steps()[0],
     };
-    // parse_args leaves the task out only with --spec.
-    let task = match (&args.task, spec) {
-        (Some(task), _) => task.clone(),
-        (None, Some(spec)) => spec.task(),
-        (None, None) => String::new(),
-    };
     let run_id = match &args.run_id {
         Some(id) => given_run_id(id, cwd, world)?,
         None => new_run_id(world.with.clocks.wall(), &world.with.clocks.zone())?,
     };
-    let mut state = RunState::new(&run_id, &task, cwd);
+    let mut state = RunState::new(&run_id, "", cwd);
     state.machine = args.target.machine.clone();
     world.with.agents.bind(&mut state);
     state.phase = first.id.clone();
@@ -63,12 +59,87 @@ pub fn new_state(
     state.next_harnesses = merged(pipeline.agents(), role_agents(s, pipeline.roles())?);
     state.pull_request = !args.no_pr;
     state.watch_pr = watches_pr(args, &pipeline)?;
+    state.answer_reviews = answers_reviews(args, &pipeline, state.watch_pr)?;
+    state.review_bots = if args.starts.review_bots.is_empty() {
+        pipeline.review_bots().to_vec()
+    } else {
+        args.starts.review_bots.clone()
+    };
     // Its path from the start, so round 0 creates the worktree there.
     state.worktree = args.starts.worktree.then(|| format!("{cwd}/{WORKTREES_DIR}/{}", state.key()));
     state.quality_gate = if args.starts.quality_gate { QualityGate::local() } else { QualityGate::Never };
     state.max_quality_rounds = s.max_quality_rounds.map_or(DEFAULT_MAX_QUALITY_ROUNDS, saturating_u32);
     state.max_watch_fixes = s.max_watch_fixes.map_or(DEFAULT_MAX_WATCH_FIXES, saturating_u32);
+    // Last, so that a flag refused above is refused before --issue asks gh anything.
+    (state.task, state.issue) = flagged_task(args, cwd, spec, world)?;
     Ok((state, pipeline))
+}
+
+/// The task of a new run of args for the project at cwd, and the issue it was taken from: the task given; else, with
+/// spec, run --spec's file, its title (SpecFile::task); else, with --issue, the issue as world's host reads it in cwd
+/// (issue_task). Errors: the issue cannot be read, or is refused (issue_task), naming it.
+fn flagged_task(
+    args: &RunArgs,
+    cwd: &str,
+    spec: Option<&SpecFile>,
+    world: &Connected,
+) -> Result<(String, Option<SourceIssue>), OrchestratorError> {
+    // parse_args leaves the task out only with --spec or --issue, and refuses --issue with either of the others.
+    let (Some(n), None, None) = (args.issue, &args.task, spec) else {
+        let task = args.task.clone().or_else(|| spec.map(SpecFile::task)).unwrap_or_default();
+        return Ok((task, None));
+    };
+    let unread = |e| OrchestratorError(format!("could not read issue #{n}: {}", OrchestratorError::from(e).0));
+    let issue = world.with.host.issue(cwd, n).map_err(unread)?;
+    let task = issue_task(&issue)?;
+    let source = SourceIssue {
+        number: issue.number,
+        url: issue.url,
+        default_branch: issue.default_branch,
+        unknown: Object::new(),
+    };
+    Ok((task, Some(source)))
+}
+
+/// The task of a run of issue: when its author writes to the repository (IssueText::by_writer), `Issue #N: <title>`,
+/// the title without control or bidirectional formatting characters, which would make a terminal show other text than
+/// the agents read, then its body; otherwise `Issue #N` alone, since a title its author could edit at any time is no
+/// writer's text. Then each comment by a writer, oldest first, under a line naming its author. Blank texts are left
+/// out. Errors: the issue is closed; it has no writer's text: its author does not write, and no writer's comment is
+/// other than blank.
+pub(super) fn issue_task(issue: &Issue) -> Result<String, OrchestratorError> {
+    let (n, url) = (issue.number, &issue.url);
+    if !issue.open {
+        return Err(OrchestratorError(format!("issue #{n} ({url}) is closed; reopen it to run it")));
+    }
+    let said = |text: &&IssueText| text.by_writer && !text.body.trim().is_empty();
+    let comments: Vec<&IssueText> = issue.comments.iter().filter(said).collect();
+    if !issue.body.by_writer && comments.is_empty() {
+        let by = issue.body.author.as_deref().map_or("an account GitHub no longer names".into(), |a| format!("@{a}"));
+        return Err(OrchestratorError(format!(
+            "issue #{n} ({url}) has no text by anyone with write access to its repository: it was opened by {by}, \
+             and no writer has commented on it; a writer's comment saying what to build lets it run"
+        )));
+    }
+    let mut parts = vec![format!("Issue #{n}")];
+    if issue.body.by_writer {
+        let title: String = issue.title.chars().filter(|&c| !c.is_control() && !is_bidi_format(c)).collect();
+        parts[0] = format!("Issue #{n}: {}", title.trim());
+    }
+    if said(&&issue.body) {
+        parts.push(issue.body.body.trim().to_string());
+    }
+    for comment in comments {
+        let by = comment.author.as_deref().unwrap_or("?");
+        parts.push(format!("Comment by @{by}:\n\n{}", comment.body.trim()));
+    }
+    Ok(parts.join("\n\n"))
+}
+
+/// Whether c is one of Unicode's bidirectional formatting characters: the embeddings, overrides and isolates, and
+/// the marks (https://www.unicode.org/reports/tr9/#Explicit_Directional_Formatting_Characters).
+fn is_bidi_format(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Whether a run of args, of workflow pipeline, watches its pull request: --watch-pr or the workflow's watch_pr asks
@@ -86,6 +157,25 @@ pub(super) fn watches_pr(args: &RunArgs, pipeline: &Pipeline) -> Result<bool, Or
         ": give --watch-pr, or a workflow with watch_pr = true"
     };
     Err(OrchestratorError(format!("--max-watch-fixes applies only to a run that watches its pull request{remedy}")))
+}
+
+/// Whether a run of args, of workflow pipeline, answers its pull request's review threads, watches saying whether it
+/// watches that pull request (watches_pr): --answer-reviews or the workflow's answer_reviews asks it to, and
+/// --no-answer-reviews does not stop it. Errors: --answer-reviews is given to a run that will not watch, which run and
+/// drain refuse before they change anything.
+pub(super) fn answers_reviews(args: &RunArgs, pipeline: &Pipeline, watches: bool) -> Result<bool, OrchestratorError> {
+    let starts = &args.starts;
+    if !watches && starts.answer_reviews {
+        let remedy = if args.no_pr {
+            ", and a --no-pr run opens none"
+        } else {
+            ": give --watch-pr, or a workflow with watch_pr = true"
+        };
+        return Err(OrchestratorError(format!(
+            "--answer-reviews applies only to a run that watches its pull request{remedy}"
+        )));
+    }
+    Ok(watches && !starts.no_answer_reviews && (starts.answer_reviews || pipeline.answer_reviews()))
 }
 
 /// The workflow run's --workflow-file or --workflow names, worded by prompts.
@@ -187,8 +277,8 @@ pub fn resumed_state(
 ///
 /// Errors: no run or several match args.run_ref; resume_gate's, with args' --acp and --force; it is past the round
 /// limit it would have; a --role-model or --role-agent names a role its workflow lacks; its quality round limit
-/// does not hold (resume_quality_limit); --watch-pr is given for a --no-pr run; or --max-watch-fixes for a run that
-/// does not watch its pull request.
+/// does not hold (resume_quality_limit); --watch-pr is given for a --no-pr run; or --max-watch-fixes or
+/// --answer-reviews for a run that does not watch its pull request.
 pub fn resumable_state(
     runs: &[SavedRun],
     args: &ResumeArgs,
@@ -231,6 +321,17 @@ pub fn resumable_state(
         )));
     }
     resume_quality_limit(&mut state, &pipeline, args)?;
+    resume_watch(&mut state, args)?;
+    // The herdr this resume addresses: the saved one may name the same herdr reached another way.
+    state.machine = args.target.machine.clone();
+    Ok((state, pipeline))
+}
+
+/// Apply resume's watch flags to state: --watch-pr and --no-watch-pr, the latter also ending its answering of reviews
+/// and its watch's stage; --answer-reviews and --no-answer-reviews; --review-bot, given, replacing the saved bots; and
+/// --max-watch-fixes. Errors: --watch-pr for a --no-pr run; --answer-reviews or --max-watch-fixes for a run that does
+/// not watch its pull request, with the flags applied.
+fn resume_watch(state: &mut RunState, args: &ResumeArgs) -> Result<(), OrchestratorError> {
     if args.watch_pr {
         if !state.pull_request {
             return Err(OrchestratorError(format!(
@@ -241,9 +342,24 @@ pub fn resumable_state(
         state.watch_pr = true;
     } else if args.no_watch_pr {
         state.watch_pr = false;
+        state.answer_reviews = false;
         state.watch = None;
     }
-    if let Some(n) = s.max_watch_fixes {
+    if args.answer_reviews {
+        if !state.watch_pr {
+            return Err(OrchestratorError(format!(
+                "run {} does not watch its pull request, so --answer-reviews does not apply; add --watch-pr",
+                state.run_id
+            )));
+        }
+        state.answer_reviews = true;
+    } else if args.no_answer_reviews {
+        state.answer_reviews = false;
+    }
+    if !args.review_bots.is_empty() {
+        state.review_bots = args.review_bots.clone();
+    }
+    if let Some(n) = args.settings.max_watch_fixes {
         if !state.watch_pr {
             return Err(OrchestratorError(format!(
                 "run {} does not watch its pull request, so --max-watch-fixes does not apply; add --watch-pr",
@@ -252,9 +368,7 @@ pub fn resumable_state(
         }
         state.max_watch_fixes = saturating_u32(n);
     }
-    // The herdr this resume addresses: the saved one may name the same herdr reached another way.
-    state.machine = args.target.machine.clone();
-    Ok((state, pipeline))
+    Ok(())
 }
 
 /// Apply resume's --max-quality-rounds to state, of workflow pipeline, and check the limit, given or saved, against
