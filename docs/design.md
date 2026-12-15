@@ -788,8 +788,9 @@ seeds a spec, so there is no interview. Oldest first, an issue starts once it is
 started it, no run of it is open (any run of it whose state, as far as it reads, does not record that `close` closed
 it, so an unreadable done run is not started over), no open pull request closes it, each issue blocking it is closed,
 and a run would take it: drain reads it as the run would, once per listing, and skips one the run would refuse, such
-as one with no writer's text, since such a run saves no state and would fail every later drain at the same issue. GitHub's `closedByPullRequestsReferences` lists merged pull requests too,
-without their state, so drain asks `gh` about each, once per listing; one `gh` cannot answer for counts as open. A
+as one with no writer's text, since such a run saves no state and would fail every later drain at the same issue.
+GitHub's `closedByPullRequestsReferences` lists merged pull requests too, without their state, so drain asks `gh` about
+each, once per listing; one `gh` cannot answer for counts as open. A
 labelled issue with a failed run stops a drain before it starts anything, naming the run and how to resume, close or
 forget it, as a spec's `Run:` line naming an unfinished run does: a second run of the issue would race or repeat the
 first. Once nothing more can start, drain prints each issue it skipped with why, and each left waiting with its open
