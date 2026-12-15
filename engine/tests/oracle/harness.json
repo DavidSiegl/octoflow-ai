@@ -26,7 +26,10 @@
    "codex": {
     "default": [],
     "acceptEdits": [
-     "--full-auto"
+     "--sandbox",
+     "workspace-write",
+     "--ask-for-approval",
+     "on-request"
     ],
     "bypassPermissions": [
      "--dangerously-bypass-approvals-and-sandbox"
@@ -122,7 +125,10 @@
    "codex",
    "acceptEdits",
    [
-    "--full-auto"
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request"
    ]
   ],
   [
@@ -4180,7 +4186,10 @@
    null,
    null,
    [
-    "--full-auto"
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request"
    ]
   ],
   [
@@ -4190,7 +4199,10 @@
    null,
    "",
    [
-    "--full-auto"
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request"
    ]
   ],
   [
@@ -4200,7 +4212,10 @@
    null,
    "/proj/.octoflow-ai/runs/r",
    [
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--add-dir",
     "/proj/.octoflow-ai/runs/r"
    ]
@@ -4212,7 +4227,10 @@
    "",
    null,
    [
-    "--full-auto"
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request"
    ]
   ],
   [
@@ -4222,7 +4240,10 @@
    "",
    "",
    [
-    "--full-auto"
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request"
    ]
   ],
   [
@@ -4232,7 +4253,10 @@
    "",
    "/proj/.octoflow-ai/runs/r",
    [
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--add-dir",
     "/proj/.octoflow-ai/runs/r"
    ]
@@ -4246,7 +4270,10 @@
    [
     "resume",
     "s-1",
-    "--full-auto"
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request"
    ]
   ],
   [
@@ -4258,7 +4285,10 @@
    [
     "resume",
     "s-1",
-    "--full-auto"
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request"
    ]
   ],
   [
@@ -4270,7 +4300,10 @@
    [
     "resume",
     "s-1",
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--add-dir",
     "/proj/.octoflow-ai/runs/r"
    ]
@@ -4282,7 +4315,10 @@
    null,
    null,
    [
-    "--full-auto"
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request"
    ]
   ],
   [
@@ -4292,7 +4328,10 @@
    null,
    "",
    [
-    "--full-auto"
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request"
    ]
   ],
   [
@@ -4302,7 +4341,10 @@
    null,
    "/proj/.octoflow-ai/runs/r",
    [
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--add-dir",
     "/proj/.octoflow-ai/runs/r"
    ]
@@ -4314,7 +4356,10 @@
    "",
    null,
    [
-    "--full-auto"
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request"
    ]
   ],
   [
@@ -4324,7 +4369,10 @@
    "",
    "",
    [
-    "--full-auto"
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request"
    ]
   ],
   [
@@ -4334,7 +4382,10 @@
    "",
    "/proj/.octoflow-ai/runs/r",
    [
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--add-dir",
     "/proj/.octoflow-ai/runs/r"
    ]
@@ -4348,7 +4399,10 @@
    [
     "resume",
     "s-1",
-    "--full-auto"
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request"
    ]
   ],
   [
@@ -4360,7 +4414,10 @@
    [
     "resume",
     "s-1",
-    "--full-auto"
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request"
    ]
   ],
   [
@@ -4372,7 +4429,10 @@
    [
     "resume",
     "s-1",
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--add-dir",
     "/proj/.octoflow-ai/runs/r"
    ]
@@ -4384,7 +4444,10 @@
    null,
    null,
    [
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--model",
     "m"
    ]
@@ -4396,7 +4459,10 @@
    null,
    "",
    [
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--model",
     "m"
    ]
@@ -4408,7 +4474,10 @@
    null,
    "/proj/.octoflow-ai/runs/r",
    [
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--model",
     "m",
     "--add-dir",
@@ -4422,7 +4491,10 @@
    "",
    null,
    [
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--model",
     "m"
    ]
@@ -4434,7 +4506,10 @@
    "",
    "",
    [
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--model",
     "m"
    ]
@@ -4446,7 +4521,10 @@
    "",
    "/proj/.octoflow-ai/runs/r",
    [
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--model",
     "m",
     "--add-dir",
@@ -4462,7 +4540,10 @@
    [
     "resume",
     "s-1",
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--model",
     "m"
    ]
@@ -4476,7 +4557,10 @@
    [
     "resume",
     "s-1",
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--model",
     "m"
    ]
@@ -4490,7 +4574,10 @@
    [
     "resume",
     "s-1",
-    "--full-auto",
+    "--sandbox",
+    "workspace-write",
+    "--ask-for-approval",
+    "on-request",
     "--model",
     "m",
     "--add-dir",

@@ -216,6 +216,45 @@ fn agy_takes_ticket_01_s_flags() {
 }
 
 #[test]
+fn the_flag_sets_doctor_checks_are_each_distinct_launch_without_a_model_or_grant() {
+    let sets = |kind: &str| -> Vec<String> {
+        harness(kind).unwrap().launch_flag_sets("s").iter().map(|a| a.join(" ")).collect()
+    };
+    let codex_accept = "--sandbox workspace-write --ask-for-approval on-request";
+    assert_eq!(
+        sets("codex"),
+        [
+            String::new(),
+            "resume s".into(),
+            codex_accept.into(),
+            format!("resume s {codex_accept}"),
+            "--sandbox read-only".into(),
+            "resume s --sandbox read-only".into(),
+            "--dangerously-bypass-approvals-and-sandbox".into(),
+            "resume s --dangerously-bypass-approvals-and-sandbox".into(),
+        ]
+    );
+    assert_eq!(
+        sets("claude"),
+        [
+            "",
+            "--resume s",
+            "--permission-mode default",
+            "--permission-mode default --resume s",
+            "--permission-mode acceptEdits",
+            "--permission-mode acceptEdits --resume s",
+            "--permission-mode plan",
+            "--permission-mode plan --resume s",
+            "--permission-mode bypassPermissions",
+            "--permission-mode bypassPermissions --resume s",
+        ]
+    );
+    // pi and opencode have no permission flags; opencode's model and grant would be config, not flags.
+    assert_eq!(sets("pi"), ["", "--session s"]);
+    assert_eq!(sets("opencode"), ["", "--session s"]);
+}
+
+#[test]
 fn every_session_log_reads_as_harness_json_records() {
     let cases = cases("session_usage");
     assert!(cases.len() >= 13);

@@ -926,7 +926,7 @@ or conflicts (`.github/workflows/automerge.yml` says which wait).
   | `--permission-mode` | claude | agy | codex | pi, opencode |
   |---|---|---|---|---|
   | `default` | `--permission-mode default` | (nothing) | (nothing) | dropped |
-  | `acceptEdits` | `--permission-mode acceptEdits` | `--mode accept-edits` | `--full-auto` | dropped |
+  | `acceptEdits` | `--permission-mode acceptEdits` | `--mode accept-edits` | `--sandbox workspace-write --ask-for-approval on-request` | dropped |
   | `bypassPermissions` | `--permission-mode bypassPermissions` | `--dangerously-skip-permissions` | `--dangerously-bypass-approvals-and-sandbox` | dropped |
   | `plan` | `--permission-mode plan` | `--mode plan` | `--sandbox read-only` | dropped |
   | `auto`, `dontAsk`, any other | passed through | dropped | dropped | dropped |

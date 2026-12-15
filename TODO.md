@@ -40,8 +40,33 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   none, so `quality rounds` stays 0; a `--worktree` or `--machine` run, which the runner refuses; and an interview, which `--spec` skips.
   Decided 2026-10-28.
 
+- **No notice reaches anyone away from herdr or the desktop.** The engine tells of a role needing you, blocked or
+  waiting, a run's end and a conflict only through herdr or the fixed desktop command (`DesktopNotify`,
+  `engine/src/workflow/system.rs`; docs/design.md, When the orchestrator needs you), and a blocked report waits with
+  no timeout, so an unattended `drain` or a `--machine` run sits until someone looks. herdr's own notices (0.9,
+  `[ui.toast] delivery`) reach only an attached client and run no hook, so they don't close this. What would close it: a notify
+  command of the user's (a flag or a config key) run with each notice's title and body beside the existing notifier,
+  detached so a slow one stalls no turn, its failure reported once as `DesktopNotify` reports a missing command; then
+  `curl` to ntfy or a Slack webhook reaches a phone. Change file `minor`. From the project review of 2026-12-13 (P2,
+  chosen).
+- **What a run cost shows nowhere without jq.** Turns' tokens are in metrics.json only (`engine/src/summary.rs`,
+  `run_metrics`), totalled by the README's `jq` recipe, and summary.md's turn table has no tokens column. A herdr run
+  of agy, codex or opencode records `"unknown"` (docs/design.md, Token usage), and ACP's `usage_update` cost is not
+  read. What would close it, smallest first: `metrics --summary` (a table, `--json` for scripts) of totals per run,
+  role and model, and a tokens column in summary.md; then the cost an ACP agent reports, where any does; then codex's
+  rollout files (`~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<session>.jsonl`, `token_count` events, as of 0.160.1)
+  behind a drift test. Change file `minor`. Deferred 2026-12-13: a convenience over data already recorded for claude,
+  pi and every ACP run, not worth tickets ahead of the review's other proposals (project review 2026-12-13, P5).
+
 ## Open issues
 
+- **doctor cannot see a renamed flag of claude, agy, pi or opencode.** Review 523 (F1, ruled 2026-12-15): "Only
+  codex (clap) validates the other arguments before acting on `--version`. … `claude --bogus-flag --version` prints
+  `2.1.347 (Claude Code)` and exits 0. The same holds for `opencode` (v2.0.24), `pi` (1.5.0) and `agy` (1.5.11)." So
+  doctor's flag check (`takes_its_flags`, `engine/src/cli/doctor.rs`) skips a harness that takes an unknown flag
+  beside `--version`, and an upstream rename of `--permission-mode`, `--resume`, `--mode` or `--session` still shows
+  only at a run's first turn. What would close it: matching each flag set's flags against `<kind> [resume] --help`
+  for those harnesses, behind a drift test of each help's shape.
 - **A named bot's reply may open its thread once the comment it answers is deleted.** Review 521 (R2-F1, S3; deferred
   by the user, 2026-12-14): "a reader who deletes their opening comment turns the bot's prompted reply into the
   thread's opener". `review_thread_nodes` (`engine/src/host.rs`) heeds a named bot's comment only when it opens its

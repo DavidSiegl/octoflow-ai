@@ -155,9 +155,9 @@ pub(super) fn doctor_command(
 }
 
 /// A Check of each thing a run needs, in this order: herdr, reaching herdr, with herdr's machine herdr on that machine,
-/// the shell herdr's panes start (crate::herdr::pane_shell), each harness's CLI and herdr integration, git, gh,
-/// gitleaks, with cwd the project's git checkout and its origin, and the local quality gate, with the release that
-/// judges the project.
+/// the shell herdr's panes start (crate::herdr::pane_shell), each harness's CLI, taking the flag sets a run may start
+/// it with where its CLI checks them (takes_its_flags), and herdr integration, git, gh, gitleaks, with cwd the project's git checkout and its
+/// origin, and the local quality gate, with the release that judges the project.
 ///
 /// host runs commands on this machine, where the orchestrator runs and whose herdr a run drives. Without a machine the
 /// agents run here too, and herdr is reached from a herdr pane, which in_herdr_pane says this process is in. With one,
@@ -194,11 +194,14 @@ pub fn check_setup(host: &ProcessHost, herdr: &ProcessHerdr, cwd: Option<&str>, 
         Ok(crate::herdr::pane_shell(agents)?)
     });
     let mut integrations = IntegrationStatus::new(agents);
-    for Harness { kind, integration, .. } in HARNESSES {
+    for h in &HARNESSES {
+        let Harness { kind, integration, .. } = h;
         let (level, note) = harness_level(kind);
         let fix = format!("install the {kind} CLI where the agents run");
         check(&mut checks, &format!("{kind} CLI"), level, &fix, on_machine.as_ref(), &note, &mut || {
-            on_path(agents, kind)
+            let path = on_path(agents, kind)?;
+            takes_its_flags(agents, h)?;
+            Ok(path)
         });
         let fix = format!("herdr integration install {integration}");
         check(&mut checks, &format!("{kind} integration"), level, &fix, Some(&found), &note, &mut || {
@@ -469,6 +472,11 @@ fn on_path(host: &dyn Host, command: &str) -> Probed {
 /// tool itself exits with.
 fn run_tool(host: &dyn Host, argv: &[&str], timeout: u64) -> Result<Completed, Unmet> {
     on_path(host, argv[0])?;
+    run_found(host, argv, timeout)
+}
+
+/// run_tool's run of argv, for an argv[0] on_path has already found.
+fn run_found(host: &dyn Host, argv: &[&str], timeout: u64) -> Result<Completed, Unmet> {
     match host.exec(argv, None, timeout) {
         Err(ExecError::NotFound(_)) => Err(Unmet::new(format!("{} is not on PATH", argv[0]))),
         Err(ExecError::TimedOut(e) | ExecError::Failed(e)) => Err(e.into()),
@@ -489,6 +497,43 @@ fn tool_version(host: &dyn Host, command: &str, minimum: &[u64]) -> Probed {
         return Err(Unmet::new(format!("{command} {number} is older than {}", dotted(minimum))));
     }
     Ok(said)
+}
+
+/// The session id doctor resumes a harness into to see that it takes the resume flags: no session of anyone's, and
+/// read by no harness under `--version`.
+const PROBED_SESSION: &str = "octoflow-doctor";
+
+/// A flag no harness has, given beside `--version` to learn whether a harness's CLI checks the flags it is given then.
+const UNKNOWN_FLAG: &str = "--octoflow-doctor-no-such-flag";
+
+/// That h's CLI, which on_path found on host's PATH, takes every flag set a run may start it with
+/// (Harness::launch_flag_sets): each, with `--version` after it, exits 0. Only a CLI that refuses UNKNOWN_FLAG beside
+/// `--version` is asked: one that takes it, printing its version whatever else it is given (claude, agy, pi and
+/// opencode as of December 2026), tells nothing that way, so its flag sets are not started and it passes. Unmet,
+/// naming the command and the first line it printed, at the first flag set that exits otherwise; and with the error
+/// for any run that times out or cannot be started.
+fn takes_its_flags(host: &dyn Host, h: &Harness) -> Result<(), Unmet> {
+    if run_found(host, &[h.kind, UNKNOWN_FLAG, "--version"], DEFAULT_TIMEOUT)?.status == 0 {
+        return Ok(());
+    }
+    for flags in h.launch_flag_sets(PROBED_SESSION) {
+        let argv: Vec<&str> =
+            std::iter::once(h.kind).chain(flags.iter().map(String::as_str)).chain(["--version"]).collect();
+        let proc = run_found(host, &argv, DEFAULT_TIMEOUT)?;
+        if proc.status != 0 {
+            let said = [proc.stderr.as_str(), proc.stdout.as_str()]
+                .iter()
+                .find_map(|out| out.lines().map(str::trim).find(|l| !l.is_empty()))
+                .map(|l| format!(": {l}"))
+                .unwrap_or_default();
+            let kind = h.kind;
+            return Err(Unmet::with_fix(
+                format!("{kind} refuses the flags a run passes it: `{}` exits {}{said}", argv.join(" "), proc.status),
+                &format!("update the {kind} CLI where the agents run, or octoflow if {kind} is already current"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The first version number in text, the first match of `\d+(?:\.\d+)+`: ASCII digits, then one or more groups of
