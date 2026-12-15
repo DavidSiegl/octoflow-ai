@@ -9,8 +9,8 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use super::{
-    ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, Issue, PutBack, RestoreError, ReviewThread,
-    RunFileText, Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
+    ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, Issue, ListedIssue, PutBack, RestoreError,
+    ReviewThread, RunFileText, Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
 };
 use crate::constants::WORKTREES_DIR;
 use crate::error::OrchestratorError;
@@ -253,6 +253,11 @@ pub(crate) struct FakeState {
     pub failed_checks: HashMap<String, Vec<FailedCheck>>,
     /// What issue answers, by issue number; a number not here panics the test.
     pub issues: HashMap<u64, Result<Issue, GhError>>,
+    /// What labelled_issues answers, whatever the label: each call takes the first answer while more than one is
+    /// left, and the last answers every call from then on; none panics the test.
+    pub issue_lists: VecDeque<Result<Vec<ListedIssue>, GhError>>,
+    /// The label of each labelled_issues call, in order.
+    pub issue_list_calls: Vec<String>,
     /// What review_threads answers, whatever the URL: each call takes the first answer while more than one is left,
     /// and the last answers every call from then on; none answers no thread.
     pub review_threads: VecDeque<Result<Vec<ReviewThread>, GhError>>,
@@ -393,6 +398,8 @@ impl FakeHost {
                 watch_calls: vec![],
                 failed_checks: HashMap::new(),
                 issues: HashMap::new(),
+                issue_lists: VecDeque::new(),
+                issue_list_calls: vec![],
                 review_threads: VecDeque::new(),
                 thread_calls: vec![],
                 replies: vec![],
@@ -1225,6 +1232,15 @@ impl Host for FakeHost {
         let answers = s.watched.get_mut(url).unwrap_or_else(|| panic!("FakeHost watches no pull request {url}"));
         let answer = if answers.len() > 1 { answers.pop_front() } else { answers.front().cloned() };
         answer.unwrap_or_else(|| panic!("FakeHost has no answer left for {url}"))
+    }
+
+    /// What FakeState::issue_lists answers next, the call recorded in issue_list_calls.
+    fn labelled_issues(&self, _cwd: &str, label: &str) -> Result<Vec<ListedIssue>, GhError> {
+        let mut state = self.state();
+        state.issue_list_calls.push(label.to_string());
+        let lists = &mut state.issue_lists;
+        let answer = if lists.len() > 1 { lists.pop_front() } else { lists.front().cloned() };
+        answer.expect("FakeHost has an issue list for labelled_issues")
     }
 
     /// What FakeState::issues holds for number.

@@ -325,6 +325,33 @@ pub struct IssueText {
     pub by_writer: bool,
 }
 
+/// An open issue as [`Host::labelled_issues`] lists it: what drain needs to know of it before it runs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedIssue {
+    pub number: u64,
+    /// Its page, https://HOST/OWNER/REPO/issues/N.
+    pub url: String,
+    /// When it was opened, as GitHub gives it, RFC 3339 in UTC (2026-12-15T10:00:00Z): its order among the listed.
+    pub created_at: String,
+    /// The issues GitHub marks as blocking it (issue dependencies, its blockedBy), of any repository.
+    pub blocked_by: Vec<BlockingIssue>,
+    /// The URL of each pull request GitHub links as closing it (closedByPullRequestsReferences): open or merged, as
+    /// a merge into a branch other than the default branch leaves the issue open; closed unmerged ones are not listed.
+    pub closing_prs: Vec<String>,
+}
+
+/// An issue that blocks a ListedIssue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockingIssue {
+    /// Its page, https://HOST/OWNER/REPO/issues/N, which names its repository.
+    pub url: String,
+    /// True while it is open.
+    pub open: bool,
+}
+
+/// The most issues Host::labelled_issues lists, the oldest.
+pub const ISSUE_LIST_LIMIT: usize = 1000;
+
 /// Where a check stands. A check run that completed as SUCCESS, NEUTRAL or SKIPPED, and a status of SUCCESS, passed;
 /// one that completed otherwise (FAILURE, CANCELLED, TIMED_OUT, ...), and a status of FAILURE or ERROR, failed;
 /// a check run not yet completed, and a status of PENDING or EXPECTED, is pending.
@@ -1340,6 +1367,40 @@ pub trait Host {
         Ok(issue)
     }
 
+    /// The open issues with label of the repository gh resolves in cwd, oldest first, at most ISSUE_LIST_LIMIT of
+    /// them: one `gh issue list`, which writes nothing. Errors: GhError::Unusable when gh is missing or logged out;
+    /// GhError::Failed when it fails otherwise, as in a directory with no GitHub repository, or prints what is not
+    /// such a list, naming the command.
+    fn labelled_issues(&self, cwd: &str, label: &str) -> Result<Vec<ListedIssue>, GhError> {
+        let limit = ISSUE_LIST_LIMIT.to_string();
+        let what = format!("gh issue list --label {}", shlex_join(&[label]));
+        let args = [
+            "issue",
+            "list",
+            "--label",
+            label,
+            "--state",
+            "open",
+            // gh lists the newest first otherwise, so that the limit would leave out the oldest.
+            "--search",
+            "sort:created-asc",
+            "--limit",
+            &limit,
+            "--json",
+            LISTED_ISSUE_FIELDS,
+        ];
+        let (reply, out) = gh_json(self, cwd, &args, &what)?;
+        let printed =
+            |why: String| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim())));
+        let Value::Array(nodes) = &reply else {
+            return Err(printed(format!("{} where an array of issues belongs", reply.kind())));
+        };
+        let mut issues = nodes.iter().map(read_listed_issue).collect::<Result<Vec<_>, _>>().map_err(printed)?;
+        // A stable sort, so that issues opened in the same second keep gh's order.
+        issues.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        Ok(issues)
+    }
+
     /// Make body the description of the pull request at url, with gh.
     fn edit_pr_body(&self, cwd: &str, url: &str, body: &str) -> Result<(), OrchestratorError> {
         let argv = ["sh", "-c", IN_DIR, "_", cwd, "gh", "pr", "edit", url, "--body-file", "-"];
@@ -2172,6 +2233,40 @@ fn read_issue(reply: &Value) -> Result<(Issue, Option<String>), String> {
         default_branch: String::new(),
     };
     Ok((issue, user))
+}
+
+/// The fields Host::labelled_issues asks gh issue list for.
+const LISTED_ISSUE_FIELDS: &str = "number,url,createdAt,blockedBy,closedByPullRequestsReferences";
+
+/// The issue in node, one of gh issue list's LISTED_ISSUE_FIELDS: blockedBy is {"nodes": [{"url", "state", ...}],
+/// "totalCount"}, closedByPullRequestsReferences [{"url", ...}]. Errors: node is not that, saying why.
+fn read_listed_issue(node: &Value) -> Result<ListedIssue, String> {
+    let number = subscript(node, "number")?;
+    let number = number.as_u64().ok_or_else(|| format!("number is {}, not an issue number", number.kind()))?;
+    let list = |value: &'_ Value, what: &str| match value {
+        Value::Array(items) => Ok(items.to_vec()),
+        other => Err(format!("issue #{number}'s {what} is {}, not an array", other.kind())),
+    };
+    let blockers = list(subscript(subscript(node, "blockedBy")?, "nodes")?, "blockedBy.nodes")?;
+    let blocked_by = blockers
+        .iter()
+        .map(|b| {
+            let state = text(b, "state")?;
+            if !["OPEN", "CLOSED"].contains(&state) {
+                return Err(format!("issue #{number}'s blocker's state is {state:?}, not OPEN or CLOSED"));
+            }
+            Ok(BlockingIssue { url: text(b, "url")?.to_string(), open: state == "OPEN" })
+        })
+        .collect::<Result<_, String>>()?;
+    let prs = list(subscript(node, "closedByPullRequestsReferences")?, "closedByPullRequestsReferences")?;
+    let closing_prs = prs.iter().map(|pr| text(pr, "url").map(String::from)).collect::<Result<_, _>>()?;
+    Ok(ListedIssue {
+        number,
+        url: text(node, "url")?.to_string(),
+        created_at: text(node, "createdAt")?.to_string(),
+        blocked_by,
+        closing_prs,
+    })
 }
 
 /// The comment in line, one line ISSUE_COMMENTS_JQ prints, not by_writer yet; with it, the login of the user whose

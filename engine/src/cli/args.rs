@@ -160,6 +160,9 @@ pub struct RunArgs {
     /// --issue: the number of the GitHub issue the run's task is taken from (start::issue_task), never given with task
     /// or spec.
     pub issue: Option<u64>,
+    /// --issue-as-spec, hidden, given only with issue: the issue's task is also the spec the run starts from, as with
+    /// --spec, so that it skips the interview; drain's, for a run of an issue (drain::issues).
+    pub issue_as_spec: bool,
     /// --no-pr: leave the change uncommitted instead of opening a pull request.
     pub no_pr: bool,
     /// --run-id, hidden: the id the run takes instead of a new one, in new_run_id's format (run_id_arg checks it), as
@@ -170,17 +173,27 @@ pub struct RunArgs {
 /// `drain`'s flags and arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrainArgs {
-    /// The flags each run drain starts is given, as run --spec runs its spec: their task and spec None, and no_pr
-    /// false, since each run opens a pull request.
+    /// The flags each run drain starts is given, as run --spec runs its spec: their task, spec and issue None, and
+    /// no_pr false, since each run opens a pull request.
     pub run: RunArgs,
-    /// The directory of specs, on this machine, each DIR/<slug>/spec.md with its tickets (drain::queue); DRAIN_DIR
-    /// unless given.
-    pub dir: String,
+    /// What drain runs.
+    pub backlog: DrainBacklog,
     /// --dry-run: print what would change and run, and write, run and delete nothing.
     pub dry_run: bool,
     /// -j/--jobs: the most runs drain keeps going at once, at least 1; above 1 only with run's --worktree
     /// (check_flag_values).
     pub jobs: usize,
+}
+
+/// What a drain runs: the specs in a directory or the issues with a label, never both in one drain, since neither
+/// ever waits on the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DrainBacklog {
+    /// DIR: the directory of specs, on this machine, each DIR/<slug>/spec.md with its tickets (drain::queue);
+    /// DRAIN_DIR unless given.
+    Specs(String),
+    /// --issues LABEL: the open issues with this label of the repository gh finds in the project (drain::issues).
+    Issues(String),
 }
 
 /// `resume`'s flags and arguments.
@@ -282,8 +295,10 @@ impl RunArgs {
         valued("workflow-file", st.workflow_file.clone());
         valued("quality-gate", st.quality_gate.then(|| LOCAL_GATE.to_string()));
         valued("spec", self.spec.clone());
+        valued("issue", self.issue.map(|n| n.to_string()));
         valued("run-id", self.run_id.clone());
         let switches = [
+            (self.issue_as_spec, "--issue-as-spec"),
             (t.acp, "--acp"),
             (st.worktree, "--worktree"),
             (st.watch_pr, "--watch-pr"),
@@ -330,6 +345,7 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
             task: string(m, "task"),
             spec: string(m, "spec"),
             issue: m.get_one::<u64>("issue").copied(),
+            issue_as_spec: m.get_flag("issue-as-spec"),
             no_pr: m.get_flag("no-pr"),
             run_id: string(m, "run-id"),
         }),
@@ -341,10 +357,14 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
                 task: None,
                 spec: None,
                 issue: None,
+                issue_as_spec: false,
                 no_pr: false,
                 run_id: None,
             },
-            dir: string(m, "dir").unwrap_or_else(|| DRAIN_DIR.to_string()),
+            backlog: match string(m, "issues") {
+                Some(label) => DrainBacklog::Issues(label),
+                None => DrainBacklog::Specs(string(m, "dir").unwrap_or_else(|| DRAIN_DIR.to_string())),
+            },
             dry_run: m.get_flag("dry-run"),
             jobs: m.get_one::<usize>("jobs").copied().unwrap_or(1),
         }),
@@ -431,7 +451,9 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              request",
         ))
         // Hidden: serve's, so that it knows the id of the run it starts (crate::serve, POST /run).
-        .arg(Arg::new("run-id").long("run-id").value_name("ID").value_parser(run_id_arg).hide(true));
+        .arg(Arg::new("run-id").long("run-id").value_name("ID").value_parser(run_id_arg).hide(true))
+        // Hidden: drain's, for a run of an issue (RunArgs::issue_as_spec).
+        .arg(Arg::new("issue-as-spec").long("issue-as-spec").action(ArgAction::SetTrue).hide(true));
     let resume = clap::Command::new("resume")
         .about("Continue a run whose orchestrator has stopped")
         .long_about(
@@ -567,7 +589,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
         ))
         .arg(Arg::new("workflow").value_name("WORKFLOW").help("A workflow's name, or a file's path"));
     let drain = clap::Command::new("drain")
-        .about("Run every ready spec in a directory, one pull request each")
+        .about("Run every ready spec in a directory, or every issue with a label, one pull request each")
         .long_about(format!(
             "Run each DIR/<slug>/spec.md whose header says {SPEC_READY} and whose blockers are {SPEC_DONE}, one after \
              another, as run --spec runs it, and record each in the spec's header: {SPEC_IN_REVIEW} with its pull \
@@ -585,7 +607,8 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              read by its first word. With --watch-pr, each run watches its pull request until it is merged and \
              built before the next spec takes its place. With --jobs N above 1 and --worktree, up to N runs go at once, each \
              started once what it waits for is done; once one stops the drain, none more starts, and drain waits for \
-             those running and records them."
+             those running and records them. With --issues LABEL, it runs the open issues with that label instead, \
+             recording nothing on them: GitHub and the runs are their record; it exits as it does for specs."
         ))
         .args(target_args())
         .args(settings_args())
@@ -595,9 +618,23 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
                 .value_name("DIR")
                 .help(format!("The directory of specs, on this machine; default {DRAIN_DIR}")),
         )
+        .arg(
+            Arg::new("issues")
+                .long("issues")
+                .value_name("LABEL")
+                .value_parser(clap::builder::NonEmptyStringValueParser::new())
+                .conflicts_with("dir")
+                .help(
+                    "Run the open issues with LABEL of the repository gh finds here instead of specs, oldest first, \
+                     each as run --issue takes it but as its spec, with no interview, its pull request closing it. \
+                     An issue GitHub marks blocked by an open issue waits; one with a run that is not closed, or \
+                     with an open pull request that closes it, is skipped; one with a failed run stops drain until \
+                     that run is closed or forgotten. Writes nothing on any issue",
+                ),
+        )
         .arg(Arg::new("dry-run").long("dry-run").action(ArgAction::SetTrue).help(
-            "Print the changes to the specs' and tickets' status and the specs and tickets it would run, in order, and \
-             write, run and delete nothing; with --jobs above 1, also those it would start at once",
+            "Print the changes to the specs' and tickets' status and the specs, tickets or issues it would run, in \
+             order, and write, run and delete nothing; with --jobs above 1, also those it would start at once",
         ))
         .arg(
             Arg::new("jobs")
@@ -932,11 +969,15 @@ fn role_agent_arg(text: &str) -> Result<(String, String), String> {
     }
 }
 
-/// A usage error for a run with no task, --spec or --issue, or a resume or drain given --spec.
+/// A usage error for a run with no task, --spec or --issue, or with --issue-as-spec but no --issue; or a resume or
+/// drain given --spec.
 fn check_spec_args(matches: &ArgMatches, p: &mut clap::Command) -> Result<(), clap::Error> {
     match matches.subcommand() {
         Some(("run", m)) if !["task", "spec", "issue"].iter().any(|id| m.contains_id(id)) => {
             Err(subcommand_error(p, "run", "a task, --spec FILE or --issue N is needed"))
+        }
+        Some(("run", m)) if m.get_flag("issue-as-spec") && !m.contains_id("issue") => {
+            Err(subcommand_error(p, "run", "--issue-as-spec needs --issue N"))
         }
         Some(("resume", m)) if m.contains_id("spec") => Err(subcommand_error(
             p,

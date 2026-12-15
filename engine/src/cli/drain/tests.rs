@@ -1559,7 +1559,7 @@ fn drain_takes_no_task_spec_or_no_pr() {
     match parse(&["drain", "--spec-model", "opus"]).unwrap() {
         crate::cli::Command::Drain(args) => {
             assert_eq!(args.run.settings.label_models, [("spec".to_string(), "opus".to_string())]);
-            assert_eq!(args.dir, DRAIN_DIR);
+            assert_eq!(args.backlog, crate::cli::args::DrainBacklog::Specs(DRAIN_DIR.into()));
             assert_eq!((args.run.task, args.run.spec, args.run.no_pr), (None, None, false));
         }
         other => panic!("{other:?}"),
@@ -1709,5 +1709,6 @@ fn a_blocker_with_an_empty_status_waits_as_one_with_none() {
 }
 
 mod backlog;
+mod issues;
 mod jobs;
 mod tickets;

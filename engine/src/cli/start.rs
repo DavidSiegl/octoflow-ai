@@ -22,8 +22,9 @@ use crate::state::{find_run, run_dir, QualityGate, RunState, SavedRun, SourceIss
 use crate::workflow::{check_gate_mid_run, turn_quality_gate_off, turn_quality_gate_on};
 use crate::workflow_file::{load_workflow_file, named_workflow};
 
-/// A new run's state from run's flags, and its workflow, for the project at cwd; with spec, run --spec's file, the run
-/// starts at the step after the contract step. Its task, and with --issue the issue, are flagged_task's, asked last.
+/// A new run's state from run's flags, and its workflow, for the project at cwd; with spec, run --spec's file, or with
+/// --issue-as-spec, the run starts at the step after the contract step. Its task, and with --issue the issue, are
+/// flagged_task's, asked last.
 /// Its prompts are the prompt files' as they are now (load_prompts), and it is bound to world's agent backend
 /// (Agents::bind).
 ///
@@ -37,10 +38,7 @@ pub fn new_state(
 ) -> Result<(RunState, Pipeline), OrchestratorError> {
     let prompts = load_prompts(world.config)?;
     let pipeline = flagged_workflow(args, &prompts, world)?;
-    let first = match spec {
-        Some(_) => pipeline.seeded_start()?,
-        None => &pipeline.steps()[0],
-    };
+    let first = if spec.is_some() || args.issue_as_spec { pipeline.seeded_start()? } else { &pipeline.steps()[0] };
     let run_id = match &args.run_id {
         Some(id) => given_run_id(id, cwd, world)?,
         None => new_run_id(world.with.clocks.wall(), &world.with.clocks.zone())?,

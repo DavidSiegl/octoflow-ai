@@ -3422,3 +3422,115 @@ fn shlex_join_quotes_each_word_that_sh_would_split_or_expand() {
     assert_eq!(shlex_quote("x=1,y@z:%+./-_"), "x=1,y@z:%+./-_");
     assert_eq!(shlex_quote("é"), "'é'");
 }
+
+/// One issue as gh issue list prints it with LISTED_ISSUE_FIELDS: issue n of o/r opened at created, blocked by the
+/// issues of blockers (number, state), closed by the pull requests at prs.
+fn listed_node(n: u64, created: &str, blockers: &[(u64, &str)], prs: &[&str]) -> Value {
+    let page = |n: u64| format!("https://github.com/o/r/issues/{n}");
+    let nodes: Vec<Value> = blockers
+        .iter()
+        .map(|&(b, state)| serde_json::json!({"id": "I_1", "number": b, "state": state, "title": "t", "url": page(b)}))
+        .collect();
+    let prs: Vec<Value> = prs.iter().map(|url| serde_json::json!({"id": "PR_1", "number": 1, "url": url})).collect();
+    serde_json::json!({
+        "number": n,
+        "url": page(n),
+        "createdAt": created,
+        "blockedBy": {"nodes": nodes, "totalCount": blockers.len()},
+        "closedByPullRequestsReferences": prs,
+    })
+}
+
+#[test]
+fn labelled_issues_are_listed_oldest_first_with_their_blockers_and_closing_pull_requests() {
+    let bin = TempDir::new();
+    issue_gh(&bin.path());
+    let pr = "https://github.com/o/r/pull/3";
+    let nodes = [
+        listed_node(9, "2026-12-02T00:00:00Z", &[(4, "OPEN"), (5, "CLOSED")], &[pr]),
+        listed_node(4, "2026-12-01T00:00:00Z", &[], &[]),
+        listed_node(6, "2026-12-02T00:00:00Z", &[], &[]),
+    ];
+    put(&bin.join("prints-issue"), &Value::from(nodes.to_vec()).to_string());
+    let issues = host_with_tools(&bin.path()).labelled_issues("/", "agent ready").unwrap();
+    let page = |n: u64| format!("https://github.com/o/r/issues/{n}");
+    let blocker = |n: u64, open| BlockingIssue { url: page(n), open };
+    assert_eq!(
+        issues,
+        [
+            ListedIssue {
+                number: 4,
+                url: page(4),
+                created_at: "2026-12-01T00:00:00Z".into(),
+                blocked_by: vec![],
+                closing_prs: vec![]
+            },
+            // Opened in the same second as 6, and listed before it.
+            ListedIssue {
+                number: 9,
+                url: page(9),
+                created_at: "2026-12-02T00:00:00Z".into(),
+                blocked_by: vec![blocker(4, true), blocker(5, false)],
+                closing_prs: vec![pr.into()]
+            },
+            ListedIssue {
+                number: 6,
+                url: page(6),
+                created_at: "2026-12-02T00:00:00Z".into(),
+                blocked_by: vec![],
+                closing_prs: vec![]
+            },
+        ]
+    );
+    let limit = ISSUE_LIST_LIMIT.to_string();
+    let expected = [
+        "issue",
+        "list",
+        "--label",
+        "agent ready",
+        "--state",
+        "open",
+        "--search",
+        "sort:created-asc",
+        "--limit",
+        &limit,
+        "--json",
+        LISTED_ISSUE_FIELDS,
+    ];
+    assert_eq!(review_gh_calls(&bin.path()), [expected]);
+}
+
+#[test]
+fn an_issue_list_gh_fails_to_give_or_prints_wrong_is_an_error_naming_the_command() {
+    let node = listed_node(1, "2026-12-01T00:00:00Z", &[(2, "OPEN")], &[]);
+    let with = |key: &str, value: Value| {
+        let mut node = node.clone();
+        node.as_object_mut().unwrap().insert(key.into(), value);
+        Value::from(vec![node]).to_string()
+    };
+    for (printed, why) in [
+        ("{}".to_string(), "object where an array of issues belongs"),
+        ("not json".to_string(), "gh issue list --label ready printed \"not json\""),
+        (with("number", Value::from("1")), "number is string"),
+        (with("blockedBy", serde_json::json!({"nodes": null})), "blockedBy.nodes is null, not an array"),
+        (with("blockedBy", serde_json::json!({"nodes": [{"url": "u", "state": "GONE"}]})), "state is \"GONE\""),
+        (with("closedByPullRequestsReferences", serde_json::json!([{}])), "\"url\" is missing"),
+        (with("createdAt", Value::Null), "createdAt is null"),
+    ] {
+        let bin = TempDir::new();
+        issue_gh(&bin.path());
+        put(&bin.join("prints-issue"), &printed);
+        let e = host_with_tools(&bin.path()).labelled_issues("/", "ready").unwrap_err();
+        assert!(
+            matches!(&e, GhError::Failed(e) if e.0.contains(why) && e.0.contains("gh issue list")),
+            "{printed}: {e:?}"
+        );
+    }
+    let bin = TempDir::new();
+    issue_gh(&bin.path());
+    put(&bin.join("prints-issue"), "no git remotes found");
+    put(&bin.join("status"), "1");
+    assert!(matches!(host_with_tools(&bin.path()).labelled_issues("/", "ready"), Err(GhError::Failed(_))));
+    put(&bin.join("status"), "4");
+    assert!(matches!(host_with_tools(&bin.path()).labelled_issues("/", "ready"), Err(GhError::Unusable(_))));
+}

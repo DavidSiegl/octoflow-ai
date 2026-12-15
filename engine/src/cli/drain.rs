@@ -1,14 +1,15 @@
 //! `drain`: run each ready spec in a directory, or each ready ticket of a ready spec that has tickets, one after
 //! another or, with --jobs, several at once, each as run --spec runs it in a process of its own, recording each run
 //! and how it ended in its header. First it follows the pull requests and runs that earlier drains left behind
-//! (refreshed_headers). The specs and tickets, and their headers, are crate::cli::drain::queue's.
+//! (refreshed_headers). The specs and tickets, and their headers, are crate::cli::drain::queue's. With --issues, it
+//! runs the open issues with a label instead, writing nothing on them (crate::cli::drain::issues).
 //!
 //! The loop that keeps the runs going (drain_ready) and the reading of how each ended (Outcome) know nothing of specs:
-//! what to run and what to record of it is a Backlog's, the specs' being SpecBacklog.
+//! what to run and what to record of it is a Backlog's, the specs' being SpecBacklog and the issues' IssueBacklog.
 
 use std::collections::HashMap;
 
-use super::args::{DrainArgs, RunArgs};
+use super::args::{DrainArgs, DrainBacklog, RunArgs};
 use super::refresh::{has_conflict, refresh_conflict};
 use super::start::{flagged_workflow, watches_pr};
 use super::{new_run_id, prune, record_in_state, resume_command, ChildExit, Connected, Ended, Stop};
@@ -18,6 +19,7 @@ use crate::prompts::load_prompts;
 use crate::runs::{Condition, Health, RUNNING, STALE};
 use crate::state::{Backend, RunState, SavedRun};
 
+mod issues;
 pub mod queue;
 
 use queue::{entry, merge, read_queue, status_word, Entries, Kind, Queued, PR_KEY, RUN_KEY, STATUS_KEY};
@@ -42,17 +44,12 @@ pub const SPEC_FOR_HUMAN: &str = "ready-for-human";
 pub const TICKET_RESOLVED: &str = "resolved";
 pub const TICKET_WONTFIX: &str = "wontfix";
 
-/// Run the specs and tickets in args.dir that are ready (queue::read_queue), up to args.jobs at once (drain_ready),
-/// recording each in its header, in world on the project at cwd, and say how drain ended (drain_end): with exit status
-/// 0 once none it drains is SPEC_READY, EXIT_ERROR when one is held for the human (held), EXIT_WAITING when those left
-/// are blocked or gone; or the status of the run that stopped the drain. With args.dry_run, print what it would change
-/// and run, and each held for the human, and change nothing, exiting EXIT_ERROR when one is held, else 0. Prints the
-/// header changes it made, however it ended.
+/// Run what args.backlog names, in world on the project at cwd, up to args.jobs at once (drain_ready): the specs and
+/// tickets of a directory (drain_specs) or the issues with a label (issues::drain_issues); and say how drain ended, with
+/// the exit status those give.
 ///
 /// Errors (Stop::Failed), before any run starts: the workflow cannot take a spec (Pipeline::seeded_start), or as
-/// watches_pr refuses its flags, before anything is changed or printed; and as
-/// read_queue and refreshed_headers fail, and a taken-up run's state that changed since the pass read it or cannot be
-/// written (forget_cleared); at any point, a spec header that cannot be written, and drain_ready's errors. A Ctrl-C
+/// watches_pr refuses its flags, before anything is changed or printed; then as drain_specs and drain_issues. A Ctrl-C
 /// ends it interrupted, with the run it stopped when there was one.
 pub(super) fn drain_command(args: &DrainArgs, world: &Connected, cwd: &str) -> Result<Ended, Stop> {
     let interrupt = world.with.interrupt;
@@ -61,7 +58,28 @@ pub(super) fn drain_command(args: &DrainArgs, world: &Connected, cwd: &str) -> R
     let pipeline = flagged_workflow(&args.run, &prompts, world).map_err(stopped)?;
     pipeline.seeded_start().map_err(stopped)?;
     watches_pr(&args.run, &pipeline).map_err(stopped)?;
-    let mut queue = read_queue(&args.dir).map_err(stopped)?;
+    let ended_with = match &args.backlog {
+        DrainBacklog::Specs(dir) => drain_specs(args, dir, world, cwd)?,
+        DrainBacklog::Issues(label) => issues::drain_issues(args, label, world, cwd)?,
+    };
+    if interrupt.is_raised() {
+        return Err(Stop::Interrupted(None));
+    }
+    Ok(Ended::Status(ended_with))
+}
+
+/// Run the specs and tickets in dir that are ready (queue::read_queue), as drain_command says, recording each in its
+/// header, and return drain's exit status (drain_end): 0 once none it drains is SPEC_READY, EXIT_ERROR when one is held
+/// for the human (held), EXIT_WAITING when those left are blocked or gone; or the status of the run that stopped the
+/// drain. With args.dry_run, print what it would change and run, and each held for the human, and change nothing,
+/// returning EXIT_ERROR when one is held, else 0. Prints the header changes it made, however it ended.
+///
+/// Errors (Stop::Failed), before any run starts: as read_queue and refreshed_headers fail, and a taken-up run's state
+/// that changed since the pass read it or cannot be written (forget_cleared); at any point, a spec header that cannot
+/// be written, and drain_ready's errors.
+fn drain_specs(args: &DrainArgs, dir: &str, world: &Connected, cwd: &str) -> Result<i32, Stop> {
+    let stopped = |e: OrchestratorError| super::stop(e, world.with.interrupt, None);
+    let mut queue = read_queue(dir).map_err(stopped)?;
     let target = args.run.target.flags();
     let refreshed = refreshed_headers(&queue, world, cwd, &target, args.dry_run).map_err(stopped)?;
     let mut unwritten = vec![];
@@ -78,23 +96,18 @@ pub(super) fn drain_command(args: &DrainArgs, world: &Connected, cwd: &str) -> R
         forget_cleared(world, cwd, &taken).map_err(stopped)?;
     }
     let mut specs = SpecBacklog::new(queue);
-    let ended_with = if args.dry_run {
+    if args.dry_run {
         print_changes(&specs.queue, world);
-        dry_run_end(&specs.queue, &specs.by_slug, args.jobs, world)
-    } else {
-        prune::sweep_branches(world, cwd).map_err(stopped)?;
-        let drained = drain_ready(args, world, cwd, &mut specs);
-        // The changes are printed whether the drain ended or failed.
-        print_changes(&specs.queue, world);
-        match drained? {
-            Some(stopped_with) => stopped_with,
-            None => drain_end(&specs.queue, &specs.by_slug, world),
-        }
-    };
-    if interrupt.is_raised() {
-        return Err(Stop::Interrupted(None));
+        return Ok(dry_run_end(&specs.queue, &specs.by_slug, args.jobs, world));
     }
-    Ok(Ended::Status(ended_with))
+    prune::sweep_branches(world, cwd).map_err(stopped)?;
+    let drained = drain_ready(args, world, cwd, &mut specs);
+    // The changes are printed whether the drain ended or failed.
+    print_changes(&specs.queue, world);
+    Ok(match drained? {
+        Some(stopped_with) => stopped_with,
+        None => drain_end(&specs.queue, &specs.by_slug, world),
+    })
 }
 
 /// What drain runs, as its loop (drain_ready) sees it: items by index, each with a run at most once at a time, which
