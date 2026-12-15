@@ -1324,6 +1324,39 @@ fn a_download_signed_for_another_version_than_announced_is_not_installed() {
     assert!(refused.contains("signed for version 1.0.0 but the update endpoint announced version 9.9.9"), "{refused}");
 }
 
+/// tests/fixtures/updater: a download, its `.sig` and a public key, made by the release's `updater` job's own command
+/// line (.github/workflows/macos-binary.yml, "Sign the updates"), Tauri CLI 2.12.4's
+/// `tauri signer sign --app-version 9.9.9 octoflow-desktop-linux-x86_64.AppImage`, with a key pair made for this test
+/// by `tauri signer generate` and then thrown away: never the release key. The download is the bytes `not an AppImage`,
+/// what mock_app_announcing serves.
+const RELEASE_SIGNED_DOWNLOAD: &[u8] =
+    include_bytes!("../tests/fixtures/updater/octoflow-desktop-linux-x86_64.AppImage");
+const RELEASE_SIGNED_FOR_9_9_9: &str =
+    include_str!("../tests/fixtures/updater/octoflow-desktop-linux-x86_64.AppImage.sig");
+const RELEASE_SIGNING_TEST_PUBKEY: &str = include_str!("../tests/fixtures/updater/test-key.pub");
+
+/// The updater's own verdict, `Update::verify`, on the release-signed fixture download offered by a latest.json that
+/// announces version, through the app's `updater` and its config (`requireSignedVersion` on) with the fixture's key.
+fn verify_release_signed_download_announced_as(version: &str) -> Result<(), tauri_plugin_updater::Error> {
+    let (app, _window) = mock_app_announcing(version, RELEASE_SIGNED_FOR_9_9_9, Some(RELEASE_SIGNING_TEST_PUBKEY));
+    assert_eq!(app.config().plugins.0["updater"]["requireSignedVersion"], serde_json::json!(true));
+    let checked = tauri::async_runtime::block_on(updater(app.handle()).expect("the updater").check());
+    let update = checked.expect("the check").expect("a newer release offered");
+    update.verify(RELEASE_SIGNED_DOWNLOAD)
+}
+
+#[test]
+fn a_download_signed_as_the_release_job_signs_passes_for_its_version_only() {
+    assert_eq!(RELEASE_SIGNED_DOWNLOAD, b"not an AppImage");
+    verify_release_signed_download_announced_as("9.9.9").expect("the signed version verifies");
+    let refused = verify_release_signed_download_announced_as("9.9.10").expect_err("another version is refused");
+    assert!(
+        matches!(&refused, tauri_plugin_updater::Error::SignedVersionMismatch { signed, announced }
+            if signed == "9.9.9" && announced == "9.9.10"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn a_check_whose_server_stops_answering_fails_once_it_stalls() {
     // A server that takes the connection and never answers, as a stalled network leaves a download.
