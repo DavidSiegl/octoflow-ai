@@ -1182,6 +1182,15 @@ ul.files time {
   gap: 4px;
 }
 
+/* The agent's last message in the needs-you dialog (NeedsYouDialog): scrolls past a capped height. */
+.needs-you .agent-said {
+  max-height: 14em;
+  overflow-y: auto;
+  padding: 4px 8px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+}
+
 .needs-you .count {
   color: var(--text-muted);
 }

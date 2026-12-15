@@ -19,7 +19,7 @@ const PERMISSION: Ask = {
     { optionId: "reject", name: "Reject", kind: "reject_once" },
   ],
 };
-const MESSAGE: Ask = { record: RECORD, role: "build", id: "build waits", kind: "message", why: "idle" };
+const MESSAGE: Ask = { record: RECORD, role: "build", id: "build waits", kind: "message", why: "idle", said: null, saidCut: false };
 
 /** An Api whose answerPermission and messageAgent resolve, or reject with refused, once released resolves; at once
  * without it. */
@@ -35,10 +35,10 @@ function fakeApi(refused?: Error, released: Promise<void> = Promise.resolve()) {
 
 const GONE = new HttpError(409, "the agent does not wait");
 
-/** Render the dialog over api, asked ask alone; returns the dialog. */
-function show(api: Api, ask: Ask): HTMLElement {
+/** Render the dialog over api, asked ask alone, onOpenRun called by Open run; returns the dialog. */
+function show(api: Api, ask: Ask, onOpenRun: (placed: PlacedAsk) => void = () => {}): HTMLElement {
   const placed: PlacedAsk = { ask, project: PROJECT, tab: "tab-1", inView: false };
-  render(<NeedsYouDialog api={api} asks={[placed]} onOpenRun={() => {}} />);
+  render(<NeedsYouDialog api={api} asks={[placed]} onOpenRun={onOpenRun} />);
   return screen.getByRole("dialog", { name: "Run c0ffee needs you" });
 }
 
@@ -205,5 +205,31 @@ describe("NeedsYouDialog", () => {
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText("1 of 2")).toBeInTheDocument();
     expect(within(dialog).getByRole("alert")).toHaveTextContent("the server is gone");
+  });
+
+  it("shows what the agent last said as Markdown above the message box", () => {
+    const dialog = show(fakeApi(), { ...MESSAGE, said: "Which **one** do you want?" });
+    const said = within(dialog).getByRole("region", { name: "The agent's message" });
+    expect(within(said).getByText("one").tagName).toBe("STRONG");
+    expect(said.compareDocumentPosition(within(dialog).getByRole("textbox")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Read in run" })).toBeNull();
+    expect(within(dialog).queryByText(/Shortened/)).toBeNull();
+  });
+
+  it("starts a cut message with an ellipsis and offers to read it in the run", () => {
+    const onOpenRun = vi.fn();
+    const dialog = show(fakeApi(), { ...MESSAGE, said: "the end of it", saidCut: true }, onOpenRun);
+    expect(within(dialog).getByRole("region", { name: "The agent's message" })).toHaveTextContent("…the end of it");
+    expect(within(dialog).getByText(/Shortened. Read the whole message in the run./)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Read in run" }));
+    expect(onOpenRun).toHaveBeenCalledTimes(1);
+    expect(onOpenRun.mock.calls[0]?.[0].ask).toMatchObject({ id: "build waits" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows no box for a wait the agent said nothing before", () => {
+    const dialog = show(fakeApi(), MESSAGE);
+    expect(within(dialog).queryByRole("region")).toBeNull();
+    expect(within(dialog).getByRole("textbox")).toBeInTheDocument();
   });
 });
