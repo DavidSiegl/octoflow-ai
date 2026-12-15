@@ -206,7 +206,7 @@ jobs:
         run: |
           # Read first, so that a failed read fails the step rather than looking like no latest.json.
           assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
-          if printf '%s\n' "$assets" | grep -qx latest.json; then
+          if grep -qx latest.json <<<"$assets"; then
             gh release delete-asset "$TAG" latest.json --yes
           fi
 
