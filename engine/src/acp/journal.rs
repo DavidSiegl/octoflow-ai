@@ -82,7 +82,18 @@ pub struct Asks {
     /// Why the run waits on the human's message to the agent (the `waiting` line's `why`,
     /// crate::agents::Waiting::name); None when it does not.
     pub waiting: Option<String>,
+    /// What the agent last said to the human before it began to wait (`waiting`), verbatim: the text of its
+    /// `agent_message_chunk` updates, joined in order, sent after the session's last `tool_call` or `tool_call_update`
+    /// update or `prompt` line (its thinking, `agent_thought_chunk`, is no part of it), and cut to its last
+    /// MESSAGE_CHARS characters when longer (`message_cut`). None when the agent said nothing visible then, and
+    /// whenever `waiting` is None: never an empty string.
+    pub message: Option<String>,
+    /// Whether `message` is only the end of what the agent said, because that was longer than MESSAGE_CHARS.
+    pub message_cut: bool,
 }
+
+/// The most characters (Unicode scalar values) of the agent's last message that Asks::message keeps.
+const MESSAGE_CHARS: usize = 2000;
 
 impl Asks {
     /// Whether the agent asks nothing.
@@ -105,13 +116,16 @@ pub struct OpenPermission {
 
 /// What the agent of the journal whose text is text asks of the human now, from its current session (replay's): each
 /// `permission` with no `answered` of its `request` after it (by the human or by a stop) and no `exited` since; and the
-/// last `waiting` that no `prompt`, `wait_ended` or `exited` followed. A new `session` line ends what the session before asked, as
+/// last `waiting` that no `prompt`, `wait_ended` or `exited` followed, with the message the agent sent before it
+/// (Asks::message). A new `session` line ends what the session before asked, as
 /// the agent it was asked by is gone. A line that does not read is passed over, as replay passes over it. The app's
 /// conversation tells the open permissions and the wait the same way (permissionEnds and pendingWait,
 /// ui/src/components/Conversation.tsx): the two must agree.
 /// Errors: as replay's, the journal's version when it is not PROTOCOL.
 pub fn asks(text: &str) -> Result<Asks, Option<u64>> {
     let mut asks = Asks::default();
+    // What the agent's visible text says since its last tool call update or prompt.
+    let mut said = String::new();
     for event in replay(text, 0)?.events {
         let request = event.get("request").and_then(Value::as_u64);
         match event.get("kind").and_then(Value::as_str) {
@@ -122,13 +136,44 @@ pub fn asks(text: &str) -> Result<Asks, Option<u64>> {
                 asks.permissions.push(OpenPermission { request, title, options });
             }
             Some("answered") => asks.permissions.retain(|p| Some(p.request) != request),
-            Some("waiting") => asks.waiting = event.get("why").and_then(Value::as_str).map(String::from),
-            Some("prompt" | "wait_ended") => asks.waiting = None,
+            Some("update") => match event.pointer("/update/sessionUpdate").and_then(Value::as_str) {
+                Some("tool_call" | "tool_call_update") => said.clear(),
+                Some("agent_message_chunk") => {
+                    said.push_str(event.pointer("/update/content/text").and_then(Value::as_str).unwrap_or_default());
+                }
+                _ => {}
+            },
+            Some("waiting") => {
+                asks.waiting = event.get("why").and_then(Value::as_str).map(String::from);
+                (asks.message, asks.message_cut) = last_chars(&said);
+            }
+            Some("prompt") => {
+                said.clear();
+                asks.waiting = None;
+                (asks.message, asks.message_cut) = (None, false);
+            }
+            Some("wait_ended") => {
+                asks.waiting = None;
+                (asks.message, asks.message_cut) = (None, false);
+            }
             Some("exited") => asks = Asks::default(),
             _ => {}
         }
     }
     Ok(asks)
+}
+
+/// The last MESSAGE_CHARS characters of said, and whether it was longer; None for text with nothing but whitespace.
+fn last_chars(said: &str) -> (Option<String>, bool) {
+    if said.trim().is_empty() {
+        return (None, false);
+    }
+    let count = said.chars().count();
+    if count <= MESSAGE_CHARS {
+        return (Some(said.to_string()), false);
+    }
+    let start = said.char_indices().nth(count - MESSAGE_CHARS).map_or(0, |(i, _)| i);
+    (Some(said[start..].to_string()), true)
 }
 
 /// The text of the journal at path, each byte that is not UTF-8 replaced; empty when there is no such file. Errors:
@@ -446,6 +491,96 @@ mod tests {
         assert_eq!(asks(&prompted).unwrap(), Asks::default());
         assert_eq!(asks(&ended).unwrap(), Asks::default());
         assert_eq!(asks(&exited).unwrap(), Asks::default());
+    }
+
+    /// The `update` line of an agent's chunk of kind `sessionUpdate`, saying text.
+    fn chunk(session_update: &str, text: &str) -> Value {
+        json!({"update": {"sessionUpdate": session_update, "content": {"type": "text", "text": text}}})
+    }
+
+    fn idle() -> Value {
+        json!({"why": "idle"})
+    }
+
+    #[test]
+    fn a_wait_asks_the_text_the_agent_sent_after_its_last_tool_call() {
+        let text = journal(&[
+            (100, "session", json!({"session": "s", "harness": "claude", "resumed": false})),
+            (110, "update", chunk("agent_message_chunk", "Before. ")),
+            (111, "update", json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "t"}})),
+            (112, "update", chunk("agent_message_chunk", "Which ")),
+            (113, "update", chunk("agent_message_chunk", "one?")),
+            (114, "waiting", idle()),
+        ]);
+
+        let asks = asks(&text).unwrap();
+
+        assert_eq!((asks.message.as_deref(), asks.message_cut), (Some("Which one?"), false));
+    }
+
+    #[test]
+    fn a_tool_call_update_ends_the_text_before_it() {
+        let text = journal(&[
+            (110, "update", chunk("agent_message_chunk", "Before.")),
+            (111, "update", json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "t"}})),
+            (112, "waiting", idle()),
+        ]);
+
+        assert_eq!(asks(&text).unwrap().message, None);
+    }
+
+    #[test]
+    fn a_message_longer_than_the_limit_keeps_its_end_whole_characters_only() {
+        let long = format!("start{}", "é".repeat(MESSAGE_CHARS));
+        let exact = "é".repeat(MESSAGE_CHARS);
+        let cut =
+            asks(&journal(&[(110, "update", chunk("agent_message_chunk", &long)), (111, "waiting", idle())])).unwrap();
+        let whole =
+            asks(&journal(&[(110, "update", chunk("agent_message_chunk", &exact)), (111, "waiting", idle())])).unwrap();
+
+        assert_eq!((cut.message.as_deref(), cut.message_cut), (Some(exact.as_str()), true));
+        assert_eq!((whole.message.as_deref(), whole.message_cut), (Some(exact.as_str()), false));
+    }
+
+    #[test]
+    fn a_wait_with_no_visible_text_has_no_message() {
+        let silent = journal(&[(110, "waiting", idle())]);
+        let blank = journal(&[(110, "update", chunk("agent_message_chunk", " \n")), (111, "waiting", idle())]);
+
+        assert_eq!(asks(&silent).unwrap().message, None);
+        assert_eq!(asks(&blank).unwrap().message, None);
+    }
+
+    #[test]
+    fn the_agent_s_thinking_is_no_part_of_the_message() {
+        let text = journal(&[
+            (110, "update", chunk("agent_thought_chunk", "Hmm.")),
+            (111, "update", chunk("agent_message_chunk", "Ready?")),
+            (112, "waiting", idle()),
+        ]);
+
+        assert_eq!(asks(&text).unwrap().message.as_deref(), Some("Ready?"));
+    }
+
+    #[test]
+    fn a_prompt_or_the_end_of_the_wait_clears_the_message_with_the_wait() {
+        let said = (110, "update", chunk("agent_message_chunk", "Ready?"));
+        let prompted = journal(&[
+            said.clone(),
+            (111, "waiting", idle()),
+            (112, "prompt", json!({"text": "yes", "from": "human"})),
+        ]);
+        let ended = journal(&[said.clone(), (111, "waiting", idle()), (112, "wait_ended", json!({}))]);
+        let waits_again = journal(&[
+            said,
+            (111, "waiting", idle()),
+            (112, "prompt", json!({"text": "yes", "from": "human"})),
+            (113, "waiting", idle()),
+        ]);
+
+        assert_eq!(asks(&prompted).unwrap(), Asks::default());
+        assert_eq!(asks(&ended).unwrap(), Asks::default());
+        assert_eq!(asks(&waits_again).unwrap().message, None);
     }
 
     #[test]

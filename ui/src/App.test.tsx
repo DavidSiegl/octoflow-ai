@@ -100,7 +100,7 @@ function recordThrough(run: string, through: string): Record<string, unknown> {
 /** Send RUN's record as it starts its interview, but not yet waiting on the user: a test of how the run opens and
  * where the focus goes would otherwise have the needs-you dialog open over it and take the focus. */
 function emitInterviewNotWaiting(source: FakeEventSource) {
-  source.emit("record", { run: RUN, record: { ...recordThrough(RUN, "a run started its interview"), waiting: null } });
+  source.emit("record", { run: RUN, record: { ...recordThrough(RUN, "a run started its interview"), waiting: null, message: null, message_cut: false } });
 }
 
 function stages(container: HTMLElement): [string | null, string | null][] {
@@ -2247,7 +2247,7 @@ describe("the needs-you dialog", () => {
   it("opens over the overview for a permission the build agent asks for", async () => {
     const source = await openNeedsYou();
     expect(needsYou()).toBeNull();
-    emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null }]);
+    emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null, message: null, message_cut: false }]);
     const dialog = needsYou() as HTMLElement;
     expect(dialog).toHaveTextContent("The build agent asks to run cargo test");
     expect(within(dialog).getByRole("button", { name: "Allow" })).toBeInTheDocument();
@@ -2257,7 +2257,7 @@ describe("the needs-you dialog", () => {
   it("opens over another run's detail", async () => {
     const source = await openNeedsYou();
     fireEvent.click(runButton(DONE));
-    emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null }]);
+    emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null, message: null, message_cut: false }]);
     expect(needsYou()).not.toBeNull();
     expect(screen.getByRole("region", { name: "run beef00" })).toBeInTheDocument();
   });
@@ -2266,28 +2266,28 @@ describe("the needs-you dialog", () => {
     const answers: FakeAnswers = {};
     const source = await openNeedsYou(answers);
     const second = permission(2, "git push");
-    emitAsks(source, [{ role: "build", permissions: [permission(1), second], waiting: null }]);
+    emitAsks(source, [{ role: "build", permissions: [permission(1), second], waiting: null, message: null, message_cut: false }]);
     const dialog = needsYou() as HTMLElement;
     expect(dialog).toHaveTextContent("1 of 2");
     fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
     expect(await within(dialog).findByText("The build agent has your answer: Allow.")).toBeInTheDocument();
     expect(answers.posts).toEqual([{ path: "/agent/answer", run: RUN, role: "build", body: { request: 1, option: "allow" } }]);
 
-    emitAsks(source, [{ role: "build", permissions: [second], waiting: null }]);
+    emitAsks(source, [{ role: "build", permissions: [second], waiting: null, message: null, message_cut: false }]);
     expect(needsYou()).toHaveTextContent("The build agent asks to run git push");
     expect(needsYou()).not.toHaveTextContent("of 2");
   });
 
   it("says the agent no longer waits for the answer when another answer came first", async () => {
     const source = await openNeedsYou({ status: 409, error: "the request was answered" });
-    emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null }]);
+    emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null, message: null, message_cut: false }]);
     fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Reject" }));
     expect(await within(needsYou() as HTMLElement).findByText("The build agent no longer waits for this answer.")).toBeInTheDocument();
   });
 
   it("closes on Later and on Escape, and opens again only for an ask it has not shown", async () => {
     const source = await openNeedsYou();
-    const first = { role: "build", permissions: [permission(1)], waiting: null };
+    const first = { role: "build", permissions: [permission(1)], waiting: null, message: null, message_cut: false };
     emitAsks(source, [first]);
     fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Later" }));
     expect(needsYou()).toBeNull();
@@ -2330,7 +2330,7 @@ describe("the needs-you dialog", () => {
   it("sends a message to an agent that waits for one", async () => {
     const answers: FakeAnswers = {};
     const source = await openNeedsYou(answers);
-    emitAsks(source, [{ role: "build", permissions: [], waiting: "idle" }]);
+    emitAsks(source, [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }]);
     const dialog = needsYou() as HTMLElement;
     const box = within(dialog).getByLabelText("Message to the build agent");
     expect(box).toHaveFocus();
@@ -2342,7 +2342,7 @@ describe("the needs-you dialog", () => {
 
   it("opens the run on the asking agent's tab", async () => {
     const source = await openNeedsYou();
-    emitAsks(source, [{ role: "spec", permissions: [permission(1)], waiting: null }]);
+    emitAsks(source, [{ role: "spec", permissions: [permission(1)], waiting: null, message: null, message_cut: false }]);
     fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Open run" }));
     expect(needsYou()).toBeNull();
     const detail = screen.getByRole("region", { name: "run c0ffee" });
@@ -2352,7 +2352,7 @@ describe("the needs-you dialog", () => {
   it("opens the run of an ask in another project's tab with the focus on its agent's tab", async () => {
     const source = await openNeedsYou();
     await openProject("~/other");
-    emitAsks(source, [{ role: "build", permissions: [], waiting: "idle" }]);
+    emitAsks(source, [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }]);
     fireEvent.click(within(needsYou() as HTMLElement).getByRole("button", { name: "Open run" }));
     expect(needsYou()).toBeNull();
     expect(projectTab("proj")).toHaveAttribute("aria-selected", "true");
@@ -2373,7 +2373,7 @@ describe("the needs-you dialog", () => {
 
   it("does not open for an ask the user sees on its agent's tab, nor once they leave it, but does for a new one", async () => {
     const source = await openNeedsYou();
-    const first = { role: "build", permissions: [permission(1)], waiting: null };
+    const first = { role: "build", permissions: [permission(1)], waiting: null, message: null, message_cut: false };
     emitAsks(source, []);
     fireEvent.click(runButton(RUN));
     showAgents();
@@ -2390,7 +2390,7 @@ describe("the needs-you dialog", () => {
 
   it("opens again for a role's next wait for a message, once the one answered is gone", async () => {
     const source = await openNeedsYou();
-    const waiting = [{ role: "build", permissions: [], waiting: "idle" }];
+    const waiting = [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }];
     emitAsks(source, waiting);
     const dialog = needsYou() as HTMLElement;
     fireEvent.change(within(dialog).getByLabelText("Message to the build agent"), { target: { value: "Go on" } });
@@ -2418,7 +2418,7 @@ describe("the needs-you dialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "New run…" }));
     const form = await screen.findByRole("dialog", { name: "New run" });
     await waitFor(() => expect(within(form).queryByText("Reading the workflows…")).not.toBeInTheDocument());
-    emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null }]);
+    emitAsks(source, [{ role: "build", permissions: [permission(1)], waiting: null, message: null, message_cut: false }]);
     expect(needsYou()).toBeNull();
 
     fireEvent.keyDown(window, { key: "Escape" });
@@ -2436,7 +2436,7 @@ describe("the needs-you dialog", () => {
   });
 
   describe("on the desktop", () => {
-    const ask = [{ role: "build", permissions: [permission(1)], waiting: null }];
+    const ask = [{ role: "build", permissions: [permission(1)], waiting: null, message: null, message_cut: false }];
     const notified = () => invoke.mock.calls.filter(([command]) => command === "plugin:notification|notify").map(([, args]) => args);
 
     beforeEach(() => {

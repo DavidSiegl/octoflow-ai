@@ -143,7 +143,7 @@ pub struct AgentRef {
 }
 
 /// What one role's agent asks of the human now (RunRecord::asks), serialized as one object: role,
-/// then Asks's keys.
+/// then Asks's keys (`message` and `message_cut` too: Asks::message says what they hold).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RoleAsks {
     /// The role whose agent asks.
