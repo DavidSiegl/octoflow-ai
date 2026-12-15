@@ -36,7 +36,8 @@ export interface CloseGuardHandle {
   /** Ask what a close of the window asks, then take the app out by way where a close would destroy the window: with
    * nothing to ask, once unsaved work is dropped and the runs running are kept (Keep running, or a saved "keep") or
    * stopped (Stop all, or a saved "stop"), or on Close anyway. While way.go runs, the window is held as during a close:
-   * inert behind a dialog saying way.going, its close refused. Resolves to false on Stay open or Escape, without
+   * inert behind a dialog saying way.going, its close refused where the guard can hear it (with the close unguarded,
+   * as the notice says, a close still ends the app, during way.go too). Resolves to false on Stay open or Escape, without
    * calling way.go; to true once way.go resolves, the window left held, as the app is going; rejects with way.go's
    * error when it rejects, the window let go again. Asked while a close or another leave is under way, resolves to
    * false at once. */
@@ -63,10 +64,10 @@ interface Listed {
  * meanwhile; asking about the runs running then, by project; stopping the projects asked about; or failed, with the
  * runs that did not stop, by project, empty when the stop left none or there was no stop. problem, on the last two, is
  * a sentence saying why the window did not close when it was asked to. Or, for a leave (CloseGuardHandle.leave) only,
- * going: its way out runs, the window inert and its close refused, going saying what it does. At any step, destroying
- * true means the window's destroy was asked for and has not failed: the step stays on screen with nothing in it to act
- * on, and a stop that ends meanwhile leaves the window to that destroy, moving to failed only to list the runs it left
- * running. */
+ * going: its way out runs, the window inert and its close refused where it is guarded, going saying what it does. At
+ * any step, destroying true means the window's destroy was asked for and has not failed: the step stays on screen with
+ * nothing in it to act on, and a stop that ends meanwhile leaves the window to that destroy, moving to failed only to
+ * list the runs it left running. */
 type Closing = (
   | { step: "unsaved"; unsaved: string[] }
   | { step: "checking" }

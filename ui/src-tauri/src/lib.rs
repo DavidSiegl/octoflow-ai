@@ -948,17 +948,25 @@ struct Offer {
     notes: Option<String>,
 }
 
+/// How long the updater waits for a connection, and then for any byte of an answer, before its request fails: long
+/// enough for a slow network, short enough that a stalled download fails rather than holding the window, which the
+/// close guard keeps inert and unclosable while the update installs (CloseGuard's leave), for good. A slow download
+/// that keeps sending is not cut off.
+const UPDATE_STALL: Duration = Duration::from_secs(30);
+
 /// The updater of this build, on tauri.conf.json's `plugins.updater` (latest.json's address and the public key a
 /// download's signature must match), taking a release as newer when its version is above the engine's
 /// (`octoflow_engine::VERSION`): the release version this build carries, `0.0.0` in a dev build, which
 /// ci/stamp-version.sh replaces in a release's. Not the app's own version, which the updater would compare by
-/// default: tauri.conf.json takes that from ui/package.json, the same in every build. Errors, as a line: the updater
-/// cannot be set up, as on a platform it does not support.
+/// default: tauri.conf.json takes that from ui/package.json, the same in every build. Its requests fail once they wait
+/// UPDATE_STALL for a connection or a byte. Errors, as a line: the updater cannot be set up, as on a platform it does
+/// not support.
 fn updater<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<tauri_plugin_updater::Updater, String> {
     let current = semver::Version::parse(octoflow_engine::VERSION)
         .map_err(|e| format!("this build's version {} is not x.y.z: {e}", octoflow_engine::VERSION))?;
     app.updater_builder()
         .version_comparator(move |_, release| release.version > current)
+        .configure_client(|client| client.connect_timeout(UPDATE_STALL).read_timeout(UPDATE_STALL))
         .build()
         .map_err(|e| format!("cannot set up the updater: {e}"))
 }

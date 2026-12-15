@@ -896,10 +896,12 @@ with **Update and restart** and Dismiss, which hides it until a still newer rele
 window goes: `CloseGuard`'s leave asks about unsaved work and the runs running, with the same choices and the saved one,
 and only once the window could close does the shell's `install_update` download, verify, install and restart, the window
 held meanwhile as during a close (inert, its close refused), so nothing typed then is lost and no close lands inside the
-install; Stay open or Escape cancels. Keep running lets the install go ahead, since the runs are detached from the app's
-process (`spawn_detached`) and outlive its restart as they outlive the window's close. A failed download or install
-leaves the app as it was, and the banner says why. The page calls the shell's two commands rather than the plugin's,
-none of which the capability grants.
+install, with two limits: a window whose close the page cannot listen to (`CloseGuard`'s notice) still closes, and a
+download that stalls for 30 s fails, letting the window go again, rather than holding it for good; Stay open or Escape
+cancels. Keep running lets the install go ahead, since the runs are detached from the app's process (`spawn_detached`)
+and outlive its restart as they outlive the window's close. A failed download or install leaves the app as it was, and
+the banner says why. The page calls the shell's two commands rather than the plugin's, none of which the capability
+grants.
 
 ## Builds and releases
 

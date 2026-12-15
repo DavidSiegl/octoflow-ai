@@ -1325,6 +1325,26 @@ fn a_download_signed_for_another_version_than_announced_is_not_installed() {
 }
 
 #[test]
+fn a_check_whose_server_stops_answering_fails_once_it_stalls() {
+    // A server that takes the connection and never answers, as a stalled network leaves a download.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port on 127.0.0.1");
+    let address = listener.local_addr().expect("the listener's address");
+    std::thread::spawn(move || {
+        // Each connection held open, unanswered, for as long as the test runs.
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            held.push(stream);
+        }
+    });
+    let (_app, window) = mock_app_of(context_with_endpoint(format!("http://{address}/latest.json")));
+    let started = Instant::now();
+    let refused = invoke(&window, "check_update", serde_json::json!({})).unwrap_err().to_string();
+    assert!(refused.starts_with("\"cannot check for an update: "), "{refused}");
+    let waited = started.elapsed();
+    assert!(waited >= UPDATE_STALL && waited < UPDATE_STALL * 2, "failed after {waited:?}");
+}
+
+#[test]
 fn a_failed_check_says_why() {
     // A port nothing listens on: the server's, closed again.
     let closed = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("a free port");
