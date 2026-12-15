@@ -1264,47 +1264,16 @@ pub trait Host {
         let Some((gh_host, owner, repo, number)) = pr_repo(url) else {
             return Err(not_a_pr_url(url, "its review threads"));
         };
-        let (query, owner_arg, repo_arg, number_arg) = (
-            format!("query={REVIEW_THREADS_QUERY}"),
-            format!("owner={owner}"),
-            format!("repo={repo}"),
-            format!("number={number}"),
-        );
-        let args = [
-            "api",
-            "--hostname",
-            gh_host,
-            "graphql",
-            "-f",
-            &query,
-            "-f",
-            &owner_arg,
-            "-f",
-            &repo_arg,
-            "-F",
-            &number_arg,
-        ];
         let what = format!("gh api graphql for the review threads of {url}");
-        let (reply, out) = gh_json(self, cwd, &args, &what)?;
-        let threads = review_thread_nodes(&reply, bots)
+        let vars = [("owner", Var::Text(owner)), ("repo", Var::Text(repo)), ("number", Var::Int(number))];
+        let (reply, out) = gh_graphql(self, cwd, gh_host, REVIEW_THREADS_QUERY, &vars, &what)?;
+        let mut threads = review_thread_nodes(&reply, bots)
             .map_err(|why| GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {why}", out.trim()))))?;
-        let mut writers: HashMap<String, bool> = HashMap::new();
-        let mut read = vec![];
-        for (mut thread, users) in threads {
-            for (comment, user) in thread.comments.iter_mut().zip(users) {
-                let Some(login) = user else { continue };
-                comment.heeded = match writers.get(&login) {
-                    Some(&writes) => writes,
-                    None => {
-                        let writes = user_writes(self, cwd, gh_host, owner, repo, &login)?;
-                        writers.insert(login, writes);
-                        writes
-                    }
-                };
-            }
-            read.push(thread);
-        }
-        Ok(read)
+        let heeded = threads.iter_mut().flat_map(|(thread, users)| {
+            thread.comments.iter_mut().map(|comment| &mut comment.heeded).zip(std::mem::take(users))
+        });
+        mark_writers(self, cwd, gh_host, owner, repo, heeded)?;
+        Ok(threads.into_iter().map(|(thread, _)| thread).collect())
     }
 
     /// Post body as a reply in the review thread whose GraphQL node id is thread, of the pull request at url, with gh
@@ -1314,11 +1283,9 @@ pub trait Host {
         let Some((gh_host, ..)) = pr_repo(url) else {
             return Err(not_a_pr_url(url, "a review thread's reply"));
         };
-        let (query, thread_arg, body_arg) =
-            (format!("query={REPLY_MUTATION}"), format!("thread={thread}"), format!("body={body}"));
-        let args = ["api", "--hostname", gh_host, "graphql", "-f", &query, "-f", &thread_arg, "-f", &body_arg];
         let what = format!("gh api graphql for a reply in review thread {thread}");
-        let (reply, out) = gh_json(self, cwd, &args, &what)?;
+        let vars = [("thread", Var::Text(thread)), ("body", Var::Text(body))];
+        let (reply, out) = gh_graphql(self, cwd, gh_host, REPLY_MUTATION, &vars, &what)?;
         let parsed = (|| {
             let added = subscript(subscript(&reply, "data")?, "addPullRequestReviewThreadReply")?;
             text(subscript(added, "comment")?, "id").map(String::from)
@@ -1368,19 +1335,8 @@ pub trait Host {
             issue.comments.push(comment);
             users.push(user);
         }
-        let mut writers: HashMap<String, bool> = HashMap::new();
         let texts = std::iter::once(&mut issue.body).chain(issue.comments.iter_mut());
-        for (said, user) in texts.zip(users) {
-            let Some(login) = user else { continue };
-            said.by_writer = match writers.get(&login) {
-                Some(&writes) => writes,
-                None => {
-                    let writes = user_writes(self, cwd, gh_host, owner, repo, &login)?;
-                    writers.insert(login, writes);
-                    writes
-                }
-            };
-        }
+        mark_writers(self, cwd, gh_host, owner, repo, texts.map(|said| &mut said.by_writer).zip(users))?;
         Ok(issue)
     }
 
@@ -1898,6 +1854,39 @@ fn pr_view<H: Host + ?Sized>(host: &H, cwd: &str, url: &str, json_fields: &str) 
     gh_json(host, cwd, &["pr", "view", url, "--json", json_fields], &format!("gh pr view {url}"))
 }
 
+/// A GraphQL variable as gh_graphql passes it to gh.
+enum Var<'a> {
+    /// A string, passed as it is (`gh api -f`): `-F` would read a value starting with `@` from a file, and take
+    /// `true` or a number for that JSON type.
+    Text(&'a str),
+    /// An integer, as its decimal digits (`gh api -F`).
+    Int(&'a str),
+}
+
+/// The JSON gh printed for query, a GraphQL query or mutation sent to GitHub at gh_host with gh in cwd, with vars,
+/// each a variable's name and value, and the text it came as; what names the call in an error. Errors: as gh_json's.
+fn gh_graphql<H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    gh_host: &str,
+    query: &str,
+    vars: &[(&str, Var)],
+    what: &str,
+) -> Result<(Value, String), GhError> {
+    let mut fields = vec![("-f", format!("query={query}"))];
+    for (name, var) in vars {
+        fields.push(match var {
+            Var::Text(text) => ("-f", format!("{name}={text}")),
+            Var::Int(n) => ("-F", format!("{name}={n}")),
+        });
+    }
+    let mut args = vec!["api", "--hostname", gh_host, "graphql"];
+    for (flag, field) in &fields {
+        args.extend([*flag, field.as_str()]);
+    }
+    gh_json(host, cwd, &args, what)
+}
+
 /// The JSON that gh, given args in cwd, printed, and the text it came as; what names the command in an error about
 /// what it printed. Errors: as gh_out's, and GhError::Failed when it prints what is no JSON.
 fn gh_json<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str], what: &str) -> Result<(Value, String), GhError> {
@@ -1985,15 +1974,9 @@ fn rollup_nodes<H: Host + ?Sized>(
     let Some((gh_host, owner, repo, _)) = pr_repo(url) else {
         return Err(not_a_pr_url(url, &format!("the checks of {whose}")));
     };
-    let (query, owner, repo, oid) = (
-        format!("query={COMMIT_CHECKS_QUERY}"),
-        format!("owner={owner}"),
-        format!("repo={repo}"),
-        format!("oid={commit}"),
-    );
-    let args = ["api", "--hostname", gh_host, "graphql", "-f", &query, "-f", &owner, "-f", &repo, "-f", &oid];
     let what = format!("gh api graphql for the checks of {commit}");
-    let (reply, out) = gh_json(host, cwd, &args, &what)?;
+    let vars = [("owner", Var::Text(owner)), ("repo", Var::Text(repo)), ("oid", Var::Text(commit))];
+    let (reply, out) = gh_graphql(host, cwd, gh_host, COMMIT_CHECKS_QUERY, &vars, &what)?;
     let parsed = (|| {
         let object = subscript(subscript(subscript(&reply, "data")?, "repository")?, "object")?;
         match subscript(object, "statusCheckRollup")? {
@@ -2213,6 +2196,32 @@ fn named_bot(login: &str, bots: &[String]) -> bool {
         l.strip_suffix("[bot]").map(str::to_string).unwrap_or(l)
     };
     bots.iter().any(|bot| bare(bot) == bare(login))
+}
+
+/// Set each flag of flags to whether its login is a user with admin, maintain or write on OWNER/REPO at gh_host
+/// (user_writes), asking gh in cwd once per login; a flag whose login is None, no user's, is left as it is. Errors: as
+/// user_writes'.
+fn mark_writers<'a, H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    gh_host: &str,
+    owner: &str,
+    repo: &str,
+    flags: impl IntoIterator<Item = (&'a mut bool, Option<String>)>,
+) -> Result<(), GhError> {
+    let mut writers: HashMap<String, bool> = HashMap::new();
+    for (flag, user) in flags {
+        let Some(login) = user else { continue };
+        *flag = match writers.get(&login) {
+            Some(&writes) => writes,
+            None => {
+                let writes = user_writes(host, cwd, gh_host, owner, repo, &login)?;
+                writers.insert(login, writes);
+                writes
+            }
+        };
+    }
+    Ok(())
 }
 
 /// Whether the user login has admin, maintain or write on OWNER/REPO at gh_host, as GitHub's REST API gives their
