@@ -2,7 +2,8 @@
 //! (`octoflow_engine`). Started with arguments, the app is the orchestrator's CLI: see `cli`. Started with none, it
 //! opens its window and starts itself, as `serve`, as its sidecar, which it stops when it exits and which ends with it
 //! however it ends. The webview talks to the sidecar's server over HTTP; the shell hands it the server's address and
-//! token, through the `server` command, and opens links outside the app, through `open_outside`.
+//! token, through the `server` command, and opens links outside the app, through `open_outside`. It also checks for a
+//! newer release and installs it, through `check_update` and `install_update`.
 //!
 //! The app is built for Linux and macOS only; no Windows build exists or is meant to (the user's ruling, 2026-12-03).
 
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, RunEvent};
+use tauri_plugin_updater::UpdaterExt;
 
 /// The top of the checkout this app was built in, two directories above its crate's.
 fn checkout() -> PathBuf {
@@ -938,6 +940,58 @@ fn run_opener(opener: &Path, target: &OsStr, shell: &UserShell) -> Result<(), St
     Ok(())
 }
 
+/// A release newer than this build, as `check_update` offers it to the window: its version, `x.y.z`, and its release
+/// notes in Markdown, null when latest.json gives none.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct Offer {
+    version: String,
+    notes: Option<String>,
+}
+
+/// The updater of this build, on tauri.conf.json's `plugins.updater` (latest.json's address and the public key a
+/// download's signature must match), taking a release as newer when its version is above the engine's
+/// (`octoflow_engine::VERSION`): the release version this build carries, `0.0.0` in a dev build, which
+/// ci/stamp-version.sh replaces in a release's. Not the app's own version, which the updater would compare by
+/// default: tauri.conf.json takes that from ui/package.json, the same in every build. Errors, as a line: the updater
+/// cannot be set up, as on a platform it does not support.
+fn updater<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<tauri_plugin_updater::Updater, String> {
+    let current = semver::Version::parse(octoflow_engine::VERSION)
+        .map_err(|e| format!("this build's version {} is not x.y.z: {e}", octoflow_engine::VERSION))?;
+    app.updater_builder()
+        .version_comparator(move |_, release| release.version > current)
+        .build()
+        .map_err(|e| format!("cannot set up the updater: {e}"))
+}
+
+/// The release latest.json announces, when it is newer than this build (`updater`), else null. A dev build checks as
+/// any other; the window does not ask one to (UpdateBanner). Errors, as a line: the updater cannot be set up,
+/// latest.json cannot be fetched or read, or it announces a newer release with no download for this platform.
+#[tauri::command]
+async fn check_update<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Option<Offer>, String> {
+    let update = updater(&app)?.check().await.map_err(|e| format!("cannot check for an update: {e}"))?;
+    Ok(update.map(|update| Offer { version: update.version, notes: update.body }))
+}
+
+/// Install the release latest.json announces now, when it is newer than this build, and restart the app on it:
+/// download it, check its signature against tauri.conf.json's public key, put it in place of the running AppImage or
+/// macOS app, and ask for the restart, which comes after the command has answered (null), through the app's exit,
+/// which stops the sidecar (`stop_sidecar_at_exit`). The release is checked again, so it may be newer than the one
+/// `check_update` offered. Call it only once the window may close (CloseGuard): runs go on through the restart, as they
+/// do when the window closes, but what the window holds unsaved is lost. Errors, as a line, the app left on the
+/// version it runs: no newer release is announced now, or the updater cannot be set up, or the check, the download,
+/// the signature or the install fails.
+#[tauri::command]
+async fn install_update<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
+    let checked = updater(&app)?.check().await.map_err(|e| format!("cannot check for the update: {e}"))?;
+    let update = checked.ok_or("no newer release is offered now")?;
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| format!("cannot install v{}: {e}", update.version))?;
+    app.request_restart();
+    Ok(())
+}
+
 /// Under an AppImage whose GTK hook chose the window's theme, unset the hook's `GTK_THEME` and start GTK drawing in
 /// the theme `Launch::window_gtk_theme` names, so the theme the window is given (`draw_theme`) reaches its title bar;
 /// elsewhere, nothing. mount_root tells whether a directory is a FUSE mount's root (`fuse_mount_root`). Call it on the
@@ -976,11 +1030,14 @@ fn stay_in_app<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
-/// The app on builder's runtime, built and not yet run: under the capability of capabilities/default.json, kept to
-/// the app's origin (`stay_in_app`), with the plugins and commands its page calls. Only once it runs does it open the
-/// window tauri.conf.json describes and start the sidecar (`Sidecar::of_app`). builder is `tauri::Builder::default()`
-/// for the app itself, and Tauri's mock runtime's for the tests. Errors as `tauri::Builder::build` does.
-fn app<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Result<tauri::App<R>> {
+/// The app on builder's runtime, built from context and not yet run: under the capability of
+/// capabilities/default.json, kept to the app's origin (`stay_in_app`), with the plugins and commands its page calls.
+/// Only once it runs does it open the window context's configuration describes and start the sidecar
+/// (`Sidecar::of_app`). builder is `tauri::Builder::default()` for the app itself, and Tauri's mock runtime's for the
+/// tests; context is tauri.conf.json's (`tauri::generate_context!`), which a test may change, as to point the updater
+/// at a server of its own. Errors as `tauri::Builder::build` does, among them a `plugins.updater` the updater cannot
+/// read.
+fn app<R: tauri::Runtime>(builder: tauri::Builder<R>, context: tauri::Context<R>) -> tauri::Result<tauri::App<R>> {
     builder
         .plugin(stay_in_app())
         // Its init script also makes window.alert and window.confirm calls of its message command, which the
@@ -988,12 +1045,14 @@ fn app<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Result<tauri::Ap
         .plugin(tauri_plugin_dialog::init())
         // The system's notifications, which the window shows through its notify command (useAskNotices).
         .plugin(tauri_plugin_notification::init())
+        // Tauri's updater, which check_update and install_update drive; none of its own commands is granted.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             app.manage(Sidecar::of_app(&webview_origin(app.config())));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![server, open_outside, draw_theme])
-        .build(tauri::generate_context!())
+        .invoke_handler(tauri::generate_handler![server, open_outside, draw_theme, check_update, install_update])
+        .build(context)
 }
 
 /// What the app does at each event of its run: at its exit, stop the sidecar app manages (`Sidecar::stop`), which
@@ -1009,7 +1068,9 @@ fn stop_sidecar_at_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: Run
 pub fn run() {
     #[cfg(target_os = "linux")]
     replace_appimage_gtk_theme(fuse_mount_root);
-    app(tauri::Builder::default()).expect("error while building the app").run(stop_sidecar_at_exit);
+    app(tauri::Builder::default(), tauri::generate_context!())
+        .expect("error while building the app")
+        .run(stop_sidecar_at_exit);
 }
 
 #[cfg(test)]

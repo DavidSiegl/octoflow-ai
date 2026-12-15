@@ -1065,7 +1065,14 @@ fn only_the_apps_own_pages_are_in_the_app() {
 /// The app as `run` builds it, on Tauri's mock runtime, and its main window, opened from tauri.conf.json as the app
 /// opens it once it runs. The app is not run, so no sidecar starts: the server command has no state to answer from.
 fn mock_app() -> (tauri::App<tauri::test::MockRuntime>, tauri::WebviewWindow<tauri::test::MockRuntime>) {
-    let app = app(tauri::test::mock_builder()).expect("the app builds on the mock runtime");
+    mock_app_of(tauri::generate_context!())
+}
+
+/// As mock_app, but the app built from context.
+fn mock_app_of(
+    context: tauri::Context<tauri::test::MockRuntime>,
+) -> (tauri::App<tauri::test::MockRuntime>, tauri::WebviewWindow<tauri::test::MockRuntime>) {
+    let app = app(tauri::test::mock_builder(), context).expect("the app builds on the mock runtime");
     let main = app.config().app.windows.iter().find(|w| w.label == "main").expect("tauri.conf.json has a main window");
     let window = tauri::WebviewWindowBuilder::from_config(app.handle(), main)
         .and_then(|builder| builder.build())
@@ -1184,6 +1191,111 @@ fn the_window_s_ask_to_open_a_page_outside_is_refused_unless_https() {
     let target = serde_json::json!({ "target": { "page": "http://example.com" } });
     let refused = serde_json::json!("only an https page opens outside the app, not http://example.com");
     assert_eq!(invoke(&window, "open_outside", target), Err(refused));
+}
+
+/// Serve each path of files with its bytes, as `200 OK` to a GET of it over plain HTTP on 127.0.0.1, any other as `404`,
+/// to as many requests as come, from a thread that outlives the test; returns the server's address, `http://<host:port>`.
+fn serve_files(files: Vec<(&'static str, Vec<u8>)>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port on 127.0.0.1");
+    let address = format!("http://{}", listener.local_addr().expect("the listener's address"));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            // A request's head, up to the blank line ending it; a GET has no body.
+            let mut head = Vec::new();
+            let mut byte = [0u8];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head);
+            let path = head.split_whitespace().nth(1).unwrap_or_default();
+            let (status, body) = match files.iter().find(|(served, _)| *served == path) {
+                Some((_, body)) => ("200 OK", body.as_slice()),
+                None => ("404 Not Found", &b""[..]),
+            };
+            let reply = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            // A client gone before the reply is the client's failure, which its test reports.
+            let _ = stream.write_all(reply.as_bytes()).and_then(|()| stream.write_all(body));
+        }
+    });
+    address
+}
+
+/// The app's context, tauri.conf.json's, with the updater fetching latest.json from endpoint, a plain HTTP address, as
+/// a test's server has no certificate where tauri.conf.json's endpoint is https.
+fn context_with_endpoint(endpoint: String) -> tauri::Context<tauri::test::MockRuntime> {
+    let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
+    let updater = context.config_mut().plugins.0.get_mut("updater").expect("tauri.conf.json configures the updater");
+    updater["endpoints"] = serde_json::json!([endpoint]);
+    updater["dangerousInsecureTransportProtocol"] = serde_json::json!(true);
+    context
+}
+
+/// A `.sig` file's text as `tauri signer sign` writes it, base64 of a minisign signature, well formed and naming the key
+/// of tauri.conf.json's public key (key ID F519D5E83361F720), but whose signatures are all zero bytes: a download
+/// signed with it reaches the signature check and fails there.
+const FORGED_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUldRZzkyRXo2TlVaOVFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzY1ODAwMDAwCWZpbGU6cGFja2FnZQpBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQT09Cg==";
+
+/// The mock app with its updater on a server whose latest.json, as the release's `updater` job writes it, announces
+/// version, with notes, and for each platform a test may run on a download that is not an AppImage, under
+/// FORGED_SIGNATURE.
+fn mock_app_announcing(
+    version: &str,
+) -> (tauri::App<tauri::test::MockRuntime>, tauri::WebviewWindow<tauri::test::MockRuntime>) {
+    let package = format!("{}/package", serve_files(vec![("/package", b"not an AppImage".to_vec())]));
+    let platform = serde_json::json!({ "url": package, "signature": FORGED_SIGNATURE });
+    let manifest = serde_json::json!({
+        "version": version,
+        "notes": "Runs resume faster.",
+        "pub_date": "2026-12-15T12:00:00Z",
+        "platforms": { "linux-x86_64": platform, "linux-aarch64": platform, "darwin-aarch64": platform },
+    });
+    let server = serve_files(vec![("/latest.json", manifest.to_string().into_bytes())]);
+    mock_app_of(context_with_endpoint(format!("{server}/latest.json")))
+}
+
+#[test]
+fn no_update_is_offered_for_a_release_not_above_the_build_s_version() {
+    // The test's build is a dev build, whose engine version is 0.0.0.
+    assert_eq!(octoflow_engine::VERSION, "0.0.0");
+    let (_app, window) = mock_app_announcing("0.0.0");
+    assert_eq!(invoke(&window, "check_update", serde_json::json!({})), Ok(serde_json::Value::Null));
+    let refused = serde_json::json!("no newer release is offered now");
+    assert_eq!(invoke(&window, "install_update", serde_json::json!({})), Err(refused));
+}
+
+#[test]
+fn a_newer_release_is_offered_with_its_version_and_notes() {
+    let (_app, window) = mock_app_announcing("9.9.9");
+    let offered = serde_json::json!({ "version": "9.9.9", "notes": "Runs resume faster." });
+    assert_eq!(invoke(&window, "check_update", serde_json::json!({})), Ok(offered));
+}
+
+#[test]
+fn a_download_whose_signature_does_not_match_is_not_installed() {
+    let (_app, window) = mock_app_announcing("9.9.9");
+    let refused = invoke(&window, "install_update", serde_json::json!({})).unwrap_err().to_string();
+    assert!(refused.starts_with("\"cannot install v9.9.9: "), "{refused}");
+    assert!(refused.to_lowercase().contains("signature"), "{refused}");
+}
+
+#[test]
+fn a_failed_check_says_why() {
+    // A port nothing listens on: the server's, closed again.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("a free port");
+    let (_app, window) = mock_app_of(context_with_endpoint(format!("http://{closed}/latest.json")));
+    let refused = invoke(&window, "check_update", serde_json::json!({})).unwrap_err().to_string();
+    assert!(refused.starts_with("\"cannot check for an update: "), "{refused}");
+}
+
+#[test]
+fn the_window_may_call_none_of_the_updater_plugin_s_own_commands() {
+    let (_app, window) = mock_app();
+    for command in ["plugin:updater|check", "plugin:updater|download_and_install", "plugin:process|restart"] {
+        let refused = invoke(&window, command, serde_json::json!({})).unwrap_err().to_string();
+        assert!(refused.contains("not allowed") || refused.contains("not found"), "{command}: {refused}");
+    }
 }
 
 #[test]
