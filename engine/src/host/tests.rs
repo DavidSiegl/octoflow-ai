@@ -3503,9 +3503,9 @@ fn labelled_issues_are_listed_oldest_first_with_their_blockers_and_closing_pull_
 #[test]
 fn an_issue_list_gh_fails_to_give_or_prints_wrong_is_an_error_naming_the_command() {
     let node = listed_node(1, "2026-12-01T00:00:00Z", &[(2, "OPEN")], &[]);
-    let with = |key: &str, value: Value| {
+    let with = |key: &str, field: Value| {
         let mut node = node.clone();
-        node.as_object_mut().unwrap().insert(key.into(), value);
+        node.as_object_mut().unwrap().insert(key.into(), field);
         Value::from(vec![node]).to_string()
     };
     for (printed, why) in [
