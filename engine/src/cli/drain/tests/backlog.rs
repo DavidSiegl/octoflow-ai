@@ -13,8 +13,9 @@ struct Fake {
     stops_at: Option<usize>,
     /// Each item started, in the order Backlog::start was asked.
     started: Rc<RefCell<Vec<usize>>>,
-    /// Each item whose end was recorded, in the order Backlog::ended was asked.
-    ended: Vec<usize>,
+    /// Each item whose end was recorded, in the order Backlog::ended was asked, with whether its Outcome was
+    /// Interrupted.
+    ended: Vec<(usize, bool)>,
     /// Each item's name.
     names: Vec<String>,
 }
@@ -44,9 +45,10 @@ impl Backlog for Fake {
         outcome: crate::cli::drain::Outcome,
         _: &Connected,
     ) -> Result<Option<i32>, Stop> {
-        self.ended.push(i);
+        let interrupted = matches!(outcome, crate::cli::drain::Outcome::Interrupted(_));
+        self.ended.push((i, interrupted));
         match outcome {
-            crate::cli::drain::Outcome::Interrupted(_) => Err(Stop::Interrupted(None)),
+            _ if interrupted => Err(Stop::Interrupted(None)),
             _ if self.stops_at == Some(i) => Ok(Some(EXIT_ERROR)),
             _ => Ok(None),
         }
@@ -95,7 +97,7 @@ fn a_backlog_driven_with_two_jobs_has_two_started_at_once_and_the_next_as_one_en
     // As the first plays, two have started and the third waits; once the first ended, the third took its slot.
     assert_eq!(seen, [2, 3, 3]);
     assert_eq!(*backlog.started.borrow(), [0, 1, 2]);
-    assert_eq!(backlog.ended, [0, 1, 2]);
+    assert_eq!(backlog.ended, [(0, false), (1, false), (2, false)]);
 }
 
 #[test]
@@ -107,7 +109,7 @@ fn a_backlog_items_end_that_stops_the_drain_starts_nothing_more() {
     // The one running when the first stopped the drain is waited for and recorded; neither of the others starts.
     assert_eq!(seen, [2, 2]);
     assert_eq!(*backlog.started.borrow(), [0, 1]);
-    assert_eq!(backlog.ended, [0, 1]);
+    assert_eq!(backlog.ended, [(0, false), (1, false)]);
 }
 
 #[test]
@@ -117,7 +119,7 @@ fn a_backlog_drained_one_at_a_time_starts_each_once_the_one_before_ended() {
     let (ended, seen) = drive(&cli, &mut backlog, &[], None);
     assert!(matches!(ended, Ok(None)));
     assert_eq!(seen, [1, 2, 3]);
-    assert_eq!(backlog.ended, [0, 1, 2]);
+    assert_eq!(backlog.ended, [(0, false), (1, false), (2, false)]);
 }
 
 #[test]
@@ -126,8 +128,9 @@ fn a_backlog_interrupted_starts_nothing_more_and_ends_interrupted() {
     let mut backlog = Fake::new(4, None);
     let (ended, seen) = drive(&cli, &mut backlog, &["--worktree", "-j", "2"], Some(0));
     assert!(matches!(ended, Err(Stop::Interrupted(None))), "not interrupted");
-    // The Ctrl-C comes as the first plays: the second, already running, is waited for and recorded interrupted.
+    // The Ctrl-C comes as the first plays: the second, already running, is waited for, and each run's end reaches the
+    // backlog read as interrupted.
     assert_eq!(seen, [2, 2]);
     assert_eq!(*backlog.started.borrow(), [0, 1]);
-    assert_eq!(backlog.ended, [0, 1]);
+    assert_eq!(backlog.ended, [(0, true), (1, true)]);
 }

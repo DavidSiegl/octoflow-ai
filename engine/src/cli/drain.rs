@@ -453,7 +453,7 @@ impl Backlog for SpecBacklog {
     ///   no state;
     /// - saved no state, the Run: line removed, as a later drain would stop at it (unfinished_run), and made
     ///   SPEC_FOR_HUMAN (for_human) with its child's exit status, or why it could not be run;
-    /// - otherwise unfinished, made SPEC_FOR_HUMAN with why and what the human can do (Unfinished::sentence).
+    /// - otherwise unfinished, made SPEC_FOR_HUMAN with why and what the human can do (unfinished_sentence).
     ///
     /// A header write to a gone spec is logged instead (Queued::update).
     fn ended(&mut self, i: usize, run_id: &str, outcome: Outcome, world: &Connected) -> Result<Option<i32>, Stop> {
@@ -469,7 +469,7 @@ impl Backlog for SpecBacklog {
                 Ok((finished.code != 0).then_some(finished.code))
             }
             Outcome::Elsewhere(unfinished) => {
-                world.say_err(&unfinished.sentence(spec, run_id));
+                world.say_err(&unfinished_sentence(spec, run_id, &unfinished));
                 world.say_err(&format!("{} stays {SPEC_READY}; run drain again once that run has ended", spec.slug));
                 Ok(Some(EXIT_ERROR))
             }
@@ -484,7 +484,7 @@ impl Backlog for SpecBacklog {
                 for_human(world, spec, &why).map_err(stopped)
             }
             Outcome::Unfinished(unfinished, backend) => {
-                for_human(world, spec, &unfinished.sentence(spec, run_id)).map_err(stopped_saved(backend))
+                for_human(world, spec, &unfinished_sentence(spec, run_id, &unfinished)).map_err(stopped_saved(backend))
             }
         }
     }
@@ -492,6 +492,23 @@ impl Backlog for SpecBacklog {
     fn name(&self, i: usize) -> &str {
         &self.queue[i].slug
     }
+}
+
+/// The sentence that tells the human why the spec's or ticket's run run_id, on its Run: line, is not finished, and
+/// what they can do about it: SpecBacklog's wording of unfinished.
+fn unfinished_sentence(spec: &Queued, run_id: &str, unfinished: &Unfinished) -> String {
+    let why = &unfinished.why;
+    let start_over = format!("remove the {RUN_KEY}: line from {} to start the {} over", spec.file.path, spec.noun());
+    let remedy = match &unfinished.remedy {
+        Remedy::StartOver => start_over,
+        Remedy::Resume(command) => format!("resume it with `{command}`, or {start_over}"),
+        Remedy::Wait => format!("wait for it to finish, or {start_over}"),
+        Remedy::ByHand(pr) => {
+            let pr = pr.as_deref().map(|p| format!(" (its pull request: {p})")).unwrap_or_default();
+            format!("drain with that release, or set its {STATUS_KEY}: and {PR_KEY}: lines by hand{pr}")
+        }
+    };
+    format!("{} {}: run {run_id}, on its {RUN_KEY}: line, {why}; {remedy}", spec.noun(), spec.slug)
 }
 
 /// Whether state names, as its owner, process pid on world's machine.
@@ -757,7 +774,7 @@ fn settled_header(
         }
         (Some(SPEC_READY), Some(run)) if reads_run => {
             let ended = run_end(&run, saved_run(runs, &run), prs.world, prs.cwd, target);
-            let finished = ended.map_err(|u| OrchestratorError(u.sentence(spec, &run)))?;
+            let finished = ended.map_err(|u| OrchestratorError(unfinished_sentence(spec, &run, &u)))?;
             merge(&mut entries, finished_header(spec, &finished));
             let state = saved_run(runs, &run).and_then(|r| r.state().ok());
             if let Some(state) = state.filter(|s| cleared_conflict(s).is_some()) {
@@ -918,7 +935,7 @@ struct Unfinished {
 }
 
 /// What the human can do about an unfinished run (Unfinished), as a backlog words it for its item (for a spec,
-/// Unfinished::sentence).
+/// unfinished_sentence).
 enum Remedy {
     /// Start the item over, as a new run.
     StartOver,
@@ -929,25 +946,6 @@ enum Remedy {
     /// Record the run's end by hand, since starting over would do a finished run's work twice, or drain with the
     /// release that can read it; with its pull request's URL, None for none.
     ByHand(Option<String>),
-}
-
-impl Unfinished {
-    /// The sentence that tells the human, naming the spec and its run run_id, on its Run: line.
-    fn sentence(&self, spec: &Queued, run_id: &str) -> String {
-        let why = &self.why;
-        let start_over =
-            format!("remove the {RUN_KEY}: line from {} to start the {} over", spec.file.path, spec.noun());
-        let remedy = match &self.remedy {
-            Remedy::StartOver => start_over,
-            Remedy::Resume(command) => format!("resume it with `{command}`, or {start_over}"),
-            Remedy::Wait => format!("wait for it to finish, or {start_over}"),
-            Remedy::ByHand(pr) => {
-                let pr = pr.as_deref().map(|p| format!(" (its pull request: {p})")).unwrap_or_default();
-                format!("drain with that release, or set its {STATUS_KEY}: and {PR_KEY}: lines by hand{pr}")
-            }
-        };
-        format!("{} {}: run {run_id}, on its {RUN_KEY}: line, {why}; {remedy}", spec.noun(), spec.slug)
-    }
 }
 
 /// Why the run run_id is not finished, for run_end. run is the run as Host::run_states gives it, None when there is no
