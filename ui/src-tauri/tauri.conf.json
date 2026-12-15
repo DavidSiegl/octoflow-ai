@@ -27,7 +27,8 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY1MTlENUU4MzM2MUY3MjAKUldRZzkyRXo2TlVaOVVFN2I3TGxDS1VEems4TmhUUVR4Qm1RdFhUQkpoNzJGdTZsVXJHanR2WUQK",
-      "endpoints": ["https://github.com/DavidSiegl/octoflow-ai/releases/latest/download/latest.json"]
+      "endpoints": ["https://github.com/DavidSiegl/octoflow-ai/releases/latest/download/latest.json"],
+      "requireSignedVersion": true
     }
   },
   "bundle": {

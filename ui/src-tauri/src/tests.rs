@@ -1237,14 +1237,29 @@ fn context_with_endpoint(endpoint: String) -> tauri::Context<tauri::test::MockRu
 /// signed with it reaches the signature check and fails there.
 const FORGED_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUldRZzkyRXo2TlVaOVFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzY1ODAwMDAwCWZpbGU6cGFja2FnZQpBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQT09Cg==";
 
+/// The public key, as tauri.conf.json's `plugins.updater.pubkey` holds one, of a minisign key pair made for these tests
+/// only, whose secret half signed the TEST_SIGNED_* signatures: an Ed25519 key from the seed
+/// sha256("octoflow-ui test updater key"), key ID the first 8 bytes of sha256("key id"), written as minisign writes a
+/// key, by a short Python script using the `cryptography` package.
+const TEST_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI5MzJFNjJFRUVFQjIyNTgKUldSWUl1dnVMdVl5S2NidGRTSzRzVXFvdm9Ddkg1eVR0ZXhqQU9sMlpteW1CTjlQSGZZVzBQRk4K";
+
+/// `.sig` files' text, as `tauri signer sign` writes one, by TEST_PUBKEY's key over the bytes `not an AppImage`
+/// (prehashed, minisign's `ED`), whose trusted comments, which their global signatures cover, read
+/// `timestamp:1765800000\tfile:package` (no version, as Tauri CLI 2.12.4 writes them) and
+/// `timestamp:1765800000\tfile:package\tversion:1.0.0`.
+const TEST_SIGNED_WITHOUT_VERSION: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWUl1dnVMdVl5S1VBRndqek1jSlV5Tk9xbkJhUkpJUjdjQnIzbk1IS0tGVDArbjJ5TVpTVkxZbTVZeW8vU0g3Vm9XN1gxS1loUHYxZndmQkhzM2NlbmVBclhRV21yMkFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzY1ODAwMDAwCWZpbGU6cGFja2FnZQoxYk1KUU1pZGp0eWpraVEzNVZrYmxuanpmTE9pUWVuU2trNjhQRUxmWWFKaTlOL1E5QktML1JCRytyenE2ZmcreVB3ekpSN0d1RElxaWxSYlkwcXdEdz09Cg==";
+const TEST_SIGNED_FOR_1_0_0: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWUl1dnVMdVl5S1VBRndqek1jSlV5Tk9xbkJhUkpJUjdjQnIzbk1IS0tGVDArbjJ5TVpTVkxZbTVZeW8vU0g3Vm9XN1gxS1loUHYxZndmQkhzM2NlbmVBclhRV21yMkFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzY1ODAwMDAwCWZpbGU6cGFja2FnZQl2ZXJzaW9uOjEuMC4wCjB6ajdhL0hudVNTeWFIbWRkUG1kODh4NDFPUlNWUTRkeUZVWG9QT3lna0FONWNLNkthekx3b2RPRXQ2bEh2L1laSWxTNTZWbXlmZXFnbG5LNHlITUNnPT0K";
+
 /// The mock app with its updater on a server whose latest.json, as the release's `updater` job writes it, announces
-/// version, with notes, and for each platform a test may run on a download that is not an AppImage, under
-/// FORGED_SIGNATURE.
+/// version, with notes, and for each platform a test may run on a download, the bytes `not an AppImage`, under
+/// signature; with pubkey, the updater checks signatures against it in place of tauri.conf.json's key.
 fn mock_app_announcing(
     version: &str,
+    signature: &str,
+    pubkey: Option<&str>,
 ) -> (tauri::App<tauri::test::MockRuntime>, tauri::WebviewWindow<tauri::test::MockRuntime>) {
     let package = format!("{}/package", serve_files(vec![("/package", b"not an AppImage".to_vec())]));
-    let platform = serde_json::json!({ "url": package, "signature": FORGED_SIGNATURE });
+    let platform = serde_json::json!({ "url": package, "signature": signature });
     let manifest = serde_json::json!({
         "version": version,
         "notes": "Runs resume faster.",
@@ -1252,14 +1267,20 @@ fn mock_app_announcing(
         "platforms": { "linux-x86_64": platform, "linux-aarch64": platform, "darwin-aarch64": platform },
     });
     let server = serve_files(vec![("/latest.json", manifest.to_string().into_bytes())]);
-    mock_app_of(context_with_endpoint(format!("{server}/latest.json")))
+    let mut context = context_with_endpoint(format!("{server}/latest.json"));
+    if let Some(pubkey) = pubkey {
+        let updater =
+            context.config_mut().plugins.0.get_mut("updater").expect("tauri.conf.json configures the updater");
+        updater["pubkey"] = serde_json::json!(pubkey);
+    }
+    mock_app_of(context)
 }
 
 #[test]
 fn no_update_is_offered_for_a_release_not_above_the_build_s_version() {
     // The test's build is a dev build, whose engine version is 0.0.0.
     assert_eq!(octoflow_engine::VERSION, "0.0.0");
-    let (_app, window) = mock_app_announcing("0.0.0");
+    let (_app, window) = mock_app_announcing("0.0.0", FORGED_SIGNATURE, None);
     assert_eq!(invoke(&window, "check_update", serde_json::json!({})), Ok(serde_json::Value::Null));
     let refused = serde_json::json!("no newer release is offered now");
     assert_eq!(invoke(&window, "install_update", serde_json::json!({})), Err(refused));
@@ -1267,17 +1288,40 @@ fn no_update_is_offered_for_a_release_not_above_the_build_s_version() {
 
 #[test]
 fn a_newer_release_is_offered_with_its_version_and_notes() {
-    let (_app, window) = mock_app_announcing("9.9.9");
+    let (_app, window) = mock_app_announcing("9.9.9", FORGED_SIGNATURE, None);
     let offered = serde_json::json!({ "version": "9.9.9", "notes": "Runs resume faster." });
     assert_eq!(invoke(&window, "check_update", serde_json::json!({})), Ok(offered));
 }
 
 #[test]
 fn a_download_whose_signature_does_not_match_is_not_installed() {
-    let (_app, window) = mock_app_announcing("9.9.9");
+    let (_app, window) = mock_app_announcing("9.9.9", FORGED_SIGNATURE, None);
     let refused = invoke(&window, "install_update", serde_json::json!({})).unwrap_err().to_string();
     assert!(refused.starts_with("\"cannot install v9.9.9: "), "{refused}");
     assert!(refused.to_lowercase().contains("signature"), "{refused}");
+}
+
+#[test]
+fn the_app_requires_a_release_s_signature_to_name_its_version() {
+    let (app, _window) = mock_app();
+    assert_eq!(app.config().plugins.0["updater"]["requireSignedVersion"], serde_json::json!(true));
+}
+
+#[test]
+fn a_download_whose_signature_names_no_version_is_not_installed() {
+    let (_app, window) = mock_app_announcing("9.9.9", TEST_SIGNED_WITHOUT_VERSION, Some(TEST_PUBKEY));
+    let refused = invoke(&window, "install_update", serde_json::json!({})).unwrap_err().to_string();
+    assert!(refused.starts_with("\"cannot install v9.9.9: "), "{refused}");
+    assert!(refused.contains("does not specify the version it was signed for"), "{refused}");
+}
+
+#[test]
+fn a_download_signed_for_another_version_than_announced_is_not_installed() {
+    // latest.json rewritten to announce 9.9.9 with an older release's genuinely signed download: a rollback.
+    let (_app, window) = mock_app_announcing("9.9.9", TEST_SIGNED_FOR_1_0_0, Some(TEST_PUBKEY));
+    let refused = invoke(&window, "install_update", serde_json::json!({})).unwrap_err().to_string();
+    assert!(refused.starts_with("\"cannot install v9.9.9: "), "{refused}");
+    assert!(refused.contains("signed for version 1.0.0 but the update endpoint announced version 9.9.9"), "{refused}");
 }
 
 #[test]
