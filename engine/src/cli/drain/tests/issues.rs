@@ -321,3 +321,67 @@ fn a_listing_that_fails_mid_drain_goes_on_with_the_last() {
     assert_eq!(d.run_issues(), [1, 2]);
     assert!(r.err.contains("timed out; going on with the last list"), "{}", r.err);
 }
+
+/// Review 525 F1: a done run of an issue that this release cannot read is not started over, though close never closed
+/// it; one whose state, as far as it reads, records that close closed it is.
+#[test]
+fn an_issue_whose_run_cannot_be_read_is_skipped_unless_that_run_was_closed() {
+    let d = Drain::new();
+    for (n, run_id, closed) in [(1, "20261201-000000-111111", false), (2, "20261201-000000-222222", true)] {
+        let mut saved = serde_json::from_str::<Value>(&RunState::new(run_id, "t", "/proj").to_text()).unwrap();
+        let fields = saved.as_object_mut().unwrap();
+        // Saved by a release whose state this one cannot read.
+        fields.remove("format");
+        fields.insert("phase".into(), Value::from(DONE));
+        fields.insert("issue".into(), serde_json::json!({"number": n, "url": page(n), "default_branch": "main"}));
+        if closed {
+            fields.insert("closed".into(), Value::from("workspace closed"));
+        }
+        d.cli.save(&saved, HEARTBEAT_SECONDS + STALE_SECONDS);
+    }
+    d.issues(vec![listed(1, 0, &[], &[]), listed(2, 1, &[], &[])]);
+    let r = d.drain_issues(vec![approved(PR_A, &[])], &[]);
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert_eq!(d.run_issues(), [2]);
+    assert!(r.out.contains("#1: skipped: its run 20261201-000000-111111 is unreadable, not closed\n"), "{}", r.out);
+}
+
+/// Review 525 F2: an issue a run would refuse, no writer having written any of it, is skipped and named, rather than
+/// started as a run that saves no state and so stops every later drain at it.
+#[test]
+fn an_issue_no_writer_wrote_is_skipped_and_named_without_a_run() {
+    let d = Drain::new();
+    d.issues(vec![listed(1, 0, &[], &[]), listed(2, 1, &[], &[])]);
+    {
+        let mut host = d.cli.f.host.state();
+        let Some(Ok(issue)) = host.issues.get_mut(&1) else { panic!("issue 1 is answered") };
+        issue.body.by_writer = false;
+    }
+    for _ in 0..2 {
+        let r = d.drain_issues(vec![], &["--dry-run"]);
+        assert_eq!((r.status, r.out.as_str()), (0, "would run, in order: #2\n"), "{}", r.err);
+    }
+    let r = d.drain_issues(vec![approved(PR_A, &[])], &[]);
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert_eq!(d.run_issues(), [2]);
+    let why = format!("#1: skipped: issue #1 ({}) has no text by anyone with write access", page(1));
+    assert!(r.out.contains(&why), "{}", r.out);
+    assert!(r.out.ends_with("no issue labelled \"ready\" is left to start\n"), "{}", r.out);
+}
+
+/// Review 525 F3: what drain skipped, and why, is printed once it can start nothing.
+#[test]
+fn the_issues_drain_skipped_are_named_with_why_at_its_end() {
+    let d = Drain::new();
+    d.issue_run(1, "20261201-000000-111111", 10_000, &[("phase", Value::from(DONE)), ("pr_url", Value::from(PR_B))]);
+    d.pull_request(PR_A, "OPEN", &[]);
+    d.issues(vec![listed(1, 0, &[], &[]), listed(2, 1, &[], &[PR_A]), listed(3, 2, &[(9, true)], &[])]);
+    let r = d.drain_issues(vec![], &[]);
+    assert_eq!(r.status, EXIT_WAITING, "{}", r.err);
+    let expected = format!(
+        "#1: skipped: its run 20261201-000000-111111 is finished, not closed\n#2: skipped: pull request {PR_A} closes \
+         it\n#3 waits on:\n    {}: open\n",
+        page(9)
+    );
+    assert!(r.out.ends_with(&expected), "{}", r.out);
+}

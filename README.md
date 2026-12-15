@@ -579,7 +579,8 @@ no header: what it knows comes from GitHub and from the project's runs, each of 
 - An issue GitHub marks as blocked by an open issue waits. Once nothing else can start, drain prints `#N waits on:`
   with each open blocker and exits `5`.
 - An issue with a run that is not closed, or with an open pull request that closes it, is skipped. Close or forget
-  the run to have drain take the issue again.
+  the run to have drain take the issue again. So is an issue `run --issue` would refuse, such as one no one with write
+  access has written in yet. Drain names each issue it skipped, and why, when it ends.
 - A run that fails or does not approve stops the drain, as for a spec. While an issue has a failed run, each later
   drain stops at it before starting anything, until you resume, close or forget that run.
 - `--issues` drains issues only. Given with a DIR, it is a usage error. `--dry-run` and `--jobs` work as for specs.

@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use super::{drain_ready, unfinished_run, Backlog, Finished, Outcome, Remedy, Unfinished};
 use crate::cli::args::{DrainArgs, RunArgs};
+use crate::cli::start::issue_task;
 use crate::cli::{prune, stop, Connected, Stop};
 use crate::constants::{EXIT_ERROR, EXIT_WAITING};
 use crate::error::OrchestratorError;
@@ -20,9 +21,10 @@ use crate::state::SavedRun;
 
 /// Run the open issues labelled label, in world on the project at cwd, as drain_command says, and return drain's exit
 /// status: 0 once no labelled issue is left to start, EXIT_WAITING when those left wait on open blockers, each printed
-/// with them (IssueBacklog::end); or the status of the run that stopped the drain. An issue with a run that is not
-/// closed, or with an open pull request that closes it, is skipped. With args.dry_run, print the issues it would run,
-/// in order, start nothing and return 0.
+/// with them, and each skipped printed with why (IssueBacklog::end); or the status of the run that stopped the drain. An
+/// issue with a run that is not closed, with an open pull request that closes it, or that a run would refuse
+/// (IssueBacklog::refusal) is skipped. With args.dry_run, print the issues it would run, in order, start nothing and
+/// return 0.
 ///
 /// Errors (Stop::Failed), before any run starts: the issues or the runs cannot be listed (IssueBacklog::read); a
 /// labelled issue has a failed run, which the human is to resume, close or forget (failed_run). Then drain_ready's.
@@ -53,6 +55,9 @@ struct IssueBacklog {
     /// By URL, whether each pull request that closes an issue is open, as gh said since the last listing; one not here
     /// has not been asked about since.
     open_prs: HashMap<String, bool>,
+    /// By issue number, why a run of it would refuse it (refusal), None for one it would take, as read since the last
+    /// listing; one not here has not been read since.
+    refusals: HashMap<u64, Option<String>>,
 }
 
 /// One issue of an IssueBacklog.
@@ -71,9 +76,9 @@ struct Item {
 enum Standing {
     /// It can.
     Startable,
-    /// It never starts in this drain: it is no longer listed or this drain started it, a run of it is not closed, or
-    /// an open pull request closes it.
-    Skipped,
+    /// It never starts in this drain: with why, for the human, a run of it is not closed, an open pull request closes
+    /// it, or a run would refuse it (refusal); None when it is no longer listed or this drain started it.
+    Skipped(Option<String>),
     /// It waits on these blockers, each open: their pages.
     Waits(Vec<String>),
 }
@@ -88,6 +93,7 @@ impl IssueBacklog {
             items: vec![],
             runs: vec![],
             open_prs: HashMap::new(),
+            refusals: HashMap::new(),
         };
         let listed = world.with.host.labelled_issues(cwd, label).map_err(|e| issues.unlisted(e.into()))?;
         issues.take(listed);
@@ -116,6 +122,7 @@ impl IssueBacklog {
             }
         }
         self.open_prs.clear();
+        self.refusals.clear();
     }
 
     /// List the issues and the runs again, on world's host. A listing that fails is logged on world's human, and the
@@ -144,30 +151,51 @@ impl IssueBacklog {
         self.runs.iter().filter(move |run| run.shown().issue.as_ref().is_some_and(|issue| issue.number == number))
     }
 
-    /// Whether item i can start now: as Standing says, a pull request that closes it counting as open when gh cannot
-    /// say, which is logged on world's human.
+    /// Whether item i can start now, as Standing says: a run of it counts as not closed unless its state, as far as it
+    /// reads, records that close closed it, so that an unreadable done run is never started over; a pull request that
+    /// closes it counts as open when gh cannot say, which is logged on world's human. An issue whose blockers are all
+    /// closed is read as its run would read it (refusal) before it counts as startable.
     fn standing(&mut self, i: usize, world: &Connected) -> Standing {
         let item = &self.items[i];
-        let closed = |c: &Condition| matches!(c, Condition::Closed(_) | Condition::Unreadable { health: None, .. });
-        if !item.listed
-            || item.started
-            || self.runs_of(item.issue.number).any(|r| !closed(&r.condition(world.with.machine)))
-        {
-            return Standing::Skipped;
+        if !item.listed || item.started {
+            return Standing::Skipped(None);
         }
-        let prs = item.issue.closing_prs.clone();
-        for url in prs {
+        let number = item.issue.number;
+        if let Some(run) = self.runs_of(number).find(|r| r.shown().closed_line().is_none()) {
+            let condition = run.condition(world.with.machine).name();
+            return Standing::Skipped(Some(format!("its run {} is {condition}, not closed", run.shown().run_id)));
+        }
+        for url in item.issue.closing_prs.clone() {
             if self.pr_open(&url, world) {
-                return Standing::Skipped;
+                return Standing::Skipped(Some(format!("pull request {url} closes it")));
             }
         }
         let blockers: Vec<String> =
             self.items[i].issue.blocked_by.iter().filter(|b| b.open).map(|b| b.url.clone()).collect();
-        if blockers.is_empty() {
-            Standing::Startable
-        } else {
-            Standing::Waits(blockers)
+        if !blockers.is_empty() {
+            return Standing::Waits(blockers);
         }
+        match self.refusal(number, world) {
+            Some(why) => Standing::Skipped(Some(why)),
+            None => Standing::Startable,
+        }
+    }
+
+    /// Why a run of issue number would refuse it, as its start reads it (Host::issue, start::issue_task): it is
+    /// closed, no one with write access wrote any of it, or gh cannot read it; None when a run would take it. Read once
+    /// a listing. A run refused so saves no state, so drain skips such an issue rather than starting a run that fails
+    /// and leaves nothing for a later drain to stop at.
+    fn refusal(&mut self, number: u64, world: &Connected) -> Option<String> {
+        if let Some(refusal) = self.refusals.get(&number) {
+            return refusal.clone();
+        }
+        let read = world.with.host.issue(&self.cwd, number);
+        let refusal = match read.map_err(OrchestratorError::from).and_then(|issue| issue_task(&issue)) {
+            Ok(_) => None,
+            Err(e) => Some(e.0),
+        };
+        self.refusals.insert(number, refusal.clone());
+        refusal
     }
 
     /// Whether the pull request at url is open, asking gh unless it was asked since the last listing; true when gh
@@ -225,16 +253,21 @@ impl IssueBacklog {
     }
 
     /// Print what is left once drain can start nothing, as the last listing says, and return its exit status: 0 when no
-    /// labelled issue waits; else EXIT_WAITING, each that waits printed with the open blockers it waits on.
+    /// labelled issue waits; else EXIT_WAITING. Each issue skipped for a reason the human can act on is printed with it,
+    /// and each that waits with the open blockers it waits on, oldest first.
     fn end(&mut self, world: &Connected) -> i32 {
         let mut exit_status = 0;
         for i in self.order() {
-            if let Standing::Waits(blockers) = self.standing(i, world) {
-                world.say(&format!("{} waits on:", self.items[i].name));
-                for blocker in blockers {
-                    world.say(&format!("    {blocker}: open"));
+            match self.standing(i, world) {
+                Standing::Skipped(Some(why)) => world.say(&format!("{}: skipped: {why}", self.items[i].name)),
+                Standing::Waits(blockers) => {
+                    world.say(&format!("{} waits on:", self.items[i].name));
+                    for blocker in blockers {
+                        world.say(&format!("    {blocker}: open"));
+                    }
+                    exit_status = EXIT_WAITING;
                 }
-                exit_status = EXIT_WAITING;
+                Standing::Skipped(None) | Standing::Startable => {}
             }
         }
         if exit_status == 0 {

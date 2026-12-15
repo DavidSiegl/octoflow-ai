@@ -785,13 +785,15 @@ is logged and the last one kept.
 Each issue runs as `run --issue N --issue-as-spec` (a hidden flag): the run reads the issue as `run --issue` does
 ([A run from a GitHub issue](#a-run-from-a-github-issue)) and seeds that text as the contract step's file, as `--spec`
 seeds a spec, so there is no interview. Oldest first, an issue starts once it is open and labelled, this drain has not
-started it, no run of it is open (any run of it that is not closed, whatever its state), no open pull request closes
-it, and each issue blocking it is closed. GitHub's `closedByPullRequestsReferences` lists merged pull requests too,
+started it, no run of it is open (any run of it whose state, as far as it reads, does not record that `close` closed
+it, so an unreadable done run is not started over), no open pull request closes it, each issue blocking it is closed,
+and a run would take it: drain reads it as the run would, once per listing, and skips one the run would refuse, such
+as one with no writer's text, since such a run saves no state and would fail every later drain at the same issue. GitHub's `closedByPullRequestsReferences` lists merged pull requests too,
 without their state, so drain asks `gh` about each, once per listing; one `gh` cannot answer for counts as open. A
 labelled issue with a failed run stops a drain before it starts anything, naming the run and how to resume, close or
 forget it, as a spec's `Run:` line naming an unfinished run does: a second run of the issue would race or repeat the
-first. Once nothing more can start, drain prints each issue left waiting with its open blockers and exits `5`, or `0`
-when none waits.
+first. Once nothing more can start, drain prints each issue it skipped with why, and each left waiting with its open
+blockers, and exits `5`, or `0` when none waits.
 
 ## When the orchestrator needs you
 
