@@ -65,6 +65,12 @@ fn notes_with_quotes_backslashes_and_lines_stay_one_json_string() {
 }
 
 #[test]
+fn notes_with_control_characters_and_non_ascii_text_stay_one_json_string() {
+    let notes = "Tabs\there, a bell \u{7}, a carriage return\r, an escape \u{1b}[0m, and Grüße 🚀";
+    assert_eq!(manifest("v1.2.3", notes)["notes"], notes);
+}
+
+#[test]
 fn a_tag_that_is_not_a_release_or_no_repository_is_a_usage_error() {
     for (repo, tag) in [(Some("o/r"), "1.2.3"), (Some("o/r"), "nightly"), (None, "v1.2.3")] {
         let output = run(repo, tag, "");
