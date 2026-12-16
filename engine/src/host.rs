@@ -1058,6 +1058,29 @@ pub trait Host {
         }))
     }
 
+    /// origin's default branch, the one its HEAD names, as origin answers now. Errors: origin cannot be asked, or its
+    /// HEAD names no branch, as for an empty origin.
+    fn origin_default_branch(&self, cwd: &str) -> Result<String, OrchestratorError> {
+        let out = origin_read(self, cwd, &["ls-remote", "--symref", REMOTE, "HEAD"])?;
+        // A symref's line is `ref: refs/heads/<branch>\tHEAD`; the line after it is the commit's.
+        let named = out.lines().find_map(|line| line.strip_prefix("ref: ")?.strip_suffix("\tHEAD"));
+        match named.and_then(|r| r.strip_prefix("refs/heads/")) {
+            Some(branch) if !branch.is_empty() => Ok(branch.to_string()),
+            _ => Err(OrchestratorError(format!("{REMOTE}'s HEAD names no branch"))),
+        }
+    }
+
+    /// The name of origin's branch that the local branch's upstream is set to; None when the branch has no upstream,
+    /// or one on another remote, or there is no such local branch. Read from this clone's config, origin unasked: the
+    /// branch named may be gone from origin.
+    fn origin_upstream(&self, cwd: &str, branch: &str) -> Result<Option<String>, OrchestratorError> {
+        let format = "--format=%(upstream:remotename) %(upstream:remoteref)";
+        let out = self.git(cwd, &["for-each-ref", format, &format!("refs/heads/{branch}")])?;
+        Ok(out.trim_end().split_once(' ').and_then(|(remote, git_ref)| {
+            (remote == REMOTE).then(|| git_ref.strip_prefix("refs/heads/")).flatten().map(String::from)
+        }))
+    }
+
     /// Delete origin's branch while it is at commit; the lease fails the push if anyone pushed since.
     fn delete_remote_branch_at(&self, cwd: &str, branch: &str, commit: &str) -> Result<(), OrchestratorError> {
         let git_ref = format!("refs/heads/{branch}");

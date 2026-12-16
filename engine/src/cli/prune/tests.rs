@@ -206,7 +206,7 @@ fn merged_at_the_pull_requests_head() {
     let r = p.pruned(&run_id);
     assert_eq!((r.local.as_str(), r.remote.as_str(), r.cleanup.as_deref()), ("deleted", "deleted", Some("deleted")));
     let host = p.host();
-    assert!(host.branches.is_empty() && host.remote.is_empty() && host.tracking.is_empty());
+    assert!(host.branches.is_empty() && host.remote.keys().eq(["main"]) && host.tracking.is_empty());
     assert_eq!(host.mtime_kept, [state_path(&run_id)]);
     let lease = format!("--force-with-lease=refs/heads/orchestrator/task-aaaaaa:{PR_HEAD}");
     let push = strings(&["push", "--quiet", &lease, "origin", "--delete", "refs/heads/orchestrator/task-aaaaaa"]);
@@ -240,7 +240,7 @@ fn local_ahead_of_the_pull_requests_head_is_kept() {
         let host = p.host();
         assert_eq!(host.branches.get("orchestrator/task-aaaaaa").map(String::as_str), Some(LATER));
         assert_eq!(host.branches.len(), 1);
-        assert!(host.remote.is_empty());
+        assert!(host.remote.keys().eq(["main"]));
         let count = format!("{PR_HEAD}..refs/heads/orchestrator/task-aaaaaa");
         assert!(host.git_calls.contains(&strings(&["rev-list", "--count", &count])));
     }
@@ -564,7 +564,7 @@ fn closed_15_days_ago_is_deleted() {
     let run_id = p.add(run("aaaaaa", closed(15.0)));
     let r = p.pruned(&run_id);
     assert_eq!((r.local.as_str(), r.remote.as_str(), r.cleanup.as_deref()), ("deleted", "deleted", Some("deleted")));
-    assert!(p.host().branches.is_empty() && p.host().remote.is_empty());
+    assert!(p.host().branches.is_empty() && p.host().remote.keys().eq(["main"]));
 }
 
 #[test]

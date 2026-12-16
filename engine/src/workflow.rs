@@ -808,19 +808,29 @@ impl<'a> Workflow<'a> {
                 "{cwd} is on a detached HEAD; check out the branch the pull request targets"
             )));
         }
-        self.take_base_branch(branch.clone())?;
+        let fell_back = self.take_base_branch(branch.clone())?;
         self.require_clean()?;
+        let base_branch = self.base_branch()?;
+        if fell_back {
+            // The branch left stays, as the human's: only the checkout moves, to the base from origin.
+            if self.host.branch_commit(&cwd, &base_branch)?.is_none() {
+                let upstream = self.reaching_origin(|| self.host.fetch(&cwd, &base_branch))?;
+                self.host.git(&cwd, &["branch", "--quiet", "--track", &base_branch, &upstream])?;
+            }
+            self.host.git(&cwd, &["switch", "--quiet", &base_branch])?;
+        }
         // So the Spec Collector reads current code. A resume already on the run's own branch leaves it to
         // switch_to_branch.
-        let base_branch = self.base_branch()?;
-        if branch == base_branch {
+        if branch == base_branch || fell_back {
             self.reaching_origin(|| self.host.fast_forward(&cwd, &base_branch))?;
         }
         Ok(())
     }
 
     /// Record branch, the one checked out in the project, as the run's base branch, unless the run has one: a run
-    /// resumed after it switched to its own branch still targets the first one.
+    /// resumed after it switched to its own branch still targets the first one. When origin has deleted branch, the
+    /// base recorded is origin's default branch instead (base_on_origin), and the result is true: the run is to start
+    /// from that branch, not the checkout's. False otherwise, a recorded base kept included.
     ///
     /// Errors, before recording: branch is the branch of another run of the project that is not closed, or of a
     /// closed one whose branch origin does not have (asked of origin: a merged pull request's branch is often
@@ -833,11 +843,11 @@ impl<'a> Workflow<'a> {
     /// out (cli::prune::sweep_branches). The error says to check out that run's base, after the run ends when it is
     /// running; for a run not closed, also to close it once done: by the command RunSettings::commands words, or from
     /// the desktop app for one of its runs. Errors also when origin cannot be asked, naming the closed run whose branch
-    /// it was asked about.
-    fn take_base_branch(&mut self, branch: String) -> Result<(), OrchestratorError> {
+    /// it was asked about. Errors, after those checks, as base_on_origin's.
+    fn take_base_branch(&mut self, branch: String) -> Result<bool, OrchestratorError> {
         let s = &self.state;
         if s.base_branch.as_deref().is_some_and(|b| !b.is_empty()) {
-            return Ok(());
+            return Ok(false);
         }
         for run in self.other_runs()? {
             let other = run.shown();
@@ -877,8 +887,44 @@ impl<'a> Workflow<'a> {
             };
             return Err(OrchestratorError(format!("{} is on {branch}, the branch of run {id}, {advice}", s.cwd)));
         }
-        self.state.base_branch = Some(branch);
-        Ok(())
+        let base = self.base_on_origin(&branch)?;
+        let fell_back = base != branch;
+        self.state.base_branch = Some(base);
+        Ok(fell_back)
+    }
+
+    /// The base a run takes for branch, the branch checked out, as origin has it now: branch itself when origin has
+    /// it; else, when branch's upstream is origin's branch of its name, so it was pushed and origin deleted it (its pull
+    /// request merged, most often), origin's default branch, logged as the run's base.
+    ///
+    /// Errors: origin cannot be asked whether it has branch; branch is not on origin and was never pushed (its local
+    /// commits may be what the human means to build on, so no other base is taken for it); or origin's default branch
+    /// cannot be found. Each names branch and says what to do.
+    fn base_on_origin(&self, branch: &str) -> Result<String, OrchestratorError> {
+        let cwd = &self.state.cwd;
+        let on_origin = self
+            .reaching_origin(|| self.host.remote_branch_commit(cwd, branch))
+            .map_err(|e| OrchestratorError(format!("could not ask {REMOTE} whether it has {branch}: {e}")))?;
+        if on_origin.is_some() {
+            return Ok(branch.to_string());
+        }
+        let target = "check out the branch the pull request should target";
+        if self.host.origin_upstream(cwd, branch)?.as_deref() != Some(branch) {
+            return Err(OrchestratorError(format!(
+                "{branch} is not on {REMOTE}, so it cannot be the pull request's base; push it, or {target}"
+            )));
+        }
+        let default = self.reaching_origin(|| self.host.origin_default_branch(cwd)).map_err(|e| {
+            OrchestratorError(format!(
+                "{branch} is gone from {REMOTE}, and {REMOTE}'s default branch could not be found to base the run \
+                 on instead: {e}; {target}"
+            ))
+        })?;
+        self.human.log(&format!(
+            "{branch} is gone from {REMOTE} (its pull request merged?); the run is based on {default}, {REMOTE}'s \
+             default branch"
+        ));
+        Ok(default)
     }
 
     /// Whether publish is still to push the run's branch: the run ends in a pull request, has not opened it, and has

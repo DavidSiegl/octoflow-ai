@@ -125,7 +125,7 @@ fn prune_s_git_steps() {
     }
     assert!(host.delete_remote_branch_at("/proj", "orchestrator/x", "c0").unwrap_err().0.contains("stale info"));
     host.delete_remote_branch_at("/proj", "orchestrator/x", "c1").unwrap();
-    assert!(host.state().tracking.is_empty() && host.state().remote.is_empty());
+    assert!(host.state().tracking.is_empty() && host.state().remote.keys().eq(["main"]));
     host.state().tracking.insert("orchestrator/y".into());
     host.delete_tracking_ref("/proj", "orchestrator/y").unwrap();
     assert!(host.state().tracking.is_empty());

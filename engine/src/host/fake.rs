@@ -218,8 +218,15 @@ pub(crate) struct FakeState {
     pub merges_since: String,
     /// (parent, message) of each snapshot, whose commit is snap<n>.
     pub snapshots: Vec<(String, String)>,
-    /// origin's branches, by name, with their commit: those `push --set-upstream` created, which `ls-remote` reads.
+    /// origin's branches, by name, with their commit: the branch FakeHost::new checks out, at its HEAD, as a base
+    /// branch pushed and current; and those `push --set-upstream` created. `ls-remote` reads them.
     pub remote: IndexMap<String, String>,
+    /// The branch origin's HEAD names, its default branch, which `ls-remote --symref origin HEAD` reads; None: it
+    /// names none.
+    pub origin_head: Option<String>,
+    /// Each local branch's upstream, as `<remote> <remote ref>` (`origin refs/heads/main`), which `for-each-ref`
+    /// reads; a branch not here has none.
+    pub upstream_config: HashMap<String, String>,
     /// The stderr of a failing `ls-remote` of origin, which reads remote; None reads it.
     pub list_remote_error: Option<String>,
     /// How many more `ls-remote`s fail with list_remote_error, the ones after them succeeding; None: every one.
@@ -394,7 +401,12 @@ impl FakeHost {
                 merges: vec![],
                 merges_since: String::new(),
                 snapshots: vec![],
-                remote: IndexMap::new(),
+                remote: [(branch, head)]
+                    .into_iter()
+                    .filter_map(|(b, h)| Some((b.to_string(), h?.to_string())).filter(|_| b != "HEAD"))
+                    .collect(),
+                origin_head: Some("main".to_string()),
+                upstream_config: HashMap::new(),
                 list_remote_error: None,
                 list_remote_failures_left: None,
                 diff: String::new(),
@@ -644,8 +656,12 @@ impl FakeState {
                 let n = self.ahead.get(branch).unwrap_or_else(|| panic!("FakeHost has no ahead for {branch}"));
                 return ok(&format!("{n}\n"));
             }
-            ["branch", "--quiet", "--force", b, commit] => {
+            ["branch", "--quiet", "--force", b, commit] | ["branch", "--quiet", "--track", b, commit] => {
                 self.branches.insert(b.to_string(), commit.to_string());
+            }
+            ["for-each-ref", "--format=%(upstream:remotename) %(upstream:remoteref)", git_ref] => {
+                let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
+                return ok(&self.upstream_config.get(b).map(|u| format!("{u}\n")).unwrap_or_default());
             }
             ["branch", "--quiet", "-D", b] => {
                 // As git: a branch a worktree has checked out, one whose directory is gone but not yet pruned too.
@@ -829,8 +845,8 @@ impl FakeState {
         ok("")
     }
 
-    /// `git ls-remote` of origin's one branch a ref names, nothing when remote has none; it fails with
-    /// list_remote_error when that is set.
+    /// `git ls-remote` of origin's one branch a ref names, nothing when remote has none, or of the branch origin's HEAD
+    /// names (origin_head); it fails with list_remote_error when that is set.
     fn git_ls_remote(&mut self, args: &[&str]) -> Completed {
         if let Some(error) = self.list_remote_error.as_deref().filter(|_| fails(&mut self.list_remote_failures_left)) {
             return Completed::new(128, "", error);
@@ -840,6 +856,12 @@ impl FakeState {
                 let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
                 ok(&self.remote.get(b).map(|c| format!("{c}\t{git_ref}\n")).unwrap_or_default())
             }
+            ["ls-remote", "--symref", "origin", "HEAD"] => match &self.origin_head {
+                Some(b) => {
+                    ok(&format!("ref: refs/heads/{b}\tHEAD\n{}\tHEAD\n", self.remote.get(b).map_or("c0", |c| c)))
+                }
+                None => ok(""),
+            },
             _ => unplayed(args),
         }
     }
