@@ -49,6 +49,42 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   behind a drift test. Change file `minor`. Deferred 2026-12-13: a convenience over data already recorded for claude,
   pi and every ACP run, not worth tickets ahead of the review's other proposals (project review 2026-12-13, P5).
 
+- **The app cannot open a run's folder.** `Outside` (`ui/src-tauri/src/lib.rs`) opens only an https page or a
+  bundled license file, so the files of a worktree run, under `.octoflow-ai/worktrees/<key>`, are reached by copying
+  the path from `octoflow show`. Wanted: "Open folder" in the run detail, through the system opener, for the run's
+  worktree, else the project checkout. The shell resolves the folder from the run's record, never from a path the page
+  sends. An "Open in editor" with a command set in Settings is a later step, if wanted. Change file `minor`. Chosen
+  2026-12-16 (project review 2026-12-16, P2; T3 Code's Open in… picker).
+
+- **The runs list cannot be searched.** Its only control is Open/Closed (`ui/src/components/RunsOverview.tsx`).
+  Wanted: a filter field over the records the list already holds, matching task, key, branch and pull request
+  number as typed, across open and closed runs. Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16,
+  P3).
+
+- **The app has no keyboard shortcuts.** Only Escape in a dialog, Enter in the message box and arrows in a tab strip
+  are keys (nothing in `ui/src` reads `ctrlKey` or `metaKey`). Wanted, fixed rather than rebindable: Ctrl/Cmd+N for
+  New run, Ctrl/Cmd+1–9 for a project tab, a key to the next run that needs you, Ctrl/Cmd+Enter to start from New run,
+  a key to the runs filter above, and a list of them in Settings. Keys typed into an input stay the input's
+  (`hooks.ts`'s UNTYPED_INPUTS, `composition.ts`). Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16,
+  P4).
+
+- **An agent's plan is not shown.** Conversation's `fold` (`ui/src/components/Conversation.tsx`) drops every
+  sessionUpdate but chunks and tool calls, so an ACP `plan` update
+  ([agent plan](https://agentclientprotocol.com/protocol/agent-plan)) never appears. Wanted: the latest plan as a
+  to-do list with each entry's status, updated in place. First check a recorded journal for which adapters (claude's,
+  codex's) send `plan` at all. Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16, P6).
+
+- **A typed answer or task is lost on restart.** The message box's draft lives in Conversation's state, and New
+  run's task in the form's, so Update and restart or a crash drops them. Wanted: both kept in localStorage, as the
+  theme and tabs are, the draft keyed by its session's start as the in-memory one is, and ArrowUp in an empty box
+  recalling earlier messages sent to that agent. Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16,
+  P7).
+
+- **A pull request's state is not shown.** Run records carry `pr.state` (`ui/src/api.ts`, RunRecord), which nothing
+  in `ui/src` reads. Wanted: open, draft, merged or closed beside each `#N` link, so runs ready to clean up stand out.
+  First find out how stale `pr.state` gets for a run nobody watches (`refresh` is CLI-only), and show its age or
+  refresh it if needed. Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16, P8).
+
 ## Open issues
 
 - **A prompt in an agent's conversation has two rules down its left.** Found in todo/194: Conversation renders a prompt
