@@ -40,15 +40,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   none, so `quality rounds` stays 0; a `--worktree` or `--machine` run, which the runner refuses; and an interview, which `--spec` skips.
   Decided 2026-10-28.
 
-- **No notice reaches anyone away from herdr or the desktop.** The engine tells of a role needing you, blocked or
-  waiting, a run's end and a conflict only through herdr or the fixed desktop command (`DesktopNotify`,
-  `engine/src/workflow/system.rs`; docs/design.md, When the orchestrator needs you), and a blocked report waits with
-  no timeout, so an unattended `drain` or a `--machine` run sits until someone looks. herdr's own notices (0.9,
-  `[ui.toast] delivery`) reach only an attached client and run no hook, so they don't close this. What would close it: a notify
-  command of the user's (a flag or a config key) run with each notice's title and body beside the existing notifier,
-  detached so a slow one stalls no turn, its failure reported once as `DesktopNotify` reports a missing command; then
-  `curl` to ntfy or a Slack webhook reaches a phone. Change file `minor`. From the project review of 2026-12-13 (P2,
-  chosen).
 - **What a run cost shows nowhere without jq.** Turns' tokens are in metrics.json only (`engine/src/summary.rs`,
   `run_metrics`), totalled by the README's `jq` recipe, and summary.md's turn table has no tokens column. A herdr run
   of agy, codex or opencode records `"unknown"` (docs/design.md, Token usage), and ACP's `usage_update` cost is not
@@ -67,149 +58,24 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `ui/src-tauri/src/lib.rs`), so updates are unaffected. What would close it: stamping the release's version into the
   Tauri config at build time too (packaging/build-desktop.sh already merges a release config over it).
 
-- **doctor cannot see a renamed flag of claude, agy, pi or opencode.** Review 523 (F1, ruled 2026-12-15): "Only
-  codex (clap) validates the other arguments before acting on `--version`. … `claude --bogus-flag --version` prints
-  `2.1.347 (Claude Code)` and exits 0. The same holds for `opencode` (v2.0.24), `pi` (1.5.0) and `agy` (1.5.11)." So
-  doctor's flag check (`takes_its_flags`, `engine/src/cli/doctor.rs`) skips a harness that takes an unknown flag
-  beside `--version`, and an upstream rename of `--permission-mode`, `--resume`, `--mode` or `--session` still shows
-  only at a run's first turn. What would close it: matching each flag set's flags against `<kind> [resume] --help`
-  for those harnesses, behind a drift test of each help's shape.
-- **A named bot's reply may open its thread once the comment it answers is deleted.** Review 521 (R2-F1, S3; deferred
-  by the user, 2026-12-14): "a reader who deletes their opening comment turns the bot's prompted reply into the
-  thread's opener". `review_thread_nodes` (`engine/src/host.rs`) heeds a named bot's comment only when it opens its
-  thread and GitHub gives it no `replyTo`; if GitHub drops a reply's `replyTo` once its parent is deleted, and keeps
-  the reply, a reader without write access can prompt a named bot, delete their own comment, and have the bot's reply
-  reach the Builder as a writer's and start a review round. GitHub's docs do not say which. What would close it: a
-  one-off check on a scratch pull request (open a review thread, reply from another account, delete the first comment,
-  read the reply's GraphQL `replyTo` and REST `in_reply_to_id`, or see the thread gone); then, if `replyTo` survives,
-  delete this entry, and if it does not, heed bot comments by a signal the deletion keeps (REST `in_reply_to_id`, if
-  that survives) or by none.
-- **A review round's replies are posted without a secret scan.** Review 514 (S2): "A Builder that puts a secret in its
-  reply — through S1's injection, or unprompted, quoting an env value, a token from a config file or a log it read while
-  re-running the verification — has it posted as a public comment on the pull request with the human's own gh account;
-  the run's every other route to GitHub (commits) passes gitleaks first." `post_replies`
-  (`engine/src/workflow/watch.rs`) posts the Builder's text as written; strangers' comments no longer reach the Builder
-  (S1), which narrows the injection, not the leak. What would close it: a `Host` scan of a text with the run's gitleaks
-  rules (`gitleaks stdin`), a reply with a finding left unposted and the round stopped for the human, as a secret in a
-  fix round's commit stops its push.
-- **One Ctrl-C of a drain prints the interrupted note twice.** Review 515 (F9): "On one Ctrl-C the interrupted note
-  prints twice: once from the child, through its own `exit_code`, and once from drain for
-  `Stop::Interrupted(Some(..))`." The child run shares drain's terminal (`ProcessChildren`, `engine/src/cli/child_runs.rs`) and
-  prints its own note; drain's `record_end` (`engine/src/cli/drain.rs`) then ends interrupted naming the same run, and
-  `main` prints the note again. With `--jobs` above 1 and a single run interrupted it is the same, the child's copy
-  prefixed. What would close it: a way for a command to end interrupted with its note already printed
-  (a `Stop` case that `exit_code` ends with EXIT_INTERRUPTED and no note), taken by drain when its child saved its
-  state, with a test that drain's own standard error carries no note then.
-- **A stop while evals/weekly.sh publishes sends nothing.** Review 517 (F7): "Under the cgroup-wide SIGTERM a stop
-  while publish runs also kills the eval-compare, commit or push in flight, and the trap only exits." The script's
-  header says so (`stopped` in `evals/weekly.sh`); publishing takes seconds of the run's hours, and the next run's
-  `already_sent` lets a week whose push never happened run again. What would close it: KillMode=mixed in the unit
-  (docs/design.md, The weekly run), with the script running each eval in the background so that its trap fires while
-  one runs, and passing the stop on to that eval as the SIGINT xtask waits for (`xtask/src/process.rs`); a test that
-  stops the script during its push.
-- **The app reads a closed run's agents as driven by its health.** `nextRead` (`ui/src/runs.ts`) polls an agent's
-  pane or conversation while `record.health` is not null, so a run closed a moment ago (Running) or closed while stale
-  (Stale for good) is polled on; the engine's readers ask `RunRecord::driven_health` instead (todo/184). What would
-  close it: `nextRead` asking whether the run is closed too, or the record carrying the driven health in place of the
-  beat's, with a test of a closed run that stops after an answer.
-- **No test fails if an xtask test starts git with a plain `Command::new`.** Review 487 (F2): "no test in the suite
-  fails if a plain `Command::new("git")` comes back"; only running the suite with GIT_DIR set to a throwaway repository
-  (todo/153's A1) shows it. Every git an xtask test starts, and every ci script that runs one, now goes through
-  `xtask::command`, whose stripping of the hook's repository variables `process/tests.rs` pins; a new test that bypasses
-  it is not caught. What would close it: a gate or Jenkins step that runs `cargo nextest run -p xtask` with a decoy
-  GIT_DIR and checks it is untouched.
-- **No test fails if `Host::restore` goes back to `git restore --pathspec-from-file`.** Review 483 (F2):
-  restore-tree-argv-flake/01 replaced it with `checkout-index` from a temporary index (`engine/src/host.rs`), but
-  the old command is only some 5 to 7 times slower at test sizes (20000 short paths: 69 s against 13 s, load ~32), so
-  no size makes it pass Host's 60 s timeout on an idle agent while the new one stays well under it on a loaded one,
-  and a timing bound would be a flaky test of its own. Only Jenkins timing out again would show the regression. What
-  would close it: a check of the git command Host::restore runs (a recording Host), if one is ever worth its cost.
-- **The usage test's HANG can still miss its SETTLE_MS on a loaded machine.** Review 505 (F2), after todo/155 timed
-  SLOW from SETTLE_MS: in `the_usage_of_a_prompt_pending_at_an_end_a_restart_or_a_settle_is_recorded`
-  (`engine/src/acp/tests.rs`), HANG "still has to read the cancel, `cat` `hung.$$` and reply within SETTLE_MS (2 s
-  under test), as before", so "under heavy load the test can still fail with 'HANG at ending 1/2', and no open issue
-  records that now". The engine kills the agent once that wait is up, so no wait in the test can help. No sighting
-  yet. What would close it: a sighting that shows the fake agent's reply to a cancel is what is slow, and then a
-  cheaper reply to it (no `cat`, no sed per message), or accepting it as todo/152 accepted the e2e waits.
-- **On Linux the window's title bar can leave the theme Settings picked.** todo/129, todo/160: tao's portal listener
-  puts the system's scheme on the title bar when it changes, over "Always light" or "Always dark", until the next
-  pick; and with a dark-named GTK theme (`gtk-theme-name=Adwaita-dark`) "Always light" leaves the title bar dark, as
-  `gtk-application-prefer-dark-theme` false, all `draw_theme` (`ui/src-tauri/src/lib.rs`) sets, does not switch the
-  theme's name. Where the settings portal cannot be read (none installed, no `org.freedesktop.appearance` key, no
-  session bus), "Follow the system" still leaves the window in the last fixed theme until the next start (review 491,
-  F5). What would close it: `draw_theme` setting the theme's name with the scheme it reads, rather than only
-  prefer-dark, and reading the scheme from gsettings (`org.gnome.desktop.interface color-scheme`) where no portal
-  answers; tao's listener is upstream's to stop overriding a fixed theme.
-- **Two orchestrators of one run directory can remove or block each other's socket.** Review 493 (F2, F8): with
-  nothing locking `Listener::bind` and `Listener::drop` (`engine/src/acp/socket.rs`), a second orchestrator of the
-  same run directory racing the first has four windows. (1) Bind, between `UnixListener::bind` and its
-  `symlink_metadata`: a second bind's `remove_file` and `bind` there leave the first with the second's device and
-  inode, so the first's drop, at any later time, removes the second's live socket and record. (2) Bind, between its
-  `remove_file` of an old socket and its `bind`: a second bind there makes the first fail with EADDRINUSE, so that run
-  has no socket. (3) Drop, between `symlink_metadata` matching its own inode and `remove_file(&self.path)`: "a second
-  orchestrator of the same run directory can `remove_file` and re-`bind` the path, and the first's `remove_file` then
-  unlinks the second's live socket, and its record too". (4) Drop, between `remove_file` and reading the record: a bind
-  there writes a record naming the same path, which drop removes, leaving a live socket that serve's `conversation`
-  (`engine/src/serve/runs.rs`) shows as not answerable. Only between the user's own orchestrators, and narrower than
-  before todo/163. A flock on the socket's directory closed them but let another local user hang a drop on a recreated
-  `/tmp/octoflow-<uid>/` and failed every bind on NFS or CIFS (round 2, F5-F7), so it was taken out. What would close
-  (1) and (2): binding at a temporary name in the same directory, taking its device, inode and mode there, and
-  `rename`-ing it over the path, which needs no `remove_file` before it. (3) and (4) need a removal that names the inode
-  it removes (none in POSIX), or a lock that a foreign directory cannot hold up and that NFS supports, such as an fcntl
-  lock on a regular file of the run directory, taken with a bounded wait.
-- **The clean-up dialog's runs it could not look at are silent markup.** Review 495 (round 1, not recorded): its "N
-  runs could not be looked at, so they stay open" (`ui/src/components/CleanUpDialog.tsx`, a `<p className="problem">`)
-  is not said by a screen reader, while the sweep's error beside it is a `Failure` since todo/166. What would close
-  it: make it a `Failure`, or `role="status"` if it is not a failure of what the user asked, with a test that finds it
-  by role.
-- **The app's start waits on the home directory with no bound.** Review 452 (F2): `App` (`ui/src/App.tsx`) shows the
-  projects once both `connect()` and `homeDir()` settle; a rejection becomes null, but a homeDir IPC that never
-  settles leaves the window on "Starting the orchestrator…" with the server up and no error. Before todo/131 only the
-  project dialog's Open and Choose… waited on it. Tauri's path plugin answers or rejects, so this is not seen. What
-  would close it: bound the wait (null after a second or so), if it is ever seen to hang.
-- **A reply for a needs-you ask that has gone lands on a new ask with the same id.** Review 496 (raised, pre-existing):
-  `settle` in `ui/src/components/NeedsYouDialog.tsx` is bound to the ask's id, so a reply that comes back after its ask
-  left `asks` and a new ask with the same id arrived (a role's next wait for a message) lands on the new ask, against
-  the component doc's "a later ask with the same id ... is a new one". What would close it: tie a reply to the ask it
-  answered, not only its id, e.g. by a per-send token that `settle` checks before writing.
-- **The window's CSP may still allow Windows's IPC origin.** `ui/src-tauri/tauri.conf.json`'s `connect-src` lists
-  `http://ipc.localhost` beside `ipc:`; Tauri's docs give the former as the IPC origin on Windows and Android, which
-  the app is not built for (`ui/src-tauri/src/lib.rs`'s crate doc). Raised by todo/169, which dropped the shell's other
-  Windows code and left the CSP outside its scope. What would close it: confirm that the Linux and macOS builds reach
-  the IPC only by `ipc:`, then drop `http://ipc.localhost`, checking the AppImage's window still talks to the shell.
 - **A message typed to an agent is not guarded when the app closes.** Decided against (the user's ruling,
   2026-12-02, GitHub #807, `.scratch/gui-review-2/issues/19`): registering it with `useUnsaved` (`ui/src/unsaved.ts`)
   as RunForm's task and WorkflowEditor's changes are, so that CloseGuard asks before dropping it. Neither
   NeedsYouDialog's `drafts` (`ui/src/components/NeedsYouDialog.tsx`), kept across Later while the ask stands, nor a
   run's Conversation message box (`message` in `ui/src/components/Conversation.tsx`) is guarded: closing the window
   drops the text without asking, on purpose.
-- **A growing log of long lines still crosses SSH and reaches the app nearly whole.** Review 506 (F2): "`tail -n`
-  bounds lines, not bytes, so a log of long lines still crosses SSH and reaches the app nearly whole": in an
-  `.acp.log` or `.events.jsonl` with lines of several KB of JSON, 1500 lines can come to 8 MB, and `RunFileView`'s
-  read of its last `ORCHESTRATOR_FILE_LINES` (`/file?lines=`, todo/170) prints all of it every 5 s, as before. What
-  would close it: a cap on bytes beside the one on lines, in `print_unless_gone` (`engine/src/host.rs`).
-- **A file whose read failed is not read again when its project tab is shown again.** Review 499 (F1): "`visible` is
-  `view.tab === "files"` alone, and App keeps every project tab's ProjectRuns mounted while hidden … A spec.md read
-  fails; the user switches to another project tab and back: RunFileView stays mounted with `visible` true throughout,
-  the effect does not run again, and the error stays until the file changes". Leaving the Files tab for Agents and
-  coming back reads it again (todo/172). What would close it: a signal that the project tab is shown, passed from
-  App's `Tabs` through ProjectRuns to RunDetail and ANDed into the `visible` it gives RunFileView (and AgentPanes,
-  whose reads after a failure have the same gap).
+- **The app reads a closed run's agents as driven by its health.** `nextRead` (`ui/src/runs.ts`) polls an agent's
+  pane or conversation while `record.health` is not null, so a run closed a moment ago (Running) or closed while stale
+  (Stale for good) is polled on; the engine's readers ask `RunRecord::driven_health` instead (todo/184). What would
+  close it: `nextRead` asking whether the run is closed too, or the record carrying the driven health in place of the
+  beat's, with a test of a closed run that stops after an answer.
 - **A reader scrolled up in a conversation is taken to its end after its project tab was hidden.** Found adjudicating
   review 530 (F1, todo/188). `useFollowEnd` (`ui/src/hooks.ts`) records the element's `scrollHeight` at each change;
   a change while the project tab is hidden (display: none) records 0, so at the next change after it is shown again
   `atEnd(el, 0)` reads as at the end and scrolls there, wherever the reader was. `useHeldWhileScrolledUp` goes on, while
   its element is not laid out (`laidOut`), as the reader was when it last was, and puts a reader at the end back there
   when it is laid out again (a ResizeObserver), so FileTail and AgentPanes are spared; Conversation is not. What would
-  close it: the same in `useFollowEnd`, or the project tab's shown signal of the entry above.
-- **Each read of a conversation walks and renders its whole session again.** gui-review-2/10 measured a generated
-  session of 50,802 events (200 turns, a chunk per token) in jsdom: a read that adds one event costs about 37 ms, as
-  `items`, `permissionEnds` and `pendingWait` (`ui/src/components/Conversation.tsx`) walk every event again and `items`
-  makes every item anew, so each `ItemView` renders again; the conversation reads every 2 s while its agent works.
-  Keystrokes no longer pay this (memoized on `events`). Folding a token's chunks into the one before as they arrive
-  was looked at and left: `items` would still join chunks (a replayed prompt's onto its `prompt`), so it got no simpler.
-  What would close it: derive items incrementally from the events a read adds, keeping unchanged items' identity, if
-  a long session's reads show up as jank in the app.
+  close it: the same in `useFollowEnd`, or the project tab's shown signal (todo/191).
 - **The desktop app as the terminal client too: what was decided against.** The app, started with arguments, is the CLI
   (`cli` in `ui/src-tauri/src/lib.rs`), and the plain CLI binaries stay released: 13 MB against the AppImage's 120 MB of
   WebKit, and they start without FUSE on headless machines and in CI. Decided against
@@ -389,15 +255,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   shell's own crate, the one crate the UI stage's `cargo check` leaves it; but everything else they run (the gate's
   cargo-mutants, npm) still shares the 3 GB beside a locked rustc, as do other jobs' builds on the node. Decided
   against (2026-11-03): raising it; the 3 GB stays until a build is OOM-killed, which reopens it.
-- **A server of the session `octoflow` left running by an older herdr counts as ready.** `server_runs`
-  (`engine/src/herdr.rs`) takes the line `status: running` alone; herdr 0.9.1's `herdr status server` prints beside
-  it `endpoint_compatible: yes`, `private_protocol: 22`, `private_protocol_compatible: yes`. The session is left
-  running by design, for weeks, with nobody attached; after a herdr update its server is the old binary. If herdr
-  then refuses the CLI's commands as incompatible, every Start fails at `workspace create` with herdr's error, and
-  nothing says that `herdr session stop octoflow` clears it. Raised by cross-review 169 (F5); not reproduced, since
-  what herdr answers in that case is unknown. Decided against (the user's ruling, 2026-11-11): the engine restarting
-  a server whose `private_protocol_compatible` is not `yes`, which guesses at what herdr answers; reopen when a
-  herdr update shows the failure, then name the stop in the error.
 - **`doctor` checks gitleaks's `git` subcommand, not its version.** README asks for gitleaks 8.19 or later; the
   check reuses `Host.gitleaks_problem`, the run's pre-push check, which asks `gitleaks git --help` because a
   distribution's build may print no version number. So `doctor` shows no gitleaks version. Kept by choice
