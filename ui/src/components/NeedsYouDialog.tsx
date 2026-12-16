@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { type Api, HttpError } from "../api";
+import { useAttachments } from "../attachments";
 import { useTypingFocus } from "../hooks";
 import { placedId, type PlacedAsk } from "../runs";
 import { MessageBox } from "./Conversation";
@@ -38,7 +39,7 @@ type Answer = { state: "sending" } | { state: "taken"; said: string } | { state:
  * so that the ask, shown again, is unanswered and a screen reader does not announce the refusal a second time.
  * A message request shows the text the agent last sent before it waited (Ask.said), as Markdown above the message
  * box; one cut (Ask.saidCut) starts with "…" and says so, with a Read in run button that does what Open run does.
- * A message typed here is kept, by ask, while the ask stands. All the dialog holds of an ask goes once it leaves asks, so that a later ask
+ * A message typed here, its text and the files attached to it (useAttachments), is kept, by ask, while the ask stands. All the dialog holds of an ask goes once it leaves asks, so that a later ask
  * with the same id, such as a role's next wait for a message, is a new one. */
 export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   // The asks of asks that have been shown, in the dialog or in view, by placedId: they open it no more.
@@ -77,6 +78,12 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   if (shown && placedId(shown) !== current) {
     setCurrent(placedId(shown));
   }
+  // The files attached to the message typed for the ask shown, kept by ask as its draft is.
+  const attachments = useAttachments(
+    (file) => (shown ? api.attach(shown.project, shown.ask.record.id, shown.ask.role ?? "", file) : Promise.reject(new Error("no ask is shown"))),
+    shownId,
+    standing,
+  );
   const shownTaken = shown !== undefined && answers.get(placedId(shown))?.state === "taken";
   // Later is mounted before the answer is taken, so its autoFocus, which covers an ask shown already taken, does not
   // apply when the options or the message box holding the focus unmount. The focus is on <body> then, or already
@@ -172,13 +179,11 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
           draft={drafts.get(id) ?? ""}
           sending={sending}
           autoFocus
+          attachments={attachments}
           onDraft={(text) => setDrafts((before) => new Map(before).set(id, text))}
-          onSend={() => {
-            const text = drafts.get(id) ?? "";
-            if (text.trim() && !sending) {
-              send(api.messageAgent(project, ask.record.id, role, text), `${agent} has your message.`);
-            }
-          }}
+          onSend={() =>
+            send(api.messageAgent(project, ask.record.id, role, drafts.get(id) ?? "", attachments.paths), `${agent} has your message.`)
+          }
         />
       )}
       {ask.kind === "waiting" && (

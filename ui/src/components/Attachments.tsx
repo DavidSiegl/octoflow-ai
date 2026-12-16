@@ -1,8 +1,17 @@
 import { type Attachments, formatSize } from "../attachments";
 
 /** The chips of attachments: each file's name and size, an image's thumbnail, how its upload goes, and × to remove
- * it; a failed one with why and Retry. disabled while the message is being sent. */
-export function AttachmentChips({ attachments, disabled }: { attachments: Attachments; disabled: boolean }) {
+ * it; a failed one with why and Retry; a long paste's, while its Undo is offered (Chip.pasted), Undo, which calls
+ * onUndo with the chip's id. disabled while the message is being sent. */
+export function AttachmentChips({
+  attachments,
+  disabled,
+  onUndo,
+}: {
+  attachments: Attachments;
+  disabled: boolean;
+  onUndo: (id: number) => void;
+}) {
   return (
     <>
       {attachments.chips.length > 0 && (
@@ -19,6 +28,11 @@ export function AttachmentChips({ attachments, disabled }: { attachments: Attach
                     Retry
                   </button>
                 </>
+              )}
+              {chip.pasted && (
+                <button type="button" aria-label={`Undo ${chip.file.name}`} disabled={disabled} onClick={() => onUndo(chip.id)}>
+                  Undo
+                </button>
               )}
               <button
                 type="button"

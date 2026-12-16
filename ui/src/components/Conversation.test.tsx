@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentEvent, type Api, HttpError, type RunRecord, type Conversation as Session } from "../api";
+import type { Attachments } from "../attachments";
 import { chooseOutputSize } from "../outputSize";
 import { AGENT_POLL_MS } from "./AgentPanes";
 import tauriConf from "../../src-tauri/tauri.conf.json";
@@ -688,10 +689,27 @@ describe("the conversation of an agent over ACP", () => {
 });
 
 describe("MessageBox", () => {
+  /** Attachments with no chips, taking nothing. */
+  const none: Attachments = {
+    chips: [],
+    refused: null,
+    unsettled: false,
+    paths: [],
+    add: () => {},
+    takePaste: () => false,
+    edited: () => {},
+    undo: () => null,
+    remove: () => {},
+    retry: () => {},
+    clear: () => {},
+  };
+
   /** The box with draft, sending or not; onSend's mock. */
   function box(draft: string, sending = false) {
     const onSend = vi.fn();
-    render(<MessageBox role="spec" why="interview" draft={draft} sending={sending} onDraft={() => {}} onSend={onSend} />);
+    render(
+      <MessageBox role="spec" why="interview" draft={draft} sending={sending} attachments={none} onDraft={() => {}} onSend={onSend} />,
+    );
     return { onSend, textarea: screen.getByLabelText("Message to the spec agent") };
   }
 
@@ -898,5 +916,85 @@ describe("attachments in the conversation's message box", () => {
     const names = within(list).getByRole("list", { name: "Files you attached" });
     expect(within(names).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["shot.png", "trace.log"]);
     expect(within(list).queryByText(/Attached files:/)).toBeNull();
+  });
+
+  /** Paste text into box, the selection [start, end) of its text; returns whether the paste kept its default, putting
+   * the text in the box. */
+  function paste(box: HTMLElement, text: string, start: number, end = start): boolean {
+    (box as HTMLTextAreaElement).setSelectionRange(start, end);
+    return fireEvent.paste(box, { clipboardData: { files: [], getData: (type: string) => (type === "text/plain" ? text : "") } });
+  }
+
+  // 8 KiB is of the text's UTF-8, the size of the file it becomes: 4096 "é" are 8192 bytes.
+  it.each([
+    ["ASCII", "x".repeat(8 * 1024)],
+    ["two-byte characters", "é".repeat(4 * 1024)],
+  ])("takes a text paste of 8 KiB in %s as the file pasted-1.txt, in place of text in the box", async (_, text) => {
+    const { api, attached } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    expect(paste(box, text, 0)).toBe(false);
+
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    expect(chips()[0]).toHaveTextContent("pasted-1.txt");
+    expect(chips()[0]).toHaveTextContent("8.0 KiB");
+    const sent = attached.mock.calls[0]?.[3] as File;
+    expect(sent.name).toBe("pasted-1.txt");
+    expect(await sent.text()).toBe(text);
+    expect(box).toHaveValue("");
+  });
+
+  it("leaves a text paste of 8 KiB − 1 to the box", async () => {
+    const { api, attached } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    expect(paste(box, "x".repeat(8 * 1024 - 1), 0)).toBe(true);
+
+    expect(attached).not.toHaveBeenCalled();
+    expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
+  });
+
+  it("numbers the long pastes of a message", async () => {
+    const { api } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    paste(box, "x".repeat(8 * 1024), 0);
+    paste(box, "y".repeat(8 * 1024), 0);
+
+    await waitFor(() => expect(chips().map((c) => c.querySelector(".name")?.textContent)).toEqual(["pasted-1.txt", "pasted-2.txt"]));
+  });
+
+  it("puts a long paste back where it was pasted on Undo, over the selection it was pasted on, with the caret after it", async () => {
+    const { api } = attachingApi(uploaded);
+    show(api);
+    const box = (await screen.findByLabelText("Message to the spec agent")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "see THIS log" } });
+    const log = "x".repeat(8 * 1024);
+    paste(box, log, 4, 8);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo pasted-1.txt" }));
+
+    expect(box).toHaveValue(`see ${log} log`);
+    expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
+    expect(box).toHaveFocus();
+    expect([box.selectionStart, box.selectionEnd]).toEqual([4 + log.length, 4 + log.length]);
+  });
+
+  it("offers Undo on a long paste only until the next edit", async () => {
+    const { api } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    paste(box, "x".repeat(8 * 1024), 0);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    expect(screen.getByRole("button", { name: "Undo pasted-1.txt" })).toBeInTheDocument();
+
+    fireEvent.change(box, { target: { value: "see the log" } });
+
+    expect(screen.queryByRole("button", { name: "Undo pasted-1.txt" })).toBeNull();
+    expect(chips()).toHaveLength(1);
   });
 });
