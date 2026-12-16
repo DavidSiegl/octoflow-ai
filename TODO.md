@@ -84,14 +84,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   read the reply's GraphQL `replyTo` and REST `in_reply_to_id`, or see the thread gone); then, if `replyTo` survives,
   delete this entry, and if it does not, heed bot comments by a signal the deletion keeps (REST `in_reply_to_id`, if
   that survives) or by none.
-- **A review round's replies are posted without a secret scan.** Review 514 (S2): "A Builder that puts a secret in its
-  reply — through S1's injection, or unprompted, quoting an env value, a token from a config file or a log it read while
-  re-running the verification — has it posted as a public comment on the pull request with the human's own gh account;
-  the run's every other route to GitHub (commits) passes gitleaks first." `post_replies`
-  (`engine/src/workflow/watch.rs`) posts the Builder's text as written; strangers' comments no longer reach the Builder
-  (S1), which narrows the injection, not the leak. What would close it: a `Host` scan of a text with the run's gitleaks
-  rules (`gitleaks stdin`), a reply with a finding left unposted and the round stopped for the human, as a secret in a
-  fix round's commit stops its push.
 - **One Ctrl-C of a drain prints the interrupted note twice.** Review 515 (F9): "On one Ctrl-C the interrupted note
   prints twice: once from the child, through its own `exit_code`, and once from drain for
   `Stop::Interrupted(Some(..))`." The child run shares drain's terminal (`ProcessChildren`, `engine/src/cli/child_runs.rs`) and

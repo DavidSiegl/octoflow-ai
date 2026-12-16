@@ -1018,6 +1018,8 @@ fn a_writers_thread_is_answered_in_a_review_round_its_reply_posted_after_the_pus
     assert_eq!((replies[0].url.as_str(), replies[0].thread.as_str()), (URL, "T1"));
     assert_eq!(replies[0].body, format!("Renamed it.\n\n---\n*octoflow run `{RUN_ID}`, watch fix round 1: fixed.*"));
     assert_eq!(replies[0].pushes, 2, "the reply is posted after the round's push");
+    let scans = f.host.state().text_scans.clone();
+    assert_eq!(scans.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [replies[0].body.as_str()]);
 
     let saved = f.saved();
     let fix = &saved["watch_fixes"][0];
@@ -1167,6 +1169,68 @@ fn a_resume_after_the_push_posts_each_missing_reply_once() {
     assert!(pushes(&f).is_empty());
     let fix = f.saved()["watch_fixes"][0].clone();
     assert_eq!(fix["replies"], serde_json::json!({"T1": "reply-0", "T2": "reply-1"}));
+    assert_eq!(fix["ended"], serde_json::json!({"pushed": FIXED}));
+}
+
+#[test]
+fn a_reply_holding_a_secret_is_not_posted_and_the_run_fails_until_the_report_drops_it() {
+    use CheckOutcome::Passed;
+    let cause = FixCause::Review(vec!["T1".into(), "T2".into(), "T3".into()]);
+    let posted = thread("T1", &[("c1", "owner"), ("reply-1", "owner")], true);
+    let done = vec![
+        posted.clone(),
+        thread("T2", &[("c2", "owner"), ("reply-2", "owner")], true),
+        thread("T3", &[("c3", "owner"), ("reply-3", "owner")], true),
+    ];
+    let mut f = mid_fix(cause, vec![Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))], true);
+    f.state.answer_reviews = true;
+    f.state.watch_fixes[0].pushed = Some(FIXED.into());
+    f.host.state().review_threads = VecDeque::from([Ok(done)]);
+    f.host.state().secret_texts = vec!["AKIA-PLANTED".into()];
+    let report_path = format!("{}/watch-fix-1.md", f.state.dir());
+    let report = |second: &str| {
+        format!("## Thread 1\nAnswer: fixed\n\nDone.\n\n## Thread 2\nAnswer: fixed\n\n{second}\n\n## Thread 3\nAnswer: fixed\n\nAlso.\n")
+    };
+    f.put(&report_path, &report("Set it.\nkey = AKIA-PLANTED"));
+    let message = failure(f.workflow(f.as_saved()).run());
+
+    // Thread 1's reply went out; thread 2's, which holds the secret, did not, nor any after it.
+    let replies = f.host.state().replies.clone();
+    assert_eq!(replies.iter().map(|r| r.thread.as_str()).collect::<Vec<_>>(), ["T1"]);
+    let leaks_path = format!("{}/leaks-watch-fix-1-reply.json", f.state.dir());
+    assert_eq!(
+        message,
+        format!(
+            "the reply to review thread 2 of fix round 1 was not posted to {URL}: gitleaks found what it takes for a \
+             secret in it (report: {leaks_path}):\n- line 2 of the reply: fake-secret (fingerprint `:fake-secret:2`)\n\
+             The reply is thread 2's answer in {report_path}. Take the secret out of it there and resume the run: it \
+             stays in phase watch and posts the replies not posted yet."
+        )
+    );
+    assert!(!message.contains("AKIA-PLANTED"), "{message}");
+    // Each body was scanned with the rules of the run's base, the commit no commit of the run can allowlist from.
+    let scans = f.host.state().text_scans.clone();
+    assert_eq!(scans.len(), 2);
+    assert_eq!((scans[0].text.as_str(), scans[0].base.as_str()), (replies[0].body.as_str(), "abc123"));
+    assert!(scans[1].text.starts_with("Set it.\nkey = AKIA-PLANTED\n"), "{}", scans[1].text);
+    assert_eq!(scans[1].report_path, leaks_path);
+    // Failed in phase watch, the round under way with the reply it posted.
+    let saved = f.saved();
+    assert_eq!((text(&saved, "phase"), text(&saved, "error")), (Some(WATCH.into()), Some(message.clone())));
+    let fix = &saved["watch_fixes"][0];
+    assert_eq!((&fix["replies"], &fix["ended"]), (&serde_json::json!({"T1": "reply-1"}), &Value::Null));
+
+    // The human takes the secret out of the report and resumes: the replies left are posted, thread 1's not again.
+    f.put(&report_path, &report("Set it from the environment."));
+    let looks = VecDeque::from([Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))]);
+    f.host.state().watched.insert(URL.into(), looks);
+    f.state = RunState::from_saved(&f.saved()).unwrap();
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    let replies = f.host.state().replies.clone();
+    assert_eq!(replies.iter().map(|r| r.thread.as_str()).collect::<Vec<_>>(), ["T1", "T2", "T3"]);
+    assert!(replies[1].body.starts_with("Set it from the environment.\n"), "{}", replies[1].body);
+    let fix = f.saved()["watch_fixes"][0].clone();
+    assert_eq!(fix["replies"], serde_json::json!({"T1": "reply-1", "T2": "reply-2", "T3": "reply-3"}));
     assert_eq!(fix["ended"], serde_json::json!({"pushed": FIXED}));
 }
 

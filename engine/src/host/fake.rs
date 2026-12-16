@@ -36,6 +36,14 @@ pub(crate) struct Scan {
     pub report_path: String,
 }
 
+/// One call of FakeHost::scan_text: its arguments but cwd.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TextScan {
+    pub text: String,
+    pub base: String,
+    pub report_path: String,
+}
+
 /// What a test plays after each sleep of a FakeClock, given the time then.
 type ClockHook = Box<dyn FnMut(f64)>;
 
@@ -284,6 +292,11 @@ pub(crate) struct FakeState {
     pub leaks: Vec<Leak>,
     /// Each scan, in order.
     pub scans: Vec<Scan>,
+    /// What scan_text finds a secret: a text holding one of these has a Leak of rule "fake-secret" on each line that
+    /// holds one, as gitleaks stdin reports it, with no file or commit.
+    pub secret_texts: Vec<String>,
+    /// Each scan_text call, in order.
+    pub text_scans: Vec<TextScan>,
     /// gitleaks_problem, and so check_gitleaks, finds gitleaks missing, as on a machine without it.
     pub gitleaks_missing: bool,
     /// The text of each file in a commit, by (commit, path); file_at reads it, and records each read in file_reads.
@@ -412,6 +425,8 @@ impl FakeHost {
                 mtimes: HashMap::new(),
                 leaks: vec![],
                 scans: vec![],
+                secret_texts: vec![],
+                text_scans: vec![],
                 gitleaks_missing: false,
                 committed: HashMap::new(),
                 file_reads: vec![],
@@ -1180,6 +1195,26 @@ impl Host for FakeHost {
                 Leak { commit, ..leak.clone() }
             })
             .collect())
+    }
+
+    fn scan_text(&self, _cwd: &str, text: &str, base: &str, report_path: &str) -> Result<Vec<Leak>, OrchestratorError> {
+        let mut s = self.state();
+        s.text_scans.push(TextScan { text: text.into(), base: base.into(), report_path: report_path.into() });
+        let lines = text.lines().zip(1..).filter(|(line, _)| s.secret_texts.iter().any(|secret| line.contains(secret)));
+        let leaks: Vec<Leak> = lines
+            .map(|(_, line)| Leak {
+                rule: "fake-secret".into(),
+                file: String::new(),
+                line,
+                commit: String::new(),
+                fingerprint: format!(":fake-secret:{line}"),
+            })
+            .collect();
+        s.files.insert(
+            report_path.to_string(),
+            format!("[{}]", vec!["{\"Secret\": \"REDACTED\"}"; leaks.len()].join(", ")),
+        );
+        Ok(leaks)
     }
 
     fn is_worktree(&self, _cwd: &str, path: &str) -> Result<bool, OrchestratorError> {

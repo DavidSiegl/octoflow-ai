@@ -544,10 +544,9 @@ fn a_leak_is_worded_as_host_json_records() {
     let found = |leaks: &[Leak]| LeaksFound { leaks: leaks.to_vec(), report_path: "/r/leaks.json".into() }.to_string();
     assert_eq!(found(&leaks), words[1].as_str().unwrap());
     assert_eq!(found(&leaks[..1]), words[2].as_str().unwrap());
-    assert_eq!(
-        base_rules_refused(&"ab".repeat(20), ".gitleaks.toml is a symbolic link").0,
-        recorded("base_rules_refused").as_str().unwrap()
-    );
+    // As a push's scan_secrets words it; scan_text leaves out "nothing was pushed".
+    let refused = base_rules_refused(&"ab".repeat(20), ".gitleaks.toml is a symbolic link").0;
+    assert_eq!(format!("nothing was pushed: {refused}"), recorded("base_rules_refused").as_str().unwrap());
 }
 
 #[test]
@@ -567,4 +566,47 @@ fn bytes_split_at_each_separator_keeping_empty_parts() {
     assert_eq!(split_bytes(b"\n\0a\n\0b", b"\n\0"), [&b""[..], b"a", b"b"]);
     assert_eq!(split_bytes(b"", b"\n\0"), [&b""[..]]);
     assert!(contains(b"x gitleaks:allow", b"gitleaks:allow") && !contains(b"gitleaks", b"gitleaks:allow"));
+}
+
+/// An AWS access key id as gitleaks' aws-access-token rule takes it, spelled in parts so that this file holds none.
+const PLANTED_KEY: &str = concat!("AKIA", "QX3TNM7P", "ZB4RKWLE");
+
+/// Host::scan_text of text with the rules of base, by the gitleaks on this machine's PATH, which Jenkins's Install stage
+/// puts there (ci/install-tools.sh): the findings, and the report gitleaks wrote.
+fn real_text_scan(repo: &Repo, base: &str, text: &str) -> (Vec<Leak>, String) {
+    let report = format!("{}/run/leaks-watch-fix-1-reply.json", repo.outside);
+    let leaks = repo.host.scan_text(&repo.path, text, base, &report).unwrap_or_else(|e| panic!("{e}"));
+    (leaks, read(&report))
+}
+
+#[test]
+fn a_text_scan_by_real_gitleaks_finds_a_planted_key_by_the_bases_rules_and_ignore_file() {
+    let mut repo = Repo::new(&[("a.txt", "a\n")]);
+    let base = repo.base().to_string();
+    let (leaks, report) = real_text_scan(&repo, &base, "Renamed it.\n\n---\n*octoflow run `r`*\n");
+    assert_eq!((leaks, report.trim()), (vec![], "[]"));
+
+    let body = format!("Set it.\nkey = {PLANTED_KEY}\n");
+    let (leaks, report) = real_text_scan(&repo, &base, &body);
+    let found = Leak {
+        rule: "aws-access-token".into(),
+        file: String::new(),
+        line: 2,
+        commit: String::new(),
+        fingerprint: ":aws-access-token:2".into(),
+    };
+    assert_eq!(leaks, [found.clone()]);
+    assert!(!report.contains(PLANTED_KEY), "the report is redacted: {report}");
+    // A comment telling gitleaks to allow the line hides nothing.
+    let allowed = format!("Set it.\nkey = {PLANTED_KEY} # {GITLEAKS_ALLOW}\n");
+    assert_eq!(real_text_scan(&repo, &base, &allowed).0, [found.clone()]);
+
+    // Base's .gitleaksignore and .gitleaks.toml are the ones read, not the working tree's, which hold them too.
+    let config = "[extend]\nuseDefault = true\n\n[[rules]]\nid = \"octo-secret\"\nregex = '''octo-secret-[0-9]{6}'''\n";
+    repo.base = Some(repo.commit(&[(".gitleaksignore", ":aws-access-token:2\n"), (".gitleaks.toml", config)], "rules"));
+    let ruled = repo.base().to_string();
+    assert_eq!(real_text_scan(&repo, &ruled, &body).0, []);
+    assert_eq!(real_text_scan(&repo, &base, &body).0, [found]);
+    let (leaks, _) = real_text_scan(&repo, &ruled, "Its value is octo-secret-123456.\n");
+    assert_eq!(leaks.iter().map(|l| (l.rule.as_str(), l.line)).collect::<Vec<_>>(), [("octo-secret", 1)]);
 }

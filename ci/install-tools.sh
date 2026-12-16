@@ -5,8 +5,8 @@
 # not run. Jenkins's Install stage runs it, naming none, with a directory the Jenkinsfile puts first on PATH, for tools
 # the agent image does not provide; octoflow-gate's ci/octoflow-check.sh names only the gitleaks it runs:
 #
-# - gitleaks, which the e2e scenarios (engine/e2e) run for real, failing where there is none. Its version is the
-#   one their recordings were made with.
+# - gitleaks, which the e2e scenarios (engine/e2e) and the test of Host::scan_text (engine/src/host/scan/tests.rs) run
+#   for real, failing where there is none. Its version is the one the scenarios' recordings were made with.
 # - cargo-llvm-cov and cargo-nextest, with which the Test stage runs the Rust tests and measures their coverage
 #   (docs/quality-gate.md). cargo-llvm-cov also needs rustup's llvm-tools component, which the agent image provides.
 # - cargo-mutants, with which the quality gate's surviving-mutants check mutation-tests the Rust a change edits.

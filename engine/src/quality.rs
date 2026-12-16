@@ -77,18 +77,19 @@ pub fn under_gate_line(quality: &str, line: &str) -> String {
     lines.join("\n")
 }
 
-/// A secret gitleaks found in a commit a push would publish, or a `gitleaks:allow` comment the push would add. It
+/// A secret gitleaks found in a commit a push would publish or in a text the run would post, or a `gitleaks:allow`
+/// comment the push would add. It
 /// holds where the secret is, never the secret: nothing built from a Leak can carry it into a log, a prompt, a pull
 /// request or state.json.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leak {
     /// gitleaks' RuleID, or "gitleaks-allow" for the comment.
     pub rule: String,
-    /// The path in that commit.
+    /// The path in that commit; empty for a text scanned on its own (Host::scan_text).
     pub file: String,
-    /// Its line there, from 1.
+    /// Its line there, or in the text, from 1.
     pub line: u64,
-    /// The full sha of the commit that adds it.
+    /// The full sha of the commit that adds it; empty for a text scanned on its own.
     pub commit: String,
     /// gitleaks' Fingerprint, commit:file:rule:line, which a .gitleaksignore at the base can list.
     pub fingerprint: String,
