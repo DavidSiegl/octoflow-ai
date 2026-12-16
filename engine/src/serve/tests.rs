@@ -1727,7 +1727,7 @@ fn a_desktop_app_s_running_run_is_skipped_untold_and_its_stopped_one_closed_from
 
 /// A2: an app's run whose heartbeat is late while its orchestrator, this test's process as its owner record names it,
 /// still runs here is a running one to the Clean up dialog's sweep: its preview skips it as still running, and a close
-/// sent the preview's runs, or that run by name, neither stops nor closes it.
+/// sent the preview's runs, which offer it not, or that run by name as one to close, neither stops nor closes it.
 #[test]
 fn a_desktop_app_s_run_whose_heartbeat_is_late_while_its_orchestrator_still_runs_here_is_skipped_not_stopped() {
     let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
@@ -1751,6 +1751,7 @@ fn a_desktop_app_s_run_whose_heartbeat_is_late_while_its_orchestrator_still_runs
     let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
     let why = format!("no heartbeat for 12m, but its orchestrator, pid {me}, is still running here");
     assert_eq!(preview, [swept(APP_RUNNING, still_running(APP_RUNNING, &why))]);
+    assert_eq!(closed_runs(&answering.post(&target, &close_body(&preview))), []);
     let as_if_previewed = [swept(APP_RUNNING, closed("record it as closed; nothing else is left", &[]))];
     let runs = closed_runs(&answering.post(&target, &close_body(&as_if_previewed)));
 
