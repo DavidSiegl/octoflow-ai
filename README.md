@@ -466,7 +466,10 @@ ticket needs you (its blockers cannot be read, or one is `wontfix`), or `5`.
 1. **Workspace.** The run gets its own herdr workspace, with a pane per role. The project must be on a branch with a
    clean working tree; the pull request targets that branch. The run refuses to start on another run's branch
    while that run is not closed (a failed run leaves its branch checked out for `resume`), or on a closed run's
-   branch that `origin` does not have: check out that run's base branch instead. The branch is fetched from
+   branch that `origin` does not have: check out that run's base branch instead. A branch `origin` deleted after it
+   was pushed, as when its pull request merged, is replaced by `origin`'s default branch, which the run logs: an
+   in-place run checks that branch out, keeping the old one, and a `--worktree` run starts from it. A branch never
+   pushed is refused: push it, or check out the branch the pull request should target. The branch is fetched from
    `origin` and fast-forwarded; if that fails, for example because it has diverged, the run stops before the
    interview. A fetch that cannot reach `origin`, or that `origin` refuses, is retried three times, 5, 20 and 60 s
    apart. A `--worktree` run checks out `origin`'s branch in its own worktree instead. A run that will open a pull
@@ -510,8 +513,8 @@ A failed run, and a `--no-pr` run, keeps its workspace open and stays on its bra
 run from where `state.json` says ([Resuming a run](docs/design.md#resuming-a-run)). `close` cleans up a run you
 are done with, including the local refs that keep its locked files, and `close --all` does so for every run that is
 not running ([Closing a run](docs/design.md#closing-a-run)). `forget` then deletes a closed run's directory,
-keeping its line in `metrics`. `list` marks a run `stale` after five minutes without a heartbeat
-([Stale runs](docs/design.md#stale-runs)).
+keeping its line in `metrics`. `list` marks a run `stale` after ten minutes without a heartbeat, unless its
+orchestrator is still running on this machine ([Stale runs](docs/design.md#stale-runs)).
 
 See also [design decisions](docs/design.md), [architecture](docs/architecture.md), [roadmap](docs/roadmap.md)
 and [quality gate](docs/quality-gate.md).

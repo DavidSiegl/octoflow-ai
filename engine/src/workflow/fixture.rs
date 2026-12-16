@@ -91,6 +91,10 @@ pub(crate) struct Fixture {
     /// Whether a process of an id exists on the Workflow's machine: crate::runs::pid_alive unless a test sets its own
     /// before making the Workflow.
     pub pid_alive: Box<dyn Fn(i64) -> bool>,
+    /// When the process of an id on the Workflow's machine started (ThisMachine::started): never told unless a test
+    /// sets its own, so that the owner records the Workflow writes hold no start, as an older release's, and only
+    /// their heartbeat tells them alive, whatever the test process's own pid does.
+    pub pid_started: Box<dyn Fn(i64) -> Option<String>>,
     /// The name of the Workflow's machine (Collaborators::machine), which its owner record names: "here".
     pub machine_name: String,
     /// The state the Workflow starts from.
@@ -142,6 +146,7 @@ impl Fixture {
             told: Told::default(),
             interrupt,
             pid_alive: Box::new(pid_alive),
+            pid_started: Box::new(|_| None),
             machine_name: "here".to_string(),
             state,
             gate: Rc::default(),
@@ -220,7 +225,7 @@ impl Fixture {
             clocks: &*self.clock,
             human: &self.told,
             interrupt: &self.interrupt,
-            machine: ThisMachine::new(&self.machine_name, &*self.pid_alive),
+            machine: ThisMachine::new(&self.machine_name, &*self.pid_alive, &*self.pid_started),
             indexes: &self.indexes,
         }
     }

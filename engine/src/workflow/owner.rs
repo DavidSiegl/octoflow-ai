@@ -1,7 +1,7 @@
 //! The run owner (GLOSSARY.md): the orchestrator, a pid on a host, that claimed a run and drives it until it
 //! releases it. RunOwner is this orchestrator as one, for the Workflow, which decides when to save (its heartbeat's
-//! cadence included); Owner's Display and Owner::exited are how list, serve, close and a takeover's error name an
-//! owner and tell it gone (RunState::health).
+//! cadence included); Owner's Display, Owner::exited and Owner::still_runs are how list, serve, close and a
+//! takeover's error name an owner and tell it gone or alive (RunState::health).
 
 use serde_json::Value;
 
@@ -27,10 +27,12 @@ pub(crate) struct RunOwner<'a> {
 impl<'a> RunOwner<'a> {
     /// This process, on machine, as the owner it records from now on, writing through host at clocks' times.
     pub(crate) fn new(host: &'a dyn Host, clocks: &'a dyn Clocks, machine: ThisMachine) -> RunOwner<'a> {
+        let pid = std::process::id();
         let ours = Owner {
             host: machine.name().to_string(),
-            pid: std::process::id(),
+            pid,
             started_at: iso_utc(clocks.wall().floor() as i64),
+            pid_started: machine.started(i64::from(pid)),
             unknown: Object::new(),
         };
         RunOwner { host, clocks, ours }
@@ -132,6 +134,13 @@ impl Owner {
     /// that is not known, which proves nothing: host names collide and pids are reused.
     pub fn exited(&self, machine: ThisMachine) -> Option<String> {
         machine.has_exited(&self.host, i64::from(self.pid)).then(|| format!("orchestrator pid {} exited", self.pid))
+    }
+
+    /// Whether the process this record names is known to run still: its record holds when it started (pid_started),
+    /// and machine finds that process, of the same start, on its own host (ThisMachine::still_runs). False proves
+    /// nothing: an older release's record, or another machine's process, is told alive only by its heartbeat.
+    pub fn still_runs(&self, machine: ThisMachine) -> bool {
+        self.pid_started.as_deref().is_some_and(|started| machine.still_runs(&self.host, i64::from(self.pid), started))
     }
 }
 

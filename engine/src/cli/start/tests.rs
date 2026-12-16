@@ -206,7 +206,7 @@ fn live_run_needs_force() {
         &[read_saved(30, &saved)],
         &resume_args(&["a1b2c3"]),
         "/proj",
-        ThisMachine::new("here", &alive),
+        ThisMachine::new("here", &alive, &|_| None),
     )
     .unwrap_err();
     assert_eq!(
@@ -217,7 +217,7 @@ fn live_run_needs_force() {
         &[read_saved(30, &saved)],
         &resume_args(&["a1b2c3", "--force"]),
         "/proj",
-        ThisMachine::new("here", &alive),
+        ThisMachine::new("here", &alive, &|_| None),
     );
     assert_eq!(forced.unwrap().0.run_id, "20260929-120000-a1b2c3");
 }
@@ -232,7 +232,7 @@ fn a_done_run_still_ending_needs_force() {
         &[read_saved(30, &saved)],
         &resume_args(&["a1b2c3"]),
         "/proj",
-        ThisMachine::new("here", &alive),
+        ThisMachine::new("here", &alive, &|_| None),
     )
     .unwrap_err();
     assert_eq!(
@@ -246,7 +246,7 @@ fn a_done_run_still_ending_needs_force() {
         &[read_saved(late, &saved)],
         &resume_args(&["a1b2c3"]),
         "/proj",
-        ThisMachine::new("here", &dead)
+        ThisMachine::new("here", &dead, &|_| None)
     )
     .is_ok());
 }
@@ -296,9 +296,13 @@ fn force_resume(host: Rc<FakeHost>) -> Fixture {
     host.state().files.insert(format!("{}/state.json", saved.dir()), saved.to_text());
     host.state().ages.insert(saved.run_id.clone(), 30);
     let runs = host.run_states("/proj").unwrap();
-    let (state, _) =
-        resumable_state(&runs, &resume_args(&["a1b2c3", "--force"]), "/proj", ThisMachine::new("here", &|_| true))
-            .expect("--force resumes a run that looks alive");
+    let (state, _) = resumable_state(
+        &runs,
+        &resume_args(&["a1b2c3", "--force"]),
+        "/proj",
+        ThisMachine::new("here", &|_| true, &|_| None),
+    )
+    .expect("--force resumes a run that looks alive");
     let mut f = Fixture::resume(host, state, vec![("review", vec![review_turn(1, APPROVE)])], &[], &[]);
     f.pid_alive = Box::new(|_| true);
     f
@@ -777,14 +781,18 @@ fn a_run_is_resumable_exactly_when_resume_takes_it_and_has_something_left_to_do(
     for (what, saved, age, alive, lacking, expected) in cases {
         let run = read_saved(age, &Value::Object(saved)).lacking_ending_file(lacking);
         let pid_alive = move |_: i64| alive;
-        assert_eq!(resume_check::resumable(&run, ThisMachine::new("here", &pid_alive)).is_ok(), expected, "{what}");
+        assert_eq!(
+            resume_check::resumable(&run, ThisMachine::new("here", &pid_alive, &|_| None)).is_ok(),
+            expected,
+            "{what}"
+        );
         let backend = run.shown().backend;
         let argv: &[&str] = if backend == Backend::Acp { &["a1b2c3", "--acp"] } else { &["a1b2c3"] };
         let taken = resumable_state(
             std::slice::from_ref(&run),
             &resume_args(argv),
             "/proj",
-            ThisMachine::new("here", &pid_alive),
+            ThisMachine::new("here", &pid_alive, &|_| None),
         );
         // resume also takes a finished run, which it leaves as it is (Workflow::run).
         assert_eq!(taken.is_ok(), expected || what == "finished", "{what}: {:?}", taken.err());
@@ -800,7 +808,12 @@ fn resume_refuses_acp_for_a_run_whose_agents_run_in_herdr() {
     let run = read_saved(HEARTBEAT_SECONDS + 1, &Value::Object(saved));
     let dead = |_: i64| false;
     let resumed = |argv: &[&str]| {
-        resumable_state(std::slice::from_ref(&run), &resume_args(argv), "/proj", ThisMachine::new("here", &dead))
+        resumable_state(
+            std::slice::from_ref(&run),
+            &resume_args(argv),
+            "/proj",
+            ThisMachine::new("here", &dead, &|_| None),
+        )
     };
     assert!(resumed(&["a1b2c3"]).is_ok());
     let Err(e) = resumed(&["a1b2c3", "--acp"]) else { panic!("resumed a herdr run with --acp") };

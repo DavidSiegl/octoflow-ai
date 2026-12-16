@@ -16,7 +16,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::constants::AGENT_START_TIMEOUT_MS;
+use crate::constants::{largest, AGENT_START_TIMEOUT_MS, HEARTBEAT_SECONDS, PROMPT_DELIVERY_SECONDS};
 use crate::error::{os_error, OrchestratorError};
 use crate::host::{line_ends_as_lf, run_process, Host, ProcessError, DEFAULT_TIMEOUT};
 use crate::human::Notify;
@@ -36,6 +36,18 @@ const WAIT_MARGIN_MS: u64 = 60_000;
 
 /// How long, in milliseconds, a pane's shell has to run a line Herdr::export types into it.
 const EXPORT_TIMEOUT_MS: u64 = 10_000;
+
+/// The longest one herdr command the orchestrator runs may take, in seconds, as its process limit gives it: one that
+/// names no time of its own (CALL_LIMIT_SECONDS), an agent's start, an export, and an agent wait, whose time the
+/// Workflow gives it, at most HEARTBEAT_SECONDS (Turn's waits), each with WAIT_MARGIN_MS. Counted among the calls
+/// STALE_SECONDS outlasts (crate::workflow's LONGEST_UNBEATEN_CALL); a longer wait raises it.
+pub(crate) const LONGEST_CALL_SECONDS: u64 = largest(&[
+    CALL_LIMIT_SECONDS,
+    (AGENT_START_TIMEOUT_MS + WAIT_MARGIN_MS).div_ceil(1000),
+    (EXPORT_TIMEOUT_MS + WAIT_MARGIN_MS).div_ceil(1000),
+    (HEARTBEAT_SECONDS * 1000 + WAIT_MARGIN_MS).div_ceil(1000),
+    (PROMPT_DELIVERY_SECONDS * 1000 + WAIT_MARGIN_MS).div_ceil(1000),
+]);
 
 /// What the line Herdr::export types prints, before its nonce, once the shell has run it.
 const EXPORTED: &str = "octoflow: exported";

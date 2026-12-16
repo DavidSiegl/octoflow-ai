@@ -78,7 +78,8 @@
       "owner": {
        "host": "<host>",
        "pid": "<pid:1>",
-       "started_at": "<time>"
+       "started_at": "<time>",
+       "pid_started": "<pid-start>"
       },
       "heartbeat_at": "<time>",
       "quality_job": null,
@@ -197,7 +198,8 @@
       "owner": {
        "host": "<host>",
        "pid": "<pid:1>",
-       "started_at": "<time>"
+       "started_at": "<time>",
+       "pid_started": "<pid-start>"
       },
       "heartbeat_at": "<time>",
       "quality_job": null,
@@ -320,7 +322,8 @@
       "owner": {
        "host": "<host>",
        "pid": "<pid:1>",
-       "started_at": "<time>"
+       "started_at": "<time>",
+       "pid_started": "<pid-start>"
       },
       "heartbeat_at": "<time>",
       "quality_job": null,
@@ -465,7 +468,8 @@
       "owner": {
        "host": "<host>",
        "pid": "<pid:1>",
-       "started_at": "<time>"
+       "started_at": "<time>",
+       "pid_started": "<pid-start>"
       },
       "heartbeat_at": "<time>",
       "quality_job": null,
@@ -607,7 +611,8 @@
       "owner": {
        "host": "<host>",
        "pid": "<pid:1>",
-       "started_at": "<time>"
+       "started_at": "<time>",
+       "pid_started": "<pid-start>"
       },
       "heartbeat_at": "<time>",
       "quality_job": null,
@@ -766,7 +771,8 @@
       "owner": {
        "host": "<host>",
        "pid": "<pid:1>",
-       "started_at": "<time>"
+       "started_at": "<time>",
+       "pid_started": "<pid-start>"
       },
       "heartbeat_at": "<time>",
       "quality_job": null,
@@ -935,7 +941,8 @@
       "owner": {
        "host": "<host>",
        "pid": "<pid:1>",
-       "started_at": "<time>"
+       "started_at": "<time>",
+       "pid_started": "<pid-start>"
       },
       "heartbeat_at": "<time>",
       "quality_job": null,
@@ -1083,7 +1090,8 @@
       "owner": {
        "host": "<host>",
        "pid": "<pid:1>",
-       "started_at": "<time>"
+       "started_at": "<time>",
+       "pid_started": "<pid-start>"
       },
       "heartbeat_at": "<time>",
       "quality_job": null,
@@ -1265,7 +1273,8 @@
       "owner": {
        "host": "<host>",
        "pid": "<pid:1>",
-       "started_at": "<time>"
+       "started_at": "<time>",
+       "pid_started": "<pid-start>"
       },
       "heartbeat_at": "<time>",
       "quality_job": null,
@@ -1457,7 +1466,8 @@
       "owner": {
        "host": "<host>",
        "pid": "<pid:1>",
-       "started_at": "<time>"
+       "started_at": "<time>",
+       "pid_started": "<pid-start>"
       },
       "heartbeat_at": "<time>",
       "quality_job": null,

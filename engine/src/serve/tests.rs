@@ -381,7 +381,7 @@ fn runs_are_list_json_records_locally() {
             without_aging(
                 &run_record(
                     s,
-                    crate::runs::ThisMachine::new(&crate::runs::local_host(), &crate::runs::pid_alive),
+                    crate::runs::ThisMachine::new(&crate::runs::local_host(), &crate::runs::pid_alive, &|_| None),
                     &target,
                 )
                 .to_json(),
@@ -1716,6 +1716,39 @@ fn a_desktop_app_s_run_is_closed_through_its_socket_while_running_and_from_state
     assert_eq!(saved_closed(&repo, APP_STOPPED).as_deref(), Some("no agent left"));
     let s = answering.console.state();
     assert!(s.workspace_calls.is_empty() && s.typed.is_empty(), "herdr was asked: {:?}", s.workspace_calls);
+}
+
+/// A2: an app's run whose heartbeat is late while its orchestrator, this test's process as its owner record names it,
+/// still runs here is a running one to the Clean up dialog's sweep: its preview says it will stop it, and the close
+/// stops it through its socket before closing it, rather than closing it outright.
+#[test]
+fn a_desktop_app_s_run_whose_heartbeat_is_late_while_its_orchestrator_still_runs_here_is_stopped_before_closing() {
+    let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
+    let mut late = RunState::new(APP_RUNNING, "a task", &repo.path);
+    (late.phase, late.round, late.backend) = ("build".into(), 1, Backend::Acp);
+    let me = std::process::id();
+    late.owner = Some(crate::state::Owner {
+        pid_started: crate::runs::pid_started(i64::from(me)),
+        ..crate::test_support::owner(&crate::runs::local_host(), me)
+    });
+    assert!(late.owner.as_ref().unwrap().pid_started.is_some(), "this process's start can be told");
+    let path = format!("{}/state.json", late.dir());
+    repo.host.write(&path, &late.to_text(), false).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    crate::host::tests::set_mtime(&path, now - (crate::constants::STALE_SECONDS as i64 + 120));
+    let sock_dir = TempDir::for_sockets();
+    // Released as an orchestrator releases a run: no owner left.
+    let commands = fake_orchestrator(late, &sock_dir.path(), |released| released.owner = None);
+    let answering = answering_in(&repo);
+    let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
+
+    let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
+    assert_eq!(preview, [swept(APP_RUNNING, closed("stop it; record it as closed; nothing else is left", &[]))]);
+    let runs = closed_runs(&answering.post(&target, &close_body(&preview)));
+
+    assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
+    assert_eq!(runs, [swept(APP_RUNNING, closed("no agent left", &[]))]);
+    assert_eq!(saved_closed(&repo, APP_RUNNING).as_deref(), Some("no agent left"));
 }
 
 #[test]

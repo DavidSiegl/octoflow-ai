@@ -596,8 +596,8 @@ pub struct StandingWait {
 }
 
 /// The orchestrator process driving a run (RunState::owner), its run owner (GLOSSARY.md). Saved as {"host", "pid",
-/// "started_at"}, then the fields this engine does not know. What is done with it, its wording included, is
-/// crate::workflow's owner module's.
+/// "started_at", "pid_started"}, pid_started only when known, then the fields this engine does not know. What is done
+/// with it, its wording included, is crate::workflow's owner module's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Owner {
     /// The name of the machine it runs on (ThisMachine::name); names can collide.
@@ -606,6 +606,11 @@ pub struct Owner {
     pub pid: u32,
     /// When it took the run, as iso_utc writes it.
     pub started_at: String,
+    /// When its process started, as crate::host::start_time tells it on host: what tells it from a later process
+    /// that took its pid (Owner::still_runs). None when its start could not be told, and in an owner an older release
+    /// recorded, which only its heartbeat can tell alive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid_started: Option<String>,
     /// The fields of the record this engine does not know, as read, written after its own.
     #[serde(flatten)]
     pub unknown: Object,

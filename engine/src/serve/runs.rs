@@ -12,10 +12,10 @@ use super::start::{RunRequest, StartWait, Started};
 use super::{Reached, SweepConnect, SweepReached};
 use crate::acp;
 use crate::acp::LeftoverGroups;
-use crate::agents::{EitherBackend, RunPlaces};
+use crate::agents::{EitherBackend, RunPlaces, Waiting};
 use crate::cli::close::{close_all, stop_running, RunClosed, RunStopped};
 use crate::cli::forget::{forget_all, RunForgotten};
-use crate::cli::listing::{run_record, RoleAsks, RunRecord, Settled};
+use crate::cli::listing::{run_record, RoleAsks, RunRecord, Settled, WaitReason};
 use crate::cli::resume_check::resumable;
 use crate::cli::sweep::{Sweep, Sweeper};
 use crate::cli::START_LOG;
@@ -27,7 +27,7 @@ use crate::interrupt::Interrupt;
 use crate::json::{object, Object};
 use crate::local_gate::SetUpFile;
 use crate::paths::file_name;
-use crate::runs::{local_host, pid_alive, Condition, Health, ThisMachine};
+use crate::runs::{local_host, pid_alive, pid_started, Condition, Health, ThisMachine};
 use crate::serve::FINISHED_RUN_WRITES;
 use crate::state::{run_dir, Backend, SavedRun};
 use serde_json::Value;
@@ -115,13 +115,22 @@ struct StillStarting {
     before: Option<String>,
 }
 
-/// The asks ProjectRuns::asks read of a run, and the journals it read them from.
+/// What ProjectRuns::asks read of a run, and the journals it read it from.
 struct AsksRead {
     /// By path, in the order the run's files listed them, the mtime and size of each of its agents' journals then:
-    /// while a listing gives the same, no journal was appended to, so asks still holds.
+    /// while a listing gives the same, no journal was appended to, so told still holds.
     journals: Vec<(String, i64, u64)>,
+    told: Told,
+}
+
+/// What a run's journals tell of what its agents ask (ProjectRuns::asks).
+#[derive(Clone, Default)]
+struct Told {
     /// What the run's agents asked, as RunRecord::asks.
     asks: Vec<RoleAsks>,
+    /// The roles, of the run's agents, whose journal is missing, could not be read or is from another version of
+    /// octoflow: what they ask is unknown, not nothing. Empty for a run asks reads no journals of.
+    untold: Vec<String>,
 }
 
 impl ProjectRuns {
@@ -200,7 +209,7 @@ impl ProjectRuns {
         let sweeper = Sweeper {
             host: &*host,
             interrupt: &own,
-            machine: ThisMachine::new(&here, &*self.pid_alive),
+            machine: ThisMachine::new(&here, &*self.pid_alive, &pid_started),
             stdout: &|_| {},
             scope: RunScope::Inside,
             acp: true,
@@ -233,7 +242,7 @@ impl ProjectRuns {
     /// Errors: the runs cannot be read.
     pub fn records(&self) -> Result<Vec<RunRecord>, OrchestratorError> {
         let here = local_host();
-        let machine = ThisMachine::new(&here, &*self.pid_alive);
+        let machine = ThisMachine::new(&here, &*self.pid_alive, &pid_started);
         Ok(self.saved_runs()?.iter().map(|run| self.record(run, machine)).collect())
     }
 
@@ -242,25 +251,36 @@ impl ProjectRuns {
         self.host.run_states_inside(&self.cwd)
     }
 
-    /// run's record, as records gives it, judged from machine, this one.
+    /// run's record, as records gives it, judged from machine, this one, with an "acp" run's waiting narrowed by its
+    /// asks as RunRecord::waiting says.
     fn record(&self, run: &SavedRun, machine: ThisMachine) -> RunRecord {
         let mut record = run_record(run, machine, &self.target);
-        record.asks = Some(self.asks(&record));
+        let Told { asks, untold } = self.asks(&record);
+        let role = record.role.as_ref();
+        let interviewing = asks
+            .iter()
+            .any(|asked| Some(&asked.role) == role && asked.asks.waiting.as_deref() == Some(Waiting::Interview.name()));
+        // A step role whose journal cannot be told keeps the coarse Interview: its agent may well be asking.
+        let unknown = role.is_some_and(|role| untold.contains(role));
+        if record.backend == Backend::Acp && !interviewing && !unknown {
+            record.waiting = record.waiting.filter(|w| w.reason != WaitReason::Interview);
+        }
+        record.asks = Some(asks);
         record
     }
 
     /// What the agents of record's run ask of the human now, as their journals say (crate::acp::asks), for an "acp" run
     /// whose driven health (RunRecord::driven_health) is Running; [] for any other, a closed one's above all, whose
     /// journals, if it has them, no agent waits on. A role whose journal is missing, cannot be read or is from another
-    /// version of octoflow gets no entry, as does one that asks nothing: a run's record is still listed when one of its
-    /// journals cannot be told, which the agent's conversation reports itself. The journals are read again only once
-    /// one of them changed since the last call for the run (asks_read), as an event stream asks once a second for each
-    /// run, and a journal grows with every update its agent sends.
-    fn asks(&self, record: &RunRecord) -> Vec<RoleAsks> {
+    /// version of octoflow gets no entry in asks, as does one that asks nothing, but is untold: a run's record is still
+    /// listed when one of its journals cannot be told, which the agent's conversation reports itself. The journals are
+    /// read again only once one of them changed since the last call for the run (asks_read), as an event stream asks
+    /// once a second for each run, and a journal grows with every update its agent sends.
+    fn asks(&self, record: &RunRecord) -> Told {
         let read = || self.asks_read.lock().unwrap_or_else(PoisonError::into_inner);
         if record.backend != Backend::Acp || !matches!(record.driven_health(), Some(Health::Running(_))) {
             read().remove(&record.id);
-            return vec![];
+            return Told::default();
         }
         let journals: Vec<String> = record.agents.iter().map(|agent| acp::journal_name(&agent.role)).collect();
         // None when the run's files cannot be listed: the journals are then read, and nothing is kept.
@@ -270,31 +290,33 @@ impl ProjectRuns {
         });
         if let (Some(stamps), Some(seen)) = (&stamps, read().get(&record.id)) {
             if seen.journals == *stamps {
-                return seen.asks.clone();
+                return seen.told.clone();
             }
         }
-        let mut asks = vec![];
+        let mut told = Told::default();
         // True when a journal could not be read: what was read is then not kept, so that the next call reads it
         // again, as a waiting agent appends nothing to its journal that would make it.
         let mut unread = false;
         for role in record.agents.iter().map(|agent| &agent.role) {
-            let text = match self.read(&record.id, &acp::journal_name(role), None) {
-                Ok(Some(text)) => text,
-                Ok(None) => continue,
+            let role_asks = match self.read(&record.id, &acp::journal_name(role), None) {
+                Ok(Some(text)) => acp::asks(&text).ok(),
+                Ok(None) => None,
                 Err(_) => {
                     unread = true;
-                    continue;
+                    None
                 }
             };
-            if let Some(role_asks) = acp::asks(&text).ok().filter(|asks| !asks.is_empty()) {
-                asks.push(RoleAsks { role: role.clone(), asks: role_asks });
+            match role_asks {
+                Some(asks) if asks.is_empty() => {}
+                Some(asks) => told.asks.push(RoleAsks { role: role.clone(), asks }),
+                None => told.untold.push(role.clone()),
             }
         }
         match stamps.filter(|_| !unread) {
-            Some(journals) => read().insert(record.id.clone(), AsksRead { journals, asks: asks.clone() }),
+            Some(journals) => read().insert(record.id.clone(), AsksRead { journals, told: told.clone() }),
             None => read().remove(&record.id),
         };
-        asks
+        told
     }
 
     /// The run's files, oldest first, as a JSON list of {"name", "mtime", "size"}, mtime in seconds since the epoch and
@@ -422,7 +444,8 @@ impl ProjectRuns {
             return Err(RunReadError::Missing(format!("run {run_id} has no {role} agent")));
         };
         let here = local_host();
-        let alive = matches!(run.condition(ThisMachine::new(&here, &*self.pid_alive)), Condition::Running { .. });
+        let alive =
+            matches!(run.condition(ThisMachine::new(&here, &*self.pid_alive, &pid_started)), Condition::Running { .. });
         Ok(RunAgent {
             address: AgentAddress { name: record.name.clone(), server: state.herdr_server.clone() },
             starting: record.unprompted.is_some() && alive,
@@ -492,7 +515,8 @@ impl ProjectRuns {
         }
         let run = app_run(&runs, run_id, in_herdr)?;
         let here = local_host();
-        resumable(run, ThisMachine::new(&here, &*self.pid_alive)).map_err(|e| RunReadError::Conflict(e.0))?;
+        resumable(run, ThisMachine::new(&here, &*self.pid_alive, &pid_started))
+            .map_err(|e| RunReadError::Conflict(e.0))?;
         let before = self.host.read(&state)?;
         acp::end_leftovers(&dir)?;
         let argv: Vec<String> = [program, "resume", "--cwd", &self.cwd, "--acp", "--", run_id].map(String::from).into();
@@ -707,7 +731,7 @@ impl<'p> RunWatch<'p> {
         let mut events = vec![];
         let mut sent = BTreeMap::new();
         let here = local_host();
-        let machine = ThisMachine::new(&here, &*self.project.pid_alive);
+        let machine = ThisMachine::new(&here, &*self.project.pid_alive, &pid_started);
         for run in self.project.saved_runs()? {
             let record = self.project.record(&run, machine);
             let saved_at = run.shown().heartbeat_at.clone();

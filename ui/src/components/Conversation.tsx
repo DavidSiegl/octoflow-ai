@@ -1,5 +1,6 @@
-import { type FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { AcpPermissionOption, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
+import { inComposition } from "../composition";
 import { useFollowEnd, useSettledRecord } from "../hooks";
 import { nextRead } from "../runs";
 import { AGENT_POLL_MS } from "./AgentPanes";
@@ -260,8 +261,9 @@ function ToolCall({ call }: { call: AcpToolCall }) {
 }
 
 /** The box for the human's message to the agent of role, draft, while the run waits on it for why (a WAITING_FOR
- * key): onDraft gets each change to it, and onSend asks for it to be sent. While sending, it can be neither changed
- * nor sent. With autoFocus, the box takes the focus as it mounts. */
+ * key): onDraft gets each change to it, and onSend asks for it to be sent, by Send or by Enter (Shift+Enter adds a
+ * line). A blank draft cannot be sent; while sending, it can be neither changed nor sent. With autoFocus, the box takes
+ * the focus as it mounts. */
 export function MessageBox({
   role,
   why,
@@ -279,23 +281,43 @@ export function MessageBox({
   onDraft: (draft: string) => void;
   onSend: () => void;
 }) {
+  const keys = useId();
+  const sendable = draft.trim() !== "" && !sending;
   const submit = (event: FormEvent) => {
     event.preventDefault();
     onSend();
+  };
+  // Enter is Send's key, so it never adds a line, even while Send is disabled; an Enter of an input method's
+  // composition picks the composed text instead.
+  const sendOnEnter = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== "Enter" || event.shiftKey || inComposition(event.nativeEvent)) {
+      return;
+    }
+    event.preventDefault();
+    if (sendable) {
+      onSend();
+    }
   };
   return (
     <form className="message" onSubmit={submit}>
       <p>{WAITING_FOR[why] ?? WAITING_FOR.interview}</p>
       <textarea
         aria-label={`Message to the ${role} agent`}
+        aria-describedby={keys}
         value={draft}
         readOnly={sending}
         autoFocus={autoFocus}
         onChange={(event) => onDraft(event.target.value)}
+        onKeyDown={sendOnEnter}
       />
-      <button type="submit" disabled={!draft.trim() || sending}>
-        Send
-      </button>
+      <div className="send">
+        <span id={keys} className="keys">
+          Enter to send, Shift+Enter for a new line
+        </span>
+        <button type="submit" disabled={!sendable}>
+          Send
+        </button>
+      </div>
     </form>
   );
 }

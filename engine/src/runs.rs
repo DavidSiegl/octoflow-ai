@@ -93,19 +93,27 @@ impl Condition {
 }
 
 /// The machine a run's health is judged from: its name, which an owner record of an orchestrator on it holds
-/// (local_host), and whether a process of an id exists on it (pid_alive, which a test replaces).
+/// (local_host), whether a process of an id exists on it (pid_alive) and when it started (pid_started), both of which
+/// a test replaces.
 #[derive(Clone, Copy)]
 pub struct ThisMachine<'a> {
     /// The name an owner record of a process on this machine holds as its host.
     name: &'a str,
     /// Whether a process of an id exists on this machine.
     pid_alive: &'a dyn Fn(i64) -> bool,
+    /// When the process of an id on this machine started, as opaque text equal only for the same process; None when
+    /// no process has the id or its start cannot be read.
+    pid_started: &'a dyn Fn(i64) -> Option<String>,
 }
 
 impl<'a> ThisMachine<'a> {
-    /// The machine named name, whose processes pid_alive tells.
-    pub fn new(name: &'a str, pid_alive: &'a dyn Fn(i64) -> bool) -> ThisMachine<'a> {
-        ThisMachine { name, pid_alive }
+    /// The machine named name, whose processes pid_alive and pid_started tell.
+    pub fn new(
+        name: &'a str,
+        pid_alive: &'a dyn Fn(i64) -> bool,
+        pid_started: &'a dyn Fn(i64) -> Option<String>,
+    ) -> ThisMachine<'a> {
+        ThisMachine { name, pid_alive, pid_started }
     }
 
     /// This machine's name, as an owner record of a process on it names its host.
@@ -113,11 +121,24 @@ impl<'a> ThisMachine<'a> {
         self.name
     }
 
+    /// When this machine's process pid started, as pid_started tells: what an owner record keeps of it (Owner's
+    /// pid_started). None when that cannot be told.
+    pub fn started(&self, pid: i64) -> Option<String> {
+        (self.pid_started)(pid)
+    }
+
     /// Whether the process pid of the machine named host is known to have exited: only one of this machine's can be,
     /// as pid_alive tells. Host names can collide and pids are reused, so false proves nothing, and true only that no
     /// process of that id runs here.
     pub fn has_exited(&self, host: &str, pid: i64) -> bool {
         host == self.name && !(self.pid_alive)(pid)
+    }
+
+    /// Whether the process pid of the machine named host, which started at started (ThisMachine::started), is known
+    /// to run still: only one of this machine's can be, and only while the process of that id started then, which a
+    /// later process taking the pid did not. False proves nothing of another machine's process.
+    pub fn still_runs(&self, host: &str, pid: i64, started: &str) -> bool {
+        host == self.name && (self.pid_started)(pid).as_deref() == Some(started)
     }
 }
 
@@ -128,9 +149,10 @@ impl RunState {
     /// closed run, fresh from close's write, so a command that acts on a run asks Condition::running_why instead.
     ///
     /// age is the seconds since the state was written, which a live owner does every HEARTBEAT_SECONDS. The owner's
-    /// pid can be checked only on its own host, by machine (Owner::exited). Host names can collide, so an
-    /// exited pid counts only once a beat is late too; a live pid proves nothing, since pids are reused, so the age
-    /// still applies to it.
+    /// pid can be checked only on its own host, by machine (Owner::exited, Owner::still_runs). Host names can collide,
+    /// so an exited pid counts only once a beat is late too. A live pid proves nothing alone, since pids are reused:
+    /// past STALE_SECONDS a run is stale unless its owner still runs as its record's start time tells, its heartbeat
+    /// late from a call that blocked or a machine that slept, as close must not take for a dead run.
     pub fn health(&self, age: u64, machine: ThisMachine) -> Option<Health> {
         let owner = self.owner.as_ref();
         let driven = if self.done() { owner.is_some() } else { self.error.as_deref().is_none_or(str::is_empty) };
@@ -142,7 +164,13 @@ impl RunState {
         }
         let beat = format_age(age as i64);
         if age > STALE_SECONDS {
-            return Some(Health::Stale(format!("no heartbeat for {beat}")));
+            return Some(match owner.filter(|o| o.still_runs(machine)) {
+                Some(o) => Health::Running(format!(
+                    "no heartbeat for {beat}, but its orchestrator, pid {}, is still running here",
+                    o.pid
+                )),
+                None => Health::Stale(format!("no heartbeat for {beat}")),
+            });
         }
         if let Some(owner) = owner {
             return Some(Health::Running(format!("{owner}, beat {beat} ago")));
@@ -199,6 +227,12 @@ pub fn pid_alive(pid: i64) -> bool {
         Err(Errno::EPERM) => true,
         Err(_) => false,
     }
+}
+
+/// When process pid of this machine started, as crate::host::start_time tells; None for an id beyond a pid's range,
+/// one no process has, and a start that cannot be read.
+pub fn pid_started(pid: i64) -> Option<String> {
+    crate::host::start_time(i32::try_from(pid).ok()?)
 }
 
 /// This machine's name, as socket.gethostname gives it: what an owner record's host holds, and ThisMachine's name.

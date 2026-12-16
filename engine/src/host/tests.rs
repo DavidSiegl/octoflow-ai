@@ -2680,6 +2680,41 @@ fn remote_branch_commit_is_the_exact_name() {
 }
 
 #[test]
+fn origin_s_default_branch_and_a_branch_s_upstream_on_real_git() {
+    let c = Clones::new();
+    assert_eq!(c.host.origin_default_branch(&c.a).unwrap(), "main");
+    assert_eq!(c.host.origin_upstream(&c.a, "main").unwrap().as_deref(), Some("main"));
+    // A branch pushed with its upstream, then deleted from origin and pruned here, still names it.
+    c.sh(&["git", "-C", &c.a, "switch", "--quiet", "-c", "feat"]);
+    c.sh(&["git", "-C", &c.a, "push", "--quiet", "--set-upstream", "origin", "feat"]);
+    c.sh(&["git", "-C", &c.b, "push", "--quiet", "origin", "--delete", "feat"]);
+    c.sh(&["git", "-C", &c.a, "fetch", "--quiet", "--prune", "origin"]);
+    assert_eq!(c.host.remote_branch_commit(&c.a, "feat").unwrap(), None);
+    assert_eq!(c.host.origin_upstream(&c.a, "feat").unwrap().as_deref(), Some("feat"));
+    // None for a branch never pushed, one tracking another remote, and no such branch.
+    c.sh(&["git", "-C", &c.a, "branch", "--quiet", "local"]);
+    assert_eq!(c.host.origin_upstream(&c.a, "local").unwrap(), None);
+    c.sh(&["git", "-C", &c.a, "remote", "add", "fork", &format!("{}/origin.git", c.dir())]);
+    c.sh(&["git", "-C", &c.a, "fetch", "--quiet", "fork"]);
+    c.sh(&["git", "-C", &c.a, "branch", "--quiet", "--set-upstream-to", "fork/main", "local"]);
+    assert_eq!(c.host.origin_upstream(&c.a, "local").unwrap(), None);
+    assert_eq!(c.host.origin_upstream(&c.a, "nosuch").unwrap(), None);
+    assert!(c.host.origin_upstream(&format!("{}/nowhere", c.dir()), "main").is_err());
+}
+
+#[test]
+fn origin_s_default_branch_errors_when_origin_names_none_or_cannot_be_asked() {
+    let c = Clones::new();
+    let empty = format!("{}/empty.git", c.dir());
+    c.sh(&["git", "init", "--quiet", "--bare", "-b", "main", &empty]);
+    c.sh(&["git", "-C", &c.a, "remote", "set-url", "origin", &empty]);
+    assert_eq!(c.host.origin_default_branch(&c.a).unwrap_err().0, "origin's HEAD names no branch");
+    c.sh(&["git", "-C", &c.a, "remote", "set-url", "origin", &format!("{}/nowhere.git", c.dir())]);
+    let e = c.host.origin_default_branch(&c.a).unwrap_err();
+    assert!(e.0.contains("ls-remote --symref origin HEAD") && e.0.contains(" failed: "), "{e}");
+}
+
+#[test]
 fn checked_out_branches_of_every_worktree() {
     let c = Clones::new();
     let wt = format!("{}/wt", c.dir());

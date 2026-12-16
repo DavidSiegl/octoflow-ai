@@ -49,13 +49,29 @@ pub const STALL_SECONDS: u64 = 180;
 pub const PROMPT_DELIVERY_SECONDS: u64 = 30;
 /// A live orchestrator rewrites state.json at least this often, so `list` can tell a live run from a dead one.
 pub const HEARTBEAT_SECONDS: u64 = 60;
-/// A run whose state.json is older than this is stale: five missed beats, which rides out a slow SSH hop
-/// or a Host.run that hits its 60 s limit.
-pub const STALE_SECONDS: u64 = 300;
+/// A run whose state.json is older than this is stale, unless its orchestrator still runs on this machine as its owner
+/// record tells (RunState::health). It exceeds a beat's interval plus the longest single call the orchestrator makes
+/// between two beats (crate::workflow's LONGEST_UNBEATEN_CALL, beside the compile-time assertion that keeps it so), so
+/// that no one call, hung to its limit, makes a live run look stale. Several such calls in a row, as a push's secret
+/// scan and then the push, or a machine asleep, still can: on the orchestrator's own machine its owner record's start
+/// time tells it alive regardless.
+pub const STALE_SECONDS: u64 = 600;
 /// git fetch, git push and gh talk to the network; everything else Host runs is local to the machine.
 pub const NETWORK_TIMEOUT: u64 = 300;
 /// Seconds gitleaks may take to scan what one push publishes, which is local work.
 pub const GITLEAKS_TIMEOUT: u64 = 300;
+
+/// The largest of values; 0 for none. For a constant that bounds several others.
+pub(crate) const fn largest(values: &[u64]) -> u64 {
+    let (mut i, mut most) = (0, 0);
+    while i < values.len() {
+        if values[i] > most {
+            most = values[i];
+        }
+        i += 1;
+    }
+    most
+}
 /// What the preflight tells a user whose machine lacks gitleaks with its `git` subcommand (8.19 and later).
 pub const GITLEAKS_INSTALL: &str = "install gitleaks 8.19 or later where the agents run \
     (https://github.com/gitleaks/gitleaks#installing; on Arch, `pacman -S gitleaks`)";
@@ -93,7 +109,8 @@ pub const BLOCKED: &str = "BLOCKED:";
 /// How a BLOCKED line with nothing after the colon shows its question.
 pub const NO_QUESTION: &str = "(no question given)";
 
-/// The quality gate. Requests time out below STALE_SECONDS, so a hung one cannot make a live run look stale.
+/// The quality gate. The rounds a run takes when it is given none. Its requests and the steps between its polls are
+/// among the calls STALE_SECONDS outlasts (crate::workflow's LONGEST_UNBEATEN_CALL).
 pub const DEFAULT_MAX_QUALITY_ROUNDS: u32 = 3;
 /// Fix rounds a watched pull request may take (--max-watch-fixes) when none is given.
 pub const DEFAULT_MAX_WATCH_FIXES: u32 = 3;
