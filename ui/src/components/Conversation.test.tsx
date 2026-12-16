@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentEvent, type Api, HttpError, type RunRecord, type Conversation as Session } from "../api";
 import { chooseOutputSize } from "../outputSize";
 import { AGENT_POLL_MS } from "./AgentPanes";
+import tauriConf from "../../src-tauri/tauri.conf.json";
 import { Conversation, MessageBox } from "./Conversation";
 
 const PROJECT = { cwd: "/home/me/proj" };
@@ -766,7 +767,8 @@ describe("attachments in the conversation's message box", () => {
     const box = await screen.findByLabelText("Message to the spec agent");
 
     fireEvent.change(screen.getByLabelText("Files to attach"), { target: { files: [file("notes.txt", "text/plain")] } });
-    fireEvent.drop(box.closest("form") as HTMLFormElement, { dataTransfer: { files: [file("trace.log", "text/plain")] } });
+    const dropped = { dataTransfer: { types: ["Files"], files: [file("trace.log", "text/plain")] } };
+    expect(fireEvent.drop(box.closest("form") as HTMLFormElement, dropped)).toBe(false);
     fireEvent.paste(box, { clipboardData: { files: [file("image.png", "image/png")] } });
 
     await waitFor(() => expect(chips()).toHaveLength(3));
@@ -775,6 +777,27 @@ describe("attachments in the conversation's message box", () => {
     expect(attached).toHaveBeenCalledTimes(3);
     fireEvent.click(screen.getByRole("button", { name: "Remove trace.log" }));
     expect(chips().map((c) => c.querySelector(".name")?.textContent)).toEqual(["notes.txt", "image.png"]);
+  });
+
+  it("leaves a drag of text into the box to the textarea", async () => {
+    const { api, attached } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    const text = { dataTransfer: { types: ["text/plain"], files: [] } };
+
+    expect(fireEvent.dragOver(box, text)).toBe(true);
+    expect(fireEvent.drop(box, text)).toBe(true);
+
+    expect(attached).not.toHaveBeenCalled();
+    expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
+  });
+
+  // Tauri's own drop handler takes a file dropped on the window before the page sees it (wry): the box's drop needs
+  // it off.
+  it("lets the page take a file dropped on the app's window", () => {
+    const main = tauriConf.app.windows.find((w) => w.label === "main");
+
+    expect(main?.dragDropEnabled).toBe(false);
   });
 
   it("shows a thumbnail for an image only", async () => {
@@ -797,6 +820,8 @@ describe("attachments in the conversation's message box", () => {
     await screen.findByLabelText("Message to the spec agent");
     const chooser = screen.getByLabelText("Files to attach");
 
+    fireEvent.change(chooser, { target: { files: [file("empty.txt", "text/plain", 0)] } });
+    expect(screen.getByRole("alert")).toHaveTextContent("empty.txt is empty.");
     fireEvent.change(chooser, { target: { files: [file("huge.bin", "", 10 * 1024 * 1024 + 1)] } });
     expect(screen.getByRole("alert")).toHaveTextContent("huge.bin is 10.0 MiB, over the 10.0 MiB a file may be.");
     const most = 10 * 1024 * 1024;

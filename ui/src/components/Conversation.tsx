@@ -345,9 +345,18 @@ export function MessageBox({
       attachments.add(images);
     }
   };
+  // A drag of files attaches them; any other drag, as of text into the textarea, keeps its default.
+  const ofFiles = (event: DragEvent) => Array.from(event.dataTransfer.types).includes("Files");
   const take = attachments && {
-    onDragOver: (event: DragEvent) => event.preventDefault(),
+    onDragOver: (event: DragEvent) => {
+      if (ofFiles(event)) {
+        event.preventDefault();
+      }
+    },
     onDrop: (event: DragEvent) => {
+      if (!ofFiles(event)) {
+        return;
+      }
       event.preventDefault();
       if (!sending) {
         attachments.add(Array.from(event.dataTransfer.files));
