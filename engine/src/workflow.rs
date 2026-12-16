@@ -907,7 +907,7 @@ impl<'a> Workflow<'a> {
             };
             let advice = if other.is_closed() {
                 let on_origin =
-                    self.reaching_origin(|| self.host.remote_branch_commit(&s.cwd, &branch)).map_err(|e| {
+                    self.reaching_origin(|| self.host.remote_branch_commit(&s.cwd, branch)).map_err(|e| {
                         OrchestratorError(format!(
                             "could not ask origin whether it has {branch}, closed run {id}'s branch: {e}"
                         ))
