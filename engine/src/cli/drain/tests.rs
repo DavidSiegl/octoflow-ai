@@ -17,7 +17,7 @@ use std::rc::Rc;
 use super::queue::*;
 use super::*;
 use crate::cli::fixture::{in_process_child, Cli, Played, RunChild};
-use crate::cli::{interrupted_note, run_command, ChildExit, Ran, RunWorkflow};
+use crate::cli::{exit_code, run_command, ChildExit, Ran, RunWorkflow};
 use crate::constants::{
     APPROVE, CHANGES_REQUESTED, EXIT_CHANGES_REQUESTED, EXIT_CONFLICT, EXIT_INTERRUPTED, FINISHED, HEARTBEAT_SECONDS,
     QUALITY_GATE_FAILED, STALE_SECONDS, WORKTREES_DIR,
@@ -106,6 +106,18 @@ struct Drained {
     status: i32,
     out: String,
     err: String,
+}
+
+/// What an interrupted note of a herdr run says of its agents (interrupted_note).
+const HERDR_KEEPS: &str = "the role agents keep running in herdr";
+
+/// Each line of err that is an interrupted note (interrupted_note), a --jobs prefix kept, in order.
+fn notes(err: &str) -> Vec<String> {
+    let is_note = |l: &str| match l.strip_prefix('[').and_then(|l| l.split_once("] ")) {
+        Some((_, rest)) => rest.starts_with("interrupted"),
+        None => l.starts_with("interrupted"),
+    };
+    err.lines().filter(|l| is_note(l)).map(String::from).collect()
 }
 
 /// A world on a FakeHost whose project is /proj, with a directory of specs.
@@ -264,19 +276,10 @@ impl Drain {
         let mut err: String = self.cli.f.told.lines().iter().map(|l| format!("{l}\n")).collect();
         self.cli.f.told.log.borrow_mut().clear();
         err.push_str(&std::mem::take(&mut *self.cli.err.borrow_mut()));
-        let status = match ended {
-            Ok(Ended::Status(status)) => status,
-            Ok(Ended::Ran(_)) => panic!("drain ended as a run"),
-            Err(Stop::Failed(e)) => {
-                err.push_str(&format!("error: {e}\n"));
-                EXIT_ERROR
-            }
-            Err(Stop::Interrupted(run)) => {
-                let run = run.as_ref().map(|(id, backend)| (id.as_str(), *backend));
-                err.push_str(&format!("{}\n", interrupted_note(run, command.target())));
-                EXIT_INTERRUPTED
-            }
-        };
+        assert!(!matches!(ended, Ok(Ended::Ran(_))), "drain ended as a run");
+        let tail = RefCell::new(String::new());
+        let status = exit_code(ended, &command, &|_| {}, &|t| tail.borrow_mut().push_str(t));
+        err.push_str(&tail.into_inner());
         Drained { status, out: self.cli.take_out(), err }
     }
 
@@ -450,6 +453,8 @@ fn a_ctrl_c_before_the_child_saves_its_run_removes_the_run_line_so_the_next_drai
     let dir = d.dir();
     let r = d.drain_children(vec![], &["drain", &dir, "--cwd", "/proj"], &child);
     assert_eq!(r.status, EXIT_INTERRUPTED, "{}", r.err);
+    // The child printed nothing; drain's note names no run.
+    assert_eq!(notes(&r.err), [format!("interrupted; {HERDR_KEEPS}")]);
     assert_eq!(d.text("a"), ready("First"));
     d.cli.f.interrupt.catch();
     let r = d.drain(vec![approved(PR_A, &[])], &[]);
@@ -884,6 +889,16 @@ fn an_interrupted_run_keeps_its_spec_ready_with_its_run() {
     );
     // Its Run: line is a change drain made, printed though the drain was interrupted.
     assert_eq!(r.out, "a: ready-for-agent -> ready-for-agent\n");
+}
+
+#[test]
+fn one_ctrl_c_of_a_run_that_saved_its_state_prints_its_childs_note_alone() {
+    let d = Drain::new();
+    d.spec("a", &ready("First"));
+    let r = d.drain(vec![raising(Stopped::Interrupted)], &[]);
+    assert_eq!(r.status, EXIT_INTERRUPTED, "{}", r.err);
+    let key = d.run_id(0).rsplit('-').next().unwrap().to_string();
+    assert_eq!(notes(&r.err), [format!("interrupted; {HERDR_KEEPS}; resume with: octoflow resume {key} --cwd /proj")]);
 }
 
 #[test]

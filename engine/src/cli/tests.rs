@@ -131,6 +131,21 @@ fn a_ctrl_c_outside_the_workflow_is_the_interrupt() {
 }
 
 #[test]
+fn an_interrupt_prints_its_note_once_whoever_printed_it() {
+    let argv = ["drain", "/specs", "--cwd", "/proj"];
+    let status = |stop: Stop| {
+        let told = RefCell::new(String::new());
+        let status = exit_code(Err(stop), &command(&argv), &|_| {}, &|t| told.borrow_mut().push_str(t));
+        (status, told.into_inner())
+    };
+    let run = Some(("20260929-120000-a1b2c3".to_string(), Backend::Herdr));
+    let note = "interrupted; the role agents keep running in herdr; resume with: octoflow resume a1b2c3 --cwd /proj\n";
+    assert_eq!(status(Stop::Interrupted(run)), (EXIT_INTERRUPTED, note.to_string()));
+    // Its note already on the terminal, by the child run it names.
+    assert_eq!(status(Stop::InterruptedNoted), (EXIT_INTERRUPTED, String::new()));
+}
+
+#[test]
 fn a_ctrl_c_before_an_app_runs_workflow_names_its_backend() {
     let mut saved = saved_run("build", 1, &["spec", "build"]);
     saved.backend = Backend::Acp;
@@ -248,7 +263,7 @@ fn started(cli: &Cli, argv: &[&str]) -> Value {
             "{argv:?} did not start a run: {:?}, {saved:?}",
             ended.err().map(|e| match e {
                 Stop::Failed(e) => e.0,
-                Stop::Interrupted(_) => "interrupted".into(),
+                Stop::Interrupted(_) | Stop::InterruptedNoted => "interrupted".into(),
             })
         ),
     }

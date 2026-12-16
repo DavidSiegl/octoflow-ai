@@ -125,7 +125,7 @@ impl Cli {
     pub fn error(&self, argv: &[&str]) -> String {
         match self.ended(argv) {
             Err(Stop::Failed(e)) => e.0,
-            Err(Stop::Interrupted(_)) => panic!("{argv:?} was interrupted"),
+            Err(Stop::Interrupted(_) | Stop::InterruptedNoted) => panic!("{argv:?} was interrupted"),
             Ok(_) => panic!("{argv:?} did not fail"),
         }
     }

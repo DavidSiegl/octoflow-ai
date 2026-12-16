@@ -1081,7 +1081,9 @@ fn the_cli_refuses_the_desktop_app_s_runs_without_acp_and_lets_them_through_with
         let said = match c.cli.ended(&with_acp) {
             Ok(_) => c.cli.take_out(),
             Err(crate::cli::Stop::Failed(e)) => e.0,
-            Err(crate::cli::Stop::Interrupted(_)) => panic!("{command} --acp was interrupted"),
+            Err(crate::cli::Stop::Interrupted(_) | crate::cli::Stop::InterruptedNoted) => {
+                panic!("{command} --acp was interrupted")
+            }
         };
         assert!(said.contains(let_through), "{command} --acp: {said}");
     }

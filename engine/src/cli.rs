@@ -148,6 +148,10 @@ pub(super) enum Stop {
     /// stopped and where that run's agents run (RunState::backend), None before the run's state was made, for the
     /// note that says how to resume it (interrupted_note).
     Interrupted(Option<(String, Backend)>),
+    /// The Interrupt, as Interrupted, its note already printed on the terminal this program shares: by a child run
+    /// that saved its state and ended interrupted itself (drain's). Exit status EXIT_INTERRUPTED, with nothing more
+    /// printed, so that one Ctrl-C prints one note.
+    InterruptedNoted,
 }
 
 /// The program: argv is its command line, the name it was invoked by first, which the hints that name a command give
@@ -260,7 +264,8 @@ fn herdrless_command(command: &Command, local: &Local) -> Option<Result<Ended, S
 }
 
 /// The exit status of a command that ended so, its last line printed: finish's for a run, by print, the command's
-/// own for any other, else the error or the interrupted note, by stderr, which takes text as Local's stderr does.
+/// own for any other, else the error or the interrupted note (none for Stop::InterruptedNoted), by stderr, which takes
+/// text as Local's stderr does.
 fn exit_code(ended: Result<Ended, Stop>, command: &Command, print: &dyn Fn(&str), stderr: &dyn Fn(&str)) -> i32 {
     match ended {
         Ok(Ended::Ran(ran)) => finish(&ran.state, &ran.pipeline, print),
@@ -274,6 +279,7 @@ fn exit_code(ended: Result<Ended, Stop>, command: &Command, print: &dyn Fn(&str)
             stderr(&format!("{}\n", interrupted_note(run, command.target())));
             EXIT_INTERRUPTED
         }
+        Err(Stop::InterruptedNoted) => EXIT_INTERRUPTED,
     }
 }
 
