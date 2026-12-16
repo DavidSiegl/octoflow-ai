@@ -318,16 +318,23 @@ impl ProjectRuns {
 
     /// The text of the run's file name, each byte that is not UTF-8 replaced, as the app only shows it, a journal a crash
     /// cut inside a character among them (crate::acp::replay passes over the cut line): all of it for lines None, else
-    /// only its last lines lines (Host::read_inside); None when there is no such file. A symbolic link is followed only
-    /// as far as it stays inside the run directory, and the run directory only as far as it stays inside the runs
-    /// directory (Host::read_inside). Errors: Refused, having read nothing, for state.json, a run id or name that is not a
+    /// only its last lines lines (Host::read_inside), less any part of a character its cut left at the start; None
+    /// when there is no such file. A symbolic link is followed only as far as it stays inside the run directory, and
+    /// the run directory only as far as it stays inside the runs directory (Host::read_inside). Errors: Refused, having read nothing, for state.json, a run id or name that is not a
     /// plain name (the run id checked first), or a file that leads out; Failed when the file cannot be read.
     pub fn read(&self, run_id: &str, name: &str, lines: Option<u32>) -> Result<Option<String>, RunReadError> {
         if name == "state.json" {
             return Err(RunReadError::Refused("state.json is not a handoff file".to_string()));
         }
         match self.host.read_inside(&self.dir(run_id)?, plain_name(name)?, lines)? {
-            RunFileText::Text(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+            RunFileText::Text(bytes) => {
+                // A line-bounded read whose last line alone passes TAIL_MAX_BYTES may start inside a character
+                // (Host::read_inside): its continuation bytes there, at most 3, are dropped rather than shown as one
+                // replacement character.
+                let split =
+                    if lines.is_some() { bytes.iter().take(3).take_while(|&&b| b & 0xC0 == 0x80).count() } else { 0 };
+                Ok(Some(String::from_utf8_lossy(&bytes[split..]).into_owned()))
+            }
             RunFileText::Missing => Ok(None),
             RunFileText::Outside => Err(RunReadError::Refused(format!(
                 "{name:?} leads out of run {run_id}'s directory, or the directory out of the runs directory"

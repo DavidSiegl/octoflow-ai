@@ -78,18 +78,6 @@ describe("the handoff file on show", () => {
     expect(linesAsked).toEqual([ORCHESTRATOR_FILE_LINES, ORCHESTRATOR_FILE_LINES, undefined]);
   });
 
-  it("says an orchestrator's file's last line is too long to show when a read of it, not empty, gives no text", async () => {
-    const { api, settle } = pendingReads();
-    const view = (size: number) => <RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "run.log", mtime: 1, size }} visible />;
-    const empty = render(view(0));
-    await settle(0, "");
-    expect(screen.queryByText("Its last line is too long to show.")).toBeNull();
-    empty.unmount();
-    render(view(2_000_000));
-    await settle(1, "");
-    expect(screen.getByText("Its last line is too long to show.")).toBeInTheDocument();
-  });
-
   it("reads a growing file of the orchestrator's again at most once per ORCHESTRATOR_FILE_REFETCH_MS, the newest version", async () => {
     vi.useFakeTimers();
     const { api, reads, settle } = pendingReads();

@@ -25,8 +25,8 @@ type Loaded = { text: string } | { error: string } | null;
 export const ORCHESTRATOR_FILE_REFETCH_MS = 5000;
 
 /** The most lines of an orchestrator's file the view reads and shows: its last ones, as such a file can grow to several
- * MB. Serve's most for `/file`'s `lines`. Fewer arrive when they pass the engine's TAIL_MAX_BYTES, which the host cuts
- * them to at a line. */
+ * MB. Serve's most for `/file`'s `lines`. Less arrives when they pass the engine's TAIL_MAX_BYTES, which says what the
+ * host keeps of them. */
 export const ORCHESTRATOR_FILE_LINES = 2000;
 
 /** A Markdown link in a handoff file, never an `<a href>` (OutsideLink says why): an absolute `https` link is an
@@ -173,8 +173,7 @@ export function RunFileView({ api, project, run, file, visible }: Props) {
     return <p className="problem">{content.error}</p>;
   }
   if (isOrchestratorFile(file.name)) {
-    // A read of a file that is not empty gives no text only when its last line alone passes the host's byte cap.
-    return <FileTail name={file.name} text={content.text} lastLineTooLong={content.text === "" && file.size > 0} />;
+    return <FileTail name={file.name} text={content.text} />;
   }
   if (!file.name.endsWith(".md")) {
     return <pre className="run-file">{content.text}</pre>;
@@ -192,15 +191,12 @@ export function RunFileView({ api, project, run, file, visible }: Props) {
  * its end while the reader is there. Each read replaces the lines whole, and once the file passes
  * ORCHESTRATOR_FILE_LINES lines, or the engine's TAIL_MAX_BYTES, drops as many from the top as it adds at the bottom,
  * so while the reader is scrolled up the box keeps the text and the place they are reading, says newer output arrived
- * and offers to show it; they get it too by scrolling back to the end. lastLineTooLong true means the file is not empty but its last line
- * alone passes TAIL_MAX_BYTES, so the read gave none of it: the view says so rather than show an empty box as if the
- * file were. */
-function FileTail({ name, text, lastLineTooLong }: { name: string; text: string; lastLineTooLong: boolean }) {
+ * and offers to show it; they get it too by scrolling back to the end. */
+function FileTail({ name, text }: { name: string; text: string }) {
   const { ref, shown, held, toEnd } = useHeldWhileScrolledUp<HTMLPreElement, string>(text);
   return (
     <div className="run-file-tail">
       <p>Only the end of {name}: at most its last {ORCHESTRATOR_FILE_LINES} lines.</p>
-      {lastLineTooLong && <p>Its last line is too long to show.</p>}
       {/* A Tab stop, so the arrow keys scroll it (axe's scrollable-region-focusable), as ScrollBox's. */}
       <pre ref={ref} className="run-file" aria-label={`the last lines of ${name}`} tabIndex={0}>
         {shown}

@@ -299,7 +299,7 @@ fn a_run_file_s_last_lines_are_cut_to_tail_max_bytes_as_the_real_host_cuts_them(
     for (i, (text, lines, tail)) in crate::host::tests::byte_capped_tails().into_iter().enumerate() {
         host.write(&format!("{dir}/build.acp.log"), &text, false).unwrap();
         let read = host.read_inside(dir, "build.acp.log", Some(lines)).unwrap();
-        assert_eq!(read, RunFileText::Text(tail.into_bytes()), "case {i}");
+        assert_eq!(read, RunFileText::Text(tail), "case {i}");
     }
 }
 

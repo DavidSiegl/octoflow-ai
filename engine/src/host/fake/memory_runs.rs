@@ -86,18 +86,23 @@ pub(crate) fn read_inside(
 ) -> Result<RunFileText, OrchestratorError> {
     let text = host.read(&format!("{run_dir}/{name}"))?;
     Ok(text.map_or(RunFileText::Missing, |text| {
-        RunFileText::Text(lines.map_or(text.as_str(), |n| tail_of(&text, n)).as_bytes().to_vec())
+        let bytes = text.as_bytes();
+        RunFileText::Text(lines.map_or(bytes, |n| tail_of(bytes, n)).to_vec())
     }))
 }
 
 /// The end of text holding its last n lines, as `tail -n` prints it (a line ends at a "\n", or at the end of a text
-/// that does not end in one), and of those only the whole lines among text's last TAIL_MAX_BYTES bytes, as the real
-/// host's print_unless_gone cuts them.
-fn tail_of(text: &str, n: u32) -> &str {
-    let Some(skipped) = (n as usize).checked_sub(1) else { return "" };
-    let body = text.strip_suffix('\n').unwrap_or(text);
-    let lines = body.rmatch_indices('\n').nth(skipped).map_or(text, |(i, _)| &text[i + 1..]);
+/// that does not end in one), cut to TAIL_MAX_BYTES as the real host's print_unless_gone cuts it.
+fn tail_of(text: &[u8], n: u32) -> &[u8] {
+    let Some(skipped) = (n as usize).checked_sub(1) else { return b"" };
+    let body = text.strip_suffix(b"\n").unwrap_or(text);
+    let mut ends = body.iter().enumerate().rev().filter(|&(_, &b)| b == b'\n');
+    let lines = ends.nth(skipped).map_or(text, |(i, _)| &text[i + 1..]);
     let Some(before) = lines.len().checked_sub(TAIL_MAX_BYTES + 1) else { return lines };
-    // Searched as bytes, since the cut may fall inside a character; what follows a "\n" starts one.
-    lines.as_bytes()[before..].iter().position(|&b| b == b'\n').map_or("", |i| &lines[before + i + 1..])
+    // The whole lines after the first line end in the window of the last TAIL_MAX_BYTES + 1 bytes; else, with none
+    // whole, the last TAIL_MAX_BYTES bytes.
+    match lines[before..].iter().position(|&b| b == b'\n') {
+        Some(i) if before + i + 1 < lines.len() => &lines[before + i + 1..],
+        _ => &lines[before + 1..],
+    }
 }
