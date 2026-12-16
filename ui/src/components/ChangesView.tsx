@@ -16,18 +16,22 @@ interface Props {
 
 /** A run's Changes tab: Refresh, a picker of the change shown, the files it changed with their status and lines
  * added and removed, and the chosen one's unified diff, the first file's until one is chosen. The picker offers the
- * whole run's change, the default, and each saved round's own; the choice stays while the detail shows the run, and a
- * round's change is read only while it is chosen and visible. The diff is read while visible, again whenever the list
+ * whole run's change, the default, and each saved round's own; the choice stays while the detail shows the run, the
+ * whole run shown meanwhile whenever the round chosen is not offered, and a round's change is read only while it is
+ * shown and visible. The diff is read while visible, again whenever the list
  * is read again, and keeps the text on show until the new one arrives. Says when the change is gone, linking the pull
  * request, and for a run without a worktree that the checkout's own changes are in it. */
 export function ChangesView({ api, project, record, read, visible }: Props) {
   const [chosen, setChosen] = useState<string | null>(null);
   // The source picked, with the run it was picked for: another run's detail starts at the whole run.
   const [picked, setPicked] = useState<{ run: string; source: ChangeSource }>({ run: record.id, source: "run" });
-  const source = picked.run === record.id ? picked.source : "run";
+  const rounds = read.changes?.rounds ?? [];
+  // The whole run's while the round picked is not offered, as once close deleted the run's refs or while the whole
+  // run's read fails, so the picker that leads back is never gone while a round is shown; the round again once it is.
+  const offered = rounds.some((k) => picked.source === `round:${k}`);
+  const source = picked.run === record.id && offered ? picked.source : "run";
   const roundRead = useRunChanges(api, project, record, source, visible && source !== "run");
   const shown = source === "run" ? read : roundRead;
-  const rounds = read.changes?.rounds ?? [];
   const changes = shown.changes;
   const files = changes && "files" in changes ? changes.files : [];
   const file = files.find((f) => f.path === chosen) ?? files[0];

@@ -304,6 +304,45 @@ describe("the Changes tab", () => {
     expect(screen.getByLabelText("the diff of app.py")).toBeInTheDocument();
   });
 
+  it("shows the whole run again once the round chosen is no longer offered, and that round when it is again", async () => {
+    let rounds = [1, 2];
+    const round2: RunChanges = { source: "round", files: [], rounds };
+    let failWhole = false;
+    const { api } = recordedApi(
+      (source) => {
+        if (source === "round:2") return round2;
+        if (failWhole) throw new Error("git failed");
+        return { ...CHANGED, rounds };
+      },
+      { "app.py": { text: APP_DIFF, cut: false } },
+    );
+    render(<Detail api={api} r={record([])} visible tab="changes" />);
+    await settle();
+    fireEvent.change(screen.getByRole("combobox", { name: "change shown" }), { target: { value: "round:2" } });
+    await settle();
+    expect(screen.getByText("Nothing changed in this round.")).toBeInTheDocument();
+
+    // The run is closed, its refs deleted: the whole run lists no rounds.
+    rounds = [];
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await settle();
+    expect(screen.queryByRole("combobox", { name: "change shown" })).toBeNull();
+    expect(screen.getByLabelText("the diff of app.py")).toBeInTheDocument();
+
+    // A whole-run read that fails shows its error, not the round's change.
+    rounds = [1, 2];
+    failWhole = true;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await settle();
+    expect(screen.getByText("git failed")).toBeInTheDocument();
+
+    failWhole = false;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await settle();
+    expect(screen.getByRole("combobox", { name: "change shown" })).toHaveValue("round:2");
+    expect(screen.getByText("Nothing changed in this round.")).toBeInTheDocument();
+  });
+
   it("offers no picker while no round is saved", async () => {
     const { api } = recordedApi(() => CHANGED, { "app.py": { text: APP_DIFF, cut: false } });
     render(<Detail api={api} r={record([])} visible tab="changes" />);
