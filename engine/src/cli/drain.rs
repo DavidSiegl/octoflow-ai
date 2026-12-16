@@ -374,10 +374,11 @@ fn record_end(
 
 /// How the run run_id, which drain started in the project at cwd on world's host, ended, from its saved state, as
 /// run_end reads it, and exited, how its child exited or why it could not be started or waited for: a run
-/// interrupted by drain's Ctrl-C or as the child's exit says (interrupted_exit) is Outcome::Interrupted unless it
-/// finished first or another orchestrator took it over; a run its own child still owns, its beat fresh, though that
-/// child exited, as a panic or a kill leaves it, is unfinished, to be resumed. args's --machine and --cwd flags go into
-/// a resume command.
+/// interrupted by drain's Ctrl-C or as the child's exit says (interrupted_exit), unless it finished first or another
+/// orchestrator took it over, is Outcome::InterruptedNoted when it saved its state and its child's exit says so, the
+/// child having printed the note, else Outcome::Interrupted; a run its own child still owns, its beat fresh, though
+/// that child exited, as a panic or a kill leaves it, is unfinished, to be resumed. args's --machine and --cwd flags go
+/// into a resume command.
 ///
 /// Errors (Stop::Failed, or Stop::Interrupted once world's interrupt is raised): the run's state cannot be listed.
 fn read_outcome(

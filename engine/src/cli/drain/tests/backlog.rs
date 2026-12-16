@@ -1,6 +1,7 @@
 //! drain_ready driving a backlog that is not the specs' (Fake), so that what the loop does is told apart from what
 //! SpecBacklog records. Its children are played by the fixture (Played), in the order they started, and save no state,
-//! so each run ends as Outcome::NoState, or Outcome::Interrupted once the interrupt is raised.
+//! so each run ends as Outcome::NoState, or Outcome::Interrupted once the interrupt is raised: never
+//! Outcome::InterruptedNoted, which takes a saved state.
 
 use std::os::unix::process::ExitStatusExt;
 
