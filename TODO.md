@@ -58,6 +58,15 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `ui/src-tauri/src/lib.rs`), so updates are unaffected. What would close it: stamping the release's version into the
   Tauri config at build time too (packaging/build-desktop.sh already merges a release config over it).
 
+- **The pull request's title and body reach GitHub without a secret scan.** Review 534 (F1): "`publish` builds the
+  body with `pr_body(s, &spec, &report, &reviews, &quality)`, the Builder's last report and every reviewer's review
+  included, and posts it with `create_pr` under the human's gh account; `cli/refresh.rs` re-posts a body with
+  `edit_pr_body`. Neither passes `Host::scan_text` or gitleaks: `rewrite_on_leak` scans the commits only. A Builder
+  that quotes a token from a log in its report, the exact case review 514 S2 names for replies, has it published as
+  the PR description." A review round's replies are scanned since todo/182. What would close it: the title and body
+  scanned with `Host::scan_text` and the base's rules before `create_pr` (`engine/src/workflow.rs`, `publish`) and
+  `edit_pr_body` (`engine/src/cli/refresh.rs`), a finding leaving the pull request unopened or unedited and the run
+  stopped for the human, as a held reply stops a review round.
 - **A message typed to an agent is not guarded when the app closes.** Decided against (the user's ruling,
   2026-12-02, GitHub #807, `.scratch/gui-review-2/issues/19`): registering it with `useUnsaved` (`ui/src/unsaved.ts`)
   as RunForm's task and WorkflowEditor's changes are, so that CloseGuard asks before dropping it. Neither

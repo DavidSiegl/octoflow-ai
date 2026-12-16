@@ -649,8 +649,11 @@ answered `question`, "The Builder gave no answer.", so the run posts nothing the
 gate, the change is judged as in a checks round. Then the round commits ("Answer 3 review threads") and pushes as any
 round, records the head it reached as `pushed`, and posts one reply per thread with the
 `addPullRequestReviewThreadReply` mutation, each ending with the run's id, the round and the answer word. It never
-resolves a thread; that stays the reviewer's. No verdict step runs in a fix round of any kind. Replies are not scanned
-for secrets, as the round's commits are (TODO.md).
+resolves a thread; that stays the reviewer's. No verdict step runs in a fix round of any kind. Each reply is scanned
+for secrets before it is posted, by `gitleaks stdin` with the rules of the run's base, which no commit of the run can
+allowlist from, and with a `gitleaks:allow` in it hiding nothing. A reply with a finding is not posted: the run stops
+in phase `watch`, the round under way and the replies before it posted, naming the thread and the gitleaks report,
+redacted, for the human to take the secret out of that thread's answer in the round's report and resume.
 
 Each reply is recorded as soon as `gh` posts it, so a resume posts only those missing, never one twice; a reply `gh`
 fails to post is logged and leaves the round under way, and the next look, finding the pull request at the head the
