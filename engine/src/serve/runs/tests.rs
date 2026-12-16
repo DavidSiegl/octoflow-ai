@@ -194,6 +194,25 @@ fn an_acp_interview_waits_only_while_its_agent_waits_for_the_human() {
 }
 
 #[test]
+fn an_acp_interview_whose_journal_cannot_be_told_waits_as_its_turn_says() {
+    let w = Watched::new();
+    let agents = serde_json::json!({"spec": {"name": "spec-5e7e00", "pane": "", "kind": "claude"}});
+    w.save(0, &[acp(), interviewing(), vec![("agents", agents)]].concat());
+    let journal = format!("{}/spec.events.jsonl", run_dir());
+    let waiting = || serde_json::to_value(&w.project.records().unwrap()[0].waiting).unwrap();
+    let interview = serde_json::json!({"reason": "interview", "detail": "spec"});
+
+    let missing = waiting();
+    w.host.state().files.insert(journal.clone(), "{\"journal\": 2}\n".to_string());
+    let other_version = waiting();
+    w.host.state().files.insert(journal, "{\"journal\": 1}\n".to_string());
+    w.host.state().read_error = Some("ssh: connection reset".to_string());
+    let unread = waiting();
+
+    assert_eq!((missing, other_version, unread), (interview.clone(), interview.clone(), interview));
+}
+
+#[test]
 fn a_herdr_interview_waits_while_its_turn_is_under_way() {
     let w = Watched::new();
     let agents = serde_json::json!({"spec": {"name": "spec-5e7e00", "pane": "w1:p2", "kind": "claude"}});

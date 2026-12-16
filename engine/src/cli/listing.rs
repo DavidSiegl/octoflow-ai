@@ -70,8 +70,9 @@ pub struct RunRecord {
     /// What the run waits on the human for, else None. run_record goes by state.json alone, so its Interview holds for
     /// as long as the human-paced turn is under way, the agent's work in it included. serve, which reads the journals
     /// (crate::serve's ProjectRuns), narrows that for an "acp" run: Interview only while asks hold an "interview"
-    /// wait of the step's role, None while that agent works. A herdr run's, which has no journal, and `list --json`'s
-    /// stay coarse.
+    /// wait of the step's role, None while that agent works; coarse still while the role's journal cannot be told
+    /// (missing, unreadable, of another version). A herdr run's, which has no journal, and `list --json`'s stay
+    /// coarse.
     pub waiting: Option<Waiting>,
     /// What the agents of a running "acp" run ask of the human now, one entry per role whose journal says it asks
     /// something, in the order of agents; empty for every other run. None in what run_record builds, as reading
