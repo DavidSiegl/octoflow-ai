@@ -306,3 +306,70 @@ describe("the handoff file on show", () => {
     ]);
   });
 });
+
+describe("an orchestrator's file past the lines read, growing while on show", () => {
+  /** The last five of the first n lines of a log, "line 1" to "line n", as the read of a window of five lines answers. */
+  const tail = (n: number) =>
+    Array.from({ length: n }, (_, i) => `line ${i + 1}`)
+      .slice(-5)
+      .join("\n");
+  const log = (size: number) => ({ name: "run.log", mtime: size, size });
+
+  /** RunFileView on run.log, its first read answered with tail(5), its text's box laid out as jsdom does not: each line
+   * 20px high, in a box 60px high, so five lines overflow it. grow(n) brings the version of the log n lines long and
+   * answers its read, the bound between reads passed. */
+  async function growingLog() {
+    vi.useFakeTimers();
+    const { api, reads, settle } = pendingReads();
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={log(5)} visible />);
+    await settle(0, tail(5));
+    const box = screen.getByLabelText("the last lines of run.log");
+    Object.defineProperty(box, "scrollHeight", { get: () => 20 * (box.textContent ?? "").split("\n").length });
+    Object.defineProperty(box, "clientHeight", { value: 60 });
+    const grow = async (n: number) => {
+      rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={log(n)} visible />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ORCHESTRATOR_FILE_REFETCH_MS);
+      });
+      await settle(reads.length - 1, tail(n));
+    };
+    return { box, grow };
+  }
+
+  it("keeps the text and the place of a reader scrolled up, says newer output came, and shows it on Show latest", async () => {
+    const { box, grow } = await growingLog();
+    box.scrollTop = 20;
+    await grow(8);
+    expect(box.textContent).toBe(tail(5));
+    expect(box.scrollTop).toBe(20);
+    expect(screen.getByRole("status")).toHaveTextContent("New output arrived");
+
+    fireEvent.click(screen.getByRole("button", { name: "Show latest" }));
+    expect(box.textContent).toBe(tail(8));
+    expect(box.scrollTop).toBe(box.scrollHeight);
+    expect(screen.queryByRole("button", { name: "Show latest" })).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("");
+  });
+
+  it("shows newer output that came while the reader was scrolled up once they scroll back to the end", async () => {
+    const { box, grow } = await growingLog();
+    box.scrollTop = 0;
+    await grow(8);
+    box.scrollTop = box.scrollHeight - box.clientHeight;
+    await act(async () => {
+      fireEvent.scroll(box);
+    });
+    expect(box.textContent).toBe(tail(8));
+    expect(box.scrollTop).toBe(box.scrollHeight);
+  });
+
+  it("follows the tail of a reader at the end", async () => {
+    const { box, grow } = await growingLog();
+    // Where the box's start at its end put it in a browser; jsdom had no height to scroll by at the first read.
+    box.scrollTop = box.scrollHeight - box.clientHeight;
+    await grow(8);
+    expect(box.textContent).toBe(tail(8));
+    expect(box.scrollTop).toBe(box.scrollHeight);
+    expect(screen.queryByRole("button", { name: "Show latest" })).toBeNull();
+  });
+});

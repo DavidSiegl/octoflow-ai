@@ -978,6 +978,24 @@ pre.run-file {
   overflow-wrap: anywhere;
 }
 
+/* An orchestrator's file scrolls in its own box rather than the page, so that the box can follow its end and hold the
+ * reader's place while they are scrolled up (RunFileView's FileTail). */
+.run-file-tail pre.run-file {
+  max-height: 70vh;
+  overflow: auto;
+}
+
+/* Under the box: that newer output arrived while the reader is scrolled up, and the button that shows it. */
+.newer-output {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.newer-output p {
+  margin: 4px 0 0;
+}
+
 ul.files button {
   display: flex;
   justify-content: space-between;
