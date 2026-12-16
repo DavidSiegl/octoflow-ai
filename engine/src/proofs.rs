@@ -9,6 +9,9 @@ use crate::state::ProofRun;
 pub const PROOFS_HEADING: &str = "## Proofs the orchestrator ran";
 /// Seconds one proof may run.
 pub const PROOF_TIMEOUT: u64 = 300;
+/// Seconds past a proof's own limit, which its script enforces with GNU timeout, before the host kills the script
+/// itself (Workflow::run_proof).
+pub const PROOF_GRACE: u64 = 30;
 /// How many lines of its output the review quotes.
 pub const PROOF_TAIL_LINES: usize = 10;
 /// A shell script that removes the directory "$1" names and everything under it, if it exists, failing as rm does.

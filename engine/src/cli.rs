@@ -30,7 +30,7 @@ use crate::interrupt::Interrupt;
 use crate::package_index::PackageIndexes;
 use crate::pipeline::Pipeline;
 use crate::run_commands::RunCommands;
-use crate::runs::{local_host, pid_alive, ThisMachine};
+use crate::runs::{local_host, pid_alive, pid_started, ThisMachine};
 use crate::spec_file::{read_spec_file, SpecFile};
 use crate::state::{run_dir, Backend, RunState};
 use crate::workflow::{
@@ -317,7 +317,7 @@ fn connect(command: &Command, local: &Local, human: &LocalHuman) -> Result<Ended
             clocks: &clocks,
             human,
             interrupt,
-            machine: ThisMachine::new(&here, &pid_alive),
+            machine: ThisMachine::new(&here, &pid_alive, &pid_started),
             indexes: &indexes,
         },
         places: &places,

@@ -53,13 +53,18 @@ Resuming a finished run does nothing but print its verdict.
 
 ## Stale runs
 
-While a run is going, its orchestrator rewrites `state.json` at least once a minute and records its host and
-pid there. `list` shows each unfinished run as `running` or `stale`, and so a run saved as `done` whose
-orchestrator has not let go of it yet, since it may still be ending it (closing its workspace, deleting its CI refs).
-A run is stale when `state.json` is more
-than five minutes old, measured by the clock of the machine that holds it, or when its orchestrator ran on this
-host and its pid is gone. A stale run's line ends with the `resume` command for it. `resume` refuses a run
-that is still running unless you pass `--force`, and an orchestrator whose run is taken over stops at its next
+While a run is going, its orchestrator rewrites `state.json` at least once a minute and records its host, its pid
+and when that process started there. `list` shows each unfinished run as `running` or `stale`, and so a run saved as
+`done` whose orchestrator has not let go of it yet, since it may still be ending it (closing its workspace, deleting
+its CI refs). A run is stale when `state.json` is more than ten minutes old, measured by the clock of the machine that
+holds it, or when its orchestrator ran on this host and its pid is gone. Ten minutes outlasts a beat plus the longest
+single call an orchestrator makes between two beats, such as a push or a proof hung to its limit (`STALE_SECONDS`).
+Several such calls in a row, or a machine that slept, can still leave a live run's `state.json` older than that, so a
+run whose orchestrator is still running on this host, as its pid and start time tell (a pid alone could be another
+process's since), counts as running however late its heartbeat: `close` and the app's Clean up stop or refuse it
+rather than discarding its worktree. A run recorded by an older release, or whose orchestrator runs on another
+machine, is told by its heartbeat alone. A stale run's line ends with the `resume` command for it. `resume` refuses a
+run that is still running unless you pass `--force`, and an orchestrator whose run is taken over stops at its next
 save. Ctrl-C is recorded as the error `interrupted`.
 
 A running run also blocks every other run in its checkout, since they would share one working tree: right

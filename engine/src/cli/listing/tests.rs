@@ -114,7 +114,7 @@ fn block() -> Value {
 /// is.
 fn typed(state: &Value, age: u64, alive: bool, target: &[&str]) -> RunRecord {
     let target: Vec<String> = target.iter().map(|s| s.to_string()).collect();
-    run_record(&read_saved(age, state), ThisMachine::new("here", &move |_| alive), &target)
+    run_record(&read_saved(age, state), ThisMachine::new("here", &move |_| alive, &|_| None), &target)
 }
 
 /// typed's record as `list --json` prints it.
@@ -154,7 +154,7 @@ fn print_runs_lists_each_run_and_its_task() {
         (1_000_000, with(run("build"), &[("error", Value::from("interrupted"))])),
     ];
     assert_eq!(listed(&runs, &["--machine", "remote", "--cwd", "~/proj"]), [
-        "20260930-070000-c0ffee  spec     round 1  stale: no heartbeat for 5m; resume: octoflow resume c0ffee --machine remote --cwd '~/proj'",
+        "20260930-070000-c0ffee  spec     round 1  stale: no heartbeat for 10m; resume: octoflow resume c0ffee --machine remote --cwd '~/proj'",
         "20260930-070000-c0ffee  build    round 1  running: pid 4242 on here, beat 40s ago",
         "20260930-070000-c0ffee  done     round 1  APPROVE",
         "20260930-070000-c0ffee  build    round 1  error: interrupted",
@@ -608,12 +608,12 @@ fn plain_lines_in_each_state() {
         (1_000_000, with(approved, &[("workflow", Value::from("gone"))])),
         (40, with(run("quality"), &[("owner", me()), ("quality_round", Value::from(2))])),
     ];
-    let rows = run_rows(&saved_runs(&runs), ThisMachine::new("here", &|_| true), &[]);
+    let rows = run_rows(&saved_runs(&runs), ThisMachine::new("here", &|_| true, &|_| None), &[]);
     assert_eq!(
         rows.iter().map(run_line).collect::<Vec<_>>(),
         [
             "20260930-070000-c0ffee  build    round 1  running: pid 4242 on here, beat 40s ago".to_string(),
-            "20260930-070000-c0ffee  build    round 1  stale: no heartbeat for 5m; resume: octoflow resume c0ffee"
+            "20260930-070000-c0ffee  build    round 1  stale: no heartbeat for 10m; resume: octoflow resume c0ffee"
                 .into(),
             "20260930-070000-c0ffee  build    round 1  blocked: which db? (pane w1:p2)".into(),
             "20260930-070000-c0ffee  build    round 1  closed: workspace closed".into(),
@@ -712,7 +712,7 @@ fn one_record_per_run_in_order() {
     assert_eq!(records.iter().map(|r| r.get("key").unwrap().text()).collect::<Vec<_>>(), ["c0ffee", "beef00"]);
     assert_eq!(
         records[0],
-        run_record(&saved_runs(&runs)[0], ThisMachine::new("here", &crate::runs::pid_alive), &[]).to_json()
+        run_record(&saved_runs(&runs)[0], ThisMachine::new("here", &crate::runs::pid_alive, &|_| None), &[]).to_json()
     );
     // Written pretty-printed.
     assert_eq!(serde_json::to_string_pretty(&doc).unwrap(), {
@@ -1115,7 +1115,7 @@ fn a_run_an_earlier_release_started_with_its_fix_prompt_file_lists_and_shows_who
     assert_eq!(cli.main(&["list", "--cwd", "/proj"]), 0);
     assert_eq!(
         cli.lines()[0],
-        "20260930-070000-c0ffee  build    round 1  stale: no heartbeat for 5m; resume: octoflow resume c0ffee --cwd /proj"
+        "20260930-070000-c0ffee  build    round 1  stale: no heartbeat for 10m; resume: octoflow resume c0ffee --cwd /proj"
     );
 
     let later =
@@ -1317,7 +1317,7 @@ fn a_running_blocked_run_shows_its_question_and_pane() {
         listed(&[(40, blocked.clone()), (STALE_SECONDS + 1, blocked)], &[]),
         [
             format!("20260930-070000-c0ffee  build    round 1  blocked: {QUESTION} (pane w1:p2)"),
-            "20260930-070000-c0ffee  build    round 1  stale: no heartbeat for 5m; resume: octoflow resume c0ffee"
+            "20260930-070000-c0ffee  build    round 1  stale: no heartbeat for 10m; resume: octoflow resume c0ffee"
                 .into(),
         ]
     );

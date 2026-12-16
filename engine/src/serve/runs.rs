@@ -27,7 +27,7 @@ use crate::interrupt::Interrupt;
 use crate::json::{object, Object};
 use crate::local_gate::SetUpFile;
 use crate::paths::file_name;
-use crate::runs::{local_host, pid_alive, Condition, Health, ThisMachine};
+use crate::runs::{local_host, pid_alive, pid_started, Condition, Health, ThisMachine};
 use crate::serve::FINISHED_RUN_WRITES;
 use crate::state::{run_dir, Backend, SavedRun};
 use serde_json::Value;
@@ -200,7 +200,7 @@ impl ProjectRuns {
         let sweeper = Sweeper {
             host: &*host,
             interrupt: &own,
-            machine: ThisMachine::new(&here, &*self.pid_alive),
+            machine: ThisMachine::new(&here, &*self.pid_alive, &pid_started),
             stdout: &|_| {},
             scope: RunScope::Inside,
             acp: true,
@@ -233,7 +233,7 @@ impl ProjectRuns {
     /// Errors: the runs cannot be read.
     pub fn records(&self) -> Result<Vec<RunRecord>, OrchestratorError> {
         let here = local_host();
-        let machine = ThisMachine::new(&here, &*self.pid_alive);
+        let machine = ThisMachine::new(&here, &*self.pid_alive, &pid_started);
         Ok(self.saved_runs()?.iter().map(|run| self.record(run, machine)).collect())
     }
 
@@ -422,7 +422,8 @@ impl ProjectRuns {
             return Err(RunReadError::Missing(format!("run {run_id} has no {role} agent")));
         };
         let here = local_host();
-        let alive = matches!(run.condition(ThisMachine::new(&here, &*self.pid_alive)), Condition::Running { .. });
+        let alive =
+            matches!(run.condition(ThisMachine::new(&here, &*self.pid_alive, &pid_started)), Condition::Running { .. });
         Ok(RunAgent {
             address: AgentAddress { name: record.name.clone(), server: state.herdr_server.clone() },
             starting: record.unprompted.is_some() && alive,
@@ -492,7 +493,8 @@ impl ProjectRuns {
         }
         let run = app_run(&runs, run_id, in_herdr)?;
         let here = local_host();
-        resumable(run, ThisMachine::new(&here, &*self.pid_alive)).map_err(|e| RunReadError::Conflict(e.0))?;
+        resumable(run, ThisMachine::new(&here, &*self.pid_alive, &pid_started))
+            .map_err(|e| RunReadError::Conflict(e.0))?;
         let before = self.host.read(&state)?;
         acp::end_leftovers(&dir)?;
         let argv: Vec<String> = [program, "resume", "--cwd", &self.cwd, "--acp", "--", run_id].map(String::from).into();
@@ -707,7 +709,7 @@ impl<'p> RunWatch<'p> {
         let mut events = vec![];
         let mut sent = BTreeMap::new();
         let here = local_host();
-        let machine = ThisMachine::new(&here, &*self.project.pid_alive);
+        let machine = ThisMachine::new(&here, &*self.project.pid_alive, &pid_started);
         for run in self.project.saved_runs()? {
             let record = self.project.record(&run, machine);
             let saved_at = run.shown().heartbeat_at.clone();

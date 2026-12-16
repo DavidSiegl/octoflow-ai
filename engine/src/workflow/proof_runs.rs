@@ -13,8 +13,8 @@ use crate::pipeline::Step;
 use crate::prompts::template::fill;
 use crate::prompts::{prompt_error, Prompt};
 use crate::proofs::{
-    proof_finding, proof_outcome, proof_output, proofs_section, ProofOutcome, PROOFS_HEADING, PROOF_TAIL_LINES,
-    REMOVE_TREE_SCRIPT,
+    proof_finding, proof_outcome, proof_output, proofs_section, ProofOutcome, PROOFS_HEADING, PROOF_GRACE,
+    PROOF_TAIL_LINES, REMOVE_TREE_SCRIPT,
 };
 use crate::state::ProofRun;
 
@@ -154,7 +154,7 @@ impl Workflow<'_> {
             }
             checked(&*self.host, &argv, copied)?;
             let argv = ["sh", "-c", PROOF_SCRIPT, "_", work_dir, &cmd, &limit];
-            self.host.run_verbatim(&argv, None, self.proof_timeout + 30).map(Some)
+            self.host.run_verbatim(&argv, None, self.proof_timeout + PROOF_GRACE).map(Some)
         });
         // The copies are removed and the tree put back also when the human's Ctrl-C stopped the proof's run.
         let put_back = self.interrupt.finally(|| {

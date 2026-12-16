@@ -23,7 +23,7 @@ fn owner(host: &str) -> Owner {
 }
 
 fn health(record: &RunState, age: u64, alive: bool) -> Option<Health> {
-    record.health(age, ThisMachine::new("here", &|_| alive))
+    record.health(age, ThisMachine::new("here", &|_| alive, &|_| None))
 }
 
 #[test]
@@ -34,8 +34,46 @@ fn fresh_heartbeat_is_running() {
 
 #[test]
 fn old_heartbeat_is_stale() {
-    let got = health(&run_record("build", Some(owner("here")), None, None), STALE_SECONDS + 420, true);
+    let got = health(&run_record("build", Some(owner("here")), None, None), STALE_SECONDS + 120, true);
     assert_eq!(got, Some(Health::Stale("no heartbeat for 12m".to_string())));
+}
+
+/// ME on host, recording that its process started at started.
+fn owner_started(host: &str, started: Option<&str>) -> Owner {
+    Owner { pid_started: started.map(String::from), ..owner(host) }
+}
+
+/// The health of a run ME owns as owner_started records it, its state.json age seconds old, judged on a machine "here"
+/// whose process 4242 started at now_started, and whose other pids no process has.
+fn health_started(host: &str, started: Option<&str>, age: u64, now_started: Option<&str>) -> Option<Health> {
+    let now_started = now_started.map(String::from);
+    let pid_started = move |pid: i64| now_started.clone().filter(|_| pid == i64::from(ME_PID));
+    let pid_alive = |pid: i64| pid == i64::from(ME_PID);
+    let record = run_record("build", Some(owner_started(host, started)), None, None);
+    record.health(age, ThisMachine::new("here", &pid_alive, &pid_started))
+}
+
+#[test]
+fn a_late_heartbeat_is_running_while_its_orchestrator_started_as_recorded_still_runs_here() {
+    let got = health_started("here", Some("t0"), STALE_SECONDS + 120, Some("t0"));
+    let why = "no heartbeat for 12m, but its orchestrator, pid 4242, is still running here";
+    assert_eq!(got, Some(Health::Running(why.to_string())));
+}
+
+#[test]
+fn a_late_heartbeat_is_stale_when_its_pid_is_another_process_s_or_its_start_cannot_be_told() {
+    let late = STALE_SECONDS + 120;
+    let stale = Some(Health::Stale("no heartbeat for 12m".to_string()));
+    // A later process took the pid; its start cannot be read; an older release recorded no start; another machine's
+    // process, whose start text this machine's matches by chance.
+    for (host, started, now_started) in [
+        ("here", Some("t0"), Some("t1")),
+        ("here", Some("t0"), None),
+        ("here", None, Some("t0")),
+        ("laptop", Some("t0"), Some("t0")),
+    ] {
+        assert_eq!(health_started(host, started, late, now_started), stale, "{host} {started:?} {now_started:?}");
+    }
 }
 
 #[test]
@@ -83,12 +121,15 @@ fn a_state_json_naming_no_run_is_driven_by_nothing() {
     let owned = serde_json::to_string(&owner("here")).unwrap();
     for text in ["{not json".to_string(), format!(r#"{{"done": true, "owner": {owned}}}"#), "[]".to_string()] {
         let run = SavedRun::read(40, dir, text.as_bytes());
-        assert_eq!(run.health(ThisMachine::new("here", &|_| true)), None, "{text}");
+        assert_eq!(run.health(ThisMachine::new("here", &|_| true, &|_| None)), None, "{text}");
     }
     // One of a format this engine does not read may be another release's, which may still drive it.
     let other = format!(r#"{{"run_id": "20260930-070000-c0ffee", "format": 999, "owner": {owned}}}"#);
     assert_eq!(
-        SavedRun::read(40, dir, other.as_bytes()).health(ThisMachine::new("here", &|_| true)).unwrap().name(),
+        SavedRun::read(40, dir, other.as_bytes())
+            .health(ThisMachine::new("here", &|_| true, &|_| None))
+            .unwrap()
+            .name(),
         RUNNING
     );
 }
@@ -148,7 +189,7 @@ fn each_saved_run_has_one_condition_by_its_precedence() {
     let stale = |why: &str, ending| Condition::Stale { why: why.into(), ending };
     let beat = "pid 4242 on here, beat 40s ago";
     let late = "no heartbeat for 12m";
-    let old = STALE_SECONDS + 420;
+    let old = STALE_SECONDS + 120;
     let cases = [
         (saved(&run_record("build", here.clone(), None, None), 40, false), running(beat, false)),
         (saved(&run_record("build", here.clone(), None, None), old, false), stale(late, false)),
@@ -181,7 +222,7 @@ fn each_saved_run_has_one_condition_by_its_precedence() {
         ),
     ];
     for (run, want) in cases {
-        assert_eq!(run.condition(ThisMachine::new("here", &|_| true)), want, "{:?}", run.shown().to_json());
+        assert_eq!(run.condition(ThisMachine::new("here", &|_| true, &|_| None)), want, "{:?}", run.shown().to_json());
     }
 }
 
@@ -189,7 +230,7 @@ fn each_saved_run_has_one_condition_by_its_precedence() {
 fn an_unreadable_run_is_unreadable_whatever_drives_it() {
     let dir = "/proj/.octoflow-ai/runs/20260930-070000-c0ffee";
     let owned = serde_json::to_string(&owner("here")).unwrap();
-    let machine = ThisMachine::new("here", &|_| true);
+    let machine = ThisMachine::new("here", &|_| true, &|_| None);
     // Another release's format: it may still be driven, and done as far as it reads; closed, it is driven by nothing,
     // though close's write leaves its beat fresh.
     let other = format!(r#"{{"run_id": "20260930-070000-c0ffee", "format": 999, "owner": {owned}}}"#);

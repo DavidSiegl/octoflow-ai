@@ -513,7 +513,7 @@ pub fn record<T: serde::de::DeserializeOwned>(text: &str) -> T {
 /// The orchestrator of pid on host as a run's owner (RunState::owner), which took it at 2026-09-30T07:00:00+00:00.
 pub fn owner(host: &str, pid: u32) -> crate::state::Owner {
     let (host, started_at) = (host.to_string(), "2026-09-30T07:00:00+00:00".to_string());
-    crate::state::Owner { host, pid, started_at, unknown: Object::new() }
+    crate::state::Owner { host, pid, started_at, pid_started: None, unknown: Object::new() }
 }
 
 /// The run whose state.json, written age seconds ago, holds saved, in /proj's run directory named by its run_id, or
@@ -532,7 +532,7 @@ pub fn resumable(flags: &[&str], saved: &Object) -> Result<crate::state::RunStat
         panic!("not a resume: {flags:?}")
     };
     let runs = [read_saved(10_000, &serde_json::Value::Object(saved.clone()))];
-    crate::cli::resumable_state(&runs, &args, "/proj", crate::runs::ThisMachine::new("here", &|_| false))
+    crate::cli::resumable_state(&runs, &args, "/proj", crate::runs::ThisMachine::new("here", &|_| false, &|_| None))
         .map(|(state, _)| state)
 }
 

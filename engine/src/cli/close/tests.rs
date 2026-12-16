@@ -256,6 +256,64 @@ fn running_run_is_refused_untouched() {
     assert_eq!(c.project(), before);
 }
 
+/// me() on host, its record saying its process started at "t0".
+fn me_started(host: &str) -> Value {
+    let Value::Object(mut owner) = me() else { unreachable!("me() is an object") };
+    owner.insert("host".into(), Value::from(host));
+    owner.insert("pid_started".into(), Value::from("t0"));
+    Value::Object(owner)
+}
+
+impl Close {
+    /// Make this machine's pid 4242 a live process that started at started, and no other pid a process's.
+    fn pid_4242_started(&mut self, started: &'static str) {
+        self.cli.f.pid_alive = Box::new(|pid| pid == 4242);
+        self.cli.f.pid_started = Box::new(move |pid| (pid == 4242).then(|| started.to_string()));
+    }
+}
+
+/// A1: a run whose heartbeat is late while its orchestrator, as its owner record names it, still runs here is a
+/// running run to close, not a dead one: refused, by a dry run too, its worktree, branch and refs left.
+#[test]
+fn a_run_whose_heartbeat_is_late_while_its_orchestrator_still_runs_here_is_refused_untouched() {
+    let mut c = Close::new();
+    c.pid_4242_started("t0");
+    c.add(STALE_SECONDS + 120, true, &[("error", Value::Null), ("owner", me_started("here")), locked()]);
+    c.add_refs();
+    let before = (c.project(), c.refs());
+    let refused = format!(
+        "run {CLOSE_ID} is still running (no heartbeat for 12m, but its orchestrator, pid 4242, is still running here); \
+         stop it before closing it"
+    );
+    for more in [&["a1b2c3"][..], &["a1b2c3", "--dry-run"]] {
+        assert_eq!(c.close(more), (EXIT_ERROR, String::new()), "{more:?}");
+        assert_eq!(c.cli.error(&[&["close", "--cwd", "/proj"][..], more].concat()), refused, "{more:?}");
+    }
+    assert!(c.calls().is_empty() && c.cli.f.host.state().writes.is_empty());
+    assert_eq!(c.changing_git_calls(), Vec::<Vec<String>>::new());
+    assert_eq!((c.project(), c.refs()), before);
+}
+
+/// A3, and A1's run whose pid a later process took: a run whose heartbeat is late is closed as a dead one when its
+/// orchestrator is not the process its owner record names on this machine, or is another machine's.
+#[test]
+fn a_late_run_whose_orchestrator_exited_or_runs_elsewhere_is_closed_as_a_dead_one() {
+    // The process now holding pid 4242 started at that time; the owner's host.
+    for (now_started, host) in [(None, "here"), (Some("t1"), "here"), (Some("t0"), "laptop")] {
+        let mut c = Close::new();
+        if let Some(started) = now_started {
+            c.pid_4242_started(started);
+        }
+        c.add(STALE_SECONDS + 120, true, &[("error", Value::Null), ("owner", me_started(host)), locked()]);
+        c.add_refs();
+        assert_eq!(c.close(&[]).0, 0, "{now_started:?} {host}");
+        assert_eq!(c.calls(), closing_w1());
+        assert!(c.cli.f.host.state().worktrees.is_empty() && c.cli.f.host.state().branches.is_empty());
+        assert_eq!(c.refs(), [OTHER_REF]);
+        c.assert_closed("workspace closed; worktree deleted; branch deleted; refs deleted");
+    }
+}
+
 #[test]
 fn failed_worktree_run_loses_workspace_worktree_and_branch() {
     let c = Close::new();

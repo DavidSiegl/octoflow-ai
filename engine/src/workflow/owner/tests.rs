@@ -1,9 +1,10 @@
 //! RunOwner on a FakeHost and a FakeClock alone, without a Workflow: claim, renewal, the taken-over check, release
-//! and the save after a released run's files; and Owner::exited.
+//! and the save after a released run's files, the start a claim records; and Owner::exited.
 
 use super::*;
 use crate::host::fake::{FakeClock, FakeHost};
 use crate::test_support::owner;
+use serde_json::json;
 
 const RUN: &str = "20261001-110000-aaaaa1";
 
@@ -28,7 +29,7 @@ fn saved_owner_becomes(host: &FakeHost, state: &RunState, owner: Value) {
 }
 
 fn here() -> ThisMachine<'static> {
-    ThisMachine::new("here", &|_| false)
+    ThisMachine::new("here", &|_| false, &|_| None)
 }
 
 #[test]
@@ -43,6 +44,18 @@ fn a_claim_records_this_process_on_this_machine_whoever_owned_the_run() {
     assert_eq!(saved["owner"]["host"], Value::from("here"));
     assert_eq!(saved["owner"]["started_at"], Value::from(iso_utc(1000)));
     assert_eq!(saved["heartbeat_at"], Value::from(iso_utc(1000)));
+}
+
+#[test]
+fn a_claim_records_when_this_process_started_as_the_machine_tells_and_nothing_when_it_cannot_tell() {
+    let me = i64::from(std::process::id());
+    let started = move |pid: i64| (pid == me).then(|| "t0".to_string());
+    for (machine, want) in [(ThisMachine::new("here", &|_| true, &started), json!("t0")), (here(), Value::Null)] {
+        let (host, clock, mut state) = world();
+        RunOwner::new(&host, &clock, machine).claim(&mut state).unwrap();
+        let saved = saved(&host, &state);
+        assert_eq!(saved["owner"].get("pid_started").cloned().unwrap_or(Value::Null), want);
+    }
 }
 
 #[test]
@@ -169,5 +182,5 @@ fn a_released_run_owned_again_or_gone_is_not_saved_again() {
 fn an_owner_has_exited_only_as_its_own_machine_tells() {
     assert_eq!(owner("here", 4242).exited(here()), Some("orchestrator pid 4242 exited".to_string()));
     assert_eq!(owner("laptop", 4242).exited(here()), None);
-    assert_eq!(owner("here", 4242).exited(ThisMachine::new("here", &|_| true)), None);
+    assert_eq!(owner("here", 4242).exited(ThisMachine::new("here", &|_| true, &|_| None)), None);
 }
