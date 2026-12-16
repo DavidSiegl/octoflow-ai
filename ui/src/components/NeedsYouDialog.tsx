@@ -50,8 +50,8 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   // The ask shown, by placedId; null before one is.
   const [current, setCurrent] = useState<string | null>(null);
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(new Map());
-  // The messages typed for asks, by placedId, and those kept on this computer for the asks shown since the dialog
-  // mounted; an ask with no entry has neither.
+  // The messages typed for asks, by placedId, and those kept on this computer for the asks that have stood since the
+  // dialog mounted; an ask with no entry has neither.
   const [drafts, setDrafts] = useState<ReadonlyMap<string, string>>(new Map());
   const dialogsOpen = useOpenDialogs();
   const typing = useTypingFocus();
@@ -76,19 +76,19 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   if (![...answers].every(kept)) {
     setAnswers(new Map([...answers].filter(kept)));
   }
+  // A message ask with nothing typed for it yet takes what was kept for it, whether it is shown or not, so that the
+  // kept message goes as the ask leaves, answered here or in its agent's tab.
   const left = [...drafts.keys()].filter((id) => !standing.has(id));
-  if (left.length > 0) {
+  const restored = asks.flatMap((placed) => {
+    const id = placedId(placed);
+    const kept = placed.ask.kind === "message" && !drafts.has(id) ? keptDraft({ kind: "answer", ask: id }) : "";
+    return kept === "" ? [] : [[id, kept] as const];
+  });
+  if (left.length > 0 || restored.length > 0) {
     for (const id of left) {
       keepDraft({ kind: "answer", ask: id }, "");
     }
-    setDrafts(new Map([...drafts].filter(([id]) => standing.has(id))));
-  }
-  // An ask shown with nothing typed for it yet takes what was kept for it, so that its kept message goes as it leaves.
-  if (shown?.ask.kind === "message" && !drafts.has(placedId(shown))) {
-    const kept = keptDraft({ kind: "answer", ask: placedId(shown) });
-    if (kept !== "") {
-      setDrafts(new Map(drafts).set(placedId(shown), kept));
-    }
+    setDrafts(new Map([...[...drafts].filter(([id]) => standing.has(id)), ...restored]));
   }
   if (shown && placedId(shown) !== current) {
     setCurrent(placedId(shown));

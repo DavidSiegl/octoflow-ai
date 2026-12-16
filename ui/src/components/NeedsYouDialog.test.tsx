@@ -308,6 +308,18 @@ describe("NeedsYouDialog", () => {
       expect(screen.getByLabelText("Message to the build agent")).toHaveValue("");
     });
 
+    it("is forgotten once its ask leaves the asks though the dialog never showed it, as one answered in its agent's tab", () => {
+      typeIn(show(fakeApi(), MESSAGE), "Go on");
+      cleanup();
+      const inView = { ...placed, inView: true };
+      const { rerender } = render(<NeedsYouDialog api={fakeApi()} asks={[inView]} onOpenRun={() => {}} />);
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      rerender(<NeedsYouDialog api={fakeApi()} asks={[]} onOpenRun={() => {}} />);
+
+      expect(localStorage.length).toBe(0);
+    });
+
     it("stays in the box, and is sent as ever, where storage cannot be written", async () => {
       vi.spyOn(console, "warn").mockImplementation(() => {});
       vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
