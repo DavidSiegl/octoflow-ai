@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentEvent, type Api, HttpError, type RunRecord, type Conversation as Session } from "../api";
 import { chooseOutputSize } from "../outputSize";
@@ -727,11 +727,14 @@ describe("an agent's plan in its conversation", () => {
     expect(pinned()).toHaveTextContent("No entries");
   });
 
+  /** A tool call of seq, completed. */
+  const tool = (seq: number, title: string) => update(seq, { sessionUpdate: "tool_call", toolCallId: `t${seq}`, title, status: "completed" });
+
   it.each([
     ["its turn's end", event(7, { kind: "turn_end", stopReason: "end_turn" })],
     ["its agent's exit", event(7, { kind: "exited" })],
   ])("folds the plan where its last update came, collapsed, at %s", async (_, end) => {
-    const list = await shown([...begun, plan(3, ["Read the spec", "in_progress"]), said(4, "Reading."), plan(5, ["Read the spec", "completed"]), said(6, "Read."), end]);
+    const list = await shown([...begun, plan(3, ["Read the spec", "in_progress"]), tool(4, "Read spec.md"), plan(5, ["Read the spec", "completed"]), said(6, "Read."), end]);
 
     expect(pinned()).not.toBeInTheDocument();
     const folded = within(list).getByText("Plan").closest("details") as HTMLElement;
@@ -740,11 +743,62 @@ describe("an agent's plan in its conversation", () => {
     expect([...list.children].map((li) => li.className)).toEqual([
       "item session",
       "item prompt",
-      "item text",
+      "item tool",
       "item plan",
       "item text",
       `item ${end.kind}`,
     ]);
+  });
+
+  it("keeps what the agent says across a plan one item, pinned, replaced and folded", async () => {
+    const turn = [...begun, said(3, "Which "), plan(4, ["Ask", "in_progress"]), said(5, "limit"), plan(6, ["Ask", "completed"]), said(7, "?")];
+    const list = await shown([...turn, event(8, { kind: "turn_end", stopReason: "end_turn" })]);
+
+    expect([...list.children].map((li) => li.textContent)).toEqual([
+      "Started a session in claude",
+      "octoflowBuild it",
+      "Which limit?",
+      "PlanAsk completed",
+      "Done",
+    ]);
+  });
+
+  it("pins none of a reopened session's replayed plans, each replayed turn keeping its last, and pins its next turn's", async () => {
+    const replay = (seq: number, text: string) => update(seq, { sessionUpdate: "user_message_chunk", content: { type: "text", text } });
+    const history = [
+      event(1, { kind: "session", session: "s-1", harness: "claude", resumed: true }),
+      replay(2, "Build it"),
+      plan(3, ["First draft", "in_progress"]),
+      plan(4, ["First draft", "completed"]),
+      replay(5, "Go on"),
+      plan(6, ["Second draft", "in_progress"]),
+    ];
+    const list = await shown(history);
+
+    expect(pinned()).not.toBeInTheDocument();
+    expect(within(list).getAllByText("Plan").map((summary) => summary.closest("details")?.textContent)).toEqual([
+      "PlanFirst draft completed",
+      "PlanSecond draft in progress",
+    ]);
+
+    cleanup();
+    await shown([...history, event(7, { kind: "prompt", text: "Now test it", from: "human" }), plan(8, ["Test it", "pending"])]);
+    expect(pinned()).toHaveTextContent("Test it pending");
+  });
+
+  it("leaves the plan in place, not pinned, once the run cannot go on though its turn never ended", async () => {
+    const list = show(fakeApi([{ session_start: 1, events: [...begun, plan(3, ["Write the code", "in_progress"])], answerable: false }]).api);
+
+    expect(await within(list).findByText("Plan")).toBeInTheDocument();
+    expect(within(list).getByText("Plan").closest("details")).toHaveTextContent("Write the code in progress");
+    expect(pinned()).not.toBeInTheDocument();
+  });
+
+  it("drops a plan's entries that have no text, and shows one with a status ACP does not know as pending", async () => {
+    const entries = [null, { status: "completed" }, { content: { text: "x" }, status: "pending" }, { content: "Kept", status: "done" }];
+    await shown([...begun, update(3, { sessionUpdate: "plan", entries })]);
+
+    expect(within(pinned() as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Kept pending"]);
   });
 
   it("pins a later turn's plan anew, the earlier turn's staying folded", async () => {

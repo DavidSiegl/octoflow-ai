@@ -8,9 +8,10 @@ import { Failure } from "./Failure";
 import { ReadProblem } from "./ReadProblem";
 
 /** What the conversation shows for the events of a session, in the order they came: chunks of one kind that follow
- * each other are one item, and a tool call's updates change the item its tool_call made. A plan is the turn's newest:
- * pinned while the turn is under way, it moves to where each later plan of the turn came, and once the turn ends (at
- * a `turn_end`, or as the session ends at an `exited` or a new `session`) it stays there, unpinned. */
+ * each other are one item, and a tool call's updates change the item its tool_call made. A turn has one plan, its
+ * newest: each later plan of the turn takes the place of the one before, and a chunk the agent says after it continues
+ * the item before it, so that the plan sits after what it interrupted. A turn starts at a `prompt`, or at a prompt a
+ * reopened session replays, and ends at a `turn_end`, an `exited` or a new `session`. */
 type Item =
   | { kind: "session"; key: string; harness: string; resumed: boolean }
   | { kind: "prompt"; key: string; text: string; from: "orchestrator" | "human" }
@@ -22,8 +23,9 @@ type Item =
   | { kind: "turn_end"; key: string; stopReason: string | null }
   | { kind: "exited"; key: string; error: string | null };
 
-/** An agent's plan; pinned is true while the turn it came in is under way, when it shows above the conversation
- * rather than in it. */
+/** An agent's plan; pinned is true while the turn it came in, one a `prompt` started, is under way, when it shows above
+ * the conversation rather than in it. A reopened session's replayed history has no `prompt` (engine/src/acp.rs,
+ * AcpAgents::launch journals the session before the agent replays it), so its plans are never pinned. */
 type PlanItem = { kind: "plan"; key: string; entries: AcpPlanEntry[]; pinned: boolean };
 
 /** What the message box says the agent waits for, by the journal's `waiting` why. */
@@ -67,15 +69,17 @@ export function Conversation({ api, project, record, role, visible }: Props) {
 
   // Derived once per change of events, which grows by a chunk per token the agent says: a long session holds tens of
   // thousands, too many to walk again at each keystroke in the message box.
-  const { ends, waiting, shown, plan } = useMemo(() => {
+  const { ends, waiting, shown, pinned } = useMemo(() => {
     const shown = items(events);
     return {
       ends: permissionEnds(events),
       waiting: pendingWait(events),
       shown,
-      plan: shown.find((item): item is PlanItem => item.kind === "plan" && item.pinned),
+      pinned: shown.find((item): item is PlanItem => item.kind === "plan" && item.pinned),
     };
   }, [events]);
+  // A run that died mid-turn journaled no turn_end, so its turn's plan is left in place once the run cannot go on.
+  const plan = answerable === false ? undefined : pinned;
   // Walks every item, so it too is left out of a keystroke's render. While answerable is unconfirmed it says what it
   // said before the conversation was hidden, so that a screen reader does not say the same ask again at each showing.
   const asked = useMemo(() => askedOfYou(shown, ends, waiting, answerable !== false), [shown, ends, waiting, answerable]);
@@ -374,33 +378,37 @@ function items(events: AgentEvent[]): Item[] {
   const out: Item[] = [];
   const tools = new Map<string, { kind: "tool"; key: string; call: AcpToolCall }>();
   const last = () => out[out.length - 1];
-  // The plan of the turn under way, still pinned; null before the turn's first plan.
-  let pinned: PlanItem | null = null;
-  const unpin = () => {
-    if (pinned) {
-      pinned.pinned = false;
-      pinned = null;
+  // The plan of the turn under way; null before the turn's first plan, and between turns.
+  let plan: PlanItem | null = null;
+  // Whether the turn under way is one a `prompt` started, whose plans are pinned.
+  let live = false;
+  const nextTurn = (prompted: boolean) => {
+    if (plan) {
+      plan.pinned = false;
+      plan = null;
     }
+    live = prompted;
   };
   for (const e of events) {
     const key = String(e.seq);
     switch (e.kind) {
       case "session":
-        unpin();
+        nextTurn(false);
         out.push({ kind: "session", key, harness: e.harness, resumed: e.resumed });
         break;
       case "prompt":
+        nextTurn(true);
         out.push({ kind: "prompt", key, text: e.text, from: e.from });
         break;
       case "permission":
         out.push({ kind: "permission", key, request: e.request, call: e.toolCall, options: e.options ?? [] });
         break;
       case "turn_end":
-        unpin();
+        nextTurn(false);
         out.push({ kind: "turn_end", key, stopReason: e.stopReason });
         break;
       case "exited":
-        unpin();
+        nextTurn(false);
         out.push({ kind: "exited", key, error: e.error ?? null });
         break;
       case "update": {
@@ -418,13 +426,13 @@ function items(events: AgentEvent[]): Item[] {
           break;
         }
         if (u.sessionUpdate === "plan") {
-          const { entries } = u as { entries?: unknown };
-          if (Array.isArray(entries)) {
-            if (pinned) {
-              out.splice(out.indexOf(pinned), 1);
+          const entries = planEntries(u);
+          if (entries) {
+            if (plan) {
+              out.splice(out.indexOf(plan), 1);
             }
-            pinned = { kind: "plan", key, entries: entries as AcpPlanEntry[], pinned: true };
-            out.push(pinned);
+            plan = { kind: "plan", key, entries, pinned: live };
+            out.push(plan);
           }
           break;
         }
@@ -432,15 +440,19 @@ function items(events: AgentEvent[]): Item[] {
         if (!chunk || !("content" in u) || typeof u.content.text !== "string") {
           break;
         }
-        const before = last();
         if (chunk === "prompt") {
-          // A reopened session's history, as the agent replays it: the prompts it was sent.
+          // A reopened session's history, as the agent replays it: the prompts it was sent, each starting a turn.
+          const before = last();
           if (before?.kind === "prompt") {
             before.text += u.content.text;
           } else {
+            nextTurn(false);
             out.push({ kind: "prompt", key, text: u.content.text, from: "orchestrator" });
           }
-        } else if (before?.kind === chunk) {
+          break;
+        }
+        const before = last() === plan ? out[out.length - 2] : last();
+        if (before?.kind === chunk) {
           before.text += u.content.text;
         } else {
           out.push({ kind: chunk, key, text: u.content.text });
@@ -450,6 +462,23 @@ function items(events: AgentEvent[]): Item[] {
     }
   }
   return out;
+}
+
+/** The entries of plan update u, null when it holds no list of them. An entry without a string content is dropped, and
+ * one without a status ACP knows is pending: the journal passes on what the agent sent, and ACP's schema is not
+ * checked on the way. */
+function planEntries(u: object): AcpPlanEntry[] | null {
+  const { entries } = u as { entries?: unknown };
+  if (!Array.isArray(entries)) {
+    return null;
+  }
+  return entries.flatMap((entry: unknown) => {
+    const { content, status } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+    if (typeof content !== "string") {
+      return [];
+    }
+    return [{ content, status: status === "in_progress" || status === "completed" ? status : "pending" }];
+  });
 }
 
 /** The item a chunk of sessionUpdate adds to: the agent's text, its thought, or a prompt it replays; null for an
