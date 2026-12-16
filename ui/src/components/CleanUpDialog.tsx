@@ -49,16 +49,19 @@ export function CleanUpDialog({ api, project, runs, onClose }: Props) {
       ) : (
         <SweepList sweep={closed} runs={runs} previewing={false} waiting="Closing…" />
       )}
-      {closed === undefined && previewed !== null && (
-        unread > 0 ? (
-          // A status, not a Failure: the dry run the user asked for worked, and Failure would take the focus from Cancel.
-          <p className="problem" role="status">
-            {unread === 1 ? "1 run" : `${unread} runs`} could not be looked at, so {unread === 1 ? "it stays" : "they stay"} open.
-          </p>
-        ) : (
-          toClose === 0 && <p>Nothing to close.</p>
-        )
-      )}
+      {/* Why the dry run offers no Clean up. Mounted, empty, until the dry run is answered, so that a screen reader
+       * announces it. A status, not a Failure: the dry run the user asked for worked, and Failure takes the focus. */}
+      <div role="status">
+        {closed === undefined && previewed !== null && (
+          unread > 0 ? (
+            <p className="problem">
+              {unread === 1 ? "1 run" : `${unread} runs`} could not be looked at, so {unread === 1 ? "it stays" : "they stay"} open.
+            </p>
+          ) : (
+            toClose === 0 && <p>Nothing to close.</p>
+          )
+        )}
+      </div>
       <footer>
         {closed === undefined ? (
           <>
