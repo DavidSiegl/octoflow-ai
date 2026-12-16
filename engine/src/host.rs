@@ -89,8 +89,9 @@ fn print_unless_gone(path: &str, lines: Option<u32>) -> String {
     let Some(n) = lines else { return format!("cat -- \"{path}\" || {unless_gone}") };
     // The "\n" put before the lines stands for the line end before the first of them: `tail -c` keeps it only when
     // the lines fit in TAIL_MAX_BYTES, and `tail -n +2` then drops it alone; else it drops what is left of the line
-    // the cut fell inside, or the line end just before the cut when the cut fell at a line's start. sh has no pipefail, so tail -n's status comes out of the pipeline as text on fd 3, captured in failed,
-    // while the lines go to fd 4, the script's own output.
+    // the cut fell inside, or the line end just before the cut when the cut fell at a line's start. sh has no
+    // pipefail, so tail -n's status comes out of the pipeline as text on fd 3, captured in failed, while the lines go
+    // to fd 4, the script's own output.
     let window = TAIL_MAX_BYTES + 1;
     format!(
         "{{ failed=$({{ {{ printf '\\n'; tail -n {n} -- \"{path}\" || echo $? >&3; }} | tail -c {window} | \
