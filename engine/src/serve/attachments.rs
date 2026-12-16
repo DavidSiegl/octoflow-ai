@@ -71,23 +71,27 @@ pub fn save(run_dir: &str, name: &str, bytes: &[u8]) -> Result<String, Orchestra
 }
 
 /// The text the agent gets for a message of text with the attachments at paths, of the run whose directory is
-/// run_dir: text itself when paths is empty; else text, a blank line and the ATTACHED_FILES list of the files' real
-/// paths, or the list alone for a blank text. Errors: 403 for a path that does not name a file directly in the run's
-/// attachments directory once its links and `..` are resolved (another run's, one a link leads out of), or for a run
-/// whose attachments directory is missing or a link, 404 for one that is not there, 413 when the files hold more than MAX_MESSAGE_ATTACHMENTS_BYTES together.
+/// run_dir: text itself when paths is empty; else text, a blank line and the ATTACHED_FILES list of the files'
+/// paths, each `<run_dir>/attachments/<its real name>`, spelt from run_dir as the run's handoff files are (RunState::dir)
+/// so that it lies in the directory the agent was granted, or the list alone for a blank text. Errors: 403 for a path
+/// that does not name a file directly in the run's attachments directory once its links and `..` are resolved
+/// (another run's, one a link leads out of), or for a run whose attachments directory is missing or a link, 404 for
+/// one that is not there, 413 when the files hold more than MAX_MESSAGE_ATTACHMENTS_BYTES together.
 pub(super) fn message_text(run_dir: &str, text: &str, paths: &[String]) -> Result<String, Answer> {
     if paths.is_empty() {
         return Ok(text.to_string());
     }
-    let dir = format!("{run_dir}/{ATTACHMENTS_DIR}");
+    let spelt = format!("{run_dir}/{ATTACHMENTS_DIR}");
     // No attachments directory means no path can be in it.
-    let dir = real_dir(&dir).map_err(|why| (403, error(&why)))?;
+    let dir = real_dir(&spelt).map_err(|why| (403, error(&why)))?;
     let mut listed = vec![];
     let mut total: u64 = 0;
     for path in paths {
         let (real, bytes) = attachment_in(&dir, path)?;
         total = total.saturating_add(bytes);
-        listed.push(format!("- {}", real.display()));
+        // The real path's parent is dir, so it has a file name.
+        let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        listed.push(format!("- {spelt}/{name}"));
     }
     if total > MAX_MESSAGE_ATTACHMENTS_BYTES {
         let why = format!("the attachments hold {total} bytes, over {MAX_MESSAGE_ATTACHMENTS_BYTES} together");
@@ -132,14 +136,15 @@ fn real_dir(dir: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// The highest number a file of dir starts with before a `-`, 0 when none does. Errors: dir cannot be listed.
+/// The highest number a file of dir starts with before a `-`, 0 when none does; a number past u32::MAX counts as none,
+/// so that the next one cannot overflow whatever names the run's agent leaves there. Errors: dir cannot be listed.
 fn highest_number(dir: &str) -> Result<u64, OrchestratorError> {
     let listed = |e: std::io::Error| OrchestratorError(format!("cannot list {dir}: {}", os_error(&e, None)));
     let mut highest = 0;
     for entry in fs::read_dir(dir).map_err(listed)? {
         let name = entry.map_err(listed)?.file_name();
-        let number = name.to_str().and_then(|name| name.split_once('-')).and_then(|(n, _)| n.parse::<u64>().ok());
-        highest = highest.max(number.unwrap_or(0));
+        let number = name.to_str().and_then(|name| name.split_once('-')).and_then(|(n, _)| n.parse::<u32>().ok());
+        highest = highest.max(u64::from(number.unwrap_or(0)));
     }
     Ok(highest)
 }
@@ -178,6 +183,29 @@ mod tests {
         assert!(saved.unwrap_err().0.ends_with("is not a directory of the run"));
         assert_eq!(sent.unwrap_err().0, 403);
         assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 1, "nothing was written through the link");
+    }
+
+    #[test]
+    fn a_message_names_its_attachments_by_the_run_directory_as_it_is_spelt_not_its_real_path() {
+        let (real, links) = (TempDir::new(), TempDir::new());
+        let run = links.join("run");
+        std::os::unix::fs::symlink(real.path(), &run).unwrap();
+        let saved = save(&run, "a.txt", b"a").unwrap();
+
+        let sent = message_text(&run, "see", std::slice::from_ref(&saved)).unwrap();
+
+        assert_eq!(saved, format!("{run}/{ATTACHMENTS_DIR}/1-a.txt"));
+        assert_eq!(sent, format!("see\n\n{ATTACHED_FILES}\n- {saved}"));
+    }
+
+    #[test]
+    fn a_number_too_high_for_the_next_is_counted_as_none() {
+        let run = TempDir::new();
+        std::fs::create_dir(run.join(ATTACHMENTS_DIR)).unwrap();
+        std::fs::write(run.join(&format!("{ATTACHMENTS_DIR}/18446744073709551615-x")), "x").unwrap();
+        std::fs::write(run.join(&format!("{ATTACHMENTS_DIR}/7-y")), "y").unwrap();
+
+        assert_eq!(save(&run.path(), "z", b"z").unwrap(), run.join(&format!("{ATTACHMENTS_DIR}/8-z")));
     }
 
     #[test]

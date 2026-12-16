@@ -1168,9 +1168,14 @@ fn agent_command(route: Route, body: &[u8]) -> Result<AgentCommand, Answer> {
         };
         return Ok(AgentCommand::Answer { request, option });
     }
+    // A body without attachments is refused in the words it was before they came, as a plain message's errors stay.
     let shape = || {
-        let why =
-            r#"the body must be {"text": "...", "attachments": ["...", ...]}, the text not blank without attachments"#;
+        let why = match field("attachments") {
+            None => r#"the body must be {"text": "..."}, the text not blank"#,
+            Some(_) => {
+                r#"the body must be {"text": "...", "attachments": ["...", ...]}, the text not blank without attachments"#
+            }
+        };
         (400, error(why))
     };
     let text = field("text").and_then(|t| t.as_str().map(String::from)).ok_or_else(shape)?;

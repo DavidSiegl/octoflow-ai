@@ -3331,7 +3331,7 @@ const ASKING: &str = r#"{"journal": 1}
 "#;
 
 #[test]
-fn a_running_run_s_record_asks_what_its_agents_ask_until_it_is_answered() {
+fn a_running_acp_run_s_record_asks_what_its_agents_ask_until_it_is_answered() {
     use std::collections::BTreeMap;
     let d = Project::new();
     let agents = json!({"build": {"name": "build-5e7e00", "pane": "", "kind": "claude"}});
@@ -3480,11 +3480,9 @@ fn a_message_s_attachments_follow_its_text_as_a_list_of_their_paths() {
     let sent = run_socket(&d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}")), |_| json!({"ok": {}}));
     let attach = |name: &str| {
         let reply = answering.post_bytes(&to_build(&d, "/agent/attachment", &[("name", name)]), b"bytes");
-        let path = reply.json()["path"].as_str().unwrap().to_string();
-        let real = std::fs::canonicalize(&path).unwrap().display().to_string();
-        (path, real)
+        reply.json()["path"].as_str().unwrap().to_string()
     };
-    let ((shot, real_shot), (log, real_log)) = (attach("shot.png"), attach("build.log"));
+    let (shot, log) = (attach("shot.png"), attach("build.log"));
     let message = |body: Value| answering.post(&to_build(&d, "/agent/message", &[]), &body.to_string());
 
     let both = message(json!({"text": "see these", "attachments": [shot, log]}));
@@ -3501,11 +3499,13 @@ fn a_message_s_attachments_follow_its_text_as_a_list_of_their_paths() {
     for body in shapeless {
         assert_eq!(message(body.clone()).status, Some(400), "{body}");
     }
+    let plain_blank = message(json!({"text": " "}));
+    assert_eq!(plain_blank.error(), r#"the body must be {"text": "..."}, the text not blank"#);
     assert_eq!(
         *sent.lock().unwrap(),
         [
-            json!({"message": {"role": "build", "text": format!("see these\n\nAttached files:\n- {real_shot}\n- {real_log}")}}),
-            json!({"message": {"role": "build", "text": format!("Attached files:\n- {real_shot}")}}),
+            json!({"message": {"role": "build", "text": format!("see these\n\nAttached files:\n- {shot}\n- {log}")}}),
+            json!({"message": {"role": "build", "text": format!("Attached files:\n- {shot}")}}),
             json!({"message": {"role": "build", "text": "use 10"}}),
             json!({"message": {"role": "build", "text": "use 11"}}),
         ]
