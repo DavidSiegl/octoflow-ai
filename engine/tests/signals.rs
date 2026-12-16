@@ -147,9 +147,11 @@ fn play(case: &str, dir: &Path) {
             write("command", &e.0);
         }
         "ignored" => {
-            // The command says which signals it ignores, by SigIgn's mask.
-            let script =
-                "echo $$ > \"$1\"; while [ ! -e \"$2\" ]; do sleep 0.05; done; grep ^SigIgn: /proc/self/status";
+            // The command says which signals it ignores, by SigIgn's mask, once the parent creates go ($2). As
+            // engine/src/test_support.rs's until_told, it waits no longer than dir lasts, which the parent removes
+            // as its test ends, pass or fail, nor than two minutes, so neither it nor the engine outlives the test.
+            let script = "echo $$ > \"$1\"; i=0; while [ ! -e \"$2\" ] && [ -d \"${2%/*}\" ] && [ $i -lt 12000 ]; \
+                          do sleep 0.01; i=$((i+1)); done; grep ^SigIgn: /proc/self/status";
             let ran =
                 host.check(&["sh", "-c", script, "_", &at("pid"), &at("go")], None, 600).expect("the command ran");
             write("command", &format!("{}, raised: {}", ran.trim(), interrupt.is_raised()));
