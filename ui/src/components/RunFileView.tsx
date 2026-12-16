@@ -205,7 +205,15 @@ function FileTail({ name, text }: { name: string; text: string }) {
           {held && "New output arrived while you are scrolled up."}
         </p>
         {held && (
-          <button type="button" onClick={toEnd}>
+          <button
+            type="button"
+            onClick={() => {
+              // The button goes once nothing is held: the focus goes to the box, so the arrow keys scroll what it
+              // shows.
+              ref.current?.focus();
+              toEnd();
+            }}
+          >
             Show latest
           </button>
         )}
