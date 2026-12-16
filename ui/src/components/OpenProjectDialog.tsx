@@ -17,10 +17,11 @@ interface Props {
   onClose: () => void;
 }
 
-/** The form that opens a project, over the window: the project folder field, typed or pasted into, with Open, and
- * Choose…, which picks a folder in the system's folder dialog and opens it as Open does. As it closes, the focus goes
- * back to what had it as it opened (Dialog). While the folder dialog is open, none of Open, Choose…, Close and Escape
- * can be used, so that one folder dialog is open at a time and its pick is the last project opened.
+/** The form that opens a project, over the window: the project folder field, typed or pasted into, with Choose… at
+ * its end, and Close and Open, the form's submit, in the footer. Choose… picks a folder in the system's folder dialog
+ * and opens it as Open does. As it closes, the focus goes back to what had it as it opened (Dialog). While the folder
+ * dialog is open, none of Open, Choose…, Close and Escape can be used, so that one folder dialog is open at a time and
+ * its pick is the last project opened.
  *
  * A typed folder is opened only from `/` or `~`, its `~` replaced by home, as Choose… and the checkout's project give
  * absolute folders, so that one folder has one tab (tabKey); as typed when home is null. A relative one is refused for
@@ -69,27 +70,29 @@ export function OpenProjectDialog({ near, home, onOpen, onClose }: Props) {
   };
   return (
     <Dialog title="Open a project" className="project-dialog" onEscape={picking ? undefined : onClose}>
-      <form className="project-bar" onSubmit={submit}>
-        <label>
-          Project folder
-          <input value={cwd} onChange={(e) => {
-              setCwd(e.target.value);
-              setProblem(null);
-            }} placeholder="~/GitHub/myproject" autoFocus />
-        </label>
-        <button type="submit" disabled={!cwd.trim() || picking}>
-          Open
-        </button>
-        <button type="button" disabled={picking} onClick={() => void choose()}>
-          Choose…
-        </button>
+      <form onSubmit={submit}>
+        <div className="project-bar">
+          <label>
+            Project folder
+            <input value={cwd} onChange={(e) => {
+                setCwd(e.target.value);
+                setProblem(null);
+              }} placeholder="~/GitHub/myproject" autoFocus />
+          </label>
+          <button type="button" disabled={picking} onClick={() => void choose()}>
+            Choose…
+          </button>
+        </div>
         {problem && <Failure>{problem}</Failure>}
+        <footer>
+          <button type="button" disabled={picking} onClick={onClose}>
+            Close
+          </button>
+          <button type="submit" className="primary" disabled={!cwd.trim() || picking}>
+            Open
+          </button>
+        </footer>
       </form>
-      <footer>
-        <button type="button" disabled={picking} onClick={onClose}>
-          Close
-        </button>
-      </footer>
     </Dialog>
   );
 }

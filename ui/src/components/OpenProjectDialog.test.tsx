@@ -151,6 +151,31 @@ describe("the open project dialog", () => {
     expect(within(form).queryByRole("button", { name: "Check setup…" })).not.toBeInTheDocument();
   });
 
+  it("has Close, then Open as its main action, in its footer, and Choose… in the folder field's row", () => {
+    const form = openForm("/p");
+    const footer = within(form).getByRole("button", { name: "Close" }).closest("footer");
+    if (footer === null) {
+      throw new Error("Close is not in a footer");
+    }
+    const open = within(form).getByRole("button", { name: "Open" });
+    expect(within(footer).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close", "Open"]);
+    expect(open).toHaveClass("primary");
+    expect(open).toHaveAttribute("type", "submit");
+    const choose = within(form).getByRole("button", { name: "Choose…" });
+    expect(choose.parentElement).toContainElement(within(form).getByLabelText("Project folder"));
+    expect(choose.closest("footer")).toBeNull();
+  });
+
+  it("opens the project typed into the field on Enter", () => {
+    const onOpen = vi.fn();
+    const form = openForm("/p", onOpen);
+    const field = within(form).getByLabelText("Project folder");
+    fireEvent.change(field, { target: { value: "/q" } });
+    fireEvent.submit(field);
+
+    expect(onOpen).toHaveBeenCalledWith({ cwd: "/q" });
+  });
+
   it("closes on Escape, opening nothing, and gives the focus back to what opened it", () => {
     const onOpen = vi.fn();
     render(<Opener near="/p" onOpen={onOpen} />);

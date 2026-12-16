@@ -86,10 +86,10 @@ button:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--edge);
 }
 
-/* The main action of the overview, the New run form, the workflow editor and a run's detail (New run…, Start, Save
- * or, read-only, Duplicate…, Resume) and of a confirm dialog that saves (Save), and a confirm that destroys or drops
- * something (Delete, Stop all, Clean up, Discard, Reload). Navy-dark text keeps WCAG AA: 5.2:1 on teal, 6.3:1 on
- * coral; the pale text of other buttons would not (2.9:1, 2.4:1). */
+/* The main action of the overview, the New run form, the project form, the workflow editor and a run's detail (New
+ * run…, Start, Open, Save or, read-only, Duplicate…, Resume) and of a confirm dialog that saves (Save), and a confirm
+ * that destroys or drops something (Delete, Stop all, Clean up, Discard, Reload). Navy-dark text keeps WCAG AA: 5.2:1
+ * on teal, 6.3:1 on coral; the pale text of other buttons would not (2.9:1, 2.4:1). */
 button.primary:not(:disabled, [aria-disabled="true"]) {
   color: var(--navy-dark);
   background: var(--teal);
@@ -286,12 +286,13 @@ a {
   }
 }
 
-/* The project form, in its dialog: the folder field takes the row the buttons leave. */
+/* The project form's folder field, taking the row Choose… leaves, with Choose… level with the input box rather than
+ * its label; Choose… wraps below the field once the row is narrower than both. */
 .project-bar {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  align-items: last baseline;
+  align-items: end;
 }
 
 .project-bar label {
