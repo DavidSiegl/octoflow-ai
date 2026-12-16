@@ -902,6 +902,25 @@ fn one_ctrl_c_of_a_run_that_saved_its_state_prints_its_childs_note_alone() {
 }
 
 #[test]
+fn a_ctrl_c_as_a_run_that_saved_its_state_fails_on_its_own_prints_drains_note_naming_it() {
+    use std::os::unix::process::ExitStatusExt;
+    let d = Drain::new();
+    d.spec("a", &ready("First"));
+    // The child fails after saving its state, printing its error and no note, as the Ctrl-C reaches drain.
+    let child = |world: &Connected, args: &[String]| {
+        in_process_child(world, args)?;
+        d.cli.f.interrupt.raise();
+        Ok(ChildExit { pid: 4242, status: std::process::ExitStatus::from_raw(EXIT_ERROR << 8) })
+    };
+    let failed = raising(Stopped::Failed(OrchestratorError::new("the Builder's pane is gone")));
+    let dir = d.dir();
+    let r = d.drain_children(vec![failed], &["drain", &dir, "--cwd", "/proj"], &child);
+    assert_eq!(r.status, EXIT_INTERRUPTED, "{}", r.err);
+    let key = d.run_id(0).rsplit('-').next().unwrap().to_string();
+    assert_eq!(notes(&r.err), [format!("interrupted; {HERDR_KEEPS}; resume with: octoflow resume {key} --cwd /proj")]);
+}
+
+#[test]
 fn a_ctrl_c_between_runs_stops_the_drain_with_the_changes_printed() {
     // A Ctrl-C that no run took.
     let d = Rc::new(Drain::new());

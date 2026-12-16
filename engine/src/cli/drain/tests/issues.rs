@@ -244,7 +244,6 @@ fn a_run_of_an_issue_that_does_not_succeed_stops_the_drain_with_its_status() {
     assert_eq!(d.run_issues(), [1, 2]);
 }
 
-/// A5
 #[test]
 fn one_ctrl_c_of_an_issues_run_that_saved_its_state_prints_its_childs_note_alone() {
     let d = Drain::new();
@@ -256,6 +255,7 @@ fn one_ctrl_c_of_an_issues_run_that_saved_its_state_prints_its_childs_note_alone
     assert_eq!(notes(&r.err), [format!("interrupted; {HERDR_KEEPS}; resume with: octoflow resume {key} --cwd /proj")]);
 }
 
+/// A5
 #[test]
 fn draining_issues_writes_nothing_to_github() {
     let d = Drain::new();

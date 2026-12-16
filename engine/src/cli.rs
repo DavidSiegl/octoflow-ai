@@ -148,9 +148,9 @@ pub(super) enum Stop {
     /// stopped and where that run's agents run (RunState::backend), None before the run's state was made, for the
     /// note that says how to resume it (interrupted_note).
     Interrupted(Option<(String, Backend)>),
-    /// The Interrupt, as Interrupted, its note already printed on the terminal this program shares: by a child run
-    /// that saved its state and ended interrupted itself (drain's). Exit status EXIT_INTERRUPTED, with nothing more
-    /// printed, so that one Ctrl-C prints one note.
+    /// The Interrupt, as Interrupted, its note already printed on the terminal this program shares: by a child run of
+    /// drain's that saved its state and whose own exit says it ended interrupted (drain's Outcome::InterruptedNoted).
+    /// Exit status EXIT_INTERRUPTED, with nothing more printed, so that one Ctrl-C prints one note.
     InterruptedNoted,
 }
 

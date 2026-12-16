@@ -128,8 +128,8 @@ trait Backlog {
     /// Record how item i's run run_id, started by start, ended, as outcome reads it, telling the human on world's
     /// standard error what they are to know of it. Returns None, or the exit status that stops the drain. Errors: the
     /// record cannot be written (Stop::Failed, or Stop::Interrupted once world's interrupt is raised, naming the run
-    /// once it saved its state), and for Outcome::Interrupted Stop::InterruptedNoted once the run saved its state, its
-    /// child having printed the note that names it, else Stop::Interrupted(None).
+    /// once it saved its state); Stop::InterruptedNoted for Outcome::InterruptedNoted, and Stop::Interrupted for
+    /// Outcome::Interrupted, naming the run once it saved its state.
     fn ended(&mut self, i: usize, run_id: &str, outcome: Outcome, world: &Connected) -> Result<Option<i32>, Stop>;
 
     /// Item i's name, as a --jobs prefix shows it.
@@ -142,8 +142,12 @@ enum Outcome {
     /// It saved no state: how its child exited, or why it could not be started or waited for.
     NoState(String),
     /// It was interrupted, by drain's Ctrl-C or as its child's exit says (interrupted_exit), before it finished, and no
-    /// other orchestrator took it over; its backend once it saved its state, None when it saved none.
+    /// other orchestrator took it over; its backend once it saved its state, None when it saved none. Saved, its child
+    /// exited some other way (a crash, its own error), so printed no interrupted note: that is InterruptedNoted.
     Interrupted(Option<Backend>),
+    /// As Interrupted, its state saved, and its child exited interrupted itself (interrupted_exit), having printed the
+    /// note that names the run and how to resume it.
+    InterruptedNoted,
     /// Another orchestrator drives it now (Unfinished::running), so it ends elsewhere.
     Elsewhere(Unfinished),
     /// It is not finished otherwise, its own child's crash that left it unreleased among them; it saved its state with
@@ -385,7 +389,8 @@ fn read_outcome(
 ) -> Result<Outcome, Stop> {
     let interrupt = world.with.interrupt;
     let saved = world.with.host.run_state(cwd, run_id).map_err(|e| super::stop(e, interrupt, None))?;
-    let interrupted = interrupt.is_raised() || exited.as_ref().is_ok_and(|child| interrupted_exit(&child.status));
+    let child_interrupted = exited.as_ref().is_ok_and(|child| interrupted_exit(&child.status));
+    let interrupted = interrupt.is_raised() || child_interrupted;
     let target = args.run.target.flags();
     let Some(saved) = saved else {
         if interrupted {
@@ -408,6 +413,7 @@ fn read_outcome(
     Ok(match ended {
         Ok(finished) => Outcome::Finished(finished, backend),
         Err(unfinished) if unfinished.running => Outcome::Elsewhere(unfinished),
+        Err(_) if child_interrupted => Outcome::InterruptedNoted,
         Err(_) if interrupted => Outcome::Interrupted(Some(backend)),
         Err(unfinished) => Outcome::Unfinished(unfinished, backend),
     })
@@ -491,7 +497,8 @@ impl Backlog for SpecBacklog {
                 spec.update(&no_run, true, human).map_err(stopped)?;
                 Err(Stop::Interrupted(None))
             }
-            Outcome::Interrupted(Some(_)) => Err(Stop::InterruptedNoted),
+            Outcome::Interrupted(Some(backend)) => Err(Stop::Interrupted(Some((run_id.to_string(), backend)))),
+            Outcome::InterruptedNoted => Err(Stop::InterruptedNoted),
             Outcome::NoState(how) => {
                 spec.update(&no_run, true, human).map_err(stopped)?;
                 let why = format!("{} {}: run {run_id} saved no state ({how})", spec.noun(), spec.slug);

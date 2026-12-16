@@ -296,8 +296,9 @@ impl Backlog for IssueBacklog {
     }
 
     /// Print how the run ended unless it succeeded, and stop the drain unless it did: with the run's exit status when it
-    /// finished, EXIT_ERROR when it did not, as Backlog::ended says when it was interrupted. Records nothing: the run's state
-    /// is what a later drain reads, which skips the issue while that run is not closed and stops at it while it failed.
+    /// finished, EXIT_ERROR when it did not, as Backlog::ended says when it was interrupted. Records nothing: the run's
+    /// state is what a later drain reads, which skips the issue while that run is not closed and stops at it while it
+    /// failed.
     fn ended(&mut self, i: usize, run_id: &str, outcome: Outcome, world: &Connected) -> Result<Option<i32>, Stop> {
         let issue = &self.items[i].issue;
         let of = format!("issue #{} ({}): run {run_id}", issue.number, issue.url);
@@ -312,7 +313,8 @@ impl Backlog for IssueBacklog {
                 Ok(Some(code))
             }
             Outcome::Interrupted(None) => Err(Stop::Interrupted(None)),
-            Outcome::Interrupted(Some(_)) => Err(Stop::InterruptedNoted),
+            Outcome::Interrupted(Some(backend)) => Err(Stop::Interrupted(Some((run_id.to_string(), backend)))),
+            Outcome::InterruptedNoted => Err(Stop::InterruptedNoted),
             Outcome::NoState(how) => {
                 world.say_err(&format!("{of} saved no state ({how})"));
                 Ok(Some(EXIT_ERROR))
