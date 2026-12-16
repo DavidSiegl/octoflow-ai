@@ -7,8 +7,9 @@ export type Shortcut = "new-run" | "next-ask" | "find-runs" | "start" | { tab: n
 
 /** The shortcut that event, a keydown, is; null for any other key. A shortcut is its key with the platform's modifier
  * alone held, Cmd on macOS and Ctrl elsewhere: with Shift, Alt or the other modifier too it is no shortcut, nor is a key
- * an input method's composition takes (composition.ts). Letters are read by the character the layout gives, digits by
- * the key's place on the keyboard, so that 1–9 are found on a layout that types digits with Shift (AZERTY). Reads the
+ * an input method's composition takes (composition.ts). Letters are read by the Latin letter the layout gives, so that
+ * Dvorak's N is N, or on a layout that types none there (Cyrillic, Greek, Hebrew) by the key's place on the keyboard;
+ * digits by their place always, so that 1–9 are found on a layout that types digits with Shift (AZERTY). Reads the
  * platform from navigator each call. */
 export function shortcutOf(event: KeyboardEvent): Shortcut | null {
   const mac = onMac();
@@ -21,7 +22,8 @@ export function shortcutOf(event: KeyboardEvent): Shortcut | null {
   if (digit) {
     return { tab: Number(digit[1]) - 1 };
   }
-  return KEYS.find(({ key }) => key.toLowerCase() === event.key.toLowerCase())?.shortcut ?? null;
+  const key = /^[a-z]$/i.test(event.key) ? event.key : (/^Key([A-Z])$/.exec(event.code)?.[1] ?? event.key);
+  return KEYS.find((k) => k.key.toLowerCase() === key.toLowerCase())?.shortcut ?? null;
 }
 
 /** The keys the app has, for Settings to list, in this order: the keys as the user presses them on this platform, then
@@ -33,7 +35,7 @@ export function shortcutList(): { keys: string; does: string }[] {
   return list;
 }
 
-// The keys by their event.key, case aside, and what each does; all but 1–9, which shortcutOf reads by place and
+// The keys by their event.key, case aside (shortcutOf's doc says how a letter is read), and what each does; all but 1–9, which shortcutOf reads by place and
 // shortcutList lists as one, after the first.
 const KEYS: { key: string; shortcut: Shortcut; does: string }[] = [
   { key: "N", shortcut: "new-run", does: "New run in the project shown" },

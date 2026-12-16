@@ -2919,6 +2919,51 @@ describe("the keys", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("does nothing with Ctrl+J or Ctrl+K while the needs-you dialog is open", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the stream opened"));
+    const building = recordThrough(RUN, "the spec was written and the build started");
+    const asks = [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }];
+    act(() => source.emit("record", { run: RUN, record: { ...building, backend: "acp", asks } }));
+    const dialog = screen.getByRole("dialog", { name: "Run c0ffee needs you" });
+    press("j");
+    press("k");
+    expect(dialog).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "run c0ffee" })).toBeNull();
+    expect(filterField()).not.toHaveFocus();
+  });
+
+  it("takes Cmd for J, K, N and Enter on macOS too", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      const start: FakeStart = {};
+      stubServer({}, {}, {}, start);
+      render(<App connect={connect} appWindow={new FakeWindow()} />);
+      await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+      const source = FakeEventSource.last;
+      act(() => source.replay("the stream opened"));
+      const building = recordThrough(RUN, "the spec was written and the build started");
+      const asks = [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }];
+      act(() => source.emit("record", { run: RUN, record: { ...building, backend: "acp", asks } }));
+      later();
+
+      press("j", {}, true);
+      const detail = screen.getByRole("region", { name: "run c0ffee" });
+      expect(within(detail).getByRole("tab", { name: "build", selected: true })).toHaveFocus();
+      press("k", {}, true);
+      expect(filterField()).toHaveFocus();
+      press("n", {}, true);
+      const form = await screen.findByRole("dialog", { name: "New run" });
+      await waitFor(() => expect(within(form).queryByText("Reading the workflows…")).not.toBeInTheDocument());
+      fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "Add a rate limiter" } });
+      press("Enter", {}, true);
+      await waitFor(() => expect(newRun()).toBeNull());
+      expect(start.requests).toHaveLength(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("does nothing with Ctrl+J while nothing asks", async () => {
     const { source } = await openApp();
     act(() => source.replay("the stream opened"));

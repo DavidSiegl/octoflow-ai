@@ -64,6 +64,16 @@ describe("shortcutOf", () => {
     // AZERTY's 1 key types & without Shift.
     expect(shortcutOf(keydown("&", { code: "Digit1", ctrlKey: true }))).toEqual({ tab: 0 });
   });
+
+  it("reads a letter by its place on a layout with no Latin letters", () => {
+    // Russian: the N key types т, J о, K л.
+    expect(shortcutOf(keydown("т", { code: "KeyN", ctrlKey: true }))).toBe("new-run");
+    expect(shortcutOf(keydown("о", { code: "KeyJ", ctrlKey: true }))).toBe("next-ask");
+    expect(shortcutOf(keydown("л", { code: "KeyK", ctrlKey: true }))).toBe("find-runs");
+    // A Latin letter is read by the character still: on Dvorak, N is on QWERTY's L, and QWERTY's N types b.
+    expect(shortcutOf(keydown("n", { code: "KeyL", ctrlKey: true }))).toBe("new-run");
+    expect(shortcutOf(keydown("b", { code: "KeyN", ctrlKey: true }))).toBeNull();
+  });
 });
 
 describe("shortcutList", () => {
