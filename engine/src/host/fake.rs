@@ -1184,6 +1184,7 @@ impl Host for FakeHost {
                 path: path.to_string(),
                 added: lines.len() as u64,
                 removed: 0,
+                binary: false,
             })
             .collect())
     }

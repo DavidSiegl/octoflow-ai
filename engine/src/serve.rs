@@ -24,6 +24,7 @@ use crate::harness::Adapter;
 use crate::herdr::{AgentConsole, ProcessHerdr};
 use crate::host::{Host, ProcessHost};
 use crate::interrupt::Interrupt;
+use changes::{Diff, Source, SourceRefusal};
 use close_choice::CloseChoice;
 use runs::{plain_name, AgentInput, Event, ProjectRuns, RunReadError, RunWatch};
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,7 @@ use setup::Setup;
 use start::{RunRequest, StartWait, Started, START_WAIT};
 use url::{parse_qsl, urlsplit};
 
+pub mod changes;
 pub mod close_choice;
 #[cfg(test)]
 mod fake;
@@ -224,6 +226,15 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 /// - /file?run=ID&name=NAME[&lines=N]: {"run", "name", "text"}, the whole file, or with lines only its last N lines (at
 ///   most MOST_LINES), as ProjectRuns::read cuts them; 400 for a lines as for /agent, 403 for a name outside the run
 ///   directory or state.json, 404 for no such file.
+/// - /changes?run=ID&source=run: what the run changed, as its Changes tab shows it (crate::serve::changes::RunChange):
+///   {"source": "worktree" or "branch", "files"}, each file {"path", "old_path" for a rename, "status", "added",
+///   "removed", "binary"}, no counts for a binary one; {"gone": true} once neither the run's work dir nor its branch
+///   is on this computer; {"source": "none", "files": []} for a run with no base. 400 for a source that is none, 409
+///   for `round:<k>`, as rounds are not recorded, 403 and 404 for the run as for /agent.
+/// - /changes/file?run=ID&source=run&path=PATH: {"run", "path", "text", "cut"}, the unified diff of the file /changes
+///   lists at PATH, cut after a line end at DIFF_MAX_BYTES (crate::serve::changes), cut true then; 403 for a path
+///   /changes does not list, nothing read; the rest as /changes. Neither route moves a ref or uses the work dir's
+///   index.
 /// - /agent?run=ID&role=ROLE[&lines=N]: {"run", "role", "text"}, the last N lines (AGENT_LINES by default, at most
 ///   MOST_LINES) of what the run's agent of the role shows (ProjectRuns::agent_text), "" for one that may still be
 ///   starting; 400 for a lines that is not a whole number from 1 to MOST_LINES, 404 for no such run or agent, or one
@@ -582,6 +593,8 @@ enum ProjectRead {
     Runs,
     Files,
     File,
+    Changes,
+    ChangesFile,
     Agent,
     AgentEvents,
 }
@@ -594,6 +607,8 @@ impl Route {
             ("GET", "/runs") => Route::Read(ProjectRead::Runs),
             ("GET", "/files") => Route::Read(ProjectRead::Files),
             ("GET", "/file") => Route::Read(ProjectRead::File),
+            ("GET", "/changes") => Route::Read(ProjectRead::Changes),
+            ("GET", "/changes/file") => Route::Read(ProjectRead::ChangesFile),
             ("GET", "/agent") => Route::Read(ProjectRead::Agent),
             ("GET", "/agent/events") => Route::Read(ProjectRead::AgentEvents),
             ("GET", "/events") => Route::Events,
@@ -821,6 +836,28 @@ impl Endpoints {
                     ),
                     None => (404, error(&format!("no file {name} in run {run}"))),
                 })
+            }),
+            ProjectRead::Changes => self.reading(query, &["cwd", "run", "source"], |project| {
+                let source = match source_asked(param("source")) {
+                    Ok(source) => source,
+                    Err(answer) => return Ok(answer),
+                };
+                Ok((200, project.changes(run, source)?.to_json()))
+            }),
+            ProjectRead::ChangesFile => self.reading(query, &["cwd", "run", "source", "path"], |project| {
+                let source = match source_asked(param("source")) {
+                    Ok(source) => source,
+                    Err(answer) => return Ok(answer),
+                };
+                let path = param("path");
+                let Diff { text, cut } = project.change_diff(run, source, path)?;
+                let fields = [
+                    ("run", Value::from(run)),
+                    ("path", Value::from(path)),
+                    ("text", Value::from(text)),
+                    ("cut", Value::from(cut)),
+                ];
+                Ok((200, object(fields)))
             }),
             ProjectRead::Agent => self.reading(query, &["cwd", "run", "role"], |project| {
                 let lines = match lines_asked(query.get("lines")) {
@@ -1080,6 +1117,15 @@ impl Endpoints {
         let given = self.run_program.as_ref().filter(|path| std::path::Path::new(path).exists());
         given.cloned().map_or_else(serve_program, Ok)
     }
+}
+
+/// The source /changes and /changes/file are asked for by their ?source=. Errors: 409 for a round, whose change is
+/// not recorded, and 400 for anything else that is no source (Source::of).
+fn source_asked(asked: &str) -> Result<Source, Answer> {
+    Source::of(asked).map_err(|refusal| match refusal {
+        SourceRefusal::Unrecorded(why) => (409, error(&why)),
+        SourceRefusal::Unknown(why) => (400, error(&why)),
+    })
 }
 
 /// The last lines /agent or /file is asked for by its ?lines=, given; None without one. Errors: 400 for one that is not

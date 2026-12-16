@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::changes::{Diff, RunChange, Source};
 use super::start::{RunRequest, StartWait, Started};
 use super::{Reached, SweepConnect, SweepReached};
 use crate::acp;
@@ -29,7 +30,7 @@ use crate::local_gate::SetUpFile;
 use crate::paths::file_name;
 use crate::runs::{local_host, pid_alive, pid_started, Condition, Health, ThisMachine};
 use crate::serve::FINISHED_RUN_WRITES;
-use crate::state::{run_dir, Backend, SavedRun};
+use crate::state::{run_dir, Backend, RunState, SavedRun};
 use serde_json::Value;
 
 /// Why serve did not give what a client asked of a run: the variants say which.
@@ -419,6 +420,23 @@ impl ProjectRuns {
         ]))
     }
 
+    /// The change of the run source names, as its Changes tab shows it (RunChange::of). Writes git objects and
+    /// nothing else. Errors: as agent's for the run, Failed when git fails.
+    pub fn changes(&self, run_id: &str, source: Source) -> Result<RunChange, RunReadError> {
+        let Source::Run = source;
+        let run = self.saved_run(run_id)?;
+        Ok(RunChange::of(&*self.host, &self.cwd, self.state_of(run_id, &run)?)?)
+    }
+
+    /// The diff of the file at path in the change changes gives for run_id and source. Errors: as changes'; Refused,
+    /// having read no file, for a path that change does not list.
+    pub fn change_diff(&self, run_id: &str, source: Source, path: &str) -> Result<Diff, RunReadError> {
+        let change = self.changes(run_id, source)?;
+        let refused = || RunReadError::Refused(format!("{path:?} is not a file run {run_id}'s change lists"));
+        let file = change.file(path).ok_or_else(refused)?;
+        change.diff(&*self.host, file)?.ok_or_else(refused)
+    }
+
     /// The directory of the run, which a run over ACP records its socket in (crate::acp::ask). Errors: Refused for a
     /// run id that is not a plain name.
     pub fn acp_dir(&self, run_id: &str) -> Result<String, RunReadError> {
@@ -430,16 +448,8 @@ impl ProjectRuns {
     /// leaves it out, or no started agent of that role in it; Failed when state.json cannot be read, is not JSON, or
     /// is not a state this engine reads (SavedRun::problem).
     fn agent(&self, run_id: &str, role: &str) -> Result<RunAgent, RunReadError> {
-        let dir = self.dir(run_id)?;
-        let path = format!("{dir}/state.json");
-        let Some(run) = self.host.run_state_inside(&self.cwd, run_id)? else {
-            return Err(RunReadError::Missing(format!("no run {run_id}")));
-        };
-        // A problem with the file's text names the file already; one with its fields names only the run.
-        let state = run.state().map_err(|e| match e.0.starts_with(&path) {
-            true => e,
-            false => OrchestratorError(format!("{path}: {e}")),
-        })?;
+        let run = self.saved_run(run_id)?;
+        let state = self.state_of(run_id, &run)?;
         let Some(record) = state.agents.get(role).filter(|a| !a.name.is_empty()) else {
             return Err(RunReadError::Missing(format!("run {run_id} has no {role} agent")));
         };
@@ -554,6 +564,28 @@ impl ProjectRuns {
             Some(if saved() { Started::Listed } else { Started::Exited(log_tail(&log)) })
         });
         Ok((started, run))
+    }
+
+    /// The run's state.json as saved, of a run records lists. Errors: Refused for a run id that is not a plain name;
+    /// Missing for no such run, or one whose state.json leads out as records leaves it out; Failed when it cannot be
+    /// read.
+    fn saved_run(&self, run_id: &str) -> Result<SavedRun, RunReadError> {
+        self.dir(run_id)?;
+        match self.host.run_state_inside(&self.cwd, run_id)? {
+            Some(run) => Ok(run),
+            None => Err(RunReadError::Missing(format!("no run {run_id}"))),
+        }
+    }
+
+    /// run's state, run being the run of run_id's SavedRun. Errors: Failed, naming its state.json, for a state.json
+    /// that is not JSON or not a state this engine reads (SavedRun::problem).
+    fn state_of<'r>(&self, run_id: &str, run: &'r SavedRun) -> Result<&'r RunState, RunReadError> {
+        let path = format!("{}/state.json", self.dir(run_id)?);
+        // A problem with the file's text names the file already; one with its fields names only the run.
+        Ok(run.state().map_err(|e| match e.0.starts_with(&path) {
+            true => e,
+            false => OrchestratorError(format!("{path}: {e}")),
+        })?)
     }
 
     fn dir(&self, run_id: &str) -> Result<String, RunReadError> {

@@ -1,0 +1,320 @@
+//! What a run changed, as /changes and /changes/file give it to the desktop app's Changes tab: the files of the
+//! run's whole change, and one file's unified diff. Which change that is, is RunChange's to say. Nothing here moves a
+//! ref or uses the work dir's index, so a Builder running git in the same work dir at the same time is not disturbed;
+//! the only things written are git objects (Host::tree_snapshot).
+
+use serde_json::Value;
+
+use crate::error::OrchestratorError;
+use crate::host::{git_diff, Host, TAIL_MAX_BYTES};
+use crate::json::object;
+use crate::state::RunState;
+
+/// The most bytes of a file's diff /changes/file gives; a longer diff is cut at the last line end within them.
+pub const DIFF_MAX_BYTES: usize = TAIL_MAX_BYTES;
+
+/// Which of a run's changes a client asks for (`?source=`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The run's whole change.
+    Run,
+}
+
+impl Source {
+    /// The source `?source=` names. Errors: for `round:<k>`, a k from 1 up, why that cannot be had yet, for serve to
+    /// answer with 409; for anything else, why it is no source, for 400.
+    pub fn of(asked: &str) -> Result<Source, SourceRefusal> {
+        if asked == "run" {
+            return Ok(Source::Run);
+        }
+        let round = asked.strip_prefix("round:").and_then(|k| k.parse::<u32>().ok()).filter(|&k| k > 0);
+        Err(match round {
+            Some(k) => {
+                SourceRefusal::Unrecorded(format!("round {k}'s change is not recorded: rounds are not recorded"))
+            }
+            None => SourceRefusal::Unknown(format!("source must be run or round:<k>, not {asked:?}")),
+        })
+    }
+}
+
+/// Why Source::of took no source, each with its message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SourceRefusal {
+    /// A round, whose change this engine does not record.
+    Unrecorded(String),
+    /// No source at all.
+    Unknown(String),
+}
+
+/// The change a run's Changes tab shows, picked in the spec's order: the work dir while it exists, else the branch
+/// while it exists, else none (Gone); NoBase for a run with no base, in a project that is not a git repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunChange {
+    /// The change from one git object to another, both fixed, so that a later diff of the same change sees the same
+    /// files whatever the Builder does meanwhile.
+    Shown {
+        /// What the change was read from.
+        side: Side,
+        /// The directory git is run in to diff from and to: the work dir, or the project for a branch.
+        git_dir: String,
+        /// The commit the change starts at: base, or for a branch its merge base with base.
+        from: String,
+        /// A tree of the work dir, or the branch's commit.
+        to: String,
+        /// The files the change touches, in git's order.
+        files: Vec<Changed>,
+    },
+    /// Neither the work dir nor the branch is on this computer any more.
+    Gone,
+    /// The run has no base, so no change to show.
+    NoBase,
+}
+
+/// Where a RunChange::Shown was read from, as /changes names it in `source`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The work dir's tree as committing it would hold it, untracked files included and ignored ones not.
+    Worktree,
+    /// `base...branch`: the branch's commits since it left base.
+    Branch,
+}
+
+/// One file a change touches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    /// Its path in the change, relative to the repository's top level; for a deleted file, where it was.
+    pub path: String,
+    /// Where a renamed file was; None for any other.
+    pub old_path: Option<String>,
+    /// What the change did to it.
+    pub status: Status,
+    /// Lines added; 0 for a binary file.
+    pub added: u64,
+    /// Lines removed; 0 for a binary file.
+    pub removed: u64,
+    /// True for a file git takes for binary, whose lines it does not count.
+    pub binary: bool,
+}
+
+/// What a change did to a file, as `git diff --name-status -M` says; a change of type (a file become a link) counts
+/// as Modified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+impl Status {
+    fn name(self) -> &'static str {
+        match self {
+            Status::Added => "added",
+            Status::Modified => "modified",
+            Status::Deleted => "deleted",
+            Status::Renamed => "renamed",
+        }
+    }
+}
+
+impl RunChange {
+    /// The change of run, a run of the project at project (its absolute directory), as the Changes tab shows it.
+    /// Writes git objects, a tree of the work dir and its untracked files' blobs, and nothing else. Errors: git or
+    /// the host fails, as Host::tree_snapshot does on a nested repository without a commit.
+    pub fn of<H: Host + ?Sized>(host: &H, project: &str, run: &RunState) -> Result<RunChange, OrchestratorError> {
+        let Some(base) = run.base.as_deref().filter(|b| !b.is_empty()) else {
+            return Ok(RunChange::NoBase);
+        };
+        let work_dir = run.work_dir();
+        // A work dir that is there but in no repository, as a worktree directory left after git forgot it, is no
+        // work dir to show: the branch, if any, still is.
+        if host.exists(work_dir)? {
+            if let Some(tree) = host.tree_snapshot(work_dir)? {
+                return shown(host, Side::Worktree, work_dir, base.to_string(), tree);
+            }
+        }
+        let Some(branch) = run.branch.as_deref() else { return Ok(RunChange::Gone) };
+        let Some(tip) = host.branch_commit(project, branch)? else { return Ok(RunChange::Gone) };
+        let from = host.git(project, &["merge-base", base, &tip])?.trim().to_string();
+        shown(host, Side::Branch, project, from, tip)
+    }
+
+    /// The JSON /changes answers with: {"source", "files"}, each file {"path", "old_path"?, "status", "added",
+    /// "removed", "binary"} with no counts for a binary one; {"gone": true}; or {"source": "none", "files": []}.
+    pub fn to_json(&self) -> Value {
+        match self {
+            RunChange::Shown { side, files, .. } => {
+                let source = match side {
+                    Side::Worktree => "worktree",
+                    Side::Branch => "branch",
+                };
+                let files = files.iter().map(Changed::to_json).collect();
+                Value::Object(object([("source", Value::from(source)), ("files", Value::Array(files))]))
+            }
+            RunChange::Gone => Value::Object(object([("gone", Value::from(true))])),
+            RunChange::NoBase => {
+                Value::Object(object([("source", Value::from("none")), ("files", Value::Array(vec![]))]))
+            }
+        }
+    }
+
+    /// The file of the change at path, as files lists it; None when the change lists no file there, which is every
+    /// path for Gone and NoBase.
+    pub fn file(&self, path: &str) -> Option<&Changed> {
+        match self {
+            RunChange::Shown { files, .. } => files.iter().find(|f| f.path == path),
+            RunChange::Gone | RunChange::NoBase => None,
+        }
+    }
+
+    /// The unified diff of file, one of this change's files (RunChange::file), as git prints it with a/ and b/
+    /// prefixes whatever the user's config, its bytes that are not UTF-8 replaced, and whether it was cut: a diff
+    /// longer than DIFF_MAX_BYTES is cut after its last line end within them. Errors: git fails; None of a change that
+    /// lists no files.
+    pub fn diff<H: Host + ?Sized>(&self, host: &H, file: &Changed) -> Result<Option<Diff>, OrchestratorError> {
+        let RunChange::Shown { git_dir, from, to, .. } = self else { return Ok(None) };
+        // Both paths of a rename, so that -M pairs them as the listing did.
+        let pathspecs: Vec<String> =
+            file.old_path.iter().chain([&file.path]).map(|p| format!(":(top,literal){p}")).collect();
+        let mut args = vec![
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-M",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            from.as_str(),
+            to.as_str(),
+            "--",
+        ];
+        args.extend(pathspecs.iter().map(String::as_str));
+        let out = git_diff(host, git_dir, &args)?;
+        Ok(Some(Diff::cut(&out)))
+    }
+}
+
+/// One file's diff as /changes/file gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diff {
+    /// The unified diff, whole or cut after a line end.
+    pub text: String,
+    /// True when text is only the diff's first lines, its first DIFF_MAX_BYTES bytes at most.
+    pub cut: bool,
+}
+
+impl Diff {
+    /// git's output, cut as RunChange::diff says.
+    fn cut(out: &[u8]) -> Diff {
+        if out.len() <= DIFF_MAX_BYTES {
+            return Diff { text: String::from_utf8_lossy(out).into_owned(), cut: false };
+        }
+        // A single line longer than the cap leaves no whole line: nothing of it is given then.
+        let end = out[..DIFF_MAX_BYTES].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        Diff { text: String::from_utf8_lossy(&out[..end]).into_owned(), cut: true }
+    }
+}
+
+impl Changed {
+    fn to_json(&self) -> Value {
+        let mut fields = vec![("path", Value::from(self.path.as_str()))];
+        if let Some(old) = &self.old_path {
+            fields.push(("old_path", Value::from(old.as_str())));
+        }
+        fields.push(("status", Value::from(self.status.name())));
+        if !self.binary {
+            fields.extend([("added", Value::from(self.added)), ("removed", Value::from(self.removed))]);
+        }
+        fields.push(("binary", Value::from(self.binary)));
+        Value::Object(object(fields))
+    }
+}
+
+/// The RunChange::Shown of the change from from to to, diffed in git_dir.
+fn shown<H: Host + ?Sized>(
+    host: &H,
+    side: Side,
+    git_dir: &str,
+    from: String,
+    to: String,
+) -> Result<RunChange, OrchestratorError> {
+    let statuses = name_status(&git_diff(host, git_dir, &["--name-status", "-z", "-M", "--no-ext-diff", &from, &to])?)?;
+    let counts = host.changed_line_counts(git_dir, &from, &to)?;
+    let files = statuses
+        .into_iter()
+        .map(|(status, old_path, path)| {
+            // numstat names a deleted file by the path it had, as name-status does.
+            let count = counts.iter().find(|c| c.path == path);
+            Changed {
+                path,
+                old_path,
+                status,
+                added: count.map_or(0, |c| c.added),
+                removed: count.map_or(0, |c| c.removed),
+                binary: count.is_some_and(|c| c.binary),
+            }
+        })
+        .collect();
+    Ok(RunChange::Shown { side, git_dir: git_dir.to_string(), from, to, files })
+}
+
+/// What `git diff --name-status -z -M` printed, as (status, old path for a rename, path). Errors: it is not git's,
+/// or names a path that is not UTF-8.
+fn name_status(out: &[u8]) -> Result<Vec<(Status, Option<String>, String)>, OrchestratorError> {
+    let bad = || OrchestratorError(format!("git diff --name-status printed {:?}", String::from_utf8_lossy(out)));
+    let utf8 = |field: &[u8]| String::from_utf8(field.to_vec()).map_err(|_| bad());
+    let mut fields = out.split(|&b| b == 0).filter(|f| !f.is_empty());
+    let mut listed = vec![];
+    while let Some(letter) = fields.next() {
+        let mut path = || fields.next().ok_or_else(bad).and_then(utf8);
+        // R and C carry a similarity score after the letter, as R100.
+        let entry = match letter.first() {
+            Some(b'A') => (Status::Added, None, path()?),
+            Some(b'M' | b'T') => (Status::Modified, None, path()?),
+            Some(b'D') => (Status::Deleted, None, path()?),
+            Some(b'R') => {
+                let old = path()?;
+                (Status::Renamed, Some(old), path()?)
+            }
+            // -M finds no copies; a copy would leave its source as it was, so it reads as the new file added.
+            Some(b'C') => {
+                path()?;
+                (Status::Added, None, path()?)
+            }
+            _ => return Err(bad()),
+        };
+        listed.push(entry);
+    }
+    Ok(listed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_status_reads_each_status_and_a_rename_s_two_paths() {
+        let out = b"M\0a.py\0A\0new.py\0D\0gone.py\0R100\0old.py\0sub/new name.py\0T\0link\0";
+        assert_eq!(
+            name_status(out).unwrap(),
+            [
+                (Status::Modified, None, "a.py".to_string()),
+                (Status::Added, None, "new.py".to_string()),
+                (Status::Deleted, None, "gone.py".to_string()),
+                (Status::Renamed, Some("old.py".to_string()), "sub/new name.py".to_string()),
+                (Status::Modified, None, "link".to_string()),
+            ]
+        );
+        for out in [&b"X\0a\0"[..], b"R100\0old\0", b"M\0"] {
+            assert!(name_status(out).is_err(), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn a_source_is_run_and_a_round_is_not_recorded() {
+        assert_eq!(Source::of("run"), Ok(Source::Run));
+        assert!(matches!(Source::of("round:1"), Err(SourceRefusal::Unrecorded(why)) if why.contains("not recorded")));
+        for asked in ["", "round:0", "round:x", "runs"] {
+            assert!(matches!(Source::of(asked), Err(SourceRefusal::Unknown(_))), "{asked}");
+        }
+    }
+}

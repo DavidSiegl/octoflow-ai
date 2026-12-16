@@ -158,6 +158,8 @@ pub struct ChangedFile {
     pub added: u64,
     /// Lines removed; 0 for a binary file.
     pub removed: u64,
+    /// True when git counts no lines of it, as for a file it takes for binary (`-` in `--numstat`).
+    pub binary: bool,
 }
 
 /// What [`Host::restore_tree`] changed in a working tree, and the way back.
@@ -1951,17 +1953,15 @@ fn numstat(out: &[u8]) -> Result<Vec<ChangedFile>, OrchestratorError> {
     let fields: Vec<&[u8]> = out.split(|&b| b == 0).collect();
     let bad = || OrchestratorError(format!("git diff --numstat printed {:?}", String::from_utf8_lossy(out)));
     let count = |n: &[u8]| -> Result<u64, OrchestratorError> {
-        if n == b"-" {
-            return Ok(0);
-        }
         std::str::from_utf8(n).ok().and_then(decimal_int).and_then(|n| u64::try_from(n).ok()).ok_or_else(bad)
     };
     let mut files = vec![];
     let mut i = 0;
     while i < fields.len() && !fields[i].is_empty() {
         let mut parts = fields[i].splitn(3, |&b| b == b'\t');
-        let (added, removed, path) = match (parts.next(), parts.next(), parts.next()) {
-            (Some(a), Some(r), Some(p)) => (count(a)?, count(r)?, p),
+        let (added, removed, binary, path) = match (parts.next(), parts.next(), parts.next()) {
+            (Some(b"-"), Some(b"-"), Some(p)) => (0, 0, true, p),
+            (Some(a), Some(r), Some(p)) => (count(a)?, count(r)?, false, p),
             _ => return Err(bad()),
         };
         let (base_path, path) = if path.is_empty() {
@@ -1972,7 +1972,7 @@ fn numstat(out: &[u8]) -> Result<Vec<ChangedFile>, OrchestratorError> {
             i += 1;
             (utf8_path(path)?, utf8_path(path)?)
         };
-        files.push(ChangedFile { base_path, path, added, removed });
+        files.push(ChangedFile { base_path, path, added, removed, binary });
     }
     Ok(files)
 }

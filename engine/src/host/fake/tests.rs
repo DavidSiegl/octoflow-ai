@@ -227,7 +227,10 @@ fn the_change_s_files_and_counts() {
     let host = FakeHost::default();
     host.state().diff = "diff --git a/f.py b/f.py\n+++ b/f.py\n@@ -0,0 +1,2 @@\n+a\n+b\n".into();
     let counts = host.changed_line_counts("/proj", "abc123", "snap1").unwrap();
-    assert_eq!(counts, [ChangedFile { base_path: "f.py".into(), path: "f.py".into(), added: 2, removed: 0 }]);
+    assert_eq!(
+        counts,
+        [ChangedFile { base_path: "f.py".into(), path: "f.py".into(), added: 2, removed: 0, binary: false }]
+    );
     host.state().line_counts = Some(vec![]);
     assert!(host.changed_line_counts("/proj", "abc123", "snap1").unwrap().is_empty());
     host.state().committed.insert(("abc123".into(), "pyproject.toml".into()), "[project]\n".into());

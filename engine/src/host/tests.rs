@@ -2319,6 +2319,7 @@ fn changed_line_counts_pair_renames_and_count_binary_files_as_none() {
         path: path.into(),
         added,
         removed,
+        binary: false,
     };
     assert_eq!(
         counts,
@@ -2326,7 +2327,7 @@ fn changed_line_counts_pair_renames_and_count_binary_files_as_none() {
             file("app.py", "app.py", 1, 1),
             file("gone.py", "gone.py", 0, 2),
             file("lib.py", "sub dir/lib.py", 1, 0),
-            file("logo.png", "logo.png", 0, 0)
+            ChangedFile { binary: true, ..file("logo.png", "logo.png", 0, 0) }
         ]
     );
 }
