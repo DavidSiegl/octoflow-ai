@@ -13,8 +13,9 @@ use std::rc::Rc;
 
 use crate::agents::{AgentError, Agents};
 use crate::constants::{
-    APPROVE, CHANGES_REQUESTED, DEFAULT_HARNESS, DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_TURN_TIMEOUT,
-    FINISHED, HEARTBEAT_SECONDS, METRICS_FILE, PROJECT_DIR, QUALITY_GATE_FAILED, REMOTE, SUMMARY_FILE,
+    largest, APPROVE, CHANGES_REQUESTED, DEFAULT_HARNESS, DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS,
+    DEFAULT_TURN_TIMEOUT, FINISHED, GITLEAKS_TIMEOUT, HEARTBEAT_SECONDS, METRICS_FILE, NETWORK_TIMEOUT, PROJECT_DIR,
+    QUALITY_GATE_FAILED, REMOTE, STALE_SECONDS, SUMMARY_FILE,
 };
 use crate::error::OrchestratorError;
 use crate::handoff::parse_verdict;
@@ -60,6 +61,25 @@ pub use system::{machine_zone, DesktopNotify, LocalHuman, NotifyCommand, SystemC
 pub(crate) mod fixture;
 #[cfg(test)]
 mod tests;
+
+/// The longest one blocking call the orchestrator makes between two heartbeats may take, in seconds: a command that
+/// reaches the network, a secret scan, any other command Host runs, a herdr command (an agent's start or wait among
+/// them), a proof with the grace its host gives it, and a slow step of the orchestrator's checks. The local gate's job
+/// is not among them, nor is QUALITY_TIMEOUT: the job is polled with the heartbeat kept (Workflow::poll). A new limit
+/// on a call made between beats belongs here. It lives here, with the heartbeat, rather than in crate::constants beside
+/// STALE_SECONDS, because it reads the limits of host, herdr, proofs and checks, which import crate::constants.
+const LONGEST_UNBEATEN_CALL: u64 = largest(&[
+    NETWORK_TIMEOUT,
+    GITLEAKS_TIMEOUT,
+    crate::host::DEFAULT_TIMEOUT,
+    crate::herdr::LONGEST_CALL_SECONDS,
+    crate::proofs::PROOF_TIMEOUT + crate::proofs::PROOF_GRACE,
+    crate::checks::SLOW_STEP_MARGIN,
+]);
+const _: () = assert!(
+    STALE_SECONDS > HEARTBEAT_SECONDS + LONGEST_UNBEATEN_CALL,
+    "STALE_SECONDS must exceed HEARTBEAT_SECONDS plus the longest call made between two beats"
+);
 
 /// The time a Workflow keeps: given to it, so that the tests run one on a clock that sleeps at once.
 pub trait Clocks {
