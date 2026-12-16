@@ -107,7 +107,7 @@ export function Conversation({ api, project, record, role, visible }: Props) {
   };
 
   return (
-    <div className="agent conversation">
+    <div className="agent conversation output">
       {problem && <ReadProblem problem={problem} readAgain={readAgain} />}
       {answerable === false && events.length > 0 && (
         <p className="note">The run is not running, so its agents cannot be answered here.</p>
