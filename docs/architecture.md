@@ -343,7 +343,9 @@ started, as the human would start one from a terminal.
   herdr agent; a POST body is read to at most 64 KiB (`MAX_BODY_BYTES`), an attachment's to 10 MiB. An attachment is
   written only in its run's `attachments/`, a directory itself and not a link, under a name of safe characters and a
   number it does not take from another (`create_new`), and a message names only files directly in that directory once
-  links and `..` are resolved, so no client writes elsewhere and the list names no other file. `POST /run` runs a command a client chose
+  links and `..` are resolved, so no client writes elsewhere and the list names no other file. The run's own agent,
+  which can write in the run directory, is not held to that: `attachments/` is checked and then opened by its path,
+  so an agent that swaps it for a link in between gets an upload created where the link leads (TODO.md). `POST /run` runs a command a client chose
   only within `run`'s flags: the program is serve's own, each flag's value is joined to its flag and the task comes
   after `--`, so no value is taken for another flag, and the words are the process's arguments, never passed through
   a shell.
