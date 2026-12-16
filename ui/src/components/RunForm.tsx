@@ -61,7 +61,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   // What /workflows gave, the error that kept it from giving it, or null until it answers.
   const [offered, setOffered] = useState<{ options: RunOptions } | { error: string } | null>(null);
   const [task, setTask] = useState(() => keptDraft({ kind: "task", project }));
-  useUnsaved(task.trim() === "" ? null : "the task typed into New run");
+  useUnsaved(task.trim() === "" ? null : "the task typed into New run", "keeps");
   // The workflow picked; null until one is.
   const [picked, setPicked] = useState<string | null>(null);
   // An agent and a model for the run's roles that their rows leave empty; empty for each role's default.

@@ -233,8 +233,8 @@ refuses to open it the first time if a browser downloaded it.
   (the default), keep them running, or stop them. When asked, "Keep running" leaves them running without the app;
   "Stop all" stops each as Ctrl-C would, for Resume to continue later, and offers "Close anyway" if the server stops
   answering for a few seconds; "Don't ask again" saves the choice. Closing with unsaved workflow changes or a task
-  typed into New run asks first; "Stay open" or Escape cancels. Settings also picks the theme: the system's (the
-  default), light, or dark.
+  typed into New run asks first, saying that the changes are dropped and the task is kept for the next start; "Stay
+  open" or Escape cancels. Settings also picks the theme: the system's (the default), light, or dark.
 
 Each desktop download also works as the CLI, with the same commands and flags; without arguments, it opens the
 window:
