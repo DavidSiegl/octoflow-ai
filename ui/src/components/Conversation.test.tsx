@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentEvent, type Api, HttpError, type RunRecord, type Conversation as Session } from "../api";
 import { chooseOutputSize } from "../outputSize";
 import { AGENT_POLL_MS } from "./AgentPanes";
-import { Conversation } from "./Conversation";
+import { Conversation, MessageBox } from "./Conversation";
 
 const PROJECT = { cwd: "/home/me/proj" };
 const RUN = "20261024-140000-c0ffee";
@@ -683,5 +683,51 @@ describe("the conversation of an agent over ACP", () => {
     await readAgain();
     expect(list.children.length).toBeGreaterThan(4);
     expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
+  });
+});
+
+describe("MessageBox", () => {
+  /** The box with draft, sending or not; onSend's mock. */
+  function box(draft: string, sending = false) {
+    const onSend = vi.fn();
+    render(<MessageBox role="spec" why="interview" draft={draft} sending={sending} onDraft={() => {}} onSend={onSend} />);
+    return { onSend, textarea: screen.getByLabelText("Message to the spec agent") };
+  }
+
+  // fireEvent returns false when the handler prevented the key's default, which for Enter in a textarea is the line.
+  it("sends on Enter, as Send does, without adding a line", () => {
+    const { onSend, textarea } = box("per client");
+
+    expect(fireEvent.keyDown(textarea, { key: "Enter" })).toBe(false);
+
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a blank draft", " \n ", false, false],
+    ["a message being sent", "per client", true, false],
+    ["a composition under way", "per client", false, true],
+  ])("does not send on Enter with %s", (_, draft, sending, isComposing) => {
+    const { onSend, textarea } = box(draft, sending);
+
+    const lined = fireEvent.keyDown(textarea, { key: "Enter", isComposing });
+
+    expect(onSend).not.toHaveBeenCalled();
+    // A composition's Enter is the input method's, which adds no line either.
+    expect(lined).toBe(isComposing);
+  });
+
+  it("adds a line on Shift+Enter, and does not send", () => {
+    const { onSend, textarea } = box("per client");
+
+    expect(fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true })).toBe(true);
+
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("says its keys", () => {
+    const { textarea } = box("");
+
+    expect(textarea).toHaveAccessibleDescription("Enter to send, Shift+Enter for a new line");
   });
 });

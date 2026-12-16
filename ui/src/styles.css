@@ -1248,9 +1248,18 @@ ul.files time {
   font: inherit;
 }
 
-.conversation form.message button,
-.needs-you form.message button {
-  align-self: flex-end;
+/* Send, at the box's right, after the keys that send the message or add a line, muted. */
+.conversation form.message .send,
+.needs-you form.message .send {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.conversation form.message .keys,
+.needs-you form.message .keys {
+  color: var(--text-muted);
 }
 
 /* The dialogs (setup, the run form, About, cleaning up runs), over the rest of the window. */
