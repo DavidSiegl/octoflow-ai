@@ -101,8 +101,9 @@ pub struct RunRecord {
     pub nothing_to_publish: bool,
     /// Where the watch of a run watching its pull request last found it, as saved (RunState::watch); None outside it.
     pub watch: Option<WatchStage>,
-    /// watch as `show` words it (RunState::watch_words), with a fix round's cause and number, for a list or a status
-    /// line to print as it is; None where watch is.
+    /// Where the watch of a running run is, as `show` prints it (RunState::watch_words), with a fix round's cause and
+    /// number, for a list or a status line to print as it is; None where watch is, and for a run nothing drives now
+    /// (Condition::running_why), as a failed, interrupted or closed watch keeps its last stage in watch.
     pub watch_words: Option<String>,
     /// The turn records as saved; empty for a run saved before them.
     pub turns: Turns,
@@ -298,7 +299,7 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
         pr: pr.map(|url| PrRecord { url: url.to_string(), state: None, error: None }),
         nothing_to_publish: s.nothing_to_publish,
         watch: s.watch,
-        watch_words: s.watch_words(),
+        watch_words: s.watch_words().filter(|_| running),
         turns: s.turns.clone(),
         resume_command,
         resumable: resumable(run, machine).is_ok(),
@@ -348,13 +349,13 @@ pub fn fill_pr_states(world: &Connected, cwd: &str, records: &mut [RunRecord]) -
 /// Each run as `list` shows it: its id, phase, round, outcome and the first 100 characters of its task, from its
 /// record.
 pub fn run_rows(runs: &[SavedRun], machine: ThisMachine, target: &[String]) -> Vec<[String; 5]> {
-    runs.iter()
-        .map(|run| {
-            let record = run_record(run, machine, target);
-            let task: String = record.task.chars().take(100).collect();
-            [record.id.clone(), record.phase.clone(), run_round(&record), run_outcome(&record), task]
-        })
-        .collect()
+    runs.iter().map(|run| run_row(&run_record(run, machine, target))).collect()
+}
+
+/// record's row, as run_rows gives it.
+fn run_row(record: &RunRecord) -> [String; 5] {
+    let task: String = record.task.chars().take(100).collect();
+    [record.id.clone(), record.phase.clone(), run_round(record), run_outcome(record), task]
 }
 
 /// A run record's outcome as `list` words it: its error, verdict (RunRecord::verdict_words) or, for a run something
@@ -393,10 +394,11 @@ fn set(text: &Option<String>) -> Option<String> {
 }
 
 /// The outcome of a record whose run has health, and is not closed: "blocked", with the question it is blocked on and
-/// its pane when known; for a running one watching its pull request, "watching: " and where the watch is
-/// (RunRecord::watch_words); else its health and why, with the command that resumes it when it has one.
+/// its pane when known; for one watching its pull request, "watching: " and where the watch is
+/// (RunRecord::watch_words, set only for a running run); else its health and why, with the command that resumes it
+/// when it has one.
 fn driven_outcome(record: &RunRecord, health: &Health) -> String {
-    if let (Health::Running(_), Some(words)) = (health, &record.watch_words) {
+    if let Some(words) = &record.watch_words {
         return format!("watching: {words}");
     }
     if let Some(Waiting { reason: WaitReason::Blocked, detail }) = &record.waiting {
@@ -473,12 +475,12 @@ pub fn show_run(world: &Connected, cwd: &str, run_ref: &str, target: &[String]) 
     let host = world.with.host;
     let runs = host.run_states(cwd)?;
     let run = find_run(&runs, run_ref, cwd)?;
-    let row = &run_rows(std::slice::from_ref(run), world.with.machine, target)[0];
+    let record = run_record(run, world.with.machine, target);
     let s = run.shown();
-    world.say(&run_line(row));
+    world.say(&run_line(&run_row(&record)));
     world.say(&format!("    {}", s.task));
     // The directory state.json was found in, which outlives a project moved since the run saved its cwd.
-    let dir = run_dir(cwd, &row[0]);
+    let dir = run_dir(cwd, &record.id);
     let pipeline = s.pipeline().ok();
     world.say("");
     match &pipeline {
@@ -500,7 +502,7 @@ pub fn show_run(world: &Connected, cwd: &str, run_ref: &str, target: &[String]) 
         ("cleanup", s.branch_cleanup.clone()),
         ("quality", quality_gate_line(s)),
         ("conflicts", Some(s.conflicts.join(", "))),
-        ("watch", s.watch_words()),
+        ("watch", record.watch_words.clone()),
         ("workspace", Some(s.workspace_id.clone())),
         ("closed", s.closed.clone()),
     ];
