@@ -140,6 +140,18 @@ pub fn hearing_sigint(body: &str) -> String {
     )
 }
 
+/// A shell loop for a fake program that waits until its test tells it to go on, by creating the file go, or until a
+/// signal ends it; it then runs whatever follows it in the script. go must lie directly in the test's TempDir.
+///
+/// It never outlives its test, pass or fail: it also ends once that TempDir is gone, as it is once the test ends,
+/// even by a panic before it wrote go, and after 12000 polls of 10 ms, two minutes at the least and well past any
+/// test's own patience, should the test's process have been killed and left the TempDir behind. A detached program,
+/// such as serve's resume starts, would otherwise poll forever, orphaned.
+pub fn until_told(go: &str) -> String {
+    let dir = std::path::Path::new(go).parent().and_then(|d| d.to_str()).expect("go lies in a directory");
+    format!(r#"i=0; while [ ! -e "{go}" ] && [ -d "{dir}" ] && [ $i -lt 12000 ]; do sleep 0.01; i=$((i+1)); done"#)
+}
+
 /// How long the Ctrl-C tests wait for a command to get somewhere or a process to end, before they fail.
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 
