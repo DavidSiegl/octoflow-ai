@@ -1135,6 +1135,34 @@ fn a_run_file_whose_tail_fails_while_it_is_there_is_an_error() {
 }
 
 #[test]
+fn a_run_file_read_stopped_by_sigterm_leaves_no_window_behind() {
+    let d = TempDir::new();
+    let run_dir = d.join(&format!("{RUNS_DIR}/r"));
+    put(&format!("{run_dir}/run.log"), "one\ntwo\n");
+    // The tail of the file's last lines lists the temporary directory, the window in it by then, into bin/seen, and
+    // stops the read's process group with SIGTERM, as a timeout does; the other tails, given +2, run the system's.
+    let (bin, tmp) = (TempDir::new(), TempDir::new());
+    let seen = bin.join("seen");
+    tool(
+        &bin.path(),
+        "tail",
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = -n ] && case \"$2\" in +*) ;; *) ls -A -- \"$TMPDIR\" > '{seen}'; kill -TERM 0; \
+             sleep 5;; esac\nfor s in /usr/bin/tail /bin/tail; do [ -x \"$s\" ] && exec \"$s\" \"$@\"; done\nexit 127\n"
+        ),
+    );
+    let host = ProcessHost::in_environment(
+        environment(Some(&bin.path()), &[("TMPDIR", &tmp.path())]).into_iter(),
+        &Interrupt::new(),
+    );
+    let stopped = host.read_inside(&run_dir, "run.log", Some(1));
+    assert!(stopped.is_err(), "{stopped:?}");
+    assert_ne!(read(&seen).trim(), "", "the window was made before the stop");
+    let left: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
 fn a_file_removed_between_its_test_and_its_read_is_missing() {
     let d = TempDir::new();
     let path = d.join("spec.md");

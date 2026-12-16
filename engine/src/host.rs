@@ -84,7 +84,8 @@ pub(crate) const TAIL_MAX_BYTES: usize = 1 << 20;
 /// lines, as `tail -n` counts them, cut to TAIL_MAX_BYTES as that says, so the text starts at a line unless the last
 /// line alone passes the cap, when it may start inside a character. A print that fails on a file no longer there,
 /// removed since the script tested it, exits MISSING_FILE_STATUS, as a file never there does; one that fails on a file
-/// still there exits 1. It uses the shell variables `w` and `failed`, file descriptor 3 and the EXIT trap.
+/// still there exits 1. It uses the shell variables `w` and `failed`, file descriptor 3 and the EXIT, HUP, INT and
+/// TERM traps.
 fn print_unless_gone(path: &str, lines: Option<u32>) -> String {
     let unless_gone = format!("{{ [ -f \"{path}\" ] && exit 1; exit {MISSING_FILE_STATUS}; }}");
     let Some(n) = lines else { return format!("cat -- \"{path}\" || {unless_gone}") };
@@ -95,9 +96,14 @@ fn print_unless_gone(path: &str, lines: Option<u32>) -> String {
     // `tail -n +2` of the window drops the "\n" put before the lines, or what is left of the line the cut fell inside,
     // or the line end just before a cut at a line's start. It prints nothing when no whole line is left (the last
     // line alone passes the cap, or the file is empty); `tail -c +2` then drops only the window's first byte.
+    //
+    // sh runs an EXIT trap when it exits, not when a signal kills it, so each signal that stops a read (a timeout's or
+    // a Ctrl-C's, sent to the command's process group) is trapped to exit as the signal would, 128 plus its number,
+    // and the EXIT trap removes the window on the way out (review 540, Round 3).
     let window = TAIL_MAX_BYTES + 1;
     format!(
         "w=$(mktemp) || exit 1; trap 'rm -f -- \"$w\"' EXIT; \
+         trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; \
          failed=$({{ {{ printf '\\n'; tail -n {n} -- \"{path}\" || echo $? >&3; }} | tail -c {window} >\"$w\"; }} 3>&1) \
          || exit 1; [ -z \"$failed\" ] || {unless_gone}; \
          if [ \"$(tail -n +2 -- \"$w\" | wc -c)\" -gt 0 ]; then tail -n +2 -- \"$w\"; else tail -c +2 -- \"$w\"; fi"
