@@ -36,6 +36,14 @@ name = "actions-pinned"
 command = ["sh", "ci/actions-pinned.sh"]
 junit = ["target/actions-pinned/junit.xml"]
 
+# Whether xtask's tests leave alone the repository a git hook's GIT_DIR names, a failing test when one changes it or
+# they fail with it set: the Test stage's fourth step, whose report the Gate stage passes with --tests likewise
+# (ci/xtask-git-decoy.sh).
+[[test]]
+name = "xtask-git-decoy"
+command = ["sh", "ci/xtask-git-decoy.sh"]
+junit = ["target/xtask-git-decoy/junit.xml"]
+
 # The defaults, written out: a quality round's timeout is sized for them.
 [budgets]
 mutation = 600
