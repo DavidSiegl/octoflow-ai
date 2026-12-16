@@ -1140,7 +1140,9 @@ fn a_run_file_read_stopped_by_sigterm_leaves_no_window_behind() {
     let run_dir = d.join(&format!("{RUNS_DIR}/r"));
     put(&format!("{run_dir}/run.log"), "one\ntwo\n");
     // The tail of the file's last lines lists the temporary directory, the window in it by then, into bin/seen, and
-    // stops the read's process group with SIGTERM, as a timeout does; the other tails, given +2, run the system's.
+    // stops the read's process group with SIGTERM, as a kill from outside the engine may; the other tails, given +2,
+    // run the system's. Not the SIGINT of an Interrupt, which the traps take the same way, since a shell started with
+    // SIGINT ignored, as under Jenkins, cannot trap it.
     let (bin, tmp) = (TempDir::new(), TempDir::new());
     let seen = bin.join("seen");
     tool(

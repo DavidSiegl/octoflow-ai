@@ -97,9 +97,12 @@ fn print_unless_gone(path: &str, lines: Option<u32>) -> String {
     // or the line end just before a cut at a line's start. It prints nothing when no whole line is left (the last
     // line alone passes the cap, or the file is empty); `tail -c +2` then drops only the window's first byte.
     //
-    // sh runs an EXIT trap when it exits, not when a signal kills it, so each signal that stops a read (a timeout's or
-    // a Ctrl-C's, sent to the command's process group) is trapped to exit as the signal would, 128 plus its number,
-    // and the EXIT trap removes the window on the way out (review 540, Round 3).
+    // sh runs an EXIT trap when it exits, not when a signal kills it, so HUP, INT and TERM are trapped to exit as the
+    // signal would, 128 plus its number, and the EXIT trap removes the window on the way out (review 540, Round 3).
+    // That covers an Interrupt's SIGINT to the command's process group (stop_group in host/process.rs), unless the
+    // shell started with SIGINT ignored, and a HUP or TERM from outside the engine. It does not cover a timeout, whose
+    // SIGKILL (abandon in host/process.rs) cannot be trapped and leaves the window in TMPDIR, nor a read over SSH,
+    // where the signals reach the local ssh, not this shell.
     let window = TAIL_MAX_BYTES + 1;
     format!(
         "w=$(mktemp) || exit 1; trap 'rm -f -- \"$w\"' EXIT; \
