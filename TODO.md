@@ -183,13 +183,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   NeedsYouDialog's `drafts` (`ui/src/components/NeedsYouDialog.tsx`), kept across Later while the ask stands, nor a
   run's Conversation message box (`message` in `ui/src/components/Conversation.tsx`) is guarded: closing the window
   drops the text without asking, on purpose.
-- **A reader scrolled up in a growing log sees its text move once the log passes 2000 lines.** Review 506 (F1),
-  declined for todo/170 by the lead's ruling: "once a growing log is past 2000 lines, the text under a reader scrolled
-  up in it moves on every refetch". `RunFileView` (`ui/src/components/RunFileView.tsx`) replaces an orchestrator's
-  file with its last `ORCHESTRATOR_FILE_LINES` on each read, so each refetch drops from the top as many lines as were
-  added at the bottom; the `<pre>`'s text is replaced whole and the page, not the `<pre>`, scrolls, so the browser's
-  scroll anchoring cannot hold the place. What would close it: hold the reader's distance from the bottom across a
-  replacement, or do not replace the text while the view is scrolled away from the end.
 - **A growing log of long lines still crosses SSH and reaches the app nearly whole.** Review 506 (F2): "`tail -n`
   bounds lines, not bytes, so a log of long lines still crosses SSH and reaches the app nearly whole": in an
   `.acp.log` or `.events.jsonl` with lines of several KB of JSON, 1500 lines can come to 8 MB, and `RunFileView`'s
@@ -202,6 +195,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   coming back reads it again (todo/172). What would close it: a signal that the project tab is shown, passed from
   App's `Tabs` through ProjectRuns to RunDetail and ANDed into the `visible` it gives RunFileView (and AgentPanes,
   whose reads after a failure have the same gap).
+- **A reader scrolled up in a conversation is taken to its end after its project tab was hidden.** Found adjudicating
+  review 530 (F1, todo/188). `useFollowEnd` (`ui/src/hooks.ts`) records the element's `scrollHeight` at each change;
+  a change while the project tab is hidden (display: none) records 0, so at the next change after it is shown again
+  `atEnd(el, 0)` reads as at the end and scrolls there, wherever the reader was. `useHeldWhileScrolledUp` goes on, while
+  its element is not laid out (`laidOut`), as the reader was when it last was, and puts a reader at the end back there
+  when it is laid out again (a ResizeObserver), so FileTail and AgentPanes are spared; Conversation is not. What would
+  close it: the same in `useFollowEnd`, or the project tab's shown signal of the entry above.
 - **Each read of a conversation walks and renders its whole session again.** gui-review-2/10 measured a generated
   session of 50,802 events (200 turns, a chunk per token) in jsdom: a read that adds one event costs about 37 ms, as
   `items`, `permissionEnds` and `pendingWait` (`ui/src/components/Conversation.tsx`) walk every event again and `items`

@@ -306,3 +306,129 @@ describe("the handoff file on show", () => {
     ]);
   });
 });
+
+describe("an orchestrator's file past the lines read, growing while on show", () => {
+  /** The last five of the first n lines of a log, "line 1" to "line n", as the read of a window of five lines answers. */
+  const tail = (n: number) =>
+    Array.from({ length: n }, (_, i) => `line ${i + 1}`)
+      .slice(-5)
+      .join("\n");
+  const log = (size: number) => ({ name: "run.log", mtime: size, size });
+
+  /** RunFileView on run.log, its first read answered with tail(5), its text's box laid out as jsdom does not: each line
+   * 20px high, in a box 60px high, so five lines overflow it. grow(n) brings the version of the log n lines long and
+   * answers its read, the bound between reads passed. layOut(false) takes the box out of the layout, as the hidden
+   * project tab around it does (display: none): its sizes read 0 and checkVisibility false; layOut(true) puts it
+   * back, and calls what a ResizeObserver of the box was given, as its size going from 0 to laid out does. */
+  async function growingLog() {
+    vi.useFakeTimers();
+    // What each ResizeObserver made is to call, with the elements it observes.
+    const observers: { resized: () => void; observed: Element[] }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        private watch: { resized: () => void; observed: Element[] };
+        constructor(resized: () => void) {
+          this.watch = { resized, observed: [] };
+          observers.push(this.watch);
+        }
+        observe(el: Element) {
+          this.watch.observed.push(el);
+        }
+        disconnect() {
+          this.watch.observed = [];
+        }
+      },
+    );
+    const { api, reads, settle } = pendingReads();
+    const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={log(5)} visible />);
+    await settle(0, tail(5));
+    const box = screen.getByLabelText("the last lines of run.log");
+    let laidOut = true;
+    Object.defineProperty(box, "scrollHeight", { get: () => (laidOut ? 20 * (box.textContent ?? "").split("\n").length : 0) });
+    Object.defineProperty(box, "clientHeight", { get: () => (laidOut ? 60 : 0) });
+    box.checkVisibility = () => laidOut;
+    const layOut = (on: boolean) =>
+      act(async () => {
+        laidOut = on;
+        for (const watch of observers.filter((w) => w.observed.includes(box))) {
+          watch.resized();
+        }
+      });
+    const grow = async (n: number) => {
+      rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={log(n)} visible />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ORCHESTRATOR_FILE_REFETCH_MS);
+      });
+      await settle(reads.length - 1, tail(n));
+    };
+    return { box, grow, layOut };
+  }
+
+  it("keeps the text and the place of a reader scrolled up, says newer output came, and shows it on Show latest", async () => {
+    const { box, grow } = await growingLog();
+    box.scrollTop = 20;
+    await grow(8);
+    expect(box.textContent).toBe(tail(5));
+    expect(box.scrollTop).toBe(20);
+    expect(screen.getByRole("status")).toHaveTextContent("New output arrived");
+
+    fireEvent.click(screen.getByRole("button", { name: "Show latest" }));
+    expect(box.textContent).toBe(tail(8));
+    expect(box.scrollTop).toBe(box.scrollHeight);
+    // The button is gone, so the focus goes to the box, where the arrow keys scroll what it now shows.
+    expect(box).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Show latest" })).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("");
+  });
+
+  it("shows newer output that came while the reader was scrolled up once they scroll back to the end", async () => {
+    const { box, grow } = await growingLog();
+    box.scrollTop = 0;
+    await grow(8);
+    box.scrollTop = box.scrollHeight - box.clientHeight;
+    await act(async () => {
+      fireEvent.scroll(box);
+    });
+    expect(box.textContent).toBe(tail(8));
+    expect(box.scrollTop).toBe(box.scrollHeight);
+  });
+
+  it("keeps the text and the place of a reader scrolled up through reads that land while its project tab is hidden", async () => {
+    const { box, grow, layOut } = await growingLog();
+    box.scrollTop = 20;
+    // Its scroll's event fired, as it has by the time the reader chooses another project tab.
+    await act(async () => {
+      fireEvent.scroll(box);
+    });
+    await layOut(false);
+    await grow(8);
+    await grow(11);
+    await layOut(true);
+    expect(box.textContent).toBe(tail(5));
+    expect(box.scrollTop).toBe(20);
+    expect(screen.getByRole("status")).toHaveTextContent("New output arrived");
+  });
+
+  it("follows the tail of a reader at the end through reads that land while its project tab is hidden", async () => {
+    const { box, grow, layOut } = await growingLog();
+    box.scrollTop = box.scrollHeight - box.clientHeight;
+    await layOut(false);
+    await grow(8);
+    await layOut(true);
+    expect(box.textContent).toBe(tail(8));
+    expect(box.scrollTop).toBe(box.scrollHeight);
+    expect(screen.queryByRole("button", { name: "Show latest" })).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("");
+  });
+
+  it("follows the tail of a reader at the end", async () => {
+    const { box, grow } = await growingLog();
+    // Where the box's start at its end put it in a browser; jsdom had no height to scroll by at the first read.
+    box.scrollTop = box.scrollHeight - box.clientHeight;
+    await grow(8);
+    expect(box.textContent).toBe(tail(8));
+    expect(box.scrollTop).toBe(box.scrollHeight);
+    expect(screen.queryByRole("button", { name: "Show latest" })).toBeNull();
+  });
+});
