@@ -201,7 +201,7 @@ describe("the runs overview", () => {
     act(() => screen.getByRole("button", { name: "New run…" }).focus());
     act(() => source.emit("problem", { error: "ssh: connection refused" }));
     expect(screen.getByRole("button", { name: "New run…" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Check setup…" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Open" })).toHaveFocus();
   });
 
   it("keeps an open run's detail mounted through a reconnect and the snapshot that follows it", async () => {
@@ -529,6 +529,52 @@ describe("the project tabs", () => {
     expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();
   });
 
+  it("reads a file whose read failed again as its project's tab is shown again", async () => {
+    const files: Record<string, string> = {};
+    const { source } = await openApp(files);
+    act(() => source.replay("the spec was written and the build started"));
+    fireEvent.click(runButton(RUN));
+    const detail = screen.getByRole("region", { name: "run c0ffee" });
+    expect(await within(detail).findByText(/no file spec\.md/)).toBeInTheDocument();
+    await openProject("~/other");
+    files["spec.md"] = SPEC;
+    fireEvent.click(projectTab("proj"));
+    expect(await within(detail).findByRole("heading", { name: "Add a token-bucket rate limiter" })).toBeInTheDocument();
+  });
+
+  it("reads no open log while its project's tab is hidden, and reads the version that came meanwhile once it is shown", async () => {
+    const files = { "spec.md": SPEC, "run.log": "started\n" };
+    const { fetch, source } = await openApp(files);
+    await openProject("~/other");
+    fireEvent.click(projectTab("proj"));
+    act(() => source.replay("the spec was written and the build started"));
+    const log = (size: number) => ({ run: RUN, files: [{ name: "spec.md", mtime: 1, size: 7 }, { name: "run.log", mtime: 2, size }] });
+    act(() => source.emit("files", log(8)));
+    fireEvent.click(runButton(RUN));
+    const detail = screen.getByRole("region", { name: "run c0ffee" });
+    fireEvent.click(within(detail).getByText("The orchestrator's files (1)"));
+    fireEvent.click(within(detail).getByRole("button", { name: /run\.log/ }));
+    expect(await within(detail).findByText("started")).toBeInTheDocument();
+    vi.useFakeTimers();
+    const reads = () => fetch.mock.calls.filter(([url]) => new URL(url as string).searchParams.get("name") === "run.log").length;
+    const before = reads();
+
+    fireEvent.click(projectTab("other"));
+    files["run.log"] = "started\nresumed\n";
+    act(() => source.emit("files", log(16)));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(reads()).toBe(before);
+
+    fireEvent.click(projectTab("proj"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(reads()).toBe(before + 1);
+    expect(within(detail).getByText(/resumed/)).toBeInTheDocument();
+  });
+
   it("goes to the tab of a project already open, typed with ~ or a trailing /, opening its stream again, rather than opening another", async () => {
     const { source } = await openApp();
     await openProject("~/other");
@@ -821,7 +867,7 @@ describe("the run detail", () => {
     expect(listed(RUN)).toBeNull();
     expect(screen.getByRole("button", { name: "New run…" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Clean up runs…" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Check setup…" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Open" })).toHaveFocus();
   });
 
   it("renders the newest handoff file as Markdown, without its raw HTML", async () => {
@@ -1047,7 +1093,7 @@ describe("the runs and the chosen run side by side", () => {
     act(() => source.emit("problem", { error: "ssh: connection refused" }));
     expect(within(pane).getByRole("button", { name: "New run…" })).toBeDisabled();
     const runsActions = document.querySelector(".run-column .runs-actions") as HTMLElement;
-    expect(within(runsActions).getByRole("button", { name: "Check setup…" })).toHaveFocus();
+    expect(within(runsActions.parentElement as HTMLElement).getByRole("button", { name: "Open" })).toHaveFocus();
   });
 
   it("gives the focus the pane's Stop waiting had to the list's first enabled control as it goes", async () => {
@@ -1097,7 +1143,7 @@ describe("the runs and the chosen run side by side", () => {
     expect(shownKey()).toBeNull();
     const runsActions = document.querySelector<HTMLElement>(".run-column .runs-actions") as HTMLElement;
     expect(within(runsActions).getByRole("button", { name: "New run…" })).toBeDisabled();
-    expect(within(runsActions).getByRole("button", { name: "Check setup…" })).toHaveFocus();
+    expect(within(runsActions.parentElement as HTMLElement).getByRole("button", { name: "Open" })).toHaveFocus();
   });
 
   it("waits in the pane for a run started while another is shown, opens it once listed, and gives it the focus the pane had", async () => {
@@ -1340,6 +1386,32 @@ describe("the agents", () => {
     expect(reads()).toBe(2);
   });
 
+  it("reads the shown agent only while its project's tab is shown", async () => {
+    const fetch = stubServer({ "spec.md": SPEC }, { build: "> one\n" });
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    const source = FakeEventSource.last;
+    await openProject("~/other");
+    fireEvent.click(projectTab("proj"));
+    act(() => source.emit("record", { run: RUN, record: { ...recordThrough(RUN, "the spec was written and the build started"), agents: AGENTS } }));
+    vi.useFakeTimers();
+    fireEvent.click(runButton(RUN));
+    showAgents();
+    await act(async () => {});
+    const reads = () => agentCalls(fetch).length;
+    expect(reads()).toBe(1);
+
+    fireEvent.click(projectTab("other"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(reads()).toBe(1);
+
+    fireEvent.click(projectTab("proj"));
+    await act(async () => {});
+    expect(reads()).toBe(2);
+  });
+
   it("keeps the agent chosen and the message typed through a look at the handoff files", async () => {
     const { agents } = await openAgents({ build: "> which limit?\n" });
     fireEvent.click(within(agents).getByRole("tab", { name: "spec" }));
@@ -1556,9 +1628,20 @@ describe("the setup dialog", () => {
     expect(setupCalls(fetch)).toHaveLength(0);
   });
 
+  // Opens Settings and clicks its Check setup…; Settings' Project setup group.
+  function checkSetup(): HTMLElement {
+    const settings = screen.getByRole("button", { name: "Settings…" });
+    // A click focuses its button in a browser, not in jsdom.
+    act(() => settings.focus());
+    fireEvent.click(settings);
+    const group = within(screen.getByRole("dialog", { name: "Settings" })).getByRole("group", { name: "Project setup" });
+    fireEvent.click(within(group).getByRole("button", { name: "Check setup…" }));
+    return group;
+  }
+
   it("closes with the tab it checks, and does not open again when a project opens", async () => {
     await openWith({ checked: true, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
-    fireEvent.click(screen.getByRole("button", { name: "Check setup…" }));
+    checkSetup();
     await screen.findByRole("dialog", { name: "Setup" });
     fireEvent.click(screen.getByRole("button", { name: "Close /home/me/proj" }));
     expect(screen.queryByRole("dialog", { name: "Setup" })).not.toBeInTheDocument();
@@ -1566,13 +1649,43 @@ describe("the setup dialog", () => {
     expect(screen.queryByRole("dialog", { name: "Setup" })).not.toBeInTheDocument();
   });
 
-  it("opens from Check setup…, among the project's actions, for the open project", async () => {
+  it("is not among the run list's actions", async () => {
+    await openWith({ checked: true });
+    const runsActions = document.querySelector(".run-column .runs-actions") as HTMLElement;
+    expect(within(runsActions).getAllByRole("button").map((b) => b.textContent)).toEqual(["New run…", "Clean up runs…"]);
+    expect(screen.queryByRole("button", { name: "Check setup…" })).not.toBeInTheDocument();
+  });
+
+  it("opens from Settings' Check setup…, which names the active project, closing Settings, for that project", async () => {
     const fetch = await openWith({ checked: true, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
-    fireEvent.click(screen.getByRole("button", { name: "Check setup…" }));
+    await openProject("~/other");
+    fireEvent.click(projectTab("proj"));
+    const group = checkSetup();
+    expect(group).toHaveTextContent("What the app's runs need for proj, and how to fix each.");
+    expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
     const dialog = await screen.findByRole("dialog", { name: "Setup" });
     expect(within(dialog).getByText("/home/me/proj on this computer")).toBeInTheDocument();
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     expect(setupCalls(fetch)[0]?.searchParams.get("cwd")).toBe("/home/me/proj");
+  });
+
+  it("gives the focus back to Settings…, which opened Settings, as it closes after opening from there", async () => {
+    await openWith({ checked: true, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] } });
+    checkSetup();
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
+    expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Setup" })).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Settings…" })).toHaveFocus();
+  });
+
+  it("is not offered in Settings with no project open", async () => {
+    stubServer({});
+    render(<App connect={() => Promise.resolve({ ...CONNECTION, project: null })} appWindow={new FakeWindow()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings…" }));
+    const group = within(screen.getByRole("dialog", { name: "Settings" })).getByRole("group", { name: "Project setup" });
+    expect(group).toHaveTextContent("No project is open: open one to check its setup.");
+    expect(within(group).queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("writes the marker on Close when every required check passed", async () => {

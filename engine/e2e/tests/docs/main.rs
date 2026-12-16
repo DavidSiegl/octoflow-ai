@@ -49,6 +49,7 @@ const OTHER_PROGRAMS_NAMES: &[(&str, &str)] = &[
     ("LD_LIBRARY_PATH", "the dynamic loader's environment variable"),
     ("PYTEST_ADDOPTS", "pytest's environment variable"),
     ("CARGO_HOME", "cargo's environment variable"),
+    ("GIT_DIR", "git's environment variable, which xtask clears from the git it starts, xtask/src/process.rs"),
     ("HERDR_SESSION", "the herdr CLI's environment variable, which picks its session"),
     ("SSL_CERT_FILE", "OpenSSL's environment variable, which the engine's HttpClient reads too"),
     ("SSL_CERT_DIR", "OpenSSL's environment variable, which the engine's HttpClient reads too"),

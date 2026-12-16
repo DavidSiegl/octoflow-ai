@@ -249,15 +249,16 @@ impl ProjectRuns {
         record
     }
 
-    /// What the agents of record's run ask of the human now, as their journals say (crate::acp::asks), for a running
-    /// "acp" run; [] for any other, whose journals, if it has them, no agent waits on. A role whose journal is missing,
-    /// cannot be read or is from another version of octoflow gets no entry, as does one that asks nothing: a run's
-    /// record is still listed when one of its journals cannot be told, which the agent's conversation reports itself.
-    /// The journals are read again only once one of them changed since the last call for the run (asks_read), as an
-    /// event stream asks once a second for each run, and a journal grows with every update its agent sends.
+    /// What the agents of record's run ask of the human now, as their journals say (crate::acp::asks), for an "acp" run
+    /// whose driven health (RunRecord::driven_health) is Running; [] for any other, a closed one's above all, whose
+    /// journals, if it has them, no agent waits on. A role whose journal is missing, cannot be read or is from another
+    /// version of octoflow gets no entry, as does one that asks nothing: a run's record is still listed when one of its
+    /// journals cannot be told, which the agent's conversation reports itself. The journals are read again only once
+    /// one of them changed since the last call for the run (asks_read), as an event stream asks once a second for each
+    /// run, and a journal grows with every update its agent sends.
     fn asks(&self, record: &RunRecord) -> Vec<RoleAsks> {
         let read = || self.asks_read.lock().unwrap_or_else(PoisonError::into_inner);
-        if record.backend != Backend::Acp || !matches!(record.health, Some(Health::Running(_))) {
+        if record.backend != Backend::Acp || !matches!(record.driven_health(), Some(Health::Running(_))) {
             read().remove(&record.id);
             return vec![];
         }
@@ -315,18 +316,26 @@ impl ProjectRuns {
         Ok(Value::Array(files.iter().map(entry).collect()))
     }
 
-    /// The text of the run's file name, each byte that is not UTF-8 replaced, as the app only shows it, a journal a crash
-    /// cut inside a character among them (crate::acp::replay passes over the cut line): all of it for lines None, else
-    /// only its last lines lines (Host::read_inside); None when there is no such file. A symbolic link is followed only
-    /// as far as it stays inside the run directory, and the run directory only as far as it stays inside the runs
-    /// directory (Host::read_inside). Errors: Refused, having read nothing, for state.json, a run id or name that is not a
-    /// plain name (the run id checked first), or a file that leads out; Failed when the file cannot be read.
+    /// The text of the run's file name, each byte that is not UTF-8 replaced, as the app only shows it, a journal a
+    /// crash cut inside a character among them (crate::acp::replay passes over the cut line): all of it for lines None,
+    /// else only its last lines lines (Host::read_inside), less any part of a character its cut left at the start; None
+    /// when there is no such file. A symbolic link is followed only as far as it stays inside the run directory, and
+    /// the run directory only as far as it stays inside the runs directory (Host::read_inside). Errors: Refused, having
+    /// read nothing, for state.json, a run id or name that is not a plain name (the run id checked first), or a file
+    /// that leads out; Failed when the file cannot be read.
     pub fn read(&self, run_id: &str, name: &str, lines: Option<u32>) -> Result<Option<String>, RunReadError> {
         if name == "state.json" {
             return Err(RunReadError::Refused("state.json is not a handoff file".to_string()));
         }
         match self.host.read_inside(&self.dir(run_id)?, plain_name(name)?, lines)? {
-            RunFileText::Text(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+            RunFileText::Text(bytes) => {
+                // A line-bounded read whose last line alone passes TAIL_MAX_BYTES may start inside a character
+                // (Host::read_inside): its continuation bytes there, at most 3, are dropped rather than shown as one
+                // replacement character.
+                let split =
+                    if lines.is_some() { bytes.iter().take(3).take_while(|&&b| b & 0xC0 == 0x80).count() } else { 0 };
+                Ok(Some(String::from_utf8_lossy(&bytes[split..]).into_owned()))
+            }
             RunFileText::Missing => Ok(None),
             RunFileText::Outside => Err(RunReadError::Refused(format!(
                 "{name:?} leads out of run {run_id}'s directory, or the directory out of the runs directory"
@@ -674,9 +683,9 @@ impl<'p> RunWatch<'p> {
     /// - listed, {}: after the events of the first poll that read the project, which told of every run it lists, so
     ///   that a client that held runs from an earlier stream can drop those it was not told of. Last, once.
     ///
-    /// The first poll sends every run's record and files. A running run's files are listed on every poll. A finished
-    /// or failed run's are listed until its state.json is FINISHED_RUN_WRITES old (the record's heartbeat_age) and two
-    /// polls in a row with the same record list the same files; then again only when its record changes or its
+    /// The first poll sends every run's record and files. A running run's files are listed on every poll. A finished,
+    /// failed or closed run's are listed until its state.json is FINISHED_RUN_WRITES old (the record's heartbeat_age)
+    /// and two polls in a row with the same record list the same files; then again only when its record changes or its
     /// orchestrator saves its state.json again (heartbeat_at), as nothing else drives it. The wait is for the files the
     /// engine writes after the save that finishes the run, which FINISHED_RUN_WRITES names; one written later still is
     /// told of only at the next such save, so the engine saves again after writing a run's files late: a failed run's
@@ -708,7 +717,7 @@ impl<'p> RunWatch<'p> {
             let key = record.settled();
             let old = self.sent.get(&run_id);
             let same_record = old.is_some_and(|old| old.key == key);
-            let finished = record.health.is_none();
+            let finished = record.driven_health().is_none();
             let written = record.heartbeat_age >= FINISHED_RUN_WRITES.as_secs();
             let (files, files_settled) = match old {
                 Some(old) if same_record && old.saved_at == saved_at && finished && old.files_settled => {

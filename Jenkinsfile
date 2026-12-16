@@ -183,10 +183,16 @@ pipeline {
                 // Whether every action the workflows use is pinned by commit sha, likewise, which the Gate stage's
                 // actionlint does not check (ci/actions-pinned.sh).
                 sh 'ci/actions-pinned.sh'
+                // Whether xtask's tests leave alone the repository a git hook's GIT_DIR would name, likewise: xtask's
+                // tests again, with that variable and its kin naming a decoy (ci/xtask-git-decoy.sh). A run of its
+                // own, not the first step's run with the decoy set, which would put it under every member's tests. The
+                // lock as above: it builds xtask and the engine.
+                sh 'ci/cargo-lock.sh ci/xtask-git-decoy.sh'
             }
             post {
                 always {
-                    junit 'target/nextest/ci/junit.xml, target/rustfmt/junit.xml, target/actions-pinned/junit.xml'
+                    junit 'target/nextest/ci/junit.xml, target/rustfmt/junit.xml, target/actions-pinned/junit.xml, ' +
+                        'target/xtask-git-decoy/junit.xml'
                 }
             }
         }
@@ -249,7 +255,7 @@ pipeline {
                             uv run --frozen "$release/gate" --base "$GATE_BASE" \\
                                 --config gate.toml \\
                                 --tests target/nextest/ci/junit.xml --tests target/rustfmt/junit.xml \\
-                                --tests target/actions-pinned/junit.xml \\
+                                --tests target/actions-pinned/junit.xml --tests target/xtask-git-decoy/junit.xml \\
                                 --coverage coverage-rust.xml --out quality.md
                         ''')
                     }

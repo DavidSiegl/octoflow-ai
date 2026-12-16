@@ -31,13 +31,14 @@ interface Props {
   chosen: string | null;
   onChoose: (role: string) => void;
   /** Whether the section is on show, rather than mounted in a hidden panel (as RunDetail's Agents tab is while its
-   * files are shown): nothing is read while it is false, and the shown agent is read again once it is true. */
+   * files, or another project's tab, are shown): nothing is read while it is false, and the shown agent is read again
+   * once it is true. */
   visible: boolean;
 }
 
 /** The run's agents, a tab each (Tabs). Its panel holds, for a run in herdr, what the chosen one's pane shows, read
- * again as nextRead says while visible, and a box and keys to type into it, as into its herdr pane, while it has not
- * exited; for a run over ACP, its conversation (Conversation). */
+ * again as nextRead says while visible, and a box and keys to type into it, as into its herdr pane, while a read since
+ * it was shown says it is still there (useAgentText's present); for a run over ACP, its conversation (Conversation). */
 export function AgentPanes({ api, project, record, chosen, onChoose, visible }: Props) {
   const { agents } = record;
   const shown = shownAgent(record, chosen);
@@ -71,9 +72,10 @@ export function AgentPanes({ api, project, record, chosen, onChoose, visible }: 
   );
 }
 
-/** What record's run's agent shows in its pane, read while visible, and the input to it while it has not exited. */
+/** What record's run's agent shows in its pane, read while visible, and the input to it while a read since the pane
+ * was last shown says the agent is still there. */
 function AgentPane({ api, project, record, agent, visible }: { api: Api; project: Project; record: RunRecord; agent: AgentRef; visible: boolean }) {
-  const { text, problem, readAgain, exited, refresh } = useAgentText(api, project, record, agent.role, visible);
+  const { text, problem, readAgain, present, refresh } = useAgentText(api, project, record, agent.role, visible);
   const [draft, setDraft] = useState("");
   // True while the draft is being sent: it can be neither sent again nor changed until the send settles, so that one
   // Enter sends it once and success clears what was sent.
@@ -113,10 +115,10 @@ function AgentPane({ api, project, record, agent, visible }: { api: Api; project
   };
 
   return (
-    <div className="agent">
+    <div className="agent output">
       {problem && <ReadProblem problem={problem} readAgain={readAgain} />}
       <pre ref={screen} aria-label={`what the ${agent.role} agent shows`}>
-        {screenText ?? (exited ? "No output to show." : "Reading…")}
+        {screenText ?? (present === false ? "No output to show." : "Reading…")}
       </pre>
       {/* Mounted, empty, while nothing is held, so that a screen reader announces the text when it comes. */}
       <p className="notice" role="status">
@@ -127,11 +129,11 @@ function AgentPane({ api, project, record, agent, visible }: { api: Api; project
           aria-label={`Message to the ${agent.role} agent`}
           value={draft}
           readOnly={sending}
-          disabled={exited}
+          disabled={!present}
           onChange={(event) => setDraft(event.target.value)}
           placeholder="Type to the agent, as in its pane"
         />
-        <button type="submit" disabled={!draft.trim() || sending || exited}>
+        <button type="submit" disabled={!draft.trim() || sending || !present}>
           Send
         </button>
         {KEYS.map(([key, label]) => (
@@ -139,7 +141,7 @@ function AgentPane({ api, project, record, agent, visible }: { api: Api; project
             key={key}
             type="button"
             aria-label={`press ${key}`}
-            disabled={exited}
+            disabled={!present}
             onClick={() => void type({ keys: [key] })}
           >
             {label}
@@ -156,11 +158,13 @@ function AgentPane({ api, project, record, agent, visible }: { api: Api; project
  * exited, or never was; reading on would only have the server spawn herdr to say so again. text keeps the last read
  * that succeeded, and problem says why the last one failed, null once one succeeds or the user asks to read again;
  * readAgain clears the problem and reads again at once while nextRead offered that after the last read and no read has
- * started since, and is null otherwise; exited is true while the last read answered 404. refresh reads again at once. */
+ * started since, and is null otherwise. present is whether the agent is there to type to: true once a read since the
+ * pane was last shown succeeded, false once one answered 404, and null before either, since the agent may have exited
+ * while the pane was hidden; a read failing otherwise leaves it as it was. refresh reads again at once. */
 function useAgentText(api: Api, project: Project, record: RunRecord, role: string, visible: boolean) {
   const [text, setText] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [exited, setExited] = useState(false);
+  const [present, setPresent] = useState<boolean | null>(null);
   // What nextRead said after the last read, null while a read is under way that it has not yet said it of, and before
   // the first. "stop" and "offer" mean nothing reads on: a new record of the run, even a heartbeat's, starts a read.
   const [after, setAfter] = useState<"poll" | "offer" | "stop" | null>(null);
@@ -178,7 +182,7 @@ function useAgentText(api: Api, project: Project, record: RunRecord, role: strin
           if (current) {
             setText(next);
             setProblem(null);
-            setExited(false);
+            setPresent(true);
             const then = nextRead(settled, null);
             setAfter(then);
             if (then === "poll") {
@@ -189,7 +193,9 @@ function useAgentText(api: Api, project: Project, record: RunRecord, role: strin
         (error: Error) => {
           if (current) {
             setProblem(error.message);
-            setExited(error instanceof HttpError && error.status === 404);
+            if (error instanceof HttpError && error.status === 404) {
+              setPresent(false);
+            }
             const then = nextRead(settled, error);
             setAfter(then);
             if (then === "poll") {
@@ -207,10 +213,17 @@ function useAgentText(api: Api, project: Project, record: RunRecord, role: strin
       setAfter(null);
     };
   }, [api, project, settled, role, reads, visible]);
+  // Unconfirms present as the pane is hidden: in an effect of its own, since the reading effect's cleanup also runs at
+  // each refresh and change of the run's record (useSettledRecord), which keep it.
+  useEffect(() => {
+    if (visible) {
+      return () => setPresent((before) => (before ? null : before));
+    }
+  }, [visible]);
   const refresh = () => setReads((n) => n + 1);
   const readAgain = () => {
     setProblem(null);
     refresh();
   };
-  return { text, problem, readAgain: after === "offer" ? readAgain : null, exited, refresh };
+  return { text, problem, readAgain: after === "offer" ? readAgain : null, present, refresh };
 }

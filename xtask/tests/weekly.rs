@@ -7,7 +7,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// Reports a running server unless the file $FAKE/herdr-down exists.
 const HERDR_STUB: &str = r#"#!/bin/sh
@@ -71,7 +71,7 @@ struct Weekly {
 
 /// Run git with args in dir; panics unless it succeeds. Returns its standard output.
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git").current_dir(dir).args(args).envs(identity()).output().expect("git runs");
+    let output = xtask::command("git").current_dir(dir).args(args).envs(identity()).output().expect("git runs");
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -134,7 +134,7 @@ impl Weekly {
     /// Run the script with args, from the clone's top.
     fn run(&self, args: &[&str]) -> Output {
         let path = format!("{}:{}", self.path("bin").display(), std::env::var("PATH").unwrap_or_default());
-        Command::new("sh")
+        xtask::command("sh")
             .arg(self.path("repo/evals/weekly.sh"))
             .args(args)
             .current_dir(self.path("repo"))

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Api, Project, RunFile } from "../api";
+import { useHeldWhileScrolledUp } from "../hooks";
 import { isOrchestratorFile } from "../runs";
 import { OutsideLink } from "./OutsideLink";
 
@@ -10,10 +11,9 @@ interface Props {
   project: Project;
   run: string;
   file: RunFile;
-  /** Whether the view is on show in its run's detail, rather than mounted in a hidden panel (as RunDetail's files are
-   * while its Agents tab is shown): nothing is fetched while it is false, and a version that came meanwhile, or one
-   * whose fetch failed, is fetched once it is true. RunDetail does not set it false while the project tab around it is
-   * hidden (TODO.md). */
+  /** Whether the view is on screen, rather than mounted in a hidden panel (as RunDetail's files are while its Agents
+   * tab, or another project's tab, is shown): nothing is fetched while it is false, and a version that came meanwhile,
+   * or one whose fetch failed, is fetched once it is true. */
   visible: boolean;
 }
 
@@ -25,7 +25,8 @@ type Loaded = { text: string } | { error: string } | null;
 export const ORCHESTRATOR_FILE_REFETCH_MS = 5000;
 
 /** The most lines of an orchestrator's file the view reads and shows: its last ones, as such a file can grow to several
- * MB. Serve's most for `/file`'s `lines`. */
+ * MB. Serve's most for `/file`'s `lines`. Less arrives when they pass the engine's TAIL_MAX_BYTES, which says what the
+ * host keeps of them. */
 export const ORCHESTRATOR_FILE_LINES = 2000;
 
 /** A Markdown link in a handoff file, never an `<a href>` (OutsideLink says why): an absolute `https` link is an
@@ -105,9 +106,11 @@ const COMPONENTS: Components = {
  * whenever its mtime or its size changes (the mtime is in whole seconds, so a write within the second of the one read,
  * which can have caught the first partway, changes only the size), at once for a file for the human, for one of the
  * orchestrator's no sooner than ORCHESTRATOR_FILE_REFETCH_MS after the last fetch of it started; and only while
- * visible. Of an orchestrator's file only the last ORCHESTRATOR_FILE_LINES lines are fetched, and the view says so.
+ * visible. Of an orchestrator's file only the end is fetched, at most its last ORCHESTRATOR_FILE_LINES lines, and the
+ * view says so.
  * A version whose fetch failed (its error shown) is fetched again the next time visible turns true. A newer version
- * keeps the older text on show until it arrives; another file shows as loading until it arrives. */
+ * keeps the older text on show until it arrives, and of an orchestrator's file while the reader is scrolled up from its
+ * end too (FileTail); another file shows as loading until it arrives. */
 export function RunFileView({ api, project, run, file, visible }: Props) {
   // What was last fetched, keyed by the file it is of but not the version: a newer version of the file on show
   // replaces the text only once it arrives, so the panel neither flashes nor changes height, while another file
@@ -170,21 +173,53 @@ export function RunFileView({ api, project, run, file, visible }: Props) {
     return <p className="problem">{content.error}</p>;
   }
   if (isOrchestratorFile(file.name)) {
-    return (
-      <div className="run-file-tail">
-        <p>Only the last {ORCHESTRATOR_FILE_LINES} lines of {file.name}, if it has more.</p>
-        <pre className="run-file">{content.text}</pre>
-      </div>
-    );
+    return <FileTail name={file.name} text={content.text} />;
   }
   if (!file.name.endsWith(".md")) {
-    return <pre className="run-file">{content.text}</pre>;
+    return <pre className="run-file output">{content.text}</pre>;
   }
   return (
-    <article className="markdown">
+    <article className="markdown output">
       <Markdown remarkPlugins={[remarkGfm]} components={COMPONENTS} skipHtml>
         {content.text}
       </Markdown>
     </article>
+  );
+}
+
+/** The last lines of an orchestrator's file named name, text the newest read of them, in a box that scrolls and follows
+ * its end while the reader is there. Each read replaces the lines whole, and once the file passes
+ * ORCHESTRATOR_FILE_LINES lines, or the engine's TAIL_MAX_BYTES, drops as many from the top as it adds at the bottom,
+ * so while the reader is scrolled up the box keeps the text and the place they are reading, says newer output arrived
+ * and offers to show it; they get it too by scrolling back to the end. */
+function FileTail({ name, text }: { name: string; text: string }) {
+  const { ref, shown, held, toEnd } = useHeldWhileScrolledUp<HTMLPreElement, string>(text);
+  return (
+    <div className="run-file-tail">
+      <p>Only the end of {name}: at most its last {ORCHESTRATOR_FILE_LINES} lines.</p>
+      {/* A Tab stop, so the arrow keys scroll it (axe's scrollable-region-focusable), as ScrollBox's. */}
+      <pre ref={ref} className="run-file output" aria-label={`the last lines of ${name}`} tabIndex={0}>
+        {shown}
+      </pre>
+      <div className="newer-output">
+        {/* Mounted, empty, while nothing is held, so that a screen reader announces the text when it comes. */}
+        <p className="notice" role="status">
+          {held && "New output arrived while you are scrolled up."}
+        </p>
+        {held && (
+          <button
+            type="button"
+            onClick={() => {
+              // The button goes once nothing is held: the focus goes to the box, so the arrow keys scroll what it
+              // shows.
+              ref.current?.focus();
+              toEnd();
+            }}
+          >
+            Show latest
+          </button>
+        )}
+      </div>
+    </div>
   );
 }

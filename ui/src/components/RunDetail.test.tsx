@@ -90,10 +90,10 @@ function record(): RunRecord {
 }
 
 
-/** RunDetail, what it shows kept as the user chooses, as the app keeps it. */
-function Detail(props: Omit<ComponentProps<typeof RunDetail>, "view" | "onView">) {
+/** RunDetail on screen, what it shows kept as the user chooses, as the app keeps it. */
+function Detail(props: Omit<ComponentProps<typeof RunDetail>, "view" | "onView" | "visible">) {
   const [view, setView] = useState<RunDetailView>({ tab: "files", agent: null });
-  return <RunDetail {...props} view={view} onView={setView} />;
+  return <RunDetail {...props} view={view} onView={setView} visible />;
 }
 
 describe("the run detail", () => {

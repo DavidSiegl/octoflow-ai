@@ -1130,7 +1130,8 @@ impl RunState {
         run_dir(&self.cwd, &self.run_id)
     }
 
-    /// Where the watch is (watch), as `show` and the run's log word it: the stage's words, for
+    /// Where the watch is (watch), as the run's log words it and `show` while the run is running
+    /// (RunRecord::watch_words): the stage's words, for
     /// WatchStage::Fixing with what the round answers and its number, "fixing failing check build (round 2 of 3)", or
     /// "(round 3, past the limit of 1)" for a round a resume lowered --max-watch-fixes under; for an open pull request
     /// not being fixed, "waiting on your answer in 2 review threads" while open_questions stand. None outside a stage.

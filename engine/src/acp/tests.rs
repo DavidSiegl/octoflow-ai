@@ -946,7 +946,8 @@ fn a_probe_reports_what_the_agent_says_of_itself() {
     assert_eq!(f.methods(), ["initialize", "initialize", "initialize"]);
     assert!(f.log().contains("argv acp\n"), "{}", f.log());
     assert_eq!(refused.0, "pi has no ACP launch");
-    let not_installed = "codex's ACP adapter is not installed: install it from the app's setup dialog (Check setup…)";
+    let not_installed =
+        "codex's ACP adapter is not installed: install it from the app's setup dialog (Settings…, Check setup…)";
     assert_eq!(uninstalled.0, not_installed);
 }
 

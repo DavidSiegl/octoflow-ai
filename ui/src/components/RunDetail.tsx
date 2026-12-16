@@ -24,6 +24,9 @@ interface Props {
   /** What the detail shows; onView is called with what the user chooses instead. */
   view: RunDetailView;
   onView: (view: RunDetailView) => void;
+  /** Whether the detail is on screen: false while the project tab it is in is hidden, when it reads nothing. A read that
+   * failed is tried again as this turns true. */
+  visible: boolean;
   /** Called on ‹ Runs, which takes the focus as the detail opens. Without it, as beside the runs list, the detail has
    * no ‹ Runs and leaves the focus be. */
   onClose?: () => void;
@@ -32,7 +35,7 @@ interface Props {
 /** One run: its header and map, then two tabs, Handoff files and Agents, chosen as view says. The first holds
  * the run's files for the human, with the orchestrator's own (isOrchestratorFile) folded away below them, and the
  * selected one rendered, the newest file for the human until one is chosen; the second its agents (AgentPanes). */
-export function RunDetail({ api, project, entry, view, onView, onClose }: Props) {
+export function RunDetail({ api, project, entry, view, onView, visible, onClose }: Props) {
   const { record, files } = entry;
   // The file times' day: a time on another day shows its date too. Read as the detail renders, not ticking.
   const now = new Date();
@@ -88,7 +91,7 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
       </header>
       <RunMap record={record} />
       {/* Both tabs' panels stay mounted, so going to the files and back keeps the agent chosen and a reply typed; each
-       * reads only while it is shown. */}
+       * reads only while it is shown, its project tab with it. */}
       <Tabs
         tabs={[
           { key: "files", label: `Handoff files · ${handoffs.length}` },
@@ -104,7 +107,7 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
               record={record}
               chosen={view.agent}
               onChoose={(agent) => onView({ ...view, agent })}
-              visible={view.tab === "agents"}
+              visible={visible && view.tab === "agents"}
             />
           ) : (
             <div className="files-and-file">
@@ -118,7 +121,7 @@ export function RunDetail({ api, project, entry, view, onView, onClose }: Props)
                 )}
               </div>
               {file ? (
-                <RunFileView api={api} project={project} run={record.id} file={file} visible={view.tab === "files"} />
+                <RunFileView api={api} project={project} run={record.id} file={file} visible={visible && view.tab === "files"} />
               ) : (
                 <p className="empty">{files ? "No handoff file yet." : "Loading…"}</p>
               )}

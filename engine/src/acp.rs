@@ -668,7 +668,7 @@ fn command(how: &AcpLaunch, env: &[(OsString, OsString)]) -> Result<Command, Orc
         AcpProgram::Adapter(adapter) => {
             let Some(installed) = Installs::in_environment(adapter, env.to_vec()).installed() else {
                 return Err(OrchestratorError(format!(
-                    "{}'s ACP adapter is not installed: install it from the app's setup dialog (Check setup…)",
+                    "{}'s ACP adapter is not installed: install it from the app's setup dialog (Settings…, Check setup…)",
                     adapter.harness()
                 )));
             };

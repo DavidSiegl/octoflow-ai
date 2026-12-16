@@ -30,14 +30,19 @@ describe("cleaning up runs", () => {
     { run: OLD, outcome: "already closed", detail: "workspace closed", discarded: [] },
   ] as const;
 
-  /** The app, its stream having listed DONE, with the dialog open once its dry run is answered. */
-  async function openCleanUp(close: FakeClose) {
+  /** The app, its stream having listed DONE, with the dialog just opened, its dry run not yet answered. */
+  async function startCleanUp(close: FakeClose) {
     stubServer({}, {}, {}, {}, close);
     render(<App connect={connect} appWindow={new FakeWindow()} />);
     await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
     act(() => FakeEventSource.last.replay("the stream opened"));
     fireEvent.click(screen.getByRole("button", { name: "Clean up runs…" }));
-    const dialog = screen.getByRole("dialog", { name: "Clean up runs" });
+    return screen.getByRole("dialog", { name: "Clean up runs" });
+  }
+
+  /** As startCleanUp, once the dialog's dry run is answered. */
+  async function openCleanUp(close: FakeClose) {
+    const dialog = await startCleanUp(close);
     await waitFor(() => expect(within(dialog).queryByText("Looking at the runs…")).not.toBeInTheDocument());
     return dialog;
   }
@@ -119,10 +124,19 @@ describe("cleaning up runs", () => {
     expect(close.requests).toHaveLength(1);
   });
 
-  it("says which runs could not be looked at, and offers Close only for the others", async () => {
+  it("says which runs could not be looked at, as a status that leaves the focus on Cancel, and offers Close only for the others", async () => {
     const unread = { run: LOST, outcome: "failed", detail: "herdr server_error: herdr is down", discarded: [] } as const;
-    const alone = await openCleanUp({ preview: [{ ...unread, discarded: [] }] });
-    expect(within(alone).getByText("1 run could not be looked at, so it stays open.")).toHaveClass("problem");
+    // A polite live region says what changes in it, not what it was mounted holding: it is there, empty, while the
+    // dry run is looked at, and the same element takes the line.
+    const alone = await startCleanUp({ preview: [{ ...unread, discarded: [] }] });
+    expect(within(alone).getByText("Looking at the runs…")).toBeInTheDocument();
+    const status = within(alone).getByRole("status");
+    expect(status).toBeEmptyDOMElement();
+    await waitFor(() => expect(within(alone).queryByText("Looking at the runs…")).not.toBeInTheDocument());
+    expect(within(alone).getByRole("status")).toBe(status);
+    expect(status).toHaveTextContent(/^1 run could not be looked at, so it stays open\.$/);
+    expect(within(status).getByText("1 run could not be looked at, so it stays open.")).toHaveClass("problem");
+    expect(within(alone).getByRole("button", { name: "Cancel" })).toHaveFocus();
     expect(within(alone).queryByText("Nothing to close.")).not.toBeInTheDocument();
     expect(within(alone).queryByRole("button", { name: /^Clean up \d/ })).not.toBeInTheDocument();
     cleanup();

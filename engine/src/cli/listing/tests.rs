@@ -313,6 +313,7 @@ fn a_watching_run_says_where_its_pull_request_is() {
     );
     let failed =
         with(run("watch"), &[("watch", "checks_pending".into()), ("error", "pull request failed check build".into())]);
+    assert_eq!(key(&record(&failed, 1_000_000, false, &[]), "watch_words"), Value::Null);
     assert_eq!(
         listed(&[(40, watching), (40, fixing), (1_000_000, failed)], &[]),
         [
@@ -321,6 +322,35 @@ fn a_watching_run_says_where_its_pull_request_is() {
             "20260930-070000-c0ffee  watch    round 1  error: pull request failed check build",
         ]
     );
+}
+
+#[test]
+fn a_watch_that_stopped_has_no_watch_words() {
+    let asking = with(
+        run("watch"),
+        &[
+            ("owner", me()),
+            ("watch_pr", Value::Bool(true)),
+            ("watch", "checks_pending".into()),
+            ("open_questions", 2.into()),
+        ],
+    );
+    assert_eq!(
+        key(&record(&asking, 40, true, &[]), "watch_words"),
+        Value::from("waiting on your answer in 2 review threads")
+    );
+    let failed = with(asking.clone(), &[("error", "pull request failed check build".into())]);
+    let closed = with(asking.clone(), &[("closed", "2026-09-30 by close".into())]);
+    // Interrupted: its beat stale, or its owner's process gone.
+    for (state, age, alive) in
+        [(&failed, 1_000_000, true), (&asking, 1_000_000, true), (&asking, 120, false), (&closed, 40, true)]
+    {
+        let record = record(state, age, alive, &[]);
+        assert_eq!(key(&record, "watch"), Value::from("checks_pending"), "kept as saved");
+        assert_eq!(key(&record, "watch_words"), Value::Null, "{state}");
+    }
+    let stale = with(asking, &[("open_questions", 0.into())]);
+    assert_eq!(key(&record(&stale, 1_000_000, true, &[]), "watch_words"), Value::Null);
 }
 
 #[test]
@@ -516,6 +546,23 @@ fn a_stale_run_waits_to_be_resumed_unless_closed() {
     let closed = record_of(&with(mine(), &[("closed", Value::from("workspace closed"))]), &[]);
     assert_eq!(key(&closed, "health"), Value::from("stale"));
     assert_eq!((key(&closed, "waiting"), key(&closed, "resume_command")), (Value::Null, Value::Null));
+}
+
+#[test]
+fn a_run_closed_a_moment_ago_waits_on_nobody() {
+    // close's write leaves the beat fresh, so the run's health still reads Running.
+    let closed = ("closed", Value::from("workspace closed"));
+    let blocked = with(mine(), &[("blocked", block()), closed.clone()]);
+    let interview =
+        with(run("spec"), &[("owner", me()), ("turns", Value::Array(vec![open_turn("spec", "spec")])), closed]);
+    for state in [blocked, interview] {
+        let record = record(&state, 0, true, &[]);
+        assert_eq!(
+            (key(&record, "health"), key(&record, "condition")),
+            (Value::from("running"), Value::from("closed"))
+        );
+        assert_eq!(key(&record, "waiting"), Value::Null, "{state}");
+    }
 }
 
 #[test]
@@ -875,12 +922,49 @@ fn a_run_with_nothing_to_publish_says_so_where_its_pull_request_would_be() {
     assert!(out.contains(&format!("\npr         {NOTHING_TO_PUBLISH}\n")), "{out}");
 }
 
+/// A run of show_state's in phase watch at stage, with its pull request and its questions standing in 2 review
+/// threads, owned by me() and so running while its beat is fresh, with fields set.
+fn watching_show_state(stage: &str, fields: &[(&str, Value)]) -> Value {
+    let watching = show_state(&[
+        ("phase", Value::from("watch")),
+        ("verdict", Value::Null),
+        ("owner", me()),
+        ("watch_pr", Value::Bool(true)),
+        ("pr_url", Value::from(PR_URL)),
+        ("watch", Value::from(stage)),
+        ("open_questions", Value::from(2)),
+    ]);
+    with(watching, fields)
+}
+
+/// What `show a1b2c3` prints of state, saved age seconds ago.
+fn shown_at(state: &Value, age: u64) -> String {
+    let cli = alive();
+    cli.save(state, age);
+    let (status, out) = show(&cli, "a1b2c3");
+    assert_eq!(status, 0);
+    out
+}
+
 #[test]
 fn a_watched_pull_request_shows_its_stage() {
-    let watching = show_state(&[("pr_url", Value::from(PR_URL)), ("watch", Value::from("merge_building"))]);
-    let out = shown(&[watching]);
+    let out = shown_at(&watching_show_state("merge_building", &[]), 40);
     assert!(out.contains("\nwatch      merge commit building\n"), "{out}");
+    let out = shown_at(&watching_show_state("checks_pending", &[]), 40);
+    assert!(out.contains("\nwatch      waiting on your answer in 2 review threads\n"), "{out}");
     assert!(!has_line(&shown(&[show_state(&[])]), "watch"));
+}
+
+#[test]
+fn a_watch_that_stopped_shows_no_stage() {
+    let failed = watching_show_state("checks_pending", &[("error", "pull request failed check build".into())]);
+    let interrupted = watching_show_state("checks_pending", &[("open_questions", Value::from(0))]);
+    let closed = watching_show_state("checks_pending", &[("closed", "2026-09-30 by close".into())]);
+    for (state, age) in [(&failed, 1_000_000), (&failed, 40), (&interrupted, 1_000_000), (&closed, 40)] {
+        let out = shown_at(state, age);
+        assert!(!has_line(&out, "watch"), "{out}");
+        assert!(!out.contains("waiting on your answer") && !out.contains("checks pending"), "{out}");
+    }
 }
 
 #[test]

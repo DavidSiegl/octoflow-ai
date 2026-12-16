@@ -45,6 +45,11 @@ impl Watched {
     }
 }
 
+/// The keys that make a saved run an "acp" one, in the state format such a run is saved in.
+fn acp() -> Vec<(&'static str, Value)> {
+    vec![("backend", Value::from("acp")), ("format", Value::from(crate::state::ACP_STATE_FORMAT))]
+}
+
 fn kinds(events: &[Event]) -> Vec<&str> {
     events.iter().map(|e| e.kind).collect()
 }
@@ -105,7 +110,7 @@ fn a_run_turning_stale_is_an_event() {
 fn a_change_of_what_a_running_acp_run_asks_is_an_event() {
     let w = Watched::new();
     let agents = serde_json::from_str::<Value>(r#"{"build": {"name": "build-5e7e00", "pane": "", "kind": "claude"}}"#);
-    w.save(0, &[("backend", Value::from("acp")), ("agents", agents.unwrap())]);
+    w.save(0, &[acp(), vec![("agents", agents.unwrap())]].concat());
     let journal = format!("{}/build.events.jsonl", run_dir());
     let asking = "{\"journal\": 1}\n{\"seq\": 1, \"kind\": \"waiting\", \"why\": \"idle\"}\n";
     w.host.state().files.insert(journal.clone(), asking.to_string());
@@ -135,7 +140,7 @@ fn save_asking(w: &Watched, roles: &[&str], journals: &[(&str, &str)]) {
             (role.to_string(), serde_json::json!({"name": format!("{role}-5e7e00"), "pane": "", "kind": "claude"}))
         })
         .collect();
-    w.save(0, &[("backend", Value::from("acp")), ("agents", Value::Object(agents))]);
+    w.save(0, &[acp(), vec![("agents", Value::Object(agents))]].concat());
     for (role, text) in journals {
         w.host.state().files.insert(format!("{}/{role}.events.jsonl", run_dir()), text.to_string());
     }
@@ -219,6 +224,42 @@ fn a_finished_runs_files_are_read_until_they_settle_and_then_only_when_it_change
     assert_eq!(kinds(&watch.poll()), ["record"]);
     w.host.state().files.insert(format!("{}/metrics.json", run_dir()), "{}".to_string());
     assert_eq!(kinds(&watch.poll()), ["files"]);
+}
+
+#[test]
+fn a_blocked_acp_run_closed_a_moment_ago_asks_nothing_and_its_journals_are_not_read() {
+    let w = Watched::new();
+    let journal = format!("{}/build.events.jsonl", run_dir());
+    let asking = "{\"journal\": 1}\n{\"seq\": 1, \"kind\": \"waiting\", \"why\": \"idle\"}\n";
+    w.host.state().files.insert(journal.clone(), asking.to_string());
+    // close's write leaves the beat fresh (age 0), so the run's health still reads Running.
+    let blocked = serde_json::json!({"file": "build-1.md", "question": "which store?", "k": 1});
+    let agents = serde_json::json!({"build": {"name": "build-5e7e00", "pane": "", "kind": "claude"}});
+    let closed = ("closed", Value::from("workspace closed"));
+    w.save(0, &[acp(), vec![("agents", agents), ("blocked", blocked), closed]].concat());
+
+    let records = w.project.records().unwrap();
+
+    assert_eq!((records[0].condition, records[0].waiting.clone()), ("closed", None));
+    assert_eq!(records[0].asks, Some(vec![]));
+    assert!(!w.host.state().reads.contains(&journal));
+}
+
+#[test]
+fn a_run_closed_while_stale_has_its_files_settle() {
+    let w = Watched::new();
+    // Closed while stale with no error: its health stays Stale for good.
+    let closed = [("closed", Value::from("workspace closed"))];
+    w.save(STALE_SECONDS + 1, &closed);
+    w.host.state().files.insert(format!("{}/spec.md", run_dir()), "# Spec\n".to_string());
+    let mut watch = RunWatch::new(&w.project);
+    watch.poll();
+    assert_eq!(watch.poll(), vec![]);
+    let listings = w.host.state().run_files_inside_calls;
+
+    assert_eq!(watch.poll(), vec![]);
+
+    assert_eq!(w.host.state().run_files_inside_calls, listings);
 }
 
 #[test]

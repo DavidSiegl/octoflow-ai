@@ -25,19 +25,57 @@ fn integrations_current() -> String {
     format!("{current}letta (experimental): not installed (/l)\n")
 }
 
-/// What each harness's CLI answers beside `--version`, as codex 0.160.1 does: it refuses UNKNOWN_FLAG, so takes_its_flags
-/// asks it, and takes each of its flag sets.
-fn harness_versions() -> Vec<(Vec<String>, Answer)> {
-    let mut answers = Vec::new();
-    for h in &HARNESSES {
-        let refused = format!("error: unexpected argument '{UNKNOWN_FLAG}' found\n");
-        answers.push((vec![h.kind.to_string(), UNKNOWN_FLAG.into(), "--version".into()], failing(&refused, 2)));
-        for flags in h.launch_flag_sets(PROBED_SESSION) {
-            let argv = std::iter::once(h.kind.to_string()).chain(flags).chain(["--version".to_string()]).collect();
-            answers.push((argv, completed(&format!("{} 1.0.0\n", h.kind))));
+/// Each help takes_its_flags reads, by its command, as the CLIs of the versions review 523 names print it (and codex
+/// 0.160.1): claude 2.1.347, agy 1.5.11 (on stderr), pi 1.5.0, opencode 2.0.24.
+const RECORDED_HELPS: [(&str, &str); 6] = [
+    ("agy --help", include_str!("../../../tests/data/help/agy.txt")),
+    ("claude --help", include_str!("../../../tests/data/help/claude.txt")),
+    ("codex --help", include_str!("../../../tests/data/help/codex.txt")),
+    ("codex resume --help", include_str!("../../../tests/data/help/codex-resume.txt")),
+    ("opencode --help", include_str!("../../../tests/data/help/opencode.txt")),
+    ("pi --help", include_str!("../../../tests/data/help/pi.txt")),
+];
+
+/// The recorded help of the command of words, split at spaces; panics for a command with none.
+fn recorded_help(words: &str) -> &'static str {
+    RECORDED_HELPS
+        .iter()
+        .find(|(command, _)| *command == words)
+        .map(|(_, help)| *help)
+        .unwrap_or_else(|| panic!("no recorded help of `{words}`"))
+}
+
+/// Each help command takes_its_flags reads with the help it printed when recorded, on stdout but agy's, on stderr as
+/// agy prints it.
+fn harness_helps() -> Vec<(Vec<String>, Answer)> {
+    RECORDED_HELPS
+        .iter()
+        .map(|(command, help)| {
+            let answer = match command.starts_with("agy ") {
+                true => Answer::Ran(0, String::new(), help.to_string()),
+                false => completed(help),
+            };
+            (command.split(' ').map(String::from).collect(), answer)
+        })
+        .collect()
+}
+
+/// Each (help command, flag) takes_its_flags matches for h: every argument starting with `-` of each of h's flag
+/// sets, with the help of the command the set starts.
+fn helped_flags(h: &Harness) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    for flags in h.launch_flag_sets(PROBED_SESSION) {
+        let command = match flags.first().filter(|word| !word.starts_with('-')) {
+            Some(subcommand) => format!("{} {subcommand} --help", h.kind),
+            None => format!("{} --help", h.kind),
+        };
+        for flag in flags.iter().filter(|word| word.starts_with('-')) {
+            if !pairs.contains(&(command.clone(), flag.clone())) {
+                pairs.push((command.clone(), flag.clone()));
+            }
         }
     }
-    answers
+    pairs
 }
 
 /// How a command FakeTools plays ends.
@@ -126,7 +164,7 @@ impl FakeTools {
         ]
         .into_iter()
         .map(|(words, answer)| (argv(words), answer))
-        .chain(harness_versions())
+        .chain(harness_helps())
         .collect();
         FakeTools(Arc::new(Mutex::new(Tools {
             paths,
@@ -490,62 +528,165 @@ fn integrations_not_installed() {
 }
 
 #[test]
-fn each_harness_cli_is_started_with_every_flag_set_a_run_passes_it_and_passes_when_it_takes_them() {
+fn each_harness_cli_passes_when_its_help_lists_every_flag_a_run_passes_it_reading_each_help_once() {
     let tools = FakeTools::new();
     let checks = setup(&tools, None, None);
-    assert!(checks["codex CLI"].ok && checks["claude CLI"].ok, "{checks:?}");
-    assert_eq!(checks["codex CLI"].detail, "/usr/bin/codex");
     for h in &HARNESSES {
-        for flags in h.launch_flag_sets("octoflow-doctor") {
-            let argv = [h.kind].into_iter().chain(flags.iter().map(String::as_str)).chain(["--version"]);
-            let argv = argv.collect::<Vec<_>>().join(" ");
-            assert!(tools.ran(None, &argv), "{argv}");
+        let name = format!("{} CLI", h.kind);
+        assert!(checks[&name].ok, "{:?}", checks[&name]);
+        assert_eq!(checks[&name].detail, format!("/usr/bin/{}", h.kind));
+    }
+    let helps: Vec<String> = tools
+        .tools()
+        .calls
+        .iter()
+        .filter(|(_, argv)| argv.last().unwrap() == "--help")
+        .map(|(_, a)| a.join(" "))
+        .collect();
+    let mut want: Vec<String> = RECORDED_HELPS.iter().map(|(command, _)| command.to_string()).collect();
+    want.push("gitleaks git --help".into());
+    let mut got = helps.clone();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want, "each help is read once: {helps:?}");
+    // No harness is started with a run's flags.
+    assert!(!tools.tools().calls.iter().any(|(_, argv)| argv.iter().any(|a| a == PROBED_SESSION)));
+}
+
+/// help with flag renamed `--octoflow-renamed` only on its option lines, those indented no deeper than
+/// OPTION_INDENT_MAX that start with a `-` word, as an upstream rename that leaves the descriptions naming it would.
+fn renamed_where_listed(help: &str, flag: &str) -> String {
+    let renamed: Vec<String> = help
+        .lines()
+        .map(|line| {
+            let indent = line.len() - line.trim_start().len();
+            match indent <= OPTION_INDENT_MAX && line.trim_start().starts_with('-') {
+                true => line
+                    .split(' ')
+                    .map(|word| match word.trim_end_matches(',') == flag {
+                        true => word.replacen(flag, "--octoflow-renamed", 1),
+                        false => word.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                false => line.to_string(),
+            }
+        })
+        .collect();
+    let renamed = renamed.join("\n");
+    assert_ne!(renamed, help.trim_end_matches('\n'), "{flag} is on an option line");
+    renamed
+}
+
+#[test]
+fn a_harness_cli_whose_help_lacks_a_flag_a_run_passes_it_fails_its_check_naming_the_flag_and_the_help() {
+    for h in &HARNESSES {
+        for (command, flag) in helped_flags(h) {
+            let tools = FakeTools::new();
+            let renamed = renamed_where_listed(recorded_help(&command), &flag);
+            tools.answer(&command, Answer::Ran(0, String::new(), renamed));
+            let checks = setup(&tools, None, None);
+            let kind = h.kind;
+            let (level, note) = harness_level(kind);
+            let mut detail = format!("`{command}` lists no {flag}, a flag a run passes {kind}");
+            if !note.is_empty() {
+                detail = format!("{detail}; {note}");
+            }
+            let fix = format!("update the {kind} CLI where the agents run, or octoflow if {kind} is already current");
+            let name = format!("{kind} CLI");
+            assert_eq!(checks[&name], check_of(&name, level, false, &detail, &fix), "{command} without {flag}");
         }
     }
-    assert!(tools
-        .ran(None, "codex resume octoflow-doctor --sandbox workspace-write --ask-for-approval on-request --version"));
-    assert!(tools.ran(None, "claude --permission-mode plan --resume octoflow-doctor --version"));
 }
 
 #[test]
-fn a_harness_cli_that_refuses_a_flag_set_a_run_passes_it_fails_its_check_naming_the_command_and_its_error() {
+fn a_harness_cli_whose_help_cannot_be_read_fails_its_check_as_a_refused_flag() {
     let tools = FakeTools::new();
-    let refused = "error: unexpected argument '--ask-for-approval' found\n\nUsage: codex [OPTIONS] [PROMPT]\n";
-    tools.answer("codex --sandbox workspace-write --ask-for-approval on-request --version", failing(refused, 2));
-    tools.answer("claude --permission-mode plan --version", Answer::Ran(1, "unknown mode plan\n".into(), "".into()));
+    tools.answer("claude --help", Answer::Ran(1, String::new(), "error: unknown option '--help'\n".into()));
+    tools.answer("codex resume --help", Answer::TimesOut);
     let order = names(&tools, None);
     let checks = setup(&tools, None, None);
-    let fix = "update the codex CLI where the agents run, or octoflow if codex is already current";
-    let detail = "codex refuses the flags a run passes it: `codex --sandbox workspace-write --ask-for-approval \
-                  on-request --version` exits 2: error: unexpected argument '--ask-for-approval' found; needed only \
-                  for a role that runs in codex";
-    assert_eq!(checks["codex CLI"], check_of("codex CLI", Level::Optional, false, detail, fix));
-    // The first flag set refused ends the check: codex's resumed form of it is not tried.
-    assert!(!tools
-        .ran(None, "codex resume octoflow-doctor --sandbox workspace-write --ask-for-approval on-request --version"));
-    // A refusal by the default harness, with only stdout to go by, is missing, not a warning.
-    let claude = &checks["claude CLI"];
-    assert_eq!((claude.level, claude.ok), (Level::Required, false));
-    assert!(
-        claude.detail.ends_with("`claude --permission-mode plan --version` exits 1: unknown mode plan"),
-        "{claude:?}"
-    );
+    let fix = "update the claude CLI where the agents run, or octoflow if claude is already current";
+    let detail = "claude's help cannot be read: `claude --help` exits 1: error: unknown option '--help'";
+    assert_eq!(checks["claude CLI"], check_of("claude CLI", Level::Required, false, detail, fix));
+    let codex = &checks["codex CLI"];
+    assert_eq!((codex.level, codex.ok), (Level::Optional, false));
+    assert!(codex.detail.contains("codex resume --help"), "{codex:?}");
     let (out, status) = reported(&checks, &order);
     assert_eq!(status, EXIT_ERROR);
-    assert!(out.contains(&format!("warn    codex CLI: {detail}\n        fix: {fix}\n")), "{out}");
+    assert!(out.contains(&format!("missing claude CLI: {detail}\n        fix: {fix}\n")), "{out}");
 }
 
 #[test]
-fn a_harness_cli_that_takes_an_unknown_flag_beside_version_is_not_started_with_its_flag_sets() {
+fn each_recorded_help_lists_every_flag_of_its_harness_and_no_renamed_one() {
+    for h in &HARNESSES {
+        for (command, flag) in helped_flags(h) {
+            let help = recorded_help(&command);
+            assert!(help_lists(help, &flag), "`{command}` lists {flag}");
+            // A longer name a rename might give it, and a shorter one a listed name merely begins with.
+            for renamed in [format!("{flag}-renamed"), flag[..flag.len() - 1].to_string()] {
+                assert!(!help_lists(help, &renamed), "`{command}` lists no {renamed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_help_lists_a_flag_only_where_a_line_starts_with_it_among_the_option_names() {
+    let help =
+        "Options:\n  -r, --resume [value]   Resume\n  --session, -s string   Session\n  --mode    Set the mode\n  \
+                --log=<level>  Log\n  --continue   like --resume-all, or --fork\n";
+    for flag in ["--resume", "-r", "--session", "-s", "--mode", "--log"] {
+        assert!(help_lists(help, flag), "{flag}");
+    }
+    for flag in ["--fork", "--resume-all", "--continue-", "Options:", "string", "--sess"] {
+        assert!(!help_lists(help, flag), "{flag}");
+    }
+    // A wrapped description line that starts with a flag, deeper than any option line, does not list it.
+    let wrapped = "  -c, --continue   Continue the last session; with\n                   --fork, a copy of it\n";
+    assert!(!help_lists(wrapped, "--fork"));
+    assert!(help_lists("      --long-only\n", "--long-only"));
+}
+
+#[test]
+fn a_resumed_flag_set_whose_subcommand_help_is_the_top_level_one_fails_naming_the_subcommand() {
+    // clap reads an unknown word as the prompt: `codex <gone> --help` prints the top-level help, which lists the
+    // flags too.
     let tools = FakeTools::new();
-    tools.answer(&format!("claude {UNKNOWN_FLAG} --version"), completed("2.1.347 (Claude Code)\n"));
+    tools.answer("codex resume --help", completed(recorded_help("codex --help")));
     let checks = setup(&tools, None, None);
-    assert_eq!(checks["claude CLI"], check_of("claude CLI", Level::Required, true, "/usr/bin/claude", ""));
-    let started: Vec<Vec<String>> =
-        tools.tools().calls.iter().filter(|(_, argv)| argv[0] == "claude").map(|(_, argv)| argv.clone()).collect();
-    assert_eq!(started, [vec!["claude".to_string(), UNKNOWN_FLAG.into(), "--version".into()]]);
-    // A harness that refuses the unknown flag is still asked for each flag set.
-    assert!(tools.ran(None, "codex --sandbox read-only --version"));
+    let fix = "update the codex CLI where the agents run, or octoflow if codex is already current";
+    let detail = "`codex resume --help` prints no help of codex resume, which a run resumes with; needed only for a \
+                  role that runs in codex";
+    assert_eq!(checks["codex CLI"], check_of("codex CLI", Level::Optional, false, detail, fix));
+    assert!(help_is_of(recorded_help("codex resume --help"), &["codex", "resume"]));
+    assert!(help_is_of("codex resume [OPTIONS]\n", &["codex", "resume"]));
+}
+
+#[test]
+fn a_help_printed_in_colour_lists_its_flags() {
+    // codex 0.160.1 under CLICOLOR_FORCE=1, piped: `ESC[1m-s ESC[0m, ESC[1m--sandbox ESC[0m <SANDBOX_MODE>`.
+    let coloured = |help: &str| -> String {
+        help.lines()
+            .map(|line| {
+                line.split(' ')
+                    .map(|word| match word.starts_with('-') {
+                        true => format!("\u{1b}[1m{word}\u{1b}[0m"),
+                        false => word.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let tools = FakeTools::new();
+    for command in ["claude --help", "codex --help", "codex resume --help"] {
+        tools.answer(command, completed(&coloured(recorded_help(command))));
+    }
+    let checks = setup(&tools, None, None);
+    assert!(checks["claude CLI"].ok && checks["codex CLI"].ok, "{checks:?}");
+    assert_eq!(without_colour("\u{1b}[1m-s\u{1b}[0m, \u{1b}[38;5;2m--sandbox\u{1b}[0m x\u{1b}["), "-s, --sandbox x");
 }
 
 #[test]
@@ -1093,8 +1234,8 @@ fn on_a_machine() {
         assert!(remote.contains(&words(argv)), "{argv}");
     }
     assert!(remote.contains(&lookup("codex")));
-    // The harnesses are started with a run's flags where the agents run, too.
-    assert!(remote.contains(&words("codex --sandbox read-only --version")));
+    // The harnesses' helps are read where the agents run, too.
+    assert!(remote.contains(&words("codex resume --help")));
 }
 
 #[test]

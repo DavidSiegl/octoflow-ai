@@ -1,10 +1,10 @@
 //! The secret scan before each push and each local quality round (Host::scan_secrets): gitleaks over what the push
 //! would publish, or over the change alone, with the rules taken from the run's base, and the `gitleaks:allow` comments
-//! the change adds.
+//! the change adds; and the same rules over a text the run is about to post on GitHub (Host::scan_text).
 
 use std::fmt;
 
-use super::{checked, git_timed, Host, DEFAULT_TIMEOUT, IN_DIR};
+use super::{checked, git_timed, Completed, Host, DEFAULT_TIMEOUT, IN_DIR};
 use crate::constants::{GITLEAKS_ALLOW, GITLEAKS_EXTEND_DEPTH, GITLEAKS_TIMEOUT, REMOTE};
 use crate::error::{shortened, OrchestratorError};
 use crate::quality::Leak;
@@ -64,10 +64,9 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
     scanned: Scanned,
     report_path: &str,
 ) -> Result<Vec<Leak>, OrchestratorError> {
-    let directory = report_path.rsplit_once('/').map_or(report_path, |(d, _)| d);
-    let [rules, ignore, source] = ["-rules", "ignore", "-source"].map(|name| format!("{directory}/gitleaks{name}"));
-    let config = write_base_rules(host, cwd, base, &rules)?;
-    host.write(&ignore, &base_rules_file(host, cwd, base, ".gitleaksignore")?.unwrap_or_default(), false)?;
+    let pushed = |e: OrchestratorError| OrchestratorError(format!("nothing was pushed: {e}"));
+    let BaseRules { directory: rules, config, ignore } = write_base_rules(host, cwd, base, report_path, pushed)?;
+    let source = format!("{}/gitleaks-source", report_dir(report_path));
     // gitleaks also reads <source>/.gitleaksignore, which in the working tree the change could write: it scans from an
     // empty directory, the repository named by GIT_DIR. And a report an earlier scan left would be read as this one's.
     let clear = ["sh", "-c", "rm -rf -- \"$1\" \"$2\" && mkdir -p -- \"$1\"", "_", &source, report_path];
@@ -102,6 +101,43 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
     argv.extend(["--report-format", "json", "--report-path", report_path, "--config", &config]);
     argv.extend(["--gitleaks-ignore-path", &ignore, &source]);
     let proc = host.run(&argv, None, GITLEAKS_TIMEOUT)?;
+    let mut leaks = reported(host, &proc, report_path, &failed)?;
+    leaks.extend(allow_comments(host, &git_env, &source, &log_opts)?);
+    Ok(leaks)
+}
+
+/// Host::scan_text, which says what it does.
+pub(super) fn scan_text<H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    text: &str,
+    base: &str,
+    report_path: &str,
+) -> Result<Vec<Leak>, OrchestratorError> {
+    let BaseRules { directory, config, ignore } = write_base_rules(host, cwd, base, report_path, |e| e)?;
+    // A report an earlier scan left would be read as this one's.
+    host.check(&["rm", "-f", "--", report_path], None, DEFAULT_TIMEOUT)?;
+    let on = host.ssh_target().map(|t| format!(" on {t}")).unwrap_or_default();
+    let failed = format!("gitleaks could not scan the text{on}");
+    let mut argv = vec!["sh", "-c", IN_DIR, "_", &directory];
+    // --ignore-gitleaks-allow: a `gitleaks:allow` in the text would hide the secret on its line, silently.
+    argv.extend(["gitleaks", "stdin", "--ignore-gitleaks-allow", "--redact", "--no-banner", "--no-color"]);
+    argv.extend(["--exit-code", "1", "--report-format", "json", "--report-path", report_path, "--config", &config]);
+    argv.extend(["--gitleaks-ignore-path", &ignore]);
+    let proc = host.run(&argv, Some(text), GITLEAKS_TIMEOUT)?;
+    reported(host, &proc, report_path, &failed)
+}
+
+/// The findings of the gitleaks run that exited as proc says and wrote its JSON report to report_path, run with
+/// `--exit-code 1`. Errors, each opening with failed, which says what could not be scanned: gitleaks exited other than
+/// 0 or 1, wrote no report or one that is not a list of findings, or exited 1 with an empty one, as it does when it
+/// cannot load its config.
+fn reported<H: Host + ?Sized>(
+    host: &H,
+    proc: &Completed,
+    report_path: &str,
+    failed: &str,
+) -> Result<Vec<Leak>, OrchestratorError> {
     let last = proc.stderr.trim().rsplit('\n').next().unwrap_or_default();
     let said = shortened(if last.is_empty() { "nothing" } else { last }, 160);
     if proc.status != 0 && proc.status != 1 {
@@ -114,11 +150,7 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
             .map_err(|e| OrchestratorError(format!("{failed}: its report {report_path} cannot be read: {e}")))?,
     };
     match leaks {
-        Some(leaks) if proc.status == 0 || !leaks.is_empty() => {
-            let mut leaks = leaks;
-            leaks.extend(allow_comments(host, &git_env, &source, &log_opts)?);
-            Ok(leaks)
-        }
+        Some(leaks) if proc.status == 0 || !leaks.is_empty() => Ok(leaks),
         _ => Err(OrchestratorError(format!(
             "{failed}: it exited with status {} and wrote {}: {said}",
             proc.status,
@@ -213,16 +245,54 @@ fn scan_git_env(git_dir: &str, empty_tree: &str) -> Vec<String> {
     env
 }
 
-/// Make the directory rules hold base's gitleaks rules, for a gitleaks run with rules as its working directory, and
-/// return the path to give it as --config, in rules: base's .gitleaks.toml, or gitleaks' defaults where base has none.
-/// Each file it extends with `[extend] path`, and each one that file extends in turn, as far as GITLEAKS_EXTEND_DEPTH
-/// says gitleaks reads, is written from base at that path under rules: gitleaks reads such a path from its working
-/// directory, and base's authors write it from the repository's top level, so every file gitleaks reads is base's.
-/// Whatever rules held before is removed.
+/// The gitleaks rules a secret scan reads, written from base beside report_path (write_base_rules).
+struct BaseRules {
+    /// The directory holding base's .gitleaks.toml and the files it extends, at their paths from the repository's
+    /// top level: the working directory to run gitleaks in, which reads an `[extend] path` from there.
+    directory: String,
+    /// The path to give gitleaks as --config, in directory.
+    config: String,
+    /// The path to give gitleaks as --gitleaks-ignore-path: base's .gitleaksignore, empty where base has none.
+    ignore: String,
+}
+
+/// The directory of report_path, a path in the run's directory.
+fn report_dir(report_path: &str) -> &str {
+    report_path.rsplit_once('/').map_or(report_path, |(d, _)| d)
+}
+
+/// Write base's gitleaks rules beside report_path, in the directory gitleaks-rules and the file gitleaksignore,
+/// replacing whatever they held: base's .gitleaks.toml, or gitleaks' defaults where base has none, and its
+/// .gitleaksignore. Each file it extends with `[extend] path`, and each one that file extends in turn, as far as
+/// GITLEAKS_EXTEND_DEPTH says gitleaks reads, is written from base at that path in the directory: gitleaks reads such a
+/// path from its working directory, and base's authors write it from the repository's top level, so every file
+/// gitleaks reads is base's.
 ///
-/// Errors, failing closed and naming the file: a file in the chain is refused by extended_file or base_rules_file, or
-/// extends what is no file in base or a file already in the chain; and git cannot read base.
+/// Errors, failing closed, each passed through refused, which may say what the failure leaves undone: a file in the
+/// chain is refused by extended_file or base_rules_file, or extends what is no file in base or a file already in the
+/// chain, or base's .gitleaksignore is refused by base_rules_file, each naming the file; git cannot read base; the
+/// files cannot be written.
 fn write_base_rules<H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    base: &str,
+    report_path: &str,
+    refused: impl Fn(OrchestratorError) -> OrchestratorError,
+) -> Result<BaseRules, OrchestratorError> {
+    let directory = report_dir(report_path);
+    let (rules, ignore) = (format!("{directory}/gitleaks-rules"), format!("{directory}/gitleaksignore"));
+    let written = write_rules_chain(host, cwd, base, &rules).and_then(|config| {
+        let ignored = base_rules_file(host, cwd, base, ".gitleaksignore")?;
+        host.write(&ignore, &ignored.unwrap_or_default(), false)?;
+        Ok(config)
+    });
+    let config = written.map_err(refused)?;
+    Ok(BaseRules { directory: rules, config, ignore })
+}
+
+/// write_base_rules' chain of rules files, written into the directory rules; returns the path of the first, for
+/// --config. Errors: as write_base_rules', the .gitleaksignore's aside, none passed through refused.
+fn write_rules_chain<H: Host + ?Sized>(
     host: &H,
     cwd: &str,
     base: &str,
@@ -313,7 +383,7 @@ pub(super) fn blob_at<H: Host + ?Sized>(
 /// read them; why names the file and says what is wrong with it, and follows "its".
 fn base_rules_refused(base: &str, why: &str) -> OrchestratorError {
     let short: String = base.chars().take(12).collect();
-    OrchestratorError(format!("nothing was pushed: the secret scan takes its rules from base {short}, but its {why}"))
+    OrchestratorError(format!("the secret scan takes its rules from base {short}, but its {why}"))
 }
 
 /// The path of the file that config, a gitleaks config's text, extends with `[extend] path`, as config spells it, from

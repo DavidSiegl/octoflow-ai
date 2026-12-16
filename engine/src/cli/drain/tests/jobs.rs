@@ -121,8 +121,11 @@ fn a_ctrl_c_interrupts_every_run_and_drain_waits_for_each_to_save() {
         assert_eq!(d.cli.saved(&run_id).get("error").map(Value::text).as_deref(), Some("interrupted"));
     }
     assert_eq!(d.header("c"), (some(SPEC_READY), None, None));
-    // Two runs to resume, which the next drain does: the note names neither.
-    assert!(r.err.ends_with("interrupted; the role agents keep running in herdr\n"), "{}", r.err);
+    // Two runs to resume, which the next drain does: after each child's note, drain's names neither.
+    let notes = notes(&r.err);
+    assert_eq!(notes.len(), 3, "{}", r.err);
+    assert!(notes[0].starts_with("[a] interrupted; ") && notes[1].starts_with("[b] interrupted; "), "{notes:?}");
+    assert_eq!(notes[2], format!("interrupted; {HERDR_KEEPS}"));
 }
 
 #[test]
@@ -138,9 +141,10 @@ fn a_ctrl_c_that_interrupts_one_run_above_one_job_names_it() {
     assert_eq!(d.header("a"), (some(SPEC_IN_REVIEW), Some(d.run_id(0)), some(PR_A)));
     let run_id = d.run_id(1);
     assert_eq!(d.header("b"), (some(SPEC_READY), Some(run_id.clone()), None));
-    // The one run to resume is named, with its command, as at one job.
+    // The one run to resume is named, with its command, by its child's note alone.
     let key = run_id.rsplit('-').next().unwrap();
-    assert!(r.err.ends_with(&format!("resume with: octoflow resume {key} --cwd /proj\n")), "{}", r.err);
+    let note = format!("[b] interrupted; {HERDR_KEEPS}; resume with: octoflow resume {key} --cwd /proj");
+    assert_eq!(notes(&r.err), [note]);
 }
 
 #[test]

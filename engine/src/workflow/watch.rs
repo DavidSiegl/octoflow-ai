@@ -416,15 +416,52 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
+    /// Ok when gitleaks, with the rules of the run's base at base (Host::scan_text), finds no secret in body, the
+    /// reply to review thread i (counted from 1) of fix round k, whose answers are in report_path, before it is posted
+    /// to the pull request at url. Its report is written to the round's leaks file. Errors: the scan cannot run; or it
+    /// finds a secret, which fails the run naming each finding's line, rule and fingerprint and telling the human to
+    /// take it out of thread i's answer in report_path and resume.
+    fn refuse_secret_in_reply(
+        &self,
+        body: &str,
+        base: &str,
+        url: &str,
+        k: usize,
+        i: usize,
+        report_path: &str,
+    ) -> Outcome<()> {
+        let leaks_path = self.state.leaks_path(&format!("watch-fix-{k}-reply"));
+        let not_posted = format!("the reply to review thread {i} of fix round {k} was not posted to {url}");
+        let leaks = self.host.scan_text(&self.state.cwd, body, base, &leaks_path);
+        let leaks = leaks.map_err(|e| OrchestratorError(format!("{not_posted}: {e}")))?;
+        if leaks.is_empty() {
+            return Ok(());
+        }
+        let found: String = leaks
+            .iter()
+            .map(|leak| {
+                format!("\n- line {} of the reply: {} (fingerprint `{}`)", leak.line, leak.rule, leak.fingerprint)
+            })
+            .collect();
+        Err(Stopped::Failed(OrchestratorError(format!(
+            "{not_posted}: gitleaks found what it takes for a secret in it (report: {leaks_path}):{found}\n\
+             The reply is thread {i}'s answer in {report_path}. Take the secret out of it there and resume the run: \
+             it stays in phase {WATCH} and posts the replies not posted yet."
+        ))))
+    }
+
     /// Post the replies of review round k, the last of RunState::watch_fixes, which pushed already, to the pull request
     /// at url: each thread's answer from its report (review_turn), worded by reply_body, posted to each thread with no
     /// reply recorded in WatchFix::replies yet, which records each as gh posts it, and a question among them in
-    /// WatchFix::questions. Then the round ends (end_fix_round): FixEnd::Pushed with the commit it pushed, or
+    /// WatchFix::questions. Each reply is scanned for secrets first with the run's base's rules (Host::scan_text), as a
+    /// fix round's commit is before its push (push_fix): a reply gitleaks finds one in is not posted, and the run fails
+    /// with the round under way, the replies before it posted, for the human to take the secret out of the report and
+    /// resume. Then the round ends (end_fix_round): FixEnd::Pushed with the commit it pushed, or
     /// FixEnd::Answered when it pushed nothing. A reply gh fails to post is logged, the others still tried, and leaves
     /// the round under way, for the next look to post the rest; a look that fails to post one counts toward
     /// MAX_REPLY_TRIES (WatchFix::reply_failures), at which the round ends with them unposted, so a post GitHub always
     /// refuses does not hold the watch. Errors: gh cannot be used (GhError::Unusable); the
-    /// round's report is gone; saving fails.
+    /// round's report is gone; the run has no base; a reply cannot be scanned, or holds a secret; saving fails.
     fn post_replies(&mut self, url: &str) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
         let fix = self.state.watch_fixes[k - 1].clone();
@@ -437,6 +474,8 @@ impl<'a> Workflow<'a> {
                 "fix round {k} pushed, but its report {report_path}, which holds the replies to post, is gone"
             ))));
         };
+        let base = self.state.base.clone();
+        let base = base.ok_or_else(|| OrchestratorError("a fix round's replies before the run has a base".into()))?;
         // Its retry is over by now (review_turn), so a thread still without an answer gets the fallback.
         let answered = answers(&report, ids.len()).into_iter().map(|a| a.unwrap_or_else(Answer::fallback));
         let mut unposted = vec![];
@@ -445,6 +484,7 @@ impl<'a> Workflow<'a> {
                 continue;
             }
             let body = reply_body(&answer, &self.state.run_id, k);
+            self.refuse_secret_in_reply(&body, &base, url, k, i, &report_path)?;
             match self.host.reply_to_thread(&self.state.cwd, url, id, &body) {
                 Ok(reply) => {
                     let fix = &mut self.state.watch_fixes[k - 1];

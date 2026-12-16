@@ -76,11 +76,10 @@ later runs.
 - The orchestrator itself is a single [binary](#install), with nothing else to install. Building it from a checkout
   needs Rust, at the version `rust-toolchain.toml` pins. [Running the gate by hand](docs/quality-gate.md#the-gate) needs
   [uv](https://github.com/astral-sh/uv).
-- The CLI of each harness a run uses, on `PATH` where the agents run: `claude` by default. For a harness whose CLI
-  refuses an unknown flag beside `--version` (codex), `doctor` starts it with the flags of each permission mode
-  octoflow maps for it ([Harnesses](#harnesses)), fresh and resumed, plus `--version`, and reports a set it refuses,
-  as after an upstream rename of a flag. The other harnesses print their version whatever else they are given, so a
-  renamed flag of theirs still shows only at a run's first turn.
+- The CLI of each harness a run uses, on `PATH` where the agents run: `claude` by default. `doctor` reads each
+  harness's `--help` (and codex's `resume --help`) and reports a flag of a permission mode octoflow maps for it
+  ([Harnesses](#harnesses)), or of resuming a session, that the help does not list, as after an upstream rename of
+  the flag.
 - Each harness able to start in the project directory without asking first. Claude Code asks once per folder
   whether to trust it: open `claude` there once, or answer in the pane when the run says the role "needs your answer
   before it starts". A `--worktree` run starts its agents in `.octoflow-ai/worktrees/<key>`, which a harness may ask
@@ -97,9 +96,11 @@ later runs.
   logged in. `--worktree` needs a branch checked out and an `origin` even with `--no-pr`. `--issue` needs `gh`
   logged in even with `--no-pr`.
 - For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.19+ and git 2.36+. Every
-  push is first scanned for secrets with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a
-  finding. A change git treats as binary ("Binary files ... differ") is not scanned, so a secret in it, such as a
-  `.p12` keystore, is pushed unreported. git treats a file as binary when either side has a NUL in its first 8000
+  push, and every reply `--answer-reviews` posts, is first scanned for secrets with the base's `.gitleaks.toml` and
+  `.gitleaksignore`, and refused on a finding. A reply's finding has the fingerprint `:<rule>:<line>`, which names no
+  reply: listed in `.gitleaksignore`, it lets that rule through on that line of every reply. A change git treats as
+  binary ("Binary files ... differ") is not scanned, so a secret in it, such as a `.p12` keystore, is pushed
+  unreported. git treats a file as binary when either side has a NUL in its first 8000
   bytes or is larger than `core.bigFileThreshold` (512 MiB unless set), or when your git configuration,
   `.git/info/attributes` or `core.attributesFile` marks it binary, e.g. with `-diff` (the repository's own
   `.gitattributes` does not count). A text file that replaces a binary one is not scanned either.
@@ -212,13 +213,13 @@ refuses to open it the first time if a browser downloaded it.
   `--machine`). "+" opens a folder, or switches to its tab if already open; × closes a tab and leaves its runs
   running. Background tabs stay live and show how many of their runs need you. The app reopens the tabs that were
   open when it last closed, skipping folders it can no longer read.
-- **Setup.** "Check setup…", next to New run…, shows what the app's runs need for the project and how to fix each
-  problem: each harness's command on `PATH` and answering the protocol, a codex login (in its `auth.json` or the OS
-  keyring, or an API key in `CODEX_API_KEY` or `OPENAI_API_KEY`), git, gh, gitleaks and the quality gate. claude
-  and codex run through an ACP adapter, which the dialog offers to install (several hundred MB each, in octoflow's
-  data directory); the install continues if you close the dialog. The dialog opens by itself at startup until you
-  have closed it once with everything present for the shown tab. "Set up the quality gate" does what
-  `doctor --setup-gate` does, without a pin.
+- **Setup.** "Check setup…", under Project setup in Settings…, shows what the app's runs need for the project and how to
+  fix each problem: each harness's command on `PATH` and answering the protocol, a codex login (in its `auth.json` or
+  the OS keyring, or an API key in `CODEX_API_KEY` or `OPENAI_API_KEY`), git, gh, gitleaks and the quality gate. claude
+  and codex run through an ACP adapter, which the dialog offers to install (several hundred MB each, in octoflow's data
+  directory); the install continues if you close the dialog. The dialog opens by itself at startup until you have closed
+  it once with everything present for the shown tab. "Set up the quality gate" does what `doctor --setup-gate` does,
+  without a pin.
 - **Settings.** "Settings…" in the top bar picks what closing the window does with runs still running: ask each time
   (the default), keep them running, or stop them. When asked, "Keep running" leaves them running without the app;
   "Stop all" stops each as Ctrl-C would, for Resume to continue later, and offers "Close anyway" if the server stops
@@ -287,6 +288,23 @@ OCTOFLOW_COMPLETE=fish octoflow | source                           # ~/.config/f
 
 The script is generated at each shell start, so it always matches the binary. The AppImage is not supported: each
 Tab would mount it, or without FUSE extract its 340 MB again.
+
+### Notify command
+
+A run tells you that a role needs you, that it ended, or that it hit a conflict through herdr, or for a run over
+ACP the desktop's own notification. To be reached away from both, on a phone say, set `OCTOFLOW_NOTIFY_COMMAND` in
+the orchestrator's environment to a line of sh. Each notification also runs it, on the machine the orchestrator runs
+on, as `sh -c "$OCTOFLOW_NOTIFY_COMMAND" octoflow-notify <title> <body>`: the title is `$1` and the body `$2`, passed
+as arguments and never spliced into the line, so quote them as you would any shell argument. For ntfy:
+
+```bash
+export OCTOFLOW_NOTIFY_COMMAND='curl -s -d "$1: $2" https://ntfy.sh/<topic>'
+```
+
+The command's standard input is empty and its output is discarded. The run does not wait for it, so a slow one
+stalls nothing. A command that fails, or exits non-zero, is logged once per run, and later notifications still run
+it. `drain`'s runs inherit the variable with the rest of its environment, so their notifications run it too. Unset
+or empty, nothing runs.
 
 ## Usage
 
@@ -380,7 +398,7 @@ only when given `--cwd`.
 | `--no-pr` | `run` only: leave the change uncommitted and the workspace open instead of opening a pull request. Works outside git. |
 | `--watch-pr` | `run`, `drain` and `resume`: after opening the pull request, check it every minute until it is merged and its merge commit's checks pass, then end the run done. The Builder fixes a failing check or a conflict with the base in its own worktree and pushes on top. The run fails past `--max-watch-fixes`, if the pull request is closed unmerged, or if the merge commit's checks fail. `resume` picks the watch up from the pull request's current state. A workflow with `watch_pr = true` ([Your own workflows](#your-own-workflows)) watches without the flag. Not with `--no-pr`; see [Watching the pull request](docs/design.md#watching-the-pull-request). |
 | `--max-watch-fixes N` | For a run that watches its pull request: fix rounds, review rounds among them, before a failing check, a conflict or a review thread to answer fails the run (default 3); `0` fails it at the first. |
-| `--answer-reviews` | `run`, `drain` and `resume`: for a run that watches its pull request, also answer its unresolved review threads where someone with write access to the repository commented since the run last replied. In a review round, the Builder fixes, declines or asks in each thread, and sees only the comments of people with write access; the run pushes what changed, then replies in each thread, naming the run and the round, and never resolves one. A writer's later comment in a thread makes it count again. A round that asks in a thread notifies you (`Builder asks in 2 review threads of <pull request URL>`), and `list`, `show` and the app say "waiting on your answer in 2 review threads" until you answer or resolve them. Review rounds come after a conflict and a failing check, and count toward `--max-watch-fixes`. A workflow with `answer_reviews = true` answers without the flag. See [Watching the pull request](docs/design.md#watching-the-pull-request). |
+| `--answer-reviews` | `run`, `drain` and `resume`: for a run that watches its pull request, also answer its unresolved review threads where someone with write access to the repository commented since the run last replied. In a review round, the Builder fixes, declines or asks in each thread, and sees only the comments of people with write access; the run pushes what changed, then replies in each thread, naming the run and the round, and never resolves one. A reply gitleaks finds a secret in is not posted: the run stops for you to take it out of that thread's answer in the round's report (`watch-fix-<n>.md` in the run's directory) and resume. A writer's later comment in a thread makes it count again. A round that asks in a thread notifies you (`Builder asks in 2 review threads of <pull request URL>`), and `list`, `show` and the app say "waiting on your answer in 2 review threads" until you answer or resolve them. Review rounds come after a conflict and a failing check, and count toward `--max-watch-fixes`. A workflow with `answer_reviews = true` answers without the flag. See [Watching the pull request](docs/design.md#watching-the-pull-request). |
 | `--no-answer-reviews` | `run` and `drain`: don't answer review threads even if the workflow's `answer_reviews` says to. `resume`: stop answering them; a review round not yet pushed is given up, one pushed still posts its replies. |
 | `--review-bot LOGIN` | `run`, `drain` and `resume`: for a run that answers reviews, also answer threads the bot `LOGIN` opened that the run has not yet replied in, as if a writer had, though a bot has no write access. Bots count only when named. Only the bot's comment that opens the thread counts: its replies, to anyone, itself and the run included, do not, since whoever it answers may have asked for it. Even so, name only bots that comment of their own accord, such as a code reviewer, never one that people without write access can make comment, such as `github-actions` running a fork's `pull_request_target` workflow, or a reviewer bot that takes commands from anyone who mentions it (CodeRabbit's chat commands, unless its settings limit them to members): what such a bot opens a thread with reaches the Builder as a writer's comment would. One gap is known: if someone deletes the comment a named bot replied to, the bot's reply may pass for the thread's opener, depending on what GitHub keeps of the reply, which is unverified ([TODO.md](TODO.md)). `LOGIN` is the app's slug, as GitHub's GraphQL API gives a bot's login: `copilot-pull-request-reviewer` for Copilot's code review, `coderabbitai` for CodeRabbit. A trailing `[bot]`, as GitHub's pages and REST API show it (`coderabbitai[bot]`), may be given or left off. Only a bot account matches, never a user who took the same login. Repeatable; given, it replaces the workflow's `review_bots`, and for `resume` the list the run saved. |
 | `--no-watch-pr` | `run` and `drain`: don't watch the pull request even if the workflow's `watch_pr` says to. `resume`: stop watching; a run in its watch ends done. |

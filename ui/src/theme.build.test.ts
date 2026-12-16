@@ -24,4 +24,15 @@ describe("the built stylesheet", () => {
       expect(rule("dark")).toMatch(/--lightningcss-light: ;--lightningcss-dark:initial;/);
     }
   });
+
+  // jsdom applies no stylesheet, so outputSize.test.tsx sees only the attribute and the `.output` class; this is what
+  // sizes them: each step about 15% above the one before, from the window's own size, in em of what holds the view.
+  it("sizes the output views by the root's data-output-size", async () => {
+    const css = await builtCss();
+    const scale = (size: string) => Number(css.match(new RegExp(`:root\\[data-output-size="?${size}"?\\]\\{--output-scale:([\\d.]+)\\}`))?.[1]);
+    const factors = ["small", "normal", "large", "largest"].map(scale);
+    expect(factors[0]).toBe(1);
+    factors.slice(1).forEach((factor, i) => expect(factor / (factors[i] as number)).toBeCloseTo(1.15, 1));
+    expect(css).toMatch(/\.output\{font-size:calc\(var\(--output-scale,\s*1\)\s*\*\s*1em\)\}/);
+  });
 });

@@ -1073,6 +1073,97 @@ fn a_run_file_that_is_not_utf8_is_read_as_its_bytes() {
     assert_eq!(read, RunFileText::Text(cut));
 }
 
+/// Files whose last lines pass TAIL_MAX_BYTES, as (text, lines, what a read of its last lines gives): lines of 1000
+/// bytes, the cut inside one; lines of 1024 bytes, the cut at a line's start, so no whole line is lost; lines of 999
+/// bytes of "é", the cut inside a character; then a last line longer than the cap alone, of which its last
+/// TAIL_MAX_BYTES bytes are left: not ended by a line end, ended by one, and of "é", ended by one, so those bytes start
+/// inside a character.
+pub(super) fn byte_capped_tails() -> Vec<(String, u32, Vec<u8>)> {
+    let lines = |line: &str, n: usize| line.repeat(n).into_bytes();
+    let last_bytes = |text: &str| text.as_bytes()[text.len() - TAIL_MAX_BYTES..].to_vec();
+    let x999 = format!("{}\n", "x".repeat(999));
+    let x1023 = format!("{}\n", "x".repeat(1023));
+    let e999 = format!("{}\n", "é".repeat(499));
+    let unended = format!("short\n{}", "x".repeat(TAIL_MAX_BYTES + 10));
+    let ended = format!("short\n{}\n", "x".repeat(TAIL_MAX_BYTES + 10));
+    let e_ended = format!("short\n{}\n", "é".repeat(TAIL_MAX_BYTES / 2 + 5));
+    vec![
+        (x999.repeat(2000), 2000, lines(&x999, 1048)),
+        (x1023.repeat(2000), 2000, lines(&x1023, 1024)),
+        (e999.repeat(2000), 1500, lines(&e999, 1049)),
+        (unended.clone(), 2, last_bytes(&unended)),
+        (ended.clone(), 2, last_bytes(&ended)),
+        (e_ended.clone(), 1, last_bytes(&e_ended)),
+    ]
+}
+
+#[test]
+fn a_run_file_s_last_lines_are_cut_to_tail_max_bytes() {
+    let d = TempDir::new();
+    let run_dir = d.join(&format!("{RUNS_DIR}/r"));
+    let bin = TempDir::new();
+    let host = host_with_tools(&bin.path());
+    for (i, (text, lines, tail)) in byte_capped_tails().into_iter().enumerate() {
+        put(&format!("{run_dir}/build.acp.log"), &text);
+        let read = host.read_inside(&run_dir, "build.acp.log", Some(lines)).unwrap();
+        assert_eq!(read, RunFileText::Text(tail), "case {i}");
+    }
+    // An empty file has no whole line either, and its window only the "\n" put before its lines: nothing is left.
+    put(&format!("{run_dir}/build.acp.log"), "");
+    assert_eq!(host.read_inside(&run_dir, "build.acp.log", Some(5)).unwrap(), RunFileText::Text(vec![]));
+}
+
+#[test]
+fn a_run_file_whose_tail_fails_while_it_is_there_is_an_error() {
+    let d = TempDir::new();
+    let run_dir = d.join(&format!("{RUNS_DIR}/r"));
+    put(&format!("{run_dir}/run.log"), "one\n");
+    // tail fails on run.log, which stays; the tails after it in the pipeline, given no path, succeed.
+    let resolved = std::fs::canonicalize(format!("{run_dir}/run.log")).unwrap();
+    let bin = TempDir::new();
+    tool(
+        &bin.path(),
+        "tail",
+        &format!(
+            "#!/bin/sh\nfor a; do [ \"$a\" = '{}' ] && {{ echo unreadable >&2; exit 1; }}; done\n\
+             for s in /usr/bin/tail /bin/tail; do [ -x \"$s\" ] && exec \"$s\" \"$@\"; done\nexit 127\n",
+            resolved.to_str().unwrap()
+        ),
+    );
+    let read = host_with_tools(&bin.path()).read_inside(&run_dir, "run.log", Some(10));
+    assert!(read.as_ref().is_err_and(|e| e.0.contains("unreadable")), "{read:?}");
+}
+
+#[test]
+fn a_run_file_read_stopped_by_sigterm_leaves_no_window_behind() {
+    let d = TempDir::new();
+    let run_dir = d.join(&format!("{RUNS_DIR}/r"));
+    put(&format!("{run_dir}/run.log"), "one\ntwo\n");
+    // The tail of the file's last lines lists the temporary directory, the window in it by then, into bin/seen, and
+    // stops the read's process group with SIGTERM, as a kill from outside the engine may; the other tails, given +2,
+    // run the system's. Not the SIGINT of an Interrupt, which the traps take the same way, since a shell started with
+    // SIGINT ignored, as under Jenkins, cannot trap it.
+    let (bin, tmp) = (TempDir::new(), TempDir::new());
+    let seen = bin.join("seen");
+    tool(
+        &bin.path(),
+        "tail",
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = -n ] && case \"$2\" in +*) ;; *) ls -A -- \"$TMPDIR\" > '{seen}'; kill -TERM 0; \
+             sleep 5;; esac\nfor s in /usr/bin/tail /bin/tail; do [ -x \"$s\" ] && exec \"$s\" \"$@\"; done\nexit 127\n"
+        ),
+    );
+    let host = ProcessHost::in_environment(
+        environment(Some(&bin.path()), &[("TMPDIR", &tmp.path())]).into_iter(),
+        &Interrupt::new(),
+    );
+    let stopped = host.read_inside(&run_dir, "run.log", Some(1));
+    assert!(stopped.is_err(), "{stopped:?}");
+    assert_ne!(read(&seen).trim(), "", "the window was made before the stop");
+    let left: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 #[test]
 fn a_file_removed_between_its_test_and_its_read_is_missing() {
     let d = TempDir::new();

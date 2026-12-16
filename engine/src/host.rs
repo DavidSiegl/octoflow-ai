@@ -75,12 +75,42 @@ exec git -C "$c" "$@""#;
 /// says it.
 pub const ORIGIN_SILENT: &str = "origin did not answer within";
 
+/// The most bytes a line-bounded read (print_unless_gone with lines) prints, so that a log of long lines crosses SSH
+/// as no more than this: of its last lines, the whole ones among the file's last this many bytes; or, when the last
+/// line alone is longer, that line's last this many bytes.
+pub(crate) const TAIL_MAX_BYTES: usize = 1 << 20;
+
 /// sh printing the file at path, a shell parameter such as `$1`: whole for lines None, else only its last lines
-/// lines, as `tail -n` counts them. A print that fails on a file no longer there, removed since the script tested it, exits
-/// MISSING_FILE_STATUS, as a file never there does; one that fails on a file still there exits 1.
+/// lines, as `tail -n` counts them, cut to TAIL_MAX_BYTES as that says, so the text starts at a line unless the last
+/// line alone passes the cap, when it may start inside a character. A print that fails on a file no longer there,
+/// removed since the script tested it, exits MISSING_FILE_STATUS, as a file never there does; one that fails on a file
+/// still there exits 1. It uses the shell variables `w` and `failed`, file descriptor 3 and the EXIT, HUP, INT and
+/// TERM traps.
 fn print_unless_gone(path: &str, lines: Option<u32>) -> String {
-    let print = lines.map_or_else(|| "cat".to_string(), |n| format!("tail -n {n}"));
-    format!("{print} -- \"{path}\" || {{ [ -f \"{path}\" ] && exit 1; exit {MISSING_FILE_STATUS}; }}")
+    let unless_gone = format!("{{ [ -f \"{path}\" ] && exit 1; exit {MISSING_FILE_STATUS}; }}");
+    let Some(n) = lines else { return format!("cat -- \"{path}\" || {unless_gone}") };
+    // w holds the window: the last TAIL_MAX_BYTES + 1 bytes of the lines with a "\n" put before them, which stands
+    // for the line end before the first of them and is in the window only when the lines fit the cap. sh has no
+    // pipefail, so tail -n's status comes out of the pipeline as text on fd 3, captured in failed.
+    //
+    // `tail -n +2` of the window drops the "\n" put before the lines, or what is left of the line the cut fell inside,
+    // or the line end just before a cut at a line's start. It prints nothing when no whole line is left (the last
+    // line alone passes the cap, or the file is empty); `tail -c +2` then drops only the window's first byte.
+    //
+    // sh runs an EXIT trap when it exits, not when a signal kills it, so HUP, INT and TERM are trapped to exit as the
+    // signal would, 128 plus its number, and the EXIT trap removes the window on the way out (review 540, Round 3).
+    // That covers an Interrupt's SIGINT to the command's process group (stop_group in host/process.rs), unless the
+    // shell started with SIGINT ignored, and a HUP or TERM from outside the engine. It does not cover a timeout, whose
+    // SIGKILL (abandon in host/process.rs) cannot be trapped and leaves the window in TMPDIR, nor a read over SSH,
+    // where the signals reach the local ssh, not this shell.
+    let window = TAIL_MAX_BYTES + 1;
+    format!(
+        "w=$(mktemp) || exit 1; trap 'rm -f -- \"$w\"' EXIT; \
+         trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; \
+         failed=$({{ {{ printf '\\n'; tail -n {n} -- \"{path}\" || echo $? >&3; }} | tail -c {window} >\"$w\"; }} 3>&1) \
+         || exit 1; [ -z \"$failed\" ] || {unless_gone}; \
+         if [ \"$(tail -n +2 -- \"$w\" | wc -c)\" -gt 0 ]; then tail -n +2 -- \"$w\"; else tail -c +2 -- \"$w\"; fi"
+    )
 }
 
 /// What one command printed, and how it ended, as [`Host::exec`] gives it: its output as the bytes it wrote.
@@ -1002,6 +1032,21 @@ pub trait Host {
         scan::scan_secrets(self, cwd, commit, base, scanned, report_path)
     }
 
+    /// The secrets gitleaks finds in text, which the run is about to post where the repository's readers see it, as a
+    /// reply in a review thread: each Leak's file and commit empty, its line text's, from 1, and its fingerprint
+    /// gitleaks' `:<rule>:<line>`, which a .gitleaksignore can list, and which names no text: such a line exempts that
+    /// rule on that line of every text scanned with those rules, every reply of every run. The rules are base's, taken
+    /// as scan_secrets takes them, so that a commit after base cannot allowlist the text; a `gitleaks:allow` in text
+    /// hides nothing. gitleaks runs with --redact and writes its JSON report to report_path, a path in the run's
+    /// directory, beside the rules it reads, which are the files scan_secrets writes there.
+    ///
+    /// Errors, failing closed: base's rules cannot be taken whole from base, as for scan_secrets, the error saying so
+    /// and nothing of what it leaves undone; or gitleaks cannot be started, exits other than 0 or 1, writes no report
+    /// or one that is not a list of findings, or exits 1 with an empty one.
+    fn scan_text(&self, cwd: &str, text: &str, base: &str, report_path: &str) -> Result<Vec<Leak>, OrchestratorError> {
+        scan::scan_text(self, cwd, text, base, report_path)
+    }
+
     /// The commit origin's branch is at; None when origin has no such branch.
     fn remote_branch_commit(&self, cwd: &str, branch: &str) -> Result<Option<String>, OrchestratorError> {
         let git_ref = format!("refs/heads/{branch}");
@@ -1546,9 +1591,9 @@ pub trait Host {
 
     /// The bytes of the file name, a plain name, in run_dir, if it stays inside the run directory as run_files_inside
     /// lists only those that do: all of them for lines None, else only those of its last lines lines, a line being what
-    /// ends at a "\n" or the file's end (`tail -n`), cut on this host so that no more crosses SSH. Outside, having read
-    /// nothing, for a file that leads out or a run_dir that does; Missing for a file not there, or removed before it
-    /// is read. Errors: the file cannot be read.
+    /// ends at a "\n" or the file's end (`tail -n`), and of those no more than TAIL_MAX_BYTES says, cut on this host so
+    /// that no more crosses SSH. Outside, having read nothing, for a file that leads out or a run_dir that does;
+    /// Missing for a file not there, or removed before it is read. Errors: the file cannot be read.
     fn read_inside(&self, run_dir: &str, name: &str, lines: Option<u32>) -> Result<RunFileText, OrchestratorError> {
         saved_runs::read_inside(self, run_dir, name, lines)
     }
