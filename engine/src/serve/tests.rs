@@ -3601,3 +3601,57 @@ fn changes_leave_the_work_dir_s_index_head_refs_and_status_as_they_were() {
     assert_eq!(status(), before_status);
     assert!(before_status.contains("A  staged.py") && before_status.contains("?? new.py"), "{before_status}");
 }
+
+#[test]
+fn a_worktree_directory_left_without_its_git_file_is_no_work_dir_and_the_branch_is_shown() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    repo.host.git(&wt, &["commit", "--quiet", "-am", "the run's"]).unwrap();
+    // A removal that failed partway: the directory and a file stay, its .git file and git's record of it go.
+    crate::host::tests::put(&format!("{wt}/left.py"), "left\n");
+    std::fs::remove_file(format!("{wt}/.git")).unwrap();
+    repo.git(&["worktree", "prune"]);
+    // The project's own checkout has a change of its own, which is not the run's.
+    repo.put("lib.py", "the user's\n");
+
+    let listed = changes_json(&changes_reply(&answering, &repo, None, &[]));
+
+    assert_eq!(
+        listed,
+        json!({"source": "branch", "files": [{"path": "app.py", "status": "modified", "added": 1, "removed": 1, "binary": false}]})
+    );
+}
+
+#[test]
+fn a_change_s_file_is_diffed_as_the_last_list_showed_it_until_the_list_is_read_again() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    assert_eq!(changes_reply(&answering, &repo, None, &[]).status, Some(200));
+    // The Builder writes on after the list was read.
+    crate::host::tests::put(&format!("{wt}/app.py"), "three\n");
+    crate::host::tests::put(&format!("{wt}/new.py"), "new\n");
+
+    let text = |path| changes_reply(&answering, &repo, Some(path), &[]).json()["text"].text();
+    assert!(text("app.py").ends_with("-one\n+two\n"), "{}", text("app.py"));
+    assert_eq!(changes_reply(&answering, &repo, Some("new.py"), &[]).status, Some(403));
+
+    assert_eq!(changes_reply(&answering, &repo, None, &[]).status, Some(200));
+    assert!(text("app.py").ends_with("-one\n+three\n"), "{}", text("app.py"));
+    assert!(text("new.py").ends_with("+new\n"), "{}", text("new.py"));
+}
+
+#[test]
+fn a_base_that_is_no_commit_id_is_never_given_to_git() {
+    let out = TempDir::new();
+    let target = out.join("written");
+    let base = format!("--output={target}");
+    let (repo, wt, answering) = changes_run(|state, _| state.base = Some(base.clone()));
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+
+    for path in [None, Some("app.py")] {
+        let reply = changes_reply(&answering, &repo, path, &[]);
+        assert_eq!(reply.status, Some(502), "{reply:?}");
+        assert!(reply.error().contains("is not a commit id"), "{}", reply.error());
+    }
+    assert!(!std::path::Path::new(&target).exists());
+}

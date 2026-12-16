@@ -106,6 +106,9 @@ pub struct ProjectRuns {
     /// By run id, what ProjectRuns::asks last read of a running "acp" run, while every journal of it read; an entry
     /// goes when a call finds the run not running, so a run forgotten while running keeps its entry until serve ends.
     asks_read: Mutex<HashMap<String, AsksRead>>,
+    /// By run id, the change ProjectRuns::changes last gave of the run, whose files change_diff diffs: the files the
+    /// app lists, without the work dir snapshotted again for each one. An entry stays until serve ends.
+    changes_read: Mutex<HashMap<String, RunChange>>,
 }
 
 /// A resume ProjectRuns::resume started whose wait ended before it took the run up or exited.
@@ -149,6 +152,7 @@ impl ProjectRuns {
             forgetting: Mutex::new(()),
             resuming: Mutex::default(),
             asks_read: Mutex::default(),
+            changes_read: Mutex::default(),
         }
     }
 
@@ -420,21 +424,29 @@ impl ProjectRuns {
         ]))
     }
 
-    /// The change of the run source names, as its Changes tab shows it (RunChange::of). Writes git objects and
-    /// nothing else. Errors: as agent's for the run, Failed when git fails.
+    /// The change of the run source names, as its Changes tab shows it (RunChange::of), now. Writes git objects and
+    /// nothing else. Errors: as agent's for the run; Failed when git fails, or for a base that is not a commit id.
     pub fn changes(&self, run_id: &str, source: Source) -> Result<RunChange, RunReadError> {
         let Source::Run = source;
         let run = self.saved_run(run_id)?;
-        Ok(RunChange::of(&*self.host, &self.cwd, self.state_of(run_id, &run)?)?)
+        let change = RunChange::of(&*self.host, &self.cwd, self.state_of(run_id, &run)?)?;
+        self.changes_read.lock().unwrap_or_else(PoisonError::into_inner).insert(run_id.to_string(), change.clone());
+        Ok(change)
     }
 
-    /// The diff of the file at path in the change changes gives for run_id and source. Errors: as changes'; Refused,
-    /// having read no file, for a path that change does not list.
+    /// The diff of the file at path in the change changes last gave for run_id and source, so the diff is of the
+    /// files the list shows; of the change now when changes has not been asked for the run since serve started.
+    /// Errors: as changes'; Refused, having read no file, for a path that change does not list.
     pub fn change_diff(&self, run_id: &str, source: Source, path: &str) -> Result<Diff, RunReadError> {
-        let change = self.changes(run_id, source)?;
+        plain_name(run_id)?;
+        let read = self.changes_read.lock().unwrap_or_else(PoisonError::into_inner).get(run_id).cloned();
+        let change = match read {
+            Some(change) => change,
+            None => self.changes(run_id, source)?,
+        };
         let refused = || RunReadError::Refused(format!("{path:?} is not a file run {run_id}'s change lists"));
         let file = change.file(path).ok_or_else(refused)?;
-        change.diff(&*self.host, file)?.ok_or_else(refused)
+        change.diff(&*self.host, &self.cwd, file)?.ok_or_else(refused)
     }
 
     /// The directory of the run, which a run over ACP records its socket in (crate::acp::ask). Errors: Refused for a

@@ -6,7 +6,7 @@
 use serde_json::Value;
 
 use crate::error::OrchestratorError;
-use crate::host::{git_diff, Host, TAIL_MAX_BYTES};
+use crate::host::{git_diff, is_commit_id, Host, TAIL_MAX_BYTES};
 use crate::json::object;
 use crate::state::RunState;
 
@@ -51,12 +51,11 @@ pub enum SourceRefusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunChange {
     /// The change from one git object to another, both fixed, so that a later diff of the same change sees the same
-    /// files whatever the Builder does meanwhile.
+    /// files whatever the Builder does meanwhile. Both are in the project's repository, which a worktree shares its
+    /// objects with, so the change can be diffed there after the work dir is gone.
     Shown {
         /// What the change was read from.
         side: Side,
-        /// The directory git is run in to diff from and to: the work dir, or the project for a branch.
-        git_dir: String,
         /// The commit the change starts at: base, or for a branch its merge base with base.
         from: String,
         /// A tree of the work dir, or the branch's commit.
@@ -119,19 +118,19 @@ impl Status {
 
 impl RunChange {
     /// The change of run, a run of the project at project (its absolute directory), as the Changes tab shows it.
-    /// Writes git objects, a tree of the work dir and its untracked files' blobs, and nothing else. Errors: git or
-    /// the host fails, as Host::tree_snapshot does on a nested repository without a commit.
+    /// Writes git objects, a tree of the work dir and its untracked files' blobs, and nothing else. Errors: run's base
+    /// is not a full commit id, as no engine saves (it is never given to git then); git or the host fails, as
+    /// Host::tree_snapshot does on a nested repository without a commit.
     pub fn of<H: Host + ?Sized>(host: &H, project: &str, run: &RunState) -> Result<RunChange, OrchestratorError> {
         let Some(base) = run.base.as_deref().filter(|b| !b.is_empty()) else {
             return Ok(RunChange::NoBase);
         };
-        let work_dir = run.work_dir();
-        // A work dir that is there but in no repository, as a worktree directory left after git forgot it, is no
-        // work dir to show: the branch, if any, still is.
-        if host.exists(work_dir)? {
-            if let Some(tree) = host.tree_snapshot(work_dir)? {
-                return shown(host, Side::Worktree, work_dir, base.to_string(), tree);
-            }
+        // Held to a commit id, as it goes to git as a revision, where text such as `--output=<path>` is an option.
+        if !is_commit_id(base) {
+            return Err(OrchestratorError(format!("run {}'s base {base:?} is not a commit id", run.run_id)));
+        }
+        if let Some(tree) = work_dir_tree(host, run)? {
+            return shown(host, Side::Worktree, project, base.to_string(), tree);
         }
         let Some(branch) = run.branch.as_deref() else { return Ok(RunChange::Gone) };
         let Some(tip) = host.branch_commit(project, branch)? else { return Ok(RunChange::Gone) };
@@ -170,9 +169,14 @@ impl RunChange {
     /// The unified diff of file, one of this change's files (RunChange::file), as git prints it with a/ and b/
     /// prefixes whatever the user's config, its bytes that are not UTF-8 replaced, and whether it was cut: a diff
     /// longer than DIFF_MAX_BYTES is cut after its last line end within them. Errors: git fails; None of a change that
-    /// lists no files.
-    pub fn diff<H: Host + ?Sized>(&self, host: &H, file: &Changed) -> Result<Option<Diff>, OrchestratorError> {
-        let RunChange::Shown { git_dir, from, to, .. } = self else { return Ok(None) };
+    /// lists no files. project is the directory RunChange::of was given.
+    pub fn diff<H: Host + ?Sized>(
+        &self,
+        host: &H,
+        project: &str,
+        file: &Changed,
+    ) -> Result<Option<Diff>, OrchestratorError> {
+        let RunChange::Shown { from, to, .. } = self else { return Ok(None) };
         // Both paths of a rename, so that -M pairs them as the listing did.
         let pathspecs: Vec<String> =
             file.old_path.iter().chain([&file.path]).map(|p| format!(":(top,literal){p}")).collect();
@@ -188,7 +192,7 @@ impl RunChange {
             "--",
         ];
         args.extend(pathspecs.iter().map(String::as_str));
-        let out = git_diff(host, git_dir, &args)?;
+        let out = git_diff(host, project, &args)?;
         Ok(Some(Diff::cut(&out)))
     }
 }
@@ -229,7 +233,23 @@ impl Changed {
     }
 }
 
-/// The RunChange::Shown of the change from from to to, diffed in git_dir.
+/// A tree of run's work dir (Host::tree_snapshot) while the run's own work dir is there; None when it is not. A
+/// worktree is the run's only while its `.git` file is there: a directory left without one, by a `git worktree
+/// remove` that failed partway or a cleanup by hand, sits inside the project's work tree, where git would take the
+/// whole project checkout for it. One whose `.git` points to a worktree git forgot is in no repository (None too).
+fn work_dir_tree<H: Host + ?Sized>(host: &H, run: &RunState) -> Result<Option<String>, OrchestratorError> {
+    let work_dir = run.work_dir();
+    let there = match run.worktree {
+        Some(_) => host.exists(&format!("{work_dir}/.git"))?,
+        None => host.exists(work_dir)?,
+    };
+    if !there {
+        return Ok(None);
+    }
+    host.tree_snapshot(work_dir)
+}
+
+/// The RunChange::Shown of the change from from to to, diffed in git_dir, a directory of the project's repository.
 fn shown<H: Host + ?Sized>(
     host: &H,
     side: Side,
@@ -254,7 +274,7 @@ fn shown<H: Host + ?Sized>(
             }
         })
         .collect();
-    Ok(RunChange::Shown { side, git_dir: git_dir.to_string(), from, to, files })
+    Ok(RunChange::Shown { side, from, to, files })
 }
 
 /// What `git diff --name-status -z -M` printed, as (status, old path for a rename, path). Errors: it is not git's,

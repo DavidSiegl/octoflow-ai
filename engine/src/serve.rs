@@ -231,9 +231,10 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 ///   "removed", "binary"}, no counts for a binary one; {"gone": true} once neither the run's work dir nor its branch
 ///   is on this computer; {"source": "none", "files": []} for a run with no base. 400 for a source that is none, 409
 ///   for `round:<k>`, as rounds are not recorded, 403 and 404 for the run as for /agent.
-/// - /changes/file?run=ID&source=run&path=PATH: {"run", "path", "text", "cut"}, the unified diff of the file /changes
-///   lists at PATH, cut after a line end at DIFF_MAX_BYTES (crate::serve::changes), cut true then; 403 for a path
-///   /changes does not list, nothing read; the rest as /changes. Neither route moves a ref or uses the work dir's
+/// - /changes/file?run=ID&source=run&path=PATH: {"run", "path", "text", "cut"}, the unified diff of the file the last
+///   /changes of the run listed at PATH, as that change held it (ProjectRuns::change_diff), cut after a line end at
+///   DIFF_MAX_BYTES (crate::serve::changes), cut true then; 403 for a path it does not list, nothing read; the rest
+///   as /changes. Neither route moves a ref or uses the work dir's
 ///   index.
 /// - /agent?run=ID&role=ROLE[&lines=N]: {"run", "role", "text"}, the last N lines (AGENT_LINES by default, at most
 ///   MOST_LINES) of what the run's agent of the role shows (ProjectRuns::agent_text), "" for one that may still be

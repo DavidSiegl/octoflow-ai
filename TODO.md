@@ -51,6 +51,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A run's `base` from state.json reaches git as a bare revision.** Review 553 (S1): "`run.base` from state.json
+  goes to `git diff` and `git merge-base` as a bare argument, ahead of any `--`, with nothing checking it is a commit
+  id", so a state.json whose `base` is `--output=<path>` makes a git call write that path. serve's /changes refuses
+  such a base (`RunChange::of`, `engine/src/serve/changes.rs`). The engine's own callers do not: `changed_line_counts`,
+  the step prompt's diff and the gate pass it as saved. What would close it: `base` held to a commit id where
+  state.json is read (`SavedRun::problem`), or `--end-of-options` ahead of the revisions in `git_diff` and the
+  merge-base calls.
+
 - **A prompt in an agent's conversation has two rules down its left.** Found in todo/194: Conversation renders a prompt
   as `<li class="item prompt">` holding `<div class="prompt from-…">`, and `.conversation .prompt` (`ui/src/styles.css`)
   draws its padding and left border on both, so the prompt is indented twice behind two rules, the inner one the
