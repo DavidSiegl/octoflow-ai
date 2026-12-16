@@ -1,9 +1,23 @@
-import { type FormEvent, type KeyboardEvent, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { AcpPermissionOption, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
+import { type Attachments, attachedFiles, useAttachments } from "../attachments";
 import { inComposition } from "../composition";
 import { useFollowEnd, useSettledRecord } from "../hooks";
 import { nextRead } from "../runs";
 import { AGENT_POLL_MS } from "./AgentPanes";
+import { AttachmentChips } from "./Attachments";
 import { Failure } from "./Failure";
 import { ReadProblem } from "./ReadProblem";
 
@@ -53,6 +67,8 @@ export function Conversation({ api, project, record, role, visible }: Props) {
   // that it outlives the box, which shows only while the run waits and is answerable. A new session starts empty.
   const [message, setMessage] = useState({ start, text: "" });
   const draft = message.start === start ? message.text : "";
+  // The files attached to the message, kept as its text is: through a refused send, and until a new session.
+  const attachments = useAttachments((file) => api.attach(project, run, role, file), start);
   // True while a message is being sent: it can be neither sent again nor changed until the send settles.
   const [sending, setSending] = useState(false);
   const list = useFollowEnd<HTMLOListElement>(events, start);
@@ -95,14 +111,15 @@ export function Conversation({ api, project, record, role, visible }: Props) {
     [api, project, run, role, settle],
   );
   const sendMessage = () => {
-    if (!draft.trim() || sending) {
+    if (!sendable(draft, sending, attachments)) {
       return;
     }
     setSending(true);
-    void settle(api.messageAgent(project, run, role, draft)).then((sent) => {
+    void settle(api.messageAgent(project, run, role, draft, attachments.paths)).then((sent) => {
       setSending(false);
       if (sent) {
         setMessage({ start, text: "" });
+        attachments.clear();
       }
     });
   };
@@ -135,6 +152,7 @@ export function Conversation({ api, project, record, role, visible }: Props) {
           why={waiting}
           draft={draft}
           sending={sending}
+          attachments={attachments}
           onDraft={(text) => setMessage({ start, text })}
           onSend={sendMessage}
         />
@@ -165,13 +183,23 @@ const ItemView = memo(function ItemView({
           {item.resumed ? "Resumed its session" : "Started a session"} in {item.harness}
         </p>
       );
-    case "prompt":
+    case "prompt": {
+      // A human's message names its attachments by their paths after its text; they show as the files' names.
+      const { text, names } = item.from === "human" ? attachedFiles(item.text) : { text: item.text, names: [] };
       return (
         <div className={`prompt from-${item.from}`}>
           <span className="who">{item.from === "human" ? "You" : "octoflow"}</span>
-          <p>{item.text}</p>
+          {text && <p>{text}</p>}
+          {names.length > 0 && (
+            <ul className="attached" aria-label="Files you attached">
+              {names.map((name, i) => (
+                <li key={i}>{name}</li>
+              ))}
+            </ul>
+          )}
         </div>
       );
+    }
     case "text":
       return <p className="said">{item.text}</p>;
     case "thought":
@@ -260,15 +288,24 @@ function ToolCall({ call }: { call: AcpToolCall }) {
   );
 }
 
+/** Whether a message of draft, with attachments if the box takes them, can be sent now: it has text or files, it is not
+ * being sent, and no file of it is uploading or failed. */
+function sendable(draft: string, sending: boolean, attachments: Attachments | undefined): boolean {
+  const files = attachments?.chips.length ?? 0;
+  return (draft.trim() !== "" || files > 0) && !sending && !attachments?.unsettled;
+}
+
 /** The box for the human's message to the agent of role, draft, while the run waits on it for why (a WAITING_FOR
  * key): onDraft gets each change to it, and onSend asks for it to be sent, by Send or by Enter (Shift+Enter adds a
- * line). A blank draft cannot be sent; while sending, it can be neither changed nor sent. With autoFocus, the box takes
- * the focus as it mounts. */
+ * line). With attachments, files can go with it, by Attach…, a drop on the box or an image pasted into it, each shown
+ * as a chip (AttachmentChips). A message with neither text nor files cannot be sent, nor one whose files are not all
+ * uploaded; while sending, it can be neither changed nor sent. With autoFocus, the box takes the focus as it mounts. */
 export function MessageBox({
   role,
   why,
   draft,
   sending,
+  attachments,
   autoFocus = false,
   onDraft,
   onSend,
@@ -277,12 +314,14 @@ export function MessageBox({
   why: string;
   draft: string;
   sending: boolean;
+  attachments?: Attachments;
   autoFocus?: boolean;
   onDraft: (draft: string) => void;
   onSend: () => void;
 }) {
   const keys = useId();
-  const sendable = draft.trim() !== "" && !sending;
+  const chooser = useRef<HTMLInputElement>(null);
+  const canSend = sendable(draft, sending, attachments);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     onSend();
@@ -294,13 +333,31 @@ export function MessageBox({
       return;
     }
     event.preventDefault();
-    if (sendable) {
+    if (canSend) {
       onSend();
     }
   };
+  // A paste of images attaches them; any other paste is the textarea's.
+  const pasteImages = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const images = Array.from(event.clipboardData.files).filter((f) => f.type.startsWith("image/"));
+    if (attachments && images.length > 0 && !sending) {
+      event.preventDefault();
+      attachments.add(images);
+    }
+  };
+  const take = attachments && {
+    onDragOver: (event: DragEvent) => event.preventDefault(),
+    onDrop: (event: DragEvent) => {
+      event.preventDefault();
+      if (!sending) {
+        attachments.add(Array.from(event.dataTransfer.files));
+      }
+    },
+  };
   return (
-    <form className="message" onSubmit={submit}>
+    <form className="message" onSubmit={submit} {...take}>
       <p>{WAITING_FOR[why] ?? WAITING_FOR.interview}</p>
+      {attachments && <AttachmentChips attachments={attachments} disabled={sending} />}
       <textarea
         aria-label={`Message to the ${role} agent`}
         aria-describedby={keys}
@@ -309,12 +366,32 @@ export function MessageBox({
         autoFocus={autoFocus}
         onChange={(event) => onDraft(event.target.value)}
         onKeyDown={sendOnEnter}
+        onPaste={pasteImages}
       />
       <div className="send">
+        {attachments && (
+          <>
+            <input
+              ref={chooser}
+              type="file"
+              multiple
+              hidden
+              aria-label="Files to attach"
+              onChange={(event) => {
+                attachments.add(Array.from(event.target.files ?? []));
+                // So that the same file can be chosen again after its chip was removed.
+                event.target.value = "";
+              }}
+            />
+            <button type="button" className="attach" disabled={sending} onClick={() => chooser.current?.click()}>
+              Attach…
+            </button>
+          </>
+        )}
         <span id={keys} className="keys">
           Enter to send, Shift+Enter for a new line
         </span>
-        <button type="submit" disabled={!sendable}>
+        <button type="submit" disabled={!canSend}>
           Send
         </button>
       </div>

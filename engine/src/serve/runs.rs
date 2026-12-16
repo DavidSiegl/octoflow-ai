@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::attachments;
 use super::start::{RunRequest, StartWait, Started};
 use super::{Reached, SweepConnect, SweepReached};
 use crate::acp;
@@ -419,6 +420,17 @@ impl ProjectRuns {
         ]))
     }
 
+    /// Save bytes as an attachment of the run, which its agent of role is to get with a message
+    /// (crate::serve::attachments::save, which names it after name), and give the absolute path it was saved at.
+    /// Errors: as agent's, but that an agent that has exited is no error; Conflict for a run that is not
+    /// Condition::Running, closed or stale, whose agents cannot get a message; Failed when the file cannot be saved.
+    pub fn attach(&self, run_id: &str, role: &str, name: &str, bytes: &[u8]) -> Result<String, RunReadError> {
+        if !self.agent(run_id, role)?.running {
+            return Err(RunReadError::Conflict(format!("run {run_id} is not running, so its agents get no message")));
+        }
+        Ok(attachments::save(&self.dir(run_id)?, name, bytes)?)
+    }
+
     /// The directory of the run, which a run over ACP records its socket in (crate::acp::ask). Errors: Refused for a
     /// run id that is not a plain name.
     pub fn acp_dir(&self, run_id: &str) -> Result<String, RunReadError> {
@@ -444,11 +456,12 @@ impl ProjectRuns {
             return Err(RunReadError::Missing(format!("run {run_id} has no {role} agent")));
         };
         let here = local_host();
-        let alive =
+        let running =
             matches!(run.condition(ThisMachine::new(&here, &*self.pid_alive, &pid_started)), Condition::Running { .. });
         Ok(RunAgent {
             address: AgentAddress { name: record.name.clone(), server: state.herdr_server.clone() },
-            starting: record.unprompted.is_some() && alive,
+            running,
+            starting: record.unprompted.is_some() && running,
         })
     }
 
@@ -621,6 +634,8 @@ fn herdr_failure(role: &str, e: HerdrError) -> RunReadError {
 struct RunAgent {
     /// Its herdr name and its run's herdr server.
     address: AgentAddress,
+    /// Whether its run is Condition::Running: its orchestrator drives it, as far as its heartbeat tells.
+    running: bool,
     /// True when herdr may not have created the agent yet: its record says it has taken no prompt from the run
     /// (AgentRecord::unprompted) and the run is Condition::Running, so neither closed nor stale. Workflow::start saves
     /// an agent's record before herdr creates the agent, so in that window herdr's agent_not_found means "not yet",

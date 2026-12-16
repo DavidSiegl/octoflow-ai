@@ -192,7 +192,10 @@ refuses to open it the first time if a browser downloaded it.
   session.
 - **Agents.** One tab per role the run has started, showing its agent's conversation: messages, thoughts
   (collapsed), tool calls, and permission requests with buttons to answer them. While the run waits on you (the
-  interview, a blocked agent's question) the tab has a message box. A run the app started in herdr before 0.94.0
+  interview, a blocked agent's question) the tab has a message box. Files go with a message by Attach…, by a drop on
+  the box or, for an image, by pasting it: each shows as a chip with its name and size (an image's with a thumbnail)
+  until it is sent. A file may be 10 MiB, and a message's files 25 MiB together. They are saved in the run's
+  directory, under `attachments/`, and the agent gets their paths after your text. A run the app started in herdr before 0.94.0
   shows its herdr pane instead, if herdr is reachable, with a box to type to it; resume such a run from the CLI.
 - **Needs you.** When a run in any open project needs you (a permission request, a message, a blocked agent's
   question), a dialog opens, unless another dialog is open, you are typing, or you are already on that agent's tab.
