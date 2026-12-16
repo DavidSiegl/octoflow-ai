@@ -224,6 +224,33 @@ describe("the pull requests' states", () => {
     expect(asked).toHaveLength(2);
   });
 
+  it("asks no more while an ask is unanswered, and asks again once it is", async () => {
+    vi.useFakeTimers();
+    let answer: (response: Response) => void = () => {};
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        asked.push(url);
+        return new Promise<Response>((resolve) => (answer = resolve));
+      }),
+    );
+    const { result, rerender } = renderHook(({ shown }) => usePrStates(API, PROJECT, shown), {
+      initialProps: { shown: true },
+    });
+    // Short of the request's own deadline (REQUEST_DEADLINE_MS), which would give up on it.
+    await pass(2 * PR_STATES_EVERY_MS);
+    rerender({ shown: false });
+    rerender({ shown: true });
+    await pass(0);
+    expect(asked).toHaveLength(1);
+
+    await act(async () => answer(new Response(JSON.stringify(STATES))));
+    expect(result.current).toEqual(STATES);
+    await pass(PR_STATES_EVERY_MS);
+    expect(asked).toHaveLength(2);
+  });
+
   it("keeps the states it had when a request fails", async () => {
     vi.useFakeTimers();
     let failing = false;

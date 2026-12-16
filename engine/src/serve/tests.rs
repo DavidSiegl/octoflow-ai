@@ -3443,29 +3443,76 @@ fn pr_states_are_kept_five_minutes() {
     assert_eq!(kept, first);
     assert_eq!(pr_views(&host).len(), 2);
 
+    // The merged one is kept still (pr_states_keep_a_merged_answer_and_ask_again_for_a_closed_one).
     let again = project.pr_states(t + PR_STATE_KEPT).unwrap();
-    assert_eq!(pr_views(&host).len(), 4);
+    assert_eq!(pr_views(&host), [DRAFT_URL, MERGED_URL, DRAFT_URL]);
     assert_eq!(again[SERVE_ID]["draft"], json!(false));
     assert_eq!(again[SERVE_ID]["checked_at"], json!(crate::timestamp::iso_utc((t + PR_STATE_KEPT) as i64)));
 }
 
-/// Without gh every run with a pull request carries the error, and it is kept like a state (app-conveniences/06, A1).
+/// Without gh, or logged out, every run with a pull request carries the error, and it is kept like a state
+/// (app-conveniences/06, A1).
 #[test]
-fn pr_states_without_gh_give_each_run_the_error() {
-    let host = host_with_pull_requests();
-    host.state().gh_missing = true;
-    let project = project_on(&host);
+fn pr_states_without_a_usable_gh_give_each_run_the_error() {
+    for (status, said) in
+        [(127, "sh: 1: gh: not found\n"), (4, "To get started with GitHub CLI, please run:  gh auth login\n")]
+    {
+        let host = host_with_pull_requests();
+        host.state().gh_unusable = Some((status, said));
+        let project = project_on(&host);
 
-    let states = project.pr_states(1_800_000_000.0).unwrap();
+        let states = project.pr_states(1_800_000_000.0).unwrap();
 
-    assert_eq!(states.keys().collect::<Vec<_>>(), [SERVE_ID, MERGED_ID]);
-    for id in [SERVE_ID, MERGED_ID] {
-        let entry = states[id].as_object().unwrap();
-        assert_eq!(entry.keys().collect::<Vec<_>>(), ["error"]);
-        assert!(entry["error"].text().contains("failed with status 127: sh: 1: gh: not found"), "{entry:?}");
+        assert_eq!(states.keys().collect::<Vec<_>>(), [SERVE_ID, MERGED_ID]);
+        for id in [SERVE_ID, MERGED_ID] {
+            let entry = states[id].as_object().unwrap();
+            assert_eq!(entry.keys().collect::<Vec<_>>(), ["error"]);
+            let error = entry["error"].text();
+            assert!(error.contains(&format!("failed with status {status}: {}", said.trim())), "{error}");
+        }
+        project.pr_states(1_800_000_001.0).unwrap();
+        assert_eq!(pr_views(&host).len(), 2);
     }
-    project.pr_states(1_800_000_001.0).unwrap();
-    assert_eq!(pr_views(&host).len(), 2);
+}
+
+/// A closed pull request is answered as closed, and asked again after 5 minutes, as it may be reopened; a merged one
+/// is kept for as long as serve runs.
+#[test]
+fn pr_states_keep_a_merged_answer_and_ask_again_for_a_closed_one() {
+    let host = host_with_pull_requests();
+    host.state().pull_requests.insert(DRAFT_URL.into(), json!({"state": "CLOSED", "isDraft": false}));
+    let project = project_on(&host);
+    let t = 1_800_000_000.0;
+    let first = project.pr_states(t).unwrap();
+    assert_eq!((&first[SERVE_ID]["state"], &first[SERVE_ID]["draft"]), (&json!("CLOSED"), &json!(false)));
+
+    let later = project.pr_states(t + 10.0 * PR_STATE_KEPT).unwrap();
+
+    assert_eq!(pr_views(&host), [DRAFT_URL, MERGED_URL, DRAFT_URL]);
+    assert_eq!(later[MERGED_ID], first[MERGED_ID]);
+}
+
+/// A lookup waiting on gh holds up no other: one made meanwhile gives the answers kept, here none yet, and asks gh
+/// itself.
+#[test]
+fn pr_states_lookups_do_not_wait_on_each_other() {
+    let host = host_with_pull_requests();
+    let project = Arc::new(project_on(&host));
+    let t = 1_800_000_000.0;
+    let meanwhile: Arc<Mutex<Option<crate::json::Object>>> = Arc::default();
+    let (inner, answer) = (Arc::clone(&project), Arc::clone(&meanwhile));
+    let state = Arc::clone(&host);
+    host.state().while_gh = Some(Arc::new(move || {
+        // Once only: the inner lookup's own gh calls run nothing.
+        if state.state().while_gh.take().is_some() {
+            *answer.lock().unwrap() = Some(inner.pr_states(t).unwrap());
+        }
+    }));
+
+    let outer = project.pr_states(t).unwrap();
+
+    assert_eq!(meanwhile.lock().unwrap().as_ref(), Some(&outer));
+    assert_eq!(pr_views(&host).len(), 4);
 }
 
 /// Runs that share a pull request share one gh pr view.

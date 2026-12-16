@@ -2000,8 +2000,12 @@ fn numstat(out: &[u8]) -> Result<Vec<ChangedFile>, OrchestratorError> {
 }
 
 /// gh pr view's JSON of json_fields, comma-separated, for the pull request at url, and the text it came as. Errors:
-/// as gh_json's.
+/// as gh_json's, and GhError::Unusable, with gh not run, for a url that begins with `-`, which gh would take for a
+/// flag (`--web`): a run's saved state names it, and serve's GET /pr-states asks for it unasked.
 fn pr_view<H: Host + ?Sized>(host: &H, cwd: &str, url: &str, json_fields: &str) -> Result<(Value, String), GhError> {
+    if url.starts_with('-') {
+        return Err(GhError::Unusable(OrchestratorError(format!("{url:?} is no pull request's URL"))));
+    }
     gh_json(host, cwd, &["pr", "view", url, "--json", json_fields], &format!("gh pr view {url}"))
 }
 

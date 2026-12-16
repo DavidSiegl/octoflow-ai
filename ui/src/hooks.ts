@@ -74,16 +74,21 @@ export function useRunStream(api: Api, project: Project): RunsState {
   return state;
 }
 
-/** How often, in milliseconds, the runs list asks again for its pull requests' states while it stays shown: as long as
- * the server keeps an answer (PrState). */
-export const PR_STATES_EVERY_MS = 5 * 60 * 1000;
+/** How often, in milliseconds, the runs list asks again for its pull requests' states while it stays shown: a little
+ * longer than the 5 minutes the server gives an answer again for (PrState), so that each of these asks gets a fresh
+ * one, though the time a request takes to reach the server varies. */
+export const PR_STATES_EVERY_MS = (5 * 60 + 10) * 1000;
 
 /** By run id, the states of the project's runs' pull requests as the server last gave them (PrState), {} before it
  * has. Asked as soon as shown is true while the window is not hidden (document.visibilityState), then every
  * PR_STATES_EVERY_MS while both stay so; never while either is not, so each time the list shows again it asks once
- * more. A request that fails keeps the states before it. project may be given anew for the same folder. */
+ * more; and never while an earlier ask is still unanswered, whose answer counts when it comes, shown or not. A
+ * request that fails keeps the states before it. A mount asks for one folder for its life (useRunStream): project
+ * may be given anew for the same folder. */
 export function usePrStates(api: Api, project: Project, shown: boolean): Record<string, PrState> {
   const [states, setStates] = useState<Record<string, PrState>>({});
+  // Whether an ask is unanswered: one the server is slow to answer (a gh that hangs) is not joined by more.
+  const pending = useRef(false);
   const windowShown = useWindowShown();
   const asking = shown && windowShown;
   const { cwd } = project;
@@ -91,21 +96,23 @@ export function usePrStates(api: Api, project: Project, shown: boolean): Record<
     if (!asking) {
       return;
     }
-    let current = true;
-    const ask = () =>
-      api.prStates({ cwd }).then(
-        (answer) => {
-          if (current) setStates(answer);
-        },
-        // The badges keep what they last showed; the next ask may do better.
-        () => {},
-      );
+    const ask = () => {
+      if (pending.current) {
+        return;
+      }
+      pending.current = true;
+      api
+        .prStates({ cwd })
+        .then(
+          setStates,
+          // The badges keep what they last showed; the next ask may do better.
+          () => {},
+        )
+        .finally(() => (pending.current = false));
+    };
     ask();
     const timer = setInterval(ask, PR_STATES_EVERY_MS);
-    return () => {
-      current = false;
-      clearInterval(timer);
-    };
+    return () => clearInterval(timer);
   }, [api, cwd, asking]);
   return states;
 }

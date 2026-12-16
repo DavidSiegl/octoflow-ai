@@ -1521,6 +1521,11 @@ fn state_view() {
     }
     let (host, _bin) = gh_host("", "gh auth login\n", 4);
     assert!(matches!(host.pull_request_state("/", URL), Err(GhError::Unusable(_))));
+    // A URL gh would take for a flag is refused before gh runs.
+    let (host, bin) = gh_host(pr, "", 0);
+    let e = host.pull_request_state("/", "--web").unwrap_err();
+    assert_eq!(e, GhError::Unusable(OrchestratorError("\"--web\" is no pull request's URL".into())));
+    assert!(!std::path::Path::new(&bin.join("gh-argv")).exists(), "gh ran");
 }
 
 /// A check run node of a statusCheckRollup, as gh and GitHub's GraphQL API give it.

@@ -70,14 +70,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
-- **A run's saved pull request URL reaches gh where a flag may stand.** Found in app-conveniences/06: `pr_view`
-  (`engine/src/host.rs`) runs `gh pr view <url> --json <fields>` with the URL a run's state.json saved, unchecked, so
-  a `pr_url` that begins with `-` is read by gh as a flag (`--web`, `--repo=…`). serve's `GET /pr-states` now runs it
-  unasked each time the app's runs list shows, for every run in the project opened, as `list --pr-state`, `refresh`
-  and the sweeps did on request; a project whose `.octoflow-ai/runs/` came from elsewhere (a clone that commits it)
-  chooses those strings. What would close it: `--` before the URL in `pr_view` and `watched_pr`'s calls, or a URL
-  refused unless it is `https://`.
-
 - **A prompt in an agent's conversation has two rules down its left.** Found in todo/194: Conversation renders a prompt
   as `<li class="item prompt">` holding `<div class="prompt from-…">`, and `.conversation .prompt` (`ui/src/styles.css`)
   draws its padding and left border on both, so the prompt is indented twice behind two rules, the inner one the

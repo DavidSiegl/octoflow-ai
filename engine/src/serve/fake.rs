@@ -48,10 +48,14 @@ pub struct Files {
     pub after_run_states_inside: Option<FilesChange>,
     /// By URL, the JSON `gh pr view URL --json state,isDraft` prints of a pull request; gh panics for any other.
     pub pull_requests: BTreeMap<String, Value>,
-    /// While true, gh is missing: each gh command exits 127, as the shell says when it finds no gh.
-    pub gh_missing: bool,
-    /// The arguments of each gh command, in order, a missing gh's included.
+    /// While set, gh cannot be used: each gh command exits with this status, printing the text on stderr, as for gh
+    /// missing (127) or logged out (4).
+    pub gh_unusable: Option<(i32, &'static str)>,
+    /// The arguments of each gh command, in order, an unusable gh's included.
     pub gh_calls: Vec<Vec<String>>,
+    /// While set, what runs at the start of each gh command, as other requests may while gh runs; outside these files'
+    /// lock, so it may use the ServeHost.
+    pub while_gh: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// A change a test makes to a ServeHost's files.
@@ -123,10 +127,14 @@ impl Host for ServeHost {
     }
 
     fn gh_run(&self, _cwd: &str, args: &[&str]) -> Result<Completed, OrchestratorError> {
+        let meanwhile = self.state().while_gh.clone();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
         let mut s = self.state();
         s.gh_calls.push(args.iter().map(|a| a.to_string()).collect());
-        if s.gh_missing {
-            return Ok(Completed { status: 127, stdout: String::new(), stderr: "sh: 1: gh: not found\n".into() });
+        if let Some((status, said)) = s.gh_unusable {
+            return Ok(Completed { status, stdout: String::new(), stderr: said.into() });
         }
         let ["pr", "view", url, "--json", "state,isDraft"] = args else {
             panic!("ServeHost got an unscripted gh command: {args:?}")
