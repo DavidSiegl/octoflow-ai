@@ -617,8 +617,18 @@ impl World {
             .iter()
             .map(|(name, fake)| ((*name).to_string(), format!("exec {} {root} \"$@\"", shlex_quote(fake))))
             .collect();
-        // The harnesses' CLIs, which doctor looks for on PATH and herdr would start: nothing runs them here.
-        shims.extend(HARNESS_NAMES.iter().map(|kind| ((*kind).to_string(), "exit 0".to_string())));
+        // The harnesses' CLIs, which doctor looks for on PATH and reads the help of, and herdr would start: nothing
+        // else runs them here. `<kind> --help` and `<kind> <subcommand> --help` print the help recorded for the
+        // engine's unit tests, engine/tests/data/help/<kind>.txt and <kind>-<subcommand>.txt.
+        let helps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/data/help");
+        let helps = shlex_quote(&helps.to_string_lossy());
+        shims.extend(HARNESS_NAMES.iter().map(|kind| {
+            let body = format!(
+                "case \"$1\" in --help) exec cat {helps}/{kind}.txt;; esac\n\
+                 [ \"$2\" = --help ] && exec cat {helps}/{kind}-\"$1\".txt\nexit 0"
+            );
+            ((*kind).to_string(), body)
+        }));
         for (program, body) in shims {
             self.tool(&program, &body);
         }
