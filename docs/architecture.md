@@ -289,7 +289,8 @@ started, as the human would start one from a terminal.
   | `/agent?run=ID&role=ROLE` | for a run in herdr, `{"run", "role", "text"}`: the last lines (`&lines=N`, 200 by default) of what the run's agent of the role shows, through `herdr agent read` |
   | `POST /agent/input?run=ID&role=ROLE` | for a run in herdr, types the JSON body's `{"text"}` into that agent as a prompt (`herdr agent prompt`), or presses its `{"keys"}` (`herdr agent send-keys`) |
   | `/agent/events?run=ID&role=ROLE&after=N` | for a run over ACP, `{"run", "role", "session_start", "events", "answerable"}`: the current session of the role's journal (`acp::replay`) after event `N`, and whether the run listens on its socket |
-  | `POST /agent/answer`, `POST /agent/message` (`?run=ID&role=ROLE`) | for a run over ACP, the body's `{"request", "option"}` answers a permission, `{"text"}` is the human's message while the run waits on them; both through the run's socket (`acp::ask`) |
+  | `POST /agent/answer`, `POST /agent/message` (`?run=ID&role=ROLE`) | for a run over ACP, the body's `{"request", "option"}` answers a permission, `{"text", "attachments"}` is the human's message while the run waits on them, `attachments` optional and the text blank only with some; both through the run's socket (`acp::ask`), whose protocol attachments do not change: serve appends an `Attached files:` list of their paths to the text, each the project's real path, then `.octoflow-ai/runs/<id>/attachments/` and a name `save` wrote (`<n>-<safe name>`), so that nothing the run's agents can write (a file or directory name in the project, the state's `cwd`) or the client names is spelt into the human's message (`serve::attachments::message_text`); a run whose `attachments/` is reached through a link anywhere below the project's real path is refused (403). It refuses, sending nothing, a path whose name is not one `save` writes, that is not a plain file (a link) directly in that run's `attachments/` once links and `..` in its directory are resolved (403), and files over 25 MiB together (413). A project opened through a symlink gets the real path, which may lie outside the spelling its agents were granted |
+  | `POST /agent/attachment?run=ID&role=ROLE&name=NAME` | saves the body, a file's raw bytes, in the run directory's `attachments/` as `<n>-<name>`, n the next free number and name reduced to safe characters (`serve::attachments::save`), and answers `{"path", "bytes"}`, its absolute path and size; its body may be 10 MiB (`MAX_ATTACHMENT_BYTES`), every other POST's 64 KiB (`MAX_BODY_BYTES`). 400 for an empty body, 404 for no such run or role, 409 for a run that is not running. Nothing deletes an attachment; it goes with the run directory |
   | `/events` | a `text/event-stream` of `record`, `files`, `problem` and `listed` events; see Events below |
   | `/setup` | `{"checks", "passed", "adapters"}`: `doctor`'s checks of the project (`serve::setup`), each `{"name", "level", "ok", "detail", "fix"}` of the checks for runs over ACP (`check_acp_setup`), and whether every `required` one is ok; it does not connect the project, so one that cannot be reached is a failed check; `adapters` are `{"agent", "installed", "megabytes", "installing", "error", "warning"}` for each ACP adapter (`Setup::adapters`): with how the latest install serve started goes |
   | `/setup/adapters` | `{"adapters"}`: the adapters as `/setup` gives them, with no check run, which the dialog polls while an install runs |
@@ -339,7 +340,14 @@ started, as the human would start one from a terminal.
   project's host, over SSH too (`Host::run_states_inside`, `run_state_inside`, `run_files_inside` and
   `read_inside`); the engine's own reads of a run's files and states still follow them. An agent is named only by its
   run and role, which `ProjectRuns` looks up in the run's `state.json`, so a client can read or type into no other
-  herdr agent; a POST body is read to at most 64 KiB (`MAX_BODY_BYTES`). `POST /run` runs a command a client chose
+  herdr agent; a POST body is read to at most 64 KiB (`MAX_BODY_BYTES`), an attachment's to 10 MiB. An attachment is
+  written only in its run's `attachments/`, a directory itself and not a link, under a name of safe characters and a
+  number it does not take from another (`create_new`), and a message names only plain files directly in that
+  directory under names `save` writes, spelt from the project's real path and the run's constant place below it, so
+  no client writes elsewhere and the list names no
+  other file and carries no text but those paths. The run's own agent,
+  which can write in the run directory, is not held to that: `attachments/` is checked and then opened by its path,
+  so an agent that swaps it for a link in between gets an upload created where the link leads (TODO.md). `POST /run` runs a command a client chose
   only within `run`'s flags: the program is serve's own, each flag's value is joined to its flag and the task comes
   after `--`, so no value is taken for another flag, and the words are the process's arguments, never passed through
   a shell.

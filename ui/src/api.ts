@@ -541,14 +541,32 @@ export class Api {
     });
   }
 
-  /** Send the run's ACP agent of role text, the human's message, as its next prompt; rejects with the server's error
-   * message, status 409 when the agent is not waiting for one or the run is not running. */
-  async messageAgent(project: Project, run: string, role: string, text: string): Promise<void> {
+  /** Send the run's ACP agent of role text, the human's message, as its next prompt, with the files at attachments,
+   * paths attach resolved to, listed after it; text may be blank only with attachments. Rejects with the server's
+   * error message, status 409 when the agent is not waiting for one or the run is not running, 403 for a path that is
+   * not one of the run's attachments and 413 for attachments over MAX_MESSAGE_BYTES together (attachments.ts). */
+  async messageAgent(project: Project, run: string, role: string, text: string, attachments: string[] = []): Promise<void> {
     await this.json(this.url("/agent/message", project, { run, role }), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(attachments.length > 0 ? { text, attachments } : { text }),
     });
+  }
+
+  /** Save file in the run's directory as an attachment for a message to its ACP agent of role (messageAgent), and
+   * resolve to the absolute path the agent will read it at. Rejects with the server's error message, status 413 for
+   * a file over MAX_FILE_BYTES (attachments.ts), 400 for an empty one, 404 for no such agent and 409 for a run that
+   * is not running. */
+  async attach(project: Project, run: string, role: string, file: File): Promise<string> {
+    const body = (await this.json(this.url("/agent/attachment", project, { run, role, name: file.name }), {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    })) as { path?: unknown };
+    if (typeof body.path !== "string") {
+      throw new HttpError(200, "the answer has no path");
+    }
+    return body.path;
   }
 
   /** What the project needs for a run. The checks take a few seconds, up to about 8 minutes on a stalled network

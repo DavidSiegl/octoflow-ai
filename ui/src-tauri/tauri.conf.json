@@ -17,7 +17,8 @@
         "title": "Octoflow AI",
         "width": 1280,
         "minWidth": 660,
-        "height": 800
+        "height": 800,
+        "dragDropEnabled": false
       }
     ],
     "security": {

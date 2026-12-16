@@ -191,16 +191,22 @@ refuses to open it the first time if a browser downloaded it.
   check build (round 1 of 3)", and counts as running until the watch ends. Stop stops a running run as Ctrl-C would,
   without asking. Resume continues a run that stopped, failed or lost its orchestrator, in each agent's saved
   session.
-- **Agents.** One tab per role the run has started, showing its agent's conversation: messages, thoughts
-  (collapsed), tool calls, and permission requests with buttons to answer them. While the run waits on you (the
-  interview, a blocked agent's question) the tab has a message box. A run the app started in herdr before 0.94.0
-  shows its herdr pane instead, if herdr is reachable, with a box to type to it; resume such a run from the CLI.
+- **Agents.** One tab per role the run has started, showing its agent's conversation: messages, thoughts (collapsed),
+  tool calls, and permission requests with buttons to answer them. While the run waits on you (the interview, a
+  blocked agent's question) the tab has a message box. Files go with a message by Attach…, by a drop on the box or,
+  for an image, by pasting it: each shows as a chip with its name and size (an image's with a thumbnail) until it is
+  sent. A text paste of 8 KiB or more becomes the file `pasted-<n>.txt`, whose chip has Undo, until you next edit the
+  text, to put the text back. A file may be 10 MiB, and a message's files 25 MiB together. They are saved in the run's
+  directory, under `attachments/`, and the agent gets their paths after your text. A run the app started in herdr
+  before 0.94.0 shows its herdr pane instead, if herdr is reachable, with a box to type to it; resume such a run from
+  the CLI.
 - **Needs you.** When a run in any open project needs you (a permission request, a message, a blocked agent's
-  question), a dialog opens, unless another dialog is open, you are typing, or you are already on that agent's tab.
-  It answers a permission or a message in place, shows "k of N" when more are waiting, and has Open run, which shows
-  the agent's tab, and Later, which hides it until something new comes up. For a run in herdr it offers only Open
-  run and Later. While the window is in the background, a new request also shows a system notification, "Run <key>
-  needs you", and flags the taskbar entry.
+  question), a dialog opens, unless another dialog is open, you are typing, or you are already on that agent's tab. It
+  answers a permission or a message in place, shows "k of N" when more are waiting, and has Open run, which shows the
+  agent's tab, and Later, which hides it until something new comes up. Its message box takes files as the agent's tab
+  does, long pastes included, with the same limits; what you typed and attached for a request stays while the request
+  stands, as you move between them. For a run in herdr it offers only Open run and Later. While the window is in the
+  background, a new request also shows a system notification, "Run <key> needs you", and flags the taskbar entry.
 - **Updates.** The AppImage and the macOS app update themselves: when a newer release is out, a banner under the top
   bar offers it (checked at start, then at most once a day; a check that fails, as offline, shows nothing). **Update
   and restart** asks about unsaved work and running runs as closing the window does, then downloads the release,
