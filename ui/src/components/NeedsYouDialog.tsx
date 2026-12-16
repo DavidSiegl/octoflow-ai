@@ -96,15 +96,14 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   const answer = answers.get(id);
   const role = ask.role ?? "";
   const agent = ask.role ? `The ${ask.role} agent` : "The agent";
-  const settle = (to: Answer) => setAnswers((before) => new Map(before).set(id, to));
-  // Sends what sending sends, said once taken, and calls taken then.
-  const send = (sending: Promise<void>, said: string, taken?: () => void) => {
-    settle({ state: "sending" });
+  // Sends what sending sends, said once taken. The reply settles the answer only while it is still this send's (the
+  // very object it set): once the ask leaves asks its answer goes with it, and a later ask with its id is a new one.
+  const send = (sending: Promise<void>, said: string) => {
+    const pending: Answer = { state: "sending" };
+    setAnswers((before) => new Map(before).set(id, pending));
+    const settle = (to: Answer) => setAnswers((before) => (before.get(id) === pending ? new Map(before).set(id, to) : before));
     sending.then(
-      () => {
-        settle({ state: "taken", said });
-        taken?.();
-      },
+      () => settle({ state: "taken", said }),
       (error: Error) =>
         settle(
           error instanceof HttpError && error.status === 409
@@ -177,9 +176,7 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
           onSend={() => {
             const text = drafts.get(id) ?? "";
             if (text.trim() && !sending) {
-              send(api.messageAgent(project, ask.record.id, role, text), `${agent} has your message.`, () =>
-                setDrafts((before) => new Map(before).set(id, "")),
-              );
+              send(api.messageAgent(project, ask.record.id, role, text), `${agent} has your message.`);
             }
           }}
         />

@@ -192,6 +192,30 @@ describe("NeedsYouDialog", () => {
     expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
+  it.each([
+    ["taken", undefined, "The build agent has your message."],
+    ["refused", new Error("the server is gone"), "the server is gone"],
+  ])("leaves a later ask with the id of one gone unanswered when the reply to the one gone comes %s", async (_, refused, said) => {
+    let release = () => {};
+    const api = fakeApi(refused, new Promise((resolve) => (release = resolve)));
+    const gone: PlacedAsk = { ask: MESSAGE, project: PROJECT, tab: "tab-1", inView: false };
+    const later: PlacedAsk = { ...gone, ask: { ...MESSAGE, said: "And now?" } };
+    const dialogFor = (asks: PlacedAsk[]) => <NeedsYouDialog api={api} asks={asks} onOpenRun={() => {}} />;
+    const { rerender } = render(dialogFor([gone]));
+    fireEvent.change(within(screen.getByRole("dialog")).getByLabelText("Message to the build agent"), { target: { value: "Go on" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Send" }));
+    rerender(dialogFor([]));
+    rerender(dialogFor([later]));
+    fireEvent.change(within(screen.getByRole("dialog")).getByLabelText("Message to the build agent"), { target: { value: "Stop" } });
+    await act(async () => release());
+
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).queryByText(said)).toBeNull();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByLabelText("Message to the build agent")).toHaveValue("Stop");
+    expect(within(dialog).getByRole("button", { name: "Send" })).toBeEnabled();
+  });
+
   it("keeps a refusal on screen while its ask stays shown, as other asks come", async () => {
     const refused: PlacedAsk = { ask: PERMISSION, project: PROJECT, tab: "tab-1", inView: false };
     const next: PlacedAsk = { ask: MESSAGE, project: PROJECT, tab: "tab-2", inView: false };
