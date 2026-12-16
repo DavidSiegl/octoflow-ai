@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import type { Api, CloseChoice } from "../api";
 import { chooseOutputSize, shownOutputSize, type OutputSize } from "../outputSize";
+import { shortcutList } from "../shortcuts";
 import { chooseTheme, shownTheme, type Theme } from "../theme";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
@@ -33,8 +34,8 @@ export interface ProjectSetup {
 
 /** The app's settings, this computer's for every project: what closing the window does with the open project's runs
  * still running (CloseGuard), which "Don't ask again" in its dialog sets, the theme (theme.ts) and the size of a run's
- * output (outputSize.ts); and, under Project setup, a way to check projectSetup's project's setup, or with it null a
- * word that no project is open. A choice is saved as soon as it is picked; onClose is called on Close or Escape, and
+ * output (outputSize.ts); under Project setup, a way to check projectSetup's project's setup, or with it null a word
+ * that no project is open; and the app's keys (shortcuts.ts), with this platform's modifier. A choice is saved as soon as it is picked; onClose is called on Close or Escape, and
  * projectSetup.open on Check setup…, none of which does anything while a pick is being saved, so that its outcome is
  * shown. */
 export function SettingsDialog({
@@ -105,6 +106,21 @@ export function SettingsDialog({
         ) : (
           <p>No project is open: open one to check its setup.</p>
         )}
+      </fieldset>
+      <fieldset className="keys">
+        <legend>Keys</legend>
+        <table>
+          <tbody>
+            {shortcutList().map(({ keys, does }) => (
+              <tr key={keys}>
+                <th scope="row">
+                  <kbd>{keys}</kbd>
+                </th>
+                <td>{does}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </fieldset>
       <footer>
         <button type="button" onClick={onClose} disabled={saving} autoFocus>

@@ -231,6 +231,11 @@ refuses to open it the first time if a browser downloaded it.
   answering for a few seconds; "Don't ask again" saves the choice. Closing with unsaved workflow changes or a task
   typed into New run asks before dropping them; "Stay open" or Escape cancels. Settings also picks the theme: the
   system's (the default), light, or dark.
+- **Keys.** Ctrl (Cmd on macOS) with N opens New run in the project shown, with 1 to 9 shows that project tab, with J
+  shows the next run that needs you on its agent's tab (across projects, in the order the needs-you dialog counts
+  them, wrapping round), with K puts you in the runs filter, and with Enter starts the run from New run. They work
+  while you type in a field, but not while another dialog is open or an input method is composing. Settings lists
+  them.
 
 Each desktop download also works as the CLI, with the same commands and flags; without arguments, it opens the
 window:

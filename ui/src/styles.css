@@ -1454,6 +1454,18 @@ button.link:hover:not(:disabled) {
   align-self: flex-start;
 }
 
+/* The keys, each beside what it does. */
+.settings .keys th {
+  padding: 2px 12px 2px 0;
+  text-align: left;
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+.settings .keys kbd {
+  font-family: ui-monospace, monospace;
+}
+
 /* 1000 px and wider (App.tsx, ProjectRuns): the runs list in a column, the chosen run beside it. minmax(0, …) lets the
  * detail's file and agent panes shrink to the pane rather than widen it. */
 .split {

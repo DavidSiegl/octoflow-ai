@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { type Api, DEFAULT_PERMISSION_MODE, DEFAULT_WORKFLOW, type OfferedRole, type OfferedWorkflow, type Project, type RunOptions } from "../api";
+import { shortcutOf } from "../shortcuts";
 import { useUnsaved } from "../unsaved";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
@@ -53,7 +54,8 @@ const MODE_NOTES = new Map([["plan", "agents write nothing, so the run stops at 
  * whether it watches its pull request until merged and built, as its workflow says unless the user says otherwise.
  * Under the workflow, Edit… and New… open the workflow editor on the one picked or on a copy of the default one; the
  * form waits while it is open, and after a save reads the workflows again and picks the one saved, where it loads.
- * Start starts it; an error the server answers stays in the form, with what was entered, until the next Start. */
+ * Start starts it, as does Ctrl/Cmd+Enter in the form (shortcuts.ts); an error the server answers stays in the form,
+ * with what was entered, until the next Start. */
 export function RunForm({ api, project, onStarted, onClose }: Props) {
   // What /workflows gave, the error that kept it from giving it, or null until it answers.
   const [offered, setOffered] = useState<{ options: RunOptions } | { error: string } | null>(null);
@@ -190,7 +192,17 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   return (
     <>
       <Dialog title="New run" project={project} className="run-form" onEscape={starting ? undefined : cancel}>
-        <form onSubmit={submit}>
+        {/* Only keys in the form come here, and it holds the focus only while New run is the front dialog: Start's key
+            belongs to it alone. */}
+        <form
+          onSubmit={submit}
+          onKeyDown={(event) => {
+            if (shortcutOf(event.nativeEvent) === "start") {
+              event.preventDefault();
+              event.currentTarget.requestSubmit();
+            }
+          }}
+        >
           <fieldset disabled={starting || editing !== null}>
             <label>
               Task
