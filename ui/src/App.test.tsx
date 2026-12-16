@@ -9,7 +9,7 @@ import type { AdapterInstall, RoleAsks } from "./api";
 import { CONNECTION, fakeMediaQuery, FakeWindow, quietMediaQuery, FakeEventSource, OPTIONS, RECORDED, stubServer, type FakeAnswers, type FakeClose, type FakeForget, type FakeResume, type FakeSetup, type FakeStart } from "./test/fakes";
 
 const { invoke, homeDir } = vi.hoisted(() => ({
-  invoke: vi.fn(),
+  invoke: vi.fn().mockResolvedValue(undefined),
   homeDir: vi.fn(() => Promise.resolve("/home/me/")),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -980,7 +980,8 @@ describe("the run detail", () => {
     expect(link).toHaveAttribute("title", target.page);
     expect(link.closest("p")).toHaveTextContent(/^Pull request #1$/);
     fireEvent.click(link);
-    expect(invoke).toHaveBeenCalledTimes(3);
+    // The app's own start asks the shell for an update too (UpdateBanner).
+    expect(invoke.mock.calls.filter(([command]) => command === "open_outside")).toHaveLength(3);
     expect(invoke).toHaveBeenLastCalledWith("open_outside", { target });
   });
 });

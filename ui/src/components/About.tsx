@@ -1,7 +1,8 @@
 import { Dialog } from "./Dialog";
 import { OutsideLink, type Outside } from "./OutsideLink";
 
-const REPOSITORY = "https://github.com/DavidSiegl/octoflow-ai";
+/** The app's GitHub repository, whose releases (`v<version>`) are the app's. */
+export const REPOSITORY = "https://github.com/DavidSiegl/octoflow-ai";
 const PAGES: { label: string; target: Outside }[] = [
   { label: "Source code", target: { page: REPOSITORY } },
   { label: "Releases", target: { page: `${REPOSITORY}/releases` } },

@@ -883,6 +883,32 @@ The desktop app in `ui/` ([architecture](architecture.md#the-desktop-app-ui)) is
 runs drive their agents over ACP, as children of their own orchestrator, so it needs no herdr; herdr is the CLI's.
 Runs it started in herdr before 0.94.0 stay herdr runs, which it lists and shows and the CLI resumes.
 
+The app updates itself through Tauri's updater, from the `latest.json` of GitHub's latest release, whose downloads must
+carry a signature by the key whose public half is in `ui/src-tauri/tauri.conf.json`, and that signature's trusted
+comment must name the version `latest.json` announces (`requireSignedVersion`): `latest.json` itself is unsigned, so
+without it a rewritten one could pair a higher version with an older release's genuinely signed download and roll every
+app back. The page checks through the shell's `check_update` when it starts and then at most once a day, keeping the
+time of the last check and what it found in its local storage, so a restart neither checks again within the day nor
+loses the offer; a dev build, whose version is the tree's `0.0.0`, never checks, and a failed check shows nothing, so
+the app stays quiet offline. A release counts as newer by the engine's version, the one a release build stamps
+(`ci/stamp-version.sh`), not the app's own package version, which is the same in every build. A newer one shows a banner
+with **Update and restart** and Dismiss, which hides it until a still newer release. The click goes the way closing the
+window goes: `CloseGuard`'s leave asks about unsaved work and the runs running, with the same choices and the saved one,
+and only once the window could close does the shell's `install_update` download, verify, install and restart, the window
+held meanwhile as during a close (inert, its close refused), so nothing typed then is lost and no close lands inside the
+install, with two limits: a window whose close the page cannot listen to (`CloseGuard`'s notice) still closes, and a
+download that stalls for 30 s fails, letting the window go again, rather than holding it for good; Stay open or Escape
+cancels. Keep running lets the install go ahead, since the runs are detached from the app's process (`spawn_detached`)
+and outlive its restart as they outlive the window's close. A failed download or install leaves the app as it was, and
+the banner says why. Only an AppImage started by its own runtime and a macOS app install: the updater replaces the file
+`$APPIMAGE` names, or the `.app` bundle, and nothing else. Any other install (a `.deb`, which is apt's, a build from
+source, an AppImage extracted by hand, or a program that inherited another AppImage's `$APPIMAGE`, which the updater
+would overwrite) gets the same banner with **Download**, which opens the release's GitHub page through `open_outside`
+and asks nothing, since nothing closes. The shell tells the kind once at start (`InstallKind`); the page asks it through
+`updates_itself` each run rather than saving it with the offer, since an AppImage and a `.deb` of the app share the
+page's storage, and `install_update` refuses any other kind before it fetches anything, whatever the page asks. The page
+calls the shell's commands rather than the plugin's, none of which the capability grants.
+
 ## Builds and releases
 
 Jenkins does the building and releasing: the tests, the Linux binary (on every pull request and every `main` build
@@ -893,9 +919,17 @@ that exists. It also builds, without uploading, every pull request that touches 
 change that breaks the macOS build fails before it is merged too. Both build with `packaging/build-binary.sh`, so
 the binaries cannot be built or smoke-tested differently. The macOS binary is built only for Apple Silicon and is
 unsigned, apart from the ad-hoc signature Apple's linker gives every arm64 binary, and nobody tests it by hand: the
-Action's smoke tests are its check. A second Action merges a pull request into `main` once Jenkins passes it, unless a human is to merge it;
-the orchestrator's own pull requests merge the same way, except a draft, which a run opens when it did not succeed
-or conflicts (`.github/workflows/automerge.yml` says which wait).
+Action's smoke tests are its check. The same Action publishes the desktop app's update, in a job of its own,
+`updater`: the only one holding the updater's signing key, as secrets of the GitHub environment `release`, which
+deploys only from `main` and `v*` tags. It signs the macOS app's tarball, which the build packed, and the AppImage
+Jenkins released, uploads both with their `.sig` files, and uploads `latest.json` (`ci/updater-manifest.sh`) last; a
+re-run first takes the release's old `latest.json` down, since a rebuilt tarball no longer matches it. So a release
+whose run failed has no `latest.json`, or keeps the one before it while that still names what is there (a re-run that
+failed before the take-down), and no app is offered half of it. A failed run, `updater`'s or an earlier job's, is
+finished by running the workflow by hand (`workflow_dispatch`) with the release's tag, which replaces what the failed
+run uploaded. A second Action merges a pull request into `main` once Jenkins passes it, unless a human is to merge it;
+the orchestrator's own pull requests merge the same way, except a draft, which a run opens when it did not succeed or
+conflicts (`.github/workflows/automerge.yml` says which wait).
 
 ## Design decisions
 

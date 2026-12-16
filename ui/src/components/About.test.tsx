@@ -47,7 +47,8 @@ describe("About", () => {
       fireEvent.click(screen.getByRole("button", { name }));
       expect(invoke).toHaveBeenLastCalledWith("open_outside", { target: { page } });
     }
-    expect(invoke).toHaveBeenCalledTimes(3);
+    // Each page once: the app's own start asks the shell for an update too (UpdateBanner).
+    expect(invoke.mock.calls.filter(([command]) => command === "open_outside")).toHaveLength(3);
   });
 
   it("asks the shell to open the bundled license files in a packaged build", async () => {

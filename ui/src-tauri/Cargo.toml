@@ -34,6 +34,14 @@ tauri-plugin-notification = "2"
 # through the engine, so it adds no crate (GitHub issue #240).
 nix = { version = "0.31", default-features = false, features = ["fs", "process", "signal"] }
 
+# Tauri's updater, by which the app checks the release's latest.json and downloads, verifies against tauri.conf.json's
+# public key, and installs a newer AppImage or macOS app, through the app's own commands (check_update, install_update),
+# not the plugin's, which the capability grants none of. Approved by the user for desktop-auto-update, 2026-12-13.
+tauri-plugin-updater = "2"
+# Versions as the updater compares them, which the app's commands parse its engine's into (update_offered). Already in
+# Cargo.lock through Tauri, so it adds no crate.
+semver = "1"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # The window's GTK, whose theme the shell names under an AppImage, before Tauri starts GTK
 # (replace_appimage_gtk_theme). Already in Cargo.lock through Tauri, at that version. Approved by the user for todo/150,
