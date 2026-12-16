@@ -553,12 +553,37 @@ fn each_harness_cli_passes_when_its_help_lists_every_flag_a_run_passes_it_readin
     assert!(!tools.tools().calls.iter().any(|(_, argv)| argv.iter().any(|a| a == PROBED_SESSION)));
 }
 
+/// help with flag renamed `--octoflow-renamed` only on its option lines, those indented no deeper than
+/// OPTION_INDENT_MAX that start with a `-` word, as an upstream rename that leaves the descriptions naming it would.
+fn renamed_where_listed(help: &str, flag: &str) -> String {
+    let renamed: Vec<String> = help
+        .lines()
+        .map(|line| {
+            let indent = line.len() - line.trim_start().len();
+            match indent <= OPTION_INDENT_MAX && line.trim_start().starts_with('-') {
+                true => line
+                    .split(' ')
+                    .map(|word| match word.trim_end_matches(',') == flag {
+                        true => word.replacen(flag, "--octoflow-renamed", 1),
+                        false => word.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                false => line.to_string(),
+            }
+        })
+        .collect();
+    let renamed = renamed.join("\n");
+    assert_ne!(renamed, help.trim_end_matches('\n'), "{flag} is on an option line");
+    renamed
+}
+
 #[test]
 fn a_harness_cli_whose_help_lacks_a_flag_a_run_passes_it_fails_its_check_naming_the_flag_and_the_help() {
     for h in &HARNESSES {
         for (command, flag) in helped_flags(h) {
             let tools = FakeTools::new();
-            let renamed = recorded_help(&command).replace(flag.as_str(), "--octoflow-renamed");
+            let renamed = renamed_where_listed(recorded_help(&command), &flag);
             tools.answer(&command, Answer::Ran(0, String::new(), renamed));
             let checks = setup(&tools, None, None);
             let kind = h.kind;
@@ -617,6 +642,51 @@ fn a_help_lists_a_flag_only_where_a_line_starts_with_it_among_the_option_names()
     for flag in ["--fork", "--resume-all", "--continue-", "Options:", "string", "--sess"] {
         assert!(!help_lists(help, flag), "{flag}");
     }
+    // A wrapped description line that starts with a flag, deeper than any option line, does not list it.
+    let wrapped = "  -c, --continue   Continue the last session; with\n                   --fork, a copy of it\n";
+    assert!(!help_lists(wrapped, "--fork"));
+    assert!(help_lists("      --long-only\n", "--long-only"));
+}
+
+#[test]
+fn a_resumed_flag_set_whose_subcommand_help_is_the_top_level_one_fails_naming_the_subcommand() {
+    // clap reads an unknown word as the prompt: `codex <gone> --help` prints the top-level help, which lists the
+    // flags too.
+    let tools = FakeTools::new();
+    tools.answer("codex resume --help", completed(recorded_help("codex --help")));
+    let checks = setup(&tools, None, None);
+    let fix = "update the codex CLI where the agents run, or octoflow if codex is already current";
+    let detail = "`codex resume --help` prints no help of codex resume, which a run resumes with; needed only for a \
+                  role that runs in codex";
+    assert_eq!(checks["codex CLI"], check_of("codex CLI", Level::Optional, false, detail, fix));
+    assert!(help_is_of(recorded_help("codex resume --help"), &["codex", "resume"]));
+    assert!(help_is_of("codex resume [OPTIONS]\n", &["codex", "resume"]));
+}
+
+#[test]
+fn a_help_printed_in_colour_lists_its_flags() {
+    // codex 0.160.1 under CLICOLOR_FORCE=1, piped: `ESC[1m-s ESC[0m, ESC[1m--sandbox ESC[0m <SANDBOX_MODE>`.
+    let coloured = |help: &str| -> String {
+        help.lines()
+            .map(|line| {
+                line.split(' ')
+                    .map(|word| match word.starts_with('-') {
+                        true => format!("\u{1b}[1m{word}\u{1b}[0m"),
+                        false => word.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let tools = FakeTools::new();
+    for command in ["claude --help", "codex --help", "codex resume --help"] {
+        tools.answer(command, completed(&coloured(recorded_help(command))));
+    }
+    let checks = setup(&tools, None, None);
+    assert!(checks["claude CLI"].ok && checks["codex CLI"].ok, "{checks:?}");
+    assert_eq!(without_colour("\u{1b}[1m-s\u{1b}[0m, \u{1b}[38;5;2m--sandbox\u{1b}[0m x\u{1b}["), "-s, --sandbox x");
 }
 
 #[test]

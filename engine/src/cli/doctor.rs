@@ -506,10 +506,12 @@ const PROBED_SESSION: &str = "octoflow-doctor";
 /// That h's CLI, which on_path found on host's PATH, offers every flag a run may start it with: each argument starting
 /// with `-` of each of Harness::launch_flag_sets is an option the help of the command that set starts lists, as
 /// help_lists reads it. That help is what `<kind> --help` prints, or `<kind> <subcommand> --help` for a set that
-/// starts with a subcommand (codex's `resume`), on stdout and stderr together (agy prints its help on stderr); each is
-/// read once. A flag's value is not checked. Unmet, with the fix of updating the CLI, naming the help command and the
-/// first line it printed when it exits non-zero, or naming the flag and the help command at the first flag a help
-/// does not list; and with the error for a help that times out or cannot be started.
+/// starts with a subcommand (codex's `resume`), on stdout and stderr together (agy prints its help on stderr), its
+/// colour codes left out; each is read once. A subcommand's help must be its own, as help_is_of reads it: clap takes
+/// an unknown word for a prompt and prints the top-level help. A flag's value is not checked. Unmet, with the fix of
+/// updating the CLI, naming the help command and the first line it printed when it exits non-zero, the subcommand
+/// when its help is not its own, or the flag and the help command at the first flag a help does not list; and with
+/// the error for a help that times out or cannot be started.
 fn takes_its_flags(host: &dyn Host, h: &Harness) -> Result<(), Unmet> {
     let kind = h.kind;
     let fix = format!("update the {kind} CLI where the agents run, or octoflow if {kind} is already current");
@@ -532,7 +534,15 @@ fn takes_its_flags(host: &dyn Host, h: &Harness) -> Result<(), Unmet> {
                         format!("{kind}'s help cannot be read: `{}` exits {}{said}", argv.join(" "), proc.status);
                     return Err(Unmet::with_fix(detail, &fix));
                 }
-                helps.push((argv.clone(), format!("{}\n{}", proc.stdout, proc.stderr)));
+                let help = without_colour(&format!("{}\n{}", proc.stdout, proc.stderr));
+                if let Some(word) = subcommand {
+                    if !help_is_of(&help, &[kind, word]) {
+                        let detail =
+                            format!("`{}` prints no help of {kind} {word}, which a run resumes with", argv.join(" "));
+                        return Err(Unmet::with_fix(detail, &fix));
+                    }
+                }
+                helps.push((argv.clone(), help));
                 &helps[helps.len() - 1].1
             }
         };
@@ -544,17 +554,52 @@ fn takes_its_flags(host: &dyn Host, h: &Harness) -> Result<(), Unmet> {
     Ok(())
 }
 
-/// Whether help, what a CLI's `--help` prints, lists flag as an option: whether one of its lines, leading blanks left
-/// out, starts with a run of words each starting with `-`, and one of those words, less a trailing comma and anything
-/// from an `=` on, is flag. So `-r, --resume [value]`, `--session, -s string` and `--mode   Set the mode` list theirs,
-/// while a flag only named inside another's description, or one a listed flag merely begins with (`--session` of
-/// `--session-id`), is not listed. A description's wrapped line that starts with the flag counts as listing it.
+/// The deepest a help's option line is indented, in columns: clap's long-only options sit at 6, every help recorded
+/// in engine/tests/data/help/ puts the rest at 2, and its descriptions start at 10 (codex) or deeper.
+const OPTION_INDENT_MAX: usize = 8;
+
+/// Whether help, what a CLI's `--help` prints, lists flag as an option: whether one of its lines, indented no deeper
+/// than OPTION_INDENT_MAX columns, starts with a run of words each starting with `-`, and one of those words, less a
+/// trailing comma and anything from an `=` on, is flag. So `-r, --resume [value]`, `--session, -s string` and
+/// `--mode   Set the mode` list theirs, while a flag only named in another's description, also at the start of a
+/// wrapped description line, or one a listed flag merely begins with (`--session` of `--session-id`), is not listed.
 fn help_lists(help: &str, flag: &str) -> bool {
-    help.lines().any(|line| {
+    help.lines().filter(|line| line.len() - line.trim_start().len() <= OPTION_INDENT_MAX).any(|line| {
         line.split_whitespace()
             .take_while(|word| word.starts_with('-'))
             .any(|word| word.trim_end_matches(',').split('=').next() == Some(flag))
     })
+}
+
+/// Whether help is the help of the command of words, such as `["codex", "resume"]`: whether one of its lines starts
+/// with those words, after a `Usage:` word where it has one, as clap's `Usage: codex resume [OPTIONS]` does.
+fn help_is_of(help: &str, words: &[&str]) -> bool {
+    help.lines().any(|line| {
+        let mut said = line.split_whitespace().peekable();
+        said.next_if(|word| word.eq_ignore_ascii_case("usage:"));
+        words.iter().all(|word| said.next() == Some(*word))
+    })
+}
+
+/// text without its ANSI CSI sequences (ESC `[`, parameter and intermediate bytes, a final byte from `@` to `~`), the
+/// colour and bold codes a CLI prints when CLICOLOR_FORCE or FORCE_COLOR is set, even into a pipe. An unfinished
+/// sequence at the end is dropped.
+fn without_colour(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    plain
 }
 
 /// The first version number in text, the first match of `\d+(?:\.\d+)+`: ASCII digits, then one or more groups of
