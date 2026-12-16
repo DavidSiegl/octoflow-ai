@@ -2386,6 +2386,31 @@ describe("the run form", () => {
     expect(localStorage.getItem('orchestrator.draft.task "/home/me/proj"')).toBeNull();
   });
 
+  it("takes and starts a task as ever where storage cannot be read or written", async () => {
+    const start: FakeStart = {};
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const getItem = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    try {
+      const { form } = await openForm(start);
+      expect(within(form).getByLabelText("Task")).toHaveValue("");
+      typeTask(form, "Add a rate limiter");
+      expect(within(form).getByLabelText("Task")).toHaveValue("Add a rate limiter");
+      fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+      await waitFor(() => expect(start.requests).toHaveLength(1));
+      expect(start.requests?.[0]?.body.task).toBe("Add a rate limiter");
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      getItem.mockRestore();
+      setItem.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it("forgets the task kept for the project once its run starts", async () => {
     const { form } = await openForm();
     typeTask(form, "Add a rate limiter");
