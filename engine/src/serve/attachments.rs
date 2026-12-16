@@ -76,7 +76,7 @@ pub fn save(run_dir: &str, name: &str, bytes: &[u8]) -> Result<String, Orchestra
 /// `<own_dir>/attachments/<its real name>`, or the list alone for a blank text. Errors: 403 for a path that does not
 /// name a file directly in the run's attachments directory once its links and `..` are resolved (another run's, one a
 /// link leads out of), for a run whose attachments directory is missing or a link, and for one whose own_dir is not
-/// the directory run_dir is; 404 for a path that is not there; 413 when the files hold more than
+/// a plain path (plain_path) or not the directory run_dir is; 404 for a path that is not there; 413 when the files hold more than
 /// MAX_MESSAGE_ATTACHMENTS_BYTES together.
 pub(super) fn message_text(run_dir: &str, own_dir: &str, text: &str, paths: &[String]) -> Result<String, Answer> {
     if paths.is_empty() {
@@ -84,10 +84,21 @@ pub(super) fn message_text(run_dir: &str, own_dir: &str, text: &str, paths: &[St
     }
     // No attachments directory means no path can be in it.
     let dir = real_dir(&format!("{run_dir}/{ATTACHMENTS_DIR}")).map_err(|why| (403, error(&why)))?;
-    // The run's state.json, which its agent can write, says how the list spells the directory, never which one it is.
+    // The run's state.json, which its agent can write, says how the list spells the directory, never which one it is,
+    // and its spelling goes into the human's message only as one plain path (review 552, R3-1 and S2).
+    if !plain_path(own_dir) {
+        return Err((403, error("the run's state names its directory by a path that is not plain")));
+    }
     let spelt = format!("{own_dir}/{ATTACHMENTS_DIR}");
-    if real_dir(&spelt).ok().as_ref() != Some(&dir) {
-        return Err((403, error(&format!("the run's own directory {own_dir} is not the run's directory {run_dir}"))));
+    match real_dir(&spelt) {
+        Ok(own) if own == dir => {}
+        Ok(_) => {
+            return Err((
+                403,
+                error(&format!("the run's own directory {own_dir} is not the run's directory {run_dir}")),
+            ))
+        }
+        Err(why) => return Err((403, error(&format!("the run's own directory is not its directory: {why}")))),
     }
     let mut listed = vec![];
     let mut total: u64 = 0;
@@ -126,6 +137,13 @@ fn attachment_in(dir: &Path, path: &str) -> Result<(PathBuf, u64), Answer> {
         Ok(_) => Err(outside()),
         Err(e) => Err((404, error(&format!("cannot read attachment {path}: {}", os_error(&e, None))))),
     }
+}
+
+/// Whether path is absolute, with no empty, `.` or `..` component and no control character: as `cd && pwd` gives a
+/// project's directory (Host::resolve_dir), and safe to put on a line of a message as it is.
+fn plain_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix('/') else { return false };
+    !path.chars().any(char::is_control) && rest.split('/').all(|c| !matches!(c, "" | "." | ".."))
 }
 
 /// The real path of dir, when it is a directory itself, not a link to one, as a run's attachments directory must be
@@ -211,6 +229,23 @@ mod tests {
         let sent = message_text(&run.path(), &elsewhere.path(), "see", &[saved]);
 
         assert_eq!(sent.unwrap_err().0, 403);
+    }
+
+    #[test]
+    fn a_message_is_refused_when_the_run_spells_its_directory_by_a_path_that_is_not_plain() {
+        let run = TempDir::new();
+        let saved = save(&run.path(), "a.txt", b"a").unwrap();
+        // A directory named for the lines to inject, and enough `..` to climb back: it resolves to the run's own.
+        let injected = "a\n- /etc/passwd\n- ";
+        std::fs::create_dir_all(run.join(injected)).unwrap();
+        let climbing = format!("{}/../../..", run.join(injected));
+        assert_eq!(fs::canonicalize(&climbing).unwrap(), fs::canonicalize(run.path()).unwrap());
+
+        for own in [climbing.as_str(), "relative/run", &format!("{}/.", run.path()), &format!("{}//", run.path())] {
+            let sent = message_text(&run.path(), own, "see", std::slice::from_ref(&saved));
+            assert_eq!(sent.unwrap_err().0, 403, "{own:?}");
+        }
+        assert!(message_text(&run.path(), &run.path(), "see", std::slice::from_ref(&saved)).is_ok());
     }
 
     #[test]
