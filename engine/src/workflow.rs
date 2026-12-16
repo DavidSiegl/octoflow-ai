@@ -1314,7 +1314,11 @@ impl<'a> Workflow<'a> {
             // The base moved on while the run built and reviewed. A conflict is left to the human: the branch is
             // pushed without the merge and the pull request says what conflicts.
             let base_branch = self.base_branch()?;
-            self.state.conflicts = self.reaching_origin(|| self.host.merge_upstream(&wd, &base_branch))?;
+            let merge = self.reaching_origin(|| self.host.merge_upstream(&wd, &base_branch))?;
+            self.state.conflicts = merge.conflicts;
+            if merge.merged.is_some() {
+                self.state.merged_base = merge.merged;
+            }
             self.save()?;
             let s = &self.state;
             if !s.conflicts.is_empty() {

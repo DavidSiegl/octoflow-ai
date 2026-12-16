@@ -1,7 +1,7 @@
 //! FakeHost plays what the Workflow tests ask of it, with Host's own steps running on its git.
 
 use super::*;
-use crate::host::{git_status, GhError, PullRequest, PushError};
+use crate::host::{git_status, GhError, PullRequest, PushError, UpstreamMerge};
 
 fn proj(name: &str) -> String {
     format!("/proj/{name}")
@@ -67,14 +67,20 @@ fn a_conflicting_merge_is_aborted_on_the_fake_too() {
         s.upstream = Some("def456".into());
         s.conflicts = vec!["app.py".into()];
     }
-    assert_eq!(host.merge_upstream("/proj", "main").unwrap(), ["app.py"]);
+    assert_eq!(
+        host.merge_upstream("/proj", "main").unwrap(),
+        UpstreamMerge { conflicts: vec!["app.py".into()], merged: None }
+    );
     let s = host.state();
     assert!(!s.merge_head && s.changed.is_empty());
     drop(s);
     host.state().conflicts.clear();
-    assert!(host.merge_upstream("/proj", "main").unwrap().is_empty());
+    assert_eq!(
+        host.merge_upstream("/proj", "main").unwrap(),
+        UpstreamMerge { conflicts: vec![], merged: Some("def456".into()) }
+    );
     assert_eq!(host.git_head("/proj").unwrap().as_deref(), Some("merge-def456"));
-    assert!(host.merge_upstream("/proj", "main").unwrap().is_empty());
+    assert_eq!(host.merge_upstream("/proj", "main").unwrap(), UpstreamMerge { conflicts: vec![], merged: None });
     host.state().merge_head = true;
     assert!(host.abort_merge("/proj").unwrap());
 }

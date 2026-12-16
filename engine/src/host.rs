@@ -147,6 +147,16 @@ impl Completed {
     }
 }
 
+/// What [`Host::merge_upstream`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpstreamMerge {
+    /// The files that conflict, the merge aborted; empty for a merge made or one not needed.
+    pub conflicts: Vec<String>,
+    /// The commit of origin's branch the merge commit merged in; None when nothing was merged, HEAD holding it
+    /// already, or the merge conflicted.
+    pub merged: Option<String>,
+}
+
 /// A file a change touches, as [`Host::changed_line_counts`] gives it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ChangedFile {
@@ -677,16 +687,23 @@ pub trait Host {
         )))
     }
 
-    /// Merge origin's latest branch into HEAD with a merge commit, and return the files that conflict. Nothing is
-    /// merged when HEAD already holds it, so a repeated call merges once. A conflicting merge is aborted, leaving HEAD
-    /// and the working tree as they were. Errors: the fetch fails, or the merge fails without a conflict.
-    fn merge_upstream(&self, cwd: &str, branch: &str) -> Result<Vec<String>, OrchestratorError> {
+    /// Merge origin's latest branch into HEAD with a merge commit, and say what conflicted or what was merged in.
+    /// Nothing is merged when HEAD already holds it, so a repeated call merges once. A conflicting merge is aborted,
+    /// leaving HEAD and the working tree as they were. Errors: the fetch fails, or the merge fails without a conflict.
+    fn merge_upstream(&self, cwd: &str, branch: &str) -> Result<UpstreamMerge, OrchestratorError> {
         let upstream = self.fetch(cwd, branch)?;
+        let held = git_test(self, cwd, &["merge-base", "--is-ancestor", &upstream, "HEAD"])?;
+        let commit = if held {
+            None
+        } else {
+            Some(self.git(cwd, &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")])?.trim().to_string())
+        };
         let conflicts = self.start_merge(cwd, &upstream)?;
         if !conflicts.is_empty() {
             self.abort_merge(cwd)?;
+            return Ok(UpstreamMerge { conflicts, merged: None });
         }
-        Ok(conflicts)
+        Ok(UpstreamMerge { conflicts, merged: commit })
     }
 
     /// Merge upstream, a commit or ref, into HEAD with a merge commit, and return the files that conflict. Nothing is

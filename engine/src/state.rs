@@ -32,8 +32,8 @@ pub const NOTHING_TO_PUBLISH: &str = "none: nothing tracked changed since the ba
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
-/// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, issue and watch, saved only
-/// when set, and review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a
+/// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, merged_base, issue and watch,
+/// saved only when set, and review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a
 /// missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked,
 /// Restored, ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later release wrote is
 /// written back as it was read, and one that does not read as its type makes the whole state unreadable (from_saved).
@@ -64,6 +64,13 @@ pub struct RunState {
     /// The commit the change is judged against, fixed before the first editing step.
     pub base: Option<String>,
     pub base_branch: Option<String>,
+    /// The commit of origin's base branch that publish last merged into the run's branch, once that merge commit is
+    /// made (Workflow::publish, Host::merge_upstream); None while publish has merged nothing in, as when the base had
+    /// not moved, and for every run saved before this field. What the desktop app's Changes tab compares the run's
+    /// change with, so that the base's own changes are not taken for the run's (crate::serve::changes). Saved only
+    /// when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_base: Option<String>,
     /// The run's own branch, from round 0 on; None again once publish deleted it for a run with nothing to publish.
     pub branch: Option<String>,
     pub pr_url: Option<String>,
@@ -904,6 +911,7 @@ impl RunState {
             root_pane: String::new(),
             base: None,
             base_branch: None,
+            merged_base: None,
             branch: None,
             pr_url: None,
             nothing_to_publish: false,
@@ -1455,11 +1463,12 @@ fn blank_fields() -> Object {
     let Value::Object(mut fields) = RunState::new("", "", "").to_json() else {
         unreachable!("a run state is an object")
     };
-    // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, issue, watch_pr,
-    // answer_reviews, review_bots, watch, open_questions, max_watch_fixes and watch_fixes.
+    // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, merged_base, issue,
+    // watch_pr, answer_reviews, review_bots, watch, open_questions, max_watch_fixes and watch_fixes.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
     fields.insert("issue".into(), Value::Null);
+    fields.insert("merged_base".into(), Value::Null);
     fields.insert("watch_pr".into(), Value::Bool(false));
     fields.insert("answer_reviews".into(), Value::Bool(false));
     fields.insert("review_bots".into(), Value::Array(vec![]));

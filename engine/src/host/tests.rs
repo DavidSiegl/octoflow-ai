@@ -2463,7 +2463,8 @@ fn merge_of_a_moved_base_is_a_merge_commit() {
     let c = Clones::new();
     let mine = c.feature_branch();
     let upstream = c.push_from_b("lib.py", "new\n");
-    assert_eq!(c.host.merge_upstream(&c.a, "main").unwrap(), Vec::<String>::new());
+    let merge = c.host.merge_upstream(&c.a, "main").unwrap();
+    assert_eq!(merge, UpstreamMerge { conflicts: vec![], merged: Some(upstream.clone()) });
     let parents = c.sh(&["git", "-C", &c.a, "rev-list", "--parents", "-n", "1", "HEAD"]);
     assert_eq!(parents.split_whitespace().skip(1).collect::<Vec<_>>(), [mine, upstream]);
 }
@@ -2475,7 +2476,7 @@ fn merge_is_skipped_when_the_base_is_in_head() {
     c.push_from_b("lib.py", "new\n");
     c.host.merge_upstream(&c.a, "main").unwrap();
     let merged = c.head(&c.a);
-    assert!(c.host.merge_upstream(&c.a, "main").unwrap().is_empty());
+    assert_eq!(c.host.merge_upstream(&c.a, "main").unwrap(), UpstreamMerge { conflicts: vec![], merged: None });
     assert_eq!(c.head(&c.a), merged);
 }
 
@@ -2528,7 +2529,7 @@ fn conflicting_merge_is_aborted_and_reported() {
     let c = Clones::new();
     let mine = c.feature_branch();
     c.push_from_b("app.py", "one\ntheirs\n");
-    assert_eq!(c.host.merge_upstream(&c.a, "main").unwrap(), ["app.py"]);
+    assert_eq!(c.host.merge_upstream(&c.a, "main").unwrap().conflicts, ["app.py"]);
     assert_eq!(c.head(&c.a), mine);
     assert_eq!(c.sh(&["git", "-C", &c.a, "status", "--porcelain"]), "");
     assert!(!c.host.abort_merge(&c.a).unwrap());
@@ -2980,7 +2981,7 @@ fn a_conflict_outside_a_subdirectory_is_reported_under_diff_relative() {
     let mine = c.commit(&c.a, "sub/lib.py", "lib\n");
     let sub = c.diff_relative_sub();
     c.push_from_b("app.py", "one\ntheirs\n");
-    assert_eq!(c.host.merge_upstream(&sub, "main").unwrap(), ["app.py"]);
+    assert_eq!(c.host.merge_upstream(&sub, "main").unwrap().conflicts, ["app.py"]);
     assert_eq!(c.head(&c.a), mine);
 }
 

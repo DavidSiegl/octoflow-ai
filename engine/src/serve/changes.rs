@@ -5,7 +5,6 @@
 
 use serde_json::Value;
 
-use crate::constants::REMOTE;
 use crate::error::OrchestratorError;
 use crate::host::{git_diff, is_commit_id, Host, DEFAULT_TIMEOUT, TAIL_MAX_BYTES};
 use crate::json::object;
@@ -57,8 +56,8 @@ pub enum RunChange {
     Shown {
         /// What the change was read from.
         side: Side,
-        /// The commit the change starts at: where the run forked from base, or a newer base publish merged in
-        /// (comparison_point).
+        /// The commit the change starts at: the comparison point (comparison_point), or for a branch where it forks
+        /// from that.
         from: String,
         /// A tree of the work dir, or the branch's commit.
         to: String,
@@ -121,7 +120,7 @@ impl Status {
 impl RunChange {
     /// The change of run, a run of the project at project (its absolute directory), as the Changes tab shows it.
     /// Writes git objects, a tree of the work dir and its untracked files' blobs, and nothing else. Errors: run's base
-    /// is not a full commit id, as no engine saves (it is never given to git then); git or the host fails, as
+    /// or merged base is not a full commit id, as no engine saves (it is never given to git then); git or the host fails, as
     /// Host::tree_snapshot does on a nested repository without a commit.
     pub fn of<H: Host + ?Sized>(host: &H, project: &str, run: &RunState) -> Result<RunChange, OrchestratorError> {
         let Some(base) = run.base.as_deref().filter(|b| !b.is_empty()) else {
@@ -131,17 +130,14 @@ impl RunChange {
         if !is_commit_id(base) {
             return Err(OrchestratorError(format!("run {}'s base {base:?} is not a commit id", run.run_id)));
         }
+        let point = comparison_point(host, project, run, base)?;
         if let Some(tree) = work_dir_tree(host, run)? {
-            // A work dir with no commit yet (an unborn HEAD) is compared with base itself.
-            let from = match host.git_head(run.work_dir())? {
-                Some(head) => comparison_point(host, project, run, base, &head)?,
-                None => base.to_string(),
-            };
-            return shown(host, Side::Worktree, project, from, tree);
+            return shown(host, Side::Worktree, project, point, tree);
         }
         let Some(branch) = run.branch.as_deref() else { return Ok(RunChange::Gone) };
         let Some(tip) = host.branch_commit(project, branch)? else { return Ok(RunChange::Gone) };
-        let from = comparison_point(host, project, run, base, &tip)?;
+        // point...branch: from where the branch forks from point, also for a branch rewritten off it.
+        let from = answer(host, project, &["merge-base", &point, &tip])?.unwrap_or(point);
         shown(host, Side::Branch, project, from, tip)
     }
 
@@ -256,42 +252,26 @@ fn work_dir_tree<H: Host + ?Sized>(host: &H, run: &RunState) -> Result<Option<St
     host.tree_snapshot(work_dir)
 }
 
-/// The commit run's change is read from, side being the commit of the run's side: its work dir's HEAD, or its
-/// branch. That is where side forks from base (their merge base, base itself for a side built on it), unless publish
-/// has since merged a newer base into the run: Workflow::publish merges origin's base branch into the run's branch
-/// (`merge_upstream`), which puts that newer base as the second parent of a merge on the branch's first-parent line.
-/// Then it is the newest such parent that origin's base branch, as last fetched, holds and that descends from base,
-/// so the base's own changes are not taken for the run's, also once the run's pull request has merged into the base
-/// branch and origin's ref holds side itself. Without a base branch, without origin's ref of it, or with no such
-/// merge, it is the fork point. Nothing is fetched. Errors: git fails.
+/// The commit run's change is compared with: the base publish last merged into the run (RunState::merged_base), so
+/// the base's own changes are not taken for the run's; but base when base descends from it, as a watch conflict round
+/// moves base forward before its merge, whose tree then holds the newer base already (Workflow::conflict_prompt); and
+/// base for a run with none saved. Errors: the saved merged base is not a commit id, as no engine saves (it is never
+/// given to git then); git fails.
 fn comparison_point<H: Host + ?Sized>(
     host: &H,
     project: &str,
     run: &RunState,
     base: &str,
-    side: &str,
 ) -> Result<String, OrchestratorError> {
-    let fork = answer(host, project, &["merge-base", base, side])?.unwrap_or_else(|| base.to_string());
-    let Some(base_branch) = run.base_branch.as_deref() else { return Ok(fork) };
-    let upstream = format!("refs/remotes/{REMOTE}/{base_branch}");
-    let Some(upstream) = answer(host, project, &["rev-parse", "-q", "--verify", &format!("{upstream}^{{commit}}")])?
-    else {
-        return Ok(fork);
-    };
-    // Newest first, so the first that qualifies is the newest base publish merged in.
-    let merges = host.git(project, &["rev-list", "--first-parent", "--merges", &format!("{base}..{side}")])?;
-    for merge in merges.lines() {
-        let Some(merged) = answer(host, project, &["rev-parse", "-q", "--verify", &format!("{merge}^2")])? else {
-            continue;
-        };
-        if is_commit_id(&merged)
-            && host.is_ancestor(project, &merged, &upstream)?
-            && host.is_ancestor(project, base, &merged)?
-        {
-            return Ok(merged);
-        }
+    let Some(merged) = run.merged_base.as_deref() else { return Ok(base.to_string()) };
+    // Held to a commit id, as base is (RunChange::of).
+    if !is_commit_id(merged) {
+        return Err(OrchestratorError(format!("run {}'s merged base {merged:?} is not a commit id", run.run_id)));
     }
-    Ok(fork)
+    if host.is_ancestor(project, merged, base)? {
+        return Ok(base.to_string());
+    }
+    Ok(merged.to_string())
 }
 
 /// What git args printed in cwd, trimmed; None when git exits 1, which is how `rev-parse -q --verify` and

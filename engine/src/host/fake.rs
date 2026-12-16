@@ -703,7 +703,7 @@ impl FakeState {
 
     /// `git rev-parse` in the checkout: the branch checked out, whether a merge is in progress, a local branch's
     /// commit, quietly or failing as git does for no such branch, whether this clone has a commit, or the commit
-    /// another ref names, played as the ref's own name.
+    /// another ref names: upstream for a ref of origin's while there is one, else played as the ref's own name.
     fn git_rev_parse(&self, args: &[&str]) -> Completed {
         match args {
             ["rev-parse", "--abbrev-ref", "HEAD"] => ok(&format!("{}\n", self.branch)),
@@ -725,7 +725,9 @@ impl FakeState {
                 status(if self.missing_commits.contains(commit) { 1 } else { 0 })
             }
             ["rev-parse", "--verify", object] if object.ends_with("^{commit}") => {
-                ok(&format!("{}\n", &object[..object.len() - "^{commit}".len()]))
+                let named = &object[..object.len() - "^{commit}".len()];
+                let fetched = self.upstream.as_deref().filter(|_| named.starts_with("origin/"));
+                ok(&format!("{}\n", fetched.unwrap_or(named)))
             }
             _ => unplayed(args),
         }

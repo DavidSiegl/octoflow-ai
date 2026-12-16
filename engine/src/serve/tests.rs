@@ -3656,16 +3656,24 @@ fn a_base_that_is_no_commit_id_is_never_given_to_git() {
     assert!(!std::path::Path::new(&target).exists());
 }
 
-/// changes_run's run, its base branch main, after main gained other.py at C2, which refs/remotes/origin/main, as a
-/// fetch leaves it, points to, and publish merged C2 into the run's branch; app.py is the run's own change.
-fn changes_run_after_publish_merged_main() -> (Repo, String, Answering) {
+/// Rewrites CHANGES_RUN's saved state in repo as set changes it.
+fn resave_changes_run(repo: &Repo, set: impl FnOnce(&mut RunState)) {
+    let path = format!("{}/state.json", RunState::new(CHANGES_RUN, "a task", &repo.path).dir());
+    let mut state = RunState::from_text(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    set(&mut state);
+    repo.host.write(&path, &state.to_text(), false).unwrap();
+}
+
+/// changes_run's run, its base branch main, after main gained other.py at the commit returned and publish merged that
+/// commit into the run's branch, saving it as the run's merged base; app.py is the run's own change.
+fn changes_run_after_publish_merged_main() -> (Repo, String, Answering, String) {
     let (repo, wt, answering) = changes_run(|state, _| state.base_branch = Some("main".into()));
     crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
     repo.host.git(&wt, &["commit", "--quiet", "-am", "the run's"]).unwrap();
     let newer = repo.commit(&[("other.py", "main's\n")], "main's");
-    repo.git(&["update-ref", "refs/remotes/origin/main", &newer]);
-    repo.host.git(&wt, &["merge", "--quiet", "--no-edit", "refs/remotes/origin/main"]).unwrap();
-    (repo, wt, answering)
+    repo.host.git(&wt, &["merge", "--quiet", "--no-edit", &newer]).unwrap();
+    resave_changes_run(&repo, |state| state.merged_base = Some(newer.clone()));
+    (repo, wt, answering, newer)
 }
 
 /// The paths a 200 /changes answer lists, and its source.
@@ -3677,7 +3685,7 @@ fn listed_paths(reply: &Reply) -> (String, Vec<String>) {
 
 #[test]
 fn a_newer_base_publish_merged_in_is_not_listed_as_the_run_s_change_from_the_work_dir_or_the_branch() {
-    let (repo, wt, answering) = changes_run_after_publish_merged_main();
+    let (repo, wt, answering, _) = changes_run_after_publish_merged_main();
 
     assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("worktree".into(), vec!["app.py".into()]));
     repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
@@ -3687,9 +3695,10 @@ fn a_newer_base_publish_merged_in_is_not_listed_as_the_run_s_change_from_the_wor
 }
 
 #[test]
-fn without_origin_s_ref_of_the_base_branch_the_change_is_read_against_base() {
-    let (repo, _wt, answering) = changes_run_after_publish_merged_main();
-    repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+fn a_run_saved_without_a_merged_base_is_read_against_base() {
+    // As a run saved before the field, or one whose publish merged nothing in: the merge is there, the field is not.
+    let (repo, _wt, answering, _) = changes_run_after_publish_merged_main();
+    resave_changes_run(&repo, |state| state.merged_base = None);
 
     let (source, paths) = listed_paths(&changes_reply(&answering, &repo, None, &[]));
 
@@ -3697,35 +3706,42 @@ fn without_origin_s_ref_of_the_base_branch_the_change_is_read_against_base() {
 }
 
 #[test]
-fn a_base_ahead_of_origin_s_base_branch_stays_the_comparison_point() {
-    // base holds a commit of main's, other.py, that origin has not got: origin/main is at the commit before it.
-    let (repo, wt, answering) = changes_run(|_, _| {});
-    crate::host::tests::put(&format!("{wt}/other.py"), "main's, unpushed\n");
-    repo.host.git(&wt, &["add", "other.py"]).unwrap();
-    repo.host.git(&wt, &["commit", "--quiet", "-m", "main's"]).unwrap();
-    let base = repo.host.git_head(&wt).unwrap().unwrap();
-    repo.git(&["update-ref", "refs/remotes/origin/main", repo.base()]);
-    let mut state = RunState::new(CHANGES_RUN, "a task", &repo.path);
-    (state.phase, state.round) = ("build".into(), 1);
-    (state.worktree, state.branch) = (Some(wt.clone()), Some(CHANGES_BRANCH.into()));
-    (state.base, state.base_branch) = (Some(base), Some("main".into()));
-    repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
-    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+fn a_conflict_round_s_merge_in_progress_lists_only_the_run_s_files() {
+    // A watch conflict round: main moved on to U, which also changes app.py; base is set to U, which descends from the
+    // merged base, and the merge of U stands in the work dir with app.py in conflict.
+    let (repo, wt, answering, _) = changes_run_after_publish_merged_main();
+    let upstream = repo.commit(&[("app.py", "main's two\n"), ("third.py", "main's\n")], "main's again");
+    resave_changes_run(&repo, |state| state.base = Some(upstream.clone()));
+    assert!(repo.host.git(&wt, &["merge", "--quiet", "--no-edit", &upstream]).is_err());
 
     assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("worktree".into(), vec!["app.py".into()]));
 }
 
 #[test]
 fn a_run_whose_pull_request_merged_and_was_fetched_still_lists_its_own_files() {
-    let (repo, wt, answering) = changes_run_after_publish_merged_main();
-    // The pull request merges into main as a merge commit, and a fetch since moves origin's ref to it.
-    repo.git(&["merge", "--quiet", "--no-ff", "--no-edit", CHANGES_BRANCH]);
-    let merged = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
-    repo.git(&["update-ref", "refs/remotes/origin/main", &merged]);
+    for how in ["--no-ff", "--ff-only"] {
+        let (repo, wt, answering, _) = changes_run_after_publish_merged_main();
+        // The pull request merges into main, and a fetch since moves origin's ref to it.
+        repo.git(&["merge", "--quiet", how, "--no-edit", CHANGES_BRANCH]);
+        let merged = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+        repo.git(&["update-ref", "refs/remotes/origin/main", &merged]);
 
-    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("worktree".into(), vec!["app.py".into()]));
-    repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
-    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("branch".into(), vec!["app.py".into()]));
+        let listed = listed_paths(&changes_reply(&answering, &repo, None, &[]));
+        assert_eq!(listed, ("worktree".into(), vec!["app.py".into()]), "{how}");
+        repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
+        let listed = listed_paths(&changes_reply(&answering, &repo, None, &[]));
+        assert_eq!(listed, ("branch".into(), vec!["app.py".into()]), "{how}");
+    }
+}
+
+#[test]
+fn a_merged_base_that_is_no_commit_id_is_never_given_to_git() {
+    let (repo, _wt, answering) = changes_run(|_, _| {});
+    let target = format!("{}/written", repo.path);
+    resave_changes_run(&repo, |state| state.merged_base = Some(format!("--output={target}")));
+
+    assert_eq!(changes_reply(&answering, &repo, None, &[]).status, Some(502));
+    assert!(!std::path::Path::new(&target).exists());
 }
 
 #[test]

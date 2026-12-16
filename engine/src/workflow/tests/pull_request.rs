@@ -340,6 +340,7 @@ fn moved_base_is_merged_before_the_push() {
     assert!(!host.prs[0].body.starts_with("> [!WARNING]"));
     drop(host);
     assert_eq!(f.saved().get("conflicts"), Some(&Value::Array(vec![])));
+    assert_eq!(f.saved().get("merged_base"), Some(&Value::from("u3")));
     assert!(!f.told.titles().iter().any(|t| t.contains("conflicts")));
 }
 
@@ -349,16 +350,19 @@ fn base_already_merged_is_not_merged_again() {
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
     let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", BRANCH]);
-    // The merge asks whether one is already in progress, as a fix round's resume needs (Host::start_merge), then
-    // finds the base in HEAD; then the branch's commit is read, for the secret scan before the push.
+    // Publish finds the base in HEAD, so it has no merged base to save (Host::merge_upstream); the merge asks whether
+    // one is already in progress, as a fix round's resume needs (Host::start_merge), then finds the base in HEAD too;
+    // then the branch's commit is read, for the secret scan before the push.
     let branch_ref = format!("refs/heads/{BRANCH}");
     let before = [
         strings(FETCH),
+        strings(&["merge-base", "--is-ancestor", "origin/main", "HEAD"]),
         strings(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]),
         strings(&["merge-base", "--is-ancestor", "origin/main", "HEAD"]),
         strings(&["rev-parse", "--verify", &branch_ref]),
     ];
-    assert_eq!(calls[push - 4..push], before);
+    assert_eq!(calls[push - 5..push], before);
+    assert_eq!(f.saved().get("merged_base"), None);
     assert!(!calls.contains(&strings(MERGE)));
 }
 
