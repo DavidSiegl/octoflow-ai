@@ -458,6 +458,63 @@ describe("the herdr pane of an agent shown again", () => {
       lands.length = 0;
     }
   });
+
+  it("offers nothing before its first read lands, and a failure other than 404 leaves what it offers as it was", async () => {
+    vi.useFakeTimers();
+    const record = {
+      id: "20261122-120000-c0ffee",
+      role: "build",
+      backend: "herdr",
+      health: null,
+      agents: [{ role: "build", name: "build-1", kind: "claude" }],
+    } as unknown as RunRecord;
+    // Every read waits until the test lands it, with what it is given.
+    const lands: ((read: string | Error) => void)[] = [];
+    const land = (read: string | Error) => act(async () => (lands.shift() as (read: string | Error) => void)(read));
+    const agentText = vi.fn(() => new Promise((resolve, reject) => lands.push((read) => (read instanceof Error ? reject(read) : resolve(read)))));
+    const typeInto = vi.fn(async () => undefined);
+    const api = { agentText, typeInto } as unknown as Api;
+    const offered = () =>
+      [screen.getByLabelText("Message to the build agent"), ...KEY_NAMES.map((key) => screen.getByRole("button", { name: `press ${key}` }))].map(
+        (control) => !(control as HTMLInputElement | HTMLButtonElement).disabled,
+      );
+    const screenText = () => screen.getByLabelText("what the build agent shows");
+    const pane = render(<AgentPanes api={api} project={PROJECT} record={record} chosen={null} onChoose={() => {}} visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(offered()).toEqual(NONE_OFFERED);
+    expect(screenText()).toHaveTextContent("Reading…");
+
+    // Unknown stays unknown: a failure that is not a 404 says nothing of whether the agent is there.
+    await land(new HttpError(502, "herdr did not answer"));
+    expect(offered()).toEqual(NONE_OFFERED);
+    expect(screenText()).toHaveTextContent("Reading…");
+    fireEvent.click(screen.getByRole("button", { name: "Read again" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await land("working");
+    expect(offered()).toEqual(ALL_OFFERED);
+
+    // Known stays known: a key pressed reads again, and that read failing so leaves the input offered.
+    fireEvent.click(screen.getByRole("button", { name: "press esc" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await land(new HttpError(502, "herdr did not answer"));
+    expect(offered()).toEqual(ALL_OFFERED);
+    pane.unmount();
+
+    // A first read answering 404 offers nothing, and says there is no output rather than that it is reading.
+    render(<AgentPanes api={api} project={PROJECT} record={record} chosen={null} onChoose={() => {}} visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await land(new HttpError(404, "the agent has exited"));
+    expect(offered()).toEqual(NONE_OFFERED);
+    expect(screenText()).toHaveTextContent("No output to show.");
+  });
 });
 
 /** The keys AgentPane offers, as their buttons are named. */
