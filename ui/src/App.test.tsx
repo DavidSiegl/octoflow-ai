@@ -2857,3 +2857,254 @@ describe("a window whose close cannot be guarded", () => {
     warn.mockRestore();
   });
 });
+
+describe("the keys", () => {
+  /** Presses key with the platform's modifier (Ctrl, or with mac Cmd) in the element that has the focus, init adding to
+   * the event, as the keydown reaches the window through it. code is the letter's or digit's key, or key itself. */
+  function press(key: string, init: KeyboardEventInit = {}, mac = false) {
+    const code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : /^\d$/.test(key) ? `Digit${key}` : key;
+    fireEvent.keyDown(document.activeElement ?? document.body, { key, code, ...(mac ? { metaKey: true } : { ctrlKey: true }), ...init });
+  }
+
+  const filterField = () => screen.getByRole("searchbox", { name: "Filter runs" });
+  const newRun = () => screen.queryByRole("dialog", { name: "New run" });
+  const later = () => fireEvent.click(within(screen.getByRole("dialog", { name: /needs you$/ })).getByRole("button", { name: "Later" }));
+
+  it("opens New run with Ctrl+N from the runs filter, a text field", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the stream opened"));
+    filterField().focus();
+    press("n");
+    expect(newRun()).not.toBeNull();
+    expect(await screen.findByRole("dialog", { name: "New run" })).toBeInTheDocument();
+  });
+
+  it("takes Cmd on macOS, not Ctrl, and Ctrl elsewhere, not Cmd", async () => {
+    await openApp();
+    press("n", {}, true);
+    expect(newRun()).toBeNull();
+
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      press("n");
+      expect(newRun()).toBeNull();
+      press("n", {}, true);
+      expect(newRun()).not.toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("does nothing while another dialog is open, nor during an input method's composition", async () => {
+    await openApp();
+    fireEvent.click(screen.getByRole("button", { name: "Settings…" }));
+    const settings = screen.getByRole("dialog", { name: "Settings" });
+    press("n");
+    press("k");
+    expect(newRun()).toBeNull();
+    expect(filterField()).not.toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(settings).not.toBeInTheDocument();
+
+    filterField().focus();
+    press("n", { isComposing: true });
+    expect(newRun()).toBeNull();
+  });
+
+  it("does nothing with New run… disabled by a problem with the project", async () => {
+    const { source } = await openApp();
+    act(() => source.emit("problem", { error: "ssh: connection refused" }));
+    expect(screen.getByRole("button", { name: "New run…" })).toBeDisabled();
+    press("n");
+    expect(newRun()).toBeNull();
+  });
+
+  it("shows project tab n with Ctrl+n, the focus on its tab, and does nothing for a tab not there", async () => {
+    await openApp();
+    await openProject("~/other");
+    filterField().focus();
+    press("1");
+    expect(projectTab("proj")).toHaveAttribute("aria-selected", "true");
+    expect(projectTab("proj")).toHaveFocus();
+    press("2");
+    expect(projectTab("other")).toHaveAttribute("aria-selected", "true");
+    expect(projectTab("other")).toHaveFocus();
+    press("3");
+    expect(projectTab("other")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("goes with Ctrl+J to the next ask on its agent's tab, across projects, in the needs-you dialog's order, wrapping round", async () => {
+    stubServer({}, {}, {}, {}, {}, {}, {}, {}, {}, {});
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    const proj = FakeEventSource.last;
+    act(() => proj.replay("the stream opened"));
+    await openProject("~/other");
+    const other = FakeEventSource.last;
+    const building = recordThrough(RUN, "the spec was written and the build started");
+    const waits = (role: string) => ({ role, permissions: [], waiting: "idle", message: null, message_cut: false });
+    act(() => proj.emit("record", { run: RUN, record: { ...building, backend: "acp", asks: [waits("build"), waits("spec")] } }));
+    // An older run, so asked of first, in the other project.
+    const older = "20261024-080000-f00d00";
+    act(() => other.emit("record", { run: older, record: { ...building, id: older, key: "f00d00", backend: "acp", asks: [waits("build")] } }));
+    later();
+
+    /** The project tab shown, the run in detail and its agent tab chosen, by name; and that agent tab. */
+    const inView = () => {
+      const detail = screen.getByRole("region", { name: /^run / });
+      const agent = within(detail).getByRole("tab", { selected: true, name: /^(build|spec)$/ });
+      const project = screen.getByRole("tab", { selected: true, name: /^(proj|other)/ }).querySelector(".tab-name")?.textContent;
+      return { shown: [project, detail.getAttribute("aria-label"), agent.textContent], agent };
+    };
+    press("j");
+    expect(inView().shown).toEqual(["other", "run f00d00", "build"]);
+    expect(inView().agent).toHaveFocus();
+    press("j");
+    expect(inView().shown).toEqual(["proj", "run c0ffee", "build"]);
+    expect(inView().agent).toHaveFocus();
+    press("j");
+    expect(inView().shown).toEqual(["proj", "run c0ffee", "spec"]);
+    press("j");
+    expect(inView().shown).toEqual(["other", "run f00d00", "build"]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("does nothing with Ctrl+J or Ctrl+K while the needs-you dialog is open", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the stream opened"));
+    const building = recordThrough(RUN, "the spec was written and the build started");
+    const asks = [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }];
+    act(() => source.emit("record", { run: RUN, record: { ...building, backend: "acp", asks } }));
+    const dialog = screen.getByRole("dialog", { name: "Run c0ffee needs you" });
+    press("j");
+    press("k");
+    expect(dialog).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "run c0ffee" })).toBeNull();
+    expect(filterField()).not.toHaveFocus();
+  });
+
+  it("takes Cmd for J, K, N and Enter on macOS too", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      const start: FakeStart = {};
+      stubServer({}, {}, {}, start);
+      render(<App connect={connect} appWindow={new FakeWindow()} />);
+      await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+      const source = FakeEventSource.last;
+      act(() => source.replay("the stream opened"));
+      const building = recordThrough(RUN, "the spec was written and the build started");
+      const asks = [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }];
+      act(() => source.emit("record", { run: RUN, record: { ...building, backend: "acp", asks } }));
+      later();
+
+      press("j", {}, true);
+      const detail = screen.getByRole("region", { name: "run c0ffee" });
+      expect(within(detail).getByRole("tab", { name: "build", selected: true })).toHaveFocus();
+      press("k", {}, true);
+      expect(filterField()).toHaveFocus();
+      press("n", {}, true);
+      const form = await screen.findByRole("dialog", { name: "New run" });
+      await waitFor(() => expect(within(form).queryByText("Reading the workflows…")).not.toBeInTheDocument());
+      fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "Add a rate limiter" } });
+      press("Enter", {}, true);
+      await waitFor(() => expect(newRun()).toBeNull());
+      expect(start.requests).toHaveLength(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("does nothing with Ctrl+J while nothing asks", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the stream opened"));
+    filterField().focus();
+    press("j");
+    expect(filterField()).toHaveFocus();
+  });
+
+  it("focuses the runs filter with Ctrl+K, going back to the list from a run's detail in a narrow window", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the stream opened"));
+    fireEvent.click(runButton(DONE));
+    expect(screen.getByRole("region", { name: "run beef00" })).toBeInTheDocument();
+    press("k");
+    expect(screen.queryByRole("region", { name: "run beef00" })).toBeNull();
+    expect(filterField()).toHaveFocus();
+  });
+
+  it("focuses the runs filter with Ctrl+K beside a run's detail in a wide window, keeping the detail", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => (query === "(min-width: 1000px)" ? fakeMediaQuery(true) : quietMediaQuery(query)));
+    const { source } = await openApp();
+    act(() => source.replay("the stream opened"));
+    fireEvent.click(runButton(DONE));
+    press("k");
+    expect(screen.getByRole("region", { name: "run beef00" })).toBeInTheDocument();
+    expect(filterField()).toHaveFocus();
+  });
+
+  describe("Ctrl+Enter", () => {
+    async function openForm(start: FakeStart) {
+      stubServer({}, {}, {}, start);
+      render(<App connect={connect} appWindow={new FakeWindow()} />);
+      await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+      press("n");
+      const form = await screen.findByRole("dialog", { name: "New run" });
+      await waitFor(() => expect(within(form).queryByText("Reading the workflows…")).not.toBeInTheDocument());
+      return form;
+    }
+
+    it("starts the run from the New run form's task", async () => {
+      const start: FakeStart = {};
+      const form = await openForm(start);
+      const task = within(form).getByLabelText("Task");
+      fireEvent.change(task, { target: { value: "Add a rate limiter" } });
+      expect(task).toHaveFocus();
+      press("Enter");
+      await waitFor(() => expect(newRun()).toBeNull());
+      expect(start.requests).toEqual([
+        { cwd: "/home/me/proj", body: { task: "Add a rate limiter", workflow: "default", permission_mode: "default", no_pr: false, worktree: true } },
+      ]);
+    });
+
+    it("starts nothing without a task, nor during an input method's composition", async () => {
+      const start: FakeStart = {};
+      const form = await openForm(start);
+      press("Enter");
+      fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "Add a rate limiter" } });
+      press("Enter", { isComposing: true });
+      expect(newRun()).not.toBeNull();
+      expect(start.requests).toBeUndefined();
+    });
+
+    it("starts nothing from a dialog in front of the form", async () => {
+      const start: FakeStart = {};
+      const form = await openForm(start);
+      fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "Add a rate limiter" } });
+      fireEvent.keyDown(window, { key: "Escape" });
+      const discard = screen.getByRole("dialog", { name: "Discard the task?" });
+      expect(within(discard).getByRole("button", { name: "Keep editing" })).toHaveFocus();
+      press("Enter");
+      expect(start.requests).toBeUndefined();
+      expect(discard).toBeInTheDocument();
+    });
+
+    it("does nothing outside the form", async () => {
+      const start: FakeStart = {};
+      stubServer({}, {}, {}, start);
+      render(<App connect={connect} appWindow={new FakeWindow()} />);
+      await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+      filterField().focus();
+      press("Enter");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(start.requests).toBeUndefined();
+    });
+  });
+
+  it("are listed in Settings, with Ctrl off macOS", async () => {
+    await openApp();
+    fireEvent.click(screen.getByRole("button", { name: "Settings…" }));
+    const keys = within(screen.getByRole("dialog", { name: "Settings" })).getByRole("group", { name: "Keys" });
+    expect(within(keys).getAllByRole("rowheader").map((h) => h.textContent)).toEqual(["Ctrl+N", "Ctrl+1 … Ctrl+9", "Ctrl+J", "Ctrl+K", "Ctrl+Enter"]);
+    expect(within(keys).getByRole("row", { name: /Ctrl\+K/ })).toHaveTextContent("Find runs: the runs filter");
+  });
+});

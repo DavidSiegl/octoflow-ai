@@ -1,10 +1,11 @@
 import { homeDir } from "@tauri-apps/api/path";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Api, type Connection, type Project } from "./api";
 import { About } from "./components/About";
 import { CleanUpDialog } from "./components/CleanUpDialog";
 import { CloseGuard, type AppWindow, type CloseGuardHandle } from "./components/CloseGuard";
+import { useOpenDialogs } from "./components/Dialog";
 import { ForgetDialog } from "./components/ForgetDialog";
 import { NeedsYouDialog } from "./components/NeedsYouDialog";
 import { RunDetail, type RunDetailView } from "./components/RunDetail";
@@ -19,6 +20,7 @@ import { WorkflowsDialog } from "./components/WorkflowsDialog";
 import { focusChosenAgent, focusOnShow, focusRunButton, runButton, useAskNotices, useMediaQuery, useRunStream } from "./hooks";
 import { useProjectTabs, tabLabel } from "./projectTabs";
 import { type Ask, type PlacedAsk, runAsks, runGroups, runsNewestFirst, shownAgent } from "./runs";
+import { type Shortcut, shortcutOf } from "./shortcuts";
 import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
 
 /** The app: the top bar (the logo and name, which open About, then Workflows… and Settings…), a tab for each open
@@ -26,7 +28,9 @@ import { UnsavedWork, UnsavedWorkContext } from "./unsaved";
  * with no project open, a word on opening one. connect resolves to the sidecar's server, or rejects with why it could
  * not be started; appWindow is the window the app is in, whose close it guards while runs are running or typed work
  * is unsaved (CloseGuard). The projects open once both the server and the home directory are known, or the home
- * directory is known not to be told (useProjectTabs). */
+ * directory is known not to be told (useProjectTabs). The keys shortcuts.ts reads act while no dialog is open, from
+ * text fields too: New run, a project tab by its place, the next ask of the needs-you dialog's on its agent's tab, and
+ * the runs filter, each in or of the project shown. */
 export function App({ connect, appWindow }: { connect: () => Promise<Connection>; appWindow: AppWindow }) {
   const [started, setStarted] = useState<{ connection: Connection; home: string | null } | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -102,6 +106,57 @@ function Connected({
     })
     .sort((a, b) => a.ask.record.id.localeCompare(b.ask.record.id));
   useAskNotices(asks, appWindow);
+  // Shows placed's run in its project's tab, on its agent's tab, with the focus there. Rendered at once, so that the
+  // agent's tab is there to take the focus, rather than what had it, which may be in the project tab just hidden.
+  const openAsk = ({ ask, tab }: PlacedAsk) => {
+    flushSync(() => {
+      projects.choose(tab);
+      setView(tab, { run: ask.record.id, tab: "agents", agent: ask.role });
+    });
+    focusChosenAgent();
+  };
+  // The shown project tab's runs, for the keys that act on them; null with no project open.
+  const shownRuns = useRef<ProjectRunsHandle>(null);
+  const dialogsOpen = useOpenDialogs();
+  // What a shortcut of the window's does, as of the latest render, the listener below outliving the render it was added
+  // in; true when the key is the window's, which then drops its default. None acts while a dialog is open, as none
+  // belongs to one here; Start, the New run form's, is RunForm's.
+  const onShortcut = useRef<(shortcut: Shortcut) => boolean>(() => false);
+  useEffect(() => {
+    onShortcut.current = (shortcut) => {
+      if (dialogsOpen > 0 || shortcut === "start") {
+        return false;
+      }
+      if (shortcut === "new-run") {
+        shownRuns.current?.newRun();
+      } else if (shortcut === "find-runs") {
+        shownRuns.current?.findRuns();
+      } else if (shortcut === "next-ask") {
+        // The ask after the one in view, in the order the needs-you dialog counts them, or the first with none in view.
+        const next = asks[(asks.findIndex((placed) => placed.inView) + 1) % asks.length];
+        if (next) {
+          openAsk(next);
+        }
+      } else {
+        const tab = tabs[shortcut.tab];
+        if (tab && tab.key !== active?.key) {
+          flushSync(() => projects.choose(tab.key));
+          focusChosenProject();
+        }
+      }
+      return true;
+    };
+  });
+  useEffect(() => {
+    const listen = (event: KeyboardEvent) => {
+      const shortcut = shortcutOf(event);
+      if (shortcut !== null && onShortcut.current(shortcut)) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("keydown", listen);
+    return () => window.removeEventListener("keydown", listen);
+  }, []);
   const [opening, setOpening] = useState(false);
   // The tab, by tabKey, whose project the setup dialog checks; null while the dialog is closed. It shows while that
   // tab is the active one, and closing the tab closes it.
@@ -224,6 +279,7 @@ function Connected({
                 return (
                   tab && (
                     <ProjectRuns
+                      ref={key === active.key ? shownRuns : undefined}
                       api={api}
                       project={tab.project}
                       onNeedsYou={(needing) => changeTab(key, (state) => (state.needing === needing ? state : { ...state, needing }))}
@@ -275,15 +331,7 @@ function Connected({
         <NeedsYouDialog
           api={api}
           asks={asks}
-          onOpenRun={({ ask, tab }) => {
-            // Rendered at once, closing the dialog with it, so that the run's agent is there to take the focus, rather
-            // than the dialog's opener, which may be in the tab just hidden.
-            flushSync(() => {
-              projects.choose(tab);
-              setView(tab, { run: ask.record.id, tab: "agents", agent: ask.role });
-            });
-            focusChosenAgent();
-          }}
+          onOpenRun={openAsk}
         />
       </main>
     </UnsavedWorkContext>
@@ -326,8 +374,10 @@ function ProjectTabLabel({ name, needing }: { name: string; needing: number }) {
  * what they ask of the user (runAsks), whenever that changes, and once as the component mounts. view is the run shown
  * in detail and what its detail shows; onView is called with what the user chooses instead. visible is false while the
  * project's tab is hidden, when the run detail reads nothing (RunDetail). project may be given anew for the same
- * folder, but a mount shows one folder for its life (useRunStream): Tabs keys each panel by its tab's key. */
+ * folder, but a mount shows one folder for its life (useRunStream): Tabs keys each panel by its tab's key. ref gets
+ * its ProjectRunsHandle, for the keys that act on the project shown. */
 function ProjectRuns({
+  ref,
   api,
   project,
   onNeedsYou,
@@ -336,6 +386,7 @@ function ProjectRuns({
   onView,
   visible,
 }: {
+  ref?: Ref<ProjectRunsHandle>;
   api: Api;
   project: Project;
   onNeedsYou: (count: number) => void;
@@ -395,6 +446,21 @@ function ProjectRuns({
     }
   }, [split, shownRun]);
   const disabled = state.problem !== null;
+  const filterField = useRef<HTMLInputElement>(null);
+  useImperativeHandle(ref, () => ({
+    newRun: () => {
+      if (!disabled) {
+        setFormOpen(true);
+      }
+    },
+    findRuns: () => {
+      // The detail takes the list's place in a narrow window: back to the list first, as ‹ Runs goes.
+      if (!split && entry) {
+        flushSync(() => setSelected(null));
+      }
+      filterField.current?.focus();
+    },
+  }));
   const startedUnlisted = selected !== null && selected === started && !entry;
   // The list's own controls, in the column and in the pane's Backdrop, also change under the focus without the column
   // or the pane's run changing: a problem disables New run…, and Stop waiting goes once pressed. Focus lost with them
@@ -446,6 +512,7 @@ function ProjectRuns({
         onForget={() => setForgetting(true)}
         filter={filter}
         onFilter={setFilter}
+        filterRef={filterField}
       />
     </>
   );
@@ -486,6 +553,19 @@ function ProjectRuns({
       </div>
     </>
   );
+}
+
+/** What App may ask of a project tab's runs (ProjectRuns' ref): newRun opens the New run form, unless New run… is
+ * disabled; findRuns puts the focus in the runs filter, showing the list in place of a run's detail where the detail
+ * has taken its place. */
+interface ProjectRunsHandle {
+  newRun: () => void;
+  findRuns: () => void;
+}
+
+/** Focus the tab of the project shown, in the strip of project tabs. */
+function focusChosenProject() {
+  document.querySelector<HTMLElement>('.projects > .tab-strip > [role="tablist"] > [role="tab"][aria-selected="true"]')?.focus();
 }
 
 /** The first button in container that is not disabled, in document order; null with none, or no container. */

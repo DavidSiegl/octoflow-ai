@@ -49,13 +49,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   behind a drift test. Change file `minor`. Deferred 2026-12-13: a convenience over data already recorded for claude,
   pi and every ACP run, not worth tickets ahead of the review's other proposals (project review 2026-12-13, P5).
 
-- **The app has no keyboard shortcuts.** Only Escape in a dialog, Enter in the message box and arrows in a tab strip
-  are keys (nothing in `ui/src` reads `ctrlKey` or `metaKey`). Wanted, fixed rather than rebindable: Ctrl/Cmd+N for
-  New run, Ctrl/Cmd+1–9 for a project tab, a key to the next run that needs you, Ctrl/Cmd+Enter to start from New run,
-  a key to the runs filter, and a list of them in Settings. Keys typed into an input stay the input's
-  (`hooks.ts`'s UNTYPED_INPUTS, `composition.ts`). Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16,
-  P4).
-
 - **A pull request's state is not shown.** Run records carry `pr.state` (`ui/src/api.ts`, RunRecord), which nothing
   in `ui/src` reads. Wanted: open, draft, merged or closed beside each `#N` link, so runs ready to clean up stand out.
   First find out how stale `pr.state` gets for a run nobody watches (`refresh` is CLI-only), and show its age or

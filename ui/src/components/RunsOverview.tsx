@@ -1,3 +1,4 @@
+import type { Ref } from "react";
 import { inComposition } from "../composition";
 import { useNow } from "../hooks";
 import type { RunEntry, RunGroup, RunGroupName } from "../runs";
@@ -21,12 +22,14 @@ interface Props {
    * the user types there, and "" as Escape clears it. */
   filter: string;
   onFilter: (filter: string) => void;
+  /** Given the filter field, for the key that focuses it (App's ProjectRuns). */
+  filterRef?: Ref<HTMLInputElement>;
 }
 
 /** The project's runs, open or closed as showClosed says and narrowed by filter, under the headings runGroups gives
  * them; a click on a run's row selects its run. Each row holds the run's button, marked data-opens-run, which
  * focusRunButton (hooks.ts) finds it by. With the closed runs listed, a button deletes them. */
-export function RunsOverview({ runs, onSelect, current, showClosed, onShowClosed, onForget, filter, onFilter }: Props) {
+export function RunsOverview({ runs, onSelect, current, showClosed, onShowClosed, onForget, filter, onFilter, filterRef }: Props) {
   const closedCount = runs.filter((entry) => entry.record.closed).length;
   const groups = runGroups(runs.filter((entry) => runMatches(entry.record, filter)), showClosed);
   // Why the list is empty: the filter, only when it hid a run that would be listed without it.
@@ -49,6 +52,7 @@ export function RunsOverview({ runs, onSelect, current, showClosed, onShowClosed
           </button>
         )}
         <input
+          ref={filterRef}
           type="search"
           className="run-search"
           aria-label="Filter runs"
