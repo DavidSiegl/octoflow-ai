@@ -293,6 +293,17 @@ fn a_run_file_s_last_lines_are_cut_as_tail_n_cuts_them() {
 }
 
 #[test]
+fn a_run_file_s_last_lines_are_cut_to_tail_max_bytes_as_the_real_host_cuts_them() {
+    let host = FakeHost::default();
+    let dir = "/proj/.octoflow-ai/runs/r1";
+    for (i, (text, lines, tail)) in crate::host::tests::byte_capped_tails().into_iter().enumerate() {
+        host.write(&format!("{dir}/build.acp.log"), &text, false).unwrap();
+        let read = host.read_inside(dir, "build.acp.log", Some(lines)).unwrap();
+        assert_eq!(read, RunFileText::Text(tail.into_bytes()), "case {i}");
+    }
+}
+
+#[test]
 #[should_panic(expected = "FakeHost ran a real process")]
 fn a_real_process_fails_the_test() {
     let _ = FakeHost::default().run(&["true"], None, 60);

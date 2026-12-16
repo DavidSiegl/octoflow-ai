@@ -25,7 +25,8 @@ type Loaded = { text: string } | { error: string } | null;
 export const ORCHESTRATOR_FILE_REFETCH_MS = 5000;
 
 /** The most lines of an orchestrator's file the view reads and shows: its last ones, as such a file can grow to several
- * MB. Serve's most for `/file`'s `lines`. */
+ * MB. Serve's most for `/file`'s `lines`. Fewer arrive when they pass the engine's TAIL_MAX_BYTES, which the host cuts
+ * them to at a line. */
 export const ORCHESTRATOR_FILE_LINES = 2000;
 
 /** A Markdown link in a handoff file, never an `<a href>` (OutsideLink says why): an absolute `https` link is an
@@ -105,7 +106,7 @@ const COMPONENTS: Components = {
  * whenever its mtime or its size changes (the mtime is in whole seconds, so a write within the second of the one read,
  * which can have caught the first partway, changes only the size), at once for a file for the human, for one of the
  * orchestrator's no sooner than ORCHESTRATOR_FILE_REFETCH_MS after the last fetch of it started; and only while
- * visible. Of an orchestrator's file only the last ORCHESTRATOR_FILE_LINES lines are fetched, and the view says so.
+ * visible. Of an orchestrator's file only the end is fetched, at most its last ORCHESTRATOR_FILE_LINES lines, and the view says so.
  * A version whose fetch failed (its error shown) is fetched again the next time visible turns true. A newer version
  * keeps the older text on show until it arrives, and of an orchestrator's file while the reader is scrolled up from its
  * end too (FileTail); another file shows as loading until it arrives. */
@@ -193,7 +194,7 @@ function FileTail({ name, text }: { name: string; text: string }) {
   const { ref, shown, held, toEnd } = useHeldWhileScrolledUp<HTMLPreElement, string>(text);
   return (
     <div className="run-file-tail">
-      <p>Only the last {ORCHESTRATOR_FILE_LINES} lines of {name}, if it has more.</p>
+      <p>Only the end of {name}: at most its last {ORCHESTRATOR_FILE_LINES} lines.</p>
       {/* A Tab stop, so the arrow keys scroll it (axe's scrollable-region-focusable), as ScrollBox's. */}
       <pre ref={ref} className="run-file" aria-label={`the last lines of ${name}`} tabIndex={0}>
         {shown}

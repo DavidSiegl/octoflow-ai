@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use crate::constants::{METRICS_FILE, RUNS_DIR, SUMMARY_FILE};
 use crate::error::OrchestratorError;
-use crate::host::{Host, RunFile, RunFileText};
+use crate::host::{Host, RunFile, RunFileText, TAIL_MAX_BYTES};
 use crate::state::SavedRun;
 use serde_json::Value;
 
@@ -90,10 +90,14 @@ pub(crate) fn read_inside(
     }))
 }
 
-/// The end of text holding its last n lines, as `tail -n` prints it: a line ends at a "\n", or at the end of a text
-/// that does not end in one.
+/// The end of text holding its last n lines, as `tail -n` prints it (a line ends at a "\n", or at the end of a text
+/// that does not end in one), and of those only the whole lines among text's last TAIL_MAX_BYTES bytes, as the real
+/// host's print_unless_gone cuts them.
 fn tail_of(text: &str, n: u32) -> &str {
     let Some(skipped) = (n as usize).checked_sub(1) else { return "" };
     let body = text.strip_suffix('\n').unwrap_or(text);
-    body.rmatch_indices('\n').nth(skipped).map_or(text, |(i, _)| &text[i + 1..])
+    let lines = body.rmatch_indices('\n').nth(skipped).map_or(text, |(i, _)| &text[i + 1..]);
+    let Some(before) = lines.len().checked_sub(TAIL_MAX_BYTES + 1) else { return lines };
+    // Searched as bytes, since the cut may fall inside a character; what follows a "\n" starts one.
+    lines.as_bytes()[before..].iter().position(|&b| b == b'\n').map_or("", |i| &lines[before + i + 1..])
 }
