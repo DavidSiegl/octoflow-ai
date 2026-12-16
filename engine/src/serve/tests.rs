@@ -3718,6 +3718,40 @@ fn a_conflict_round_s_merge_in_progress_lists_only_the_run_s_files() {
 }
 
 #[test]
+fn a_finished_in_place_run_lists_only_the_checkout_s_own_changes_not_the_base_publish_merged() {
+    // An in-place run: publish merged U1, a commit of origin's main that local main never got, into the run's branch,
+    // then checked main out again at the old base; the human has edited lib.py there.
+    let (repo, wt, answering) = changes_run(|state, _| {
+        state.worktree = None;
+        state.base_branch = Some("main".into());
+    });
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    repo.host.git(&wt, &["commit", "--quiet", "-am", "the run's"]).unwrap();
+    repo.host.git(&wt, &["switch", "--quiet", "-c", "upstream", repo.base()]).unwrap();
+    crate::host::tests::put(&format!("{wt}/other.py"), "main's\n");
+    repo.host.git(&wt, &["add", "other.py"]).unwrap();
+    repo.host.git(&wt, &["commit", "--quiet", "-m", "main's"]).unwrap();
+    let upstream = repo.host.git_head(&wt).unwrap().unwrap();
+    repo.host.git(&wt, &["switch", "--quiet", CHANGES_BRANCH]).unwrap();
+    repo.host.git(&wt, &["merge", "--quiet", "--no-edit", &upstream]).unwrap();
+    repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
+    resave_changes_run(&repo, |state| state.merged_base = Some(upstream.clone()));
+    repo.put("lib.py", "the human's\n");
+
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("worktree".into(), vec!["lib.py".into()]));
+}
+
+#[test]
+fn a_conflict_round_whose_merge_was_aborted_lists_only_the_run_s_files() {
+    // base moved on to U2 for a conflict round, whose merge the role then aborted: the work dir holds the run's tip.
+    let (repo, _wt, answering, _) = changes_run_after_publish_merged_main();
+    let upstream = repo.commit(&[("third.py", "main's\n")], "main's again");
+    resave_changes_run(&repo, |state| state.base = Some(upstream.clone()));
+
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("worktree".into(), vec!["app.py".into()]));
+}
+
+#[test]
 fn a_run_whose_pull_request_merged_and_was_fetched_still_lists_its_own_files() {
     for how in ["--no-ff", "--ff-only"] {
         let (repo, wt, answering, _) = changes_run_after_publish_merged_main();

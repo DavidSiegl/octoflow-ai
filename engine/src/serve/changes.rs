@@ -132,12 +132,23 @@ impl RunChange {
         }
         let point = comparison_point(host, project, run, base)?;
         if let Some(tree) = work_dir_tree(host, run)? {
-            return shown(host, Side::Worktree, project, point, tree);
+            // The tree is what committing the work dir would hold, a merge in progress included (git merge-base takes
+            // HEAD and MERGE_HEAD as the merge commit they would make): read from where that commit forks from point,
+            // so a checkout that lacks point, as an in-place run's base branch after publish merged a newer base, or a
+            // conflict round whose merge was aborted, does not list point's own changes, reversed.
+            let work_dir = run.work_dir();
+            let heads: Vec<String> =
+                [host.git_head(work_dir)?, answer(host, work_dir, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])?]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+            let from = fork_point(host, project, point, &heads)?;
+            return shown(host, Side::Worktree, project, from, tree);
         }
         let Some(branch) = run.branch.as_deref() else { return Ok(RunChange::Gone) };
         let Some(tip) = host.branch_commit(project, branch)? else { return Ok(RunChange::Gone) };
         // point...branch: from where the branch forks from point, also for a branch rewritten off it.
-        let from = answer(host, project, &["merge-base", &point, &tip])?.unwrap_or(point);
+        let from = fork_point(host, project, point, std::slice::from_ref(&tip))?;
         shown(host, Side::Branch, project, from, tip)
     }
 
@@ -272,6 +283,23 @@ fn comparison_point<H: Host + ?Sized>(
         return Ok(base.to_string());
     }
     Ok(merged.to_string())
+}
+
+/// Where commits, one commit or the merge commit of several that git merge-base supposes, fork from point (a commit
+/// id), as merge-base in project gives it: point itself when they hold it. point when there are no commits, as for an
+/// unborn HEAD, or they share no history with it. Errors: git fails.
+fn fork_point<H: Host + ?Sized>(
+    host: &H,
+    project: &str,
+    point: String,
+    commits: &[String],
+) -> Result<String, OrchestratorError> {
+    if commits.is_empty() {
+        return Ok(point);
+    }
+    let mut args = vec!["merge-base", point.as_str()];
+    args.extend(commits.iter().map(String::as_str));
+    Ok(answer(host, project, &args)?.unwrap_or(point))
 }
 
 /// What git args printed in cwd, trimmed; None when git exits 1, which is how `rev-parse -q --verify` and
