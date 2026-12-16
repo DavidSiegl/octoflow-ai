@@ -61,12 +61,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   (`hooks.ts`'s UNTYPED_INPUTS, `composition.ts`). Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16,
   P4).
 
-- **An agent's plan is not shown.** Conversation's `fold` (`ui/src/components/Conversation.tsx`) drops every
-  sessionUpdate but chunks and tool calls, so an ACP `plan` update
-  ([agent plan](https://agentclientprotocol.com/protocol/agent-plan)) never appears. Wanted: the latest plan as a
-  to-do list with each entry's status, updated in place. First check a recorded journal for which adapters (claude's,
-  codex's) send `plan` at all. Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16, P6).
-
 - **A typed answer or task is lost on restart.** The message box's draft lives in Conversation's state, and New
   run's task in the form's, so Update and restart or a crash drops them. Wanted: both kept in localStorage, as the
   theme and tabs are, the draft keyed by its session's start as the in-memory one is, and ArrowUp in an empty box

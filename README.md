@@ -193,9 +193,11 @@ refuses to open it the first time if a browser downloaded it.
   manager (on macOS selected in the Finder); it is hidden while that folder is not there, as before a worktree run
   makes its worktree and once a closed run's worktree is deleted.
 - **Agents.** One tab per role the run has started, showing its agent's conversation: messages, thoughts
-  (collapsed), tool calls, and permission requests with buttons to answer them. While the run waits on you (the
-  interview, a blocked agent's question) the tab has a message box. A run the app started in herdr before 0.94.0
-  shows its herdr pane instead, if herdr is reachable, with a box to type to it; resume such a run from the CLI.
+  (collapsed), tool calls, and permission requests with buttons to answer them. The agent's plan (claude's
+  TodoWrite, codex's plan), each step with its status, is pinned above the conversation while its turn runs, and
+  folds into a collapsed "Plan" item in it when the turn ends. While the run waits on you (the interview, a blocked
+  agent's question) the tab has a message box. A run the app started in herdr before 0.94.0 shows its herdr pane
+  instead, if herdr is reachable, with a box to type to it; resume such a run from the CLI.
 - **Needs you.** When a run in any open project needs you (a permission request, a message, a blocked agent's
   question), a dialog opens, unless another dialog is open, you are typing, or you are already on that agent's tab.
   It answers a permission or a message in place, shows "k of N" when more are waiting, and has Open run, which shows

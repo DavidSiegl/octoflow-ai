@@ -686,6 +686,103 @@ describe("the conversation of an agent over ACP", () => {
   });
 });
 
+describe("an agent's plan in its conversation", () => {
+  /** An update of seq. */
+  const update = (seq: number, u: Record<string, unknown>) => event(seq, { kind: "update", update: u });
+  /** A plan update of seq, each entry a content and its status. */
+  const plan = (seq: number, ...entries: [string, string][]) =>
+    update(seq, { sessionUpdate: "plan", entries: entries.map(([content, status]) => ({ content, priority: "medium", status })) });
+  /** A text chunk of seq. */
+  const said = (seq: number, text: string) => update(seq, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+  const begun = [event(1, { kind: "session", session: "s-1", harness: "claude", resumed: false }), event(2, { kind: "prompt", text: "Build it", from: "orchestrator" })];
+
+  /** Show the spec agent's conversation of events; returns its list once its first read has landed. */
+  async function shown(events: AgentEvent[]) {
+    const list = show(fakeApi([{ session_start: 1, events, answerable: true }]).api);
+    await within(list).findByText("Build it");
+    return list;
+  }
+  const pinned = () => screen.queryByRole("region", { name: "the spec agent's plan" });
+
+  it("pins the plan of the turn under way above the conversation, each entry with its status", async () => {
+    const list = await shown([...begun, plan(3, ["Read the spec", "completed"], ["Write the code", "in_progress"], ["Test it", "pending"])]);
+
+    const entries = within(pinned() as HTMLElement).getAllByRole("listitem").map((li) => li.textContent);
+    expect(entries).toEqual(["Read the spec completed", "Write the code in progress", "Test it pending"]);
+    expect(within(list).queryByText("Read the spec")).not.toBeInTheDocument();
+    expect(within(list).queryByText("Plan")).not.toBeInTheDocument();
+  });
+
+  it("replaces the plan in place with each later one", async () => {
+    await shown([...begun, plan(3, ["Read the spec", "in_progress"]), said(4, "Reading."), plan(5, ["Read the spec", "completed"], ["Write the code", "pending"])]);
+
+    expect(screen.getAllByRole("region", { name: "the spec agent's plan" })).toHaveLength(1);
+    const entries = within(pinned() as HTMLElement).getAllByRole("listitem").map((li) => li.textContent);
+    expect(entries).toEqual(["Read the spec completed", "Write the code pending"]);
+  });
+
+  it("shows a plan with no entries as empty", async () => {
+    await shown([...begun, plan(3)]);
+
+    expect(pinned()).toHaveTextContent("No entries");
+  });
+
+  it.each([
+    ["its turn's end", event(7, { kind: "turn_end", stopReason: "end_turn" })],
+    ["its agent's exit", event(7, { kind: "exited" })],
+  ])("folds the plan where its last update came, collapsed, at %s", async (_, end) => {
+    const list = await shown([...begun, plan(3, ["Read the spec", "in_progress"]), said(4, "Reading."), plan(5, ["Read the spec", "completed"]), said(6, "Read."), end]);
+
+    expect(pinned()).not.toBeInTheDocument();
+    const folded = within(list).getByText("Plan").closest("details") as HTMLElement;
+    expect(folded).not.toHaveAttribute("open");
+    expect(within(folded).getByRole("listitem")).toHaveTextContent("Read the spec completed");
+    expect([...list.children].map((li) => li.className)).toEqual([
+      "item session",
+      "item prompt",
+      "item text",
+      "item plan",
+      "item text",
+      `item ${end.kind}`,
+    ]);
+  });
+
+  it("pins a later turn's plan anew, the earlier turn's staying folded", async () => {
+    const list = await shown([
+      ...begun,
+      plan(3, ["First", "completed"]),
+      event(4, { kind: "turn_end", stopReason: "end_turn" }),
+      event(5, { kind: "prompt", text: "Go on", from: "human" }),
+      plan(6, ["Second", "in_progress"]),
+    ]);
+
+    expect(within(list).getByText("Plan").closest("details")).toHaveTextContent("First completed");
+    expect(pinned()).toHaveTextContent("Second in progress");
+    expect(pinned()).not.toHaveTextContent("First");
+  });
+
+  it("ignores plan_update and plan_removed, and leaves the other updates as they were", async () => {
+    const others = [
+      ...begun,
+      said(3, "Which "),
+      update(4, { sessionUpdate: "plan_update", entries: [{ content: "Hidden", priority: "low", status: "pending" }] }),
+      update(5, { sessionUpdate: "plan_removed" }),
+      said(6, "limit?"),
+      update(7, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Read src/lib.rs", status: "completed" }),
+    ];
+    const list = await shown(others);
+
+    expect(pinned()).not.toBeInTheDocument();
+    expect(screen.queryByText("Hidden")).not.toBeInTheDocument();
+    expect([...list.children].map((li) => li.textContent)).toEqual([
+      "Started a session in claude",
+      "octoflowBuild it",
+      "Which limit?",
+      "Read src/lib.rs completed",
+    ]);
+  });
+});
+
 describe("MessageBox", () => {
   /** The box with draft, sending or not; onSend's mock. */
   function box(draft: string, sending = false) {

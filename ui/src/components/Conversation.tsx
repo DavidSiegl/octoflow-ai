@@ -1,5 +1,5 @@
 import { type FormEvent, type KeyboardEvent, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { AcpPermissionOption, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
+import type { AcpPermissionOption, AcpPlanEntry, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
 import { inComposition } from "../composition";
 import { useFollowEnd, useSettledRecord } from "../hooks";
 import { nextRead } from "../runs";
@@ -8,16 +8,23 @@ import { Failure } from "./Failure";
 import { ReadProblem } from "./ReadProblem";
 
 /** What the conversation shows for the events of a session, in the order they came: chunks of one kind that follow
- * each other are one item, and a tool call's updates change the item its tool_call made. */
+ * each other are one item, and a tool call's updates change the item its tool_call made. A plan is the turn's newest:
+ * pinned while the turn is under way, it moves to where each later plan of the turn came, and once the turn ends (at
+ * a `turn_end`, or as the session ends at an `exited` or a new `session`) it stays there, unpinned. */
 type Item =
   | { kind: "session"; key: string; harness: string; resumed: boolean }
   | { kind: "prompt"; key: string; text: string; from: "orchestrator" | "human" }
   | { kind: "text"; key: string; text: string }
   | { kind: "thought"; key: string; text: string }
   | { kind: "tool"; key: string; call: AcpToolCall }
+  | PlanItem
   | { kind: "permission"; key: string; request: number; call: AcpToolCall | null; options: AcpPermissionOption[] }
   | { kind: "turn_end"; key: string; stopReason: string | null }
   | { kind: "exited"; key: string; error: string | null };
+
+/** An agent's plan; pinned is true while the turn it came in is under way, when it shows above the conversation
+ * rather than in it. */
+type PlanItem = { kind: "plan"; key: string; entries: AcpPlanEntry[]; pinned: boolean };
 
 /** What the message box says the agent waits for, by the journal's `waiting` why. */
 const WAITING_FOR: Record<string, string> = {
@@ -38,8 +45,9 @@ interface Props {
 
 /** The current session of record's run's agent of role over ACP, read again as nextRead says while visible: what the
  * agent says and thinks (thoughts collapsed), its tool calls with their status, its permission requests with a button
- * per option, and, while the run waits on the human's message to it, a box to send one. Nothing can be answered while
- * the run is not running, nor, once the conversation is shown again, until a read says whether it still can be. */
+ * per option, its plan (pinned above the conversation while its turn is under way, then a collapsed item in it), and,
+ * while the run waits on the human's message to it, a box to send one. Nothing can be answered while the run is not
+ * running, nor, once the conversation is shown again, until a read says whether it still can be. */
 export function Conversation({ api, project, record, role, visible }: Props) {
   const run = record.id;
   const { start, events, answerable, problem, readAgain, refresh } = useConversation(api, project, record, role, visible);
@@ -59,10 +67,15 @@ export function Conversation({ api, project, record, role, visible }: Props) {
 
   // Derived once per change of events, which grows by a chunk per token the agent says: a long session holds tens of
   // thousands, too many to walk again at each keystroke in the message box.
-  const { ends, waiting, shown } = useMemo(
-    () => ({ ends: permissionEnds(events), waiting: pendingWait(events), shown: items(events) }),
-    [events],
-  );
+  const { ends, waiting, shown, plan } = useMemo(() => {
+    const shown = items(events);
+    return {
+      ends: permissionEnds(events),
+      waiting: pendingWait(events),
+      shown,
+      plan: shown.find((item): item is PlanItem => item.kind === "plan" && item.pinned),
+    };
+  }, [events]);
   // Walks every item, so it too is left out of a keystroke's render. While answerable is unconfirmed it says what it
   // said before the conversation was hidden, so that a screen reader does not say the same ask again at each showing.
   const asked = useMemo(() => askedOfYou(shown, ends, waiting, answerable !== false), [shown, ends, waiting, answerable]);
@@ -117,17 +130,26 @@ export function Conversation({ api, project, record, role, visible }: Props) {
       <p className="visually-hidden" role="status">
         {asked}
       </p>
+      {plan && (
+        <section className="plan pinned" aria-label={`the ${role} agent's plan`}>
+          <p className="title">Plan</p>
+          <PlanEntries entries={plan.entries} />
+        </section>
+      )}
       <ol ref={list} aria-label={`what the ${role} agent did`}>
-        {shown.map((item) => (
-          <li key={item.key} className={`item ${item.kind}`}>
-            <ItemView
-              item={item}
-              end={item.kind === "permission" ? ends.get(item.request) : undefined}
-              answerable={answerable === true && !(item.kind === "permission" && answering.has(item.request))}
-              onAnswer={answer}
-            />
-          </li>
-        ))}
+        {shown.map(
+          (item) =>
+            item !== plan && (
+              <li key={item.key} className={`item ${item.kind}`}>
+                <ItemView
+                  item={item}
+                  end={item.kind === "permission" ? ends.get(item.request) : undefined}
+                  answerable={answerable === true && !(item.kind === "permission" && answering.has(item.request))}
+                  onAnswer={answer}
+                />
+              </li>
+            ),
+        )}
       </ol>
       {waiting && answerable === true && (
         <MessageBox
@@ -183,6 +205,13 @@ const ItemView = memo(function ItemView({
       );
     case "tool":
       return <ToolCall call={item.call} />;
+    case "plan":
+      return (
+        <details className="plan">
+          <summary>Plan</summary>
+          <PlanEntries entries={item.entries} />
+        </details>
+      );
     case "permission": {
       return (
         <div className="permission" role="group" aria-label={`permission ${item.request}`}>
@@ -260,6 +289,24 @@ function ToolCall({ call }: { call: AcpToolCall }) {
   );
 }
 
+/** A plan's entries, each with its status; a plan the agent sent empty says so. */
+function PlanEntries({ entries }: { entries: AcpPlanEntry[] }) {
+  if (entries.length === 0) {
+    return <p className="empty">No entries</p>;
+  }
+  return (
+    <ul className="plan-entries">
+      {entries.map((entry, i) => (
+        // Keyed by place: entries have no id, and a plan replaces them all at once.
+        <li key={i} className={`status-${entry.status}`}>
+          <span className="content">{entry.content}</span>{" "}
+          <span className="status">{entry.status.replace("_", " ")}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** The box for the human's message to the agent of role, draft, while the run waits on it for why (a WAITING_FOR
  * key): onDraft gets each change to it, and onSend asks for it to be sent, by Send or by Enter (Shift+Enter adds a
  * line). A blank draft cannot be sent; while sending, it can be neither changed nor sent. With autoFocus, the box takes
@@ -327,10 +374,19 @@ function items(events: AgentEvent[]): Item[] {
   const out: Item[] = [];
   const tools = new Map<string, { kind: "tool"; key: string; call: AcpToolCall }>();
   const last = () => out[out.length - 1];
+  // The plan of the turn under way, still pinned; null before the turn's first plan.
+  let pinned: PlanItem | null = null;
+  const unpin = () => {
+    if (pinned) {
+      pinned.pinned = false;
+      pinned = null;
+    }
+  };
   for (const e of events) {
     const key = String(e.seq);
     switch (e.kind) {
       case "session":
+        unpin();
         out.push({ kind: "session", key, harness: e.harness, resumed: e.resumed });
         break;
       case "prompt":
@@ -340,9 +396,11 @@ function items(events: AgentEvent[]): Item[] {
         out.push({ kind: "permission", key, request: e.request, call: e.toolCall, options: e.options ?? [] });
         break;
       case "turn_end":
+        unpin();
         out.push({ kind: "turn_end", key, stopReason: e.stopReason });
         break;
       case "exited":
+        unpin();
         out.push({ kind: "exited", key, error: e.error ?? null });
         break;
       case "update": {
@@ -356,6 +414,17 @@ function items(events: AgentEvent[]): Item[] {
             const item = { kind: "tool" as const, key, call: { ...call } };
             tools.set(call.toolCallId, item);
             out.push(item);
+          }
+          break;
+        }
+        if (u.sessionUpdate === "plan") {
+          const { entries } = u as { entries?: unknown };
+          if (Array.isArray(entries)) {
+            if (pinned) {
+              out.splice(out.indexOf(pinned), 1);
+            }
+            pinned = { kind: "plan", key, entries: entries as AcpPlanEntry[], pinned: true };
+            out.push(pinned);
           }
           break;
         }
