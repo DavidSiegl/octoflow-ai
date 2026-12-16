@@ -90,6 +90,9 @@ function record(): RunRecord {
 }
 
 
+/** The Changes tab's read of a run with no base, which has no Changes tab: these tests are of the other tabs. */
+const NO_CHANGES = { runChanges: async () => ({ source: "none", files: [] }) };
+
 /** RunDetail on screen, what it shows kept as the user chooses, as the app keeps it. */
 function Detail(props: Omit<ComponentProps<typeof RunDetail>, "view" | "onView" | "visible">) {
   const [view, setView] = useState<RunDetailView>({ tab: "files", agent: null });
@@ -101,6 +104,7 @@ describe("the run detail", () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     const api = {
+      ...NO_CHANGES,
       fileText: async () => "# The spec\n",
       agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
     } as unknown as Api;
@@ -144,7 +148,7 @@ describe("the run detail", () => {
     vi.setSystemTime(NOW);
     const agentText = vi.fn(async () => "working");
     const agentEvents = vi.fn(async () => ({ session_start: null, events: [], answerable: false }));
-    const api = { fileText: async () => "# The spec\n", agentText, agentEvents } as unknown as Api;
+    const api = { ...NO_CHANGES, fileText: async () => "# The spec\n", agentText, agentEvents } as unknown as Api;
     const entry = { record: { ...record(), backend }, receivedAt: NOW, files: [{ name: "spec.md", mtime: 1, size: 10 }] };
     render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry} />);
     const read = backend === "acp" ? agentEvents : agentText;
@@ -171,7 +175,7 @@ describe("the run detail", () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     const fileText = vi.fn(async () => "# The spec\n");
-    const api = { fileText, agentEvents: async () => ({ session_start: null, events: [], answerable: false }) } as unknown as Api;
+    const api = { ...NO_CHANGES, fileText, agentEvents: async () => ({ session_start: null, events: [], answerable: false }) } as unknown as Api;
     const entry = (size: number) => ({ record: record(), receivedAt: NOW, files: [{ name: "spec.md", mtime: 1, size }] });
     const { rerender } = render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={entry(10)} />);
     fireEvent.click(screen.getByRole("tab", { name: "Agents · 1" }));
@@ -191,6 +195,7 @@ describe("the run detail", () => {
 
   it("shows the handoff files first, and switches between its tabs with the arrow keys", () => {
     const api = {
+      ...NO_CHANGES,
       fileText: async () => "",
       agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
     } as unknown as Api;
@@ -214,6 +219,7 @@ describe("the run detail", () => {
 
   it("shows a run's whole error in its status, in the error colour and its closing not, and no round at round 0", () => {
     const api = {
+      ...NO_CHANGES,
       fileText: async () => "",
       agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
     } as unknown as Api;
@@ -240,6 +246,7 @@ describe("the run detail", () => {
 
   it("says a run with nothing to publish had nothing to publish, where its pull request would be", () => {
     const api = {
+      ...NO_CHANGES,
       fileText: async () => "",
       agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
     } as unknown as Api;
@@ -257,6 +264,7 @@ describe("the run detail", () => {
 
   it("shows where the watch of a run watching its pull request is in its status line", () => {
     const api = {
+      ...NO_CHANGES,
       fileText: async () => "",
       agentEvents: async () => ({ session_start: null, events: [], answerable: false }),
     } as unknown as Api;

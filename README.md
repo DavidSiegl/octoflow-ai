@@ -194,6 +194,13 @@ refuses to open it the first time if a browser downloaded it.
   (collapsed), tool calls, and permission requests with buttons to answer them. While the run waits on you (the
   interview, a blocked agent's question) the tab has a message box. A run the app started in herdr before 0.94.0
   shows its herdr pane instead, if herdr is reachable, with a box to type to it; resume such a run from the CLI.
+- **Changes.** A tab listing each file the run changed, added, modified, deleted or renamed, with its lines added
+  and removed (a binary file is marked binary), and the chosen file's unified diff in colour. While the run's worktree
+  (or, for a run without one, the checkout) exists, the tab shows it as committing it would, untracked files included
+  and ignored ones not; for an in-place run this includes your own changes to the checkout, and the tab says so. Once
+  the worktree is gone it shows the run's branch since its base, and once that is gone too it links the pull request.
+  It reads again when a turn ends and on Refresh, never on a timer. A run in a project that is not a git repository has
+  no Changes tab.
 - **Needs you.** When a run in any open project needs you (a permission request, a message, a blocked agent's
   question), a dialog opens, unless another dialog is open, you are typing, or you are already on that agent's tab.
   It answers a permission or a message in place, shows "k of N" when more are waiting, and has Open run, which shows

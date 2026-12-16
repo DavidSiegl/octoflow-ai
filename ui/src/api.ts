@@ -447,6 +447,30 @@ export interface StoppedRun {
  * chose not to be asked again, keep them running or stop them. Kept by the server in its configuration directory. */
 export type CloseChoice = "ask" | "keep" | "stop";
 
+/** One file a run's change touches, as GET /changes lists it: path where it is in the change (where it was, for a
+ * deleted one), old_path where a renamed one was. added and removed are its lines; absent for a binary file, whose
+ * lines git does not count. */
+export interface ChangedFile {
+  path: string;
+  old_path?: string;
+  status: "added" | "modified" | "deleted" | "renamed";
+  added?: number;
+  removed?: number;
+  binary: boolean;
+}
+
+/** What a run changed, as GET /changes gives it: read from its work dir ("worktree"), or once that is gone from its
+ * branch since its base ("branch"); gone once neither is on this computer; "none", with no files, for a run with no
+ * base, in a project that is not a git repository. */
+export type RunChanges = { source: "worktree" | "branch" | "none"; files: ChangedFile[] } | { gone: true };
+
+/** One file's unified diff, as GET /changes/file gives it; cut when text is only its first lines (the engine's
+ * DIFF_MAX_BYTES). */
+export interface FileDiff {
+  text: string;
+  cut: boolean;
+}
+
 /** A request the server did not answer as asked, with the HTTP status it answered and its error message. */
 export class HttpError extends Error {
   constructor(
@@ -501,6 +525,22 @@ export class Api {
   async fileText(project: Project, run: string, name: string, lines?: number): Promise<string> {
     const query: Record<string, string> = lines === undefined ? { run, name } : { run, name, lines: String(lines) };
     return this.text(this.url("/file", project, query));
+  }
+
+  /** What the run changed, its whole change (serve's /changes); rejects with the server's error message. */
+  async runChanges(project: Project, run: string): Promise<RunChanges> {
+    return (await this.json(this.url("/changes", project, { run, source: "run" }))) as RunChanges;
+  }
+
+  /** The unified diff of path, a file runChanges lists for the run; rejects with the server's error message, with
+   * status 403 for a path the change no longer lists. */
+  async fileDiff(project: Project, run: string, path: string): Promise<FileDiff> {
+    const url = this.url("/changes/file", project, { run, source: "run", path });
+    const body = (await this.json(url)) as Partial<FileDiff>;
+    if (typeof body.text !== "string") {
+      throw new HttpError(200, "the answer has no text");
+    }
+    return { text: body.text, cut: body.cut === true };
   }
 
   /** The last lines of what the run's agent of role shows; rejects with the server's error message, with status 404
