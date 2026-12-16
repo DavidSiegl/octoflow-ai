@@ -301,14 +301,15 @@ export function MessageBox({
   onSend: (text: string) => void;
 }) {
   const keys = useId();
-  // How far back the message recalled is, 1 for the newest of earlier; 0 while none is.
-  const [back, setBack] = useState(0);
-  const recalled = back > 0 && draft === "" ? earlier[earlier.length - back] : undefined;
+  // The index in earlier of the message recalled, null while none is: counted from the oldest, so that a message
+  // sent meanwhile, which earlier gains at its end, leaves the one recalled in the box.
+  const [at, setAt] = useState<number | null>(null);
+  const recalled = at !== null && draft === "" ? earlier[at] : undefined;
   const text = recalled ?? draft;
   const sendable = text.trim() !== "" && !sending;
   const send = () => {
     if (recalled !== undefined) {
-      setBack(0);
+      setAt(null);
       onDraft(recalled);
     }
     onSend(text);
@@ -320,8 +321,9 @@ export function MessageBox({
     }
   };
   // Enter is Send's key, so it never adds a line, even while Send is disabled; an Enter of an input method's
-  // composition picks the composed text instead. ArrowUp and ArrowDown recall while the draft is empty, and move the
-  // caret as ever otherwise.
+  // composition picks the composed text instead. ArrowUp and ArrowDown recall while the draft is empty and the caret
+  // is on the box's first line or last line respectively, and move the caret as ever otherwise, so that the caret can
+  // reach every line of a recalled message of several.
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (inComposition(event.nativeEvent) || event.shiftKey) {
       return;
@@ -332,11 +334,15 @@ export function MessageBox({
         send();
       }
     } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !(event.altKey || event.ctrlKey || event.metaKey) && draft === "" && !sending) {
-      const to = recalled === undefined ? 0 : back;
-      const next = event.key === "ArrowUp" ? Math.min(to + 1, earlier.length) : Math.max(to - 1, 0);
-      if (next !== to) {
+      const { selectionStart, selectionEnd } = event.currentTarget;
+      const now = recalled === undefined ? null : at;
+      const next =
+        event.key === "ArrowUp"
+          ? !text.slice(0, selectionStart).includes("\n") && recallBack(now, earlier.length)
+          : !text.slice(selectionEnd).includes("\n") && recallForward(now, earlier.length);
+      if (next !== false) {
         event.preventDefault();
-        setBack(next);
+        setAt(next);
       }
     }
   };
@@ -350,7 +356,7 @@ export function MessageBox({
         readOnly={sending}
         autoFocus={autoFocus}
         onChange={(event) => {
-          setBack(0);
+          setAt(null);
           onDraft(event.target.value);
         }}
         onKeyDown={onKeyDown}
@@ -365,6 +371,22 @@ export function MessageBox({
       </div>
     </form>
   );
+}
+
+/** Where ArrowUp moves a recall that is at now (an index in n earlier messages, null for none recalled): the one
+ * before it, or the newest when none is recalled; false where there is none to move to. */
+function recallBack(now: number | null, n: number): number | false {
+  const next = now === null ? n - 1 : now - 1;
+  return next >= 0 ? next : false;
+}
+
+/** Where ArrowDown moves a recall that is at now, as recallBack: the next newer message, or none recalled (null) past
+ * the newest; false while none is recalled. */
+function recallForward(now: number | null, n: number): number | null | false {
+  if (now === null) {
+    return false;
+  }
+  return now + 1 < n ? now + 1 : null;
 }
 
 /** The conversation's items for events, a session's (see Item). */

@@ -824,6 +824,54 @@ describe("recalling what the human sent the agent", () => {
     expect(box).toHaveValue("first");
   });
 
+  it("moves the caret through a recalled message of several lines, recalling only from its first line or its last", async () => {
+    const several = sentTwice();
+    several.events = [...several.events, event(19, { kind: "prompt", text: "one\ntwo\nthree", from: "human" }), event(20, { kind: "waiting", why: "interview" })];
+    const { api } = fakeApi([several]);
+    show(api);
+    const box = (await screen.findByLabelText("Message to the spec agent")) as HTMLTextAreaElement;
+    press("ArrowUp");
+    expect(box).toHaveValue("one\ntwo\nthree");
+
+    box.setSelectionRange(5, 5);
+    expect(press("ArrowUp")).toBe(true);
+    expect(press("ArrowDown")).toBe(true);
+    expect(box).toHaveValue("one\ntwo\nthree");
+    box.setSelectionRange(2, 2);
+    expect(press("ArrowUp")).toBe(false);
+    expect(box).toHaveValue("second");
+    press("ArrowDown");
+    box.setSelectionRange(0, 0);
+    expect(press("ArrowDown")).toBe(true);
+    box.setSelectionRange(10, 10);
+    expect(press("ArrowDown")).toBe(false);
+    expect(box).toHaveValue("");
+  });
+
+  it("keeps the message recalled in the box when a message sent meanwhile arrives", async () => {
+    vi.useFakeTimers();
+    const before = sentTwice();
+    const after = { ...before, events: [...before.events, event(19, { kind: "prompt", text: "third", from: "human" }), event(20, { kind: "waiting", why: "interview" })] };
+    const { api } = fakeApi([before, after]);
+    show(api);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    press("ArrowUp");
+    press("ArrowUp");
+    expect(screen.getByLabelText("Message to the spec agent")).toHaveValue("first");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_POLL_MS);
+    });
+
+    expect(screen.getByText("third")).toBeInTheDocument();
+    expect(screen.getByLabelText("Message to the spec agent")).toHaveValue("first");
+    press("ArrowDown");
+    press("ArrowDown");
+    expect(screen.getByLabelText("Message to the spec agent")).toHaveValue("third");
+  });
+
   it("leaves the arrows to the caret while a key modifies them or the message is being sent", async () => {
     const { api, settle } = fakeApi([sentTwice()]);
     settle.mockImplementation(() => new Promise<void>(() => {}));
