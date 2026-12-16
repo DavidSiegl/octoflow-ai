@@ -176,10 +176,10 @@ export function RunFileView({ api, project, run, file, visible }: Props) {
     return <FileTail name={file.name} text={content.text} />;
   }
   if (!file.name.endsWith(".md")) {
-    return <pre className="run-file">{content.text}</pre>;
+    return <pre className="run-file output">{content.text}</pre>;
   }
   return (
-    <article className="markdown">
+    <article className="markdown output">
       <Markdown remarkPlugins={[remarkGfm]} components={COMPONENTS} skipHtml>
         {content.text}
       </Markdown>
@@ -198,7 +198,7 @@ function FileTail({ name, text }: { name: string; text: string }) {
     <div className="run-file-tail">
       <p>Only the end of {name}: at most its last {ORCHESTRATOR_FILE_LINES} lines.</p>
       {/* A Tab stop, so the arrow keys scroll it (axe's scrollable-region-focusable), as ScrollBox's. */}
-      <pre ref={ref} className="run-file" aria-label={`the last lines of ${name}`} tabIndex={0}>
+      <pre ref={ref} className="run-file output" aria-label={`the last lines of ${name}`} tabIndex={0}>
         {shown}
       </pre>
       <div className="newer-output">

@@ -51,6 +51,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A prompt in an agent's conversation has two rules down its left.** Found in todo/194: Conversation renders a prompt
+  as `<li class="item prompt">` holding `<div class="prompt from-…">`, and `.conversation .prompt` (`ui/src/styles.css`)
+  draws its padding and left border on both, so the prompt is indented twice behind two rules, the inner one the
+  sender's colour. What would close it: a class of its own on one of the two (or the rule scoped to the inner div).
+
 - **The desktop bundles carry version 0.1.0 whatever the release.** Found in desktop-auto-update/03:
   `ui/src-tauri/tauri.conf.json` takes its `version` from `ui/package.json`, `0.1.0`, which `ci/stamp-version.sh`
   does not stamp, so the `.deb`'s package version, the macOS bundle's `Info.plist` and Tauri's `package_info()` say

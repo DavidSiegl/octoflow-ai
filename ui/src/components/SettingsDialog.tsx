@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { Api, CloseChoice } from "../api";
+import { chooseOutputSize, shownOutputSize, type OutputSize } from "../outputSize";
 import { chooseTheme, shownTheme, type Theme } from "../theme";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
@@ -10,10 +11,17 @@ const CHOICES: { choice: CloseChoice; label: string }[] = [
   { choice: "stop", label: "Stop them" },
 ];
 
-const THEMES: { theme: Theme; label: string }[] = [
-  { theme: "system", label: "Follow the system" },
-  { theme: "light", label: "Always light" },
-  { theme: "dark", label: "Always dark" },
+const THEMES: { value: Theme; label: string }[] = [
+  { value: "system", label: "Follow the system" },
+  { value: "light", label: "Always light" },
+  { value: "dark", label: "Always dark" },
+];
+
+const OUTPUT_SIZES: { value: OutputSize; label: string }[] = [
+  { value: "small", label: "Small" },
+  { value: "normal", label: "Normal" },
+  { value: "large", label: "Large" },
+  { value: "largest", label: "Largest" },
 ];
 
 /** The project whose setup Settings offers to check: name, the project's tab's label, says which; open is called on
@@ -24,10 +32,11 @@ export interface ProjectSetup {
 }
 
 /** The app's settings, this computer's for every project: what closing the window does with the open project's runs
- * still running (CloseGuard), which "Don't ask again" in its dialog sets, and the theme (theme.ts); and, under Project
- * setup, a way to check projectSetup's project's setup, or with it null a word that no project is open. A choice is
- * saved as soon as it is picked; onClose is called on Close or Escape, and projectSetup.open on Check setup…, none of
- * which does anything while a pick is being saved, so that its outcome is shown. */
+ * still running (CloseGuard), which "Don't ask again" in its dialog sets, the theme (theme.ts) and the size of a run's
+ * output (outputSize.ts); and, under Project setup, a way to check projectSetup's project's setup, or with it null a
+ * word that no project is open. A choice is saved as soon as it is picked; onClose is called on Close or Escape, and
+ * projectSetup.open on Check setup…, none of which does anything while a pick is being saved, so that its outcome is
+ * shown. */
 export function SettingsDialog({
   api,
   projectSetup,
@@ -82,7 +91,8 @@ export function SettingsDialog({
       </fieldset>
       {saving && <p className="loading">Saving…</p>}
       {problem && <Failure>{problem}</Failure>}
-      <ThemeChoice />
+      <SavedChoice legend="Theme" options={THEMES} shown={shownTheme} choose={chooseTheme} />
+      <SavedChoice legend="Output text size" options={OUTPUT_SIZES} shown={shownOutputSize} choose={chooseOutputSize} />
       <fieldset>
         <legend>Project setup</legend>
         {projectSetup ? (
@@ -105,33 +115,47 @@ export function SettingsDialog({
   );
 }
 
-/** The theme's radios: the theme shown checked, a pick shown at once and saved. */
-function ThemeChoice() {
-  const [theme, setTheme] = useState(shownTheme);
-  // Why the theme last picked is not saved for the next start; null when it is.
+/** A choice of this computer's (theme.ts, outputSize.ts) as radios under legend, one per option, the one shown returns
+ * checked: the one in effect when the dialog opened. A pick is checked at once and handed to choose, which puts it in
+ * effect and saves it, throwing when it cannot save it; such a failure is said as an alert naming legend, the pick
+ * still checked and in effect. */
+function SavedChoice<T extends string>({
+  legend,
+  options,
+  shown,
+  choose,
+}: {
+  legend: string;
+  options: { value: T; label: string }[];
+  shown: () => T;
+  choose: (value: T) => void;
+}) {
+  const name = useId();
+  const [value, setValue] = useState(shown);
+  // Why the value last picked is not saved for the next start; null when it is.
   const [problem, setProblem] = useState<string | null>(null);
-  const pick = (next: Theme) => {
-    setTheme(next);
+  const pick = (next: T) => {
+    setValue(next);
     try {
-      chooseTheme(next);
+      choose(next);
       setProblem(null);
     } catch (error) {
-      setProblem(`The theme is not saved for the next start: ${error instanceof Error ? error.message : String(error)}`);
+      setProblem(`The ${legend.toLowerCase()} is not saved for the next start: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
   return (
     <>
       <fieldset>
-        <legend>Theme</legend>
-        {THEMES.map(({ theme: offered, label }) => (
+        <legend>{legend}</legend>
+        {options.map(({ value: offered, label }) => (
           <label key={offered} className="check">
-            <input type="radio" name="theme" checked={theme === offered} onChange={() => pick(offered)} />
+            <input type="radio" name={name} checked={value === offered} onChange={() => pick(offered)} />
             {label}
           </label>
         ))}
       </fieldset>
-      {/* Keyed by the theme picked, so that a pick that fails as the one before did is a new alert, said again. */}
-      {problem && <Failure key={theme}>{problem}</Failure>}
+      {/* Keyed by the value picked, so that a pick that fails as the one before did is a new alert, said again. */}
+      {problem && <Failure key={value}>{problem}</Failure>}
     </>
   );
 }

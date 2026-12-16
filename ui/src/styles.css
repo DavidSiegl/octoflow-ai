@@ -57,6 +57,29 @@
   color-scheme: dark;
 }
 
+/* A run's output views (`.output`: an agent's conversation or pane, a run's file or log) at the size picked in
+ * Settings (outputSize.ts sets the attribute, always), each step a factor of the window's size. In em, so everything
+ * inside them, the 24em boxes included, keeps its proportions as it grows. */
+:root[data-output-size="small"] {
+  --output-scale: 1;
+}
+
+:root[data-output-size="normal"] {
+  --output-scale: 1.15;
+}
+
+:root[data-output-size="large"] {
+  --output-scale: 1.3;
+}
+
+:root[data-output-size="largest"] {
+  --output-scale: 1.5;
+}
+
+.output {
+  font-size: calc(var(--output-scale, 1) * 1em);
+}
+
 body {
   margin: 0;
   background: var(--ground);

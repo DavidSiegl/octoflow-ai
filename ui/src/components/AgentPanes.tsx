@@ -115,7 +115,7 @@ function AgentPane({ api, project, record, agent, visible }: { api: Api; project
   };
 
   return (
-    <div className="agent">
+    <div className="agent output">
       {problem && <ReadProblem problem={problem} readAgain={readAgain} />}
       <pre ref={screen} aria-label={`what the ${agent.role} agent shows`}>
         {screenText ?? (present === false ? "No output to show." : "Reading…")}

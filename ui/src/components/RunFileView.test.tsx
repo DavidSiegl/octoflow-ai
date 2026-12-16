@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Api } from "../api";
+import { chooseOutputSize } from "../outputSize";
 import { ORCHESTRATOR_FILE_LINES, ORCHESTRATOR_FILE_REFETCH_MS, RunFileView } from "./RunFileView";
 
 const invoke = vi.hoisted(() => vi.fn(() => Promise.resolve()));
@@ -345,7 +346,9 @@ describe("an orchestrator's file past the lines read, growing while on show", ()
     await settle(0, tail(5));
     const box = screen.getByLabelText("the last lines of run.log");
     let laidOut = true;
-    Object.defineProperty(box, "scrollHeight", { get: () => (laidOut ? 20 * (box.textContent ?? "").split("\n").length : 0) });
+    // A line is 20px high, 30px at Largest, as the box's text grows with the output size and its height (70vh) does not.
+    const line = () => (document.documentElement.dataset.outputSize === "largest" ? 30 : 20);
+    Object.defineProperty(box, "scrollHeight", { get: () => (laidOut ? line() * (box.textContent ?? "").split("\n").length : 0) });
     Object.defineProperty(box, "clientHeight", { get: () => (laidOut ? 60 : 0) });
     box.checkVisibility = () => laidOut;
     const layOut = (on: boolean) =>
@@ -430,5 +433,20 @@ describe("an orchestrator's file past the lines read, growing while on show", ()
     expect(box.textContent).toBe(tail(8));
     expect(box.scrollTop).toBe(box.scrollHeight);
     expect(screen.queryByRole("button", { name: "Show latest" })).toBeNull();
+  });
+
+  it("follows the tail of a reader at the end after a larger output size is picked", async () => {
+    const { box, grow } = await growingLog();
+    box.scrollTop = box.scrollHeight - box.clientHeight;
+    try {
+      act(() => chooseOutputSize("largest"));
+      await grow(8);
+      expect(box.textContent).toBe(tail(8));
+      expect(box.scrollTop).toBe(box.scrollHeight);
+      expect(screen.queryByRole("button", { name: "Show latest" })).toBeNull();
+    } finally {
+      delete document.documentElement.dataset.outputSize;
+      localStorage.clear();
+    }
   });
 });

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentEvent, type Api, HttpError, type RunRecord, type Conversation as Session } from "../api";
+import { chooseOutputSize } from "../outputSize";
 import { AGENT_POLL_MS } from "./AgentPanes";
 import { Conversation } from "./Conversation";
 
@@ -72,6 +73,8 @@ afterEach(() => {
   vi.useRealTimers();
   // jsdom has no scrollIntoView; a test that watches for one puts it there.
   delete (Element.prototype as Partial<Element>).scrollIntoView;
+  delete document.documentElement.dataset.outputSize;
+  localStorage.clear();
 });
 
 describe("the conversation of an agent over ACP", () => {
@@ -649,5 +652,36 @@ describe("the conversation of an agent over ACP", () => {
     expect(within(list).getByText("Resumed its session in agy")).toBeInTheDocument();
     expect(list.scrollTop).toBe(list.scrollHeight);
     expect(intoView).not.toHaveBeenCalled();
+  });
+
+  it("still follows its end after a smaller output size is picked while the reader is there", async () => {
+    vi.useFakeTimers();
+    chooseOutputSize("normal");
+    const all = session(null);
+    const { api } = fakeApi([4, 7, 9].map((n) => ({ session_start: 1, events: all.slice(0, n), answerable: true })));
+    const list = show(api);
+    // jsdom lays nothing out: each item is 100px high at Small, in a list 200px high (24em, so it scales too), both
+    // times the step's factor; the browser keeps scrollTop within the end, so a list that shrinks pulls it back.
+    const factor = () => (document.documentElement.dataset.outputSize === "normal" ? 1.15 : 1);
+    Object.defineProperty(list, "scrollHeight", { get: () => 100 * factor() * list.children.length });
+    Object.defineProperty(list, "clientHeight", { get: () => 200 * factor() });
+    let top = 0;
+    Object.defineProperty(list, "scrollTop", {
+      get: () => Math.max(0, Math.min(top, list.scrollHeight - list.clientHeight)),
+      set: (to: number) => (top = to),
+    });
+    const readAgain = () =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    list.scrollTop = list.scrollHeight;
+    act(() => chooseOutputSize("small"));
+    top = list.scrollTop;
+    await readAgain();
+    expect(list.children.length).toBeGreaterThan(4);
+    expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
   });
 });
