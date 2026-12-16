@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import type { Api, Project, StoppedRun } from "../api";
@@ -168,6 +168,20 @@ describe("closing the app", () => {
     await waitFor(() => expect(screen.getByRole("dialog", { name: "Close the app?" })).toHaveTextContent(`1 run is running: ${RUN}.`));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Close the app?" })).getByRole("button", { name: "Keep running" }));
     await waitFor(() => expect(win.destroyed).toBe(true));
+  });
+
+  it("asks about a task New run kept from before the app restarted", async () => {
+    const win = await openApp({});
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    fireEvent.change(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task"), { target: { value: "a task" } });
+    cleanup();
+    await openApp({}, win);
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    expect(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task")).toHaveValue("a task");
+
+    await close(win);
+
+    expect(screen.getByRole("dialog", { name: "Close the app?" })).toHaveTextContent("the task typed into New run");
   });
 
   it("asks about unsaved work before the server answers, and about the runs as they are once it is discarded", async () => {

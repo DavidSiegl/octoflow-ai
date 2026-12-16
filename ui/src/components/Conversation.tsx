@@ -1,6 +1,7 @@
 import { type FormEvent, type KeyboardEvent, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { AcpPermissionOption, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
 import { inComposition } from "../composition";
+import { keepDraft, keptDraft } from "../drafts";
 import { useFollowEnd, useSettledRecord } from "../hooks";
 import { nextRead } from "../runs";
 import { AGENT_POLL_MS } from "./AgentPanes";
@@ -50,19 +51,29 @@ export function Conversation({ api, project, record, role, visible }: Props) {
   // their buttons stay disabled until the journal ends it (permissionEnds), so that one request gets one answer.
   const [answering, setAnswering] = useState<ReadonlySet<number>>(new Set());
   // The message being typed to the agent, not yet sent, and the session it was typed in, by its start: kept here, so
-  // that it outlives the box, which shows only while the run waits and is answerable. A new session starts empty.
-  const [message, setMessage] = useState({ start, text: "" });
+  // that it outlives the box, which shows only while the run waits and is answerable, and in storage (keepDraft), so
+  // that it outlives the app. A session it was not typed in starts with what storage kept for that session, if any.
+  const [message, setMessage] = useState<{ start: number | null; text: string }>({ start: null, text: "" });
+  if (start !== null && message.start !== start) {
+    setMessage({ start, text: keptDraft({ kind: "message", project, run, role, start }) });
+  }
   const draft = message.start === start ? message.text : "";
+  const changeDraft = (text: string) => {
+    setMessage({ start, text });
+    if (start !== null) {
+      keepDraft({ kind: "message", project, run, role, start }, text);
+    }
+  };
   // True while a message is being sent: it can be neither sent again nor changed until the send settles.
   const [sending, setSending] = useState(false);
   const list = useFollowEnd<HTMLOListElement>(events, start);
 
   // Derived once per change of events, which grows by a chunk per token the agent says: a long session holds tens of
   // thousands, too many to walk again at each keystroke in the message box.
-  const { ends, waiting, shown } = useMemo(
-    () => ({ ends: permissionEnds(events), waiting: pendingWait(events), shown: items(events) }),
-    [events],
-  );
+  const { ends, waiting, shown, sent } = useMemo(() => {
+    const shown = items(events);
+    return { ends: permissionEnds(events), waiting: pendingWait(events), shown, sent: humanMessages(shown) };
+  }, [events]);
   // Walks every item, so it too is left out of a keystroke's render. While answerable is unconfirmed it says what it
   // said before the conversation was hidden, so that a screen reader does not say the same ask again at each showing.
   const asked = useMemo(() => askedOfYou(shown, ends, waiting, answerable !== false), [shown, ends, waiting, answerable]);
@@ -94,15 +105,15 @@ export function Conversation({ api, project, record, role, visible }: Props) {
     },
     [api, project, run, role, settle],
   );
-  const sendMessage = () => {
-    if (!draft.trim() || sending) {
+  const sendMessage = (text: string) => {
+    if (!text.trim() || sending) {
       return;
     }
     setSending(true);
-    void settle(api.messageAgent(project, run, role, draft)).then((sent) => {
+    void settle(api.messageAgent(project, run, role, text)).then((taken) => {
       setSending(false);
-      if (sent) {
-        setMessage({ start, text: "" });
+      if (taken) {
+        changeDraft("");
       }
     });
   };
@@ -134,8 +145,9 @@ export function Conversation({ api, project, record, role, visible }: Props) {
           role={role}
           why={waiting}
           draft={draft}
+          earlier={sent}
           sending={sending}
-          onDraft={(text) => setMessage({ start, text })}
+          onDraft={changeDraft}
           onSend={sendMessage}
         />
       )}
@@ -261,13 +273,19 @@ function ToolCall({ call }: { call: AcpToolCall }) {
 }
 
 /** The box for the human's message to the agent of role, draft, while the run waits on it for why (a WAITING_FOR
- * key): onDraft gets each change to it, and onSend asks for it to be sent, by Send or by Enter (Shift+Enter adds a
- * line). A blank draft cannot be sent; while sending, it can be neither changed nor sent. With autoFocus, the box takes
- * the focus as it mounts. */
+ * key): onDraft gets each change to it, and onSend gets the text to send, asked by Send or by Enter (Shift+Enter adds
+ * a line). A blank text cannot be sent; while sending, it can be neither changed nor sent. With autoFocus, the box
+ * takes the focus as it mounts.
+ *
+ * earlier is what the human sent the agent before, oldest first. While the draft is empty, ArrowUp shows the newest of
+ * it in the box, and each further ArrowUp the one before; ArrowDown goes back towards the newest, and past it to the
+ * empty box. A message so recalled is not the draft until it is edited, which ends the recall: then, or as it is sent,
+ * onDraft gets it. */
 export function MessageBox({
   role,
   why,
   draft,
+  earlier = [],
   sending,
   autoFocus = false,
   onDraft,
@@ -276,26 +294,50 @@ export function MessageBox({
   role: string;
   why: string;
   draft: string;
+  earlier?: string[];
   sending: boolean;
   autoFocus?: boolean;
   onDraft: (draft: string) => void;
-  onSend: () => void;
+  onSend: (text: string) => void;
 }) {
   const keys = useId();
-  const sendable = draft.trim() !== "" && !sending;
+  // How far back the message recalled is, 1 for the newest of earlier; 0 while none is.
+  const [back, setBack] = useState(0);
+  const recalled = back > 0 && draft === "" ? earlier[earlier.length - back] : undefined;
+  const text = recalled ?? draft;
+  const sendable = text.trim() !== "" && !sending;
+  const send = () => {
+    if (recalled !== undefined) {
+      setBack(0);
+      onDraft(recalled);
+    }
+    onSend(text);
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    onSend();
+    if (sendable) {
+      send();
+    }
   };
   // Enter is Send's key, so it never adds a line, even while Send is disabled; an Enter of an input method's
-  // composition picks the composed text instead.
-  const sendOnEnter = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey || inComposition(event.nativeEvent)) {
+  // composition picks the composed text instead. ArrowUp and ArrowDown recall while the draft is empty, and move the
+  // caret as ever otherwise.
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (inComposition(event.nativeEvent) || event.shiftKey) {
       return;
     }
-    event.preventDefault();
-    if (sendable) {
-      onSend();
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (sendable) {
+        send();
+      }
+    } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !(event.altKey || event.ctrlKey || event.metaKey) && draft === "" && !sending) {
+      const to = recalled === undefined ? 0 : back;
+      const next = event.key === "ArrowUp" ? Math.min(to + 1, earlier.length) : Math.max(to - 1, 0);
+      if (next !== to) {
+        event.preventDefault();
+        setBack(next);
+      }
     }
   };
   return (
@@ -304,11 +346,14 @@ export function MessageBox({
       <textarea
         aria-label={`Message to the ${role} agent`}
         aria-describedby={keys}
-        value={draft}
+        value={text}
         readOnly={sending}
         autoFocus={autoFocus}
-        onChange={(event) => onDraft(event.target.value)}
-        onKeyDown={sendOnEnter}
+        onChange={(event) => {
+          setBack(0);
+          onDraft(event.target.value);
+        }}
+        onKeyDown={onKeyDown}
       />
       <div className="send">
         <span id={keys} className="keys">
@@ -381,6 +426,12 @@ function items(events: AgentEvent[]): Item[] {
     }
   }
   return out;
+}
+
+/** What the human sent the agent, from the conversation's items, oldest first: the prompts from the human, not those
+ * of the orchestrator nor those a reopened session replays. */
+function humanMessages(shown: Item[]): string[] {
+  return shown.flatMap((item) => (item.kind === "prompt" && item.from === "human" ? [item.text] : []));
 }
 
 /** The item a chunk of sessionUpdate adds to: the agent's text, its thought, or a prompt it replays; null for an

@@ -152,7 +152,8 @@ refuses to open it the first time if a browser downloaded it.
   clears it, and each project tab keeps its own until the app quits. In a window narrower than about 1000 px, round
   and role move under the progress.
 - **New run.** "New run…" above the overview asks for:
-  - the task;
+  - the task, kept on this computer as you type it, so that it is back when you next open New run in that project,
+    after a restart or a crash too, until the run starts or you discard it;
   - the workflow, `default` unless you pick another. "Edit…" opens it in the workflow editor (see Workflows below)
     and "New…" opens a copy of `default`; when you save, the form picks up the saved workflow;
   - an agent and model for the whole run, and per role (`--role-agent`, `--role-model`), each showing greyed what
@@ -197,14 +198,17 @@ refuses to open it the first time if a browser downloaded it.
   makes its worktree and once a closed run's worktree is deleted.
 - **Agents.** One tab per role the run has started, showing its agent's conversation: messages, thoughts
   (collapsed), tool calls, and permission requests with buttons to answer them. While the run waits on you (the
-  interview, a blocked agent's question) the tab has a message box. A run the app started in herdr before 0.94.0
-  shows its herdr pane instead, if herdr is reachable, with a box to type to it; resume such a run from the CLI.
+  interview, a blocked agent's question) the tab has a message box. What you type there is kept on this computer
+  until you send it, across a restart too, while the agent stays in the same session. In an empty box, ↑ brings
+  back the messages you sent that agent in its session, newest first, and ↓ goes forward again; editing one makes it
+  a new message. A run the app started in herdr before 0.94.0 shows its herdr pane instead, if herdr is reachable,
+  with a box to type to it; resume such a run from the CLI.
 - **Needs you.** When a run in any open project needs you (a permission request, a message, a blocked agent's
   question), a dialog opens, unless another dialog is open, you are typing, or you are already on that agent's tab.
-  It answers a permission or a message in place, shows "k of N" when more are waiting, and has Open run, which shows
-  the agent's tab, and Later, which hides it until something new comes up. For a run in herdr it offers only Open
-  run and Later. While the window is in the background, a new request also shows a system notification, "Run <key>
-  needs you", and flags the taskbar entry.
+  It answers a permission or a message in place, a message typed there kept until sent as in the agent's tab, shows
+  "k of N" when more are waiting, and has Open run, which shows the agent's tab, and Later, which hides it until
+  something new comes up. For a run in herdr it offers only Open run and Later. While the window is in the
+  background, a new request also shows a system notification, "Run <key> needs you", and flags the taskbar entry.
 - **Updates.** The AppImage and the macOS app update themselves: when a newer release is out, a banner under the top
   bar offers it (checked at start, then at most once a day; a check that fails, as offline, shows nothing). **Update
   and restart** asks about unsaved work and running runs as closing the window does, then downloads the release,
@@ -229,8 +233,8 @@ refuses to open it the first time if a browser downloaded it.
   (the default), keep them running, or stop them. When asked, "Keep running" leaves them running without the app;
   "Stop all" stops each as Ctrl-C would, for Resume to continue later, and offers "Close anyway" if the server stops
   answering for a few seconds; "Don't ask again" saves the choice. Closing with unsaved workflow changes or a task
-  typed into New run asks before dropping them; "Stay open" or Escape cancels. Settings also picks the theme: the
-  system's (the default), light, or dark.
+  typed into New run asks first; "Stay open" or Escape cancels. Settings also picks the theme: the system's (the
+  default), light, or dark.
 
 Each desktop download also works as the CLI, with the same commands and flags; without arguments, it opens the
 window:

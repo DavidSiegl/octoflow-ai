@@ -686,6 +686,161 @@ describe("the conversation of an agent over ACP", () => {
   });
 });
 
+describe("the message box's draft, kept on this computer", () => {
+  const box = () => screen.findByLabelText("Message to the spec agent");
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("comes back as the conversation mounts again, as after a restart", async () => {
+    const { api } = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }]);
+    const { unmount } = render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
+    fireEvent.change(await box(), { target: { value: "per client" } });
+    unmount();
+
+    show(api);
+
+    expect(await box()).toHaveValue("per client");
+  });
+
+  it("is forgotten once sent", async () => {
+    const { api } = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }]);
+    const { unmount } = render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
+    fireEvent.change(await box(), { target: { value: "per client" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(screen.getByLabelText("Message to the spec agent")).toHaveValue(""));
+    unmount();
+
+    show(api);
+
+    expect(await box()).toHaveValue("");
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("is dropped when the role's session is no longer the one it was typed in", async () => {
+    const first = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }]);
+    const { unmount } = render(<Conversation api={first.api} project={PROJECT} record={RECORD} role="spec" visible />);
+    fireEvent.change(await box(), { target: { value: "per client" } });
+    unmount();
+    const resumed = [...session("interview"), event(12, { kind: "session", session: "s-1", harness: "agy", resumed: true }), event(13, { kind: "waiting", why: "interview" })];
+    const { api } = fakeApi([{ session_start: 12, events: resumed, answerable: true }]);
+
+    show(api);
+
+    expect(await box()).toHaveValue("");
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("stays in the box, typed and sent as ever, where storage cannot be written", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    const { api, settle } = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }]);
+    show(api);
+
+    fireEvent.change(await box(), { target: { value: "per client" } });
+
+    expect(setItem).toHaveBeenCalled();
+    expect(screen.getByLabelText("Message to the spec agent")).toHaveValue("per client");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(settle).toHaveBeenCalledWith(PROJECT, RUN, "spec", "per client");
+  });
+});
+
+describe("recalling what the human sent the agent", () => {
+  /** The spec agent's session, in which the human sent "first" and then "second" and the agent waits again; around
+   * them the orchestrator's prompt and one a reopened session replays. */
+  function sentTwice(): Session {
+    const events = [
+      ...session(null),
+      event(11, { kind: "waiting", why: "interview" }),
+      event(12, { kind: "prompt", text: "first", from: "human" }),
+      event(13, { kind: "update", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Which client?" } } }),
+      event(14, { kind: "update", update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "replayed" } } }),
+      event(15, { kind: "waiting", why: "interview" }),
+      event(16, { kind: "prompt", text: "second", from: "human" }),
+      event(17, { kind: "prompt", text: "Go on", from: "orchestrator" }),
+      event(18, { kind: "waiting", why: "interview" }),
+    ];
+    return { session_start: 1, events, answerable: true };
+  }
+  const press = (key: string) => fireEvent.keyDown(screen.getByLabelText("Message to the spec agent"), { key });
+
+  it("goes back from the newest with ArrowUp, forward with ArrowDown and on to the empty box, the orchestrator's prompts skipped", async () => {
+    const { api } = fakeApi([sentTwice()]);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    expect(press("ArrowUp")).toBe(false);
+    expect(box).toHaveValue("second");
+    press("ArrowUp");
+    expect(box).toHaveValue("first");
+    // Nothing further back: the caret's own move.
+    expect(press("ArrowUp")).toBe(true);
+    expect(box).toHaveValue("first");
+    press("ArrowDown");
+    expect(box).toHaveValue("second");
+    press("ArrowDown");
+    expect(box).toHaveValue("");
+    expect(press("ArrowDown")).toBe(true);
+    expect(box).toHaveValue("");
+    // Recalled, not typed: nothing is kept.
+    press("ArrowUp");
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("makes a recalled message the draft once it is edited, after which the arrows move the caret", async () => {
+    const { api } = fakeApi([sentTwice()]);
+    const { unmount } = render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    press("ArrowUp");
+
+    fireEvent.change(box, { target: { value: "second, again" } });
+
+    expect(press("ArrowUp")).toBe(true);
+    expect(box).toHaveValue("second, again");
+    expect(press("ArrowDown")).toBe(true);
+    expect(box).toHaveValue("second, again");
+    unmount();
+    show(api);
+    expect(await screen.findByLabelText("Message to the spec agent")).toHaveValue("second, again");
+  });
+
+  it("sends a recalled message as it stands, and keeps it in the box when the send is refused", async () => {
+    const { api, settle } = fakeApi([sentTwice()], "not waiting");
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    press("ArrowUp");
+    press("ArrowUp");
+
+    press("Enter");
+
+    expect(settle).toHaveBeenCalledWith(PROJECT, RUN, "spec", "first");
+    expect(await screen.findByRole("alert")).toHaveTextContent("not waiting");
+    expect(box).toHaveValue("first");
+    expect(press("ArrowUp")).toBe(true);
+    expect(box).toHaveValue("first");
+  });
+
+  it("leaves the arrows to the caret while a key modifies them or the message is being sent", async () => {
+    const { api, settle } = fakeApi([sentTwice()]);
+    settle.mockImplementation(() => new Promise<void>(() => {}));
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    expect(fireEvent.keyDown(box, { key: "ArrowUp", altKey: true })).toBe(true);
+    expect(fireEvent.keyDown(box, { key: "ArrowUp", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(box, { key: "ArrowUp", isComposing: true })).toBe(true);
+    expect(box).toHaveValue("");
+    fireEvent.change(box, { target: { value: "per client" } });
+    press("Enter");
+    expect(press("ArrowUp")).toBe(true);
+    expect(box).toHaveValue("per client");
+  });
+});
+
 describe("MessageBox", () => {
   /** The box with draft, sending or not; onSend's mock. */
   function box(draft: string, sending = false) {

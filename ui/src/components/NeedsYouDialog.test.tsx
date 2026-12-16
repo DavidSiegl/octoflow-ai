@@ -1,6 +1,6 @@
 // The needs-you dialog on its own, given its asks; App.test opens it from the run stream.
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Api, HttpError, type RunRecord } from "../api";
 import type { Ask, PlacedAsk } from "../runs";
 import { NeedsYouDialog } from "./NeedsYouDialog";
@@ -255,5 +255,73 @@ describe("NeedsYouDialog", () => {
     const dialog = show(fakeApi(), MESSAGE);
     expect(within(dialog).queryByRole("region")).toBeNull();
     expect(within(dialog).getByRole("textbox")).toBeInTheDocument();
+  });
+
+  describe("a message typed for an ask, kept on this computer", () => {
+    const placed: PlacedAsk = { ask: MESSAGE, project: PROJECT, tab: "tab-1", inView: false };
+    const typeIn = (dialog: HTMLElement, text: string) =>
+      fireEvent.change(within(dialog).getByLabelText("Message to the build agent"), { target: { value: text } });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("comes back as the dialog mounts again, as after a restart", () => {
+      typeIn(show(fakeApi(), MESSAGE), "Go on");
+      cleanup();
+
+      expect(within(show(fakeApi(), MESSAGE)).getByLabelText("Message to the build agent")).toHaveValue("Go on");
+    });
+
+    it("is forgotten once sent", async () => {
+      const dialog = show(fakeApi(), MESSAGE);
+      typeIn(dialog, "Go on");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+      await within(dialog).findByText("The build agent has your message.");
+      cleanup();
+
+      expect(within(show(fakeApi(), MESSAGE)).getByLabelText("Message to the build agent")).toHaveValue("");
+      expect(localStorage.length).toBe(0);
+    });
+
+    it("is kept when sending it is refused", async () => {
+      const dialog = show(fakeApi(new Error("the server is gone")), MESSAGE);
+      typeIn(dialog, "Go on");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+      await within(dialog).findByRole("alert");
+      cleanup();
+
+      expect(within(show(fakeApi(), MESSAGE)).getByLabelText("Message to the build agent")).toHaveValue("Go on");
+    });
+
+    it("is forgotten once its ask leaves the asks, the one restored too, and not before the asks arrive", () => {
+      typeIn(show(fakeApi(), MESSAGE), "Go on");
+      cleanup();
+      const { rerender } = render(<NeedsYouDialog api={fakeApi()} asks={[]} onOpenRun={() => {}} />);
+      rerender(<NeedsYouDialog api={fakeApi()} asks={[placed]} onOpenRun={() => {}} />);
+      expect(screen.getByLabelText("Message to the build agent")).toHaveValue("Go on");
+
+      rerender(<NeedsYouDialog api={fakeApi()} asks={[]} onOpenRun={() => {}} />);
+
+      expect(localStorage.length).toBe(0);
+      rerender(<NeedsYouDialog api={fakeApi()} asks={[placed]} onOpenRun={() => {}} />);
+      expect(screen.getByLabelText("Message to the build agent")).toHaveValue("");
+    });
+
+    it("stays in the box, and is sent as ever, where storage cannot be written", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("QuotaExceededError");
+      });
+      const api = fakeApi();
+      const dialog = show(api, MESSAGE);
+
+      typeIn(dialog, "Go on");
+
+      expect(within(dialog).getByLabelText("Message to the build agent")).toHaveValue("Go on");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+      expect(api.messageAgent).toHaveBeenCalledWith(PROJECT, RECORD.id, "build", "Go on");
+      expect(await within(dialog).findByText("The build agent has your message.")).toBeInTheDocument();
+    });
   });
 });

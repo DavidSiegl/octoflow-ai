@@ -1,4 +1,4 @@
-import { act, fireEvent, getConfig, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, getConfig, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UserAttentionType } from "@tauri-apps/api/window";
@@ -2370,6 +2370,31 @@ describe("the run form", () => {
     fireEvent.click(within(screen.getByRole("dialog", { name: "Discard the task?" })).getByRole("button", { name: "Discard" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(start.requests).toBeUndefined();
+  });
+
+  it("opens with the task typed before the app restarted, until it is discarded", async () => {
+    const first = await openForm();
+    typeTask(first.form, "Add a rate limiter");
+    cleanup();
+
+    const { form } = await openForm();
+    expect(within(form).getByLabelText("Task")).toHaveValue("Add a rate limiter");
+    fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Discard the task?" })).getByRole("button", { name: "Discard" }));
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    expect(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task")).toHaveValue("");
+    expect(localStorage.getItem('orchestrator.draft.task "/home/me/proj"')).toBeNull();
+  });
+
+  it("forgets the task kept for the project once its run starts", async () => {
+    const { form } = await openForm();
+    typeTask(form, "Add a rate limiter");
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    expect(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task")).toHaveValue("");
+    expect(localStorage.getItem('orchestrator.draft.task "/home/me/proj"')).toBeNull();
   });
 
   /** The labels of the rows of roles, in order. */

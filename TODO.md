@@ -62,12 +62,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   to-do list with each entry's status, updated in place. First check a recorded journal for which adapters (claude's,
   codex's) send `plan` at all. Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16, P6).
 
-- **A typed answer or task is lost on restart.** The message box's draft lives in Conversation's state, and New
-  run's task in the form's, so Update and restart or a crash drops them. Wanted: both kept in localStorage, as the
-  theme and tabs are, the draft keyed by its session's start as the in-memory one is, and ArrowUp in an empty box
-  recalling earlier messages sent to that agent. Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16,
-  P7).
-
 - **A pull request's state is not shown.** Run records carry `pr.state` (`ui/src/api.ts`, RunRecord), which nothing
   in `ui/src` reads. Wanted: open, draft, merged or closed beside each `#N` link, so runs ready to clean up stand out.
   First find out how stale `pr.state` gets for a run nobody watches (`refresh` is CLI-only), and show its age or

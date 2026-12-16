@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { type Api, HttpError } from "../api";
+import { keepDraft, keptDraft } from "../drafts";
 import { useTypingFocus } from "../hooks";
 import { placedId, type PlacedAsk } from "../runs";
 import { MessageBox } from "./Conversation";
@@ -38,8 +39,10 @@ type Answer = { state: "sending" } | { state: "taken"; said: string } | { state:
  * so that the ask, shown again, is unanswered and a screen reader does not announce the refusal a second time.
  * A message request shows the text the agent last sent before it waited (Ask.said), as Markdown above the message
  * box; one cut (Ask.saidCut) starts with "…" and says so, with a Read in run button that does what Open run does.
- * A message typed here is kept, by ask, while the ask stands. All the dialog holds of an ask goes once it leaves asks, so that a later ask
- * with the same id, such as a role's next wait for a message, is a new one. */
+ * A message typed here is kept, by ask, while the ask stands, and on this computer (keepDraft) across restarts until it
+ * is sent. All the dialog holds of an ask goes once it leaves asks, its kept message too, so that a later ask with the
+ * same id, such as a role's next wait for a message, is a new one. An ask that leaves while the app is closed cannot
+ * be told from one that stands, so a message kept for it stays kept, and shows for a later ask with its id. */
 export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   // The asks of asks that have been shown, in the dialog or in view, by placedId: they open it no more.
   const [counted, setCounted] = useState<ReadonlySet<string>>(new Set());
@@ -47,6 +50,8 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   // The ask shown, by placedId; null before one is.
   const [current, setCurrent] = useState<string | null>(null);
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(new Map());
+  // The messages typed for asks, by placedId, and those kept on this computer for the asks shown since the dialog
+  // mounted; an ask with no entry has neither.
   const [drafts, setDrafts] = useState<ReadonlyMap<string, string>>(new Map());
   const dialogsOpen = useOpenDialogs();
   const typing = useTypingFocus();
@@ -71,8 +76,19 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   if (![...answers].every(kept)) {
     setAnswers(new Map([...answers].filter(kept)));
   }
-  if ([...drafts.keys()].some((id) => !standing.has(id))) {
+  const left = [...drafts.keys()].filter((id) => !standing.has(id));
+  if (left.length > 0) {
+    for (const id of left) {
+      keepDraft({ kind: "answer", ask: id }, "");
+    }
     setDrafts(new Map([...drafts].filter(([id]) => standing.has(id))));
+  }
+  // An ask shown with nothing typed for it yet takes what was kept for it, so that its kept message goes as it leaves.
+  if (shown?.ask.kind === "message" && !drafts.has(placedId(shown))) {
+    const kept = keptDraft({ kind: "answer", ask: placedId(shown) });
+    if (kept !== "") {
+      setDrafts(new Map(drafts).set(placedId(shown), kept));
+    }
   }
   if (shown && placedId(shown) !== current) {
     setCurrent(placedId(shown));
@@ -172,11 +188,18 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
           draft={drafts.get(id) ?? ""}
           sending={sending}
           autoFocus
-          onDraft={(text) => setDrafts((before) => new Map(before).set(id, text))}
-          onSend={() => {
-            const text = drafts.get(id) ?? "";
+          onDraft={(text) => {
+            setDrafts((before) => new Map(before).set(id, text));
+            keepDraft({ kind: "answer", ask: id }, text);
+          }}
+          onSend={(text) => {
             if (text.trim() && !sending) {
-              send(api.messageAgent(project, ask.record.id, role, text), `${agent} has your message.`);
+              const sent = api.messageAgent(project, ask.record.id, role, text);
+              sent.then(
+                () => keepDraft({ kind: "answer", ask: id }, ""),
+                () => {},
+              );
+              send(sent, `${agent} has your message.`);
             }
           }}
         />
