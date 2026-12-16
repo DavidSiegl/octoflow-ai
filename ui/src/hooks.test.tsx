@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Api, type Project } from "./api";
-import { type SweepCalls, usePreviewedSweep, useRunStream } from "./hooks";
+import { PR_STATES_EVERY_MS, type SweepCalls, usePreviewedSweep, usePrStates, useRunStream } from "./hooks";
 import { CONNECTION, FakeEventSource } from "./test/fakes";
 
 const API = new Api(CONNECTION);
@@ -146,5 +146,94 @@ describe("a run stream", () => {
     act(() => source.emit("error"));
     await waitFor(() => expect(result.current.problem).toBe("no such folder; open the project again to retry"));
     expect(Object.keys(result.current.runs)).toEqual(["a"]);
+  });
+});
+
+describe("the pull requests' states", () => {
+  // The window's visibility, which setWindowHidden fakes.
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const STATES = { r1: { state: "OPEN", draft: true, checked_at: "2026-12-16T10:00:00+00:00" } };
+
+  /** fetch stubbed with a server whose /pr-states answers answer, and the cwd of each /pr-states asked, in order. */
+  function stubStates(answer: () => Response) {
+    const asked: (string | null)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const { pathname, searchParams } = new URL(url);
+        expect(pathname).toBe("/pr-states");
+        asked.push(searchParams.get("cwd"));
+        return answer();
+      }),
+    );
+    return asked;
+  }
+
+  /** Let ms pass on the fake clock, settling what the hook does meanwhile. */
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+  /** Make the window hidden or shown, as minimizing or restoring it does. */
+  function setWindowHidden(hidden: boolean) {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue(hidden ? "hidden" : "visible");
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  }
+
+  it("asks as the list shows, then once every 5 minutes while it stays shown", async () => {
+    vi.useFakeTimers();
+    const asked = stubStates(() => new Response(JSON.stringify(STATES)));
+    const { result } = renderHook(() => usePrStates(API, PROJECT, true));
+    await pass(0);
+    expect(asked).toEqual([PROJECT.cwd]);
+    expect(result.current).toEqual(STATES);
+    await pass(PR_STATES_EVERY_MS - 1);
+    expect(asked).toHaveLength(1);
+    await pass(1);
+    expect(asked).toHaveLength(2);
+    await pass(PR_STATES_EVERY_MS);
+    expect(asked).toHaveLength(3);
+  });
+
+  it("asks nothing while the list is hidden, nor while the window is, and asks once more as it shows again", async () => {
+    vi.useFakeTimers();
+    const asked = stubStates(() => new Response(JSON.stringify(STATES)));
+    const { result, rerender } = renderHook(({ shown }) => usePrStates(API, PROJECT, shown), {
+      initialProps: { shown: false },
+    });
+    await pass(2 * PR_STATES_EVERY_MS);
+    expect(asked).toHaveLength(0);
+    expect(result.current).toEqual({});
+
+    rerender({ shown: true });
+    await pass(0);
+    expect(asked).toHaveLength(1);
+    rerender({ shown: false });
+    await pass(2 * PR_STATES_EVERY_MS);
+    expect(asked).toHaveLength(1);
+    // What it last had stays, for the run detail's badge.
+    expect(result.current).toEqual(STATES);
+
+    setWindowHidden(true);
+    rerender({ shown: true });
+    await pass(2 * PR_STATES_EVERY_MS);
+    expect(asked).toHaveLength(1);
+    setWindowHidden(false);
+    await pass(0);
+    expect(asked).toHaveLength(2);
+  });
+
+  it("keeps the states it had when a request fails", async () => {
+    vi.useFakeTimers();
+    let failing = false;
+    stubStates(() =>
+      failing ? new Response(JSON.stringify({ error: "ssh: connection refused" }), { status: 502 }) : new Response(JSON.stringify(STATES)),
+    );
+    const { result } = renderHook(() => usePrStates(API, PROJECT, true));
+    await pass(0);
+    failing = true;
+    await pass(PR_STATES_EVERY_MS);
+    expect(result.current).toEqual(STATES);
   });
 });

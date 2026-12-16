@@ -1502,6 +1502,27 @@ fn merge_view() {
     assert!(matches!(host.pull_request_merge("/", URL), Err(GhError::Unusable(_))));
 }
 
+#[test]
+fn state_view() {
+    let pr = "{\"state\": \"MERGED\", \"isDraft\": false}";
+    let (host, bin) = gh_host(pr, "", 0);
+    let found = host.pull_request_state("/", URL).unwrap();
+    assert_eq!(found, PullRequestState { state: "MERGED".into(), is_draft: false });
+    assert_eq!(gh_argv(&bin.path()), ["pr", "view", URL, "--json", "state,isDraft"]);
+    let not_a_state = ", not a pull request's state";
+    for (bad, why) in [
+        (pr.replace("false", "\"no\""), not_a_state),
+        ("{\"state\": null, \"isDraft\": true}".to_string(), not_a_state),
+        ("{\"state\": \"OPEN\"}".to_string(), ": \"isDraft\" is missing"),
+    ] {
+        let (host, _bin) = gh_host(&bad, "", 0);
+        let e = OrchestratorError::from(host.pull_request_state("/", URL).unwrap_err());
+        assert!(e.0.starts_with(&format!("gh pr view {URL} printed {bad:?}{why}")), "{bad}: {e}");
+    }
+    let (host, _bin) = gh_host("", "gh auth login\n", 4);
+    assert!(matches!(host.pull_request_state("/", URL), Err(GhError::Unusable(_))));
+}
+
 /// A check run node of a statusCheckRollup, as gh and GitHub's GraphQL API give it.
 fn check_run(name: &str, status: &str, conclusion: &str) -> String {
     let conclusion = if conclusion.is_empty() { "null".to_string() } else { format!("\"{conclusion}\"") };

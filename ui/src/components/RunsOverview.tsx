@@ -1,8 +1,9 @@
 import { inComposition } from "../composition";
 import { useNow } from "../hooks";
+import type { PrState } from "../api";
 import type { RunEntry, RunGroup, RunGroupName } from "../runs";
-import { blockedLine, formatAge, heartbeatAge, outcome, outcomeLine, prLabel, runGroups, runLook, runMatches } from "../runs";
-import { OutsideLink } from "./OutsideLink";
+import { blockedLine, formatAge, heartbeatAge, outcome, outcomeLine, runGroups, runLook, runMatches } from "../runs";
+import { PullRequestLink } from "./PullRequestLink";
 import { StepProgress } from "./StepProgress";
 
 interface Props {
@@ -21,12 +22,25 @@ interface Props {
    * the user types there, and "" as Escape clears it. */
   filter: string;
   onFilter: (filter: string) => void;
+  /** By run id, the state of each run's pull request that the server has looked up (usePrStates), which its link's
+   * badge shows. */
+  prStates: Record<string, PrState>;
 }
 
 /** The project's runs, open or closed as showClosed says and narrowed by filter, under the headings runGroups gives
  * them; a click on a run's row selects its run. Each row holds the run's button, marked data-opens-run, which
  * focusRunButton (hooks.ts) finds it by. With the closed runs listed, a button deletes them. */
-export function RunsOverview({ runs, onSelect, current, showClosed, onShowClosed, onForget, filter, onFilter }: Props) {
+export function RunsOverview({
+  runs,
+  onSelect,
+  current,
+  showClosed,
+  onShowClosed,
+  onForget,
+  filter,
+  onFilter,
+  prStates,
+}: Props) {
   const closedCount = runs.filter((entry) => entry.record.closed).length;
   const groups = runGroups(runs.filter((entry) => runMatches(entry.record, filter)), showClosed);
   // Why the list is empty: the filter, only when it hid a run that would be listed without it.
@@ -62,13 +76,22 @@ export function RunsOverview({ runs, onSelect, current, showClosed, onShowClosed
           }}
         />
       </div>
-      {groups.length === 0 ? <p className="empty">{empty}</p> : <RunList groups={groups} onSelect={onSelect} current={current} />}
+      {groups.length === 0 ? (
+        <p className="empty">{empty}</p>
+      ) : (
+        <RunList groups={groups} onSelect={onSelect} current={current} prStates={prStates} />
+      )}
     </>
   );
 }
 
 /** The groups of runs under their headings, the heartbeats aged to the clock, which re-renders them every tick. */
-function RunList({ groups, onSelect, current }: Pick<Props, "onSelect" | "current"> & { groups: RunGroup[] }) {
+function RunList({
+  groups,
+  onSelect,
+  current,
+  prStates,
+}: Pick<Props, "onSelect" | "current" | "prStates"> & { groups: RunGroup[] }) {
   const now = useNow();
   return (
     <div className="run-list">
@@ -85,6 +108,7 @@ function RunList({ groups, onSelect, current }: Pick<Props, "onSelect" | "curren
                 now={now}
                 onSelect={onSelect}
                 current={entry.record.id === current}
+                prState={prStates[entry.record.id]}
               />
             ))}
           </ul>
@@ -109,13 +133,15 @@ interface RunRowProps {
   onSelect: (run: string) => void;
   /** Whether the run is the one shown beside the list. */
   current: boolean;
+  /** Its pull request's state, as the server last looked it up; undefined before it has, or for a run without one. */
+  prState: PrState | undefined;
 }
 
 /** One run: its state's dot, key and heartbeat age; its task; its progress and where it is: the question a blocked
  * run waits on, else its outcome. The dot, key, age and task are the run's button, named by the key and task alone,
  * as the age ticks; its pull request's link sits beside it, as a link cannot be inside a button, and a click on the
- * link does not select the run (OutsideLink). */
-function RunRow({ entry, now, onSelect, current }: RunRowProps) {
+ * link does not select the run (OutsideLink); a badge of its state follows it (PullRequestLink). */
+function RunRow({ entry, now, onSelect, current, prState }: RunRowProps) {
   const { record } = entry;
   const age = heartbeatAge(entry, now);
   const blocked = record.waiting?.reason === "blocked";
@@ -148,11 +174,7 @@ function RunRow({ entry, now, onSelect, current }: RunRowProps) {
           {line}
         </span>
       </span>
-      {record.pr && (
-        <OutsideLink target={{ page: record.pr.url }} title={record.pr.url}>
-          {prLabel(record.pr.url)}
-        </OutsideLink>
-      )}
+      {record.pr && <PullRequestLink url={record.pr.url} state={prState} />}
     </li>
   );
 }

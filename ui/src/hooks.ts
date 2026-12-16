@@ -1,7 +1,7 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { UserAttentionType } from "@tauri-apps/api/window";
-import { EVENT_KINDS, type Api, type Project, type RunEvent, type RunRecord } from "./api";
+import { EVENT_KINDS, type Api, type PrState, type Project, type RunEvent, type RunRecord } from "./api";
 import type { AppWindow } from "./components/CloseGuard";
 import { aroundOutputResize } from "./outputSize";
 import { applyEvent, askLine, connectionLost, NO_RUNS, placedId, relisting, type PlacedAsk, type RunsState } from "./runs";
@@ -72,6 +72,53 @@ export function useRunStream(api: Api, project: Project): RunsState {
     };
   }, [api, project]);
   return state;
+}
+
+/** How often, in milliseconds, the runs list asks again for its pull requests' states while it stays shown: as long as
+ * the server keeps an answer (PrState). */
+export const PR_STATES_EVERY_MS = 5 * 60 * 1000;
+
+/** By run id, the states of the project's runs' pull requests as the server last gave them (PrState), {} before it
+ * has. Asked as soon as shown is true while the window is not hidden (document.visibilityState), then every
+ * PR_STATES_EVERY_MS while both stay so; never while either is not, so each time the list shows again it asks once
+ * more. A request that fails keeps the states before it. project may be given anew for the same folder. */
+export function usePrStates(api: Api, project: Project, shown: boolean): Record<string, PrState> {
+  const [states, setStates] = useState<Record<string, PrState>>({});
+  const windowShown = useWindowShown();
+  const asking = shown && windowShown;
+  const { cwd } = project;
+  useEffect(() => {
+    if (!asking) {
+      return;
+    }
+    let current = true;
+    const ask = () =>
+      api.prStates({ cwd }).then(
+        (answer) => {
+          if (current) setStates(answer);
+        },
+        // The badges keep what they last showed; the next ask may do better.
+        () => {},
+      );
+    ask();
+    const timer = setInterval(ask, PR_STATES_EVERY_MS);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [api, cwd, asking]);
+  return states;
+}
+
+/** Whether the window is not hidden (document.visibilityState), as when it is minimized, updated as that changes. */
+function useWindowShown(): boolean {
+  return useSyncExternalStore(onVisibilityChange, () => document.visibilityState !== "hidden");
+}
+
+/** Call changed at each change of document.visibilityState, until the function returned is called. */
+function onVisibilityChange(changed: () => void): () => void {
+  document.addEventListener("visibilitychange", changed);
+  return () => document.removeEventListener("visibilitychange", changed);
 }
 
 /** The time, in milliseconds since the epoch, updated every intervalMs. */

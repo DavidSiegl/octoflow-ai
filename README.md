@@ -144,13 +144,15 @@ and Apple Silicon macOS (`octoflow-desktop-macos-arm64.dmg`), each with its `.sh
 orchestrator, so it needs no checkout. The macOS app is only signed ad hoc, not notarized, so like the binary, macOS
 refuses to open it the first time if a browser downloaded it.
 
-- **Overview.** Each run's task, workflow progress, round, current role, whether it is running or stale, the
-  question it is blocked on, its verdict or the first line of its error (the full error is in the tooltip and the
-  run detail), and its pull request, which a click opens in your browser. "Show closed runs" adds closed runs,
-  dimmed. The filter field beside it narrows the list as you type to the runs whose task, key, branch or pull
-  request number (`12` or `#12`; for a pull request not on GitHub, its URL) holds the text, case ignored; Escape
-  clears it, and each project tab keeps its own until the app quits. In a window narrower than about 1000 px, round
-  and role move under the progress.
+- **Overview.** Each run's task, workflow progress, round, current role, whether it is running or stale, the question
+  it is blocked on, its verdict or the first line of its error (the full error is in the tooltip and the run detail),
+  and its pull request, which a click opens in your browser, with a badge of its state: Open, Draft, Merged or
+  Closed, as `gh pr view` gave it when the list last asked, which it does as it shows and every 5 minutes while it
+  stays shown, and the badge's tooltip says when; when gh cannot tell (missing, logged out), the link's tooltip says
+  why, without a badge. "Show closed runs" adds closed runs, dimmed. The filter field beside it narrows the list as
+  you type to the runs whose task, key, branch or pull request number (`12` or `#12`; for a pull request not on
+  GitHub, its URL) holds the text, case ignored; Escape clears it, and each project tab keeps its own until the app
+  quits. In a window narrower than about 1000 px, round and role move under the progress.
 - **New run.** "New run…" above the overview asks for:
   - the task;
   - the workflow, `default` unless you pick another. "Edit…" opens it in the workflow editor (see Workflows below)
@@ -182,16 +184,16 @@ refuses to open it the first time if a browser downloaded it.
   step's prompts next to the placeholders they may use. After each change the orchestrator checks the workflow as
   `run` would, and Save stays disabled while there is a problem. Saving over a file that changed since you opened it
   is refused (Reload reads it again). Delete asks first. A run already started keeps its own copy of the workflow.
-- **Run detail.** The run as an octopus map: the head is the run, with its round, and each stage of its workflow
-  (its steps, the quality gate after each gated step, and the pull request) is an arm. Each arm ends in a station
-  showing who holds it, the harness and model of its last turn, its rounds and a verdict step's last verdict. The
-  active arm is amber, and arrows show where a verdict step loops back to. A bubble on the head asks for your
-  answer when the run waits on you. Beside the map (below it under about 1100 px) are what is running now and the
-  run's turns, newest first; above it, the pull request's `#N` link. Under the map are the run's files written for
-  you, with Markdown rendered and updated live; the orchestrator's own files (journals, `run.log`) are listed
-  separately, folded. A run watching its pull request shows the watch in its status line, such as "fixing failing
-  check build (round 1 of 3)", and counts as running until the watch ends. Stop stops a running run as Ctrl-C would,
-  without asking. Resume continues a run that stopped, failed or lost its orchestrator, in each agent's saved
+- **Run detail.** The run as an octopus map: the head is the run, with its round, and each stage of its workflow (its
+  steps, the quality gate after each gated step, and the pull request) is an arm. Each arm ends in a station showing
+  who holds it, the harness and model of its last turn, its rounds and a verdict step's last verdict. The active arm
+  is amber, and arrows show where a verdict step loops back to. A bubble on the head asks for your answer when the
+  run waits on you. Beside the map (below it under about 1100 px) are what is running now and the run's turns, newest
+  first; above it, the pull request's `#N` link, with its badge as in the overview. Under the map are the run's files
+  written for you, with Markdown rendered and updated live; the orchestrator's own files (journals, `run.log`) are
+  listed separately, folded. A run watching its pull request shows the watch in its status line, such as "fixing
+  failing check build (round 1 of 3)", and counts as running until the watch ends. Stop stops a running run as Ctrl-C
+  would, without asking. Resume continues a run that stopped, failed or lost its orchestrator, in each agent's saved
   session. Open folder shows the run's worktree, or for a run in the checkout the project's folder, in your file
   manager (on macOS selected in the Finder); it is hidden while that folder is not there, as before a worktree run
   makes its worktree and once a closed run's worktree is deleted.

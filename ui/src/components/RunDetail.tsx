@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
-import type { Api, Project, RunFile, RunRecord } from "../api";
+import type { Api, PrState, Project, RunFile, RunRecord } from "../api";
 import { focusOnShow, useNow } from "../hooks";
 import type { RunEntry } from "../runs";
-import { blockedLine, formatFileTime, heartbeatAge, isOrchestratorFile, outcome, prLabel, roundAndRole } from "../runs";
+import { blockedLine, formatFileTime, heartbeatAge, isOrchestratorFile, outcome, roundAndRole } from "../runs";
 import { AgentPanes } from "./AgentPanes";
 import { Failure } from "./Failure";
-import { OutsideLink, type Outside } from "./OutsideLink";
+import type { Outside } from "./OutsideLink";
+import { PullRequestLink } from "./PullRequestLink";
 import { RunFileView } from "./RunFileView";
 import { RunMap } from "./RunMap";
 import { Tabs } from "./Tabs";
@@ -31,12 +32,15 @@ interface Props {
   /** Called on ‹ Runs, which takes the focus as the detail opens. Without it, as beside the runs list, the detail has
    * no ‹ Runs and leaves the focus be. */
   onClose?: () => void;
+  /** The run's pull request's state, as the runs list last had the server look it up (usePrStates); undefined before
+   * it has, or for a run without one. */
+  prState?: PrState;
 }
 
 /** One run: its header and map, then two tabs, Handoff files and Agents, chosen as view says. The first holds
  * the run's files for the human, with the orchestrator's own (isOrchestratorFile) folded away below them, and the
  * selected one rendered, the newest file for the human until one is chosen; the second its agents (AgentPanes). */
-export function RunDetail({ api, project, entry, view, onView, visible, onClose }: Props) {
+export function RunDetail({ api, project, entry, view, onView, visible, onClose, prState }: Props) {
   const { record, files } = entry;
   // The file times' day: a time on another day shows its date too. Read as the detail renders, not ticking.
   const now = new Date();
@@ -81,9 +85,7 @@ export function RunDetail({ api, project, entry, view, onView, visible, onClose 
         {record.pr && (
           <p>
             Pull request{" "}
-            <OutsideLink target={{ page: record.pr.url }} title={record.pr.url}>
-              {prLabel(record.pr.url)}
-            </OutsideLink>
+            <PullRequestLink url={record.pr.url} state={prState} />
           </p>
         )}
         {/* Worded as the engine's summary.md and show word it (NOTHING_TO_PUBLISH in engine/src/state.rs). */}

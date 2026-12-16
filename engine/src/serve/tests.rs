@@ -20,6 +20,7 @@ use crate::host::tests::Repo;
 use crate::http::quote;
 use crate::json::ValueExt;
 use crate::serve::fake::{reached, sweep_by, sweep_here, FakeConsole, ServeHost};
+use crate::serve::pr_states::PR_STATE_KEPT;
 use crate::state::{Backend, RunState};
 use crate::test_support::TempDir;
 use serde_json::json;
@@ -3373,4 +3374,109 @@ fn a_message_to_a_run_that_is_not_running_is_409() {
 
     assert_eq!(reply.status, Some(409), "{reply:?}");
     assert!(reply.error().starts_with("the run is not running"), "{}", reply.error());
+}
+
+const MERGED_ID: &str = "20261024-130000-5e7e01";
+const NO_PR_ID: &str = "20261024-140000-5e7e02";
+const DRAFT_URL: &str = "https://github.com/o/r/pull/7";
+const MERGED_URL: &str = "https://github.com/o/r/pull/8";
+
+/// A ServeHost for /proj with three runs: SERVE_ID's pull request DRAFT_URL, an open draft, MERGED_ID's MERGED_URL,
+/// merged, and NO_PR_ID, which opened none.
+fn host_with_pull_requests() -> Arc<ServeHost> {
+    let host = Arc::new(ServeHost::default());
+    let mut s = host.state();
+    for (id, url) in [(SERVE_ID, Some(DRAFT_URL)), (MERGED_ID, Some(MERGED_URL)), (NO_PR_ID, None)] {
+        let extra = url.map(|url| ("pr_url", Value::from(url)));
+        s.files.insert(format!("/proj/{RUNS_DIR}/{id}/state.json"), serve_state(id, extra.as_slice()));
+    }
+    s.pull_requests.insert(DRAFT_URL.into(), json!({"state": "OPEN", "isDraft": true}));
+    s.pull_requests.insert(MERGED_URL.into(), json!({"state": "MERGED", "isDraft": false}));
+    drop(s);
+    host
+}
+
+/// The project /proj on host, as serve reaches it.
+fn project_on(host: &Arc<ServeHost>) -> ProjectRuns {
+    ProjectRuns::new(reached(host, &Arc::default()), vec![])
+}
+
+/// The URL of each gh pr view host ran, in order.
+fn pr_views(host: &ServeHost) -> Vec<String> {
+    host.state().gh_calls.iter().map(|args| args[2].clone()).collect()
+}
+
+/// GET /pr-states gives each run's pull request's state and draft flag, one gh pr view each, checked now; the run
+/// without a pull request is left out (app-conveniences/06, A1).
+#[test]
+fn pr_states_gives_each_pull_requests_state_and_draft_flag() {
+    let host = host_with_pull_requests();
+    let answering = Answering::fake(&host);
+    let before = wall_clock() as i64;
+
+    let reply = answering.get(&at_proj("/pr-states", &[]));
+
+    assert_eq!(reply.status, Some(200), "{reply:?}");
+    let states = reply.json();
+    assert_eq!(states.as_object().unwrap().keys().collect::<Vec<_>>(), [SERVE_ID, MERGED_ID]);
+    assert_eq!((&states[SERVE_ID]["state"], &states[SERVE_ID]["draft"]), (&json!("OPEN"), &json!(true)));
+    assert_eq!((&states[MERGED_ID]["state"], &states[MERGED_ID]["draft"]), (&json!("MERGED"), &json!(false)));
+    let checked = crate::timestamp::epoch_seconds(&states[SERVE_ID]["checked_at"].text()).unwrap();
+    assert!((before..=wall_clock() as i64).contains(&checked), "checked at {checked}, asked at {before}");
+    let mut views = pr_views(&host);
+    views.sort();
+    assert_eq!(views, [DRAFT_URL, MERGED_URL]);
+    assert_eq!(host.state().gh_calls[0][3..], ["--json", "state,isDraft"]);
+}
+
+/// A lookup within 5 minutes of the last gives its answers again, check time and all, without gh; one 5 minutes on
+/// asks gh again (app-conveniences/06, A1).
+#[test]
+fn pr_states_are_kept_five_minutes() {
+    let host = host_with_pull_requests();
+    let project = project_on(&host);
+    let t = 1_800_000_000.0;
+    let first = project.pr_states(t).unwrap();
+    host.state().pull_requests.insert(DRAFT_URL.into(), json!({"state": "OPEN", "isDraft": false}));
+
+    let kept = project.pr_states(t + PR_STATE_KEPT - 1.0).unwrap();
+    assert_eq!(kept, first);
+    assert_eq!(pr_views(&host).len(), 2);
+
+    let again = project.pr_states(t + PR_STATE_KEPT).unwrap();
+    assert_eq!(pr_views(&host).len(), 4);
+    assert_eq!(again[SERVE_ID]["draft"], json!(false));
+    assert_eq!(again[SERVE_ID]["checked_at"], json!(crate::timestamp::iso_utc((t + PR_STATE_KEPT) as i64)));
+}
+
+/// Without gh every run with a pull request carries the error, and it is kept like a state (app-conveniences/06, A1).
+#[test]
+fn pr_states_without_gh_give_each_run_the_error() {
+    let host = host_with_pull_requests();
+    host.state().gh_missing = true;
+    let project = project_on(&host);
+
+    let states = project.pr_states(1_800_000_000.0).unwrap();
+
+    assert_eq!(states.keys().collect::<Vec<_>>(), [SERVE_ID, MERGED_ID]);
+    for id in [SERVE_ID, MERGED_ID] {
+        let entry = states[id].as_object().unwrap();
+        assert_eq!(entry.keys().collect::<Vec<_>>(), ["error"]);
+        assert!(entry["error"].text().contains("failed with status 127: sh: 1: gh: not found"), "{entry:?}");
+    }
+    project.pr_states(1_800_000_001.0).unwrap();
+    assert_eq!(pr_views(&host).len(), 2);
+}
+
+/// Runs that share a pull request share one gh pr view.
+#[test]
+fn pr_states_ask_once_for_a_shared_pull_request() {
+    let host = host_with_pull_requests();
+    let shared = serve_state(NO_PR_ID, &[("pr_url", Value::from(DRAFT_URL))]);
+    host.state().files.insert(format!("/proj/{RUNS_DIR}/{NO_PR_ID}/state.json"), shared);
+
+    let states = project_on(&host).pr_states(1_800_000_000.0).unwrap();
+
+    assert_eq!(states[NO_PR_ID], states[SERVE_ID]);
+    assert_eq!(pr_views(&host).len(), 2);
 }

@@ -251,6 +251,15 @@ pub struct PullRequestMerge {
     pub body: String,
 }
 
+/// A pull request as [`Host::pull_request_state`] reads it from gh.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestState {
+    /// OPEN, CLOSED or MERGED.
+    pub state: String,
+    /// Whether it is a draft, which only an open one can be.
+    pub is_draft: bool,
+}
+
 /// A pull request as [`Host::watched_pr`] reads it: how far it is on its way to merged, and the checks that judge it
 /// there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1285,6 +1294,19 @@ pub trait Host {
             let Some(body) = subscript(&pr, "body")?.as_str() else { return Ok(None) };
             let (state, mergeable, body) = (state.to_string(), mergeable.to_string(), body.to_string());
             Ok(Some(PullRequestMerge { state, is_draft, mergeable, body }))
+        })();
+        pr_fields(url, &out, parsed)
+    }
+
+    /// The pull request at url's state and whether it is a draft, as gh reports them, for the desktop app's badge.
+    /// Errors: as pull_request's.
+    fn pull_request_state(&self, cwd: &str, url: &str) -> Result<PullRequestState, GhError> {
+        let (pr, out) = pr_view(self, cwd, url, "state,isDraft")?;
+        // As pull_request reads its fields.
+        let parsed = (|| {
+            let Some(state) = subscript(&pr, "state")?.as_str() else { return Ok(None) };
+            let Some(is_draft) = subscript(&pr, "isDraft")?.as_bool() else { return Ok(None) };
+            Ok(Some(PullRequestState { state: state.to_string(), is_draft }))
         })();
         pr_fields(url, &out, parsed)
     }
