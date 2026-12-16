@@ -343,18 +343,18 @@ fn only_an_https_page_opens_and_a_license_file_only_when_bundled() {
     let resources = scratch_dir();
     let dir = || Ok(resources.path().to_path_buf());
     // A page needs no resource directory: one that cannot be told fails license files only.
-    let page = |url: &str| Outside::Page(url.to_string()).target(|| Err("no resources".to_string()));
-    assert_eq!(page("https://github.com/o/r/pull/1"), Ok("https://github.com/o/r/pull/1".into()));
+    let page = |url: &str| Outside::Page(url.to_string()).arguments(|| Err("no resources".to_string()));
+    assert_eq!(page("https://github.com/o/r/pull/1"), Ok(vec!["https://github.com/o/r/pull/1".into()]));
     for refused in ["http://github.com/o/r", "file:///etc/passwd", "https://", "-https://x", "javascript:alert(1)"] {
         assert_eq!(page(refused), Err(format!("only an https page opens outside the app, not {refused}")));
     }
-    let missing = Outside::License(LicenseFile::NpmLicenses).target(dir);
+    let missing = Outside::License(LicenseFile::NpmLicenses).arguments(dir);
     assert_eq!(missing, Err("THIRD-PARTY-LICENSES-NPM.html is not bundled with this build".to_string()));
     let bundled = resources.path().join("THIRD-PARTY-LICENSES.html");
     std::fs::write(&bundled, "<html></html>").expect("the license file is written");
-    let found = Outside::License(LicenseFile::CrateLicenses).target(dir);
-    assert_eq!(found, Ok(bundled.into_os_string()));
-    let untold = Outside::License(LicenseFile::CrateLicenses).target(|| Err("no resources".to_string()));
+    let found = Outside::License(LicenseFile::CrateLicenses).arguments(dir);
+    assert_eq!(found, Ok(vec![bundled.into_os_string()]));
+    let untold = Outside::License(LicenseFile::CrateLicenses).arguments(|| Err("no resources".to_string()));
     assert_eq!(untold, Err("no resources".to_string()));
 }
 
@@ -396,8 +396,17 @@ fn a_worktree_run_s_folder_is_its_worktree() {
     let tree = scratch_dir();
     let project = project_with_run("r1", Some(tree.path()));
     assert_eq!(run_folder(&project, "r1").path(), Ok(tree.path().to_path_buf()));
-    let target = Outside::RunFolder(run_folder(&project, "r1")).target(|| Err("no resources".to_string()));
-    assert_eq!(target, Ok(tree.path().as_os_str().to_owned()));
+    let target = Outside::RunFolder(run_folder(&project, "r1")).arguments(|| Err("no resources".to_string()));
+    let shown = folder_arguments(tree.path().to_path_buf(), cfg!(target_os = "macos"));
+    assert_eq!(target, Ok(shown));
+}
+
+#[test]
+fn a_run_s_folder_is_revealed_on_macos_and_never_run() {
+    // A bundle, which macOS's `open` would run if given it alone.
+    let bundle = PathBuf::from("/p/.octoflow-ai/worktrees/Evil.app");
+    assert_eq!(folder_arguments(bundle.clone(), true), vec![OsString::from("-R"), bundle.clone().into_os_string()]);
+    assert_eq!(folder_arguments(bundle.clone(), false), vec![bundle.into_os_string()]);
 }
 
 #[test]
@@ -472,7 +481,7 @@ fn the_opener_runs_in_the_user_s_shell_only() {
         vars: vars(&[("PATH", "/usr/bin:/bin"), ("MARK", "user")]),
         dir: Some(canonical(users.path().to_path_buf())),
     };
-    assert_eq!(run_opener(&opener, OsStr::new("https://example.com"), &shell), Ok(()));
+    assert_eq!(run_opener(&opener, &["https://example.com".into()], &shell), Ok(()));
     // HOME is the test process's own, which the window's environment stands for.
     let ran = std::fs::read_to_string(&out).expect("the opener ran");
     assert_eq!(ran, format!("https://example.com|user|unset|{}", canonical(users.path().to_path_buf()).display()));
@@ -484,9 +493,9 @@ fn an_opener_that_fails_or_is_not_there_is_an_error() {
     let opener = dir.path().join("opener");
     put_executable(&opener, "#!/bin/sh\nexit 3\n");
     let shell = shell_of(vars(&[("PATH", "/usr/bin:/bin")]));
-    let failed = run_opener(&opener, OsStr::new("/x.html"), &shell).expect_err("exit 3 fails");
+    let failed = run_opener(&opener, &["/x.html".into()], &shell).expect_err("exit 3 fails");
     assert!(failed.ends_with("could not open /x.html: it exited with exit status: 3"), "{failed}");
-    let missing = run_opener(&dir.path().join("gone"), OsStr::new("/x.html"), &shell).expect_err("no opener");
+    let missing = run_opener(&dir.path().join("gone"), &["/x.html".into()], &shell).expect_err("no opener");
     assert!(missing.starts_with("cannot run ") && missing.contains("to open /x.html"), "{missing}");
 }
 
@@ -497,7 +506,7 @@ fn an_opener_still_running_is_left_to_run() {
     put_executable(&opener, "#!/bin/sh\nexec sleep 5\n");
     let shell = shell_of(vars(&[("PATH", "/usr/bin:/bin")]));
     let started = Instant::now();
-    assert_eq!(run_opener(&opener, OsStr::new("https://example.com"), &shell), Ok(()));
+    assert_eq!(run_opener(&opener, &["https://example.com".into()], &shell), Ok(()));
     assert!(started.elapsed() < OPENER_CHECK + Duration::from_secs(1));
 }
 

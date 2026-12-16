@@ -843,19 +843,19 @@ enum LicenseFile {
 }
 
 impl Outside {
-    /// What the opener is given for it: a page's URL as `tauri::Url` writes it, a license file's path in the app's
-    /// resource directory, which resources gives, called for a license file only, or a run's folder. Errors, saying
-    /// so: a page that is not an `https` URL with a host; resources' error; a license file the directory does not
-    /// hold, as in any build but a packaged one; RunFolder::path's.
-    fn target(&self, resources: impl FnOnce() -> Result<PathBuf, String>) -> Result<OsString, String> {
+    /// The opener's arguments for it, the target last: a page's URL as `tauri::Url` writes it, a license file's path
+    /// in the app's resource directory, which resources gives, called for a license file only, or a run's folder as
+    /// folder_arguments shows it. Errors, saying so: a page that is not an `https` URL with a host; resources' error; a
+    /// license file the directory does not hold, as in any build but a packaged one; RunFolder::path's.
+    fn arguments(&self, resources: impl FnOnce() -> Result<PathBuf, String>) -> Result<Vec<OsString>, String> {
         let file = match self {
             Outside::Page(page) => {
                 return match tauri::Url::parse(page) {
-                    Ok(url) if url.scheme() == "https" && url.host().is_some() => Ok(url.as_str().into()),
+                    Ok(url) if url.scheme() == "https" && url.host().is_some() => Ok(vec![url.as_str().into()]),
                     _ => Err(format!("only an https page opens outside the app, not {page}")),
                 }
             }
-            Outside::RunFolder(folder) => return folder.path().map(PathBuf::into_os_string),
+            Outside::RunFolder(folder) => return Ok(folder_arguments(folder.path()?, cfg!(target_os = "macos"))),
             Outside::License(LicenseFile::CrateLicenses) => "THIRD-PARTY-LICENSES.html",
             Outside::License(LicenseFile::NpmLicenses) => "THIRD-PARTY-LICENSES-NPM.html",
         };
@@ -863,8 +863,17 @@ impl Outside {
         if !path.is_file() {
             return Err(format!("{file} is not bundled with this build"));
         }
-        Ok(path.into_os_string())
+        Ok(vec![path.into_os_string()])
     }
+}
+
+/// The opener's arguments that show folder in the file manager and never run it, for macOS's `open` when macos, else
+/// for `xdg-open`: on macOS `-R`, which reveals the folder in the Finder, since `open` runs a directory that is a bundle
+/// (an `X.app`, an Installer `.pkg`) rather than showing it, and a run's saved state may name one; elsewhere the folder
+/// alone, which `xdg-open` hands to the `inode/directory` handler, the file manager.
+fn folder_arguments(folder: PathBuf, macos: bool) -> Vec<OsString> {
+    let reveal = macos.then(|| OsString::from("-R"));
+    reveal.into_iter().chain([folder.into_os_string()]).collect()
 }
 
 /// Open target outside the app, with the system's default handler, as the user's own shell would: in the user's
@@ -874,7 +883,7 @@ impl Outside {
 #[tauri::command(async)]
 fn open_outside<R: tauri::Runtime>(app: tauri::AppHandle<R>, target: Outside) -> Result<(), String> {
     let resources = || app.path().resource_dir().map_err(|e| format!("cannot tell where the app's resources are: {e}"));
-    run_opener(Path::new(OPENER), &target.target(resources)?, &UserShell::current())
+    run_opener(Path::new(OPENER), &target.arguments(resources)?, &UserShell::current())
 }
 
 /// Draw window in theme, `light` or `dark`, or in the system's for null: its title bar, which the page's styles cannot
@@ -961,14 +970,14 @@ const OPENER: &str = if cfg!(target_os = "macos") { "open" } else { "xdg-open" }
 /// over, but `xdg-open` on a desktop it does not know runs `$BROWSER` itself and waits for it.
 const OPENER_CHECK: Duration = Duration::from_secs(2);
 
-/// Run opener on target in shell's environment and directory (the app's own when shell names none, or one that is no
+/// Run opener on arguments, its target last, in shell's environment and directory (the app's own when shell names none, or one that is no
 /// longer a directory), its standard input closed and its output the app's, and return once
 /// it has exited successfully or OPENER_CHECK has passed; one still running then is waited for in the background, so
 /// it leaves no zombie. Errors, naming the target: opener cannot be started, or exits failing within OPENER_CHECK.
-fn run_opener(opener: &Path, target: &OsStr, shell: &UserShell) -> Result<(), String> {
-    let shown = target.to_string_lossy();
+fn run_opener(opener: &Path, arguments: &[OsString], shell: &UserShell) -> Result<(), String> {
+    let shown = arguments.last().map(|target| target.to_string_lossy()).unwrap_or_default();
     let mut command = Command::new(opener);
-    command.arg(target).env_clear().envs(shell.vars.iter().map(|(name, value)| (name, value))).stdin(Stdio::null());
+    command.args(arguments).env_clear().envs(shell.vars.iter().map(|(name, value)| (name, value))).stdin(Stdio::null());
     // Under an AppImage the app's own directory is in the bundle's mount, which goes when the app quits, while a
     // browser the opener starts lives on.
     if let Some(dir) = shell.dir.as_ref().filter(|dir| dir.is_dir()) {
