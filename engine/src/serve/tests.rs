@@ -22,7 +22,7 @@ use crate::json::ValueExt;
 use crate::serve::fake::{reached, sweep_by, sweep_here, FakeConsole, ServeHost};
 use crate::serve::pr_states::PR_STATE_KEPT;
 use crate::state::{Backend, RunState};
-use crate::test_support::TempDir;
+use crate::test_support::{until_told, TempDir};
 use serde_json::json;
 
 /// The pairs as a query string, each name and value quoted (crate::http::quote), in the order given.
@@ -1687,18 +1687,24 @@ fn fake_orchestrator(
     commands
 }
 
+/// A sweep's line for a running run, the reason its orchestrator gives for running (Condition::running_why).
+fn still_running(run_id: &str, why: &str) -> Outcome {
+    Outcome::Skipped(format!("run {run_id} is still running ({why}); stop it before closing it"))
+}
+
+/// The desktop app's run run_id still running in repo, saved as save_app_run saves it; gives its state.
+fn save_running_app_run(repo: &Repo, run_id: &str) -> RunState {
+    let dir = save_app_run(&repo.path, run_id, |state| state.error = None);
+    RunState::from_text(&std::fs::read_to_string(format!("{dir}/state.json")).unwrap()).unwrap()
+}
+
+/// The Clean up dialog's sweep closes a desktop app's stopped run from its state and skips its running one as still
+/// running, sending its socket nothing, so that its worktree's work stays; herdr is never asked of either.
 #[test]
-fn a_desktop_app_s_run_is_closed_through_its_socket_while_running_and_from_state_once_not_never_asking_herdr() {
+fn a_desktop_app_s_running_run_is_skipped_untold_and_its_stopped_one_closed_from_state_never_asking_herdr() {
     let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
-    let save = |id: &str, error: Option<&str>| {
-        let mut state = RunState::new(id, "a task", &repo.path);
-        (state.phase, state.round, state.backend) = ("build".into(), 1, Backend::Acp);
-        state.error = error.map(String::from);
-        repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
-        state
-    };
-    let running = save(APP_RUNNING, None);
-    save(APP_STOPPED, Some("interrupted"));
+    let running = save_running_app_run(&repo, APP_RUNNING);
+    save_app_run(&repo.path, APP_STOPPED, |_| {});
     let sock_dir = TempDir::for_sockets();
     let commands = fake_orchestrator(running, &sock_dir.path(), |_| {});
     let answering = answering_in(&repo);
@@ -1707,23 +1713,24 @@ fn a_desktop_app_s_run_is_closed_through_its_socket_while_running_and_from_state
     let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
     let runs = closed_runs(&answering.post(&target, &close_body(&preview)));
 
+    let Outcome::Skipped(why) = &preview[0].outcome else { panic!("{preview:?}") };
+    assert!(why.starts_with(&format!("run {APP_RUNNING} is still running (")), "{why}");
+    let skipped = preview[0].clone();
     let nothing_left = "record it as closed; nothing else is left";
-    let stop_it = format!("stop it; {nothing_left}");
-    assert_eq!(preview, [swept(APP_RUNNING, closed(&stop_it, &[])), swept(APP_STOPPED, closed(nothing_left, &[]))]);
-    let no_agent = closed("no agent left", &[]);
-    assert_eq!(runs, [swept(APP_RUNNING, no_agent.clone()), swept(APP_STOPPED, no_agent)]);
-    assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
-    assert_eq!(saved_closed(&repo, APP_RUNNING).as_deref(), Some("no agent left"));
+    assert_eq!(preview, [skipped, swept(APP_STOPPED, closed(nothing_left, &[]))]);
+    assert_eq!(runs, [swept(APP_STOPPED, closed("no agent left", &[]))]);
+    assert!(commands.recv_timeout(Duration::from_millis(500)).is_err(), "the running run was told something");
+    assert_eq!(saved_closed(&repo, APP_RUNNING), None);
     assert_eq!(saved_closed(&repo, APP_STOPPED).as_deref(), Some("no agent left"));
     let s = answering.console.state();
     assert!(s.workspace_calls.is_empty() && s.typed.is_empty(), "herdr was asked: {:?}", s.workspace_calls);
 }
 
 /// A2: an app's run whose heartbeat is late while its orchestrator, this test's process as its owner record names it,
-/// still runs here is a running one to the Clean up dialog's sweep: its preview says it will stop it, and the close
-/// stops it through its socket before closing it, rather than closing it outright.
+/// still runs here is a running one to the Clean up dialog's sweep: its preview skips it as still running, and a close
+/// sent the preview's runs, which offer it not, or that run by name as one to close, neither stops nor closes it.
 #[test]
-fn a_desktop_app_s_run_whose_heartbeat_is_late_while_its_orchestrator_still_runs_here_is_stopped_before_closing() {
+fn a_desktop_app_s_run_whose_heartbeat_is_late_while_its_orchestrator_still_runs_here_is_skipped_not_stopped() {
     let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
     let mut late = RunState::new(APP_RUNNING, "a task", &repo.path);
     (late.phase, late.round, late.backend) = ("build".into(), 1, Backend::Acp);
@@ -1738,46 +1745,48 @@ fn a_desktop_app_s_run_whose_heartbeat_is_late_while_its_orchestrator_still_runs
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
     crate::host::tests::set_mtime(&path, now - (crate::constants::STALE_SECONDS as i64 + 120));
     let sock_dir = TempDir::for_sockets();
-    // Released as an orchestrator releases a run: no owner left.
     let commands = fake_orchestrator(late, &sock_dir.path(), |released| released.owner = None);
     let answering = answering_in(&repo);
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
 
     let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
-    assert_eq!(preview, [swept(APP_RUNNING, closed("stop it; record it as closed; nothing else is left", &[]))]);
-    let runs = closed_runs(&answering.post(&target, &close_body(&preview)));
+    let why = format!("no heartbeat for 12m, but its orchestrator, pid {me}, is still running here");
+    assert_eq!(preview, [swept(APP_RUNNING, still_running(APP_RUNNING, &why))]);
+    assert_eq!(closed_runs(&answering.post(&target, &close_body(&preview))), []);
+    let as_if_previewed = [swept(APP_RUNNING, closed("record it as closed; nothing else is left", &[]))];
+    let runs = closed_runs(&answering.post(&target, &close_body(&as_if_previewed)));
 
-    assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
-    assert_eq!(runs, [swept(APP_RUNNING, closed("no agent left", &[]))]);
-    assert_eq!(saved_closed(&repo, APP_RUNNING).as_deref(), Some("no agent left"));
+    assert_eq!(runs, [swept(APP_RUNNING, still_running(APP_RUNNING, &why))]);
+    assert!(commands.recv_timeout(Duration::from_millis(500)).is_err(), "the run was told to stop");
+    assert_eq!(saved_closed(&repo, APP_RUNNING), None);
 }
 
+/// A3: close of one named desktop app's run still running, as `close <run> --acp` asks it, stops it through its
+/// socket and, once it is released, closes it; only a sweep leaves such a run alone.
 #[test]
-fn a_running_app_run_that_changes_while_it_stops_is_skipped_saying_it_was_stopped() {
-    let (repo, wt, answering) = closing();
-    let mut running = RunState::new(APP_RUNNING, "a task", &repo.path);
-    (running.phase, running.round, running.backend) = ("build".into(), 1, Backend::Acp);
-    (running.worktree, running.branch, running.base) =
-        (Some(wt.clone()), Some(CLOSE_BRANCH.into()), Some(repo.base().to_string()));
-    repo.host.write(&format!("{}/state.json", running.dir()), &running.to_text(), false).unwrap();
+fn closing_one_named_running_desktop_app_run_stops_it_then_closes_it() {
+    let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
+    let running = save_running_app_run(&repo, APP_RUNNING);
     let sock_dir = TempDir::for_sockets();
-    let new_file = format!("{wt}/new.py");
-    let commands = fake_orchestrator(running, &sock_dir.path(), move |_| crate::host::tests::put(&new_file, "new\n"));
-    let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
-    let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
-    let app_only: Vec<_> = preview.into_iter().filter(|r| r.run_id == APP_RUNNING).collect();
+    let commands = fake_orchestrator(running, &sock_dir.path(), |_| {});
+    let stopping = Interrupt::new();
+    let host = ProcessHost::local(&stopping);
+    let here = crate::runs::local_host();
+    let sweeper = crate::cli::sweep::Sweeper {
+        host: &host,
+        interrupt: &stopping,
+        machine: crate::runs::ThisMachine::new(&here, &|_| false, &|_| None),
+        stdout: &|_| {},
+        scope: crate::host::RunScope::Inside,
+        acp: true,
+    };
+    let places = crate::agents::EitherBackend { herdr: &FakeConsole::default(), acp: &crate::acp::LeftoverGroups };
 
-    let runs = closed_runs(&answering.post(&target, &close_body(&app_only)));
+    let closed = crate::cli::close::close_run(&sweeper, &places, &repo.path, APP_RUNNING, false).unwrap();
 
     assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
-    let now = format!("delete worktree {wt}; delete branch {CLOSE_BRANCH}");
-    let skipped = format!(
-        "run {APP_RUNNING} was stopped, but not closed: run {APP_RUNNING} changed since the preview: closing it would \
-         now {now}"
-    );
-    assert_eq!(runs, [swept(APP_RUNNING, Outcome::Skipped(skipped))]);
-    assert!(std::path::Path::new(&wt).exists());
-    assert_eq!(saved_closed(&repo, APP_RUNNING), None);
+    assert_eq!(closed, "no agent left");
+    assert_eq!(saved_closed(&repo, APP_RUNNING).as_deref(), Some("no agent left"));
 }
 
 /// serve's side of Stop all: each running app run's socket is sent `stop`, and the run is waited for until released.
@@ -2916,6 +2925,22 @@ fn detached_project(dir: &str, stopping: &Interrupt) -> ProjectRuns {
     ProjectRuns::new(reached, vec![])
 }
 
+/// What resumes holds once n resumes' programs have started, each writing its pid there as it starts: waited for, as a
+/// program started a moment ago may not have run yet on a loaded machine. Fails when more than n started, or n did not
+/// within 10 seconds.
+fn resumes_started(resumes: &str, n: usize) -> String {
+    let started = Instant::now();
+    loop {
+        let pids = std::fs::read_to_string(resumes).unwrap_or_default();
+        assert!(pids.lines().count() <= n, "{pids}");
+        if pids.lines().count() == n {
+            return pids;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{pids}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A program in dir's bin, as a run's: a shell script that does script, given the run's argv as its arguments.
 fn run_program(dir: &str, script: &str) -> String {
     let path = format!("{dir}/bin/octoflow");
@@ -3052,8 +3077,8 @@ fn a_resume_is_refused_while_one_whose_wait_ended_is_still_starting_and_not_once
     let id = "20261120-000000-abcdef";
     save_app_run(&tmp.path(), id, |_| {});
     // Neither takes the run up nor exits until the test lets it, after the wait: a resume the app is answered 202 for.
-    let (resumes, go) = (format!("{}/resumes", tmp.path()), format!("{}/go", tmp.path()));
-    let script = format!(r#"echo $$ >> "{resumes}"; while [ ! -e "{go}" ]; do sleep 0.01; done"#);
+    let (resumes, go) = (tmp.join("resumes"), tmp.join("go"));
+    let script = format!(r#"echo $$ >> "{resumes}"; {}"#, until_told(&go));
     let program = run_program(&tmp.path(), &script);
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_millis(100) };
 
@@ -3063,8 +3088,7 @@ fn a_resume_is_refused_while_one_whose_wait_ended_is_still_starting_and_not_once
     assert_eq!(first, Ok(Started::Unlisted));
     let Err(RunReadError::Conflict(why)) = &second else { panic!("not a conflict: {second:?}") };
     assert!(why.starts_with(&format!("run {id} is still being resumed")), "{why}");
-    let pids = std::fs::read_to_string(&resumes).unwrap();
-    assert_eq!(pids.lines().count(), 1, "{pids}");
+    let pids = resumes_started(&resumes, 1);
     let first_process = crate::host::Detached::of(pids.trim().parse().unwrap());
     std::fs::write(&go, "").unwrap();
     let started = Instant::now();
@@ -3072,7 +3096,8 @@ fn a_resume_is_refused_while_one_whose_wait_ended_is_still_starting_and_not_once
         assert!(started.elapsed() < Duration::from_secs(10), "the first resume did not exit");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let third = project.resume(&program, id, wait, &stopping);
+    // Told to go already, it exits at once; the wait ends as it does, so a long one costs a passing run nothing.
+    let third = project.resume(&program, id, StartWait { limit: Duration::from_secs(10), ..wait }, &stopping);
     assert!(matches!(third, Ok(Started::Exited(_))), "{third:?}");
     assert_eq!(std::fs::read_to_string(&resumes).unwrap().lines().count(), 2);
 }
@@ -3104,8 +3129,8 @@ fn a_resume_finds_a_run_taken_up_by_a_still_starting_resume_just_after_it_read_t
     ]);
     taken["error"] = Value::Null;
     host.state().files.insert(state.clone(), interrupted);
-    let (resumes, go) = (format!("{}/resumes", tmp.path()), format!("{}/go", tmp.path()));
-    let script = format!(r#"echo $$ >> "{resumes}"; while [ ! -e "{go}" ]; do sleep 0.01; done"#);
+    let (resumes, go) = (tmp.join("resumes"), tmp.join("go"));
+    let script = format!(r#"echo $$ >> "{resumes}"; {}"#, until_told(&go));
     let program = run_program(&tmp.path(), &script);
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_millis(100) };
     let first = project.resume(&program, id, wait, &stopping);
@@ -3119,8 +3144,7 @@ fn a_resume_finds_a_run_taken_up_by_a_still_starting_resume_just_after_it_read_t
     assert_eq!(first, Ok(Started::Unlisted));
     let Err(RunReadError::Conflict(why)) = &second else { panic!("not a conflict: {second:?}") };
     assert!(why.starts_with(&format!("run {id} looks alive")), "{why}");
-    let pids = std::fs::read_to_string(&resumes).unwrap();
-    assert_eq!(pids.lines().count(), 1, "{pids}");
+    resumes_started(&resumes, 1);
 }
 
 #[test]

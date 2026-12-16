@@ -168,9 +168,9 @@ impl ProjectRuns {
 
     /// Close the project's runs that sweep names, as crate::cli::close::close_all does, of those records shows
     /// (RunScope::Inside), and give each run's outcome; the lines close prints are dropped, as the outcomes hold what
-    /// they say. A desktop app's run (crate::state::Backend::Acp) still running is stopped through its socket first,
-    /// and its leftover agents, not herdr, are its place (crate::acp::LeftoverGroups). A raised stopping starts no
-    /// further run. Errors: as close_all's.
+    /// they say. A run still running, the desktop app's (crate::state::Backend::Acp) too, is skipped, not stopped; a
+    /// desktop app's run's leftover agents, not herdr, are its place (crate::acp::LeftoverGroups). A raised stopping
+    /// starts no further run. Errors: as close_all's.
     pub fn close_all(
         &self,
         sweep: Sweep<RunClosed>,
