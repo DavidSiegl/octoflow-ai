@@ -408,3 +408,59 @@ describe("the herdr pane of an agent of a run nothing drives", () => {
     }
   });
 });
+
+describe("the herdr pane of an agent shown again", () => {
+  it("offers its input and keys only once a read since it was shown says the agent is still there", async () => {
+    vi.useFakeTimers();
+    const record = {
+      id: "20261122-120000-c0ffee",
+      role: "build",
+      backend: "herdr",
+      health: null,
+      agents: [{ role: "build", name: "build-1", kind: "claude" }],
+    } as unknown as RunRecord;
+    // Each read after the first waits until the test lands it, with what it is given.
+    const lands: ((read: string | Error) => void)[] = [];
+    const agentText = vi
+      .fn()
+      .mockResolvedValueOnce("working")
+      .mockImplementation(() => new Promise((resolve, reject) => lands.push((read) => (read instanceof Error ? reject(read) : resolve(read)))));
+    const api = { agentText } as unknown as Api;
+    const pane = (visible: boolean) => <AgentPanes api={api} project={PROJECT} record={record} chosen={null} onChoose={() => {}} visible={visible} />;
+    const offered = () =>
+      [screen.getByLabelText("Message to the build agent"), ...KEY_NAMES.map((key) => screen.getByRole("button", { name: `press ${key}` }))].map(
+        (control) => !(control as HTMLInputElement | HTMLButtonElement).disabled,
+      );
+    const { rerender } = render(pane(true));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(offered()).toEqual(ALL_OFFERED);
+
+    for (const [read, after] of [
+      ["still working", ALL_OFFERED],
+      [new HttpError(404, "the agent has exited"), NONE_OFFERED],
+    ] as const) {
+      rerender(pane(false));
+      rerender(pane(true));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(lands).toHaveLength(1);
+      expect(offered()).toEqual(NONE_OFFERED);
+      // What it read before it was hidden stays on show meanwhile.
+      expect(screen.getByLabelText("what the build agent shows")).toHaveTextContent("working");
+
+      await act(async () => (lands.shift() as (read: string | Error) => void)(read));
+      expect(offered()).toEqual(after);
+      // The next read is the poll's, which this test does not land: the pane is hidden before it comes.
+      rerender(pane(false));
+      lands.length = 0;
+    }
+  });
+});
+
+/** The keys AgentPane offers, as their buttons are named. */
+const KEY_NAMES = ["esc", "enter", "up", "down", "ctrl+c"];
+const ALL_OFFERED = [true, ...KEY_NAMES.map(() => true)];
+const NONE_OFFERED = [false, ...KEY_NAMES.map(() => false)];

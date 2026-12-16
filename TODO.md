@@ -205,11 +205,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `.acp.log` or `.events.jsonl` with lines of several KB of JSON, 1500 lines can come to 8 MB, and `RunFileView`'s
   read of its last `ORCHESTRATOR_FILE_LINES` (`/file?lines=`, todo/170) prints all of it every 5 s, as before. What
   would close it: a cap on bytes beside the one on lines, in `print_unless_gone` (`engine/src/host.rs`).
-- **A herdr agent pane shown again offers its input until its first read lands.** Review 500 (raised, outside its
-  diff): "`ui/src/components/AgentPanes.tsx:163` useAgentText keeps `exited` across hiding, so a herdr pane shown
-  again offers its input and keys until the first read lands — the same window [todo/173] closes for ACP." What would
-  close it: what `useConversation` does for `answerable` (`ui/src/components/Conversation.tsx`), offering the input
-  only once a read since the pane was shown says the agent is still there.
 - **A file whose read failed is not read again when its project tab is shown again.** Review 499 (F1): "`visible` is
   `view.tab === "files"` alone, and App keeps every project tab's ProjectRuns mounted while hidden … A spec.md read
   fails; the user switches to another project tab and back: RunFileView stays mounted with `visible` true throughout,
