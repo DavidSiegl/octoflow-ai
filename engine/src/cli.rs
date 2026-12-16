@@ -33,7 +33,9 @@ use crate::run_commands::RunCommands;
 use crate::runs::{local_host, pid_alive, ThisMachine};
 use crate::spec_file::{read_spec_file, SpecFile};
 use crate::state::{run_dir, Backend, RunState};
-use crate::workflow::{Collaborators, DesktopNotify, LocalHuman, RunSettings, Stopped, SystemClocks, Workflow};
+use crate::workflow::{
+    Collaborators, DesktopNotify, LocalHuman, NotifyCommand, RunSettings, Stopped, SystemClocks, Workflow,
+};
 use serde_json::Value;
 
 pub mod args;
@@ -227,7 +229,7 @@ pub fn main(argv: impl IntoIterator<Item = OsString>) -> i32 {
                 true => Box::new(DesktopNotify::new()),
                 false => Box::new(ProcessHerdr::new(None, interrupt)),
             };
-            connect(&command, &local, &LocalHuman::new(notifier))
+            connect(&command, &local, &LocalHuman::new(notifier, NotifyCommand::from_env()))
         }
     };
     let code = exit_code(ended, &command, &print, &stderr);

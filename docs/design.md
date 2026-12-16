@@ -817,7 +817,17 @@ orchestrator polls for the file, and sends a herdr notification when a role:
   the round ends: `Builder asks in 2 review threads of <pull request URL>`
   ([Watching the pull request](#watching-the-pull-request)).
 
-Notifications appear in the herdr where the orchestrator runs. Answer in the named pane, and the run continues.
+Notifications appear in the herdr where the orchestrator runs (for a run over ACP, as the desktop's own
+notification). Answer in the named pane, and the run continues.
+
+To be reached elsewhere, set `OCTOFLOW_NOTIFY_COMMAND` to a line of sh: each notification also runs it on the
+orchestrator's machine as `sh -c "$OCTOFLOW_NOTIFY_COMMAND" octoflow-notify <title> <body>`, the title `$1` and the
+body `$2`, as arguments, never spliced into the line; for example
+`OCTOFLOW_NOTIFY_COMMAND='curl -s -d "$1: $2" https://ntfy.sh/<topic>'`. Its standard input is empty and its output
+discarded. The run does not wait for it, and a failure is logged once per run, later notifications still running
+it; unset or empty, nothing runs. A blocked report waits with no timeout, so this is how an unattended `drain` or
+`--machine` run reaches you: drain's runs inherit the variable with the rest of its environment. The README's
+[Notify command](../README.md#notify-command) says the same for users.
 
 A `BLOCKED:` report is the agent asking, rather than herdr noticing. Every step but a human-paced one, such as
 the interview, and the verdict step can report it; in the default workflow that is the Builder, both for

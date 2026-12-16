@@ -1,11 +1,12 @@
 //! The Clocks and the Human of a real run on this machine, which the CLI gives a Workflow: the system's clocks, a
-//! notification through the local herdr or, for a run over ACP, the desktop's own command (DesktopNotify), and log
-//! lines on stderr.
+//! notification through the local herdr or, for a run over ACP, the desktop's own command (DesktopNotify), and also
+//! through the user's own command when OCTOFLOW_NOTIFY_COMMAND names one (NotifyCommand), and log lines on stderr.
 
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nix::time::{clock_gettime, ClockId};
@@ -67,33 +68,112 @@ impl Clocks for SystemClocks {
     }
 }
 
-/// The human at this machine: notified where they are watching, never on the run's --machine, and told everything
-/// else on stderr, each line indented by two spaces.
+/// The human at this machine: notified where they are watching, never on the run's --machine, and by their own
+/// command if they gave one, and told everything else on stderr, each line indented by two spaces.
 #[derive(Debug)]
 pub struct LocalHuman {
     /// Where the human is watching on this machine.
     notifier: Box<dyn Notify>,
+    /// The human's own command, run with each notification as well; None when they gave none.
+    command: Option<NotifyCommand>,
 }
 
 impl LocalHuman {
-    /// The human, shown notifications by notifier.
-    pub fn new(notifier: Box<dyn Notify>) -> LocalHuman {
-        LocalHuman { notifier }
+    /// The human, shown notifications by notifier and, when it is Some, by command too.
+    pub fn new(notifier: Box<dyn Notify>, command: Option<NotifyCommand>) -> LocalHuman {
+        LocalHuman { notifier, command }
     }
 }
 
 impl Human for LocalHuman {
-    /// A notification that cannot be shown costs only itself, and is logged.
+    /// A notification that cannot be shown costs only itself, and is logged; the human's command is started after
+    /// the notifier, not waited for, and logs its own failure (NotifyCommand::run).
     fn notify(&self, title: &str, body: &str) {
         if let Err(e) = self.notifier.notify(title, body) {
             self.log(&format!("notification failed: {e}"));
         }
+        if let Some(command) = &self.command {
+            command.run(title, body, |line| log_to_stderr(&line));
+        }
     }
 
-    /// A line stderr does not take is lost: there is nowhere else to tell the human, and a run is not stopped for it.
     fn log(&self, line: &str) {
-        use std::io::Write;
-        let _ = writeln!(std::io::stderr(), "  {line}");
+        log_to_stderr(line);
+    }
+}
+
+/// Write line to stderr as LocalHuman logs it, indented by two spaces. A line stderr does not take is lost: there is
+/// nowhere else to tell the human, and a run is not stopped for it.
+fn log_to_stderr(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "  {line}");
+}
+
+/// The environment variable that holds the human's own notify command (NotifyCommand).
+const NOTIFY_COMMAND_VAR: &str = "OCTOFLOW_NOTIFY_COMMAND";
+
+/// The human's own notify command, OCTOFLOW_NOTIFY_COMMAND: a line of sh run on this machine with each
+/// notification, as `sh -c <line> octoflow-notify <title> <body>`, so that the title is `$1` and the body `$2`,
+/// passed as arguments and never spliced into the line. It reaches the human where herdr and the desktop do not,
+/// such as a phone by `curl` to ntfy (README, "Notify command").
+#[derive(Debug)]
+pub struct NotifyCommand {
+    /// The line of sh, not empty.
+    line: OsString,
+    /// True once a run of the command failed and that was reported: every later failure goes unreported, so that the
+    /// log says it once per run. Shared with the threads that wait for the command.
+    failure_told: Arc<AtomicBool>,
+}
+
+impl NotifyCommand {
+    /// The command this process's OCTOFLOW_NOTIFY_COMMAND holds; None when it is unset or empty.
+    pub fn from_env() -> Option<NotifyCommand> {
+        NotifyCommand::from_value(std::env::var_os(NOTIFY_COMMAND_VAR))
+    }
+
+    /// The command line holds, as from_env for a variable whose value is line (None for one unset).
+    fn from_value(line: Option<OsString>) -> Option<NotifyCommand> {
+        let line = line.filter(|l| !l.is_empty())?;
+        Some(NotifyCommand { line, failure_told: Arc::new(AtomicBool::new(false)) })
+    }
+
+    /// Start the command with title and body and return without waiting for it. It runs in this process's
+    /// environment and directory, in a process group of its own (crate::host::own_group), so that the terminal's
+    /// Ctrl-C does not cut off a notice being sent, with its stdin empty and its output discarded. A thread waits for
+    /// it, so it leaves no zombie, and one this process outlives is reaped by the system.
+    ///
+    /// report is given one line saying how the command failed, when it cannot be started (from this thread) or exits
+    /// unsuccessfully (from the waiting thread), and only for the first failure of this NotifyCommand; it is dropped
+    /// unused otherwise.
+    pub fn run(&self, title: &str, body: &str, report: impl FnOnce(String) + Send + 'static) {
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(&self.line)
+            .args(["octoflow-notify", title, body])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        crate::host::own_group(&mut command);
+        let told = Arc::clone(&self.failure_told);
+        let fail = move |how: String| {
+            if !told.swap(true, Ordering::Relaxed) {
+                report(format!(
+                    "{NOTIFY_COMMAND_VAR} {how}; later notifications still run it, and its failures are not logged again"
+                ));
+            }
+        };
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => return fail(format!("cannot be started: cannot run sh: {e}")),
+        };
+        let waiter = std::thread::Builder::new().name("notify-command".into()).spawn(move || match child.wait() {
+            Ok(status) if status.success() => {}
+            Ok(status) => fail(format!("failed ({status})")),
+            Err(e) => fail(format!("cannot be waited for: {e}")),
+        });
+        // A thread that cannot be made leaves the command, once it exits, a zombie until this process exits too.
+        drop(waiter);
     }
 }
 
