@@ -33,9 +33,13 @@ fn on_gone(pushed: bool) -> FakeHost {
     host
 }
 
+/// What one spec turn saw of the checkout: the checked-out branch, HEAD's commit (None for none) and the local
+/// branches.
+type Checkout = (String, Option<String>, Vec<String>);
+
 /// The spec turn, first noting the checked-out branch, HEAD's commit and the local branches as the interview sees
 /// them.
-fn noting_checkout(seen: &Rc<RefCell<Vec<(String, Option<String>, Vec<String>)>>>) -> Turn {
+fn noting_checkout(seen: &Rc<RefCell<Vec<Checkout>>>) -> Turn {
     let seen = Rc::clone(seen);
     let mut spec = spec_turn();
     Box::new(move |prompt, state, h| {

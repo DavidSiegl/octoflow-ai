@@ -403,7 +403,8 @@ impl FakeHost {
                 snapshots: vec![],
                 remote: [(branch, head)]
                     .into_iter()
-                    .filter_map(|(b, h)| Some((b.to_string(), h?.to_string())).filter(|_| b != "HEAD"))
+                    .filter(|(b, _)| *b != "HEAD")
+                    .filter_map(|(b, h)| Some((b.to_string(), h?.to_string())))
                     .collect(),
                 origin_head: Some("main".to_string()),
                 upstream_config: HashMap::new(),
