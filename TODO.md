@@ -213,10 +213,10 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 - **A reader scrolled up in a conversation is taken to its end after its project tab was hidden.** Found adjudicating
   review 530 (F1, todo/188). `useFollowEnd` (`ui/src/hooks.ts`) records the element's `scrollHeight` at each change;
   a change while the project tab is hidden (display: none) records 0, so at the next change after it is shown again
-  `atEnd(el, 0)` reads as at the end and scrolls there, wherever the reader was. `useHeldWhileScrolledUp` no longer
-  changes what it shows while its element is not laid out (`laidOut`), so FileTail and AgentPanes are spared;
-  Conversation is not. What would close it: keep the last height recorded while laid out, as `laidOut` tells, or the
-  project tab's shown signal of the entry above.
+  `atEnd(el, 0)` reads as at the end and scrolls there, wherever the reader was. `useHeldWhileScrolledUp` goes on, while
+  its element is not laid out (`laidOut`), as the reader was when it last was, and puts a reader at the end back there
+  when it is laid out again (a ResizeObserver), so FileTail and AgentPanes are spared; Conversation is not. What would
+  close it: the same in `useFollowEnd`, or the project tab's shown signal of the entry above.
 - **Each read of a conversation walks and renders its whole session again.** gui-review-2/10 measured a generated
   session of 50,802 events (200 turns, a chunk per token) in jsdom: a read that adds one event costs about 37 ms, as
   `items`, `permissionEnds` and `pendingWait` (`ui/src/components/Conversation.tsx`) walk every event again and `items`

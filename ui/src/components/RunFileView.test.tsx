@@ -319,9 +319,27 @@ describe("an orchestrator's file past the lines read, growing while on show", ()
    * 20px high, in a box 60px high, so five lines overflow it. grow(n) brings the version of the log n lines long and
    * answers its read, the bound between reads passed. layOut(false) takes the box out of the layout, as the hidden
    * project tab around it does (display: none): its sizes read 0 and checkVisibility false; layOut(true) puts it
-   * back. */
+   * back, and calls what a ResizeObserver of the box was given, as its size going from 0 to laid out does. */
   async function growingLog() {
     vi.useFakeTimers();
+    // What each ResizeObserver made is to call, with the elements it observes.
+    const observers: { resized: () => void; observed: Element[] }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        private watch: { resized: () => void; observed: Element[] };
+        constructor(resized: () => void) {
+          this.watch = { resized, observed: [] };
+          observers.push(this.watch);
+        }
+        observe(el: Element) {
+          this.watch.observed.push(el);
+        }
+        disconnect() {
+          this.watch.observed = [];
+        }
+      },
+    );
     const { api, reads, settle } = pendingReads();
     const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={log(5)} visible />);
     await settle(0, tail(5));
@@ -330,9 +348,13 @@ describe("an orchestrator's file past the lines read, growing while on show", ()
     Object.defineProperty(box, "scrollHeight", { get: () => (laidOut ? 20 * (box.textContent ?? "").split("\n").length : 0) });
     Object.defineProperty(box, "clientHeight", { get: () => (laidOut ? 60 : 0) });
     box.checkVisibility = () => laidOut;
-    const layOut = (on: boolean) => {
-      laidOut = on;
-    };
+    const layOut = (on: boolean) =>
+      act(async () => {
+        laidOut = on;
+        for (const watch of observers.filter((w) => w.observed.includes(box))) {
+          watch.resized();
+        }
+      });
     const grow = async (n: number) => {
       rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={log(n)} visible />);
       await act(async () => {
@@ -375,13 +397,29 @@ describe("an orchestrator's file past the lines read, growing while on show", ()
   it("keeps the text and the place of a reader scrolled up through reads that land while its project tab is hidden", async () => {
     const { box, grow, layOut } = await growingLog();
     box.scrollTop = 20;
-    layOut(false);
+    // Its scroll's event fired, as it has by the time the reader chooses another project tab.
+    await act(async () => {
+      fireEvent.scroll(box);
+    });
+    await layOut(false);
     await grow(8);
     await grow(11);
-    layOut(true);
+    await layOut(true);
     expect(box.textContent).toBe(tail(5));
     expect(box.scrollTop).toBe(20);
     expect(screen.getByRole("status")).toHaveTextContent("New output arrived");
+  });
+
+  it("follows the tail of a reader at the end through reads that land while its project tab is hidden", async () => {
+    const { box, grow, layOut } = await growingLog();
+    box.scrollTop = box.scrollHeight - box.clientHeight;
+    await layOut(false);
+    await grow(8);
+    await layOut(true);
+    expect(box.textContent).toBe(tail(8));
+    expect(box.scrollTop).toBe(box.scrollHeight);
+    expect(screen.queryByRole("button", { name: "Show latest" })).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("");
   });
 
   it("follows the tail of a reader at the end", async () => {
