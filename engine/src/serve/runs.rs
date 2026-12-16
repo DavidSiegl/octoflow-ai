@@ -12,10 +12,10 @@ use super::start::{RunRequest, StartWait, Started};
 use super::{Reached, SweepConnect, SweepReached};
 use crate::acp;
 use crate::acp::LeftoverGroups;
-use crate::agents::{EitherBackend, RunPlaces};
+use crate::agents::{EitherBackend, RunPlaces, Waiting};
 use crate::cli::close::{close_all, stop_running, RunClosed, RunStopped};
 use crate::cli::forget::{forget_all, RunForgotten};
-use crate::cli::listing::{run_record, RoleAsks, RunRecord, Settled};
+use crate::cli::listing::{run_record, RoleAsks, RunRecord, Settled, WaitReason};
 use crate::cli::resume_check::resumable;
 use crate::cli::sweep::{Sweep, Sweeper};
 use crate::cli::START_LOG;
@@ -242,10 +242,18 @@ impl ProjectRuns {
         self.host.run_states_inside(&self.cwd)
     }
 
-    /// run's record, as records gives it, judged from machine, this one.
+    /// run's record, as records gives it, judged from machine, this one, with an "acp" run's waiting narrowed by its
+    /// asks as RunRecord::waiting says.
     fn record(&self, run: &SavedRun, machine: ThisMachine) -> RunRecord {
         let mut record = run_record(run, machine, &self.target);
-        record.asks = Some(self.asks(&record));
+        let asks = self.asks(&record);
+        let interviewing = asks.iter().any(|role| {
+            Some(&role.role) == record.role.as_ref() && role.asks.waiting.as_deref() == Some(Waiting::Interview.name())
+        });
+        if record.backend == Backend::Acp && !interviewing {
+            record.waiting = record.waiting.filter(|w| w.reason != WaitReason::Interview);
+        }
+        record.asks = Some(asks);
         record
     }
 

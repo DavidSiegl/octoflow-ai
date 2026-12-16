@@ -67,7 +67,11 @@ pub struct RunRecord {
     pub condition: &'static str,
     /// Whole seconds since state.json was written.
     pub heartbeat_age: u64,
-    /// What the run waits on the human for, else None.
+    /// What the run waits on the human for, else None. run_record goes by state.json alone, so its Interview holds for
+    /// as long as the human-paced turn is under way, the agent's work in it included. serve, which reads the journals
+    /// (crate::serve's ProjectRuns), narrows that for an "acp" run: Interview only while asks hold an "interview"
+    /// wait of the step's role, None while that agent works. A herdr run's, which has no journal, and `list --json`'s
+    /// stay coarse.
     pub waiting: Option<Waiting>,
     /// What the agents of a running "acp" run ask of the human now, one entry per role whose journal says it asks
     /// something, in the order of agents; empty for every other run. None in what run_record builds, as reading
@@ -169,7 +173,8 @@ pub struct Waiting {
 pub enum WaitReason {
     /// A running run's turn waits on a BLOCKED report.
     Blocked,
-    /// A running run's current step is human-paced and its last turn has not ended.
+    /// A running run's current step is human-paced and its last turn has not ended; for an "acp" run serve sends,
+    /// narrower (RunRecord::waiting).
     Interview,
     /// A stale run that is not closed.
     Stale,

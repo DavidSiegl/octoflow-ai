@@ -161,6 +161,50 @@ fn a_role_whose_journal_cannot_be_told_is_left_out_of_what_the_run_asks() {
     );
 }
 
+/// The keys of a run in its spec step, the human-paced one, with the spec turn under way.
+fn interviewing() -> Vec<(&'static str, Value)> {
+    let turn = serde_json::json!({
+        "step": "spec", "role": "spec", "round": 1, "quality_round": 0, "file": "spec.md", "agent": "claude",
+        "model": null, "session": null, "tokens": null, "human_paced": true, "started_at": "2026-10-24T12:00:00Z",
+        "ended_at": null, "seconds": null,
+    });
+    vec![("phase", Value::from("spec")), ("turns", Value::Array(vec![turn]))]
+}
+
+#[test]
+fn an_acp_interview_waits_only_while_its_agent_waits_for_the_human() {
+    let w = Watched::new();
+    let agents = serde_json::json!({"spec": {"name": "spec-5e7e00", "pane": "", "kind": "claude"}});
+    w.save(0, &[acp(), interviewing(), vec![("agents", agents)]].concat());
+    let journal = format!("{}/spec.events.jsonl", run_dir());
+    let working =
+        "{\"journal\": 1}\n{\"seq\": 1, \"kind\": \"prompt\", \"text\": \"interview\", \"from\": \"orchestrator\"}\n";
+    w.host.state().files.insert(journal.clone(), working.to_string());
+    let waiting = || serde_json::to_value(&w.project.records().unwrap()[0].waiting).unwrap();
+
+    let while_working = waiting();
+    w.host
+        .state()
+        .files
+        .insert(journal.clone(), format!("{working}{{\"seq\": 2, \"kind\": \"waiting\", \"why\": \"interview\"}}\n"));
+    let while_asking = waiting();
+
+    assert_eq!(while_working, Value::Null);
+    assert_eq!(while_asking, serde_json::json!({"reason": "interview", "detail": "spec"}));
+}
+
+#[test]
+fn a_herdr_interview_waits_while_its_turn_is_under_way() {
+    let w = Watched::new();
+    let agents = serde_json::json!({"spec": {"name": "spec-5e7e00", "pane": "w1:p2", "kind": "claude"}});
+    w.save(0, &[interviewing(), vec![("agents", agents)]].concat());
+
+    let records = w.project.records().unwrap();
+
+    let waiting = serde_json::to_value(&records[0].waiting).unwrap();
+    assert_eq!(waiting, serde_json::json!({"reason": "interview", "detail": "spec"}));
+}
+
 #[test]
 fn a_journal_is_read_again_only_once_it_changed() {
     let w = Watched::new();

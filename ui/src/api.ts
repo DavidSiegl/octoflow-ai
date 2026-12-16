@@ -172,7 +172,9 @@ export interface RunRecord {
   /** Seconds since state.json was written, when the server read it. */
   heartbeat_age: number;
   /** detail: a blocked run's question, an interview's role, a stale run's resume command; null when the run saved
-   * none, and for a stale "acp" run, which the app resumes (Api.resumeRun). */
+   * none, and for a stale "acp" run, which the app resumes (Api.resumeRun). A running "acp" run's interview is sent
+   * only while its agent waits for the user's answer (its asks hold an "interview" wait), not while that agent works;
+   * a herdr run's lasts as long as the human-paced turn (the engine's RunRecord::waiting). */
   waiting: { reason: "blocked" | "interview" | "stale"; detail: string | null } | null;
   /** What the agents of a running "acp" run ask of the human now, one entry per role that asks something, in the
    * order of agents; [] for every other run. serve sends it; `octoflow list --json`, which the app does not read,
