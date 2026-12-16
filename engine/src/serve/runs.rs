@@ -431,6 +431,18 @@ impl ProjectRuns {
         Ok(attachments::save(&self.dir(run_id)?, name, bytes)?)
     }
 
+    /// The run's directory as the run itself spells it (RunState::dir), from the cwd it was started in rather than
+    /// the one this project was reached by: the one its agents were granted, which may differ by a symlink. Errors:
+    /// Refused for a run id that is not a plain name; Missing for no such run, or one whose state.json leads out as
+    /// records leaves it out; Failed when state.json cannot be read or is not a state this engine reads.
+    pub fn own_dir(&self, run_id: &str) -> Result<String, RunReadError> {
+        plain_name(run_id)?;
+        let Some(run) = self.host.run_state_inside(&self.cwd, run_id)? else {
+            return Err(RunReadError::Missing(format!("no run {run_id}")));
+        };
+        Ok(run.state()?.dir())
+    }
+
     /// The directory of the run, which a run over ACP records its socket in (crate::acp::ask). Errors: Refused for a
     /// run id that is not a plain name.
     pub fn acp_dir(&self, run_id: &str) -> Result<String, RunReadError> {

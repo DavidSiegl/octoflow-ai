@@ -3384,11 +3384,12 @@ fn a_message_to_a_run_that_is_not_running_is_409() {
 
 // -- POST /agent/attachment, and a message's attachments ----------------------------------------------------------
 
-/// A project with SERVE_ID saved as a running run with a build agent, and serve's endpoints for it.
+/// A project with SERVE_ID saved as a running run with a build agent, started in the project's directory, and
+/// serve's endpoints for it.
 fn running_run() -> (Project, Answering) {
     let d = Project::new();
     let agents = json!({"build": {"name": "build-5e7e00", "pane": "", "kind": "claude"}});
-    d.save(SERVE_ID, &[("agents", agents)]);
+    d.save(SERVE_ID, &[("agents", agents), ("cwd", json!(d.root()))]);
     (d, Answering::real())
 }
 
@@ -3546,4 +3547,28 @@ fn a_message_refuses_a_path_outside_the_run_s_attachments_or_too_much_and_sends_
         assert_eq!(reply.status, Some(status), "{reply:?}");
     }
     assert!(sent.lock().unwrap().is_empty(), "a refused message was sent");
+}
+
+#[test]
+fn a_message_s_attachments_are_spelt_from_the_run_s_own_directory_when_the_project_is_reached_by_another_path() {
+    let (d, answering) = running_run();
+    let sent = run_socket(&d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}")), |_| json!({"ok": {}}));
+    let links = TempDir::new();
+    let reached = links.join("proj");
+    std::os::unix::fs::symlink(d.root(), &reached).unwrap();
+    let to = |endpoint: &str, more: &[(&str, &str)]| {
+        let mut params = vec![("cwd", reached.as_str()), ("run", SERVE_ID), ("role", "build")];
+        params.extend_from_slice(more);
+        format!("{endpoint}?{}", urlencode(&params))
+    };
+    let path = answering.post_bytes(&to("/agent/attachment", &[("name", "a.txt")]), b"a").json()["path"].clone();
+
+    let reply = answering.post(&to("/agent/message", &[]), &json!({"text": "see", "attachments": [path]}).to_string());
+
+    assert_eq!(reply.status, Some(200), "{reply:?}");
+    let own = format!("{}/{RUNS_DIR}/{SERVE_ID}/attachments/1-a.txt", d.root());
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [json!({"message": {"role": "build", "text": format!("see\n\nAttached files:\n- {own}")}})]
+    );
 }

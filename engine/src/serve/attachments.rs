@@ -70,20 +70,25 @@ pub fn save(run_dir: &str, name: &str, bytes: &[u8]) -> Result<String, Orchestra
     }
 }
 
-/// The text the agent gets for a message of text with the attachments at paths, of the run whose directory is
-/// run_dir: text itself when paths is empty; else text, a blank line and the ATTACHED_FILES list of the files'
-/// paths, each `<run_dir>/attachments/<its real name>`, spelt from run_dir as the run's handoff files are (RunState::dir)
-/// so that it lies in the directory the agent was granted, or the list alone for a blank text. Errors: 403 for a path
-/// that does not name a file directly in the run's attachments directory once its links and `..` are resolved
-/// (another run's, one a link leads out of), or for a run whose attachments directory is missing or a link, 404 for
-/// one that is not there, 413 when the files hold more than MAX_MESSAGE_ATTACHMENTS_BYTES together.
-pub(super) fn message_text(run_dir: &str, text: &str, paths: &[String]) -> Result<String, Answer> {
+/// The text the agent gets for a message of text with the attachments at paths, of the run whose directory serve
+/// reaches as run_dir and the run itself spells as own_dir (ProjectRuns::own_dir, the directory its agents were
+/// granted): text itself when paths is empty; else text, a blank line and the ATTACHED_FILES list of the files, each
+/// `<own_dir>/attachments/<its real name>`, or the list alone for a blank text. Errors: 403 for a path that does not
+/// name a file directly in the run's attachments directory once its links and `..` are resolved (another run's, one a
+/// link leads out of), for a run whose attachments directory is missing or a link, and for one whose own_dir is not
+/// the directory run_dir is; 404 for a path that is not there; 413 when the files hold more than
+/// MAX_MESSAGE_ATTACHMENTS_BYTES together.
+pub(super) fn message_text(run_dir: &str, own_dir: &str, text: &str, paths: &[String]) -> Result<String, Answer> {
     if paths.is_empty() {
         return Ok(text.to_string());
     }
-    let spelt = format!("{run_dir}/{ATTACHMENTS_DIR}");
     // No attachments directory means no path can be in it.
-    let dir = real_dir(&spelt).map_err(|why| (403, error(&why)))?;
+    let dir = real_dir(&format!("{run_dir}/{ATTACHMENTS_DIR}")).map_err(|why| (403, error(&why)))?;
+    // The run's state.json, which its agent can write, says how the list spells the directory, never which one it is.
+    let spelt = format!("{own_dir}/{ATTACHMENTS_DIR}");
+    if real_dir(&spelt).ok().as_ref() != Some(&dir) {
+        return Err((403, error(&format!("the run's own directory {own_dir} is not the run's directory {run_dir}"))));
+    }
     let mut listed = vec![];
     let mut total: u64 = 0;
     for path in paths {
@@ -178,7 +183,7 @@ mod tests {
         std::fs::write(elsewhere.join("1-a.txt"), "a").unwrap();
 
         let saved = save(&run.path(), "b.txt", b"b");
-        let sent = message_text(&run.path(), "x", &[run.join(&format!("{ATTACHMENTS_DIR}/1-a.txt"))]);
+        let sent = message_text(&run.path(), &run.path(), "x", &[run.join(&format!("{ATTACHMENTS_DIR}/1-a.txt"))]);
 
         assert!(saved.unwrap_err().0.ends_with("is not a directory of the run"));
         assert_eq!(sent.unwrap_err().0, 403);
@@ -186,16 +191,26 @@ mod tests {
     }
 
     #[test]
-    fn a_message_names_its_attachments_by_the_run_directory_as_it_is_spelt_not_its_real_path() {
+    fn a_message_names_its_attachments_by_the_run_s_own_spelling_of_its_directory() {
         let (real, links) = (TempDir::new(), TempDir::new());
-        let run = links.join("run");
-        std::os::unix::fs::symlink(real.path(), &run).unwrap();
-        let saved = save(&run, "a.txt", b"a").unwrap();
+        let own = links.join("run");
+        std::os::unix::fs::symlink(real.path(), &own).unwrap();
+        let saved = save(&real.path(), "a.txt", b"a").unwrap();
 
-        let sent = message_text(&run, "see", std::slice::from_ref(&saved)).unwrap();
+        let sent = message_text(&real.path(), &own, "see", std::slice::from_ref(&saved)).unwrap();
 
-        assert_eq!(saved, format!("{run}/{ATTACHMENTS_DIR}/1-a.txt"));
-        assert_eq!(sent, format!("see\n\n{ATTACHED_FILES}\n- {saved}"));
+        assert_eq!(sent, format!("see\n\n{ATTACHED_FILES}\n- {own}/{ATTACHMENTS_DIR}/1-a.txt"));
+    }
+
+    #[test]
+    fn a_message_is_refused_when_the_run_spells_another_directory_as_its_own() {
+        let (run, elsewhere) = (TempDir::new(), TempDir::new());
+        let saved = save(&run.path(), "a.txt", b"a").unwrap();
+        std::fs::create_dir(elsewhere.join(ATTACHMENTS_DIR)).unwrap();
+
+        let sent = message_text(&run.path(), &elsewhere.path(), "see", &[saved]);
+
+        assert_eq!(sent.unwrap_err().0, 403);
     }
 
     #[test]
