@@ -75,12 +75,33 @@ exec git -C "$c" "$@""#;
 /// says it.
 pub const ORIGIN_SILENT: &str = "origin did not answer within";
 
+/// The most bytes a line-bounded read (print_unless_gone with lines) prints, so that a log of long lines crosses SSH
+/// as no more than this: of its last lines, the whole ones among the file's last this many bytes; or, when the last
+/// line alone is longer, that line's last this many bytes.
+pub(crate) const TAIL_MAX_BYTES: usize = 1 << 20;
+
 /// sh printing the file at path, a shell parameter such as `$1`: whole for lines None, else only its last lines
-/// lines, as `tail -n` counts them. A print that fails on a file no longer there, removed since the script tested it, exits
-/// MISSING_FILE_STATUS, as a file never there does; one that fails on a file still there exits 1.
+/// lines, as `tail -n` counts them, cut to TAIL_MAX_BYTES as that says, so the text starts at a line unless the last
+/// line alone passes the cap, when it may start inside a character. A print that fails on a file no longer there,
+/// removed since the script tested it, exits MISSING_FILE_STATUS, as a file never there does; one that fails on a file
+/// still there exits 1. It uses the shell variables `w` and `failed`, file descriptor 3 and the EXIT trap.
 fn print_unless_gone(path: &str, lines: Option<u32>) -> String {
-    let print = lines.map_or_else(|| "cat".to_string(), |n| format!("tail -n {n}"));
-    format!("{print} -- \"{path}\" || {{ [ -f \"{path}\" ] && exit 1; exit {MISSING_FILE_STATUS}; }}")
+    let unless_gone = format!("{{ [ -f \"{path}\" ] && exit 1; exit {MISSING_FILE_STATUS}; }}");
+    let Some(n) = lines else { return format!("cat -- \"{path}\" || {unless_gone}") };
+    // w holds the window: the last TAIL_MAX_BYTES + 1 bytes of the lines with a "\n" put before them, which stands
+    // for the line end before the first of them and is in the window only when the lines fit the cap. sh has no
+    // pipefail, so tail -n's status comes out of the pipeline as text on fd 3, captured in failed.
+    //
+    // `tail -n +2` of the window drops the "\n" put before the lines, or what is left of the line the cut fell inside,
+    // or the line end just before a cut at a line's start. It prints nothing when no whole line is left (the last
+    // line alone passes the cap, or the file is empty); `tail -c +2` then drops only the window's first byte.
+    let window = TAIL_MAX_BYTES + 1;
+    format!(
+        "w=$(mktemp) || exit 1; trap 'rm -f -- \"$w\"' EXIT; \
+         failed=$({{ {{ printf '\\n'; tail -n {n} -- \"{path}\" || echo $? >&3; }} | tail -c {window} >\"$w\"; }} 3>&1) \
+         || exit 1; [ -z \"$failed\" ] || {unless_gone}; \
+         if [ \"$(tail -n +2 -- \"$w\" | wc -c)\" -gt 0 ]; then tail -n +2 -- \"$w\"; else tail -c +2 -- \"$w\"; fi"
+    )
 }
 
 /// What one command printed, and how it ended, as [`Host::exec`] gives it: its output as the bytes it wrote.
@@ -1561,9 +1582,9 @@ pub trait Host {
 
     /// The bytes of the file name, a plain name, in run_dir, if it stays inside the run directory as run_files_inside
     /// lists only those that do: all of them for lines None, else only those of its last lines lines, a line being what
-    /// ends at a "\n" or the file's end (`tail -n`), cut on this host so that no more crosses SSH. Outside, having read
-    /// nothing, for a file that leads out or a run_dir that does; Missing for a file not there, or removed before it
-    /// is read. Errors: the file cannot be read.
+    /// ends at a "\n" or the file's end (`tail -n`), and of those no more than TAIL_MAX_BYTES says, cut on this host so
+    /// that no more crosses SSH. Outside, having read nothing, for a file that leads out or a run_dir that does;
+    /// Missing for a file not there, or removed before it is read. Errors: the file cannot be read.
     fn read_inside(&self, run_dir: &str, name: &str, lines: Option<u32>) -> Result<RunFileText, OrchestratorError> {
         saved_runs::read_inside(self, run_dir, name, lines)
     }

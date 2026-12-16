@@ -68,12 +68,12 @@ describe("the handoff file on show", () => {
     const view = (name: string) => <RunFileView api={api} project={PROJECT} run={RUN} file={{ name, mtime: 1, size: 9 }} visible />;
     const { rerender } = render(view("run.log"));
     await settle(0, "the end\n");
-    expect(screen.getByText(`Only the last ${ORCHESTRATOR_FILE_LINES} lines of run.log, if it has more.`)).toBeInTheDocument();
+    expect(screen.getByText(`Only the end of run.log: at most its last ${ORCHESTRATOR_FILE_LINES} lines.`)).toBeInTheDocument();
     rerender(view("build.acp.log"));
     await settle(1, "stderr\n");
     rerender(view("spec.md"));
     await settle(2, "# The spec");
-    expect(screen.queryByText(/Only the last/)).toBeNull();
+    expect(screen.queryByText(/Only the end/)).toBeNull();
     expect(names).toEqual(["run.log", "build.acp.log", "spec.md"]);
     expect(linesAsked).toEqual([ORCHESTRATOR_FILE_LINES, ORCHESTRATOR_FILE_LINES, undefined]);
   });

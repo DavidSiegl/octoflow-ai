@@ -513,6 +513,11 @@ fn a_file_s_last_lines_are_read_by_lines_and_a_malformed_lines_is_refused() {
     assert_eq!(text("run.log", Some("2000")), "one\ntwo\nthree\n");
     // A last line not ended by a line end is a line, as tail -n counts it.
     assert_eq!(text("build.acp.log", Some("1")), "b");
+    // A last line of "é" past TAIL_MAX_BYTES: the host's cut falls inside an "é", whose second byte is dropped, not
+    // shown as a replacement character.
+    let cap = crate::host::TAIL_MAX_BYTES;
+    d.write(&format!("{RUNS_DIR}/{SERVE_ID}/build.events.jsonl"), &format!("{}\n", "é".repeat(cap / 2 + 5)));
+    assert_eq!(text("build.events.jsonl", Some("1")), format!("{}\n", "é".repeat((cap - 2) / 2)));
     assert_eq!(file("nosuch.log", Some("2")).status, Some(404));
     let wrong = "lines must be a whole number from 1 to 2000".to_string();
     for lines in ["0", "2001", "x", "-1", ""] {
