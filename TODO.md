@@ -49,13 +49,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   behind a drift test. Change file `minor`. Deferred 2026-12-13: a convenience over data already recorded for claude,
   pi and every ACP run, not worth tickets ahead of the review's other proposals (project review 2026-12-13, P5).
 
-- **The app cannot open a run's folder.** `Outside` (`ui/src-tauri/src/lib.rs`) opens only an https page or a
-  bundled license file, so the files of a worktree run, under `.octoflow-ai/worktrees/<key>`, are reached by copying
-  the path from `octoflow show`. Wanted: "Open folder" in the run detail, through the system opener, for the run's
-  worktree, else the project checkout. The shell resolves the folder from the run's record, never from a path the page
-  sends. An "Open in editor" with a command set in Settings is a later step, if wanted. Change file `minor`. Chosen
-  2026-12-16 (project review 2026-12-16, P2; T3 Code's Open in… picker).
-
 - **The runs list cannot be searched.** Its only control is Open/Closed (`ui/src/components/RunsOverview.tsx`).
   Wanted: a filter field over the records the list already holds, matching task, key, branch and pull request
   number as typed, across open and closed runs. Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16,

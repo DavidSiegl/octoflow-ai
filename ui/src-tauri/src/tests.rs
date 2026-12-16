@@ -368,6 +368,95 @@ fn the_window_names_a_page_by_its_url_and_a_license_file_by_its_name() {
     let license = parse(r#"{"license": "crate-licenses"}"#).expect("a license file");
     assert_eq!(license, Outside::License(LicenseFile::CrateLicenses));
     assert!(parse(r#"{"license": "/etc/passwd"}"#).is_err());
+    let folder = parse(r#"{"run-folder": {"project": "/p", "run": "r1"}}"#).expect("a run's folder");
+    assert_eq!(folder, Outside::RunFolder(RunFolder { project: "/p".into(), run: "r1".into() }));
+    assert!(parse(r#"{"run-folder": "/etc"}"#).is_err());
+}
+
+/// A project checkout in a scratch directory holding one run, run_id, saved as the engine saves it, with worktree as
+/// its worktree (None for a run in the checkout); returns the directory, which holds the checkout as its path.
+fn project_with_run(run_id: &str, worktree: Option<&Path>) -> tempfile::TempDir {
+    let project = scratch_dir();
+    let cwd = project.path().to_str().expect("a UTF-8 path");
+    let mut state = octoflow_engine::state::RunState::new(run_id, "a task", cwd);
+    state.worktree = worktree.map(|tree| tree.to_str().expect("a UTF-8 path").to_string());
+    let dir = octoflow_engine::state::run_dir(cwd, run_id);
+    std::fs::create_dir_all(&dir).expect("the run directory is made");
+    std::fs::write(Path::new(&dir).join("state.json"), state.to_json().to_string()).expect("state.json is written");
+    project
+}
+
+/// The run folder of run_id in project, as the window names it.
+fn run_folder(project: &tempfile::TempDir, run_id: &str) -> RunFolder {
+    RunFolder { project: project.path().to_str().expect("a UTF-8 path").into(), run: run_id.into() }
+}
+
+#[test]
+fn a_worktree_run_s_folder_is_its_worktree() {
+    let tree = scratch_dir();
+    let project = project_with_run("r1", Some(tree.path()));
+    assert_eq!(run_folder(&project, "r1").path(), Ok(tree.path().to_path_buf()));
+    let target = Outside::RunFolder(run_folder(&project, "r1")).target(|| Err("no resources".to_string()));
+    assert_eq!(target, Ok(tree.path().as_os_str().to_owned()));
+}
+
+#[test]
+fn an_in_place_run_s_folder_is_the_project_checkout() {
+    let project = project_with_run("r1", None);
+    assert_eq!(run_folder(&project, "r1").path(), Ok(project.path().to_path_buf()));
+}
+
+#[test]
+fn a_run_folder_is_found_by_the_run_s_id_and_never_a_path_the_window_sends() {
+    let project = project_with_run("r1", None);
+    // A project path is only where the run is looked up: a directory without the run opens nothing, itself included.
+    let elsewhere = scratch_dir();
+    let missing = run_folder(&elsewhere, "r1").path();
+    assert_eq!(missing, Err(format!("no run r1 in {}", elsewhere.path().display())));
+    // A run id is a directory's name, never a path into or out of the runs.
+    for refused in ["", ".", "..", "../r1", "r1/..", "a/b", "a\\b", "/etc"] {
+        assert_eq!(run_folder(&project, refused).path(), Err(format!("{refused:?} is not a run's id")));
+    }
+}
+
+#[test]
+fn an_unknown_run_s_folder_is_refused() {
+    let project = project_with_run("r1", None);
+    let unknown = run_folder(&project, "r2").path();
+    assert_eq!(unknown, Err(format!("no run r2 in {}", project.path().display())));
+    // A state.json the engine does not read, here a copy naming another run, is refused with the engine's reason.
+    let copy = Path::new(&octoflow_engine::state::run_dir(project.path().to_str().unwrap(), "r3")).to_path_buf();
+    std::fs::create_dir_all(&copy).expect("the copy's directory is made");
+    std::fs::copy(
+        Path::new(&octoflow_engine::state::run_dir(project.path().to_str().unwrap(), "r1")).join("state.json"),
+        copy.join("state.json"),
+    )
+    .expect("state.json is copied");
+    let refused = run_folder(&project, "r3").path().expect_err("a copy is refused");
+    assert!(refused.contains("names run r1, not r3"), "{refused}");
+}
+
+#[test]
+fn a_run_whose_folder_is_gone_is_refused_saying_so() {
+    let tree = scratch_dir();
+    let gone = tree.path().join("removed");
+    let project = project_with_run("r1", Some(&gone));
+    assert_eq!(run_folder(&project, "r1").path(), Err(format!("run r1's folder {} is gone", gone.display())));
+    let relative = project_with_run("r2", Some(Path::new("-x")));
+    let refused = run_folder(&relative, "r2").path();
+    assert_eq!(refused, Err("run r2 saves its folder as -x, not an absolute path".to_string()));
+}
+
+#[test]
+fn the_window_may_ask_whether_a_run_s_folder_is_there() {
+    let (_app, window) = mock_app();
+    let project = project_with_run("r1", None);
+    let ask = |run: &str| {
+        let folder = serde_json::json!({ "folder": { "project": project.path(), "run": run } });
+        invoke(&window, "run_folder_exists", folder)
+    };
+    assert_eq!(ask("r1"), Ok(serde_json::json!(true)));
+    assert_eq!(ask("r2"), Ok(serde_json::json!(false)));
 }
 
 #[test]

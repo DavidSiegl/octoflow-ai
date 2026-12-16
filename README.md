@@ -189,7 +189,8 @@ refuses to open it the first time if a browser downloaded it.
   separately, folded. A run watching its pull request shows the watch in its status line, such as "fixing failing
   check build (round 1 of 3)", and counts as running until the watch ends. Stop stops a running run as Ctrl-C would,
   without asking. Resume continues a run that stopped, failed or lost its orchestrator, in each agent's saved
-  session.
+  session. Open folder opens the run's worktree, or for a run in the checkout the project's folder, in your file
+  manager; it is hidden once that folder is gone, as a closed run's deleted worktree is.
 - **Agents.** One tab per role the run has started, showing its agent's conversation: messages, thoughts
   (collapsed), tool calls, and permission requests with buttons to answer them. While the run waits on you (the
   interview, a blocked agent's question) the tab has a message box. A run the app started in herdr before 0.94.0

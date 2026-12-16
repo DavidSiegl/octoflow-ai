@@ -1,11 +1,12 @@
-import { useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
 import type { Api, Project, RunFile, RunRecord } from "../api";
 import { focusOnShow, useNow } from "../hooks";
 import type { RunEntry } from "../runs";
 import { blockedLine, formatFileTime, heartbeatAge, isOrchestratorFile, outcome, prLabel, roundAndRole } from "../runs";
 import { AgentPanes } from "./AgentPanes";
 import { Failure } from "./Failure";
-import { OutsideLink } from "./OutsideLink";
+import { OutsideLink, type Outside } from "./OutsideLink";
 import { RunFileView } from "./RunFileView";
 import { RunMap } from "./RunMap";
 import { Tabs } from "./Tabs";
@@ -76,6 +77,7 @@ export function RunDetail({ api, project, entry, view, onView, visible, onClose 
         {record.waiting?.reason === "blocked" && <p className="blocked">{blockedLine(record.waiting.detail)}</p>}
         {record.backend === "acp" && record.condition === "running" && <StopButton api={api} project={project} run={record.id} />}
         {record.resumable && record.backend === "acp" && <ResumeButton api={api} project={project} record={record} />}
+        <OpenFolderButton project={project} record={record} />
         {record.pr && (
           <p>
             Pull request{" "}
@@ -179,6 +181,44 @@ function StopButton({ api, project, run }: { api: Api; project: Project; run: st
         </button>
       </p>
       {problem && <Failure>{problem}</Failure>}
+    </>
+  );
+}
+
+/** Open folder, which opens the run's folder, its worktree or else the project's checkout, in the system's file
+ * manager (the shell's `open_outside`), shown only while the shell finds that folder (`run_folder_exists`): asked as
+ * the detail shows the run, and again as the run's condition changes, as a run that ends or is closed may lose its
+ * worktree. Why the last click could not open it shows below it, until it is clicked again. */
+function OpenFolderButton({ project, record }: { project: Project; record: RunRecord }) {
+  const { cwd } = project;
+  const { id: run, condition } = record;
+  // Whether the shell last said the folder is there; false until it answers, and when it cannot be asked.
+  const [there, setThere] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    invoke<boolean>("run_folder_exists", { folder: { project: cwd, run } }).then(
+      (found) => current && setThere(found),
+      () => current && setThere(false),
+    );
+    return () => {
+      current = false;
+    };
+  }, [cwd, run, condition]);
+  if (!there) return null;
+  const open = () => {
+    setProblem(null);
+    const target: Outside = { "run-folder": { project: cwd, run } };
+    invoke("open_outside", { target }).catch((e: unknown) => setProblem(String(e)));
+  };
+  return (
+    <>
+      <p className="open-folder">
+        <button type="button" onClick={open} title="Open the run's folder in the file manager">
+          Open folder
+        </button>
+      </p>
+      {problem && <Failure>Could not open it: {problem}</Failure>}
     </>
   );
 }
