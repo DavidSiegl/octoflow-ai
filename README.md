@@ -288,6 +288,23 @@ OCTOFLOW_COMPLETE=fish octoflow | source                           # ~/.config/f
 The script is generated at each shell start, so it always matches the binary. The AppImage is not supported: each
 Tab would mount it, or without FUSE extract its 340 MB again.
 
+### Notify command
+
+A run tells you that a role needs you, that it ended, or that it hit a conflict through herdr, or for a run over
+ACP the desktop's own notification. To be reached away from both, on a phone say, set `OCTOFLOW_NOTIFY_COMMAND` in
+the orchestrator's environment to a line of sh. Each notification also runs it, on the machine the orchestrator runs
+on, as `sh -c "$OCTOFLOW_NOTIFY_COMMAND" octoflow-notify <title> <body>`: the title is `$1` and the body `$2`, passed
+as arguments and never spliced into the line, so quote them as you would any shell argument. For ntfy:
+
+```bash
+export OCTOFLOW_NOTIFY_COMMAND='curl -s -d "$1: $2" https://ntfy.sh/<topic>'
+```
+
+The command's standard input is empty and its output is discarded. The run does not wait for it, so a slow one
+stalls nothing. A command that fails, or exits non-zero, is logged once per run, and later notifications still run
+it. `drain`'s runs inherit the variable with the rest of its environment, so their notifications run it too. Unset
+or empty, nothing runs.
+
 ## Usage
 
 ```bash
