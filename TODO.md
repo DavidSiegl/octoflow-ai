@@ -55,6 +55,15 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   as `<li class="item prompt">` holding `<div class="prompt from-…">`, and `.conversation .prompt` (`ui/src/styles.css`)
   draws its padding and left border on both, so the prompt is indented twice behind two rules, the inner one the
   sender's colour. What would close it: a class of its own on one of the two (or the rule scoped to the inner div).
+- **A view that follows its end may stop following after a smaller output size was picked while it was hidden.**
+  Review 543 (raised, round 2, todo/194): `useFollowEnd` (`ui/src/hooks.ts`) puts a reader at the end back there when
+  another output size is picked, and takes the new height as the end's, but skips an element not laid out
+  (`!laidOut(el)`), so a view hidden then (display: none: its tab, or its project tab, not chosen) keeps the old
+  size's `last.height`. Shown again, a Conversation whose scrollTop the web view kept and clamped reads as not at its
+  end at the next change and stops following; a FileTail is put back at its end by `useHeldWhileScrolledUp`'s
+  ResizeObserver, but the stale height leaves it short at the next grow, and the one after holds. Depends on the web
+  view keeping scrollTop across display: none. What would close it: `last.height` taken again when the element is
+  laid out again, as `useHeldWhileScrolledUp` does with its ResizeObserver.
 
 - **The desktop bundles carry version 0.1.0 whatever the release.** Found in desktop-auto-update/03:
   `ui/src-tauri/tauri.conf.json` takes its `version` from `ui/package.json`, `0.1.0`, which `ci/stamp-version.sh`
