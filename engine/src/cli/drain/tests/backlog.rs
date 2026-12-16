@@ -45,7 +45,8 @@ impl Backlog for Fake {
         outcome: crate::cli::drain::Outcome,
         _: &Connected,
     ) -> Result<Option<i32>, Stop> {
-        let interrupted = matches!(outcome, crate::cli::drain::Outcome::Interrupted(_));
+        use crate::cli::drain::Outcome;
+        let interrupted = matches!(outcome, Outcome::Interrupted(_) | Outcome::InterruptedNoted);
         self.ended.push((i, interrupted));
         match outcome {
             _ if interrupted => Err(Stop::Interrupted(None)),
