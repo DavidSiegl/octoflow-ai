@@ -21,7 +21,7 @@ use crate::http::quote;
 use crate::json::ValueExt;
 use crate::serve::fake::{reached, sweep_by, sweep_here, FakeConsole, ServeHost};
 use crate::state::{Backend, RunState};
-use crate::test_support::TempDir;
+use crate::test_support::{until_told, TempDir};
 use serde_json::json;
 
 /// The pairs as a query string, each name and value quoted (crate::http::quote), in the order given.
@@ -2915,6 +2915,22 @@ fn detached_project(dir: &str, stopping: &Interrupt) -> ProjectRuns {
     ProjectRuns::new(reached, vec![])
 }
 
+/// What resumes holds once n resumes' programs have started, each writing its pid there as it starts: waited for, as a
+/// program started a moment ago may not have run yet on a loaded machine. Fails when more than n started, or n did not
+/// within 10 seconds.
+fn resumes_started(resumes: &str, n: usize) -> String {
+    let started = Instant::now();
+    loop {
+        let pids = std::fs::read_to_string(resumes).unwrap_or_default();
+        assert!(pids.lines().count() <= n, "{pids}");
+        if pids.lines().count() == n {
+            return pids;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{pids}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A program in dir's bin, as a run's: a shell script that does script, given the run's argv as its arguments.
 fn run_program(dir: &str, script: &str) -> String {
     let path = format!("{dir}/bin/octoflow");
@@ -3051,8 +3067,8 @@ fn a_resume_is_refused_while_one_whose_wait_ended_is_still_starting_and_not_once
     let id = "20261120-000000-abcdef";
     save_app_run(&tmp.path(), id, |_| {});
     // Neither takes the run up nor exits until the test lets it, after the wait: a resume the app is answered 202 for.
-    let (resumes, go) = (format!("{}/resumes", tmp.path()), format!("{}/go", tmp.path()));
-    let script = format!(r#"echo $$ >> "{resumes}"; while [ ! -e "{go}" ]; do sleep 0.01; done"#);
+    let (resumes, go) = (tmp.join("resumes"), tmp.join("go"));
+    let script = format!(r#"echo $$ >> "{resumes}"; {}"#, until_told(&go));
     let program = run_program(&tmp.path(), &script);
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_millis(100) };
 
@@ -3062,8 +3078,7 @@ fn a_resume_is_refused_while_one_whose_wait_ended_is_still_starting_and_not_once
     assert_eq!(first, Ok(Started::Unlisted));
     let Err(RunReadError::Conflict(why)) = &second else { panic!("not a conflict: {second:?}") };
     assert!(why.starts_with(&format!("run {id} is still being resumed")), "{why}");
-    let pids = std::fs::read_to_string(&resumes).unwrap();
-    assert_eq!(pids.lines().count(), 1, "{pids}");
+    let pids = resumes_started(&resumes, 1);
     let first_process = crate::host::Detached::of(pids.trim().parse().unwrap());
     std::fs::write(&go, "").unwrap();
     let started = Instant::now();
@@ -3071,7 +3086,8 @@ fn a_resume_is_refused_while_one_whose_wait_ended_is_still_starting_and_not_once
         assert!(started.elapsed() < Duration::from_secs(10), "the first resume did not exit");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let third = project.resume(&program, id, wait, &stopping);
+    // Told to go already, it exits at once; the wait ends as it does, so a long one costs a passing run nothing.
+    let third = project.resume(&program, id, StartWait { limit: Duration::from_secs(10), ..wait }, &stopping);
     assert!(matches!(third, Ok(Started::Exited(_))), "{third:?}");
     assert_eq!(std::fs::read_to_string(&resumes).unwrap().lines().count(), 2);
 }
@@ -3103,8 +3119,8 @@ fn a_resume_finds_a_run_taken_up_by_a_still_starting_resume_just_after_it_read_t
     ]);
     taken["error"] = Value::Null;
     host.state().files.insert(state.clone(), interrupted);
-    let (resumes, go) = (format!("{}/resumes", tmp.path()), format!("{}/go", tmp.path()));
-    let script = format!(r#"echo $$ >> "{resumes}"; while [ ! -e "{go}" ]; do sleep 0.01; done"#);
+    let (resumes, go) = (tmp.join("resumes"), tmp.join("go"));
+    let script = format!(r#"echo $$ >> "{resumes}"; {}"#, until_told(&go));
     let program = run_program(&tmp.path(), &script);
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_millis(100) };
     let first = project.resume(&program, id, wait, &stopping);
@@ -3118,8 +3134,7 @@ fn a_resume_finds_a_run_taken_up_by_a_still_starting_resume_just_after_it_read_t
     assert_eq!(first, Ok(Started::Unlisted));
     let Err(RunReadError::Conflict(why)) = &second else { panic!("not a conflict: {second:?}") };
     assert!(why.starts_with(&format!("run {id} looks alive")), "{why}");
-    let pids = std::fs::read_to_string(&resumes).unwrap();
-    assert_eq!(pids.lines().count(), 1, "{pids}");
+    resumes_started(&resumes, 1);
 }
 
 #[test]

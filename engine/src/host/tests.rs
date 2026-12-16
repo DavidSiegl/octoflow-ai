@@ -9,7 +9,7 @@ use super::*;
 use crate::constants::{METRICS_FILE, PROOF_COPIES_DIR, SUMMARY_FILE};
 use crate::interrupt::Interrupt;
 use crate::state::RunState;
-use crate::test_support::{ended, oracle, raise_once_written, TempDir, HEARS_SIGINT};
+use crate::test_support::{ended, oracle, raise_once_written, until_told, TempDir, HEARS_SIGINT};
 
 /// A token-shaped string, built so that no scanner takes this file for a leak.
 pub(crate) const FAKE_TOKEN: &str = concat!("ghp_", "Zq7Zq7Zq7Zq7", "Zq7Zq7Zq7Zq7", "Zq7Zq7Zq7Zq7");
@@ -780,8 +780,9 @@ fn a_command_hears_the_ctrl_c_first_and_fails_even_when_it_then_succeeds() {
     let (pid, heard, interrupt) = (d.join("pid"), d.join("heard"), Interrupt::new());
     let host = ProcessHost::local(&interrupt);
     let raising = raise_once_written(&pid, &interrupt);
-    let script = "trap 'echo SIGINT > \"$2\"; exit 0' INT; echo $$ > \"$1\"; while :; do sleep 0.05; done";
-    let e = host.run(&[&HEARS_SIGINT[..], &["sh", "-c", script, "_", &pid, &heard]].concat(), None, 600).unwrap_err();
+    // Never told to go on: only the Ctrl-C ends it.
+    let script = format!("trap 'echo SIGINT > \"$2\"; exit 0' INT; echo $$ > \"$1\"; {}", until_told(&d.join("go")));
+    let e = host.run(&[&HEARS_SIGINT[..], &["sh", "-c", &script, "_", &pid, &heard]].concat(), None, 600).unwrap_err();
     raising.join().unwrap();
     assert!(e.0.ends_with(": interrupted"), "{e}");
     assert_eq!(read(&heard), "SIGINT\n");
@@ -793,8 +794,8 @@ fn a_command_that_ignores_the_ctrl_c_is_killed() {
     let (pid, interrupt) = (d.join("pid"), Interrupt::new());
     let host = ProcessHost::local(&interrupt);
     let raising = raise_once_written(&pid, &interrupt);
-    let script = "trap '' INT; echo $$ > \"$1\"; while :; do sleep 0.05; done";
-    let e = host.run(&["sh", "-c", script, "_", &pid], None, 600).unwrap_err();
+    let script = format!("trap '' INT; echo $$ > \"$1\"; {}", until_told(&d.join("go")));
+    let e = host.run(&["sh", "-c", &script, "_", &pid], None, 600).unwrap_err();
     raising.join().unwrap();
     assert!(e.0.ends_with(": interrupted"), "{e}");
     assert!(ended(&pid), "the command outlived the Ctrl-C");
@@ -807,9 +808,11 @@ fn a_command_that_closed_its_output_is_stopped_too_and_hears_the_ctrl_c_first() 
     let host = ProcessHost::local(&interrupt);
     let raising = raise_once_written(&pid, &interrupt);
     // It takes a while over its SIGINT, as git may: the grace waits for it.
-    let script = "exec >/dev/null 2>&1; trap 'sleep 0.02; echo SIGINT > \"$2\"; exit 0' INT; echo $$ > \"$1\"; \
-                  while :; do sleep 0.05; done";
-    let e = host.run(&[&HEARS_SIGINT[..], &["sh", "-c", script, "_", &pid, &heard]].concat(), None, 600).unwrap_err();
+    let script = format!(
+        "exec >/dev/null 2>&1; trap 'sleep 0.02; echo SIGINT > \"$2\"; exit 0' INT; echo $$ > \"$1\"; {}",
+        until_told(&d.join("go"))
+    );
+    let e = host.run(&[&HEARS_SIGINT[..], &["sh", "-c", &script, "_", &pid, &heard]].concat(), None, 600).unwrap_err();
     raising.join().unwrap();
     assert!(e.0.ends_with(": interrupted"), "{e}");
     assert!(ended(&pid), "the command outlived the Ctrl-C");
