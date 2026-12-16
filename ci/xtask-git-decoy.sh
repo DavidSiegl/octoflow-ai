@@ -55,12 +55,17 @@ if [ "$status" -ne 0 ] && [ "$status" -ne 100 ]; then
 fi
 snapshot "$out/after"
 
-# The paths, from the decoy's top, of each file added, removed or changed, escaped for XML: & first, as the others'
-# escapes hold one.
-changed=$(diff "$out/before" "$out/after" | sed -n 's/^[<>] [0-9a-f]* *\.\///p' | LC_ALL=C sort -u |
-    sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' | paste -sd ' ' -)
-if [ -n "$changed" ]; then
-    message="a test changed the decoy repository GIT_DIR named: $changed"
+# Whether the decoy changed: cmp exits 1 when the snapshots differ, and more on an error, which stops the script.
+differs=0
+cmp -s "$out/before" "$out/after" || differs=$?
+[ "$differs" -le 1 ] || { echo "xtask-git-decoy.sh: could not compare the decoy's snapshots" >&2; exit 1; }
+if [ "$differs" -eq 1 ]; then
+    # The paths, from the decoy's top, of each file added, removed or changed, escaped for XML: & first, as the
+    # others' escapes hold one. Only to name them: sha256sum escapes a name holding a backslash or a newline, which
+    # this leaves out, so the list may come out short or empty.
+    changed=$(diff "$out/before" "$out/after" | sed -n 's/^[<>] [0-9a-f]* *\.\///p' | LC_ALL=C sort -u |
+        sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' | paste -sd ' ' -)
+    message="a test changed the decoy repository GIT_DIR named: ${changed:-files whose names sha256sum escapes}"
     failure="<failure message=\"$message\">Start git, and any script that runs it, through xtask::command.</failure>"
 elif [ "$status" -ne 0 ]; then
     message="xtask's tests failed with GIT_DIR naming a decoy repository"
