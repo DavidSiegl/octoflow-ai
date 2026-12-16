@@ -366,7 +366,10 @@ export function MessageBox({
       return;
     }
     const { selectionStart: start, selectionEnd: end } = event.currentTarget;
-    if (attachments.takePaste({ text: event.clipboardData.getData("text/plain"), start, end })) {
+    // With its line ends as a textarea's value holds them (LF only, whatever the clipboard had: the HTML standard's
+    // "API value"), so that its size is what the box would hold, and Undo's offsets match the box's text.
+    const text = event.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
+    if (attachments.takePaste({ text, start, end })) {
       event.preventDefault();
     }
   };

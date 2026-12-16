@@ -984,6 +984,36 @@ describe("attachments in the conversation's message box", () => {
     expect([box.selectionStart, box.selectionEnd]).toEqual([4 + log.length, 4 + log.length]);
   });
 
+  it("takes a long paste's line ends as the box would hold them, LF only, so Undo leaves the caret after the text", async () => {
+    const { api, attached } = attachingApi(uploaded);
+    show(api);
+    const box = (await screen.findByLabelText("Message to the spec agent")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "see  here" } });
+    const lines = "a line of the log\r\n".repeat(500);
+    paste(box, lines, 4);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    const log = lines.replaceAll("\r\n", "\n");
+    expect(await (attached.mock.calls[0]?.[3] as File).text()).toBe(log);
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo pasted-1.txt" }));
+
+    expect(box).toHaveValue(`see ${log} here`);
+    expect([box.selectionStart, box.selectionEnd]).toEqual([4 + log.length, 4 + log.length]);
+  });
+
+  it("refuses a long paste over 10 MiB as a file is, with why, and leaves it out of the box", async () => {
+    const { api, attached } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    expect(paste(box, "x".repeat(10 * 1024 * 1024 + 1), 0)).toBe(false);
+
+    expect(screen.getByRole("alert")).toHaveTextContent("pasted-1.txt is 10.0 MiB, over the 10.0 MiB a file may be.");
+    expect(attached).not.toHaveBeenCalled();
+    expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
+    expect(box).toHaveValue("");
+  });
+
   it("offers Undo on a long paste only until the next edit", async () => {
     const { api } = attachingApi(uploaded);
     show(api);
