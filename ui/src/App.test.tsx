@@ -1285,6 +1285,49 @@ describe("the runs and the chosen run side by side", () => {
     expect(runButton(RUN)).toHaveFocus();
   });
 
+  // The shown run's button is not drawn while the filter hides the run, so the pane's effect has none to focus; the
+  // next two tests hold where the focus goes instead (review 554 finding 1).
+  it("gives the focus to the list's first enabled button when the run started beside it is one the filter hides", async () => {
+    stubServer({}, {}, {}, { runStatus: 202, runBody: { run: RUN, listed: false } });
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    const source = FakeEventSource.last;
+    act(() => source.replay("the stream opened"));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter runs" }), { target: { value: "beef00" } });
+
+    const column = document.querySelector(".run-column") as HTMLElement;
+    fireEvent.click(within(column).getByRole("button", { name: "New run…" }));
+    const form = await screen.findByRole("dialog", { name: "New run" });
+    await waitFor(() => expect(within(form).queryByText("Reading the workflows…")).not.toBeInTheDocument());
+    fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "Add a rate limiter" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    const pane = document.querySelector(".run-pane") as HTMLElement;
+    expect(await within(pane).findByText(new RegExp(`^Run ${RUN} has started but is not listed yet`))).toBeInTheDocument();
+
+    act(() => within(pane).getByRole("button", { name: "Stop waiting" }).focus());
+    act(() => emitInterviewNotWaiting(source));
+    expect(shownKey()).toBe("c0ffee");
+    expect(listed(RUN)).toBeNull();
+    expect(within(column).getByRole("button", { name: "New run…" })).toHaveFocus();
+  });
+
+  it("opens a run the filter hides from the needs-you dialog with the focus on its asking agent's tab", async () => {
+    stubServer({}, {}, {}, {}, {}, {}, {}, {}, {}, {});
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    const source = FakeEventSource.last;
+    act(() => source.replay("the stream opened"));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter runs" }), { target: { value: "beef00" } });
+    const asks = [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }];
+    const record = { ...recordThrough(RUN, "the spec was written and the build started"), backend: "acp", asks };
+    act(() => source.emit("record", { run: RUN, record }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Run c0ffee needs you" })).getByRole("button", { name: "Open run" }));
+    expect(shownKey()).toBe("c0ffee");
+    expect(listed(RUN)).toBeNull();
+    const detail = screen.getByRole("region", { name: "run c0ffee" });
+    expect(within(detail).getByRole("tab", { name: "build", selected: true })).toHaveFocus();
+  });
+
   it("keeps the chosen run through a problem on a reopened stream, showing it again once the stream lists it", async () => {
     const { source } = await openApp();
     act(() => source.replay("a run started its interview"));
