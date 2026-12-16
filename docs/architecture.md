@@ -49,9 +49,9 @@ request body and `summary.md` come out as recorded, `metrics.json` as the record
 scenarios recorded is made of the engine's templates (`prompt_parity.rs`). `host/tests.rs` and `host/scan/tests.rs`
 run `Host` on real git in temporary repositories, with gh, gitleaks and ssh played by scripts on the `Host`'s `PATH`,
 which `ProcessHost` takes from the environment it is given rather than the process's; `Host::scan_text`'s test runs the
-real gitleaks the machine has on its `PATH`. `harness/tests.rs` holds the
-launch arguments of every harness but opencode, which takes its model and directory as config, for every permission
-mode, model, session and directory, and the token counts of sample session logs, to `oracle/harness.json`;
+real gitleaks the machine has on its `PATH`. `harness/tests.rs` holds the launch arguments of every harness but
+opencode, which takes its model and directory as config, for every permission mode, model, session and directory,
+and the token counts of sample session logs, to `oracle/harness.json`;
 `herdr/tests.rs` replays every herdr command the e2e scenarios recorded through `ProcessHerdr`, and checks each
 recorded agent start against the launch arguments of the run's state as last saved before it. `workflow/tests.rs`
 and its submodules run `Workflow` on `FakeHost`, `FakeHerdr`, `FakeClock` and `FakePyPI`; `workflow/fixture.rs`'s

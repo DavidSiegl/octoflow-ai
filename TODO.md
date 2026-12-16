@@ -84,6 +84,15 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   read the reply's GraphQL `replyTo` and REST `in_reply_to_id`, or see the thread gone); then, if `replyTo` survives,
   delete this entry, and if it does not, heed bot comments by a signal the deletion keeps (REST `in_reply_to_id`, if
   that survives) or by none.
+- **The pull request's title and body reach GitHub without a secret scan.** Review 534 (F1): "`publish` builds the
+  body with `pr_body(s, &spec, &report, &reviews, &quality)`, the Builder's last report and every reviewer's review
+  included, and posts it with `create_pr` under the human's gh account; `cli/refresh.rs` re-posts a body with
+  `edit_pr_body`. Neither passes `Host::scan_text` or gitleaks: `rewrite_on_leak` scans the commits only. A Builder
+  that quotes a token from a log in its report, the exact case review 514 S2 names for replies, has it published as
+  the PR description." A review round's replies are scanned since todo/182. What would close it: the title and body
+  scanned with `Host::scan_text` and the base's rules before `create_pr` (`engine/src/workflow.rs`, `publish`) and
+  `edit_pr_body` (`engine/src/cli/refresh.rs`), a finding leaving the pull request unopened or unedited and the run
+  stopped for the human, as a held reply stops a review round.
 - **One Ctrl-C of a drain prints the interrupted note twice.** Review 515 (F9): "On one Ctrl-C the interrupted note
   prints twice: once from the child, through its own `exit_code`, and once from drain for
   `Stop::Interrupted(Some(..))`." The child run shares drain's terminal (`ProcessChildren`, `engine/src/cli/child_runs.rs`) and

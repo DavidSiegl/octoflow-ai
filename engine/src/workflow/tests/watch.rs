@@ -1234,6 +1234,44 @@ fn a_reply_holding_a_secret_is_not_posted_and_the_run_fails_until_the_report_dro
     assert_eq!(fix["ended"], serde_json::json!({"pushed": FIXED}));
 }
 
+/// A review round of one thread, T1, that pushed FIXED and has its report, its reply still to post.
+fn replies_to_post() -> Fixture {
+    let mut f = mid_fix(FixCause::Review(vec!["T1".into()]), vec![Ok(open_at(FIXED, CheckOutcome::Passed))], true);
+    f.state.answer_reviews = true;
+    f.state.watch_fixes[0].pushed = Some(FIXED.into());
+    f.put(&format!("{}/watch-fix-1.md", f.state.dir()), FIXED_T1);
+    f
+}
+
+#[test]
+fn a_reply_gitleaks_cannot_scan_is_not_posted_and_the_run_fails() {
+    let f = replies_to_post();
+    f.host.state().text_scan_error = Some("gitleaks could not scan the text: it exited with status 2: FTL".into());
+    let message = failure(f.workflow(f.as_saved()).run());
+    assert_eq!(
+        message,
+        format!(
+            "the reply to review thread 1 of fix round 1 was not posted to {URL}: gitleaks could not scan the text: it \
+             exited with status 2: FTL"
+        )
+    );
+    assert_eq!(f.host.state().text_scans.len(), 1);
+    assert!(f.host.state().replies.is_empty());
+    let saved = f.saved();
+    assert_eq!((text(&saved, "phase"), text(&saved, "error")), (Some(WATCH.into()), Some(message)));
+    assert_eq!(saved["watch_fixes"][0]["ended"], Value::Null);
+}
+
+#[test]
+fn a_reply_of_a_run_with_no_base_is_not_posted_and_the_run_fails() {
+    let mut f = replies_to_post();
+    f.state.base = None;
+    let message = failure(f.workflow(f.as_saved()).run());
+    assert_eq!(message, "a fix round's replies before the run has a base");
+    assert!(f.host.state().text_scans.is_empty() && f.host.state().replies.is_empty());
+    assert_eq!(f.saved()["watch_fixes"][0]["ended"], Value::Null);
+}
+
 #[test]
 fn a_run_that_does_not_answer_reviews_reads_no_thread() {
     use CheckOutcome::Passed;

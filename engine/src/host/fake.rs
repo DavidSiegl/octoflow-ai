@@ -297,6 +297,8 @@ pub(crate) struct FakeState {
     pub secret_texts: Vec<String>,
     /// Each scan_text call, in order.
     pub text_scans: Vec<TextScan>,
+    /// The error every scan_text call fails with, after recording its call, as when gitleaks cannot run; None scans.
+    pub text_scan_error: Option<String>,
     /// gitleaks_problem, and so check_gitleaks, finds gitleaks missing, as on a machine without it.
     pub gitleaks_missing: bool,
     /// The text of each file in a commit, by (commit, path); file_at reads it, and records each read in file_reads.
@@ -427,6 +429,7 @@ impl FakeHost {
                 scans: vec![],
                 secret_texts: vec![],
                 text_scans: vec![],
+                text_scan_error: None,
                 gitleaks_missing: false,
                 committed: HashMap::new(),
                 file_reads: vec![],
@@ -1200,6 +1203,9 @@ impl Host for FakeHost {
     fn scan_text(&self, _cwd: &str, text: &str, base: &str, report_path: &str) -> Result<Vec<Leak>, OrchestratorError> {
         let mut s = self.state();
         s.text_scans.push(TextScan { text: text.into(), base: base.into(), report_path: report_path.into() });
+        if let Some(error) = &s.text_scan_error {
+            return Err(OrchestratorError(error.clone()));
+        }
         let lines = text.lines().zip(1..).filter(|(line, _)| s.secret_texts.iter().any(|secret| line.contains(secret)));
         let leaks: Vec<Leak> = lines
             .map(|(_, line)| Leak {
