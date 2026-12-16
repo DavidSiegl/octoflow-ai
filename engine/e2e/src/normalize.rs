@@ -1,7 +1,7 @@
 //! What differs between two runs of one scenario, and so between a recording and its replay: `Normalizer`.
 //!
-//! Times, run ids, pids and git object names, the world's directory and the host's name. Everything else in a record
-//! is compared as it is.
+//! Times, run ids, pids, process start times and git object names, the world's directory and the host's name.
+//! Everything else in a record is compared as it is.
 //!
 //! Patterns are matched by hand, in the terms of regular expressions: `\b` is a change between a word character (a
 //! letter or a digit in Unicode's sense, or `_`) and any other, `\d` an ASCII digit (the records hold no other), and
@@ -18,6 +18,9 @@ const MEASURED_KEYS: [(&str, &str); 4] =
     [("heartbeat_age", "<seconds>"), ("mtime", "<seconds>"), ("seconds", "<seconds>"), ("size", "<bytes>")];
 /// The JSON keys whose strings word a time measured by a clock, such as run_health's "beat 3s ago".
 const TIMED_TEXT_KEYS: [&str; 1] = ["health_reason"];
+/// The JSON keys whose whole string differs between runs and means nothing but itself, each with the placeholder it
+/// becomes: an owner's pid_started, when its process started, which is another for every process.
+const OPAQUE_KEYS: [(&str, &str); 1] = [("pid_started", "<pid-start>")];
 
 /// Replaces what differs between runs of a scenario with placeholders that are the same in every run.
 ///
@@ -175,15 +178,19 @@ impl Normalizer {
         self.pids.iter().find(|(p, _)| *p == pid).map(|(_, placeholder)| placeholder.as_str())
     }
 
-    /// node with text() applied to every string and key in it, and the ints under MEASURED_KEYS and the pids under
-    /// "pid" replaced; with timed, every string is taken as timed. key is the key node is under, if any.
+    /// node with text() applied to every string and key in it, and the ints under MEASURED_KEYS, the strings under
+    /// OPAQUE_KEYS and the pids under "pid" replaced; with timed, every string is taken as timed. key is the key node
+    /// is under, if any.
     pub fn json(&self, node: &Value, timed: bool, key: Option<&str>) -> Value {
         match node {
             Value::Object(map) => {
                 Value::Object(map.iter().map(|(k, v)| (self.text(k, false), self.json(v, timed, Some(k)))).collect())
             }
             Value::Array(items) => Value::Array(items.iter().map(|v| self.json(v, timed, key)).collect()),
-            Value::String(s) => Value::String(self.text(s, timed || key.is_some_and(|k| TIMED_TEXT_KEYS.contains(&k)))),
+            Value::String(s) => match OPAQUE_KEYS.iter().find(|(k, _)| Some(*k) == key) {
+                Some((_, placeholder)) => Value::from(*placeholder),
+                None => Value::String(self.text(s, timed || key.is_some_and(|k| TIMED_TEXT_KEYS.contains(&k)))),
+            },
             Value::Number(n) if n.is_i64() => match (measured(key), key) {
                 (Some(placeholder), _) => Value::from(placeholder),
                 (None, Some("pid")) => {
@@ -501,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn json_replaces_measured_ints_pids_and_keys() {
+    fn json_replaces_measured_ints_pids_process_starts_and_keys() {
         let mut n = Normalizer::new();
         n.literal("/w", "<world>");
         n.pid(10, 1);
@@ -510,13 +517,14 @@ mod tests {
             ("seconds", Value::from(3)),
             ("size", Value::from(7)),
             ("pid", Value::from(10)),
+            ("pid_started", Value::from("8812345")),
             ("health_reason", Value::from("beat 3s ago")),
             ("n", Value::from(3)),
         ]));
         let got = n.json(&node, false, None).to_string();
         assert_eq!(
             got,
-            r#"{"<world>/x":"<world>/y","seconds":"<seconds>","size":"<bytes>","pid":"<pid:1>","health_reason":"beat <duration> ago","n":3}"#
+            r#"{"<world>/x":"<world>/y","seconds":"<seconds>","size":"<bytes>","pid":"<pid:1>","pid_started":"<pid-start>","health_reason":"beat <duration> ago","n":3}"#
         );
     }
 
