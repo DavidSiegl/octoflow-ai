@@ -519,6 +519,23 @@ fn a_stale_run_waits_to_be_resumed_unless_closed() {
 }
 
 #[test]
+fn a_run_closed_a_moment_ago_waits_on_nobody() {
+    // close's write leaves the beat fresh, so the run's health still reads Running.
+    let closed = ("closed", Value::from("workspace closed"));
+    let blocked = with(mine(), &[("blocked", block()), closed.clone()]);
+    let interview =
+        with(run("spec"), &[("owner", me()), ("turns", Value::Array(vec![open_turn("spec", "spec")])), closed]);
+    for state in [blocked, interview] {
+        let record = record(&state, 0, true, &[]);
+        assert_eq!(
+            (key(&record, "health"), key(&record, "condition")),
+            (Value::from("running"), Value::from("closed"))
+        );
+        assert_eq!(key(&record, "waiting"), Value::Null, "{state}");
+    }
+}
+
+#[test]
 fn a_blocked_stale_run_waits_to_be_resumed() {
     let state = with(mine(), &[("blocked", json(r#"{"file": "build-1.md", "question": "q", "k": 1}"#))]);
     assert_eq!(

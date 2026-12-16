@@ -249,15 +249,16 @@ impl ProjectRuns {
         record
     }
 
-    /// What the agents of record's run ask of the human now, as their journals say (crate::acp::asks), for a running
-    /// "acp" run; [] for any other, whose journals, if it has them, no agent waits on. A role whose journal is missing,
-    /// cannot be read or is from another version of octoflow gets no entry, as does one that asks nothing: a run's
-    /// record is still listed when one of its journals cannot be told, which the agent's conversation reports itself.
-    /// The journals are read again only once one of them changed since the last call for the run (asks_read), as an
-    /// event stream asks once a second for each run, and a journal grows with every update its agent sends.
+    /// What the agents of record's run ask of the human now, as their journals say (crate::acp::asks), for an "acp" run
+    /// whose driven health (RunRecord::driven_health) is Running; [] for any other, a closed one's above all, whose
+    /// journals, if it has them, no agent waits on. A role whose journal is missing, cannot be read or is from another
+    /// version of octoflow gets no entry, as does one that asks nothing: a run's record is still listed when one of its
+    /// journals cannot be told, which the agent's conversation reports itself. The journals are read again only once
+    /// one of them changed since the last call for the run (asks_read), as an event stream asks once a second for each
+    /// run, and a journal grows with every update its agent sends.
     fn asks(&self, record: &RunRecord) -> Vec<RoleAsks> {
         let read = || self.asks_read.lock().unwrap_or_else(PoisonError::into_inner);
-        if record.backend != Backend::Acp || !matches!(record.health, Some(Health::Running(_))) {
+        if record.backend != Backend::Acp || !matches!(record.driven_health(), Some(Health::Running(_))) {
             read().remove(&record.id);
             return vec![];
         }
@@ -674,9 +675,9 @@ impl<'p> RunWatch<'p> {
     /// - listed, {}: after the events of the first poll that read the project, which told of every run it lists, so
     ///   that a client that held runs from an earlier stream can drop those it was not told of. Last, once.
     ///
-    /// The first poll sends every run's record and files. A running run's files are listed on every poll. A finished
-    /// or failed run's are listed until its state.json is FINISHED_RUN_WRITES old (the record's heartbeat_age) and two
-    /// polls in a row with the same record list the same files; then again only when its record changes or its
+    /// The first poll sends every run's record and files. A running run's files are listed on every poll. A finished,
+    /// failed or closed run's are listed until its state.json is FINISHED_RUN_WRITES old (the record's heartbeat_age)
+    /// and two polls in a row with the same record list the same files; then again only when its record changes or its
     /// orchestrator saves its state.json again (heartbeat_at), as nothing else drives it. The wait is for the files the
     /// engine writes after the save that finishes the run, which FINISHED_RUN_WRITES names; one written later still is
     /// told of only at the next such save, so the engine saves again after writing a run's files late: a failed run's
@@ -708,7 +709,7 @@ impl<'p> RunWatch<'p> {
             let key = record.settled();
             let old = self.sent.get(&run_id);
             let same_record = old.is_some_and(|old| old.key == key);
-            let finished = record.health.is_none();
+            let finished = record.driven_health().is_none();
             let written = record.heartbeat_age >= FINISHED_RUN_WRITES.as_secs();
             let (files, files_settled) = match old {
                 Some(old) if same_record && old.saved_at == saved_at && finished && old.files_settled => {

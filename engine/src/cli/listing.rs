@@ -57,8 +57,9 @@ pub struct RunRecord {
     /// Where its agents run: an "acp" run's agents are read from their journals and answered through its socket
     /// (crate::acp), not through herdr.
     pub backend: Backend,
-    /// RunState::health's: None for a run nothing drives. Serialized as two keys, health (Health::name) and
-    /// health_reason (Health::why).
+    /// RunState::health's, from the beat and the owner alone: a closed run's reads Running a moment after close's
+    /// write, so whether something drives the run is driven_health's to say. Serialized as two keys, health
+    /// (Health::name) and health_reason (Health::why).
     #[serde(flatten, serialize_with = "health_keys")]
     pub health: Option<Health>,
     /// Where the run stands: the name of its case (crate::runs::Condition::name), which the app groups and colours it
@@ -209,6 +210,13 @@ impl RunRecord {
         serde_json::to_value(self).expect("a run record serializes")
     }
 
+    /// The run's health while something may still drive it: health, but None for a closed run, whose beat close's
+    /// write leaves fresh though nothing drives it (Condition's precedence). Running exactly where the run's
+    /// Condition::running_why is Some.
+    pub fn driven_health(&self) -> Option<&Health> {
+        self.health.as_ref().filter(|_| self.closed.as_deref().is_none_or(str::is_empty))
+    }
+
     /// The record as it is compared to tell whether the run changed: equal for two reads of a run that differ only
     /// in what grows on every read while nothing happens, heartbeat_age and the health's reason.
     pub fn settled(&self) -> Settled {
@@ -243,9 +251,9 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
     let pipeline = s.pipeline().ok();
     let step = pipeline.as_ref().and_then(|p| p.step(&s.phase));
     let role = step.map(|st| st.role.clone());
-    let health = run.health(machine);
     let condition = run.condition(machine);
-    let running = matches!(health, Some(Health::Running(_)));
+    // Not the health's: a run closed a moment ago beats fresh from close's write, but waits on nobody.
+    let running = condition.running_why().is_some();
     // resume takes up only a readable, unclosed stale run, and the CLI no app-managed one (RunState::app_managed).
     let resumable_stale = matches!(condition, Condition::Stale { .. });
     let resume_command = (resumable_stale && !s.app_managed()).then(|| resume_command(&s.run_id, target));
@@ -275,7 +283,7 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
         pane,
         agents: agent_refs(&s.agents),
         backend: s.backend,
-        health,
+        health: run.health(machine),
         condition: condition.name(),
         heartbeat_age: run.age(),
         waiting,
