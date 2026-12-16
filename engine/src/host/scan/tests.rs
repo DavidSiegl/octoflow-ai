@@ -595,11 +595,11 @@ fn a_text_scan_by_real_gitleaks_finds_a_planted_key_by_the_bases_rules_and_ignor
         commit: String::new(),
         fingerprint: ":aws-access-token:2".into(),
     };
-    assert_eq!(leaks, [found.clone()]);
+    assert_eq!(leaks, std::slice::from_ref(&found));
     assert!(!report.contains(PLANTED_KEY), "the report is redacted: {report}");
     // A comment telling gitleaks to allow the line hides nothing.
     let allowed = format!("Set it.\nkey = {PLANTED_KEY} # {GITLEAKS_ALLOW}\n");
-    assert_eq!(real_text_scan(&repo, &base, &allowed).0, [found.clone()]);
+    assert_eq!(real_text_scan(&repo, &base, &allowed).0, std::slice::from_ref(&found));
 
     // Base's .gitleaksignore and .gitleaks.toml are the ones read, not the working tree's, which hold them too.
     let config = "[extend]\nuseDefault = true\n\n[[rules]]\nid = \"octo-secret\"\nregex = '''octo-secret-[0-9]{6}'''\n";

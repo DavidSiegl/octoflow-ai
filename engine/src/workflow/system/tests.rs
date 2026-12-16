@@ -132,16 +132,14 @@ fn notify_command_is_not_waited_for_and_leaves_no_zombie() {
     let pid = when_written(&pid, |t| !t.is_empty());
     let pid: i32 = pid.trim().parse().expect("the command wrote its pid");
     // Gone, not a zombie: the thread that waited for it reaped it. A zombie keeps its /proc entry, so the wait is
-    // for the entry, not for Detached::exited, which a zombie already satisfies.
-    #[cfg(target_os = "linux")]
-    {
-        let entry = format!("/proc/{pid}");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while std::path::Path::new(&entry).exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!std::path::Path::new(&entry).exists(), "{pid} is left");
+    // for the entry, not for Detached::exited, which a zombie already satisfies. Without /proc (macOS) the entry is
+    // never there, so the check holds without telling anything.
+    let entry = format!("/proc/{pid}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::path::Path::new(&entry).exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
     }
+    assert!(!std::path::Path::new(&entry).exists(), "{pid} is left");
 }
 
 #[test]

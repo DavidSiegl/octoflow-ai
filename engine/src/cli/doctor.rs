@@ -523,26 +523,7 @@ fn takes_its_flags(host: &dyn Host, h: &Harness) -> Result<(), Unmet> {
         let help = match helps.iter().position(|(read, _)| *read == argv) {
             Some(i) => &helps[i].1,
             None => {
-                let proc = run_found(host, &argv, DEFAULT_TIMEOUT)?;
-                if proc.status != 0 {
-                    let said = [proc.stderr.as_str(), proc.stdout.as_str()]
-                        .iter()
-                        .find_map(|out| out.lines().map(str::trim).find(|l| !l.is_empty()))
-                        .map(|l| format!(": {l}"))
-                        .unwrap_or_default();
-                    let detail =
-                        format!("{kind}'s help cannot be read: `{}` exits {}{said}", argv.join(" "), proc.status);
-                    return Err(Unmet::with_fix(detail, &fix));
-                }
-                let help = without_colour(&format!("{}\n{}", proc.stdout, proc.stderr));
-                if let Some(word) = subcommand {
-                    if !help_is_of(&help, &[kind, word]) {
-                        let detail =
-                            format!("`{}` prints no help of {kind} {word}, which a run resumes with", argv.join(" "));
-                        return Err(Unmet::with_fix(detail, &fix));
-                    }
-                }
-                helps.push((argv.clone(), help));
+                helps.push((argv.clone(), read_help(host, &argv, subcommand, &fix)?));
                 &helps[helps.len() - 1].1
             }
         };
@@ -552,6 +533,32 @@ fn takes_its_flags(host: &dyn Host, h: &Harness) -> Result<(), Unmet> {
         }
     }
     Ok(())
+}
+
+/// The help argv prints, `<kind> --help` or `<kind> <subcommand> --help` as takes_its_flags builds it: stdout and
+/// stderr together, its colour codes left out. Unmet with fix: argv exits non-zero, naming it, its status and the first
+/// line it printed; or, with subcommand given, what it prints is not that subcommand's help, as help_is_of reads it;
+/// or, without fix, the error of a help that times out or cannot be started.
+fn read_help(host: &dyn Host, argv: &[&str], subcommand: Option<&str>, fix: &str) -> Result<String, Unmet> {
+    let kind = argv[0];
+    let proc = run_found(host, argv, DEFAULT_TIMEOUT)?;
+    if proc.status != 0 {
+        let said = [proc.stderr.as_str(), proc.stdout.as_str()]
+            .iter()
+            .find_map(|out| out.lines().map(str::trim).find(|l| !l.is_empty()))
+            .map(|l| format!(": {l}"))
+            .unwrap_or_default();
+        let detail = format!("{kind}'s help cannot be read: `{}` exits {}{said}", argv.join(" "), proc.status);
+        return Err(Unmet::with_fix(detail, fix));
+    }
+    let help = without_colour(&format!("{}\n{}", proc.stdout, proc.stderr));
+    if let Some(word) = subcommand {
+        if !help_is_of(&help, &[kind, word]) {
+            let detail = format!("`{}` prints no help of {kind} {word}, which a run resumes with", argv.join(" "));
+            return Err(Unmet::with_fix(detail, fix));
+        }
+    }
+    Ok(help)
 }
 
 /// The deepest a help's option line is indented, in columns: clap's long-only options sit at 6, every help recorded
