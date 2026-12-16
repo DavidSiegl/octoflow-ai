@@ -16,11 +16,27 @@ const THEMES: { theme: Theme; label: string }[] = [
   { theme: "dark", label: "Always dark" },
 ];
 
+/** The project whose setup Settings offers to check: name, the project's tab's label, says which; open is called on
+ * a click of "Check setup…", and is to close Settings and open the setup dialog for it. */
+export interface ProjectSetup {
+  name: string;
+  open: () => void;
+}
+
 /** The app's settings, this computer's for every project: what closing the window does with the open project's runs
- * still running (CloseGuard), which "Don't ask again" in its dialog sets, and the theme (theme.ts). A choice is saved
- * as soon as it is picked; onClose is called on Close or Escape, which do nothing while a pick is being saved, so that
- * its outcome is shown. */
-export function SettingsDialog({ api, onClose }: { api: Api; onClose: () => void }) {
+ * still running (CloseGuard), which "Don't ask again" in its dialog sets, and the theme (theme.ts); and, under Project
+ * setup, a way to check projectSetup's project's setup, or with it null a word that no project is open. A choice is
+ * saved as soon as it is picked; onClose is called on Close or Escape, and projectSetup.open on Check setup…, none of
+ * which does anything while a pick is being saved, so that its outcome is shown. */
+export function SettingsDialog({
+  api,
+  projectSetup,
+  onClose,
+}: {
+  api: Api;
+  projectSetup: ProjectSetup | null;
+  onClose: () => void;
+}) {
   // The saved choice; null while it is read, or when it could not be.
   const [choice, setChoice] = useState<CloseChoice | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -67,6 +83,19 @@ export function SettingsDialog({ api, onClose }: { api: Api; onClose: () => void
       {saving && <p className="loading">Saving…</p>}
       {problem && <Failure>{problem}</Failure>}
       <ThemeChoice />
+      <fieldset>
+        <legend>Project setup</legend>
+        {projectSetup ? (
+          <>
+            <p>What the app's runs need for {projectSetup.name}, and how to fix each.</p>
+            <button type="button" onClick={projectSetup.open} disabled={saving}>
+              Check setup…
+            </button>
+          </>
+        ) : (
+          <p>No project is open: open one to check its setup.</p>
+        )}
+      </fieldset>
       <footer>
         <button type="button" onClick={onClose} disabled={saving} autoFocus>
           Close

@@ -111,7 +111,8 @@ function Connected({
   const [settingsOpen, setSettingsOpen] = useState(false);
   // On start, with a project, the setup dialog opens by itself for the tab active then, unless the server says it
   // need not (setupChecked) or that tab is closed before it answers: a project opened later, even the same one again,
-  // was not there at start. When the server cannot tell, the dialog stays closed: "Check setup…" still opens it.
+  // was not there at start. When the server cannot tell, the dialog stays closed: Settings' Check setup… still opens
+  // it.
   // startTab is the tab the answer may open it for; null with no project at start, or once that tab closed.
   const startTab = useRef(active?.key ?? null);
   useEffect(() => {
@@ -150,7 +151,8 @@ function Connected({
             <img src="/logo.svg" alt="An octopus holding a terminal, a robot and a chat bubble" />
             <span className="app-name">Octoflow AI</span>
           </button>
-          {/* Not in a project's tab: workflows and settings are this computer's, not a project's. */}
+          {/* Not in a project's tab: workflows and settings are this computer's, not a project's; Settings only offers
+              to check the active project's setup. */}
           <div className="app-actions">
             <button type="button" className="workflows-button" onClick={() => setWorkflowsOpen(true)}>
               Workflows…
@@ -228,7 +230,6 @@ function Connected({
                       onAsks={(asks) => changeTab(key, (state) => (sameAsks(state.asks, asks) ? state : { ...state, asks }))}
                       view={stateOf(key).view}
                       onView={(view) => setView(key, view)}
-                      onCheckSetup={() => setSetupTab(key)}
                       visible={key === active.key}
                     />
                   )
@@ -254,7 +255,23 @@ function Connected({
         )}
         {workflowsOpen && <WorkflowsDialog api={api} onClose={() => setWorkflowsOpen(false)} />}
         {aboutOpen && <About version={connection.version} onClose={() => setAboutOpen(false)} />}
-        {settingsOpen && <SettingsDialog api={api} onClose={() => setSettingsOpen(false)} />}
+        {settingsOpen && (
+          <SettingsDialog
+            api={api}
+            projectSetup={
+              active
+                ? {
+                    name: tabLabel(active, tabs),
+                    open: () => {
+                      setSettingsOpen(false);
+                      setSetupTab(active.key);
+                    },
+                  }
+                : null
+            }
+            onClose={() => setSettingsOpen(false)}
+          />
+        )}
         <NeedsYouDialog
           api={api}
           asks={asks}
@@ -304,10 +321,9 @@ function ProjectTabLabel({ name, needing }: { name: string; needing: number }) {
  * delete closed ones, and the run picked from it, or started, in detail. In a window 1000 px wide or more the two sit
  * side by side, the detail pane empty until a run is chosen; in a narrower one the detail takes the list's place until
  * ‹ Runs. A selected run the stream has not listed shows as no run until it does, with a word on it when it is the run
- * just started. While the server reports a problem with the project, New run… and Clean up runs… are disabled; Check
- * setup… calls onCheckSetup. onNeedsYou is called with how many open runs need the user, the list's Needs you group
- * (runGroups), and onAsks with what they ask of the user (runAsks), whenever that changes, and once as the component
- * mounts. view is the run shown in detail and what its detail shows; onView is called with what the user chooses
+ * just started. While the server reports a problem with the project, New run… and Clean up runs… are disabled.
+ * onNeedsYou is called with how many open runs need the user, the list's Needs you group (runGroups), and onAsks with
+ * what they ask of the user (runAsks), whenever that changes, and once as the component mounts. view is the run shown in detail and what its detail shows; onView is called with what the user chooses
  * instead. visible is false while the project's tab is hidden, when the run detail reads nothing (RunDetail). project
  * may be given anew for the same folder, but a mount shows one folder for its life (useRunStream): Tabs keys each panel
  * by its tab's key. */
@@ -318,7 +334,6 @@ function ProjectRuns({
   onAsks,
   view,
   onView,
-  onCheckSetup,
   visible,
 }: {
   api: Api;
@@ -327,7 +342,6 @@ function ProjectRuns({
   onAsks: (asks: Ask[]) => void;
   view: RunView;
   onView: (view: RunView) => void;
-  onCheckSetup: () => void;
   visible: boolean;
 }) {
   const selected = view.run;
@@ -410,17 +424,14 @@ function ProjectRuns({
   const list = (
     <>
       <div className="runs-actions">
-        {/* The column's first enabled button, one of these as Check setup… is never disabled, takes the focus as the
-         * list shows (columnRef) and as one of the list's own controls loses it (the effect on disabled and
-         * startedUnlisted); closeDetail may move it on. */}
+        {/* The column's first enabled button, one of these or, with both disabled, the overview's Open, which never
+         * is, takes the focus as the list shows (columnRef) and as one of the list's own controls loses it (the effect
+         * on disabled and startedUnlisted); closeDetail may move it on. */}
         <button type="button" className="primary" disabled={disabled} onClick={() => setFormOpen(true)}>
           New run…
         </button>
         <button type="button" disabled={disabled} onClick={() => setCleaningUp(true)}>
           Clean up runs…
-        </button>
-        <button type="button" onClick={onCheckSetup}>
-          Check setup…
         </button>
         {!split && waiting}
       </div>

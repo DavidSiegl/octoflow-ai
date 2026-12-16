@@ -1407,6 +1407,15 @@ button.link:hover:not(:disabled) {
   color: var(--text-muted);
 }
 
+/* Project setup's text and Check setup…: the button its own width, not the group's. */
+.settings fieldset > p {
+  margin: 0;
+}
+
+.settings fieldset > button {
+  align-self: flex-start;
+}
+
 /* 1000 px and wider (App.tsx, ProjectRuns): the runs list in a column, the chosen run beside it. minmax(0, …) lets the
  * detail's file and agent panes shrink to the pane rather than widen it. */
 .split {

@@ -212,13 +212,13 @@ refuses to open it the first time if a browser downloaded it.
   `--machine`). "+" opens a folder, or switches to its tab if already open; × closes a tab and leaves its runs
   running. Background tabs stay live and show how many of their runs need you. The app reopens the tabs that were
   open when it last closed, skipping folders it can no longer read.
-- **Setup.** "Check setup…", next to New run…, shows what the app's runs need for the project and how to fix each
-  problem: each harness's command on `PATH` and answering the protocol, a codex login (in its `auth.json` or the OS
-  keyring, or an API key in `CODEX_API_KEY` or `OPENAI_API_KEY`), git, gh, gitleaks and the quality gate. claude
-  and codex run through an ACP adapter, which the dialog offers to install (several hundred MB each, in octoflow's
-  data directory); the install continues if you close the dialog. The dialog opens by itself at startup until you
-  have closed it once with everything present for the shown tab. "Set up the quality gate" does what
-  `doctor --setup-gate` does, without a pin.
+- **Setup.** "Check setup…", under Project setup in Settings…, shows what the app's runs need for the project and how to
+  fix each problem: each harness's command on `PATH` and answering the protocol, a codex login (in its `auth.json` or
+  the OS keyring, or an API key in `CODEX_API_KEY` or `OPENAI_API_KEY`), git, gh, gitleaks and the quality gate. claude
+  and codex run through an ACP adapter, which the dialog offers to install (several hundred MB each, in octoflow's data
+  directory); the install continues if you close the dialog. The dialog opens by itself at startup until you have closed
+  it once with everything present for the shown tab. "Set up the quality gate" does what `doctor --setup-gate` does,
+  without a pin.
 - **Settings.** "Settings…" in the top bar picks what closing the window does with runs still running: ask each time
   (the default), keep them running, or stop them. When asked, "Keep running" leaves them running without the app;
   "Stop all" stops each as Ctrl-C would, for Resume to continue later, and offers "Close anyway" if the server stops
