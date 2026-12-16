@@ -199,6 +199,7 @@ refuses to open it the first time if a browser downloaded it.
   (or, for a run without one, the checkout) exists, the tab shows it as committing it would, untracked files included
   and ignored ones not; for an in-place run this includes your own changes to the checkout, and the tab says so. Once
   the worktree is gone it shows the run's branch since its base, and once that is gone too it links the pull request.
+  A newer base that publishing merged into the run is not counted as the run's change.
   It reads again when a turn ends and on Refresh, never on a timer. A run in a project that is not a git repository has
   no Changes tab.
 - **Needs you.** When a run in any open project needs you (a permission request, a message, a blocked agent's

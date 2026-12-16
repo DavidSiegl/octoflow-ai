@@ -3655,3 +3655,62 @@ fn a_base_that_is_no_commit_id_is_never_given_to_git() {
     }
     assert!(!std::path::Path::new(&target).exists());
 }
+
+/// changes_run's run, its base branch main, after main gained other.py at C2, which refs/remotes/origin/main, as a
+/// fetch leaves it, points to, and publish merged C2 into the run's branch; app.py is the run's own change.
+fn changes_run_after_publish_merged_main() -> (Repo, String, Answering) {
+    let (repo, wt, answering) = changes_run(|state, _| state.base_branch = Some("main".into()));
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    repo.host.git(&wt, &["commit", "--quiet", "-am", "the run's"]).unwrap();
+    let newer = repo.commit(&[("other.py", "main's\n")], "main's");
+    repo.git(&["update-ref", "refs/remotes/origin/main", &newer]);
+    repo.host.git(&wt, &["merge", "--quiet", "--no-edit", "refs/remotes/origin/main"]).unwrap();
+    (repo, wt, answering)
+}
+
+/// The paths a 200 /changes answer lists, and its source.
+fn listed_paths(reply: &Reply) -> (String, Vec<String>) {
+    let body = changes_json(reply);
+    let paths = body["files"].as_array().unwrap().iter().map(|f| f["path"].text()).collect();
+    (body["source"].text(), paths)
+}
+
+#[test]
+fn a_newer_base_publish_merged_in_is_not_listed_as_the_run_s_change_from_the_work_dir_or_the_branch() {
+    let (repo, wt, answering) = changes_run_after_publish_merged_main();
+
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("worktree".into(), vec!["app.py".into()]));
+    repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("branch".into(), vec!["app.py".into()]));
+    let text = changes_reply(&answering, &repo, Some("app.py"), &[]).json()["text"].text();
+    assert!(text.ends_with("-one\n+two\n"), "{text}");
+}
+
+#[test]
+fn without_origin_s_ref_of_the_base_branch_the_change_is_read_against_base() {
+    let (repo, _wt, answering) = changes_run_after_publish_merged_main();
+    repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+
+    let (source, paths) = listed_paths(&changes_reply(&answering, &repo, None, &[]));
+
+    assert_eq!((source.as_str(), paths), ("worktree", vec!["app.py".to_string(), "other.py".to_string()]));
+}
+
+#[test]
+fn a_base_ahead_of_origin_s_base_branch_stays_the_comparison_point() {
+    // base holds a commit of main's, other.py, that origin has not got: origin/main is at the commit before it.
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/other.py"), "main's, unpushed\n");
+    repo.host.git(&wt, &["add", "other.py"]).unwrap();
+    repo.host.git(&wt, &["commit", "--quiet", "-m", "main's"]).unwrap();
+    let base = repo.host.git_head(&wt).unwrap().unwrap();
+    repo.git(&["update-ref", "refs/remotes/origin/main", repo.base()]);
+    let mut state = RunState::new(CHANGES_RUN, "a task", &repo.path);
+    (state.phase, state.round) = ("build".into(), 1);
+    (state.worktree, state.branch) = (Some(wt.clone()), Some(CHANGES_BRANCH.into()));
+    (state.base, state.base_branch) = (Some(base), Some("main".into()));
+    repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("worktree".into(), vec!["app.py".into()]));
+}

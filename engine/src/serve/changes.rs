@@ -5,8 +5,9 @@
 
 use serde_json::Value;
 
+use crate::constants::REMOTE;
 use crate::error::OrchestratorError;
-use crate::host::{git_diff, is_commit_id, Host, TAIL_MAX_BYTES};
+use crate::host::{git_diff, is_commit_id, Host, DEFAULT_TIMEOUT, TAIL_MAX_BYTES};
 use crate::json::object;
 use crate::state::RunState;
 
@@ -56,7 +57,7 @@ pub enum RunChange {
     Shown {
         /// What the change was read from.
         side: Side,
-        /// The commit the change starts at: base, or for a branch its merge base with base.
+        /// The commit the change starts at: base, or a newer base publish merged in (comparison_point).
         from: String,
         /// A tree of the work dir, or the branch's commit.
         to: String,
@@ -130,11 +131,15 @@ impl RunChange {
             return Err(OrchestratorError(format!("run {}'s base {base:?} is not a commit id", run.run_id)));
         }
         if let Some(tree) = work_dir_tree(host, run)? {
-            return shown(host, Side::Worktree, project, base.to_string(), tree);
+            let from = match host.git_head(run.work_dir())? {
+                Some(head) => comparison_point(host, project, run, base, &head)?,
+                None => base.to_string(),
+            };
+            return shown(host, Side::Worktree, project, from, tree);
         }
         let Some(branch) = run.branch.as_deref() else { return Ok(RunChange::Gone) };
         let Some(tip) = host.branch_commit(project, branch)? else { return Ok(RunChange::Gone) };
-        let from = host.git(project, &["merge-base", base, &tip])?.trim().to_string();
+        let from = comparison_point(host, project, run, base, &tip)?;
         shown(host, Side::Branch, project, from, tip)
     }
 
@@ -247,6 +252,46 @@ fn work_dir_tree<H: Host + ?Sized>(host: &H, run: &RunState) -> Result<Option<St
         return Ok(None);
     }
     host.tree_snapshot(work_dir)
+}
+
+/// The commit run's change is read from, side being the commit of the run's side: its work dir's HEAD, or its
+/// branch. That is base, unless publish has since merged a newer base into the run (Workflow::publish merges
+/// origin's base branch, `merge_upstream`): then the merge base of side with origin's base branch as last fetched,
+/// so the base's own changes are not taken for the run's. A merge base that does not descend from base is not a
+/// newer base, as when base is a local commit origin lacks, and base is kept; so it is without a base branch, without
+/// origin's ref of it, and without a merge base. Nothing is fetched. Errors: git fails.
+fn comparison_point<H: Host + ?Sized>(
+    host: &H,
+    project: &str,
+    run: &RunState,
+    base: &str,
+    side: &str,
+) -> Result<String, OrchestratorError> {
+    let Some(base_branch) = run.base_branch.as_deref() else { return Ok(base.to_string()) };
+    let upstream = format!("refs/remotes/{REMOTE}/{base_branch}");
+    let Some(upstream) = answer(host, project, &["rev-parse", "-q", "--verify", &format!("{upstream}^{{commit}}")])?
+    else {
+        return Ok(base.to_string());
+    };
+    match answer(host, project, &["merge-base", side, &upstream])? {
+        Some(merge_base) if is_commit_id(&merge_base) && host.is_ancestor(project, base, &merge_base)? => {
+            Ok(merge_base)
+        }
+        _ => Ok(base.to_string()),
+    }
+}
+
+/// What git args printed in cwd, trimmed; None when git exits 1, which is how `rev-parse -q --verify` and
+/// `merge-base` say there is no such commit. Errors: git cannot run, or exits with another status.
+fn answer<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<Option<String>, OrchestratorError> {
+    let proc = host.git_run(cwd, args, DEFAULT_TIMEOUT)?;
+    match proc.status {
+        0 => Ok(Some(proc.stdout.trim().to_string())),
+        1 => Ok(None),
+        status => {
+            Err(OrchestratorError(format!("git {} in {cwd} exited {status}: {}", args.join(" "), proc.stderr.trim())))
+        }
+    }
 }
 
 /// The RunChange::Shown of the change from from to to, diffed in git_dir, a directory of the project's repository.

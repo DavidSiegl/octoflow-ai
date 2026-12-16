@@ -227,7 +227,7 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 ///   most MOST_LINES), as ProjectRuns::read cuts them; 400 for a lines as for /agent, 403 for a name outside the run
 ///   directory or state.json, 404 for no such file.
 /// - /changes?run=ID&source=run: what the run changed, as its Changes tab shows it (crate::serve::changes::RunChange):
-///   {"source": "worktree" or "branch", "files"}, each file {"path", "old_path" for a rename, "status", "added",
+///   {"source": "worktree" or "branch", "files"}, read from base or a newer base publish merged in, each file {"path", "old_path" for a rename, "status", "added",
 ///   "removed", "binary"}, no counts for a binary one; {"gone": true} once neither the run's work dir nor its branch
 ///   is on this computer; {"source": "none", "files": []} for a run with no base. 400 for a source that is none, 409
 ///   for `round:<k>`, as rounds are not recorded, 403 and 404 for the run as for /agent.
