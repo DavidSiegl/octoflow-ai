@@ -109,6 +109,8 @@ describe("runLook", () => {
       ["running", { condition: "running" }, "Running", "running"],
       ["blocked", { condition: "running", waiting: { reason: "blocked", detail: "which client?" } }, "Needs you", "waiting"],
       ["interview", { condition: "running", waiting: { reason: "interview", detail: "spec" } }, "Needs you", "waiting"],
+      // An "acp" interview whose agent still works: its human-paced turn is under way, but serve sends no waiting.
+      ["interviewer working", { condition: "running", backend: "acp", phase: "spec", turns: [{ ...turn("spec"), human_paced: true }] }, "Running", "running"],
       ["asking", { condition: "running", backend: "acp", asks: [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }] }, "Needs you", "waiting"],
       ["finished", { condition: "finished", health: null, phase: "done", verdict: "APPROVE" }, "Finished", "finished"],
       ["closed", { condition: "closed", health: null, closed: "workspace closed" }, "Closed", "finished"],

@@ -156,6 +156,21 @@ describe("RunMap", () => {
     expect(screen.queryByText("blocked")).not.toBeInTheDocument();
   });
 
+  it("says an interview waits on the human only while the run's record does", () => {
+    const interviewing: Partial<RunRecord> = {
+      phase: "spec", round: 0, role: "spec", verdicts: [], backend: "acp",
+      turns: [turn("spec", 0, "spec.md", 39, null, { human_paced: true })],
+    };
+    const { rerender } = render(<RunMap record={record(interviewing)} />);
+    expect(screen.getByText("spec · claude opus-5.5 · running 39s")).toBeInTheDocument();
+    expect(screen.queryByText("your answer?")).not.toBeInTheDocument();
+    rerender(<RunMap record={record({ ...interviewing, waiting: { reason: "interview", detail: "spec" } })} />);
+    expect(screen.getByText("spec · claude opus-5.5 · waiting on you 39s")).toBeInTheDocument();
+    expect(screen.getByText("your answer?")).toBeInTheDocument();
+    rerender(<RunMap record={record({ ...interviewing, waiting: { reason: "blocked", detail: "which key?" } })} />);
+    expect(screen.getByText("spec · claude opus-5.5 · waiting on you 39s")).toBeInTheDocument();
+  });
+
   it("says what runs now, then lists the turns newest first", () => {
     render(<RunMap record={record()} />);
     expect(screen.getByText("build · claude opus-5.5 · running 19m")).toBeInTheDocument();

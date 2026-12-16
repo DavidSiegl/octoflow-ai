@@ -461,7 +461,9 @@ function NowLine({ record }: { record: RunRecord }) {
 }
 
 /** What the run does now, in a line: where it failed, how it ended, or its running turn and for how long, and while
- * its role reports a wait outside the run, for how long and on what. */
+ * its role reports a wait outside the run, for how long and on what. A human-paced turn says "waiting on you" only
+ * while the record's waiting has the run wait on the user, blocked or in an interview, and "running" otherwise, as
+ * while an "acp" interview's agent works (RunRecord.waiting). */
 function nowLine(record: RunRecord, now: number): string {
   if (record.error) {
     return `failed at ${record.phase}`;
@@ -477,7 +479,8 @@ function nowLine(record: RunRecord, now: number): string {
     return `${turnStep(running)} · ${turnHolder(running)} · ${record.condition === "stale" ? "stale" : "stopped"}`;
   }
   const age = (since: string | null) => formatAge(Math.max(0, Math.round((now - (since ? Date.parse(since) : now)) / 1000)));
-  const doing = running.human_paced ? "waiting on you" : "running";
+  const waits = record.waiting?.reason === "interview" || record.waiting?.reason === "blocked";
+  const doing = running.human_paced && waits ? "waiting on you" : "running";
   const wait = running.waiting_on && `waiting ${age(running.waiting_on.since)} on ${running.waiting_on.on}`;
   return [turnStep(running), turnHolder(running), `${doing} ${age(running.started_at)}`, wait].filter(Boolean).join(" · ");
 }
