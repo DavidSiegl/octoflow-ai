@@ -868,9 +868,9 @@ impl Outside {
 }
 
 /// The opener's arguments that show folder in the file manager and never run it, for macOS's `open` when macos, else
-/// for `xdg-open`: on macOS `-R`, which reveals the folder in the Finder, since `open` runs a directory that is a bundle
-/// (an `X.app`, an Installer `.pkg`) rather than showing it, and a run's saved state may name one; elsewhere the folder
-/// alone, which `xdg-open` hands to the `inode/directory` handler, the file manager.
+/// for `xdg-open`: on macOS `-R`, which reveals the folder in the Finder, since `open` runs a directory that is a
+/// bundle (an `X.app`, an Installer `.pkg`) rather than showing it, and a run's saved state may name one; elsewhere
+/// the folder alone, which `xdg-open` hands to the `inode/directory` handler, the file manager.
 fn folder_arguments(folder: PathBuf, macos: bool) -> Vec<OsString> {
     let reveal = macos.then(|| OsString::from("-R"));
     reveal.into_iter().chain([folder.into_os_string()]).collect()
@@ -878,8 +878,8 @@ fn folder_arguments(folder: PathBuf, macos: bool) -> Vec<OsString> {
 
 /// Open target outside the app, with the system's default handler, as the user's own shell would: in the user's
 /// environment (`UserShell`), not the window's, whose AppImage variables would start the browser against the bundle's
-/// libraries. Errors, as a line for the window to show: Outside::target's, among them that a license file's directory,
-/// the app's resources, cannot be told; or run_opener's.
+/// libraries. Errors, as a line for the window to show: Outside::arguments', among them that a license file's
+/// directory, the app's resources, cannot be told; or run_opener's.
 #[tauri::command(async)]
 fn open_outside<R: tauri::Runtime>(app: tauri::AppHandle<R>, target: Outside) -> Result<(), String> {
     let resources = || app.path().resource_dir().map_err(|e| format!("cannot tell where the app's resources are: {e}"));
@@ -970,8 +970,8 @@ const OPENER: &str = if cfg!(target_os = "macos") { "open" } else { "xdg-open" }
 /// over, but `xdg-open` on a desktop it does not know runs `$BROWSER` itself and waits for it.
 const OPENER_CHECK: Duration = Duration::from_secs(2);
 
-/// Run opener on arguments, its target last, in shell's environment and directory (the app's own when shell names none, or one that is no
-/// longer a directory), its standard input closed and its output the app's, and return once
+/// Run opener on arguments, its target last, in shell's environment and directory (the app's own when shell names
+/// none, or one that is no longer a directory), its standard input closed and its output the app's, and return once
 /// it has exited successfully or OPENER_CHECK has passed; one still running then is waited for in the background, so
 /// it leaves no zombie. Errors, naming the target: opener cannot be started, or exits failing within OPENER_CHECK.
 fn run_opener(opener: &Path, arguments: &[OsString], shell: &UserShell) -> Result<(), String> {
