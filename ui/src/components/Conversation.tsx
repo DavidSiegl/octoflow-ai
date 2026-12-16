@@ -1,5 +1,6 @@
 import { type FormEvent, type KeyboardEvent, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { AcpPermissionOption, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
+import { inComposition } from "../composition";
 import { useFollowEnd, useSettledRecord } from "../hooks";
 import { nextRead } from "../runs";
 import { AGENT_POLL_MS } from "./AgentPanes";
@@ -286,10 +287,10 @@ export function MessageBox({
     event.preventDefault();
     onSend();
   };
-  // Enter is Send's key, so it never adds a line, even while Send is disabled. A key that is part of an input method's
-  // composition belongs to the input method: there Enter picks the composed text.
+  // Enter is Send's key, so it never adds a line, even while Send is disabled; an Enter of an input method's
+  // composition picks the composed text instead.
   const sendOnEnter = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) {
+    if (event.key !== "Enter" || event.shiftKey || inComposition(event.nativeEvent)) {
       return;
     }
     event.preventDefault();

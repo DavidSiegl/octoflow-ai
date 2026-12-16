@@ -703,18 +703,20 @@ describe("MessageBox", () => {
     expect(onSend).toHaveBeenCalledTimes(1);
   });
 
+  // WebKit sends the Enter that ends a composition with isComposing false and keyCode 229 (../composition.ts).
   it.each([
-    ["a blank draft", " \n ", false, false],
-    ["a message being sent", "per client", true, false],
-    ["a composition under way", "per client", false, true],
-  ])("does not send on Enter with %s", (_, draft, sending, isComposing) => {
+    ["a blank draft", " \n ", false, {}, false],
+    ["a message being sent", "per client", true, {}, false],
+    ["a composition under way", "per client", false, { isComposing: true }, true],
+    ["the key that ends a composition in WebKit", "per client", false, { keyCode: 229 }, true],
+  ])("does not send on Enter with %s", (_, draft, sending, composition, composing) => {
     const { onSend, textarea } = box(draft, sending);
 
-    const lined = fireEvent.keyDown(textarea, { key: "Enter", isComposing });
+    const lined = fireEvent.keyDown(textarea, { key: "Enter", ...composition });
 
     expect(onSend).not.toHaveBeenCalled();
     // A composition's Enter is the input method's, which adds no line either.
-    expect(lined).toBe(isComposing);
+    expect(lined).toBe(composing);
   });
 
   it("adds a line on Shift+Enter, and does not send", () => {
