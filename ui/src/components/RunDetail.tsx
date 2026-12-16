@@ -41,7 +41,7 @@ interface Props {
  * and which is left out, the files shown in its place, for a run with no base. */
 export function RunDetail({ api, project, entry, view, onView, visible, onClose }: Props) {
   const { record, files } = entry;
-  const changes = useRunChanges(api, project, record, visible);
+  const changes = useRunChanges(api, project, record, "run", visible);
   const withChanges = hasChangesTab(changes);
   const tab = view.tab === "changes" && !withChanges ? "files" : view.tab;
   // The file times' day: a time on another day shows its date too. Read as the detail renders, not ticking.

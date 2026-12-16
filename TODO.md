@@ -288,9 +288,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   most needs to see in a draft. Raised by the same review.
 - **A run that is never closed keeps its local refs.** A locking step's commit stays under
   `refs/orchestrator/<key>/locked/` (`RunState::lock_ref`) until the run ends `done` (`Workflow::clean_up_locks`) or
-  is closed (`close_run`, `engine/src/cli/close.rs`). Left: the refs of a failed or stale run nobody closes
-  (`close --all` closes them all in one command), of one closed by a release whose `close` left them, and of one
-  whose run directory was deleted by hand, which `close` cannot find; their locked snapshots are never collected by `git gc`. `git for-each-ref refs/orchestrator/` lists
+  is closed (`close_run`, `engine/src/cli/close.rs`), and each round's snapshot under `refs/orchestrator/<key>/round/`
+  (`RunState::round_ref`) until it is closed, `done` keeping them for the Changes tab. Left: the refs of a run nobody
+  closes, `done` ones' round snapshots included (`close --all` closes them all in one command), of one closed by a
+  release whose `close` left them, and of one whose run directory was deleted by hand, which `close` cannot find;
+  their snapshots are never collected by `git gc`. `git for-each-ref refs/orchestrator/` lists
   them, and `git update-ref -d` deletes one. Decided against on 2026-10-25: `prune` deleting them, and a sweep of
   `refs/orchestrator/<key>/` whose run directory is gone.
 - **An agent's pull request can reach `main` on rules it wrote itself, with no human.** Jenkins's App reports

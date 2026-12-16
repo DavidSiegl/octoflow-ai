@@ -480,7 +480,7 @@ export function stubServer(
     }
     if (pathname === "/changes") {
       // A run with no base, which has no Changes tab: ChangesView.test.tsx covers the tab.
-      return answer(200, { source: "none", files: [] });
+      return answer(200, { source: "none", files: [], rounds: [] });
     }
     if ((pathname === "/agent/answer" || pathname === "/agent/message") && init?.method === "POST") {
       const post = { path: pathname, run: searchParams.get("run"), role: searchParams.get("role"), body: JSON.parse(String(init.body)) };

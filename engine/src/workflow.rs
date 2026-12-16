@@ -48,6 +48,7 @@ mod origin;
 mod owner;
 mod proof_runs;
 mod quality_rounds;
+mod round_refs;
 mod step_prompt;
 mod system;
 mod turn;
@@ -1121,8 +1122,9 @@ impl<'a> Workflow<'a> {
         }
         let out = self.step_turn(step, n)?;
         if step.edits {
-            // Before the quality round, so the gate judges the locked files.
+            // Before the quality round, so the gate judges the locked files; the snapshot after, so it holds them too.
             self.hold_locks(step, n)?;
+            self.save_round(n);
         }
         // Only the round's first report is spared the gate: from quality round 1 on, the round's quality files are the
         // gate's record of it, and the report the next step reads is numbered by quality_round (Step::last_path).

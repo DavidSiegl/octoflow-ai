@@ -24,7 +24,7 @@ use crate::harness::Adapter;
 use crate::herdr::{AgentConsole, ProcessHerdr};
 use crate::host::{Host, ProcessHost};
 use crate::interrupt::Interrupt;
-use changes::{Diff, Source, SourceRefusal};
+use changes::{Diff, Source};
 use close_choice::CloseChoice;
 use runs::{plain_name, AgentInput, Event, ProjectRuns, RunReadError, RunWatch};
 use serde::{Deserialize, Serialize};
@@ -226,16 +226,18 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 /// - /file?run=ID&name=NAME[&lines=N]: {"run", "name", "text"}, the whole file, or with lines only its last N lines (at
 ///   most MOST_LINES), as ProjectRuns::read cuts them; 400 for a lines as for /agent, 403 for a name outside the run
 ///   directory or state.json, 404 for no such file.
-/// - /changes?run=ID&source=run: what the run changed, as its Changes tab shows it (crate::serve::changes::RunChange):
-///   {"source": "worktree" or "branch", "files"}, read from base or a newer base publish merged in, each file {"path", "old_path" for a rename, "status", "added",
-///   "removed", "binary"}, no counts for a binary one; {"gone": true} once neither the run's work dir nor its branch
-///   is on this computer; {"source": "none", "files": []} for a run with no base. 400 for a source that is none, 409
-///   for `round:<k>`, as rounds are not recorded, 403 and 404 for the run as for /agent.
-/// - /changes/file?run=ID&source=run&path=PATH: {"run", "path", "text", "cut"}, the unified diff of the file the last
-///   /changes of the run listed at PATH, as that change held it (ProjectRuns::change_diff), cut after a line end at
-///   DIFF_MAX_BYTES (crate::serve::changes), cut true then; 403 for a path it does not list, nothing read; the rest
-///   as /changes. Neither route moves a ref or uses the work dir's
-///   index.
+/// - /changes?run=ID&source=run|round:K: what the run changed, as its Changes tab shows it
+///   (crate::serve::changes::RunChange), each answer with "rounds", the numbers of the rounds saved, ascending:
+///   {"source": "worktree" or "branch", "files"}, read from base or a newer base publish merged in, each file
+///   {"path", "old_path" for a rename, "status", "added", "removed", "binary"}, no counts for a binary one;
+///   {"gone": true} once neither the run's work dir nor its branch is on this computer; {"source": "none", "files":
+///   []} for a run with no base. For `round:<k>`, {"source": "round", "files"}, round k's own change, from round
+///   k−1's snapshot or base to round k's. 400 for a source that is none, 404 naming the round for one not saved, 403
+///   and 404 for the run as for /agent.
+/// - /changes/file?run=ID&source=run|round:K&path=PATH: {"run", "path", "text", "cut"}, the unified diff of the file
+///   the last /changes of the run and source listed at PATH, as that change held it (ProjectRuns::change_diff), cut
+///   after a line end at DIFF_MAX_BYTES (crate::serve::changes), cut true then; 403 for a path it does not list,
+///   nothing read; the rest as /changes. Neither route moves a ref or uses the work dir's index.
 /// - /agent?run=ID&role=ROLE[&lines=N]: {"run", "role", "text"}, the last N lines (AGENT_LINES by default, at most
 ///   MOST_LINES) of what the run's agent of the role shows (ProjectRuns::agent_text), "" for one that may still be
 ///   starting; 400 for a lines that is not a whole number from 1 to MOST_LINES, 404 for no such run or agent, or one
@@ -843,7 +845,7 @@ impl Endpoints {
                     Ok(source) => source,
                     Err(answer) => return Ok(answer),
                 };
-                Ok((200, project.changes(run, source)?.to_json()))
+                Ok((200, project.changes(run, source)?))
             }),
             ProjectRead::ChangesFile => self.reading(query, &["cwd", "run", "source", "path"], |project| {
                 let source = match source_asked(param("source")) {
@@ -1120,13 +1122,10 @@ impl Endpoints {
     }
 }
 
-/// The source /changes and /changes/file are asked for by their ?source=. Errors: 409 for a round, whose change is
-/// not recorded, and 400 for anything else that is no source (Source::of).
+/// The source /changes and /changes/file are asked for by their ?source=. Errors: 400 for one that is no source
+/// (Source::of).
 fn source_asked(asked: &str) -> Result<Source, Answer> {
-    Source::of(asked).map_err(|refusal| match refusal {
-        SourceRefusal::Unrecorded(why) => (409, error(&why)),
-        SourceRefusal::Unknown(why) => (400, error(&why)),
-    })
+    Source::of(asked).map_err(|why| (400, error(&why)))
 }
 
 /// The last lines /agent or /file is asked for by its ?lines=, given; None without one. Errors: 400 for one that is not

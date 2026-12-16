@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Api, Project, RunChanges, RunRecord } from "./api";
+import type { Api, ChangeSource, Project, RunChanges, RunRecord } from "./api";
 
 /** A run's change as useRunChanges last read it. */
 export interface RunChangesRead {
@@ -14,13 +14,20 @@ export interface RunChangesRead {
   refresh: () => void;
 }
 
-/** The change of record's run (Api.runChanges), read once visible is first true, and again whenever record shows a
- * turn that ended since the last read and on refresh, never on a timer. Nothing is read while visible is false: a
- * read due meanwhile, or one that failed, happens once it is true again. An answer is shown only while it is of the
- * newest read asked for, so an older read answering late cannot replace a newer one. */
-export function useRunChanges(api: Api, project: Project, record: RunRecord, visible: boolean): RunChangesRead {
+/** The change of record's run that source names (Api.runChanges), read once visible is first true, and again
+ * whenever source is new to it, record shows a turn that ended since the last read, and on refresh, never on a timer.
+ * Nothing is read while visible is false: a read due meanwhile, or one that failed, happens once it is true again. An
+ * answer is shown only while it is of the newest read asked for, so an older read answering late cannot replace a
+ * newer one, and only for the run and source it was read for. */
+export function useRunChanges(
+  api: Api,
+  project: Project,
+  record: RunRecord,
+  source: ChangeSource,
+  visible: boolean,
+): RunChangesRead {
   const [refreshes, setRefreshes] = useState(0);
-  const run = JSON.stringify([project, record.id]);
+  const run = JSON.stringify([project, record.id, source]);
   // Each turn's end, as a turn that ends adds one: a change from the last read.
   const ended = record.turns.map((t) => t.ended_at ?? "").join(",");
   const wanted = JSON.stringify([run, ended, refreshes]);
@@ -44,7 +51,7 @@ export function useRunChanges(api: Api, project: Project, record: RunRecord, vis
     fetched.current = wanted;
     const show = (changes: RunChanges | null, error: string | null) =>
       setRead((before) => ({ run, changes, error, n: before.n + 1 }));
-    api.runChanges(project, record.id).then(
+    api.runChanges(project, record.id, source).then(
       (changes) => {
         if (fetched.current === wanted) {
           show(changes, null);
@@ -57,7 +64,7 @@ export function useRunChanges(api: Api, project: Project, record: RunRecord, vis
         }
       },
     );
-  }, [api, project, record.id, run, wanted, visible]);
+  }, [api, project, record.id, source, run, wanted, visible]);
   const refresh = useCallback(() => setRefreshes((n) => n + 1), []);
   const ours = read.run === run;
   return {

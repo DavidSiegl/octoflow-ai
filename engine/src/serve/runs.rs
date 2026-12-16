@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::changes::{Diff, RunChange, Source};
+use super::changes::{saved_rounds, Diff, RunChange, Source};
 use super::start::{RunRequest, StartWait, Started};
 use super::{Reached, SweepConnect, SweepReached};
 use crate::acp;
@@ -106,9 +106,9 @@ pub struct ProjectRuns {
     /// By run id, what ProjectRuns::asks last read of a running "acp" run, while every journal of it read; an entry
     /// goes when a call finds the run not running, so a run forgotten while running keeps its entry until serve ends.
     asks_read: Mutex<HashMap<String, AsksRead>>,
-    /// By run id, the change ProjectRuns::changes last gave of the run, whose files change_diff diffs: the files the
-    /// app lists, without the work dir snapshotted again for each one. An entry stays until serve ends.
-    changes_read: Mutex<HashMap<String, RunChange>>,
+    /// By run id and source, the change ProjectRuns::changes last gave of the run, whose files change_diff diffs: the
+    /// files the app lists, without the work dir snapshotted again for each one. An entry stays until serve ends.
+    changes_read: Mutex<HashMap<(String, Source), RunChange>>,
 }
 
 /// A resume ProjectRuns::resume started whose wait ended before it took the run up or exited.
@@ -424,25 +424,42 @@ impl ProjectRuns {
         ]))
     }
 
-    /// The change of the run source names, as its Changes tab shows it (RunChange::of), now. Writes git objects and
-    /// nothing else. Errors: as agent's for the run; Failed when git fails, or for a base that is not a commit id.
-    pub fn changes(&self, run_id: &str, source: Source) -> Result<RunChange, RunReadError> {
-        let Source::Run = source;
+    /// The change of the run source names, as its Changes tab shows it (RunChange::of), now, as /changes answers it
+    /// (RunChange::to_json), with the run's saved rounds. Writes git objects and nothing else. Errors: as agent's for
+    /// the run; Missing for a round the run has no snapshot of, naming it; Failed when git fails, or for a base that is
+    /// not a commit id.
+    pub fn changes(&self, run_id: &str, source: Source) -> Result<Value, RunReadError> {
+        let (change, rounds) = self.read_change(run_id, source)?;
+        Ok(change.to_json(&rounds))
+    }
+
+    /// The change changes answers with, and the run's saved rounds; kept as the change change_diff diffs for run_id
+    /// and source. Errors: as changes'.
+    fn read_change(&self, run_id: &str, source: Source) -> Result<(RunChange, Vec<u32>), RunReadError> {
         let run = self.saved_run(run_id)?;
-        let change = RunChange::of(&*self.host, &self.cwd, self.state_of(run_id, &run)?)?;
-        self.changes_read.lock().unwrap_or_else(PoisonError::into_inner).insert(run_id.to_string(), change.clone());
-        Ok(change)
+        let state = self.state_of(run_id, &run)?;
+        let rounds = saved_rounds(&*self.host, &self.cwd, state)?;
+        if let Source::Round(k) = source {
+            if !rounds.contains(&k) {
+                return Err(RunReadError::Missing(format!("run {run_id} has no round {k} saved")));
+            }
+        }
+        let change = RunChange::of(&*self.host, &self.cwd, state, source)?;
+        let mut read = self.changes_read.lock().unwrap_or_else(PoisonError::into_inner);
+        read.insert((run_id.to_string(), source), change.clone());
+        Ok((change, rounds))
     }
 
     /// The diff of the file at path in the change changes last gave for run_id and source, so the diff is of the
-    /// files the list shows; of the change now when changes has not been asked for the run since serve started.
-    /// Errors: as changes'; Refused, having read no file, for a path that change does not list.
+    /// files the list shows; of the change now when changes has not been asked for the run and source since serve
+    /// started. Errors: as changes'; Refused, having read no file, for a path that change does not list.
     pub fn change_diff(&self, run_id: &str, source: Source, path: &str) -> Result<Diff, RunReadError> {
         plain_name(run_id)?;
-        let read = self.changes_read.lock().unwrap_or_else(PoisonError::into_inner).get(run_id).cloned();
+        let key = (run_id.to_string(), source);
+        let read = self.changes_read.lock().unwrap_or_else(PoisonError::into_inner).get(&key).cloned();
         let change = match read {
             Some(change) => change,
-            None => self.changes(run_id, source)?,
+            None => self.read_change(run_id, source)?.0,
         };
         let refused = || RunReadError::Refused(format!("{path:?} is not a file run {run_id}'s change lists"));
         let file = change.file(path).ok_or_else(refused)?;

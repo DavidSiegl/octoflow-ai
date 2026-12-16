@@ -2896,6 +2896,38 @@ fn snapshot_in_a_worktree_holds_only_its_change() {
 }
 
 #[test]
+fn a_stored_snapshot_leaves_the_index_head_and_status_alone() {
+    let c = Clones::new();
+    c.commit(&c.a, "round.py", "one\n");
+    let base = c.head(&c.a);
+    c.put("round.py", Some("two\n"));
+    c.put("staged.py", Some("staged\n"));
+    c.sh(&["git", "-C", &c.a, "add", "staged.py"]);
+    c.put("new.py", Some("new\n"));
+    // git status may rewrite the index as it refreshes it, so it is asked before the index is read.
+    let status = || c.sh(&["git", "-C", &c.a, "status", "--porcelain", "--untracked-files=all"]);
+    let before_status = status();
+    let index = format!("{}/.git/index", c.a);
+    let head = || c.sh(&["git", "-C", &c.a, "symbolic-ref", "HEAD"]) + &c.head(&c.a);
+    let before = (std::fs::read(&index).unwrap(), head());
+    let (round_1, round_2) = ("refs/orchestrator/a1b2c3/round/1", "refs/orchestrator/a1b2c3/round/2");
+
+    let first = c.host.store_snapshot(&c.a, &base, round_1, "round 1").unwrap();
+    c.put("round.py", Some("three\n"));
+    let second = c.host.store_snapshot(&c.a, round_1, round_2, "round 2").unwrap();
+
+    assert!((std::fs::read(&index).unwrap(), head()) == before, "the index or HEAD changed");
+    c.put("round.py", Some("two\n"));
+    assert_eq!(status(), before_status);
+    let rev = |rev: &str| c.sh(&["git", "-C", &c.a, "rev-parse", rev]).trim().to_string();
+    assert_eq!((rev(round_1), rev(round_2)), (first.clone(), second.clone()));
+    assert_eq!((rev(&format!("{first}^")), rev(&format!("{second}^"))), (base, first.clone()));
+    let names = c.sh(&["git", "-C", &c.a, "diff", "--name-only", &first, &second]);
+    assert_eq!(names, "round.py\n");
+    assert_eq!(c.sh(&["git", "-C", &c.a, "show", &format!("{first}:new.py")]), "new\n");
+}
+
+#[test]
 fn locked_files_are_restored_and_the_index_is_left_alone() {
     let c = Clones::new();
     c.commit(&c.a, "gone.py", "old\n");

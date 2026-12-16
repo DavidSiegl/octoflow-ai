@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { Api, ChangedFile, FileDiff, Project, RunRecord } from "../api";
-import { diffLines, type RunChangesRead } from "../changes";
+import type { Api, ChangedFile, ChangeSource, FileDiff, Project, RunRecord } from "../api";
+import { diffLines, useRunChanges, type RunChangesRead } from "../changes";
 import { prLabel } from "../runs";
 import { OutsideLink } from "./OutsideLink";
 
@@ -8,35 +8,64 @@ interface Props {
   api: Api;
   project: Project;
   record: RunRecord;
-  /** The run's change, as RunDetail reads it (useRunChanges). */
+  /** The run's whole change, as RunDetail reads it (useRunChanges), which also lists its saved rounds. */
   read: RunChangesRead;
   /** Whether the tab is on screen: no diff is read while it is false. */
   visible: boolean;
 }
 
-/** A run's Changes tab: Refresh, the files the run changed with their status and lines added and removed, and the
- * chosen one's unified diff, the first file's until one is chosen. The diff is read while visible, again whenever the
- * list is read again, and keeps the text on show until the new one arrives. Says when the change is gone, linking the
- * pull request, and for a run without a worktree that the checkout's own changes are in it. */
+/** A run's Changes tab: Refresh, a picker of the change shown, the files it changed with their status and lines
+ * added and removed, and the chosen one's unified diff, the first file's until one is chosen. The picker offers the
+ * whole run's change, the default, and each saved round's own; the choice stays while the detail shows the run, and a
+ * round's change is read only while it is chosen and visible. The diff is read while visible, again whenever the list
+ * is read again, and keeps the text on show until the new one arrives. Says when the change is gone, linking the pull
+ * request, and for a run without a worktree that the checkout's own changes are in it. */
 export function ChangesView({ api, project, record, read, visible }: Props) {
   const [chosen, setChosen] = useState<string | null>(null);
-  const changes = read.changes;
+  // The source picked, with the run it was picked for: another run's detail starts at the whole run.
+  const [picked, setPicked] = useState<{ run: string; source: ChangeSource }>({ run: record.id, source: "run" });
+  const source = picked.run === record.id ? picked.source : "run";
+  const roundRead = useRunChanges(api, project, record, source, visible && source !== "run");
+  const shown = source === "run" ? read : roundRead;
+  const rounds = read.changes?.rounds ?? [];
+  const changes = shown.changes;
   const files = changes && "files" in changes ? changes.files : [];
   const file = files.find((f) => f.path === chosen) ?? files[0];
+  const refresh = () => {
+    // The whole run's read too, which lists the rounds the picker offers.
+    read.refresh();
+    if (source !== "run") {
+      roundRead.refresh();
+    }
+  };
   return (
     <div className="changes">
       <div className="changes-bar">
-        <button type="button" onClick={read.refresh}>
+        <button type="button" onClick={refresh}>
           Refresh
         </button>
-        {changes && "source" in changes && changes.source === "worktree" && record.worktree === null && (
+        {rounds.length > 0 && (
+          <select
+            aria-label="change shown"
+            value={source}
+            onChange={(e) => setPicked({ run: record.id, source: e.target.value as ChangeSource })}
+          >
+            <option value="run">Whole run</option>
+            {rounds.map((k) => (
+              <option key={k} value={`round:${k}`}>
+                Round {k}
+              </option>
+            ))}
+          </select>
+        )}
+        {changes && "source" in changes && ["worktree", "round"].includes(changes.source) && record.worktree === null && (
           <p className="note">
             This run works in the project's checkout, so this includes the checkout's own changes, not only the run's.
           </p>
         )}
       </div>
-      {read.error !== null ?
-        <p className="problem">{read.error}</p>
+      {shown.error !== null ?
+        <p className="problem">{shown.error}</p>
       : changes === null ?
         <p className="loading">Loading…</p>
       : "gone" in changes ?
@@ -53,7 +82,7 @@ export function ChangesView({ api, project, record, read, visible }: Props) {
           )}
         </p>
       : files.length === 0 ?
-        <p className="empty">Nothing changed since the base.</p>
+        <p className="empty">{source === "run" ? "Nothing changed since the base." : "Nothing changed in this round."}</p>
       : <div className="files-and-file">
           <ul className="files changed-files" aria-label="changed files">
             {files.map((f) => (
@@ -74,7 +103,15 @@ export function ChangesView({ api, project, record, read, visible }: Props) {
             ))}
           </ul>
           {file && (
-            <DiffView api={api} project={project} run={record.id} path={file.path} n={read.n} visible={visible} />
+            <DiffView
+              api={api}
+              project={project}
+              run={record.id}
+              source={source}
+              path={file.path}
+              n={shown.n}
+              visible={visible}
+            />
           )}
         </div>
       }
@@ -100,12 +137,13 @@ function Counts({ file }: { file: ChangedFile }) {
 
 type Loaded = FileDiff | { error: string };
 
-/** The diff of path in run's change, read whenever visible and path or n, the list's read, is new to it; a newer read
- * of the same path keeps the text on show until it arrives, another path shows as loading. */
+/** The diff of path in run's change that source names, read whenever visible and source, path or n, the list's read,
+ * is new to it; a newer read of the same file keeps the text on show until it arrives, another shows as loading. */
 function DiffView({
   api,
   project,
   run,
+  source,
   path,
   n,
   visible,
@@ -113,11 +151,12 @@ function DiffView({
   api: Api;
   project: Project;
   run: string;
+  source: ChangeSource;
   path: string;
   n: number;
   visible: boolean;
 }) {
-  const file = JSON.stringify([project, run, path]);
+  const file = JSON.stringify([project, run, source, path]);
   const wanted = JSON.stringify([file, n]);
   // The read last started, by wanted; "" once it failed, so that it is tried again as visible turns true.
   const fetched = useRef("");
@@ -130,7 +169,7 @@ function DiffView({
       return;
     }
     fetched.current = wanted;
-    api.fileDiff(project, run, path).then(
+    api.fileDiff(project, run, path, source).then(
       (diff) => {
         if (fetched.current === wanted) {
           setLoaded({ file, diff });
@@ -143,7 +182,7 @@ function DiffView({
         }
       },
     );
-  }, [api, project, run, path, file, wanted, visible]);
+  }, [api, project, run, source, path, file, wanted, visible]);
   const diff = loaded.file === file ? loaded.diff : null;
   if (diff === null) {
     return <p className="loading">Loading {path}…</p>;

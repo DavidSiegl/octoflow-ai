@@ -1,5 +1,5 @@
 //! What a run changed, as /changes and /changes/file give it to the desktop app's Changes tab: the files of the
-//! run's whole change, and one file's unified diff. Which change that is, is RunChange's to say. Nothing here moves a
+//! run's whole change or of one round's, and one file's unified diff. Which change that is, is RunChange's to say. Nothing here moves a
 //! ref or uses the work dir's index, so a Builder running git in the same work dir at the same time is not disturbed;
 //! the only things written are git objects (Host::tree_snapshot).
 
@@ -8,46 +8,35 @@ use serde_json::Value;
 use crate::error::OrchestratorError;
 use crate::host::{git_diff, is_commit_id, Host, DEFAULT_TIMEOUT, TAIL_MAX_BYTES};
 use crate::json::object;
-use crate::state::RunState;
+use crate::state::{rounds_prefix, RunState};
 
 /// The most bytes of a file's diff /changes/file gives; a longer diff is cut at the last line end within them.
 pub const DIFF_MAX_BYTES: usize = TAIL_MAX_BYTES;
 
 /// Which of a run's changes a client asks for (`?source=`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
     /// The run's whole change.
     Run,
+    /// Round k's own change, k from 1: from its snapshot's parent, round k−1's snapshot or base, to its snapshot
+    /// (RunState::round_ref).
+    Round(u32),
 }
 
 impl Source {
-    /// The source `?source=` names. Errors: for `round:<k>`, a k from 1 up, why that cannot be had yet, for serve to
-    /// answer with 409; for anything else, why it is no source, for 400.
-    pub fn of(asked: &str) -> Result<Source, SourceRefusal> {
+    /// The source `?source=` names: `run`, or `round:<k>` for a k from 1 up. Errors: why anything else is no source.
+    pub fn of(asked: &str) -> Result<Source, String> {
         if asked == "run" {
             return Ok(Source::Run);
         }
         let round = asked.strip_prefix("round:").and_then(|k| k.parse::<u32>().ok()).filter(|&k| k > 0);
-        Err(match round {
-            Some(k) => {
-                SourceRefusal::Unrecorded(format!("round {k}'s change is not recorded: rounds are not recorded"))
-            }
-            None => SourceRefusal::Unknown(format!("source must be run or round:<k>, not {asked:?}")),
-        })
+        round.map(Source::Round).ok_or_else(|| format!("source must be run or round:<k>, not {asked:?}"))
     }
 }
 
-/// Why Source::of took no source, each with its message.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SourceRefusal {
-    /// A round, whose change this engine does not record.
-    Unrecorded(String),
-    /// No source at all.
-    Unknown(String),
-}
-
-/// The change a run's Changes tab shows, picked in the spec's order: the work dir while it exists, else the branch
-/// while it exists, else none (Gone); NoBase for a run with no base, in a project that is not a git repository.
+/// The change a run's Changes tab shows. Of the whole run, picked in the spec's order: the work dir while it exists,
+/// else the branch while it exists, else none (Gone); of a round, its snapshot's. NoBase for a run with no base, in a
+/// project that is not a git repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunChange {
     /// The change from one git object to another, both fixed, so that a later diff of the same change sees the same
@@ -57,9 +46,9 @@ pub enum RunChange {
         /// What the change was read from.
         side: Side,
         /// The commit the change starts at: the comparison point (comparison_point), or for a branch where it forks
-        /// from that.
+        /// from that; for a round, its snapshot's parent.
         from: String,
-        /// A tree of the work dir, or the branch's commit.
+        /// A tree of the work dir, the branch's commit, or the round's snapshot.
         to: String,
         /// The files the change touches, in git's order.
         files: Vec<Changed>,
@@ -77,6 +66,8 @@ pub enum Side {
     Worktree,
     /// `base...branch`: the branch's commits since it left base.
     Branch,
+    /// A round's snapshot against the one before it, or base.
+    Round,
 }
 
 /// One file a change touches.
@@ -118,17 +109,26 @@ impl Status {
 }
 
 impl RunChange {
-    /// The change of run, a run of the project at project (its absolute directory), as the Changes tab shows it.
-    /// Writes git objects, a tree of the work dir and its untracked files' blobs, and nothing else. Errors: run's base
-    /// or merged base is not a full commit id, as no engine saves (it is never given to git then); git or the host fails, as
+    /// The change of run, a run of the project at project (its absolute directory), that source names, as the
+    /// Changes tab shows it. Writes git objects, a tree of the work dir and its untracked files' blobs, and nothing
+    /// else. Errors: run's base or merged base is not a full commit id, as no engine saves (it is never given to git
+    /// then); a round with no snapshot (saved_rounds), or whose snapshot has no parent; git or the host fails, as
     /// Host::tree_snapshot does on a nested repository without a commit.
-    pub fn of<H: Host + ?Sized>(host: &H, project: &str, run: &RunState) -> Result<RunChange, OrchestratorError> {
+    pub fn of<H: Host + ?Sized>(
+        host: &H,
+        project: &str,
+        run: &RunState,
+        source: Source,
+    ) -> Result<RunChange, OrchestratorError> {
         let Some(base) = run.base.as_deref().filter(|b| !b.is_empty()) else {
             return Ok(RunChange::NoBase);
         };
         // Held to a commit id, as it goes to git as a revision, where text such as `--output=<path>` is an option.
         if !is_commit_id(base) {
             return Err(OrchestratorError(format!("run {}'s base {base:?} is not a commit id", run.run_id)));
+        }
+        if let Source::Round(k) = source {
+            return round_change(host, project, run, k);
         }
         let point = comparison_point(host, project, run, base)?;
         if let Some(tree) = work_dir_tree(host, run)? {
@@ -152,23 +152,26 @@ impl RunChange {
         shown(host, Side::Branch, project, from, tip)
     }
 
-    /// The JSON /changes answers with: {"source", "files"}, each file {"path", "old_path"?, "status", "added",
-    /// "removed", "binary"} with no counts for a binary one; {"gone": true}; or {"source": "none", "files": []}.
-    pub fn to_json(&self) -> Value {
-        match self {
+    /// The JSON /changes answers with, rounds the numbers of the run's saved rounds (saved_rounds) under
+    /// "rounds" in each: {"source", "files"}, source "worktree", "branch" or "round", each file {"path",
+    /// "old_path"?, "status", "added", "removed", "binary"} with no counts for a binary one; {"gone": true}; or
+    /// {"source": "none", "files": []}.
+    pub fn to_json(&self, rounds: &[u32]) -> Value {
+        let mut fields = match self {
             RunChange::Shown { side, files, .. } => {
                 let source = match side {
                     Side::Worktree => "worktree",
                     Side::Branch => "branch",
+                    Side::Round => "round",
                 };
                 let files = files.iter().map(Changed::to_json).collect();
-                Value::Object(object([("source", Value::from(source)), ("files", Value::Array(files))]))
+                vec![("source", Value::from(source)), ("files", Value::Array(files))]
             }
-            RunChange::Gone => Value::Object(object([("gone", Value::from(true))])),
-            RunChange::NoBase => {
-                Value::Object(object([("source", Value::from("none")), ("files", Value::Array(vec![]))]))
-            }
-        }
+            RunChange::Gone => vec![("gone", Value::from(true))],
+            RunChange::NoBase => vec![("source", Value::from("none")), ("files", Value::Array(vec![]))],
+        };
+        fields.push(("rounds", Value::from(rounds.to_vec())));
+        Value::Object(object(fields))
     }
 
     /// The file of the change at path, as files lists it; None when the change lists no file there, which is every
@@ -245,6 +248,40 @@ impl Changed {
         fields.push(("binary", Value::from(self.binary)));
         Value::Object(object(fields))
     }
+}
+
+/// The numbers of run's saved rounds, ascending: those with a snapshot under rounds_prefix in project's
+/// repository (Workflow::save_round). None for a run with no base, whose project may be no git repository. Errors:
+/// git fails.
+pub fn saved_rounds<H: Host + ?Sized>(host: &H, project: &str, run: &RunState) -> Result<Vec<u32>, OrchestratorError> {
+    if run.base.as_deref().is_none_or(str::is_empty) {
+        return Ok(vec![]);
+    }
+    let prefix = rounds_prefix(&run.run_id);
+    let mut rounds: Vec<u32> =
+        host.refs(project, &prefix)?.iter().filter_map(|r| r.strip_prefix(&prefix)?.parse().ok()).collect();
+    rounds.sort_unstable();
+    Ok(rounds)
+}
+
+/// The RunChange::Shown of round k of run: from its snapshot's parent to its snapshot, both as commit ids, so a
+/// snapshot a resumed round replaces later does not change what a diff of this change shows. Errors: round k has no
+/// snapshot, naming it; the snapshot has no parent, as none save_round makes; git fails.
+fn round_change<H: Host + ?Sized>(
+    host: &H,
+    project: &str,
+    run: &RunState,
+    k: u32,
+) -> Result<RunChange, OrchestratorError> {
+    let git_ref = run.round_ref(k);
+    let commit = |rev: &str| answer(host, project, &["rev-parse", "-q", "--verify", &format!("{rev}^{{commit}}")]);
+    let Some(to) = commit(&git_ref)? else {
+        return Err(OrchestratorError(format!("run {} has no snapshot of round {k}", run.run_id)));
+    };
+    let Some(from) = commit(&format!("{to}^1"))? else {
+        return Err(OrchestratorError(format!("run {}'s snapshot of round {k}, {to}, has no parent", run.run_id)));
+    };
+    shown(host, Side::Round, project, from, to)
 }
 
 /// A tree of run's work dir (Host::tree_snapshot) while the run's own work dir is there; None when it is not. A
@@ -396,11 +433,12 @@ mod tests {
     }
 
     #[test]
-    fn a_source_is_run_and_a_round_is_not_recorded() {
+    fn a_source_is_run_or_a_round_from_1() {
         assert_eq!(Source::of("run"), Ok(Source::Run));
-        assert!(matches!(Source::of("round:1"), Err(SourceRefusal::Unrecorded(why)) if why.contains("not recorded")));
-        for asked in ["", "round:0", "round:x", "runs"] {
-            assert!(matches!(Source::of(asked), Err(SourceRefusal::Unknown(_))), "{asked}");
+        assert_eq!(Source::of("round:1"), Ok(Source::Round(1)));
+        assert_eq!(Source::of("round:12"), Ok(Source::Round(12)));
+        for asked in ["", "round:0", "round:x", "round:-1", "runs"] {
+            assert!(Source::of(asked).is_err(), "{asked}");
         }
     }
 }

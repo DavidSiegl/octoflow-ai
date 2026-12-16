@@ -318,10 +318,14 @@ pub(crate) struct FakeState {
     /// By snapshot: the text of each file changed then, by path, None for a deleted one; lock, locked_changes and
     /// restore play the locked files on it.
     pub trees: HashMap<String, BTreeMap<String, Option<String>>>,
-    /// The local refs lock made, with their snapshot.
+    /// The local refs lock and store_snapshot made, with their snapshot.
     pub refs: IndexMap<String, String>,
     /// The error of a failing delete_refs, which then deletes nothing; None deletes.
     pub delete_refs_error: Option<String>,
+    /// (ref, parent) of each store_snapshot that stored one, in order; its commit is stored<n> for the nth.
+    pub stored: Vec<(String, String)>,
+    /// The error every store_snapshot fails with, storing nothing; None stores.
+    pub store_snapshot_error: Option<String>,
     /// Run directories, by path, that remove_run_dir fails to delete, leaving them whole.
     pub undeletable_run_dirs: BTreeSet<String>,
     /// (ref, paths) of each restore.
@@ -450,6 +454,8 @@ impl FakeHost {
                 trees: HashMap::new(),
                 refs: IndexMap::new(),
                 delete_refs_error: None,
+                stored: vec![],
+                store_snapshot_error: None,
                 undeletable_run_dirs: BTreeSet::new(),
                 restores: vec![],
                 tree_snapshots: vec![],
@@ -1065,6 +1071,24 @@ impl Host for FakeHost {
 
     fn snapshot(&self, cwd: &str, parent: &str, message: &str) -> Result<String, OrchestratorError> {
         Ok(self.state().snapshot(cwd, parent, message))
+    }
+
+    /// Recorded in stored, apart from snapshot's record, its commit stored<n> holding nothing lock's could read.
+    fn store_snapshot(
+        &self,
+        _cwd: &str,
+        parent: &str,
+        git_ref: &str,
+        _message: &str,
+    ) -> Result<String, OrchestratorError> {
+        let mut s = self.state();
+        if let Some(error) = &s.store_snapshot_error {
+            return Err(OrchestratorError(error.clone()));
+        }
+        s.stored.push((git_ref.to_string(), parent.to_string()));
+        let sha = format!("stored{}", s.stored.len());
+        s.refs.insert(git_ref.to_string(), sha.clone());
+        Ok(sha)
     }
 
     fn lock(&self, cwd: &str, base: &str, git_ref: &str) -> Result<Vec<String>, OrchestratorError> {

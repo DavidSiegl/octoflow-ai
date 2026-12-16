@@ -889,10 +889,22 @@ pub fn run_key(run_id: &str) -> &str {
     run_id.rsplit('-').next().unwrap_or(run_id)
 }
 
-/// Where the run of run_id keeps its local refs, `refs/orchestrator/<key>/`, in the project's repository. Nothing
-/// pushes them; the run's end in done (Workflow::clean_up_locks) and its close (cli::close::close_run) delete them.
+/// Where the run of run_id keeps its local refs, `refs/orchestrator/<key>/`, in the project's repository: its locks
+/// under locks_prefix and its rounds' snapshots under rounds_prefix. Nothing pushes them; the run's end in done
+/// deletes its locks (Workflow::clean_up_locks), and its close (cli::close::close_run) all of them.
 pub fn refs_prefix(run_id: &str) -> String {
     format!("{LOCAL_REFS_PREFIX}{}/", run_key(run_id))
+}
+
+/// Where the run of run_id keeps the commits of the files its steps locked, one ref per locking step
+/// (RunState::lock_ref).
+pub fn locks_prefix(run_id: &str) -> String {
+    format!("{}locked/", refs_prefix(run_id))
+}
+
+/// Where the run of run_id keeps its rounds' snapshots, `<rounds_prefix><n>` for round n (RunState::round_ref).
+pub fn rounds_prefix(run_id: &str) -> String {
+    format!("{}round/", refs_prefix(run_id))
 }
 
 impl RunState {
@@ -1195,7 +1207,13 @@ impl RunState {
 
     /// The local ref of the commit that holds the files the step locked.
     pub fn lock_ref(&self, step_id: &str) -> String {
-        format!("{}locked/{step_id}", refs_prefix(&self.run_id))
+        format!("{}{step_id}", locks_prefix(&self.run_id))
+    }
+
+    /// The local ref of round n's snapshot: the work dir as round n's last editing turn left it, committed on top of
+    /// round n−1's snapshot, or of base for round 1 or where round n−1 has none (Workflow::save_round).
+    pub fn round_ref(&self, n: u32) -> String {
+        format!("{}{n}", rounds_prefix(&self.run_id))
     }
 
     /// The default workflow's spec; the quality files below are every workflow's.

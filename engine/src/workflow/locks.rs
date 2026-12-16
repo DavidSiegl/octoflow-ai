@@ -12,7 +12,7 @@ use crate::json::Object;
 use crate::paths::{file_name, split_extension};
 use crate::pipeline::Step;
 use crate::prompts::Prompt;
-use crate::state::{refs_prefix, Restored};
+use crate::state::{locks_prefix, Restored};
 
 impl Workflow<'_> {
     /// After the editing step's turn in round n: restore the files other steps locked that the turn changed, then lock
@@ -72,13 +72,14 @@ impl Workflow<'_> {
         Ok(Some(record))
     }
 
-    /// At the end of a run, delete its local refs; a failure is only logged.
+    /// At the run's end in done, delete the refs of its locked files; a failure is only logged. Its rounds' snapshots
+    /// stay, for the Changes tab, until the run is closed (crate::state::refs_prefix).
     pub(super) fn clean_up_locks(&self) {
         let s = &self.state;
         if s.locked.is_empty() {
             return;
         }
-        let prefix = refs_prefix(&s.run_id);
+        let prefix = locks_prefix(&s.run_id);
         if let Err(e) = self.host.delete_refs(&s.cwd, &prefix) {
             self.human.log(&format!("could not delete the refs under {prefix}: {e}"));
         }

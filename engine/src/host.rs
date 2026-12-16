@@ -841,15 +841,29 @@ pub trait Host {
         }
     }
 
+    /// Snapshot the working tree on top of parent, as snapshot does, with message, and store the commit under ref, a
+    /// full local ref name, replacing what ref held; returns the commit. The ref keeps the commit from git gc; nothing
+    /// pushes it. No other ref moves and the index stays as it was. Errors: as snapshot's; git cannot write the ref.
+    fn store_snapshot(
+        &self,
+        cwd: &str,
+        parent: &str,
+        git_ref: &str,
+        message: &str,
+    ) -> Result<String, OrchestratorError> {
+        let sha = self.snapshot(cwd, parent, message)?;
+        self.git(cwd, &["update-ref", git_ref, &sha])?;
+        Ok(sha)
+    }
+
     // Locked files (Step.locks). Their paths are relative to the repository's top level, whatever directory of the
     // repository cwd is.
 
-    /// Snapshot the working tree on top of base, store the commit under ref, replacing what ref held, and return the
-    /// paths whose files the snapshot changes from base: added, edited or deleted, a rename as its two paths. ref is a
-    /// local ref, which keeps the commit from git gc; nothing pushes it.
+    /// Snapshot the working tree on top of base, store the commit under ref, replacing what ref held
+    /// (store_snapshot), and return the paths whose files the snapshot changes from base: added, edited or deleted, a
+    /// rename as its two paths.
     fn lock(&self, cwd: &str, base: &str, git_ref: &str) -> Result<Vec<String>, OrchestratorError> {
-        let sha = self.snapshot(cwd, base, &format!("locked files, {git_ref}"))?;
-        self.git(cwd, &["update-ref", git_ref, &sha])?;
+        let sha = self.store_snapshot(cwd, base, git_ref, &format!("locked files, {git_ref}"))?;
         utf8_paths(&names_between(self, cwd, base, &sha, &[])?)
     }
 

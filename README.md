@@ -200,6 +200,8 @@ refuses to open it the first time if a browser downloaded it.
   and ignored ones not; for an in-place run this includes your own changes to the checkout, and the tab says so. Once
   the worktree is gone it shows the run's branch since its base, and once that is gone too it links the pull request.
   A newer base that publishing merged into the run is not counted as the run's change.
+  Once a round's editing is done, a picker above the list offers that round's own change beside the whole run's: the
+  engine keeps each round as a local ref, which a finished run keeps until it is closed.
   It reads again when a turn ends and on Refresh, never on a timer. A run in a project that is not a git repository has
   no Changes tab.
 - **Needs you.** When a run in any open project needs you (a permission request, a message, a blocked agent's

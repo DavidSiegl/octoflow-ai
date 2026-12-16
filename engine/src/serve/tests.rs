@@ -3459,7 +3459,7 @@ fn changes_list_a_worktree_run_s_modified_added_deleted_and_renamed_files_and_di
     renamed["old_path"] = json!("lib.py");
     let files =
         [file("app.py", "modified", 1, 1), file("gone.py", "deleted", 0, 2), file("new.py", "added", 3, 0), renamed];
-    assert_eq!(listed, json!({"source": "worktree", "files": files}));
+    assert_eq!(listed, json!({"source": "worktree", "files": files, "rounds": []}));
     let diff = changes_reply(&answering, &repo, Some("app.py"), &[]);
     assert_eq!(diff.status, Some(200), "{diff:?}");
     let diff = diff.json();
@@ -3511,7 +3511,7 @@ fn changes_of_a_closed_run_whose_worktree_went_are_its_branch_s_since_base() {
 
     assert_eq!(
         listed,
-        json!({"source": "branch", "files": [{"path": "app.py", "status": "modified", "added": 1, "removed": 1, "binary": false}]})
+        json!({"source": "branch", "files": [{"path": "app.py", "status": "modified", "added": 1, "removed": 1, "binary": false}], "rounds": []})
     );
     let text = changes_reply(&answering, &repo, Some("app.py"), &[]).json()["text"].text();
     assert!(text.ends_with("-one\n+two\n"), "{text}");
@@ -3523,7 +3523,7 @@ fn changes_of_a_run_whose_worktree_and_branch_went_are_gone() {
     repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
     repo.git(&["branch", "--quiet", "-D", CHANGES_BRANCH]);
 
-    assert_eq!(changes_json(&changes_reply(&answering, &repo, None, &[])), json!({"gone": true}));
+    assert_eq!(changes_json(&changes_reply(&answering, &repo, None, &[])), json!({"gone": true, "rounds": []}));
     assert_eq!(changes_reply(&answering, &repo, Some("app.py"), &[]).status, Some(403));
 }
 
@@ -3532,12 +3532,15 @@ fn changes_of_a_run_with_no_base_are_none() {
     let (repo, wt, answering) = changes_run(|state, _| state.base = None);
     crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
 
-    assert_eq!(changes_json(&changes_reply(&answering, &repo, None, &[])), json!({"source": "none", "files": []}));
+    assert_eq!(
+        changes_json(&changes_reply(&answering, &repo, None, &[])),
+        json!({"source": "none", "files": [], "rounds": []})
+    );
     assert_eq!(changes_reply(&answering, &repo, Some("app.py"), &[]).status, Some(403));
 }
 
 #[test]
-fn a_change_s_file_is_refused_unless_changes_lists_it_and_a_round_is_not_recorded() {
+fn a_change_s_file_is_refused_unless_changes_lists_it_and_a_source_must_be_one() {
     let (repo, wt, answering) = changes_run(|_, _| {});
     crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
 
@@ -3547,16 +3550,71 @@ fn a_change_s_file_is_refused_unless_changes_lists_it_and_a_round_is_not_recorde
         assert!(reply.error().contains("is not a file run"), "{}", reply.error());
     }
     for path in [None, Some("app.py")] {
-        let reply = changes_reply(&answering, &repo, path, &[("source", "round:1")]);
-        assert_eq!(reply.status, Some(409), "{reply:?}");
-        assert!(reply.error().contains("rounds are not recorded"), "{}", reply.error());
-        assert_eq!(changes_reply(&answering, &repo, path, &[("source", "all")]).status, Some(400));
+        for source in ["all", "round:0", "round:x"] {
+            assert_eq!(changes_reply(&answering, &repo, path, &[("source", source)]).status, Some(400), "{source}");
+        }
     }
     let unknown = answering.get(&format!(
         "/changes?{}",
         urlencode(&[("cwd", &repo.path), ("run", "20990101-000000-000000"), ("source", "run")])
     ));
     assert_eq!(unknown.status, Some(404), "{unknown:?}");
+}
+
+/// Save the worktree wt of changes_run's run as round k's snapshot, as Workflow::save_round does: on round k−1's,
+/// or the base for round 1.
+fn save_round(repo: &Repo, wt: &str, k: u32) {
+    let state = RunState::new(CHANGES_RUN, "a task", &repo.path);
+    let parent = if k == 1 { repo.base().to_string() } else { state.round_ref(k - 1) };
+    repo.host.store_snapshot(wt, &parent, &state.round_ref(k), &format!("round {k}")).unwrap();
+}
+
+#[test]
+fn a_round_s_change_is_its_snapshot_against_the_round_before_s_and_changes_list_the_rounds_saved() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    save_round(&repo, &wt, 1);
+    crate::host::tests::put(&format!("{wt}/app.py"), "three\n");
+    crate::host::tests::put(&format!("{wt}/new.py"), "new\n");
+    save_round(&repo, &wt, 2);
+    // After round 2, the work dir moves on, which neither round holds.
+    crate::host::tests::put(&format!("{wt}/later.py"), "later\n");
+    fn round(k: &str) -> [(&str, &str); 1] {
+        [("source", k)]
+    }
+
+    let file = |path: &str, status: &str, added: u64, removed: u64| json!({"path": path, "status": status, "added": added, "removed": removed, "binary": false});
+    assert_eq!(
+        changes_json(&changes_reply(&answering, &repo, None, &round("round:1"))),
+        json!({"source": "round", "files": [file("app.py", "modified", 1, 1)], "rounds": [1, 2]})
+    );
+    assert_eq!(
+        changes_json(&changes_reply(&answering, &repo, None, &round("round:2"))),
+        json!({"source": "round", "files": [file("app.py", "modified", 1, 1), file("new.py", "added", 1, 0)], "rounds": [1, 2]})
+    );
+    let whole = changes_json(&changes_reply(&answering, &repo, None, &[]));
+    assert_eq!((whole["source"].text(), &whole["rounds"]), ("worktree".into(), &json!([1, 2])));
+
+    let text = |path, k| changes_reply(&answering, &repo, Some(path), &round(k)).json()["text"].text();
+    assert!(text("app.py", "round:1").ends_with("-one\n+two\n"), "{}", text("app.py", "round:1"));
+    assert!(text("app.py", "round:2").ends_with("-two\n+three\n"), "{}", text("app.py", "round:2"));
+    // Each source diffs only what its own list showed.
+    assert_eq!(changes_reply(&answering, &repo, Some("new.py"), &round("round:1")).status, Some(403));
+    assert_eq!(changes_reply(&answering, &repo, Some("later.py"), &round("round:2")).status, Some(403));
+    assert!(text("app.py", "run").ends_with("-one\n+three\n"), "{}", text("app.py", "run"));
+}
+
+#[test]
+fn a_round_with_no_snapshot_is_refused_naming_it() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    save_round(&repo, &wt, 1);
+
+    for path in [None, Some("app.py")] {
+        let reply = changes_reply(&answering, &repo, path, &[("source", "round:3")]);
+        assert_eq!(reply.status, Some(404), "{reply:?}");
+        assert_eq!(reply.error(), format!("run {CHANGES_RUN} has no round 3 saved"));
+    }
 }
 
 #[test]
@@ -3618,7 +3676,7 @@ fn a_worktree_directory_left_without_its_git_file_is_no_work_dir_and_the_branch_
 
     assert_eq!(
         listed,
-        json!({"source": "branch", "files": [{"path": "app.py", "status": "modified", "added": 1, "removed": 1, "binary": false}]})
+        json!({"source": "branch", "files": [{"path": "app.py", "status": "modified", "added": 1, "removed": 1, "binary": false}], "rounds": []})
     );
 }
 

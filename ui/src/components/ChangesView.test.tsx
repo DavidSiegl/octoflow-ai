@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import type { Api, FileDiff, RunChanges, RunRecord } from "../api";
+import type { Api, ChangeSource, FileDiff, RunChanges, RunRecord } from "../api";
 import { diffLines } from "../changes";
 import { RunDetail, type RunDetailView } from "./RunDetail";
 
@@ -79,22 +79,26 @@ const CHANGED: RunChanges = {
     },
     { path: "logo.png", status: "added", binary: true },
   ],
+  rounds: [],
 };
 
 const APP_DIFF =
   "diff --git a/app.py b/app.py\nindex 1..2 100644\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-one\n+two\n";
 
-/** An Api answering /changes with changes() and /changes/file with diffs' entry for the path, recording each read. */
-function recordedApi(changes: () => RunChanges, diffs: Record<string, FileDiff> = {}) {
-  const lists: string[] = [];
+/** An Api answering /changes with changes(source) and /changes/file with diffs' entry for the path, recording each
+ * read: lists the sources of the lists read, paths the paths of the diffs read and diffSources their sources. */
+function recordedApi(changes: (source: ChangeSource) => RunChanges, diffs: Record<string, FileDiff> = {}) {
+  const lists: ChangeSource[] = [];
   const paths: string[] = [];
+  const diffSources: ChangeSource[] = [];
   const api = {
-    runChanges: vi.fn(async (_project: unknown, run: string) => {
-      lists.push(run);
-      return changes();
+    runChanges: vi.fn(async (_project: unknown, _run: string, source: ChangeSource) => {
+      lists.push(source);
+      return changes(source);
     }),
-    fileDiff: vi.fn(async (_project: unknown, _run: string, path: string) => {
+    fileDiff: vi.fn(async (_project: unknown, _run: string, path: string, source: ChangeSource) => {
       paths.push(path);
+      diffSources.push(source);
       const diff = diffs[path];
       if (!diff) {
         throw new Error(`no diff of ${path}`);
@@ -103,7 +107,7 @@ function recordedApi(changes: () => RunChanges, diffs: Record<string, FileDiff> 
     }),
     fileText: async () => "",
   } as unknown as Api;
-  return { api, lists, paths };
+  return { api, lists, paths, diffSources };
 }
 
 /** RunDetail of r, the tab chosen kept as the app keeps it, starting on tab. */
@@ -229,7 +233,7 @@ describe("the Changes tab", () => {
   });
 
   it("has no tab for a run with no base", async () => {
-    const { api } = recordedApi(() => ({ source: "none", files: [] }));
+    const { api } = recordedApi(() => ({ source: "none", files: [], rounds: [] }));
     render(<Detail api={api} r={record([])} visible tab="changes" />);
     await settle();
     expect(screen.queryByRole("tab", { name: /Changes/ })).toBeNull();
@@ -237,7 +241,7 @@ describe("the Changes tab", () => {
   });
 
   it("says a run's change is gone and links its pull request", async () => {
-    const { api } = recordedApi(() => ({ gone: true }));
+    const { api } = recordedApi(() => ({ gone: true, rounds: [] }));
     const r = record([], { pr: { url: PR, state: "MERGED", error: null } });
     render(<Detail api={api} r={r} visible tab="changes" />);
     await settle();
@@ -256,6 +260,55 @@ describe("the Changes tab", () => {
     expect(screen.getByText(/includes the checkout's own changes/)).toBeInTheDocument();
     rerender(<Detail api={api} r={record([])} visible tab="changes" />);
     expect(screen.queryByText(/includes the checkout's own changes/)).toBeNull();
+  });
+
+  it("picks the whole run or a saved round, reads the round chosen, and keeps the choice across tabs", async () => {
+    const round2: RunChanges = {
+      source: "round",
+      files: [{ path: "lib.py", status: "modified", added: 3, removed: 1, binary: false }],
+      rounds: [1, 2],
+    };
+    const { api, lists, diffSources } = recordedApi(
+      (source) => (source === "round:2" ? round2 : { ...CHANGED, rounds: [1, 2] }),
+      { "app.py": { text: APP_DIFF, cut: false }, "lib.py": { text: "@@ -1 +1 @@\n-a\n+b\n", cut: false } },
+    );
+    render(<Detail api={api} r={record(["2026-12-16T12:05:00Z", "2026-12-16T12:09:00Z"])} visible tab="changes" />);
+    await settle();
+
+    const picker = screen.getByRole("combobox", { name: "change shown" });
+    expect(picker).toHaveValue("run");
+    expect(within(picker).getAllByRole("option").map((o) => o.textContent)).toEqual(["Whole run", "Round 1", "Round 2"]);
+    expect(lists).toEqual(["run"]);
+
+    fireEvent.change(picker, { target: { value: "round:2" } });
+    await settle();
+    expect(lists).toEqual(["run", "round:2"]);
+    const list = screen.getByRole("list", { name: "changed files" });
+    expect(within(list).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
+      "lib.py, modified, 3 added, 1 removed",
+    ]);
+    expect(screen.getByLabelText("the diff of lib.py")).toHaveTextContent("+b");
+    expect(diffSources).toEqual(["run", "round:2"]);
+    // The tab's count stays the whole run's.
+    expect(screen.getByRole("tab", { name: "Changes · 3" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Handoff files/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Changes · 3" }));
+    await settle();
+    expect(screen.getByRole("combobox", { name: "change shown" })).toHaveValue("round:2");
+    expect(screen.getByLabelText("the diff of lib.py")).toBeInTheDocument();
+    expect(lists).toEqual(["run", "round:2"]);
+
+    fireEvent.change(screen.getByRole("combobox", { name: "change shown" }), { target: { value: "run" } });
+    await settle();
+    expect(screen.getByLabelText("the diff of app.py")).toBeInTheDocument();
+  });
+
+  it("offers no picker while no round is saved", async () => {
+    const { api } = recordedApi(() => CHANGED, { "app.py": { text: APP_DIFF, cut: false } });
+    render(<Detail api={api} r={record([])} visible tab="changes" />);
+    await settle();
+    expect(screen.queryByRole("combobox", { name: "change shown" })).toBeNull();
   });
 
   it("shows why the list could not be read, and reads it again on Refresh", async () => {

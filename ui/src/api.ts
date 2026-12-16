@@ -459,10 +459,18 @@ export interface ChangedFile {
   binary: boolean;
 }
 
-/** What a run changed, as GET /changes gives it: read from its work dir ("worktree"), or once that is gone from its
- * branch since its base ("branch"); gone once neither is on this computer; "none", with no files, for a run with no
- * base, in a project that is not a git repository. */
-export type RunChanges = { source: "worktree" | "branch" | "none"; files: ChangedFile[] } | { gone: true };
+/** Which of a run's changes GET /changes is asked for: the whole run's, or round k's own, from round k−1's snapshot
+ * (or the run's base) to round k's. */
+export type ChangeSource = "run" | `round:${number}`;
+
+/** What a run changed, as GET /changes gives it. Of the whole run: read from its work dir ("worktree"), or once that
+ * is gone from its branch since its base ("branch"); gone once neither is on this computer; "none", with no files,
+ * for a run with no base, in a project that is not a git repository. Of a round: "round". rounds, in every answer, are
+ * the numbers of the rounds whose snapshot is saved, ascending, each one a source "round:<k>" can ask for. */
+export type RunChanges = (
+  | { source: "worktree" | "branch" | "round" | "none"; files: ChangedFile[] }
+  | { gone: true }
+) & { rounds: number[] };
 
 /** One file's unified diff, as GET /changes/file gives it; cut when text is only its first lines (the engine's
  * DIFF_MAX_BYTES). */
@@ -527,15 +535,16 @@ export class Api {
     return this.text(this.url("/file", project, query));
   }
 
-  /** What the run changed, its whole change (serve's /changes); rejects with the server's error message. */
-  async runChanges(project: Project, run: string): Promise<RunChanges> {
-    return (await this.json(this.url("/changes", project, { run, source: "run" }))) as RunChanges;
+  /** What the run changed, the change source names (serve's /changes); rejects with the server's error message, with
+   * status 404 for a round with no snapshot saved. */
+  async runChanges(project: Project, run: string, source: ChangeSource): Promise<RunChanges> {
+    return (await this.json(this.url("/changes", project, { run, source }))) as RunChanges;
   }
 
-  /** The unified diff of path, a file runChanges lists for the run; rejects with the server's error message, with
-   * status 403 for a path the change no longer lists. */
-  async fileDiff(project: Project, run: string, path: string): Promise<FileDiff> {
-    const url = this.url("/changes/file", project, { run, source: "run", path });
+  /** The unified diff of path, a file runChanges last listed for the run and source; rejects with the server's error
+   * message, with status 403 for a path that change does not list. */
+  async fileDiff(project: Project, run: string, path: string, source: ChangeSource): Promise<FileDiff> {
+    const url = this.url("/changes/file", project, { run, source, path });
     const body = (await this.json(url)) as Partial<FileDiff>;
     if (typeof body.text !== "string") {
       throw new HttpError(200, "the answer has no text");
