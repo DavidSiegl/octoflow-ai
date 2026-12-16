@@ -109,12 +109,13 @@ fn notify_command_gets_the_title_and_body_as_1_and_2_verbatim_beside_the_notifie
     let herdr = ProcessHerdr::in_environment(None, environment(Some(&d.path()), &[]).into_iter(), &Interrupt::new());
     let human =
         LocalHuman::new(Box::new(herdr), Some(notify_command(&format!("printf '%s|%s\\n' \"$1\" \"$2\" >> '{got}'"))));
+    let title = format!("Builder is blocked; $(touch '{ran}') \"x\"");
     let body = format!("$(touch '{ran}'); `touch '{ran}'` 'single' \"double\" $HOME");
 
-    human.notify("Builder is blocked", &body);
+    human.notify(&title, &body);
 
-    assert_eq!(when_written(&got, |t| t.ends_with('\n')), format!("Builder is blocked|{body}\n"));
-    assert!(std::fs::read_to_string(&args).unwrap().starts_with("notification show Builder is blocked --body"));
+    assert_eq!(when_written(&got, |t| t.ends_with('\n')), format!("{title}|{body}\n"));
+    assert!(std::fs::read_to_string(&args).unwrap().starts_with(&format!("notification show {title} --body")));
     assert!(!std::path::Path::new(&ran).exists(), "the body ran");
 }
 
@@ -130,13 +131,17 @@ fn notify_command_is_not_waited_for_and_leaves_no_zombie() {
 
     let pid = when_written(&pid, |t| !t.is_empty());
     let pid: i32 = pid.trim().parse().expect("the command wrote its pid");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !crate::host::Detached::of(pid).exited() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // Gone, not a zombie: the thread that waited for it reaped it.
+    // Gone, not a zombie: the thread that waited for it reaped it. A zombie keeps its /proc entry, so the wait is
+    // for the entry, not for Detached::exited, which a zombie already satisfies.
     #[cfg(target_os = "linux")]
-    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "{pid} is left");
+    {
+        let entry = format!("/proc/{pid}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::path::Path::new(&entry).exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!std::path::Path::new(&entry).exists(), "{pid} is left");
+    }
 }
 
 #[test]
@@ -162,6 +167,16 @@ fn notify_command_that_fails_is_reported_once_and_still_run_by_later_notificatio
     let missing: Vec<String> = reports.iter().collect();
     assert_eq!(missing.len(), 1, "{missing:?}");
     assert!(missing[0].contains("exit status: 127"), "{missing:?}");
+
+    // Through the human, a failing command costs the notifier nothing and each notification still runs it; its one
+    // log line goes to stderr (LocalHuman::notify), which the test does not read.
+    tool(&d.path(), "herdr", &format!("#!/bin/sh\necho shown >> '{runs}'\necho '{{\"result\": {{}}}}'\n"));
+    let herdr = ProcessHerdr::in_environment(None, environment(Some(&d.path()), &[]).into_iter(), &Interrupt::new());
+    let human = LocalHuman::new(Box::new(herdr), Some(notify_command(&format!("echo run >> '{runs}'; exit 3"))));
+    human.notify("t", "b");
+    human.notify("t", "b");
+    let text = when_written(&runs, |t| t.lines().count() == 7);
+    assert_eq!((text.matches("shown").count(), text.matches("run").count()), (2, 5), "{text}");
 }
 
 #[test]
