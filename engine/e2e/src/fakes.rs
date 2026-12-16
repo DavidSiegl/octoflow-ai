@@ -510,8 +510,8 @@ pub fn gate(ledger: &Ledger, args: &[String]) -> i32 {
     };
     if let Some(hold) = judgement.get("hold").and_then(Value::as_str).filter(|h| !h.is_empty()) {
         let group = out.parent().expect("--out names a file in the job's directory").join("group");
-        // Through the ledger, which panics once the world is gone, so that a hold whose engine died before it wrote
-        // group ends with its test rather than polling, detached, forever.
+        // Through the ledger, whose wait is bounded (ledger::wait_until), so that a hold whose engine died before it
+        // wrote group does not poll, detached, forever.
         wait_until(ledger, |_| group.exists());
         ledger.change(|state| array_at(state, "reached").push(Value::from(hold)));
         wait_until(ledger, |state| holds(state, "released", hold));
