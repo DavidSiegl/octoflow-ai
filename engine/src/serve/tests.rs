@@ -1686,18 +1686,24 @@ fn fake_orchestrator(
     commands
 }
 
+/// A sweep's line for a running run, the reason its orchestrator gives for running (Condition::running_why).
+fn still_running(run_id: &str, why: &str) -> Outcome {
+    Outcome::Skipped(format!("run {run_id} is still running ({why}); stop it before closing it"))
+}
+
+/// The desktop app's run run_id still running in repo, saved as save_app_run saves it; gives its state.
+fn save_running_app_run(repo: &Repo, run_id: &str) -> RunState {
+    let dir = save_app_run(&repo.path, run_id, |state| state.error = None);
+    RunState::from_text(&std::fs::read_to_string(format!("{dir}/state.json")).unwrap()).unwrap()
+}
+
+/// The Clean up dialog's sweep closes a desktop app's stopped run from its state and skips its running one as still
+/// running, sending its socket nothing, so that its worktree's work stays; herdr is never asked of either.
 #[test]
-fn a_desktop_app_s_run_is_closed_through_its_socket_while_running_and_from_state_once_not_never_asking_herdr() {
+fn a_desktop_app_s_running_run_is_skipped_untold_and_its_stopped_one_closed_from_state_never_asking_herdr() {
     let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
-    let save = |id: &str, error: Option<&str>| {
-        let mut state = RunState::new(id, "a task", &repo.path);
-        (state.phase, state.round, state.backend) = ("build".into(), 1, Backend::Acp);
-        state.error = error.map(String::from);
-        repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
-        state
-    };
-    let running = save(APP_RUNNING, None);
-    save(APP_STOPPED, Some("interrupted"));
+    let running = save_running_app_run(&repo, APP_RUNNING);
+    save_app_run(&repo.path, APP_STOPPED, |_| {});
     let sock_dir = TempDir::for_sockets();
     let commands = fake_orchestrator(running, &sock_dir.path(), |_| {});
     let answering = answering_in(&repo);
@@ -1706,23 +1712,24 @@ fn a_desktop_app_s_run_is_closed_through_its_socket_while_running_and_from_state
     let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
     let runs = closed_runs(&answering.post(&target, &close_body(&preview)));
 
+    let Outcome::Skipped(why) = &preview[0].outcome else { panic!("{preview:?}") };
+    assert!(why.starts_with(&format!("run {APP_RUNNING} is still running (")), "{why}");
+    let skipped = preview[0].clone();
     let nothing_left = "record it as closed; nothing else is left";
-    let stop_it = format!("stop it; {nothing_left}");
-    assert_eq!(preview, [swept(APP_RUNNING, closed(&stop_it, &[])), swept(APP_STOPPED, closed(nothing_left, &[]))]);
-    let no_agent = closed("no agent left", &[]);
-    assert_eq!(runs, [swept(APP_RUNNING, no_agent.clone()), swept(APP_STOPPED, no_agent)]);
-    assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
-    assert_eq!(saved_closed(&repo, APP_RUNNING).as_deref(), Some("no agent left"));
+    assert_eq!(preview, [skipped, swept(APP_STOPPED, closed(nothing_left, &[]))]);
+    assert_eq!(runs, [swept(APP_STOPPED, closed("no agent left", &[]))]);
+    assert!(commands.recv_timeout(Duration::from_millis(500)).is_err(), "the running run was told something");
+    assert_eq!(saved_closed(&repo, APP_RUNNING), None);
     assert_eq!(saved_closed(&repo, APP_STOPPED).as_deref(), Some("no agent left"));
     let s = answering.console.state();
     assert!(s.workspace_calls.is_empty() && s.typed.is_empty(), "herdr was asked: {:?}", s.workspace_calls);
 }
 
 /// A2: an app's run whose heartbeat is late while its orchestrator, this test's process as its owner record names it,
-/// still runs here is a running one to the Clean up dialog's sweep: its preview says it will stop it, and the close
-/// stops it through its socket before closing it, rather than closing it outright.
+/// still runs here is a running one to the Clean up dialog's sweep: its preview skips it as still running, and a close
+/// sent the preview's runs, or that run by name, neither stops nor closes it.
 #[test]
-fn a_desktop_app_s_run_whose_heartbeat_is_late_while_its_orchestrator_still_runs_here_is_stopped_before_closing() {
+fn a_desktop_app_s_run_whose_heartbeat_is_late_while_its_orchestrator_still_runs_here_is_skipped_not_stopped() {
     let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
     let mut late = RunState::new(APP_RUNNING, "a task", &repo.path);
     (late.phase, late.round, late.backend) = ("build".into(), 1, Backend::Acp);
@@ -1737,46 +1744,47 @@ fn a_desktop_app_s_run_whose_heartbeat_is_late_while_its_orchestrator_still_runs
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
     crate::host::tests::set_mtime(&path, now - (crate::constants::STALE_SECONDS as i64 + 120));
     let sock_dir = TempDir::for_sockets();
-    // Released as an orchestrator releases a run: no owner left.
     let commands = fake_orchestrator(late, &sock_dir.path(), |released| released.owner = None);
     let answering = answering_in(&repo);
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
 
     let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
-    assert_eq!(preview, [swept(APP_RUNNING, closed("stop it; record it as closed; nothing else is left", &[]))]);
-    let runs = closed_runs(&answering.post(&target, &close_body(&preview)));
+    let why = format!("no heartbeat for 12m, but its orchestrator, pid {me}, is still running here");
+    assert_eq!(preview, [swept(APP_RUNNING, still_running(APP_RUNNING, &why))]);
+    let as_if_previewed = [swept(APP_RUNNING, closed("record it as closed; nothing else is left", &[]))];
+    let runs = closed_runs(&answering.post(&target, &close_body(&as_if_previewed)));
 
-    assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
-    assert_eq!(runs, [swept(APP_RUNNING, closed("no agent left", &[]))]);
-    assert_eq!(saved_closed(&repo, APP_RUNNING).as_deref(), Some("no agent left"));
+    assert_eq!(runs, [swept(APP_RUNNING, still_running(APP_RUNNING, &why))]);
+    assert!(commands.recv_timeout(Duration::from_millis(500)).is_err(), "the run was told to stop");
+    assert_eq!(saved_closed(&repo, APP_RUNNING), None);
 }
 
+/// A3: close of one named desktop app's run still running, as `close <run> --acp` asks it, stops it through its
+/// socket and, once it is released, closes it; only a sweep leaves such a run alone.
 #[test]
-fn a_running_app_run_that_changes_while_it_stops_is_skipped_saying_it_was_stopped() {
-    let (repo, wt, answering) = closing();
-    let mut running = RunState::new(APP_RUNNING, "a task", &repo.path);
-    (running.phase, running.round, running.backend) = ("build".into(), 1, Backend::Acp);
-    (running.worktree, running.branch, running.base) =
-        (Some(wt.clone()), Some(CLOSE_BRANCH.into()), Some(repo.base().to_string()));
-    repo.host.write(&format!("{}/state.json", running.dir()), &running.to_text(), false).unwrap();
+fn closing_one_named_running_desktop_app_run_stops_it_then_closes_it() {
+    let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
+    let running = save_running_app_run(&repo, APP_RUNNING);
     let sock_dir = TempDir::for_sockets();
-    let new_file = format!("{wt}/new.py");
-    let commands = fake_orchestrator(running, &sock_dir.path(), move |_| crate::host::tests::put(&new_file, "new\n"));
-    let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
-    let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
-    let app_only: Vec<_> = preview.into_iter().filter(|r| r.run_id == APP_RUNNING).collect();
+    let commands = fake_orchestrator(running, &sock_dir.path(), |_| {});
+    let stopping = Interrupt::new();
+    let host = ProcessHost::local(&stopping);
+    let here = crate::runs::local_host();
+    let sweeper = crate::cli::sweep::Sweeper {
+        host: &host,
+        interrupt: &stopping,
+        machine: crate::runs::ThisMachine::new(&here, &|_| false, &|_| None),
+        stdout: &|_| {},
+        scope: crate::host::RunScope::Inside,
+        acp: true,
+    };
+    let places = crate::agents::EitherBackend { herdr: &FakeConsole::default(), acp: &crate::acp::LeftoverGroups };
 
-    let runs = closed_runs(&answering.post(&target, &close_body(&app_only)));
+    let closed = crate::cli::close::close_run(&sweeper, &places, &repo.path, APP_RUNNING, false).unwrap();
 
     assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
-    let now = format!("delete worktree {wt}; delete branch {CLOSE_BRANCH}");
-    let skipped = format!(
-        "run {APP_RUNNING} was stopped, but not closed: run {APP_RUNNING} changed since the preview: closing it would \
-         now {now}"
-    );
-    assert_eq!(runs, [swept(APP_RUNNING, Outcome::Skipped(skipped))]);
-    assert!(std::path::Path::new(&wt).exists());
-    assert_eq!(saved_closed(&repo, APP_RUNNING), None);
+    assert_eq!(closed, "no agent left");
+    assert_eq!(saved_closed(&repo, APP_RUNNING).as_deref(), Some("no agent left"));
 }
 
 /// serve's side of Stop all: each running app run's socket is sent `stop`, and the run is waited for until released.

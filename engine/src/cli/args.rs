@@ -550,7 +550,12 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
         )
         .args(target_args())
         .arg(Arg::new("run_ref").value_name("RUN").help(RUN_REF_HELP))
-        .arg(Arg::new("all").long("all").action(ArgAction::SetTrue).help("Every finished, failed and stale run"))
+        .arg(
+            Arg::new("all")
+                .long("all")
+                .action(ArgAction::SetTrue)
+                .help("Every finished, failed and stale run; a running one, the desktop app's too, is skipped"),
+        )
         .group(ArgGroup::new("runs").args(["run_ref", "all"]).required(true))
         .arg(
             Arg::new("dry-run")
