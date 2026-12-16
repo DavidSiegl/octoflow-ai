@@ -95,6 +95,82 @@ fn an_in_place_run_on_a_branch_origin_deleted_switches_to_origin_s_default_branc
 }
 
 #[test]
+fn an_in_place_run_with_a_local_default_branch_switches_to_it_and_fast_forwards_it() {
+    let host = on_gone(true);
+    {
+        let mut s = host.state();
+        s.branches.insert(GONE.into(), "abc123".into());
+        s.branches.insert("main".into(), "m0".into());
+        s.upstream = Some("m1".into());
+    }
+    let seen = Rc::new(RefCell::new(vec![]));
+    let script = vec![
+        ("spec", vec![noting_checkout(&seen)]),
+        ("build", vec![build_turn(1)]),
+        ("review", vec![review_turn(1, APPROVE)]),
+    ];
+    let f = Fixture::on(Rc::new(host), new_state(), script);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    let (branch, head, branches) = seen.borrow()[0].clone();
+    assert_eq!((branch.as_str(), head.as_deref()), ("main", Some("m1")));
+    assert!(branches.contains(&GONE.to_string()), "{branches:?}");
+    assert!(!ran(&f, &["branch", "--quiet", "--track"]));
+    assert!(ran(&f, &["switch", "--quiet", "main"]) && ran(&f, FAST_FORWARD));
+}
+
+#[test]
+fn a_fallback_that_fails_records_no_base_so_a_resume_takes_it_again() {
+    let host = on_gone(true);
+    host.state().changed.insert("/proj/wip.py".into());
+    let f = Fixture::on(Rc::new(host), new_state(), approved());
+    let mut wf = f.workflow(RunSettings::default());
+    assert!(failure(wf.run()).contains("has uncommitted changes"));
+    assert_eq!(wf.state().base_branch, None);
+    assert_eq!(text(&f.saved(), "base_branch"), None);
+    assert_eq!(f.host.state().branch, GONE);
+    // The human commits the change and resumes: the run switches to main before the interview, as a new one does.
+    f.host.state().changed.clear();
+    let seen = Rc::new(RefCell::new(vec![]));
+    let resumed = wf.state().clone();
+    let script = vec![
+        ("spec", vec![noting_checkout(&seen)]),
+        ("build", vec![build_turn(1)]),
+        ("review", vec![review_turn(1, APPROVE)]),
+    ];
+    let f = Fixture::on(Rc::clone(&f.host), resumed, script);
+    let mut wf = f.workflow(f.as_saved());
+    assert_eq!(wf.run(), verdict(APPROVE));
+    assert_eq!(wf.state().base_branch.as_deref(), Some("main"));
+    assert_eq!(seen.borrow()[0].0, "main");
+}
+
+#[test]
+fn a_default_branch_checked_out_in_another_worktree_fails_saying_what_to_do() {
+    let host = on_gone(true);
+    {
+        let mut s = host.state();
+        s.branches.insert("main".into(), "m0".into());
+        s.worktrees.insert("/elsewhere".into(), "main".into());
+    }
+    let f = Fixture::on(Rc::new(host), new_state(), approved());
+    let mut wf = f.workflow(RunSettings::default());
+    let message = failure(wf.run());
+    assert!(
+        message.starts_with(&format!(
+            "could not check out main, origin's default branch, in /proj in place of {GONE}, which is gone from \
+             origin: "
+        )) && message.contains("'main' is already used by worktree at '/elsewhere'")
+            && message.ends_with(
+                "; check out the branch the pull request should target, or start the run in a worktree of its own"
+            ),
+        "{message}"
+    );
+    assert_eq!(wf.state().base_branch, None);
+    assert_eq!(f.host.state().branch, GONE);
+    assert!(f.herdr.state().calls.is_empty());
+}
+
+#[test]
 fn a_branch_never_pushed_is_refused_before_the_interview() {
     for worktree in [false, true] {
         let host = Rc::new(on_gone(false));

@@ -564,7 +564,10 @@ impl<'a> Workflow<'a> {
                 "--worktree starts the run from {REMOTE}'s branch, and {cwd} has no {REMOTE}"
             ))));
         }
-        self.take_base_branch(branch)?;
+        if let Some(base) = self.base_to_take(&branch)? {
+            // The worktree is made from origin's base, so the base can be recorded before it.
+            self.state.base_branch = Some(base);
+        }
         let run_id = self.state.run_id.clone();
         // A resume before the first editing step: the run's worktree holds nothing it needs to keep.
         if self.host.is_worktree(&cwd, &worktree)? {
@@ -808,31 +811,54 @@ impl<'a> Workflow<'a> {
                 "{cwd} is on a detached HEAD; check out the branch the pull request targets"
             )));
         }
-        let fell_back = self.take_base_branch(branch.clone())?;
+        let taken = self.base_to_take(&branch)?;
         self.require_clean()?;
-        let base_branch = self.base_branch()?;
-        if fell_back {
-            // The branch left stays, as the human's: only the checkout moves, to the base from origin.
-            if self.host.branch_commit(&cwd, &base_branch)?.is_none() {
-                let upstream = self.reaching_origin(|| self.host.fetch(&cwd, &base_branch))?;
-                self.host.git(&cwd, &["branch", "--quiet", "--track", &base_branch, &upstream])?;
-            }
-            self.host.git(&cwd, &["switch", "--quiet", &base_branch])?;
+        let fell_back = taken.as_ref().is_some_and(|base| *base != branch);
+        if let Some(base) = taken.as_deref().filter(|_| fell_back) {
+            self.check_out_in_place_of(base, &branch)?;
+        }
+        if let Some(base) = taken {
+            self.state.base_branch = Some(base);
         }
         // So the Spec Collector reads current code. A resume already on the run's own branch leaves it to
         // switch_to_branch.
+        let base_branch = self.base_branch()?;
         if branch == base_branch || fell_back {
             self.reaching_origin(|| self.host.fast_forward(&cwd, &base_branch))?;
         }
         Ok(())
     }
 
-    /// Record branch, the one checked out in the project, as the run's base branch, unless the run has one: a run
-    /// resumed after it switched to its own branch still targets the first one. When origin has deleted branch, the
-    /// base recorded is origin's default branch instead (base_on_origin), and the result is true: the run is to start
-    /// from that branch, not the checkout's. False otherwise, a recorded base kept included.
+    /// Check base out in the project's checkout in place of gone, the branch checked out, which origin deleted: the
+    /// local base branch, made from origin's when there is none. gone stays, as the human's.
     ///
-    /// Errors, before recording: branch is the branch of another run of the project that is not closed, or of a
+    /// Errors: the fetch fails, or git refuses the switch, as for a base checked out in another worktree; saying
+    /// what to do.
+    fn check_out_in_place_of(&self, base: &str, gone: &str) -> Result<(), OrchestratorError> {
+        let cwd = &self.state.cwd;
+        let switch = || -> Result<(), OrchestratorError> {
+            if self.host.branch_commit(cwd, base)?.is_none() {
+                let upstream = self.reaching_origin(|| self.host.fetch(cwd, base))?;
+                self.host.git(cwd, &["branch", "--quiet", "--track", base, &upstream])?;
+            }
+            self.host.git(cwd, &["switch", "--quiet", base]).map(drop)
+        };
+        switch().map_err(|e| {
+            OrchestratorError(format!(
+                "could not check out {base}, {REMOTE}'s default branch, in {cwd} in place of {gone}, which is gone \
+                 from {REMOTE}: {e}; check out the branch the pull request should target, or start the run in a \
+                 worktree of its own"
+            ))
+        })
+    }
+
+    /// The base branch the run is to record for branch, the one checked out in the project: branch itself, or
+    /// origin's default branch when origin deleted branch (base_on_origin); None when the run has one recorded, which
+    /// it keeps: a run resumed after it switched to its own branch still targets the first one. The caller records
+    /// it once the checkout or worktree is set up from it, so that a run failing before then takes its base afresh
+    /// when resumed.
+    ///
+    /// Errors: branch is the branch of another run of the project that is not closed, or of a
     /// closed one whose branch origin does not have (asked of origin: a merged pull request's branch is often
     /// deleted, so the run's pr_url does not tell). An in-place run that fails leaves the checkout on its branch for
     /// resume, and close leaves it there too (cli::close's WorktreeFate), while that branch reaches origin only when
@@ -844,14 +870,14 @@ impl<'a> Workflow<'a> {
     /// running; for a run not closed, also to close it once done: by the command RunSettings::commands words, or from
     /// the desktop app for one of its runs. Errors also when origin cannot be asked, naming the closed run whose branch
     /// it was asked about. Errors, after those checks, as base_on_origin's.
-    fn take_base_branch(&mut self, branch: String) -> Result<bool, OrchestratorError> {
+    fn base_to_take(&self, branch: &str) -> Result<Option<String>, OrchestratorError> {
         let s = &self.state;
         if s.base_branch.as_deref().is_some_and(|b| !b.is_empty()) {
-            return Ok(false);
+            return Ok(None);
         }
         for run in self.other_runs()? {
             let other = run.shown();
-            if other.branch.as_deref() != Some(branch.as_str()) {
+            if other.branch.as_deref() != Some(branch) {
                 continue;
             }
             let id = &other.run_id;
@@ -887,10 +913,7 @@ impl<'a> Workflow<'a> {
             };
             return Err(OrchestratorError(format!("{} is on {branch}, the branch of run {id}, {advice}", s.cwd)));
         }
-        let base = self.base_on_origin(&branch)?;
-        let fell_back = base != branch;
-        self.state.base_branch = Some(base);
-        Ok(fell_back)
+        self.base_on_origin(branch).map(Some)
     }
 
     /// The base a run takes for branch, the branch checked out, as origin has it now: branch itself when origin has

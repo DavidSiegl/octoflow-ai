@@ -609,6 +609,11 @@ impl FakeState {
             ["symbolic-ref", "--quiet", "HEAD"] if self.branch == "HEAD" => return status(1),
             ["symbolic-ref", "--quiet", "HEAD"] => return ok(&format!("refs/heads/{}\n", self.branch)),
             args if args == GIT_STATUS_ARGS => return ok(&porcelain(&self.changed_in(cwd))),
+            ["switch", "--quiet", name] if self.worktrees.values().any(|held| held == name) => {
+                // As git: a branch a linked worktree has checked out cannot be checked out here too.
+                let (path, _) = self.worktrees.iter().find(|(_, held)| held == name).unwrap_or_else(|| unreachable!());
+                return Completed::new(128, "", &format!("fatal: '{name}' is already used by worktree at '{path}'"));
+            }
             ["switch", "-c", name] | ["switch", "--quiet", name] => self.branch = name.to_string(),
             ["commit", "--quiet", "-m", _, "-m", _, trailers @ ..] if trailer_args(trailers) => self.commit(cwd),
             ["worktree", ..] => return self.git_worktree(args),

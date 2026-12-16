@@ -69,7 +69,7 @@ impl PrunedRun {
 /// closed records as its base_branch, naming that run: its pull request targets origin's branch, which GitHub closes if
 /// the branch is deleted, so the run waits for prune until that run is closed. With run_starting, a run starting in
 /// cwd, so is a run whose branch is checked out in cwd: the starting run is about to take it as its base, which it
-/// records only later (Workflow::take_base_branch). Returns each candidate and each such
+/// records only later (Workflow::base_to_take). Returns each candidate and each such
 /// run, in run_states' order, but those after gh was found unusable or origin unreachable, which ends the sweep. A
 /// failure on one run is logged and skips that run.
 ///
