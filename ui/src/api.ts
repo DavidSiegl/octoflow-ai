@@ -197,8 +197,9 @@ export interface RunRecord {
    * watch, and before its first look; a failed watch keeps the stage it last saw. "fixing" while a fix round answers
    * a failing check, a conflict or review threads. */
   watch: "checks_pending" | "awaiting_merge" | "merge_building" | "fixing" | null;
-  /** watch as `show` words it, a fix round with its cause and number ("fixing failing check build (round 1 of 3)");
-   * null where watch is. */
+  /** Where the watch of a running run is, as `show` prints it, a fix round with its cause and number ("fixing failing
+   * check build (round 1 of 3)"); null where watch is, and for a run nothing drives now, as a failed, interrupted or
+   * closed watch keeps its last stage in watch. */
   watch_words: string | null;
   turns: Turn[];
   resume_command: string | null;
