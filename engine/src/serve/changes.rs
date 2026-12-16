@@ -57,7 +57,8 @@ pub enum RunChange {
     Shown {
         /// What the change was read from.
         side: Side,
-        /// The commit the change starts at: base, or a newer base publish merged in (comparison_point).
+        /// The commit the change starts at: where the run forked from base, or a newer base publish merged in
+        /// (comparison_point).
         from: String,
         /// A tree of the work dir, or the branch's commit.
         to: String,
@@ -131,6 +132,7 @@ impl RunChange {
             return Err(OrchestratorError(format!("run {}'s base {base:?} is not a commit id", run.run_id)));
         }
         if let Some(tree) = work_dir_tree(host, run)? {
+            // A work dir with no commit yet (an unborn HEAD) is compared with base itself.
             let from = match host.git_head(run.work_dir())? {
                 Some(head) => comparison_point(host, project, run, base, &head)?,
                 None => base.to_string(),
@@ -255,11 +257,13 @@ fn work_dir_tree<H: Host + ?Sized>(host: &H, run: &RunState) -> Result<Option<St
 }
 
 /// The commit run's change is read from, side being the commit of the run's side: its work dir's HEAD, or its
-/// branch. That is base, unless publish has since merged a newer base into the run (Workflow::publish merges
-/// origin's base branch, `merge_upstream`): then the merge base of side with origin's base branch as last fetched,
-/// so the base's own changes are not taken for the run's. A merge base that does not descend from base is not a
-/// newer base, as when base is a local commit origin lacks, and base is kept; so it is without a base branch, without
-/// origin's ref of it, and without a merge base. Nothing is fetched. Errors: git fails.
+/// branch. That is where side forks from base (their merge base, base itself for a side built on it), unless publish
+/// has since merged a newer base into the run: Workflow::publish merges origin's base branch into the run's branch
+/// (`merge_upstream`), which puts that newer base as the second parent of a merge on the branch's first-parent line.
+/// Then it is the newest such parent that origin's base branch, as last fetched, holds and that descends from base,
+/// so the base's own changes are not taken for the run's, also once the run's pull request has merged into the base
+/// branch and origin's ref holds side itself. Without a base branch, without origin's ref of it, or with no such
+/// merge, it is the fork point. Nothing is fetched. Errors: git fails.
 fn comparison_point<H: Host + ?Sized>(
     host: &H,
     project: &str,
@@ -267,18 +271,27 @@ fn comparison_point<H: Host + ?Sized>(
     base: &str,
     side: &str,
 ) -> Result<String, OrchestratorError> {
-    let Some(base_branch) = run.base_branch.as_deref() else { return Ok(base.to_string()) };
+    let fork = answer(host, project, &["merge-base", base, side])?.unwrap_or_else(|| base.to_string());
+    let Some(base_branch) = run.base_branch.as_deref() else { return Ok(fork) };
     let upstream = format!("refs/remotes/{REMOTE}/{base_branch}");
     let Some(upstream) = answer(host, project, &["rev-parse", "-q", "--verify", &format!("{upstream}^{{commit}}")])?
     else {
-        return Ok(base.to_string());
+        return Ok(fork);
     };
-    match answer(host, project, &["merge-base", side, &upstream])? {
-        Some(merge_base) if is_commit_id(&merge_base) && host.is_ancestor(project, base, &merge_base)? => {
-            Ok(merge_base)
+    // Newest first, so the first that qualifies is the newest base publish merged in.
+    let merges = host.git(project, &["rev-list", "--first-parent", "--merges", &format!("{base}..{side}")])?;
+    for merge in merges.lines() {
+        let Some(merged) = answer(host, project, &["rev-parse", "-q", "--verify", &format!("{merge}^2")])? else {
+            continue;
+        };
+        if is_commit_id(&merged)
+            && host.is_ancestor(project, &merged, &upstream)?
+            && host.is_ancestor(project, base, &merged)?
+        {
+            return Ok(merged);
         }
-        _ => Ok(base.to_string()),
     }
+    Ok(fork)
 }
 
 /// What git args printed in cwd, trimmed; None when git exits 1, which is how `rev-parse -q --verify` and

@@ -3714,3 +3714,37 @@ fn a_base_ahead_of_origin_s_base_branch_stays_the_comparison_point() {
 
     assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("worktree".into(), vec!["app.py".into()]));
 }
+
+#[test]
+fn a_run_whose_pull_request_merged_and_was_fetched_still_lists_its_own_files() {
+    let (repo, wt, answering) = changes_run_after_publish_merged_main();
+    // The pull request merges into main as a merge commit, and a fetch since moves origin's ref to it.
+    repo.git(&["merge", "--quiet", "--no-ff", "--no-edit", CHANGES_BRANCH]);
+    let merged = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    repo.git(&["update-ref", "refs/remotes/origin/main", &merged]);
+
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("worktree".into(), vec!["app.py".into()]));
+    repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("branch".into(), vec!["app.py".into()]));
+}
+
+#[test]
+fn a_kept_branch_rewritten_off_its_base_lists_its_own_files_from_where_it_forks() {
+    // base is a commit of the branch's own, other.py; the user then rewrote the branch without it, so base is no
+    // longer an ancestor of the tip. No origin: the base branch has no ref of origin's to compare with.
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/other.py"), "base's\n");
+    repo.host.git(&wt, &["add", "other.py"]).unwrap();
+    repo.host.git(&wt, &["commit", "--quiet", "-m", "base"]).unwrap();
+    let base = repo.host.git_head(&wt).unwrap().unwrap();
+    let mut state = RunState::new(CHANGES_RUN, "a task", &repo.path);
+    (state.phase, state.round) = ("build".into(), 1);
+    (state.worktree, state.branch, state.base) = (Some(wt.clone()), Some(CHANGES_BRANCH.into()), Some(base.clone()));
+    repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    repo.host.git(&wt, &["commit", "--quiet", "-am", "the run's"]).unwrap();
+    repo.host.git(&wt, &["rebase", "--quiet", "--onto", repo.base(), &base]).unwrap();
+    repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
+
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("branch".into(), vec!["app.py".into()]));
+}
