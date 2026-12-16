@@ -1209,6 +1209,42 @@ ul.files time {
   color: var(--error);
 }
 
+/* An agent's plan: pinned above the conversation while its turn is under way, its own scroll past a few entries so
+ * the conversation keeps its room; then folded into the conversation. */
+.conversation .plan.pinned {
+  max-height: 10em;
+  margin: 8px 0;
+  padding: 6px 8px;
+  overflow: auto;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+}
+
+.conversation .plan .title,
+.conversation .plan summary,
+.conversation .plan .empty,
+.conversation .plan-entries .status {
+  color: var(--text-muted);
+  font-size: 0.85em;
+}
+
+.conversation .plan p {
+  margin: 0;
+}
+
+.conversation .plan-entries {
+  margin: 4px 0 0;
+  padding-left: 1.5em;
+}
+
+.conversation .plan-entries .status-completed .content {
+  text-decoration: line-through;
+}
+
+.conversation .plan-entries .status-in_progress .status {
+  color: var(--accent);
+}
+
 .conversation .permission {
   padding: 6px 8px;
   border: 1px solid var(--warn);

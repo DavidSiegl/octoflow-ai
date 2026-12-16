@@ -61,7 +61,16 @@ export type AgentEvent = { seq: number; at: string } & (
 export type AcpUpdate =
   | { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"; content: AcpContent }
   | ({ sessionUpdate: "tool_call" | "tool_call_update" } & AcpToolCall)
+  | { sessionUpdate: "plan"; entries: AcpPlanEntry[] }
   | { sessionUpdate: string };
+
+/** One entry of ACP's agent plan (https://agentclientprotocol.com/protocol/agent-plan): a `plan` update holds the
+ * agent's whole plan, each entry a task it means to do, and replaces the plan before it. */
+export interface AcpPlanEntry {
+  content: string;
+  priority?: "high" | "medium" | "low";
+  status: "pending" | "in_progress" | "completed";
+}
 
 /** ACP's content block; only text is shown. */
 export interface AcpContent {

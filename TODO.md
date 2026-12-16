@@ -56,12 +56,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   (`hooks.ts`'s UNTYPED_INPUTS, `composition.ts`). Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16,
   P4).
 
-- **An agent's plan is not shown.** Conversation's `fold` (`ui/src/components/Conversation.tsx`) drops every
-  sessionUpdate but chunks and tool calls, so an ACP `plan` update
-  ([agent plan](https://agentclientprotocol.com/protocol/agent-plan)) never appears. Wanted: the latest plan as a
-  to-do list with each entry's status, updated in place. First check a recorded journal for which adapters (claude's,
-  codex's) send `plan` at all. Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16, P6).
-
 - **A pull request's state is not shown.** Run records carry `pr.state` (`ui/src/api.ts`, RunRecord), which nothing
   in `ui/src` reads. Wanted: open, draft, merged or closed beside each `#N` link, so runs ready to clean up stand out.
   First find out how stale `pr.state` gets for a run nobody watches (`refresh` is CLI-only), and show its age or
