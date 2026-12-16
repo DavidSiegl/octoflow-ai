@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Api, RunRecord } from "./api";
 import { App } from "./App";
+import { AgentPanes } from "./components/AgentPanes";
 import { Conversation } from "./components/Conversation";
 import { RunFileView } from "./components/RunFileView";
 import { showSavedOutputSize } from "./outputSize";
@@ -86,23 +87,35 @@ describe("the output text size", () => {
 
   // styles.css sizes `.output` by the step (theme.build.test.ts checks the built rules); jsdom applies no stylesheet,
   // so this checks which elements are drawn by it: a run's output views, and not the window's tabs or dialogs.
-  it("is the size of an agent's conversation and a run's files and log, not of the tabs or dialogs", async () => {
+  it("is the size of an agent's conversation or pane and a run's files and log, not of the tabs or dialogs", async () => {
     const said = { seq: 1, at: "2026-12-15T12:00:00Z", kind: "prompt", text: "Write the spec", from: "orchestrator" } as AgentEvent;
     const api = {
       agentEvents: () => Promise.resolve({ session_start: 1, events: [said], answerable: false }),
-      fileText: (_p: unknown, _r: string, name: string) => Promise.resolve(name === "run.log" ? "the end\n" : "# The spec"),
+      agentText: () => Promise.resolve("the pane's text"),
+      fileText: (_p: unknown, _r: string, name: string) => Promise.resolve(name.endsWith(".md") ? "# The spec" : "the end\n"),
     } as unknown as Api;
     const { unmount } = render(
       <>
         <Conversation api={api} project={PROJECT} record={{ id: RUN, health: "running" } as RunRecord} role="spec" visible />
         <RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "run.log", mtime: 1, size: 8 }} visible />
         <RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "spec.md", mtime: 1, size: 10 }} visible />
+        <RunFileView api={api} project={PROJECT} run={RUN} file={{ name: "notes.txt", mtime: 1, size: 8 }} visible />
+        <AgentPanes
+          api={api}
+          project={PROJECT}
+          record={{ id: RUN, role: "spec", backend: "herdr", agents: [{ role: "spec", name: "spec-1", kind: "claude" }] } as unknown as RunRecord}
+          visible
+          chosen={null}
+          onChoose={() => {}}
+        />
       </>,
     );
     await act(async () => {});
     expect(screen.getByRole("list", { name: "what the spec agent did" }).closest(".output")).not.toBeNull();
     expect(screen.getByLabelText("the last lines of run.log")).toHaveClass("output");
     expect(screen.getByRole("heading", { name: "The spec" }).closest(".output")).not.toBeNull();
+    expect(screen.getByText("the end", { selector: "pre:not([aria-label])" })).toHaveClass("output");
+    expect(screen.getByLabelText("what the spec agent shows").closest(".output")).not.toBeNull();
     unmount();
 
     const dialog = await openSettings();

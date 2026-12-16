@@ -39,7 +39,25 @@ function asOutputSize(candidate: unknown): OutputSize {
   return OUTPUT_SIZES.find((size) => size === candidate) ?? DEFAULT_SIZE;
 }
 
+// What aroundOutputResize was given and not yet told to stop.
+const keepers = new Set<() => () => void>();
+
+/** Have keep called just before the output is shown at another size, while the page is still laid out at the old one,
+ * and the function keep returns just after, at the new one: for what the change would lose without an event to say so,
+ * such as a scroll position at a view's end. Nothing is called for a pick of the size already shown. Returns the
+ * function that stops it. */
+export function aroundOutputResize(keep: () => () => void): () => void {
+  keepers.add(keep);
+  return () => keepers.delete(keep);
+}
+
 // By styles.css's :root[data-output-size] rules, which give each step its factor.
 function show(size: OutputSize): void {
-  document.documentElement.dataset.outputSize = size;
+  const root = document.documentElement;
+  if (root.dataset.outputSize === size) {
+    return;
+  }
+  const afters = [...keepers].map((keep) => keep());
+  root.dataset.outputSize = size;
+  afters.forEach((after) => after());
 }
