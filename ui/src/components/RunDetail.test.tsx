@@ -308,7 +308,18 @@ describe("the run detail", () => {
       }
     });
 
-    it("asks again as the run's condition changes, and hides once the folder went", async () => {
+    it("shows once a running run's folder is made, at the run's next record", async () => {
+      // A --worktree run is listed before its worktree is made, and its condition stays running after.
+      const { rerender } = shownWithFolder(record(), false);
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("run_folder_exists", { folder }));
+      expect(screen.queryByRole("button", { name: "Open folder" })).toBeNull();
+      invoke.mockResolvedValue(true);
+      const next = { ...record(), heartbeat_age: 0, phase: "spec" } as RunRecord;
+      rerender(<Detail api={new Api(CONNECTION)} project={project} entry={{ record: next, receivedAt: NOW, files: [] }} />);
+      await screen.findByRole("button", { name: "Open folder" });
+    });
+
+    it("hides once the folder went, at the run's next record", async () => {
       const { rerender } = shownWithFolder(record(), true);
       await screen.findByRole("button", { name: "Open folder" });
       invoke.mockResolvedValue(false);
@@ -317,12 +328,16 @@ describe("the run detail", () => {
       await waitFor(() => expect(screen.queryByRole("button", { name: "Open folder" })).toBeNull());
     });
 
-    it("says why the folder could not be opened", async () => {
+    it("says why the folder could not be opened, and hides when the shell then finds it gone", async () => {
       shownWithFolder(record(), true);
       const button = await screen.findByRole("button", { name: "Open folder" });
-      invoke.mockRejectedValueOnce("run r's folder /x is gone");
+      invoke.mockImplementation((command: string) =>
+        command === "open_outside" ? Promise.reject("run r's folder /x is gone") : Promise.resolve(false),
+      );
       fireEvent.click(button);
       expect(await screen.findByRole("alert")).toHaveTextContent("Could not open it: run r's folder /x is gone");
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Open folder" })).toBeNull());
+      expect(screen.getByRole("alert")).toHaveTextContent("Could not open it: run r's folder /x is gone");
     });
   });
 

@@ -185,13 +185,16 @@ function StopButton({ api, project, run }: { api: Api; project: Project; run: st
   );
 }
 
-/** Open folder, which opens the run's folder, its worktree or else the project's checkout, in the system's file
- * manager (the shell's `open_outside`), shown only while the shell finds that folder (`run_folder_exists`): asked as
- * the detail shows the run, and again as the run's condition changes, as a run that ends or is closed may lose its
- * worktree. Why the last click could not open it shows below it, until it is clicked again. */
+/** Open folder, which shows the run's folder, its worktree or else the project's checkout, in the system's file
+ * manager (the shell's `open_outside`), shown only while the shell finds that folder (`run_folder_exists`): asked
+ * again at each record of the run the detail is given, as a worktree run's worktree comes only after the run started
+ * and may go while it is still listed, and at each failed open. Why the last click could not open it shows below it,
+ * also once the button is hidden for it, until it is clicked again. */
 function OpenFolderButton({ project, record }: { project: Project; record: RunRecord }) {
   const { cwd } = project;
-  const { id: run, condition } = record;
+  const run = record.id;
+  // How many opens failed, so that each failure asks the shell again whether the folder is still there.
+  const [failures, setFailures] = useState(0);
   // Whether the shell last said the folder is there; false until it answers, and when it cannot be asked.
   const [there, setThere] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -204,20 +207,26 @@ function OpenFolderButton({ project, record }: { project: Project; record: RunRe
     return () => {
       current = false;
     };
-  }, [cwd, run, condition]);
-  if (!there) return null;
+    // record is a new object for each record the event stream sends, which it sends only when the run changed.
+  }, [cwd, run, record, failures]);
+  if (!there && !problem) return null;
   const open = () => {
     setProblem(null);
     const target: Outside = { "run-folder": { project: cwd, run } };
-    invoke("open_outside", { target }).catch((e: unknown) => setProblem(String(e)));
+    invoke("open_outside", { target }).catch((e: unknown) => {
+      setProblem(String(e));
+      setFailures((n) => n + 1);
+    });
   };
   return (
     <>
-      <p className="open-folder">
-        <button type="button" onClick={open} title="Open the run's folder in the file manager">
-          Open folder
-        </button>
-      </p>
+      {there && (
+        <p className="open-folder">
+          <button type="button" onClick={open} title="Open the run's folder in the file manager">
+            Open folder
+          </button>
+        </p>
+      )}
       {problem && <Failure>Could not open it: {problem}</Failure>}
     </>
   );
