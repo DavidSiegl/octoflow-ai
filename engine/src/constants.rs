@@ -60,15 +60,15 @@ pub const NETWORK_TIMEOUT: u64 = 300;
 /// Seconds gitleaks may take to scan what one push publishes, which is local work.
 pub const GITLEAKS_TIMEOUT: u64 = 300;
 /// The longest one blocking call the orchestrator makes between two heartbeats may take, in seconds: a command that
-/// reaches the network, a secret scan, any other command Host runs, an agent's start in herdr, a proof with the grace
-/// its host gives it, and a slow step of the orchestrator's checks. The local gate's job is not among them, nor is
+/// reaches the network, a secret scan, any other command Host runs, a herdr command (an agent's start or wait among
+/// them), a proof with the grace its host gives it, and a slow step of the orchestrator's checks. The local gate's job is not among them, nor is
 /// QUALITY_TIMEOUT: the job is polled with the heartbeat kept (Workflow::poll). A new limit on a call made between
 /// beats belongs here.
 const LONGEST_UNBEATEN_CALL: u64 = largest(&[
     NETWORK_TIMEOUT,
     GITLEAKS_TIMEOUT,
     crate::host::DEFAULT_TIMEOUT,
-    AGENT_START_TIMEOUT_MS / 1000,
+    crate::herdr::LONGEST_CALL_SECONDS,
     crate::proofs::PROOF_TIMEOUT + crate::proofs::PROOF_GRACE,
     crate::checks::SLOW_STEP_MARGIN,
 ]);
@@ -77,8 +77,8 @@ const _: () = assert!(
     "STALE_SECONDS must exceed HEARTBEAT_SECONDS plus the longest call made between two beats"
 );
 
-/// The largest of values; 0 for none.
-const fn largest(values: &[u64]) -> u64 {
+/// The largest of values; 0 for none. For a constant that bounds several others.
+pub(crate) const fn largest(values: &[u64]) -> u64 {
     let (mut i, mut most) = (0, 0);
     while i < values.len() {
         if values[i] > most {

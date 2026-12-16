@@ -477,7 +477,8 @@ pub(crate) fn spawn_detached(argv: &[String], cwd: &str, log: &str) -> Result<De
 
 /// When process pid started, as an opaque text that is equal for the same process and differs for another one that
 /// later takes its pid: on Linux, /proc's start time in clock ticks since boot (proc(5), stat's field 22); elsewhere,
-/// ps's `lstart`, to the second. None when the process does not exist or its start cannot be read.
+/// ps's `lstart` in UTC, to the second, whatever the reader's time zone. None when the process does not exist or its
+/// start cannot be read.
 pub(crate) fn start_time(pid: i32) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
@@ -489,8 +490,11 @@ pub(crate) fn start_time(pid: i32) -> Option<String> {
     }
     #[cfg(not(target_os = "linux"))]
     {
+        // ps prints lstart in the reader's time zone; UTC makes the text the same for every reader of the process,
+        // as an owner record's pid_started is written by one process and compared by another (review 548 F1).
         let out = std::process::Command::new("ps")
             .env("LC_ALL", "C")
+            .env("TZ", "UTC0")
             .args(["-o", "lstart=", "-p", &pid.to_string()])
             .output();
         let out = out.ok().filter(|o| o.status.success())?;
