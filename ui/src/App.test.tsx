@@ -1147,6 +1147,63 @@ describe("the run detail", () => {
   });
 });
 
+describe("the pull requests' states", () => {
+  const CHECKED = "2026-12-16T10:04:00+00:00";
+
+  /** openApp, its server's /pr-states answering states. */
+  async function openWithStates(states: Record<string, unknown>) {
+    const fetch = stubServer({});
+    const served = fetch.getMockImplementation();
+    if (!served) {
+      throw new Error("stubServer's fetch has no implementation");
+    }
+    fetch.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(url).pathname === "/pr-states" ? new Response(JSON.stringify(states)) : served(url, init),
+    );
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    return { fetch, source: FakeEventSource.last };
+  }
+
+  /** The cwd of each /pr-states fetch asked, in order. */
+  function prStatesAsked(fetch: ReturnType<typeof stubServer>): (string | null)[] {
+    const urls = fetch.mock.calls.map(([url]) => new URL(url));
+    return urls.filter((url) => url.pathname === "/pr-states").map((url) => url.searchParams.get("cwd"));
+  }
+
+  it("badges a run's pull request in the list and in its detail", async () => {
+    const { source } = await openWithStates({ [DONE]: { state: "MERGED", draft: false, checked_at: CHECKED } });
+    act(() => source.replay("the stream opened"));
+    const badge = await within(row(DONE)).findByText("Merged");
+    expect(badge).toHaveAttribute("title", `Checked ${new Date(CHECKED).toLocaleString()}`);
+    fireEvent.click(row(DONE));
+    const detail = screen.getByRole("region", { name: "run beef00" });
+    expect(within(detail).getByText("Merged")).toHaveClass("pr-badge");
+  });
+
+  it("asks while the list shows, not while a narrow window's run detail or another tab hides it, and as it shows again", async () => {
+    const { fetch, source } = await openWithStates({});
+    await waitFor(() => expect(prStatesAsked(fetch)).toHaveLength(1));
+    const [proj] = prStatesAsked(fetch);
+    const asksOf = (cwd: string | null | undefined) => prStatesAsked(fetch).filter((asked) => asked === cwd).length;
+    act(() => source.replay("the stream opened"));
+
+    fireEvent.click(row(DONE));
+    expect(screen.getByRole("region", { name: "run beef00" })).toBeInTheDocument();
+    await act(async () => {});
+    expect(asksOf(proj)).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
+    await waitFor(() => expect(asksOf(proj)).toBe(2));
+
+    await openProject("~/other");
+    await waitFor(() => expect(asksOf("/home/me/other")).toBe(1));
+    expect(asksOf(proj)).toBe(2);
+    fireEvent.click(projectTab("proj"));
+    await waitFor(() => expect(asksOf(proj)).toBe(3));
+    expect(asksOf("/home/me/other")).toBe(1);
+  });
+});
+
 // The tests' matchMedia (setup.ts) matches no width, so every other test sees the narrow layout, the list and the
 // detail in turn.
 describe("the runs and the chosen run side by side", () => {

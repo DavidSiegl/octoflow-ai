@@ -49,11 +49,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   behind a drift test. Change file `minor`. Deferred 2026-12-13: a convenience over data already recorded for claude,
   pi and every ACP run, not worth tickets ahead of the review's other proposals (project review 2026-12-13, P5).
 
-- **A pull request's state is not shown.** Run records carry `pr.state` (`ui/src/api.ts`, RunRecord), which nothing
-  in `ui/src` reads. Wanted: open, draft, merged or closed beside each `#N` link, so runs ready to clean up stand out.
-  First find out how stale `pr.state` gets for a run nobody watches (`refresh` is CLI-only), and show its age or
-  refresh it if needed. Change file `minor`. Chosen 2026-12-16 (project review 2026-12-16, P8).
-
 ## Open issues
 
 - **A prompt in an agent's conversation has two rules down its left.** Found in todo/194: Conversation renders a prompt

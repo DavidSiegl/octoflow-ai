@@ -17,7 +17,7 @@ import { SetupDialog } from "./components/SetupDialog";
 import { Tabs } from "./components/Tabs";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { WorkflowsDialog } from "./components/WorkflowsDialog";
-import { focusChosenAgent, focusOnShow, focusRunButton, runButton, useAskNotices, useMediaQuery, useRunStream } from "./hooks";
+import { focusChosenAgent, focusOnShow, focusRunButton, runButton, useAskNotices, useMediaQuery, usePrStates, useRunStream } from "./hooks";
 import { useProjectTabs, tabLabel } from "./projectTabs";
 import { type Ask, type PlacedAsk, runAsks, runGroups, runsNewestFirst, shownAgent } from "./runs";
 import { type Shortcut, shortcutOf } from "./shortcuts";
@@ -412,6 +412,9 @@ function ProjectRuns({
   const split = useMediaQuery("(min-width: 1000px)");
   const state = useRunStream(api, project);
   const entry = selected ? state.runs[selected] : undefined;
+  // The list is shown while its tab is and no narrow window's run detail takes its place; the detail's badge shows
+  // what it last asked.
+  const prStates = usePrStates(api, project, visible && (split || !entry));
   const runs = runsNewestFirst(state);
   const needing = runGroups(runs, false).find((g) => g.name === "Needs you")?.runs.length ?? 0;
   useEffect(() => onNeedsYou(needing), [needing, onNeedsYou]);
@@ -513,6 +516,7 @@ function ProjectRuns({
         filter={filter}
         onFilter={setFilter}
         filterRef={filterField}
+        prStates={prStates}
       />
     </>
   );
@@ -538,6 +542,7 @@ function ProjectRuns({
                 onView={(shown) => onView({ ...shown, run: entry.record.id })}
                 visible={visible}
                 onClose={split ? undefined : () => closeDetail(entry.record.id)}
+                prState={prStates[entry.record.id]}
               />
             ) : (
               <Backdrop>

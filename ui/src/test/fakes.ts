@@ -334,7 +334,8 @@ export interface FakeEdit {
   posts?: { path: string; body: Record<string, unknown> }[];
 }
 
-/** Stub EventSource, and fetch with a server whose /runs answers that the project has none; whose /file answers the
+/** Stub EventSource, and fetch with a server whose /runs answers that the project has none, and /pr-states that it
+ * has no pull request's state; whose /file answers the
  * text of `files` by name, else 404; whose /agent answers the screen of `agents` by role, else 404 as for an agent
  * that has exited; whose POST /agent/input takes any input; whose /setup endpoints answer as `setup` says, a POST of
  * /setup/checked setting its `checked`, and a POST of /setup/gate recording its cwd and one of /setup/adapter its
@@ -477,6 +478,9 @@ export function stubServer(
     }
     if (pathname === "/runs") {
       return answer(200, { version: 1, runs: [] });
+    }
+    if (pathname === "/pr-states") {
+      return answer(200, {});
     }
     if ((pathname === "/agent/answer" || pathname === "/agent/message") && init?.method === "POST") {
       const post = { path: pathname, run: searchParams.get("run"), role: searchParams.get("role"), body: JSON.parse(String(init.body)) };
