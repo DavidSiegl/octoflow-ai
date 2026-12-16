@@ -167,7 +167,8 @@ refuses to open it the first time if a browser downloaded it.
   `acceptEdits`, where opencode would not ask before running a command.
 - **Clean up runs.** "Clean up runs…" above the overview previews `octoflow close --all` for each run: what it
   would close, delete or keep, the uncommitted changes a failed run's worktree would lose, and why a running run is
-  skipped. "Clean up N runs" closes those runs, skipping any that changed since, and reports each result.
+  skipped. A run still running is left alone, the app's own included: stop it first. "Clean up N runs" closes those
+  runs, skipping any that changed since, and reports each result.
 - **Delete closed runs.** "Delete closed runs…", next to "Show closed runs" while some run is
   closed, lists by task, short id and start the closed runs `octoflow forget --all` would delete, and counts those
   still waiting for `prune`. Delete removes them but keeps their metrics, and reports each result.
@@ -414,7 +415,7 @@ only when given `--cwd`.
 | `--max-quality-rounds N` | With the gate: quality rounds per review round before the Reviewer gets the change anyway (default 3). |
 | `--force` | `resume` only: take over a run that still looks alive. |
 | `--dry-run` | `prune`, `drain`, `close` and `forget`: print what would happen and change nothing. |
-| `--all` | `close`: every finished, failed and stale run. `forget`: every closed run. |
+| `--all` | `close`: every finished, failed and stale run; a running one, the desktop app's too, is skipped. `forget`: every closed run. |
 | `--json`, `--pr-state` | `list` only: print the runs as one JSON document, and with `--pr-state` ask `gh` for each pull request's state. |
 | `--setup-gate`, `--pin-gate VERSION` | `doctor` only: write the local gate's starter files into the project, and with `--pin-gate` a `ci/gate.pin`; see [Requirements](#requirements). |
 

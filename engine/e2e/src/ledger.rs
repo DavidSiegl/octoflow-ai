@@ -18,6 +18,11 @@ use crate::{object, object_at, procs};
 pub const INVOCATION_VAR: &str = "E2E_INVOCATION";
 /// How long a fake waits for the world to record its invocation's process (Ledger::engine_pids).
 const ENGINE_WAIT: Duration = Duration::from_secs(10);
+/// How long a fake waits on the ledger at most (wait_until): ten minutes, well past a scenario's own waits
+/// (world.rs's INVOCATION_TIMEOUT and WAIT_TIMEOUT). A fake may run detached, as the gate does in a session of its own,
+/// and a failing scenario keeps its world, so without this limit a fake whose release never comes would wait forever,
+/// orphaned.
+const WAIT_LIMIT: Duration = Duration::from_secs(600);
 /// How often a fake waiting on the ledger looks again.
 pub const POLL: Duration = Duration::from_millis(50);
 
@@ -222,9 +227,12 @@ fn sorted(json: &Value) -> Value {
     }
 }
 
-/// Wait for f to hold under the ledger's lock, polling every POLL.
+/// Wait for f to hold under the ledger's lock, polling every POLL. Panics, ending the fake, once WAIT_LIMIT has passed
+/// without it, or once the world's directory is gone (Ledger::change).
 pub fn wait_until(ledger: &Ledger, mut f: impl FnMut(&mut Object) -> bool) {
+    let deadline = Instant::now() + WAIT_LIMIT;
     while !ledger.change(&mut f) {
+        assert!(Instant::now() < deadline, "a fake waited {WAIT_LIMIT:?} on its world's ledger");
         sleep(POLL);
     }
 }
