@@ -155,8 +155,8 @@ pub(super) fn doctor_command(
 }
 
 /// A Check of each thing a run needs, in this order: herdr, reaching herdr, with herdr's machine herdr on that machine,
-/// the shell herdr's panes start (crate::herdr::pane_shell), each harness's CLI, taking the flag sets a run may start
-/// it with where its CLI checks them (takes_its_flags), and herdr integration, git, gh, gitleaks, with cwd the project's git checkout and its
+/// the shell herdr's panes start (crate::herdr::pane_shell), each harness's CLI, offering the flags a run may start it
+/// with (takes_its_flags), and herdr integration, git, gh, gitleaks, with cwd the project's git checkout and its
 /// origin, and the local quality gate, with the release that judges the project.
 ///
 /// host runs commands on this machine, where the orchestrator runs and whose herdr a run drives. Without a machine the
@@ -499,41 +499,62 @@ fn tool_version(host: &dyn Host, command: &str, minimum: &[u64]) -> Probed {
     Ok(said)
 }
 
-/// The session id doctor resumes a harness into to see that it takes the resume flags: no session of anyone's, and
-/// read by no harness under `--version`.
+/// The session id doctor puts in a resumed flag set (Harness::launch_flag_sets): no session of anyone's, and never
+/// passed to a harness, since doctor only reads its help.
 const PROBED_SESSION: &str = "octoflow-doctor";
 
-/// A flag no harness has, given beside `--version` to learn whether a harness's CLI checks the flags it is given then.
-const UNKNOWN_FLAG: &str = "--octoflow-doctor-no-such-flag";
-
-/// That h's CLI, which on_path found on host's PATH, takes every flag set a run may start it with
-/// (Harness::launch_flag_sets): each, with `--version` after it, exits 0. Only a CLI that refuses UNKNOWN_FLAG beside
-/// `--version` is asked: one that takes it, printing its version whatever else it is given (claude, agy, pi and
-/// opencode as of December 2026), tells nothing that way, so its flag sets are not started and it passes. Unmet,
-/// naming the command and the first line it printed, at the first flag set that exits otherwise; and with the error
-/// for any run that times out or cannot be started.
+/// That h's CLI, which on_path found on host's PATH, offers every flag a run may start it with: each argument starting
+/// with `-` of each of Harness::launch_flag_sets is an option the help of the command that set starts lists, as
+/// help_lists reads it. That help is what `<kind> --help` prints, or `<kind> <subcommand> --help` for a set that
+/// starts with a subcommand (codex's `resume`), on stdout and stderr together (agy prints its help on stderr); each is
+/// read once. A flag's value is not checked. Unmet, with the fix of updating the CLI, naming the help command and the
+/// first line it printed when it exits non-zero, or naming the flag and the help command at the first flag a help
+/// does not list; and with the error for a help that times out or cannot be started.
 fn takes_its_flags(host: &dyn Host, h: &Harness) -> Result<(), Unmet> {
-    if run_found(host, &[h.kind, UNKNOWN_FLAG, "--version"], DEFAULT_TIMEOUT)?.status == 0 {
-        return Ok(());
-    }
-    for flags in h.launch_flag_sets(PROBED_SESSION) {
-        let argv: Vec<&str> =
-            std::iter::once(h.kind).chain(flags.iter().map(String::as_str)).chain(["--version"]).collect();
-        let proc = run_found(host, &argv, DEFAULT_TIMEOUT)?;
-        if proc.status != 0 {
-            let said = [proc.stderr.as_str(), proc.stdout.as_str()]
-                .iter()
-                .find_map(|out| out.lines().map(str::trim).find(|l| !l.is_empty()))
-                .map(|l| format!(": {l}"))
-                .unwrap_or_default();
-            let kind = h.kind;
-            return Err(Unmet::with_fix(
-                format!("{kind} refuses the flags a run passes it: `{}` exits {}{said}", argv.join(" "), proc.status),
-                &format!("update the {kind} CLI where the agents run, or octoflow if {kind} is already current"),
-            ));
+    let kind = h.kind;
+    let fix = format!("update the {kind} CLI where the agents run, or octoflow if {kind} is already current");
+    let mut helps: Vec<(Vec<&str>, String)> = Vec::new();
+    let sets = h.launch_flag_sets(PROBED_SESSION);
+    for flags in &sets {
+        let subcommand = flags.first().map(String::as_str).filter(|word| !word.starts_with('-'));
+        let argv: Vec<&str> = std::iter::once(kind).chain(subcommand).chain(["--help"]).collect();
+        let help = match helps.iter().position(|(read, _)| *read == argv) {
+            Some(i) => &helps[i].1,
+            None => {
+                let proc = run_found(host, &argv, DEFAULT_TIMEOUT)?;
+                if proc.status != 0 {
+                    let said = [proc.stderr.as_str(), proc.stdout.as_str()]
+                        .iter()
+                        .find_map(|out| out.lines().map(str::trim).find(|l| !l.is_empty()))
+                        .map(|l| format!(": {l}"))
+                        .unwrap_or_default();
+                    let detail =
+                        format!("{kind}'s help cannot be read: `{}` exits {}{said}", argv.join(" "), proc.status);
+                    return Err(Unmet::with_fix(detail, &fix));
+                }
+                helps.push((argv.clone(), format!("{}\n{}", proc.stdout, proc.stderr)));
+                &helps[helps.len() - 1].1
+            }
+        };
+        if let Some(flag) = flags.iter().find(|word| word.starts_with('-') && !help_lists(help, word)) {
+            let detail = format!("`{}` lists no {flag}, a flag a run passes {kind}", argv.join(" "));
+            return Err(Unmet::with_fix(detail, &fix));
         }
     }
     Ok(())
+}
+
+/// Whether help, what a CLI's `--help` prints, lists flag as an option: whether one of its lines, leading blanks left
+/// out, starts with a run of words each starting with `-`, and one of those words, less a trailing comma and anything
+/// from an `=` on, is flag. So `-r, --resume [value]`, `--session, -s string` and `--mode   Set the mode` list theirs,
+/// while a flag only named inside another's description, or one a listed flag merely begins with (`--session` of
+/// `--session-id`), is not listed. A description's wrapped line that starts with the flag counts as listing it.
+fn help_lists(help: &str, flag: &str) -> bool {
+    help.lines().any(|line| {
+        line.split_whitespace()
+            .take_while(|word| word.starts_with('-'))
+            .any(|word| word.trim_end_matches(',').split('=').next() == Some(flag))
+    })
 }
 
 /// The first version number in text, the first match of `\d+(?:\.\d+)+`: ASCII digits, then one or more groups of
