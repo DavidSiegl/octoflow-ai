@@ -24,6 +24,7 @@ mod blocked;
 mod crash_resume;
 mod default_prompts;
 mod gate_switch;
+mod gone_base;
 mod harnesses;
 mod heartbeat;
 mod interrupted;

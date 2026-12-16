@@ -133,7 +133,7 @@ fn a_worktree_run_on_a_live_runs_branch_is_told_to_wait_for_it() {
 
 #[test]
 fn a_run_with_no_base_recorded_is_named_by_where_it_started() {
-    // An empty base_branch counts as none, as take_base_branch takes the run's own.
+    // An empty base_branch counts as none, as base_to_take takes the run's own.
     for base in [Value::Null, Value::from("")] {
         let saved = [
             ("error", Value::from("interrupted")),
