@@ -229,6 +229,7 @@ function Connected({
                       view={stateOf(key).view}
                       onView={(view) => setView(key, view)}
                       onCheckSetup={() => setSetupTab(key)}
+                      visible={key === active.key}
                     />
                   )
                 );
@@ -307,8 +308,9 @@ function ProjectTabLabel({ name, needing }: { name: string; needing: number }) {
  * setup… calls onCheckSetup. onNeedsYou is called with how many open runs need the user, the list's Needs you group
  * (runGroups), and onAsks with what they ask of the user (runAsks), whenever that changes, and once as the component
  * mounts. view is the run shown in detail and what its detail shows; onView is called with what the user chooses
- * instead. project may be given anew for the same folder, but a mount shows one folder for its life (useRunStream):
- * Tabs keys each panel by its tab's key. */
+ * instead. visible is false while the project's tab is hidden, when the run detail reads nothing (RunDetail). project
+ * may be given anew for the same folder, but a mount shows one folder for its life (useRunStream): Tabs keys each panel
+ * by its tab's key. */
 function ProjectRuns({
   api,
   project,
@@ -317,6 +319,7 @@ function ProjectRuns({
   view,
   onView,
   onCheckSetup,
+  visible,
 }: {
   api: Api;
   project: Project;
@@ -325,6 +328,7 @@ function ProjectRuns({
   view: RunView;
   onView: (view: RunView) => void;
   onCheckSetup: () => void;
+  visible: boolean;
 }) {
   const selected = view.run;
   // The run shown again keeps what its detail shows.
@@ -450,6 +454,7 @@ function ProjectRuns({
                 entry={entry}
                 view={view}
                 onView={(shown) => onView({ ...shown, run: entry.record.id })}
+                visible={visible}
                 onClose={split ? undefined : () => closeDetail(entry.record.id)}
               />
             ) : (

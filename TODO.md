@@ -69,13 +69,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   (Stale for good) is polled on; the engine's readers ask `RunRecord::driven_health` instead (todo/184). What would
   close it: `nextRead` asking whether the run is closed too, or the record carrying the driven health in place of the
   beat's, with a test of a closed run that stops after an answer.
-- **A reader scrolled up in a conversation is taken to its end after its project tab was hidden.** Found adjudicating
-  review 530 (F1, todo/188). `useFollowEnd` (`ui/src/hooks.ts`) records the element's `scrollHeight` at each change;
-  a change while the project tab is hidden (display: none) records 0, so at the next change after it is shown again
-  `atEnd(el, 0)` reads as at the end and scrolls there, wherever the reader was. `useHeldWhileScrolledUp` goes on, while
-  its element is not laid out (`laidOut`), as the reader was when it last was, and puts a reader at the end back there
-  when it is laid out again (a ResizeObserver), so FileTail and AgentPanes are spared; Conversation is not. What would
-  close it: the same in `useFollowEnd`, or the project tab's shown signal (todo/191).
 - **The desktop app as the terminal client too: what was decided against.** The app, started with arguments, is the CLI
   (`cli` in `ui/src-tauri/src/lib.rs`), and the plain CLI binaries stay released: 13 MB against the AppImage's 120 MB of
   WebKit, and they start without FUSE on headless machines and in CI. Decided against

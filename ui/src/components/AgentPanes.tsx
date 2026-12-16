@@ -31,7 +31,8 @@ interface Props {
   chosen: string | null;
   onChoose: (role: string) => void;
   /** Whether the section is on show, rather than mounted in a hidden panel (as RunDetail's Agents tab is while its
-   * files are shown): nothing is read while it is false, and the shown agent is read again once it is true. */
+   * files, or another project's tab, are shown): nothing is read while it is false, and the shown agent is read again
+   * once it is true. */
   visible: boolean;
 }
 

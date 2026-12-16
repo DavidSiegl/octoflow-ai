@@ -11,10 +11,9 @@ interface Props {
   project: Project;
   run: string;
   file: RunFile;
-  /** Whether the view is on show in its run's detail, rather than mounted in a hidden panel (as RunDetail's files are
-   * while its Agents tab is shown): nothing is fetched while it is false, and a version that came meanwhile, or one
-   * whose fetch failed, is fetched once it is true. RunDetail does not set it false while the project tab around it is
-   * hidden (TODO.md). */
+  /** Whether the view is on screen, rather than mounted in a hidden panel (as RunDetail's files are while its Agents
+   * tab, or another project's tab, is shown): nothing is fetched while it is false, and a version that came meanwhile,
+   * or one whose fetch failed, is fetched once it is true. */
   visible: boolean;
 }
 

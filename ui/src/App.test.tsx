@@ -529,6 +529,52 @@ describe("the project tabs", () => {
     expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();
   });
 
+  it("reads a file whose read failed again as its project's tab is shown again", async () => {
+    const files: Record<string, string> = {};
+    const { source } = await openApp(files);
+    act(() => source.replay("the spec was written and the build started"));
+    fireEvent.click(runButton(RUN));
+    const detail = screen.getByRole("region", { name: "run c0ffee" });
+    expect(await within(detail).findByText(/no file spec\.md/)).toBeInTheDocument();
+    await openProject("~/other");
+    files["spec.md"] = SPEC;
+    fireEvent.click(projectTab("proj"));
+    expect(await within(detail).findByRole("heading", { name: "Add a token-bucket rate limiter" })).toBeInTheDocument();
+  });
+
+  it("reads no open log while its project's tab is hidden, and reads the version that came meanwhile once it is shown", async () => {
+    const files = { "spec.md": SPEC, "run.log": "started\n" };
+    const { fetch, source } = await openApp(files);
+    await openProject("~/other");
+    fireEvent.click(projectTab("proj"));
+    act(() => source.replay("the spec was written and the build started"));
+    const log = (size: number) => ({ run: RUN, files: [{ name: "spec.md", mtime: 1, size: 7 }, { name: "run.log", mtime: 2, size }] });
+    act(() => source.emit("files", log(8)));
+    fireEvent.click(runButton(RUN));
+    const detail = screen.getByRole("region", { name: "run c0ffee" });
+    fireEvent.click(within(detail).getByText("The orchestrator's files (1)"));
+    fireEvent.click(within(detail).getByRole("button", { name: /run\.log/ }));
+    expect(await within(detail).findByText("started")).toBeInTheDocument();
+    vi.useFakeTimers();
+    const reads = () => fetch.mock.calls.filter(([url]) => new URL(url as string).searchParams.get("name") === "run.log").length;
+    const before = reads();
+
+    fireEvent.click(projectTab("other"));
+    files["run.log"] = "started\nresumed\n";
+    act(() => source.emit("files", log(16)));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(reads()).toBe(before);
+
+    fireEvent.click(projectTab("proj"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(reads()).toBe(before + 1);
+    expect(within(detail).getByText(/resumed/)).toBeInTheDocument();
+  });
+
   it("goes to the tab of a project already open, typed with ~ or a trailing /, opening its stream again, rather than opening another", async () => {
     const { source } = await openApp();
     await openProject("~/other");
@@ -1337,6 +1383,32 @@ describe("the agents", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10000);
     });
+    expect(reads()).toBe(2);
+  });
+
+  it("reads the shown agent only while its project's tab is shown", async () => {
+    const fetch = stubServer({ "spec.md": SPEC }, { build: "> one\n" });
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    const source = FakeEventSource.last;
+    await openProject("~/other");
+    fireEvent.click(projectTab("proj"));
+    act(() => source.emit("record", { run: RUN, record: { ...recordThrough(RUN, "the spec was written and the build started"), agents: AGENTS } }));
+    vi.useFakeTimers();
+    fireEvent.click(runButton(RUN));
+    showAgents();
+    await act(async () => {});
+    const reads = () => agentCalls(fetch).length;
+    expect(reads()).toBe(1);
+
+    fireEvent.click(projectTab("other"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(reads()).toBe(1);
+
+    fireEvent.click(projectTab("proj"));
+    await act(async () => {});
     expect(reads()).toBe(2);
   });
 
