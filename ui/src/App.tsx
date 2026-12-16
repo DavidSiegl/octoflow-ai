@@ -323,10 +323,10 @@ function ProjectTabLabel({ name, needing }: { name: string; needing: number }) {
  * ‹ Runs. A selected run the stream has not listed shows as no run until it does, with a word on it when it is the run
  * just started. While the server reports a problem with the project, New run… and Clean up runs… are disabled.
  * onNeedsYou is called with how many open runs need the user, the list's Needs you group (runGroups), and onAsks with
- * what they ask of the user (runAsks), whenever that changes, and once as the component mounts. view is the run shown in detail and what its detail shows; onView is called with what the user chooses
- * instead. visible is false while the project's tab is hidden, when the run detail reads nothing (RunDetail). project
- * may be given anew for the same folder, but a mount shows one folder for its life (useRunStream): Tabs keys each panel
- * by its tab's key. */
+ * what they ask of the user (runAsks), whenever that changes, and once as the component mounts. view is the run shown
+ * in detail and what its detail shows; onView is called with what the user chooses instead. visible is false while the
+ * project's tab is hidden, when the run detail reads nothing (RunDetail). project may be given anew for the same
+ * folder, but a mount shows one folder for its life (useRunStream): Tabs keys each panel by its tab's key. */
 function ProjectRuns({
   api,
   project,
