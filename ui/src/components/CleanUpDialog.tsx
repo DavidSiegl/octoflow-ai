@@ -51,7 +51,8 @@ export function CleanUpDialog({ api, project, runs, onClose }: Props) {
       )}
       {closed === undefined && previewed !== null && (
         unread > 0 ? (
-          <p className="problem">
+          // A status, not a Failure: the dry run the user asked for worked, and Failure would take the focus from Cancel.
+          <p className="problem" role="status">
             {unread === 1 ? "1 run" : `${unread} runs`} could not be looked at, so {unread === 1 ? "it stays" : "they stay"} open.
           </p>
         ) : (

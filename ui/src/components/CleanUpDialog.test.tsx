@@ -119,10 +119,13 @@ describe("cleaning up runs", () => {
     expect(close.requests).toHaveLength(1);
   });
 
-  it("says which runs could not be looked at, and offers Close only for the others", async () => {
+  it("says which runs could not be looked at, as a status that leaves the focus on Cancel, and offers Close only for the others", async () => {
     const unread = { run: LOST, outcome: "failed", detail: "herdr server_error: herdr is down", discarded: [] } as const;
     const alone = await openCleanUp({ preview: [{ ...unread, discarded: [] }] });
-    expect(within(alone).getByText("1 run could not be looked at, so it stays open.")).toHaveClass("problem");
+    const status = within(alone).getByRole("status");
+    expect(status).toHaveTextContent(/^1 run could not be looked at, so it stays open\.$/);
+    expect(status).toHaveClass("problem");
+    expect(within(alone).getByRole("button", { name: "Cancel" })).toHaveFocus();
     expect(within(alone).queryByText("Nothing to close.")).not.toBeInTheDocument();
     expect(within(alone).queryByRole("button", { name: /^Clean up \d/ })).not.toBeInTheDocument();
     cleanup();
