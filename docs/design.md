@@ -1037,9 +1037,9 @@ conflicts (`.github/workflows/automerge.yml` says which wait).
 
 ### Stale-run detection
 
-- **The heartbeat is written every 60 s, and a run goes stale after 300 s.** Without a heartbeat a long turn
-  or interview looks dead. One write a minute is noise next to the polling, and five missed beats ride out a
-  slow SSH hop without false alarms. The wait on a startup dialog is cut into 60 s steps so it keeps beating,
+- **The heartbeat is written every 60 s, and a run goes stale after 600 s.** Without a heartbeat a long turn
+  or interview looks dead. One write a minute is noise next to the polling, and the stale age outlasts a beat plus
+  the longest single call made between two beats, so neither one hung call nor a slow SSH hop raises a false alarm. The wait on a startup dialog is cut into 60 s steps so it keeps beating,
   and a failed beat is logged, not fatal.
 - **`state.json` is written atomically**, to a temporary file that is then renamed, so a `list` running at the
   same time never reads a half-written file.

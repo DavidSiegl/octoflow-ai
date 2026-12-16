@@ -10,7 +10,7 @@
   "STALL_SECONDS": 180,
   "PROMPT_DELIVERY_SECONDS": 30,
   "HEARTBEAT_SECONDS": 60,
-  "STALE_SECONDS": 300,
+  "STALE_SECONDS": 600,
   "NETWORK_TIMEOUT": 300,
   "GITLEAKS_TIMEOUT": 300,
   "GITLEAKS_INSTALL": "install gitleaks 8.19 or later where the agents run (https://github.com/gitleaks/gitleaks#installing; on Arch, `pacman -S gitleaks`)",
