@@ -350,9 +350,11 @@ function ProjectRuns({
   const [formOpen, setFormOpen] = useState(false);
   const [cleaningUp, setCleaningUp] = useState(false);
   const [forgetting, setForgetting] = useState(false);
-  // Whether the overview lists closed runs. Kept here, not in the overview, so that it lasts while a run is shown in
-  // detail; it starts false each time a project's tab opens.
+  // Whether the overview lists closed runs, and the text of its filter. Kept here, not in the overview, so that they
+  // last while a run is shown in detail, and while another tab is (Tabs keeps this mounted); they start false and ""
+  // each time a project's tab opens.
   const [showClosed, setShowClosed] = useState(false);
+  const [filter, setFilter] = useState("");
   // The id of the run last started from the form; null before one is.
   const [started, setStarted] = useState<string | null>(null);
   // About where the top bar drops its name too (styles.css, .app-name).
@@ -442,6 +444,8 @@ function ProjectRuns({
         showClosed={showClosed}
         onShowClosed={setShowClosed}
         onForget={() => setForgetting(true)}
+        filter={filter}
+        onFilter={setFilter}
       />
     </>
   );

@@ -322,6 +322,121 @@ describe("the runs overview", () => {
     expect(screen.queryByRole("heading", { name: /^Running/ })).not.toBeInTheDocument();
   });
 
+  describe("the filter", () => {
+    /** The shown tab's filter field. */
+    const filterField = () => screen.getByRole("searchbox", { name: "Filter runs" });
+    const type = (text: string) => fireEvent.change(filterField(), { target: { value: text } });
+    /** The groups listed, each as [heading, the last character of each of its runs' ids]. */
+    const groups = () =>
+      [...document.querySelectorAll<HTMLElement>(".run-group")].map((g) => [
+        within(g).getByRole("heading").textContent,
+        [...g.querySelectorAll<HTMLElement>("li.run-row")].map((li) => li.dataset.run?.slice(-1)),
+      ]);
+
+    /** Opens the app on five runs: 1 failed, 2 blocked, 3 running on a branch, 4 finished with pull request 12, and 5
+     * closed with pull request 7. */
+    async function openOnRuns() {
+      const opened = await openApp();
+      const { source } = opened;
+      act(() => source.emit("open"));
+      const running = recordThrough(RUN, "the spec was written and the build started");
+      const pr = (n: number) => ({ url: `https://github.com/parity/project/pull/${n}`, state: null, error: null });
+      const runs: Record<string, Record<string, unknown>> = {
+        "20261024-150000-000001": { task: "Fix the flaky Login test", error: "cargo test failed", health: null, condition: "failed" },
+        "20261024-150000-000002": { task: "Add a rate limiter", waiting: { reason: "blocked", detail: "per client?" } },
+        "20261024-150000-000003": { task: "Speed up the build", branch: "octoflow/Faster-CI" },
+        "20261024-150000-000004": { task: "Tidy the README", health: null, condition: "finished", phase: "done", verdict: "APPROVE", pr: pr(12) },
+        "20261024-150000-000005": { task: "Old login work", health: null, condition: "closed", closed: "workspace closed", pr: pr(7) },
+      };
+      act(() => {
+        for (const [id, overrides] of Object.entries(runs)) {
+          source.emit("record", { run: id, record: { ...running, id, key: `key00${id.slice(-1)}`, ...overrides } });
+        }
+        source.emit("listed", {});
+      });
+      return opened;
+    }
+
+    it("narrows the list as the user types, by task, key, branch or pull request, case ignored, groups in order and an emptied one left out", async () => {
+      await openOnRuns();
+      expect(filterField()).toHaveValue("");
+      type("LOGIN");
+      expect(groups()).toEqual([["Needs you · 1", ["1"]]]);
+      type("key002");
+      expect(groups()).toEqual([["Needs you · 1", ["2"]]]);
+      type("faster-ci");
+      expect(groups()).toEqual([["Running · 1", ["3"]]]);
+      type("#12");
+      expect(groups()).toEqual([["Finished · 1", ["4"]]]);
+      type("12");
+      expect(groups()).toEqual([["Finished · 1", ["4"]]]);
+      type("e");
+      expect(groups()).toEqual([
+        ["Needs you · 2", ["2", "1"]],
+        ["Running · 1", ["3"]],
+        ["Finished · 1", ["4"]],
+      ]);
+      type("");
+      expect(groups()).toHaveLength(3);
+    });
+
+    it("finds closed runs only while they are listed, and keeps the closed count whole", async () => {
+      await openOnRuns();
+      type("login");
+      expect(groups()).toEqual([["Needs you · 1", ["1"]]]);
+      type("#7");
+      expect(screen.getByText("No run matches.")).toBeInTheDocument();
+      fireEvent.click(closedToggle(1));
+      expect(filterField()).toHaveValue("#7");
+      expect(groups()).toEqual([["Closed · 1", ["5"]]]);
+      type("login");
+      expect(groups()).toEqual([["Closed · 1", ["5"]]]);
+      type("#12");
+      expect(screen.getByText("No run matches.")).toBeInTheDocument();
+      expect(closedToggle(1)).toBeInTheDocument();
+    });
+
+    it("says when no run matches, and Escape clears the filter, but not during an input method's composition", async () => {
+      await openOnRuns();
+      type("no such run");
+      expect(groups()).toEqual([]);
+      expect(screen.getByText("No run matches.")).toBeInTheDocument();
+      expect(screen.queryByText("No runs.")).not.toBeInTheDocument();
+      fireEvent.keyDown(filterField(), { key: "Escape", isComposing: true });
+      expect(filterField()).toHaveValue("no such run");
+      fireEvent.keyDown(filterField(), { key: "Escape" });
+      expect(filterField()).toHaveValue("");
+      expect(screen.queryByText("No run matches.")).not.toBeInTheDocument();
+      expect(groups()).toHaveLength(3);
+    });
+
+    it("says there are no runs, not that none matches, when there are none to filter", async () => {
+      await openApp();
+      type("anything");
+      expect(screen.getByText("No runs.")).toBeInTheDocument();
+      expect(screen.queryByText("No run matches.")).not.toBeInTheDocument();
+    });
+
+    // The window is narrow (quietMediaQuery), so a run's detail takes the list's place.
+    it("keeps each project tab's text while another tab is shown, and while a run is shown in its place", async () => {
+      await openOnRuns();
+      type("key002");
+      await openProject("~/other");
+      expect(filterField()).toHaveValue("");
+      type("elsewhere");
+      fireEvent.click(projectTab("proj"));
+      expect(filterField()).toHaveValue("key002");
+      expect(groups()).toEqual([["Needs you · 1", ["2"]]]);
+      fireEvent.click(projectTab("other"));
+      expect(filterField()).toHaveValue("elsewhere");
+      fireEvent.click(projectTab("proj"));
+      fireEvent.click(runButton("20261024-150000-000002"));
+      expect(screen.queryByRole("searchbox", { name: "Filter runs" })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
+      expect(filterField()).toHaveValue("key002");
+    });
+  });
+
   it("opens another project in a tab of its own and remembers it", async () => {
     const { fetch, source } = await openApp();
     const served = fetch.getMockImplementation();

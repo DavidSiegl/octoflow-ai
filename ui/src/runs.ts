@@ -248,6 +248,15 @@ export function runGroups(runs: RunEntry[], closed: boolean): RunGroup[] {
     .filter((group) => group.runs.length > 0);
 }
 
+/** Whether the run of record is one the overview's filter, as typed, lets through: filter, blanks around it dropped, is
+ * empty, or it is found, case ignored, in the run's task, key or branch, or in its pull request as the overview labels
+ * it (prLabel), so that `12` and `#12` both find pull request 12. */
+export function runMatches(record: RunRecord, filter: string): boolean {
+  const wanted = filter.trim().toLowerCase();
+  const fields = [record.task, record.key, record.branch, record.pr && prLabel(record.pr.url)];
+  return fields.some((field) => field?.toLowerCase().includes(wanted));
+}
+
 /** The seconds since the run's state.json was written, at the time now in milliseconds since the epoch. */
 export function heartbeatAge(entry: RunEntry, now: number): number {
   return entry.record.heartbeat_age + Math.max(0, Math.floor((now - entry.receivedAt) / 1000));

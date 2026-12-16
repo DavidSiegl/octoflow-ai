@@ -1,6 +1,7 @@
+import { inComposition } from "../composition";
 import { useNow } from "../hooks";
 import type { RunEntry, RunGroup, RunGroupName } from "../runs";
-import { blockedLine, formatAge, heartbeatAge, outcome, outcomeLine, prLabel, runGroups, runLook } from "../runs";
+import { blockedLine, formatAge, heartbeatAge, outcome, outcomeLine, prLabel, runGroups, runLook, runMatches } from "../runs";
 import { OutsideLink } from "./OutsideLink";
 import { StepProgress } from "./StepProgress";
 
@@ -16,15 +17,21 @@ interface Props {
   onShowClosed: (show: boolean) => void;
   /** Called on a click of "Delete closed runs…". */
   onForget: () => void;
+  /** The text of the filter field, which narrows the list to the runs runMatches lets through; onFilter reports what
+   * the user types there, and "" as Escape clears it. */
+  filter: string;
+  onFilter: (filter: string) => void;
 }
 
-/** The project's runs, open or closed as showClosed says, under the headings runGroups gives them; a click on a run's
- * row selects its run. Each row holds the run's button, marked data-opens-run, which focusRunButton (hooks.ts) finds
- * it by. With the closed runs listed, a button deletes them. */
-export function RunsOverview({ runs, onSelect, current, showClosed, onShowClosed, onForget }: Props) {
+/** The project's runs, open or closed as showClosed says and narrowed by filter, under the headings runGroups gives
+ * them; a click on a run's row selects its run. Each row holds the run's button, marked data-opens-run, which
+ * focusRunButton (hooks.ts) finds it by. With the closed runs listed, a button deletes them. */
+export function RunsOverview({ runs, onSelect, current, showClosed, onShowClosed, onForget, filter, onFilter }: Props) {
   const closedCount = runs.filter((entry) => entry.record.closed).length;
-  const groups = runGroups(runs, showClosed);
-  const empty = showClosed ? "No closed runs." : closedCount > 0 ? "No open runs." : "No runs.";
+  const groups = runGroups(runs.filter((entry) => runMatches(entry.record, filter)), showClosed);
+  // Why the list is empty: the filter, only when it hid a run that would be listed without it.
+  const unfiltered = showClosed ? "No closed runs." : closedCount > 0 ? "No open runs." : "No runs.";
+  const empty = runGroups(runs, showClosed).length > 0 ? "No run matches." : unfiltered;
   return (
     <>
       <div className="run-filter">
@@ -41,6 +48,19 @@ export function RunsOverview({ runs, onSelect, current, showClosed, onShowClosed
             Delete closed runs…
           </button>
         )}
+        <input
+          type="search"
+          className="run-search"
+          aria-label="Filter runs"
+          placeholder="Filter by task, key, branch or PR"
+          value={filter}
+          onChange={(event) => onFilter(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !inComposition(event.nativeEvent)) {
+              onFilter("");
+            }
+          }}
+        />
       </div>
       {groups.length === 0 ? <p className="empty">{empty}</p> : <RunList groups={groups} onSelect={onSelect} current={current} />}
     </>

@@ -147,7 +147,9 @@ refuses to open it the first time if a browser downloaded it.
 - **Overview.** Each run's task, workflow progress, round, current role, whether it is running or stale, the
   question it is blocked on, its verdict or the first line of its error (the full error is in the tooltip and the
   run detail), and its pull request, which a click opens in your browser. "Show closed runs" adds closed runs,
-  dimmed. In a window narrower than about 1000 px, round and role move under the progress.
+  dimmed. The filter field beside it narrows the list as you type to the runs whose task, key, branch or pull
+  request number (`12` or `#12`) holds the text, case ignored; Escape clears it, and each project tab keeps its own
+  until the app quits. In a window narrower than about 1000 px, round and role move under the progress.
 - **New run.** "New run…" above the overview asks for:
   - the task;
   - the workflow, `default` unless you pick another. "Edit…" opens it in the workflow editor (see Workflows below)

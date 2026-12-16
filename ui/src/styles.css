@@ -369,12 +369,18 @@ a {
   color: var(--text-muted);
 }
 
-/* The Open / Closed toggle, and Delete closed runs… beside it with Closed chosen. */
+/* The Open / Closed toggle, Delete closed runs… beside it with Closed chosen, and the filter field, which takes the
+ * rest of the row. */
 .run-filter {
   display: flex;
   gap: 16px;
   align-items: center;
   margin-bottom: 12px;
+}
+
+.run-search {
+  flex: 1;
+  min-width: 8em;
 }
 
 /* Buttons joined into one control, the pressed one raised. */
