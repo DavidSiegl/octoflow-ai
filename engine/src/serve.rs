@@ -933,10 +933,10 @@ impl Endpoints {
             Ok(asked) => asked,
             Err(answer) => return answer,
         };
-        let command = self.project_of(query, &["cwd", "run", "role"]).and_then(|project| {
-            let dir = project.acp_dir(run).map_err(read_failure)?;
-            Ok((asked.command(&project, run, role)?, dir))
-        });
+        let command = self
+            .project_of(query, &["cwd", "run", "role"])
+            .and_then(|project| project.acp_dir(run).map_err(read_failure))
+            .and_then(|dir| Ok((asked.command(&dir, role)?, dir)));
         match command.map(|(command, dir)| acp::ask(&dir, &command)) {
             Ok(Ok(_)) => (200, object([("run", Value::from(run)), ("role", Value::from(role))])),
             Ok(Err(e)) => socket_failure(e),
@@ -1139,21 +1139,15 @@ enum AgentCommand {
 }
 
 impl AgentCommand {
-    /// The run socket's command (crate::acp::ask) for this, to the agent of role, of project's run. A message without
-    /// attachments reads nothing of the run. Errors: for a message's attachments, read_failure's of the run's
-    /// directories (ProjectRuns::acp_dir, own_dir) and attachments::message_text's.
-    fn command(self, project: &ProjectRuns, run: &str, role: &str) -> Result<Value, Answer> {
+    /// The run socket's command (crate::acp::ask) for this, to the agent of role, of the run whose directory is
+    /// run_dir. Errors: attachments::message_text's, for a message's attachments.
+    fn command(self, run_dir: &str, role: &str) -> Result<Value, Answer> {
         Ok(match self {
             AgentCommand::Answer { request, option } => {
                 serde_json::json!({"answer": {"role": role, "request": request, "option": option}})
             }
-            AgentCommand::Message { text, attachments } if attachments.is_empty() => {
-                serde_json::json!({"message": {"role": role, "text": text}})
-            }
             AgentCommand::Message { text, attachments } => {
-                let reached = project.acp_dir(run).map_err(read_failure)?;
-                let own = project.own_dir(run).map_err(read_failure)?;
-                let text = attachments::message_text(&reached, &own, &text, &attachments)?;
+                let text = attachments::message_text(run_dir, &text, &attachments)?;
                 serde_json::json!({"message": {"role": role, "text": text}})
             }
         })

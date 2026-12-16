@@ -3384,12 +3384,11 @@ fn a_message_to_a_run_that_is_not_running_is_409() {
 
 // -- POST /agent/attachment, and a message's attachments ----------------------------------------------------------
 
-/// A project with SERVE_ID saved as a running run with a build agent, started in the project's directory, and
-/// serve's endpoints for it.
+/// A project with SERVE_ID saved as a running run with a build agent, and serve's endpoints for it.
 fn running_run() -> (Project, Answering) {
     let d = Project::new();
     let agents = json!({"build": {"name": "build-5e7e00", "pane": "", "kind": "claude"}});
-    d.save(SERVE_ID, &[("agents", agents), ("cwd", json!(d.root()))]);
+    d.save(SERVE_ID, &[("agents", agents)]);
     (d, Answering::real())
 }
 
@@ -3485,6 +3484,8 @@ fn a_message_s_attachments_follow_its_text_as_a_list_of_their_paths() {
     };
     let (shot, log) = (attach("shot.png"), attach("build.log"));
     let message = |body: Value| answering.post(&to_build(&d, "/agent/message", &[]), &body.to_string());
+    let real = |path: &str| std::fs::canonicalize(path).unwrap().display().to_string();
+    let (real_shot, real_log) = (real(&shot), real(&log));
 
     let both = message(json!({"text": "see these", "attachments": [shot, log]}));
     let blank = message(json!({"text": " ", "attachments": [shot]}));
@@ -3505,8 +3506,8 @@ fn a_message_s_attachments_follow_its_text_as_a_list_of_their_paths() {
     assert_eq!(
         *sent.lock().unwrap(),
         [
-            json!({"message": {"role": "build", "text": format!("see these\n\nAttached files:\n- {shot}\n- {log}")}}),
-            json!({"message": {"role": "build", "text": format!("Attached files:\n- {shot}")}}),
+            json!({"message": {"role": "build", "text": format!("see these\n\nAttached files:\n- {real_shot}\n- {real_log}")}}),
+            json!({"message": {"role": "build", "text": format!("Attached files:\n- {real_shot}")}}),
             json!({"message": {"role": "build", "text": "use 10"}}),
             json!({"message": {"role": "build", "text": "use 11"}}),
         ]
@@ -3550,7 +3551,7 @@ fn a_message_refuses_a_path_outside_the_run_s_attachments_or_too_much_and_sends_
 }
 
 #[test]
-fn a_message_s_attachments_are_spelt_from_the_run_s_own_directory_when_the_project_is_reached_by_another_path() {
+fn a_message_s_attachments_are_named_by_their_real_directory_when_the_project_is_reached_by_another_path() {
     let (d, answering) = running_run();
     let sent = run_socket(&d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}")), |_| json!({"ok": {}}));
     let links = TempDir::new();
@@ -3566,7 +3567,8 @@ fn a_message_s_attachments_are_spelt_from_the_run_s_own_directory_when_the_proje
     let reply = answering.post(&to("/agent/message", &[]), &json!({"text": "see", "attachments": [path]}).to_string());
 
     assert_eq!(reply.status, Some(200), "{reply:?}");
-    let own = format!("{}/{RUNS_DIR}/{SERVE_ID}/attachments/1-a.txt", d.root());
+    let attachments = std::fs::canonicalize(d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}/attachments"))).unwrap();
+    let own = format!("{}/1-a.txt", attachments.display());
     assert_eq!(
         *sent.lock().unwrap(),
         [json!({"message": {"role": "build", "text": format!("see\n\nAttached files:\n- {own}")}})]
