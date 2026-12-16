@@ -316,12 +316,13 @@ impl ProjectRuns {
         Ok(Value::Array(files.iter().map(entry).collect()))
     }
 
-    /// The text of the run's file name, each byte that is not UTF-8 replaced, as the app only shows it, a journal a crash
-    /// cut inside a character among them (crate::acp::replay passes over the cut line): all of it for lines None, else
-    /// only its last lines lines (Host::read_inside), less any part of a character its cut left at the start; None
+    /// The text of the run's file name, each byte that is not UTF-8 replaced, as the app only shows it, a journal a
+    /// crash cut inside a character among them (crate::acp::replay passes over the cut line): all of it for lines None,
+    /// else only its last lines lines (Host::read_inside), less any part of a character its cut left at the start; None
     /// when there is no such file. A symbolic link is followed only as far as it stays inside the run directory, and
-    /// the run directory only as far as it stays inside the runs directory (Host::read_inside). Errors: Refused, having read nothing, for state.json, a run id or name that is not a
-    /// plain name (the run id checked first), or a file that leads out; Failed when the file cannot be read.
+    /// the run directory only as far as it stays inside the runs directory (Host::read_inside). Errors: Refused, having
+    /// read nothing, for state.json, a run id or name that is not a plain name (the run id checked first), or a file
+    /// that leads out; Failed when the file cannot be read.
     pub fn read(&self, run_id: &str, name: &str, lines: Option<u32>) -> Result<Option<String>, RunReadError> {
         if name == "state.json" {
             return Err(RunReadError::Refused("state.json is not a handoff file".to_string()));

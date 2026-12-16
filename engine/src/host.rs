@@ -1026,10 +1026,10 @@ pub trait Host {
     /// The secrets gitleaks finds in text, which the run is about to post where the repository's readers see it, as a
     /// reply in a review thread: each Leak's file and commit empty, its line text's, from 1, and its fingerprint
     /// gitleaks' `:<rule>:<line>`, which a .gitleaksignore can list, and which names no text: such a line exempts that
-    /// rule on that line of every text scanned with those rules, every reply of every run. The rules are base's, taken as scan_secrets takes
-    /// them, so that a commit after base cannot allowlist the text; a `gitleaks:allow` in text hides nothing.
-    /// gitleaks runs with --redact and writes its JSON report to report_path, a path in the run's directory, beside
-    /// the rules it reads, which are the files scan_secrets writes there.
+    /// rule on that line of every text scanned with those rules, every reply of every run. The rules are base's, taken
+    /// as scan_secrets takes them, so that a commit after base cannot allowlist the text; a `gitleaks:allow` in text
+    /// hides nothing. gitleaks runs with --redact and writes its JSON report to report_path, a path in the run's
+    /// directory, beside the rules it reads, which are the files scan_secrets writes there.
     ///
     /// Errors, failing closed: base's rules cannot be taken whole from base, as for scan_secrets, the error saying so
     /// and nothing of what it leaves undone; or gitleaks cannot be started, exits other than 0 or 1, writes no report
