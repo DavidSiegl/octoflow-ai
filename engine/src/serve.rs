@@ -36,6 +36,7 @@ pub mod attachments;
 pub mod close_choice;
 #[cfg(test)]
 mod fake;
+pub mod pr_states;
 pub mod runs;
 pub mod setup;
 pub mod start;
@@ -221,6 +222,8 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 /// JSON; each is a GET but the sixteen POSTs:
 ///
 /// - /runs: {"version", "runs"}, as `list --json` prints it.
+/// - /pr-states: by run id, the state of each run's pull request, of the runs /runs lists that have one, as
+///   ProjectRuns::pr_states gives them.
 /// - /files?run=ID: {"run", "files"}, the run's files as ProjectRuns::files lists them.
 /// - /file?run=ID&name=NAME[&lines=N]: {"run", "name", "text"}, the whole file, or with lines only its last N lines (at
 ///   most MOST_LINES), as ProjectRuns::read cuts them; 400 for a lines as for /agent, 403 for a name outside the run
@@ -590,6 +593,7 @@ enum Route {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProjectRead {
     Runs,
+    PrStates,
     Files,
     File,
     Agent,
@@ -602,6 +606,7 @@ impl Route {
     fn of(method: &str, path: &str) -> Option<Route> {
         Some(match (method, path) {
             ("GET", "/runs") => Route::Read(ProjectRead::Runs),
+            ("GET", "/pr-states") => Route::Read(ProjectRead::PrStates),
             ("GET", "/files") => Route::Read(ProjectRead::Files),
             ("GET", "/file") => Route::Read(ProjectRead::File),
             ("GET", "/agent") => Route::Read(ProjectRead::Agent),
@@ -717,6 +722,11 @@ fn preflight(shared: &Shared, request: Request) {
     send(request, response);
 }
 
+/// This machine's time, in seconds since the epoch; 0 for a clock set before it.
+fn wall_clock() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
 /// 400 naming the parameters of params that query lacks; None when it has them all.
 fn missing(query: &HashMap<String, String>, params: &[&str]) -> Option<Answer> {
     let missing: Vec<&str> = params.iter().copied().filter(|p| !query.contains_key(*p)).collect();
@@ -825,6 +835,9 @@ impl Endpoints {
                 let runs = Value::Array(records.iter().map(RunRecord::to_json).collect());
                 Ok((200, object([("version", Value::from(RUN_RECORD_VERSION)), ("runs", runs)])))
             }),
+            ProjectRead::PrStates => {
+                self.reading(query, &["cwd"], |project| Ok((200, Value::Object(project.pr_states(wall_clock())?))))
+            }
             ProjectRead::Files => self.reading(query, &["cwd", "run"], |project| {
                 let files = project.files(run)?;
                 Ok((200, object([("run", Value::from(run)), ("files", files)])))
@@ -1064,8 +1077,7 @@ impl Endpoints {
             Ok(path) => path,
             Err(why) => return (500, error(&why)),
         };
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-        let run_id = match crate::cli::new_run_id(now, &crate::workflow::machine_zone()) {
+        let run_id = match crate::cli::new_run_id(wall_clock(), &crate::workflow::machine_zone()) {
             Ok(id) => id,
             Err(e) => return (500, error(&e.0)),
         };

@@ -9,6 +9,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::attachments;
+use super::pr_states::PrStates;
 use super::start::{RunRequest, StartWait, Started};
 use super::{Reached, SweepConnect, SweepReached};
 use crate::acp;
@@ -106,6 +107,8 @@ pub struct ProjectRuns {
     /// By run id, what ProjectRuns::asks last read of a running "acp" run, while every journal of it read; an entry
     /// goes when a call finds the run not running, so a run forgotten while running keeps its entry until serve ends.
     asks_read: Mutex<HashMap<String, AsksRead>>,
+    /// The project's pull requests' states, as pr_states last looked them up.
+    pr_states: PrStates,
 }
 
 /// A resume ProjectRuns::resume started whose wait ended before it took the run up or exited.
@@ -149,6 +152,7 @@ impl ProjectRuns {
             forgetting: Mutex::new(()),
             resuming: Mutex::default(),
             asks_read: Mutex::default(),
+            pr_states: PrStates::default(),
         }
     }
 
@@ -245,6 +249,17 @@ impl ProjectRuns {
         let here = local_host();
         let machine = ThisMachine::new(&here, &*self.pid_alive, &pid_started);
         Ok(self.saved_runs()?.iter().map(|run| self.record(run, machine)).collect())
+    }
+
+    /// By run id, the state of each run's pull request, of the runs records reads that have one, as PrStates::look_up
+    /// gives them at now, in seconds since the epoch. Errors: the runs cannot be read.
+    pub fn pr_states(&self, now: f64) -> Result<Object, OrchestratorError> {
+        let here = local_host();
+        let machine = ThisMachine::new(&here, &*self.pid_alive, &pid_started);
+        let records: Vec<RunRecord> =
+            self.saved_runs()?.iter().map(|run| run_record(run, machine, &self.target)).collect();
+        let prs = records.iter().filter_map(|r| Some((r.id.as_str(), r.pr.as_ref()?.url.as_str())));
+        Ok(self.pr_states.look_up(&*self.host, &self.cwd, prs, now))
     }
 
     /// The runs records reads, as saved. Errors: as records.

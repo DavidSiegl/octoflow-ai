@@ -61,7 +61,16 @@ export type AgentEvent = { seq: number; at: string } & (
 export type AcpUpdate =
   | { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"; content: AcpContent }
   | ({ sessionUpdate: "tool_call" | "tool_call_update" } & AcpToolCall)
+  | { sessionUpdate: "plan"; entries: AcpPlanEntry[] }
   | { sessionUpdate: string };
+
+/** One entry of ACP's agent plan (https://agentclientprotocol.com/protocol/agent-plan): a `plan` update holds the
+ * agent's whole plan, each entry a task it means to do, and replaces the plan before it. */
+export interface AcpPlanEntry {
+  content: string;
+  priority?: "high" | "medium" | "low";
+  status: "pending" | "in_progress" | "completed";
+}
 
 /** ACP's content block; only text is shown. */
 export interface AcpContent {
@@ -447,6 +456,12 @@ export interface StoppedRun {
  * chose not to be asked again, keep them running or stop them. Kept by the server in its configuration directory. */
 export type CloseChoice = "ask" | "keep" | "stop";
 
+/** A run's pull request as the server's GET /pr-states looked it up with gh: its state, whether it is a draft, and when
+ * gh answered, as RFC 3339 text; or, for a lookup that failed (gh missing or logged out among the causes), why. The
+ * server gives an answer again for up to 5 minutes, check time and all (PR_STATE_KEPT, engine/src/serve/pr_states.rs).
+ * Not RunRecord's pr.state, which /runs never fills. */
+export type PrState = { state: "OPEN" | "CLOSED" | "MERGED"; draft: boolean; checked_at: string } | { error: string };
+
 /** A request the server did not answer as asked, with the HTTP status it answered and its error message. */
 export class HttpError extends Error {
   constructor(
@@ -494,6 +509,16 @@ export class Api {
       return null;
     }
     return (body as { error?: string } | undefined)?.error ?? `HTTP ${status}`;
+  }
+
+  /** By run id, the state of the pull request of each of the project's runs that has one (PrState); rejects with the
+   * server's error message, as when it cannot read the runs. */
+  async prStates(project: Project): Promise<Record<string, PrState>> {
+    const body = await this.json(this.url("/pr-states", project, {}));
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      throw new HttpError(200, "the answer is not an object");
+    }
+    return body as Record<string, PrState>;
   }
 
   /** The text of a run's file: all of it, or with lines (serve's `/file` doc gives its bounds) only its last lines lines; rejects with the server's

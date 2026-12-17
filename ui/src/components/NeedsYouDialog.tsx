@@ -3,6 +3,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { type Api, HttpError } from "../api";
 import { useAttachments } from "../attachments";
+import { keepDraft, keptDraft } from "../drafts";
 import { useTypingFocus } from "../hooks";
 import { placedId, type PlacedAsk } from "../runs";
 import { MessageBox } from "./Conversation";
@@ -39,8 +40,11 @@ type Answer = { state: "sending" } | { state: "taken"; said: string } | { state:
  * so that the ask, shown again, is unanswered and a screen reader does not announce the refusal a second time.
  * A message request shows the text the agent last sent before it waited (Ask.said), as Markdown above the message
  * box; one cut (Ask.saidCut) starts with "…" and says so, with a Read in run button that does what Open run does.
- * A message typed here, its text and the files attached to it (useAttachments), is kept, by ask, while the ask stands. All the dialog holds of an ask goes once it leaves asks, so that a later ask
- * with the same id, such as a role's next wait for a message, is a new one. */
+ * A message typed here, its text and the files attached to it (useAttachments), is kept, by ask, while the ask stands,
+ * and its text on this computer too (keepDraft) across restarts until it is sent; its files are not kept across a
+ * restart. All the dialog holds of an ask goes once it leaves asks, its kept text too, so that a later ask with the
+ * same id, such as a role's next wait for a message, is a new one. An ask that leaves while the app is closed cannot
+ * be told from one that stands, so a message kept for it stays kept, and shows for a later ask with its id. */
 export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   // The asks of asks that have been shown, in the dialog or in view, by placedId: they open it no more.
   const [counted, setCounted] = useState<ReadonlySet<string>>(new Set());
@@ -48,6 +52,8 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   // The ask shown, by placedId; null before one is.
   const [current, setCurrent] = useState<string | null>(null);
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(new Map());
+  // The messages typed for asks, by placedId, and those kept on this computer for the asks that have stood since the
+  // dialog mounted; an ask with no entry has neither.
   const [drafts, setDrafts] = useState<ReadonlyMap<string, string>>(new Map());
   const dialogsOpen = useOpenDialogs();
   const typing = useTypingFocus();
@@ -72,8 +78,19 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
   if (![...answers].every(kept)) {
     setAnswers(new Map([...answers].filter(kept)));
   }
-  if ([...drafts.keys()].some((id) => !standing.has(id))) {
-    setDrafts(new Map([...drafts].filter(([id]) => standing.has(id))));
+  // A message ask with nothing typed for it yet takes what was kept for it, whether it is shown or not, so that the
+  // kept message goes as the ask leaves, answered here or in its agent's tab.
+  const left = [...drafts.keys()].filter((id) => !standing.has(id));
+  const restored = asks.flatMap((placed) => {
+    const id = placedId(placed);
+    const kept = placed.ask.kind === "message" && !drafts.has(id) ? keptDraft({ kind: "answer", ask: id }) : "";
+    return kept === "" ? [] : [[id, kept] as const];
+  });
+  if (left.length > 0 || restored.length > 0) {
+    for (const id of left) {
+      keepDraft({ kind: "answer", ask: id }, "");
+    }
+    setDrafts(new Map([...[...drafts].filter(([id]) => standing.has(id)), ...restored]));
   }
   if (shown && placedId(shown) !== current) {
     setCurrent(placedId(shown));
@@ -180,10 +197,20 @@ export function NeedsYouDialog({ api, asks, onOpenRun }: Props) {
           sending={sending}
           autoFocus
           attachments={attachments}
-          onDraft={(text) => setDrafts((before) => new Map(before).set(id, text))}
-          onSend={() =>
-            send(api.messageAgent(project, ask.record.id, role, drafts.get(id) ?? "", attachments.paths), `${agent} has your message.`)
-          }
+          onDraft={(text) => {
+            setDrafts((before) => new Map(before).set(id, text));
+            keepDraft({ kind: "answer", ask: id }, text);
+          }}
+          onSend={(text) => {
+            if (!sending) {
+              const sent = api.messageAgent(project, ask.record.id, role, text, attachments.paths);
+              sent.then(
+                () => keepDraft({ kind: "answer", ask: id }, ""),
+                () => {},
+              );
+              send(sent, `${agent} has your message.`);
+            }
+          }}
         />
       )}
       {ask.kind === "waiting" && (

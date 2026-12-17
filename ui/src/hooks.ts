@@ -1,7 +1,7 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { UserAttentionType } from "@tauri-apps/api/window";
-import { EVENT_KINDS, type Api, type Project, type RunEvent, type RunRecord } from "./api";
+import { EVENT_KINDS, type Api, type PrState, type Project, type RunEvent, type RunRecord } from "./api";
 import type { AppWindow } from "./components/CloseGuard";
 import { aroundOutputResize } from "./outputSize";
 import { applyEvent, askLine, connectionLost, NO_RUNS, placedId, relisting, type PlacedAsk, type RunsState } from "./runs";
@@ -72,6 +72,60 @@ export function useRunStream(api: Api, project: Project): RunsState {
     };
   }, [api, project]);
   return state;
+}
+
+/** How often, in milliseconds, the runs list asks again for its pull requests' states while it stays shown: a little
+ * longer than the 5 minutes the server gives an answer again for (PrState), so that each of these asks gets a fresh
+ * one, though the time a request takes to reach the server varies. */
+export const PR_STATES_EVERY_MS = (5 * 60 + 10) * 1000;
+
+/** By run id, the states of the project's runs' pull requests as the server last gave them (PrState), {} before it
+ * has. Asked as soon as shown is true while the window is not hidden (document.visibilityState), then every
+ * PR_STATES_EVERY_MS while both stay so; never while either is not, so each time the list shows again it asks once
+ * more; and never while an earlier ask is still unanswered, whose answer counts when it comes, shown or not. A
+ * request that fails keeps the states before it. A mount asks for one folder for its life (useRunStream): project
+ * may be given anew for the same folder. */
+export function usePrStates(api: Api, project: Project, shown: boolean): Record<string, PrState> {
+  const [states, setStates] = useState<Record<string, PrState>>({});
+  // Whether an ask is unanswered: one the server is slow to answer (a gh that hangs) is not joined by more.
+  const pending = useRef(false);
+  const windowShown = useWindowShown();
+  const asking = shown && windowShown;
+  const { cwd } = project;
+  useEffect(() => {
+    if (!asking) {
+      return;
+    }
+    const ask = () => {
+      if (pending.current) {
+        return;
+      }
+      pending.current = true;
+      api
+        .prStates({ cwd })
+        .then(
+          setStates,
+          // The badges keep what they last showed; the next ask may do better.
+          () => {},
+        )
+        .finally(() => (pending.current = false));
+    };
+    ask();
+    const timer = setInterval(ask, PR_STATES_EVERY_MS);
+    return () => clearInterval(timer);
+  }, [api, cwd, asking]);
+  return states;
+}
+
+/** Whether the window is not hidden (document.visibilityState), as when it is minimized, updated as that changes. */
+function useWindowShown(): boolean {
+  return useSyncExternalStore(onVisibilityChange, () => document.visibilityState !== "hidden");
+}
+
+/** Call changed at each change of document.visibilityState, until the function returned is called. */
+function onVisibilityChange(changed: () => void): () => void {
+  document.addEventListener("visibilitychange", changed);
+  return () => document.removeEventListener("visibilitychange", changed);
 }
 
 /** The time, in milliseconds since the epoch, updated every intervalMs. */

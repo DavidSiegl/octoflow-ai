@@ -12,9 +12,10 @@ import {
   useRef,
   useState,
 } from "react";
-import type { AcpPermissionOption, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
+import type { AcpPermissionOption, AcpPlanEntry, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
 import { type Attachments, attachedFiles, useAttachments } from "../attachments";
 import { inComposition } from "../composition";
+import { keepDraft, keptDraft } from "../drafts";
 import { useFollowEnd, useSettledRecord } from "../hooks";
 import { nextRead } from "../runs";
 import { AGENT_POLL_MS } from "./AgentPanes";
@@ -23,16 +24,25 @@ import { Failure } from "./Failure";
 import { ReadProblem } from "./ReadProblem";
 
 /** What the conversation shows for the events of a session, in the order they came: chunks of one kind that follow
- * each other are one item, and a tool call's updates change the item its tool_call made. */
+ * each other are one item, and a tool call's updates change the item its tool_call made. A turn has one plan, its
+ * newest: each later plan of the turn takes the place of the one before, and a chunk the agent says after it continues
+ * the item before it, so that the plan sits after what it interrupted. A turn starts at a `prompt`, or at a prompt a
+ * reopened session replays, and ends at a `turn_end`, an `exited` or a new `session`. */
 type Item =
   | { kind: "session"; key: string; harness: string; resumed: boolean }
   | { kind: "prompt"; key: string; text: string; from: "orchestrator" | "human" }
   | { kind: "text"; key: string; text: string }
   | { kind: "thought"; key: string; text: string }
   | { kind: "tool"; key: string; call: AcpToolCall }
+  | PlanItem
   | { kind: "permission"; key: string; request: number; call: AcpToolCall | null; options: AcpPermissionOption[] }
   | { kind: "turn_end"; key: string; stopReason: string | null }
   | { kind: "exited"; key: string; error: string | null };
+
+/** An agent's plan; pinned is true while the turn it came in, one a `prompt` started, is under way, when it shows above
+ * the conversation rather than in it. A reopened session's replayed history has no `prompt` (engine/src/acp.rs,
+ * AcpAgents::launch journals the session before the agent replays it), so its plans are never pinned. */
+type PlanItem = { kind: "plan"; key: string; entries: AcpPlanEntry[]; pinned: boolean };
 
 /** What the message box says the agent waits for, by the journal's `waiting` why. */
 const WAITING_FOR: Record<string, string> = {
@@ -53,8 +63,9 @@ interface Props {
 
 /** The current session of record's run's agent of role over ACP, read again as nextRead says while visible: what the
  * agent says and thinks (thoughts collapsed), its tool calls with their status, its permission requests with a button
- * per option, and, while the run waits on the human's message to it, a box to send one. Nothing can be answered while
- * the run is not running, nor, once the conversation is shown again, until a read says whether it still can be. */
+ * per option, its plan (pinned above the conversation while its turn is under way, then a collapsed item in it), and,
+ * while the run waits on the human's message to it, a box to send one. Nothing can be answered while the run is not
+ * running, nor, once the conversation is shown again, until a read says whether it still can be. */
 export function Conversation({ api, project, record, role, visible }: Props) {
   const run = record.id;
   const { start, events, answerable, problem, readAgain, refresh } = useConversation(api, project, record, role, visible);
@@ -65,9 +76,19 @@ export function Conversation({ api, project, record, role, visible }: Props) {
   // their buttons stay disabled until the journal ends it (permissionEnds), so that one request gets one answer.
   const [answering, setAnswering] = useState<ReadonlySet<number>>(new Set());
   // The message being typed to the agent, not yet sent, and the session it was typed in, by its start: kept here, so
-  // that it outlives the box, which shows only while the run waits and is answerable. A new session starts empty.
-  const [message, setMessage] = useState({ start, text: "" });
+  // that it outlives the box, which shows only while the run waits and is answerable, and in storage (keepDraft), so
+  // that it outlives the app. A session it was not typed in starts with what storage kept for that session, if any.
+  const [message, setMessage] = useState<{ start: number | null; text: string }>({ start: null, text: "" });
+  if (start !== null && message.start !== start) {
+    setMessage({ start, text: keptDraft({ kind: "message", project, run, role, start }) });
+  }
   const draft = message.start === start ? message.text : "";
+  const changeDraft = (text: string) => {
+    setMessage({ start, text });
+    if (start !== null) {
+      keepDraft({ kind: "message", project, run, role, start }, text);
+    }
+  };
   // The files attached to the message, kept as its text is: through a refused send, and until a new session.
   const attachments = useAttachments((file) => api.attach(project, run, role, file), start);
   // True while a message is being sent: it can be neither sent again nor changed until the send settles.
@@ -76,10 +97,18 @@ export function Conversation({ api, project, record, role, visible }: Props) {
 
   // Derived once per change of events, which grows by a chunk per token the agent says: a long session holds tens of
   // thousands, too many to walk again at each keystroke in the message box.
-  const { ends, waiting, shown } = useMemo(
-    () => ({ ends: permissionEnds(events), waiting: pendingWait(events), shown: items(events) }),
-    [events],
-  );
+  const { ends, waiting, shown, pinned, sent } = useMemo(() => {
+    const shown = items(events);
+    return {
+      ends: permissionEnds(events),
+      waiting: pendingWait(events),
+      shown,
+      pinned: shown.find((item): item is PlanItem => item.kind === "plan" && item.pinned),
+      sent: humanMessages(shown),
+    };
+  }, [events]);
+  // A run that died mid-turn journaled no turn_end, so its turn's plan is left in place once the run cannot go on.
+  const plan = answerable === false ? undefined : pinned;
   // Walks every item, so it too is left out of a keystroke's render. While answerable is unconfirmed it says what it
   // said before the conversation was hidden, so that a screen reader does not say the same ask again at each showing.
   const asked = useMemo(() => askedOfYou(shown, ends, waiting, answerable !== false), [shown, ends, waiting, answerable]);
@@ -111,12 +140,15 @@ export function Conversation({ api, project, record, role, visible }: Props) {
     },
     [api, project, run, role, settle],
   );
-  const sendMessage = () => {
+  const sendMessage = (text: string) => {
+    if (sending) {
+      return;
+    }
     setSending(true);
-    void settle(api.messageAgent(project, run, role, draft, attachments.paths)).then((sent) => {
+    void settle(api.messageAgent(project, run, role, text, attachments.paths)).then((taken) => {
       setSending(false);
-      if (sent) {
-        setMessage({ start, text: "" });
+      if (taken) {
+        changeDraft("");
         attachments.clear();
       }
     });
@@ -132,26 +164,36 @@ export function Conversation({ api, project, record, role, visible }: Props) {
       <p className="visually-hidden" role="status">
         {asked}
       </p>
+      {plan && (
+        <section className="plan pinned" aria-label={`the ${role} agent's plan`}>
+          <p className="title">Plan</p>
+          <PlanEntries entries={plan.entries} />
+        </section>
+      )}
       <ol ref={list} aria-label={`what the ${role} agent did`}>
-        {shown.map((item) => (
-          <li key={item.key} className={`item ${item.kind}`}>
-            <ItemView
-              item={item}
-              end={item.kind === "permission" ? ends.get(item.request) : undefined}
-              answerable={answerable === true && !(item.kind === "permission" && answering.has(item.request))}
-              onAnswer={answer}
-            />
-          </li>
-        ))}
+        {shown.map(
+          (item) =>
+            item !== plan && (
+              <li key={item.key} className={`item ${item.kind}`}>
+                <ItemView
+                  item={item}
+                  end={item.kind === "permission" ? ends.get(item.request) : undefined}
+                  answerable={answerable === true && !(item.kind === "permission" && answering.has(item.request))}
+                  onAnswer={answer}
+                />
+              </li>
+            ),
+        )}
       </ol>
       {waiting && answerable === true && (
         <MessageBox
           role={role}
           why={waiting}
           draft={draft}
+          earlier={sent}
           sending={sending}
           attachments={attachments}
-          onDraft={(text) => setMessage({ start, text })}
+          onDraft={changeDraft}
           onSend={sendMessage}
         />
       )}
@@ -209,6 +251,13 @@ const ItemView = memo(function ItemView({
       );
     case "tool":
       return <ToolCall call={item.call} />;
+    case "plan":
+      return (
+        <details className="plan">
+          <summary>Plan</summary>
+          <PlanEntries entries={item.entries} />
+        </details>
+      );
     case "permission": {
       return (
         <div className="permission" role="group" aria-label={`permission ${item.request}`}>
@@ -286,18 +335,42 @@ function ToolCall({ call }: { call: AcpToolCall }) {
   );
 }
 
+/** A plan's entries, each with its status; a plan the agent sent empty says so. */
+function PlanEntries({ entries }: { entries: AcpPlanEntry[] }) {
+  if (entries.length === 0) {
+    return <p className="empty">No entries</p>;
+  }
+  return (
+    <ul className="plan-entries">
+      {entries.map((entry, i) => (
+        // Keyed by place: entries have no id, and a plan replaces them all at once.
+        <li key={i} className={`status-${entry.status}`}>
+          <span className="content">{entry.content}</span>{" "}
+          <span className="status">{entry.status.replace("_", " ")}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** The box for the human's message to the agent of role, draft with attachments, while the run waits on it for why (a
- * WAITING_FOR key): onDraft gets each change to the text, and onSend asks for the message to be sent, by Send or by
- * Enter (Shift+Enter adds a line), only when it can be: it has text or files, it is not being sent, and none of its
- * files is uploading or failed (Attachments.unsettled). Files go with it by Attach…, a drop on the box or an image
- * pasted into it, each shown as a chip (AttachmentChips); a text paste of LONG_PASTE_BYTES or more becomes a file too
+ * WAITING_FOR key): onDraft gets each change to the text, and onSend gets the text to send, asked by Send or by Enter
+ * (Shift+Enter adds a line), only when it can be: it has text or files, it is not being sent, and none of its files is
+ * uploading or failed (Attachments.unsettled). Files go with it by Attach…, a drop on the box or an image pasted into
+ * it, each shown as a chip (AttachmentChips); a text paste of LONG_PASTE_BYTES or more becomes a file too
  * (Attachments.takePaste), whose Undo, until the next change to the text, puts the text back where it was pasted, with
  * the caret after it. While sending, the message can be neither changed nor sent. With autoFocus, the box takes the
- * focus as it mounts. */
+ * focus as it mounts.
+ *
+ * earlier is what the human sent the agent before, oldest first. While the draft is empty, ArrowUp shows the newest of
+ * it in the box, and each further ArrowUp the one before; ArrowDown goes back towards the newest, and past it to the
+ * empty box. A message so recalled is not the draft until it is edited, which ends the recall: then, or as it is sent,
+ * onDraft gets it. */
 export function MessageBox({
   role,
   why,
   draft,
+  earlier = [],
   sending,
   attachments,
   autoFocus = false,
@@ -307,13 +380,19 @@ export function MessageBox({
   role: string;
   why: string;
   draft: string;
+  earlier?: string[];
   sending: boolean;
   attachments: Attachments;
   autoFocus?: boolean;
   onDraft: (draft: string) => void;
-  onSend: () => void;
+  onSend: (text: string) => void;
 }) {
   const keys = useId();
+  // The index in earlier of the message recalled, null while none is: counted from the oldest, so that a message
+  // sent meanwhile, which earlier gains at its end, leaves the one recalled in the box.
+  const [at, setAt] = useState<number | null>(null);
+  const recalled = at !== null && draft === "" ? earlier[at] : undefined;
+  const text = recalled ?? draft;
   const chooser = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   // Where the caret goes once the text an Undo put back is in the box, null when no Undo is under way.
@@ -324,34 +403,62 @@ export function MessageBox({
       textarea.current.setSelectionRange(caret.current, caret.current);
       caret.current = null;
     }
-  }, [draft]);
-  const canSend = (draft.trim() !== "" || attachments.chips.length > 0) && !sending && !attachments.unsettled;
+  }, [text]);
+  const canSend = (text.trim() !== "" || attachments.chips.length > 0) && !sending && !attachments.unsettled;
+  const send = () => {
+    if (recalled !== undefined) {
+      setAt(null);
+      onDraft(recalled);
+    }
+    onSend(text);
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (canSend) {
-      onSend();
+      send();
     }
   };
-  const edit = (text: string) => {
+  // An edit ends a recall: the text edited, recalled or typed, is the draft from then on.
+  const edit = (next: string) => {
+    setAt(null);
     attachments.edited();
-    onDraft(text);
+    onDraft(next);
   };
+  // An Undo's offsets are into the text the box showed at the paste, a recalled message's too; every change to that
+  // text since, an edit or a recall step, has ended the Undo.
   const undo = (id: number) => {
     const paste = attachments.undo(id);
     if (paste) {
       caret.current = paste.start + paste.text.length;
-      edit(draft.slice(0, paste.start) + paste.text + draft.slice(paste.end));
+      edit(text.slice(0, paste.start) + paste.text + text.slice(paste.end));
     }
   };
   // Enter is Send's key, so it never adds a line, even while Send is disabled; an Enter of an input method's
-  // composition picks the composed text instead.
-  const sendOnEnter = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey || inComposition(event.nativeEvent)) {
+  // composition picks the composed text instead. ArrowUp and ArrowDown recall while the draft is empty and the caret
+  // is on the box's first line or last line respectively, and move the caret as ever otherwise, so that the caret can
+  // reach every line of a recalled message of several.
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (inComposition(event.nativeEvent) || event.shiftKey) {
       return;
     }
-    event.preventDefault();
-    if (canSend) {
-      onSend();
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (canSend) {
+        send();
+      }
+    } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !(event.altKey || event.ctrlKey || event.metaKey) && draft === "" && !sending) {
+      const { selectionStart, selectionEnd } = event.currentTarget;
+      const now = recalled === undefined ? null : at;
+      const next =
+        event.key === "ArrowUp"
+          ? !text.slice(0, selectionStart).includes("\n") && recallBack(now, earlier.length)
+          : !text.slice(selectionEnd).includes("\n") && recallForward(now, earlier.length);
+      if (next !== false) {
+        event.preventDefault();
+        // The box's text changes, so a long paste's Undo, by offsets into the text it replaces, ends as at an edit.
+        attachments.edited();
+        setAt(next);
+      }
     }
   };
   // A paste of images attaches them, and so does a long one of text; any other paste is the textarea's.
@@ -399,11 +506,11 @@ export function MessageBox({
         aria-label={`Message to the ${role} agent`}
         aria-describedby={keys}
         ref={textarea}
-        value={draft}
+        value={text}
         readOnly={sending}
         autoFocus={autoFocus}
         onChange={(event) => edit(event.target.value)}
-        onKeyDown={sendOnEnter}
+        onKeyDown={onKeyDown}
         onPaste={paste}
       />
       <div className="send">
@@ -433,27 +540,58 @@ export function MessageBox({
   );
 }
 
+/** Where ArrowUp moves a recall that is at now (an index in n earlier messages, null for none recalled): the one
+ * before it, or the newest when none is recalled; false where there is none to move to. */
+function recallBack(now: number | null, n: number): number | false {
+  const next = now === null ? n - 1 : now - 1;
+  return next >= 0 ? next : false;
+}
+
+/** Where ArrowDown moves a recall that is at now, as recallBack: the next newer message, or none recalled (null) past
+ * the newest; false while none is recalled. */
+function recallForward(now: number | null, n: number): number | null | false {
+  if (now === null) {
+    return false;
+  }
+  return now + 1 < n ? now + 1 : null;
+}
+
 /** The conversation's items for events, a session's (see Item). */
 function items(events: AgentEvent[]): Item[] {
   const out: Item[] = [];
   const tools = new Map<string, { kind: "tool"; key: string; call: AcpToolCall }>();
   const last = () => out[out.length - 1];
+  // The plan of the turn under way; null before the turn's first plan, and between turns.
+  let plan: PlanItem | null = null;
+  // Whether the turn under way is one a `prompt` started, whose plans are pinned.
+  let live = false;
+  const nextTurn = (prompted: boolean) => {
+    if (plan) {
+      plan.pinned = false;
+      plan = null;
+    }
+    live = prompted;
+  };
   for (const e of events) {
     const key = String(e.seq);
     switch (e.kind) {
       case "session":
+        nextTurn(false);
         out.push({ kind: "session", key, harness: e.harness, resumed: e.resumed });
         break;
       case "prompt":
+        nextTurn(true);
         out.push({ kind: "prompt", key, text: e.text, from: e.from });
         break;
       case "permission":
         out.push({ kind: "permission", key, request: e.request, call: e.toolCall, options: e.options ?? [] });
         break;
       case "turn_end":
+        nextTurn(false);
         out.push({ kind: "turn_end", key, stopReason: e.stopReason });
         break;
       case "exited":
+        nextTurn(false);
         out.push({ kind: "exited", key, error: e.error ?? null });
         break;
       case "update": {
@@ -470,19 +608,34 @@ function items(events: AgentEvent[]): Item[] {
           }
           break;
         }
+        if (u.sessionUpdate === "plan") {
+          const entries = planEntries(u);
+          if (entries) {
+            if (plan) {
+              out.splice(out.indexOf(plan), 1);
+            }
+            plan = { kind: "plan", key, entries, pinned: live };
+            out.push(plan);
+          }
+          break;
+        }
         const chunk = chunkKind(u.sessionUpdate);
         if (!chunk || !("content" in u) || typeof u.content.text !== "string") {
           break;
         }
-        const before = last();
         if (chunk === "prompt") {
-          // A reopened session's history, as the agent replays it: the prompts it was sent.
+          // A reopened session's history, as the agent replays it: the prompts it was sent, each starting a turn.
+          const before = last();
           if (before?.kind === "prompt") {
             before.text += u.content.text;
           } else {
+            nextTurn(false);
             out.push({ kind: "prompt", key, text: u.content.text, from: "orchestrator" });
           }
-        } else if (before?.kind === chunk) {
+          break;
+        }
+        const before = last() === plan ? out[out.length - 2] : last();
+        if (before?.kind === chunk) {
           before.text += u.content.text;
         } else {
           out.push({ kind: chunk, key, text: u.content.text });
@@ -492,6 +645,29 @@ function items(events: AgentEvent[]): Item[] {
     }
   }
   return out;
+}
+
+/** What the human sent the agent, from the conversation's items, oldest first: the prompts from the human, not those
+ * of the orchestrator nor those a reopened session replays. */
+function humanMessages(shown: Item[]): string[] {
+  return shown.flatMap((item) => (item.kind === "prompt" && item.from === "human" ? [item.text] : []));
+}
+
+/** The entries of plan update u, null when it holds no list of them. An entry without a string content is dropped, and
+ * one without a status ACP knows is pending: the journal passes on what the agent sent, and ACP's schema is not
+ * checked on the way. */
+function planEntries(u: object): AcpPlanEntry[] | null {
+  const { entries } = u as { entries?: unknown };
+  if (!Array.isArray(entries)) {
+    return null;
+  }
+  return entries.flatMap((entry: unknown) => {
+    const { content, status } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+    if (typeof content !== "string") {
+      return [];
+    }
+    return [{ content, status: status === "in_progress" || status === "completed" ? status : "pending" }];
+  });
 }
 
 /** The item a chunk of sessionUpdate adds to: the agent's text, its thought, or a prompt it replays; null for an

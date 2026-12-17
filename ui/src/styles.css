@@ -369,12 +369,18 @@ a {
   color: var(--text-muted);
 }
 
-/* The Open / Closed toggle, and Delete closed runs… beside it with Closed chosen. */
+/* The Open / Closed toggle, Delete closed runs… beside it with Closed chosen, and the filter field, which takes the
+ * rest of the row. */
 .run-filter {
   display: flex;
   gap: 16px;
   align-items: center;
   margin-bottom: 12px;
+}
+
+.run-search {
+  flex: 1;
+  min-width: 8em;
 }
 
 /* Buttons joined into one control, the pressed one raised. */
@@ -467,8 +473,36 @@ a {
   background: none;
 }
 
-.run-row > .outside-link {
+.run-row > .pr-link {
   padding: 0 12px;
+}
+
+/* A pull request's state after its link (PullRequestLink): an outlined pill, in the colour of what the state means for
+ * the run's work: on its way (Open), not yet up for review (Draft), done (Merged), dropped (Closed). */
+.pr-badge {
+  margin-left: 6px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  border: 1px solid currentcolor;
+  border-radius: 8px;
+}
+
+.pr-badge.open {
+  color: var(--accent);
+}
+
+.pr-badge.draft {
+  color: var(--text-muted);
+}
+
+.pr-badge.merged {
+  color: var(--text);
+}
+
+.pr-badge.closed {
+  color: var(--error);
 }
 
 .run-head {
@@ -1203,6 +1237,42 @@ ul.files time {
   color: var(--error);
 }
 
+/* An agent's plan: pinned above the conversation while its turn is under way, its own scroll past a few entries so
+ * the conversation keeps its room; then folded into the conversation. */
+.conversation .plan.pinned {
+  max-height: 10em;
+  margin: 8px 0;
+  padding: 6px 8px;
+  overflow: auto;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+}
+
+.conversation .plan .title,
+.conversation .plan summary,
+.conversation .plan .empty,
+.conversation .plan-entries .status {
+  color: var(--text-muted);
+  font-size: 0.85em;
+}
+
+.conversation .plan p {
+  margin: 0;
+}
+
+.conversation .plan-entries {
+  margin: 4px 0 0;
+  padding-left: 1.5em;
+}
+
+.conversation .plan-entries .status-completed .content {
+  text-decoration: line-through;
+}
+
+.conversation .plan-entries .status-in_progress .status {
+  color: var(--accent);
+}
+
 .conversation .permission {
   padding: 6px 8px;
   border: 1px solid var(--warn);
@@ -1490,6 +1560,18 @@ button.link:hover:not(:disabled) {
 
 .settings fieldset > button {
   align-self: flex-start;
+}
+
+/* The keys, each beside what it does. */
+.settings .keys th {
+  padding: 2px 12px 2px 0;
+  text-align: left;
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+.settings .keys kbd {
+  font-family: ui-monospace, monospace;
 }
 
 /* 1000 px and wider (App.tsx, ProjectRuns): the runs list in a column, the chosen run beside it. minmax(0, …) lets the

@@ -1,11 +1,13 @@
-import { useRef, useState } from "react";
-import type { Api, Project, RunFile, RunRecord } from "../api";
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
+import type { Api, PrState, Project, RunFile, RunRecord } from "../api";
 import { focusOnShow, useNow } from "../hooks";
 import type { RunEntry } from "../runs";
-import { blockedLine, formatFileTime, heartbeatAge, isOrchestratorFile, outcome, prLabel, roundAndRole } from "../runs";
+import { blockedLine, formatFileTime, heartbeatAge, isOrchestratorFile, outcome, roundAndRole } from "../runs";
 import { AgentPanes } from "./AgentPanes";
 import { Failure } from "./Failure";
-import { OutsideLink } from "./OutsideLink";
+import type { Outside } from "./OutsideLink";
+import { PullRequestLink } from "./PullRequestLink";
 import { RunFileView } from "./RunFileView";
 import { RunMap } from "./RunMap";
 import { Tabs } from "./Tabs";
@@ -30,12 +32,15 @@ interface Props {
   /** Called on ‹ Runs, which takes the focus as the detail opens. Without it, as beside the runs list, the detail has
    * no ‹ Runs and leaves the focus be. */
   onClose?: () => void;
+  /** The run's pull request's state, as the runs list last had the server look it up (usePrStates); undefined before
+   * it has, or for a run without one. */
+  prState?: PrState;
 }
 
 /** One run: its header and map, then two tabs, Handoff files and Agents, chosen as view says. The first holds
  * the run's files for the human, with the orchestrator's own (isOrchestratorFile) folded away below them, and the
  * selected one rendered, the newest file for the human until one is chosen; the second its agents (AgentPanes). */
-export function RunDetail({ api, project, entry, view, onView, visible, onClose }: Props) {
+export function RunDetail({ api, project, entry, view, onView, visible, onClose, prState }: Props) {
   const { record, files } = entry;
   // The file times' day: a time on another day shows its date too. Read as the detail renders, not ticking.
   const now = new Date();
@@ -76,12 +81,11 @@ export function RunDetail({ api, project, entry, view, onView, visible, onClose 
         {record.waiting?.reason === "blocked" && <p className="blocked">{blockedLine(record.waiting.detail)}</p>}
         {record.backend === "acp" && record.condition === "running" && <StopButton api={api} project={project} run={record.id} />}
         {record.resumable && record.backend === "acp" && <ResumeButton api={api} project={project} record={record} />}
+        <OpenFolderButton project={project} record={record} />
         {record.pr && (
           <p>
             Pull request{" "}
-            <OutsideLink target={{ page: record.pr.url }} title={record.pr.url}>
-              {prLabel(record.pr.url)}
-            </OutsideLink>
+            <PullRequestLink url={record.pr.url} state={prState} />
           </p>
         )}
         {/* Worded as the engine's summary.md and show word it (NOTHING_TO_PUBLISH in engine/src/state.rs). */}
@@ -179,6 +183,53 @@ function StopButton({ api, project, run }: { api: Api; project: Project; run: st
         </button>
       </p>
       {problem && <Failure>{problem}</Failure>}
+    </>
+  );
+}
+
+/** Open folder, which shows the run's folder, its worktree or else the project's checkout, in the system's file
+ * manager (the shell's `open_outside`), shown only while the shell finds that folder (`run_folder_exists`): asked
+ * again at each record of the run the detail is given, as a worktree run's worktree comes only after the run started
+ * and may go while it is still listed, and at each failed open. Why the last click could not open it shows below it,
+ * also once the button is hidden for it, until it is clicked again. */
+function OpenFolderButton({ project, record }: { project: Project; record: RunRecord }) {
+  const { cwd } = project;
+  const run = record.id;
+  // How many opens failed, so that each failure asks the shell again whether the folder is still there.
+  const [failures, setFailures] = useState(0);
+  // Whether the shell last said the folder is there; false until it answers, and when it cannot be asked.
+  const [there, setThere] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    invoke<boolean>("run_folder_exists", { folder: { project: cwd, run } }).then(
+      (found) => current && setThere(found),
+      () => current && setThere(false),
+    );
+    return () => {
+      current = false;
+    };
+    // record is a new object for each record the event stream sends, which it sends only when the run changed.
+  }, [cwd, run, record, failures]);
+  if (!there && !problem) return null;
+  const open = () => {
+    setProblem(null);
+    const target: Outside = { "run-folder": { project: cwd, run } };
+    invoke("open_outside", { target }).catch((e: unknown) => {
+      setProblem(String(e));
+      setFailures((n) => n + 1);
+    });
+  };
+  return (
+    <>
+      {there && (
+        <p className="open-folder">
+          <button type="button" onClick={open} title="Open the run's folder in the file manager">
+            Open folder
+          </button>
+        </p>
+      )}
+      {problem && <Failure>Could not open it: {problem}</Failure>}
     </>
   );
 }

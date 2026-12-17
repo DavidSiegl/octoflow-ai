@@ -306,7 +306,7 @@ export function WorkflowEditor({ api, agents, opening, onSaved, onClose }: Props
     opened && draft && !opened.builtIn && (opened.initial === null || JSON.stringify(draft) !== JSON.stringify(opened.initial))
       ? draft
       : null;
-  useUnsaved(unsavedDraft && `the changes to ${unsavedDraft.name || "the new workflow"}`);
+  useUnsaved(unsavedDraft && `the changes to ${unsavedDraft.name || "the new workflow"}`, "drops");
 
   if (unloaded !== null || !opened || !draft || !definition) {
     // Titled as it will be once read, since the title is the dialog's accessible name and the focus lands in it now:
