@@ -669,6 +669,17 @@ fn a_file_with_a_comment_and_uses_reads_as_hand_written_and_saves_canonical() {
 }
 
 #[test]
+fn a_file_saved_with_the_leading_blank_line_of_earlier_engines_is_not_hand_written() {
+    let config = Config::new();
+    let text = format!("\n{}", workflow_toml(&DEFAULT_WORKFLOW));
+    config.file("mine", &text);
+    let file = read_workflow(&config.config, "mine").unwrap().file.unwrap();
+    assert!(!file.hand_written);
+    // Still the text as read, which a save of it must give as its base.
+    assert_eq!(file.text, text);
+}
+
+#[test]
 fn a_built_in_workflow_reads_without_a_file_and_cannot_be_saved_or_deleted() {
     let config = Config::new();
     let read = read_workflow(&config.config, "default").unwrap();
