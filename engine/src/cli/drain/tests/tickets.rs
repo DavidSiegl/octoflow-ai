@@ -280,6 +280,41 @@ fn a_ticket_whose_blocker_drain_cannot_read_or_is_wontfix_is_held_for_the_human_
 }
 
 #[test]
+fn tickets_that_block_each_other_are_held_for_the_human_with_their_cycle_and_the_rest_runs() {
+    let d = Drain::new();
+    d.spec("s", &ready("Spec"));
+    d.ticket("s", "01-free", &ready_ticket("Free"));
+    let blocked = |by: &str| spec_text("Blocked", Some(SPEC_READY), &[&format!("Blocked by: {by}")]);
+    d.ticket("s", "04-d", &blocked("05"));
+    d.ticket("s", "05-e", &blocked("04"));
+    // A second cycle, across specs; one ticket in itself; and one that only waits for a ticket in a cycle.
+    d.ticket("s", "06-f", &blocked("t/01"));
+    d.ticket("s", "07-g", &blocked("07"));
+    d.ticket("s", "08-h", &blocked("04"));
+    d.spec("t", &ready("Other"));
+    d.ticket("t", "01-a", &blocked("s/06"));
+    let held = [
+        "s/04-d needs the human: its blockers form a cycle: s/04-d -> s/05-e -> s/04-d\n",
+        "s/05-e needs the human: its blockers form a cycle: s/05-e -> s/04-d -> s/05-e\n",
+        "s/06-f needs the human: its blockers form a cycle: s/06-f -> t/01-a -> s/06-f\n",
+        "s/07-g needs the human: its blockers form a cycle: s/07-g -> s/07-g\n",
+    ]
+    .concat();
+    let held_t = "t/01-a needs the human: its blockers form a cycle: t/01-a -> s/06-f -> t/01-a\n";
+
+    let r = d.drain(vec![], &["--dry-run"]);
+    assert_eq!(r.status, EXIT_ERROR, "{}", r.err);
+    assert_eq!(r.out, format!("would run, in order: s/01-free\n{held}{held_t}"));
+
+    let r = d.drain(vec![approved(PR_A, &[])], &[]);
+    assert_eq!(r.status, EXIT_ERROR, "{}", r.err);
+    assert_eq!(d.tasks(), ["Free"]);
+    let waiting = "s/08-h waits on:\n    s/04-d: ready-for-agent\n";
+    assert!(r.out.ends_with(&format!("{held}{waiting}{held_t}")), "{}", r.out);
+    assert_eq!(d.ticket_text("s", "04-d"), blocked("05"));
+}
+
+#[test]
 fn a_cycle_through_a_specs_tickets_stops_the_drain_before_any_run() {
     let d = Drain::new();
     d.spec("x", &ready("X"));

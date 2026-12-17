@@ -3,7 +3,8 @@
 //! (header_field, with_header_field); they are read into one queue whose blockers are checked (read_queue), and each
 //! one's header changes are written back as drain makes them (Queued).
 
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::error::{strerror, OrchestratorError};
 use crate::human::Human;
@@ -250,8 +251,9 @@ pub struct Queued {
     /// The slugs its Blocked by: line names (BLOCKED_BY_KEY), each of one drain found.
     pub blockers: Vec<String>,
     /// Why drain holds it for the human, for what it could not read: for a ticket, each entry of its Blocked by: line
-    /// that names no single ticket drain found (ticket_blockers); for a spec, each of its tickets that cannot be read
-    /// (read_spec_dir). Empty for none. A spec's bad blockers stop the drain instead (read_queue).
+    /// that names no single ticket drain found (ticket_blockers), and a cycle its blockers form (check_cycles); for a
+    /// spec, each of its tickets that cannot be read (read_spec_dir). Empty for none. A spec's bad blockers stop the
+    /// drain instead (read_queue).
     pub unread: Vec<String>,
     /// Its status as drain first read it (Queued::status).
     pub was: Option<String>,
@@ -374,12 +376,12 @@ pub(super) fn status_text(value: Option<String>) -> String {
 
 /// What each directory of spec_dir on this machine holds, ordered by its name (read_spec_dir): its spec.md, if it has
 /// one, followed by its tickets, whatever the spec's status. A name in spec_dir that is not UTF-8 is left out. A
-/// ticket's Blocked by: entries that name no single ticket, and a ticket that cannot be read, are kept as the unread of
-/// the ticket and of its spec.
+/// ticket's Blocked by: entries that name no single ticket, and a cycle of tickets it is in, are kept as the ticket's
+/// unread; a ticket that cannot be read, as its spec's.
 ///
 /// Errors, naming the specs or tickets: spec_dir or an issues directory cannot be listed, a spec cannot be read
-/// (read_spec_file), a spec's Blocked by: line names a slug that has no spec.md, or what drain waits on forms a
-/// cycle (waiting_edges).
+/// (read_spec_file), a spec's Blocked by: line names a slug that has no spec.md, or a spec is in a cycle
+/// (check_cycles).
 pub fn read_queue(spec_dir: &str) -> Result<Vec<Queued>, OrchestratorError> {
     let listing =
         |e: std::io::Error| OrchestratorError(format!("cannot list the specs in {spec_dir}: {}", strerror(&e)));
@@ -404,11 +406,7 @@ pub fn read_queue(spec_dir: &str) -> Result<Vec<Queued>, OrchestratorError> {
         let line = header_field(&queue[i].file.text, BLOCKED_BY_KEY);
         (queue[i].blockers, queue[i].unread) = ticket_blockers(&spec, line.as_deref(), &queue);
     }
-    let edges = waiting_edges(&queue);
-    let blockers: Vec<(&str, &[String])> = edges.iter().map(|(slug, b)| (*slug, b.as_slice())).collect();
-    if let Some(cycle) = blocker_cycle(&blockers) {
-        return Err(OrchestratorError(format!("the blockers form a cycle: {}", cycle.join(" -> "))));
-    }
+    check_cycles(&mut queue)?;
     Ok(queue)
 }
 
@@ -463,19 +461,39 @@ fn check_spec_blockers(queue: &[Queued], spec_dir: &str) -> Result<(), Orchestra
     Ok(())
 }
 
+/// Add to the unread of each ticket of queue that is in a cycle of what drain waits on (waiting_edges) that cycle,
+/// so that it is held for the human. Every ticket's blockers must have been read (ticket_blockers), and every spec's
+/// checked (check_spec_blockers). Errors: a spec is in a cycle, alone, with other specs or with tickets, the message
+/// naming the cycle; queue is then as it was.
+fn check_cycles(queue: &mut [Queued]) -> Result<(), OrchestratorError> {
+    let edges = waiting_edges(queue);
+    let mut of_tickets = vec![];
+    for (i, item) in queue.iter().enumerate() {
+        let Some(cycle) = cycle_through(&item.slug, &edges) else { continue };
+        let cycle = cycle.join(" -> ");
+        if !matches!(item.kind, Kind::Ticket(_)) {
+            return Err(OrchestratorError(format!("the blockers form a cycle: {cycle}")));
+        }
+        of_tickets.push((i, format!("its blockers form a cycle: {cycle}")));
+    }
+    for (i, why) in of_tickets {
+        queue[i].unread.push(why);
+    }
+    Ok(())
+}
+
 /// Each of queue by its slug, with the slugs of what drain waits on before it is finished or can start: its blockers;
 /// for a ticket, its spec's too; for a Ticketed spec, its tickets.
-fn waiting_edges(queue: &[Queued]) -> Vec<(&str, Vec<String>)> {
-    let blockers_of =
-        |slug: &str| queue.iter().find(|q| q.slug == slug).map(|q| q.blockers.clone()).unwrap_or_default();
+fn waiting_edges(queue: &[Queued]) -> HashMap<&str, Vec<&str>> {
+    let blockers_of = |slug: &str| queue.iter().find(|q| q.slug == slug).map_or(&[][..], |q| q.blockers.as_slice());
     (queue.iter())
         .map(|q| {
-            let mut waits = q.blockers.clone();
+            let mut waits: Vec<&str> = q.blockers.iter().map(String::as_str).collect();
             match &q.kind {
-                Kind::Ticket(spec) => waits.extend(blockers_of(spec)),
+                Kind::Ticket(spec) => waits.extend(blockers_of(spec).iter().map(String::as_str)),
                 Kind::Ticketed => {
                     let of = Kind::Ticket(q.slug.clone());
-                    waits.extend(queue.iter().filter(|t| t.kind == of).map(|t| t.slug.clone()));
+                    waits.extend(queue.iter().filter(|t| t.kind == of).map(|t| t.slug.as_str()));
                 }
                 Kind::Spec => {}
             }
@@ -484,32 +502,25 @@ fn waiting_edges(queue: &[Queued]) -> Vec<(&str, Vec<String>)> {
         .collect()
 }
 
-/// A cycle among the specs and tickets, each by its slug with the slugs that block it, in order, as the slugs along it with the
-/// first again at the end; None when there is none. Every blocker must be a slug of blockers.
-pub fn blocker_cycle(blockers: &[(&str, &[String])]) -> Option<Vec<String>> {
-    fn cycle_from<'b>(
-        slug: &'b str,
-        path: &mut Vec<&'b str>,
-        blockers: &[(&'b str, &'b [String])],
-        acyclic: &mut HashSet<&'b str>,
-    ) -> Option<Vec<String>> {
-        if let Some(at) = path.iter().position(|s| *s == slug) {
-            return Some(path[at..].iter().chain([&slug]).map(|s| s.to_string()).collect());
-        }
-        if acyclic.contains(slug) {
-            return None;
-        }
-        let of = blockers.iter().find(|(s, _)| *s == slug).map_or(&[][..], |(_, b)| *b);
-        path.push(slug);
-        for b in of {
-            if let Some(found) = cycle_from(b, path, blockers, acyclic) {
-                return Some(found);
+/// The shortest cycle in edges that slug is in, as the slugs along it from slug to slug again, each waiting on the
+/// next; None when it is in none, though what it waits on may be. slug and every slug in edges must be a key of edges.
+fn cycle_through<'q>(slug: &'q str, edges: &HashMap<&'q str, Vec<&'q str>>) -> Option<Vec<&'q str>> {
+    // Breadth first from slug, until something reached waits on slug. Each slug reached, with the one waiting on it:
+    let mut waiting_on: HashMap<&str, &str> = HashMap::new();
+    let mut to_visit = VecDeque::from([slug]);
+    while let Some(waiter) = to_visit.pop_front() {
+        for &blocker in &edges[waiter] {
+            if blocker == slug {
+                let back = std::iter::successors(Some(waiter), |at| waiting_on.get(at).copied());
+                let mut cycle: Vec<&str> = std::iter::once(slug).chain(back).collect();
+                cycle.reverse();
+                return Some(cycle);
+            }
+            if let Entry::Vacant(unreached) = waiting_on.entry(blocker) {
+                unreached.insert(waiter);
+                to_visit.push_back(blocker);
             }
         }
-        path.pop();
-        acyclic.insert(slug);
-        None
     }
-    let mut acyclic = HashSet::new();
-    blockers.iter().find_map(|(slug, _)| cycle_from(slug, &mut vec![], blockers, &mut acyclic))
+    None
 }

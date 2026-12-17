@@ -607,10 +607,10 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              is not run itself: each of its {SPEC_READY} tickets is, in number order, once the tickets on its Blocked \
              by: line are {TICKET_RESOLVED}, moving as a spec does but to `{TICKET_RESOLVED} (PR #<n> merged)`; the \
              spec is marked {SPEC_DONE} once each ticket is {TICKET_RESOLVED} or {TICKET_WONTFIX}. A ticket whose \
-             blockers cannot be read, or include a {TICKET_WONTFIX} one, is held for the human, as is a spec blocked \
-             by a {TICKET_WONTFIX} spec or with a ticket drain cannot read, with its tickets; drain runs the rest and \
-             then exits {EXIT_ERROR}, and --dry-run, which lists them too, exits {EXIT_ERROR} as well. A status is \
-             read by its first word. With --watch-pr, each run watches its pull request until it is merged and \
+             blockers cannot be read, form a cycle of tickets, or include a {TICKET_WONTFIX} one, is held for the \
+             human, as is a spec blocked by a {TICKET_WONTFIX} spec or with a ticket drain cannot read, with its \
+             tickets; drain runs the rest and then exits {EXIT_ERROR}, and --dry-run, which lists them too, exits \
+             {EXIT_ERROR} as well. A status is read by its first word. With --watch-pr, each run watches its pull request until it is merged and \
              built before the next spec takes its place. With --jobs N above 1 and --worktree, up to N runs go at once, each \
              started once what it waits for is done; once one stops the drain, none more starts, and drain waits for \
              those running and records them. With --issues LABEL, it runs the open issues with that label instead, \
