@@ -655,7 +655,7 @@ fn an_outcome_of_several_lines_is_listed_and_shown_on_one_that_ends_in_the_workf
     ];
     for (state, outcome) in cases {
         let line = format!("20260930-070000-c0ffee  build    round 1  {outcome}");
-        assert_eq!(listed(&[(40, state.clone())], &[]), [line.clone()]);
+        assert_eq!(listed(&[(40, state.clone())], &[]), std::slice::from_ref(&line));
         let cli = alive();
         cli.save(&state, 40);
         cli.with(|world| show_run(world, "/proj", "c0ffee", &[])).unwrap();
