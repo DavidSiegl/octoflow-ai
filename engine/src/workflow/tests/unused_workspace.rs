@@ -1,5 +1,7 @@
 //! The workspace of a run that fails before it launched an agent, which the run closes, and the runs that keep theirs.
 
+use std::cell::Cell;
+
 use super::*;
 use crate::test_support::solo;
 
@@ -45,14 +47,57 @@ fn a_run_that_fails_before_it_launched_an_agent_closes_its_workspace() {
     assert!(!kept_w1(&f));
 }
 
-#[test]
-fn a_resume_that_fails_again_closes_the_workspace_once() {
-    // Left open by an orchestrator that died before the first agent.
+/// A resume that cannot reach origin, of a run of solo whose orchestrator died in w1 before the first agent.
+fn failing_resume() -> Fixture {
     let mut state = new_run(&solo());
     (state.workspace_id, state.root_pane) = ("w1".into(), "w1:p1".into());
     let host = Rc::new(FakeHost::default());
     lose_origin(&host);
-    let f = Fixture::resume(host, state, vec![("build", vec![])], &[], &[]);
+    Fixture::resume(host, state, vec![("build", vec![])], &[], &[])
+}
+
+#[test]
+fn a_resume_typed_in_the_run_s_own_workspace_does_not_close_the_terminal_it_runs_in() {
+    let f = failing_resume();
+    f.herdr.state().own_workspace = Some("w1".into());
+    assert!(failure(f.workflow(solo_settings()).run()).contains(NO_REPOSITORY));
+    assert_eq!(f.herdr.state().calls, []);
+    let left = "leaving herdr workspace w1 open, as this orchestrator runs in it";
+    assert!(f.told.lines().contains(&left.into()), "{:?}", f.told.lines());
+}
+
+#[test]
+fn the_workspace_is_closed_while_the_run_is_still_this_orchestrator_s() {
+    // Released first, the run could be resumed, and its workspace closed under that resume.
+    let f = solo_run();
+    at_the_branch_s_fetch(&f, lose_origin);
+    let (host, path, owned) = (Rc::clone(&f.host), format!("{}/state.json", f.state.dir()), Rc::new(Cell::new(None)));
+    let seen = Rc::clone(&owned);
+    f.herdr.state().before_call = Some(Box::new(move |call| {
+        if matches!(call, Call::Close { .. }) {
+            seen.set(Some(RunState::from_text(&host.state().files[&path]).unwrap().owner.is_some()));
+        }
+    }));
+    failure(f.workflow(solo_settings()).run());
+    assert_eq!(owned.get(), Some(true));
+    assert_eq!(f.saved().get("owner"), Some(&Value::Null));
+}
+
+#[test]
+fn a_run_whose_owner_cannot_be_told_keeps_its_workspace() {
+    let f = solo_run();
+    let path = format!("{}/state.json", f.state.dir());
+    at_the_branch_s_fetch(&f, move |host| {
+        host.state().files.insert(path.clone(), "{".into());
+        lose_origin(host);
+    });
+    assert!(failure(f.workflow(solo_settings()).run()).contains(NO_REPOSITORY));
+    assert!(kept_w1(&f));
+}
+
+#[test]
+fn a_resume_that_fails_again_closes_the_workspace_once() {
+    let f = failing_resume();
     for _ in 0..2 {
         assert!(failure(f.workflow(solo_settings()).run()).contains(NO_REPOSITORY));
     }

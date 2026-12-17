@@ -442,7 +442,8 @@ from its pull request: with the pull request's "Restore branch" button, or with
 
 A run that opens a pull request closes its workspace and removes its worktree itself. A failed or stale run, and
 a `--no-pr` one, leave them, and `close` cleans up after one of them; only a run that fails, not one interrupted,
-before it launched an agent closes its workspace itself, whose panes are still empty. `close` refuses a run that is
+before it launched an agent closes its workspace itself, whose panes are still empty, unless the command that failed was
+typed in that workspace, whose closing would end it before it printed why. `close` refuses a run that is
 `running`, or saved as `done` while its orchestrator is still ending it, since an orchestrator still drives it. Every
 run it accepts loses its herdr workspace, and its local refs under `refs/orchestrator/<key>/`, which hold the commits
 of the files its locking steps locked and its rounds' snapshots: a run that ends `done` deletes the first itself and
