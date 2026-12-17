@@ -364,12 +364,12 @@ fn run_row(record: &RunRecord) -> [String; 5] {
     [record.id.clone(), record.phase.clone(), run_round(record), run_outcome(record), task]
 }
 
-/// A run record's outcome as `list` words it: its error, verdict (RunRecord::verdict_words) or, for a run something
-/// drives or drove, what driven_outcome says; then what it has besides, its closing, pull request and a workflow other
-/// than the default.
+/// A run record's outcome as `list` words it, on one line, also where a text it quotes has several: its error, verdict
+/// (RunRecord::verdict_words) or, for a run something drives or drove, what driven_outcome says; then what it has
+/// besides, its closing, pull request and a workflow other than the default.
 pub fn run_outcome(record: &RunRecord) -> String {
-    let closed = set(&record.closed);
-    let mut outcome = if let Some(error) = set(&record.error) {
+    let closed = one_line(&record.closed);
+    let mut outcome = if let Some(error) = one_line(&record.error) {
         format!("error: {error}")
     } else if let Some(health) = &record.health {
         // Stale by its heartbeat, but resume refuses it, so neither its staleness nor the command is worth showing.
@@ -394,9 +394,12 @@ pub fn run_outcome(record: &RunRecord) -> String {
     outcome
 }
 
-/// text, unless it is None or "": a field saved as "" reads as absent.
-fn set(text: &Option<String>) -> Option<String> {
-    text.clone().filter(|t| !t.is_empty())
+/// text as an outcome quotes it, on one line: its lines trimmed and joined by a space, the blank ones dropped. None for
+/// None and "": a field saved as "" reads as absent.
+fn one_line(text: &Option<String>) -> Option<String> {
+    let text = text.as_deref().filter(|t| !t.is_empty())?;
+    let lines: Vec<&str> = text.split(['\n', '\r']).map(str::trim).filter(|line| !line.is_empty()).collect();
+    Some(lines.join(" "))
 }
 
 /// The outcome of a record whose run has health, and is not closed: "blocked", with the question it is blocked on and
@@ -409,10 +412,10 @@ fn driven_outcome(record: &RunRecord, health: &Health) -> String {
     }
     if let Some(Waiting { reason: WaitReason::Blocked, detail }) = &record.waiting {
         let mut blocked = WaitReason::Blocked.name().to_string();
-        if let Some(question) = set(detail) {
+        if let Some(question) = one_line(detail) {
             blocked += &format!(": {question}");
         }
-        if let Some(pane) = set(&record.pane) {
+        if let Some(pane) = one_line(&record.pane) {
             blocked += &format!(" (pane {pane})");
         }
         return blocked;

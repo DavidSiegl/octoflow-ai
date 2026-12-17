@@ -638,6 +638,31 @@ fn show_starts_with_the_list_line() {
 }
 
 #[test]
+fn an_outcome_of_several_lines_is_listed_and_shown_on_one_that_ends_in_the_workflow() {
+    let error = "git fetch failed: fatal: Could not read from remote repository.\r\n\nPlease make sure you have the \
+                 correct access rights\n  and the repository exists.\n";
+    let gone = ("workflow", Value::from("gone"));
+    let failed = [("error", Value::from(error)), ("closed", Value::from("workspace closed")), gone.clone()];
+    let question = json(r#"{"file": "build-1.md", "question": "which db?\n\n- a\n- b", "k": 1}"#);
+    let cases = [
+        (
+            with(run("build"), &failed),
+            "error: git fetch failed: fatal: Could not read from remote repository. Please make sure you have the \
+             correct access rights and the repository exists.; closed: workspace closed  [gone workflow]",
+        ),
+        (with(mine(), &[("blocked", question), gone]), "blocked: which db? - a - b  [gone workflow]"),
+    ];
+    for (state, outcome) in cases {
+        let line = format!("20260930-070000-c0ffee  build    round 1  {outcome}");
+        assert_eq!(listed(&[(40, state.clone())], &[]), [line.clone()]);
+        let cli = alive();
+        cli.save(&state, 40);
+        cli.with(|world| show_run(world, "/proj", "c0ffee", &[])).unwrap();
+        assert_eq!(cli.lines()[0], line);
+    }
+}
+
+#[test]
 fn pr_states_are_filled_per_run() {
     let cli = Cli::new();
     let (unusable, broken) = (format!("{PR_URL}/unusable"), format!("{PR_URL}/broken"));
