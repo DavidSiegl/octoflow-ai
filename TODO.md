@@ -51,6 +51,10 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A workflow file's `review_bots` takes a blank login.** `review_bots = [""]` parses (`parse_workflow`,
+  `engine/src/workflow_file.rs`) and is saved with the run, though it names no bot and so matches none; `--review-bot`
+  refuses a blank login since cli-explore-findings/06 (`bot_login_arg`, `engine/src/cli/args.rs`). What would close it:
+  the same refusal where the key is read.
 - **A run's `base` from state.json reaches git as a bare revision.** Review 553 (S1): "`run.base` from state.json
   goes to `git diff` and `git merge-base` as a bare argument, ahead of any `--`, with nothing checking it is a commit
   id", so a state.json whose `base` is `--output=<path>` makes a git call write that path. serve's /changes refuses

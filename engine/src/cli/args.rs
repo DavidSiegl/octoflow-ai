@@ -915,14 +915,19 @@ fn starts_args(config: &ConfigDir) -> Vec<Arg> {
 
 /// The --review-bot flag of run, drain and resume.
 fn review_bot_arg() -> Arg {
-    Arg::new("review-bot").long("review-bot").value_name("LOGIN").action(ArgAction::Append).help(
-        "For a run that answers reviews (--answer-reviews): also answer review threads the bot LOGIN opened, the \
-         comment that opens one counted as a writer's, though not the bot's replies. LOGIN is as GitHub's GraphQL \
-         API names it, the app's slug, such as copilot-pull-request-reviewer; a trailing [bot], as GitHub's pages show it, is \
-         ignored. No bot's comment counts unless named. Repeat for more bots; given, the flags replace the \
-         workflow's review_bots, or for resume the run's. Saved with the run even while it does not answer \
-         reviews, for a resume --answer-reviews",
-    )
+    Arg::new("review-bot")
+        .long("review-bot")
+        .value_name("LOGIN")
+        .action(ArgAction::Append)
+        .value_parser(bot_login_arg)
+        .help(
+            "For a run that answers reviews (--answer-reviews): also answer review threads the bot LOGIN opened, the \
+             comment that opens one counted as a writer's, though not the bot's replies. LOGIN is as GitHub's GraphQL \
+             API names it, the app's slug, such as copilot-pull-request-reviewer; a trailing [bot], as GitHub's pages \
+             show it, is ignored. No bot's comment counts unless named. Repeat for more bots; given, the flags \
+             replace the workflow's review_bots, or for resume the run's. Saved with the run even while it does not \
+             answer reviews, for a resume --answer-reviews",
+        )
 }
 
 /// The --answer-reviews flag of run, drain and resume.
@@ -976,6 +981,14 @@ fn run_id_arg(text: &str) -> Result<String, String> {
         [date, time, key] if digits(date, 8) && digits(time, 6) && hex(key) => Ok(text.to_string()),
         _ => Err(format!("expected a run id such as 20261029-142233-a1b2c3, not {text:?}")),
     }
+}
+
+/// A bot's login, unchanged. Errors: it is blank, empty or only whitespace, which names no bot.
+fn bot_login_arg(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("it is blank; name a bot's login".to_string());
+    }
+    Ok(text.to_string())
 }
 
 /// ROLE=MODEL, each part non-empty.
