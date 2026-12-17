@@ -477,9 +477,9 @@ fn quality_gate_line(s: &RunState) -> Option<String> {
 }
 
 /// Print one run of the project at cwd on world's standard output, by its id or its key run_ref: its list line and
-/// whole task, workflow, branch, agents, turns, verdicts, files and last review, as far as its state reads
-/// (SavedRun::shown). target is resume_command's. Errors: no run or several match run_ref, and what world's host
-/// gives reading the runs and the run's directory.
+/// whole task, workflow, branch, error when it has several lines, agents, turns, verdicts, files and last review, as
+/// far as its state reads (SavedRun::shown). target is resume_command's. Errors: no run or several match run_ref, and
+/// what world's host gives reading the runs and the run's directory.
 pub fn show_run(world: &Connected, cwd: &str, run_ref: &str, target: &[String]) -> Result<(), OrchestratorError> {
     let host = world.with.host;
     let runs = host.run_states(cwd)?;
@@ -519,6 +519,11 @@ pub fn show_run(world: &Connected, cwd: &str, run_ref: &str, target: &[String]) 
         if let Some(value) = value.filter(|v| !v.is_empty()) {
             world.say(&format!("{label:<9}  {value}"));
         }
+    }
+    // The first line folds an error of several lines, which may be a list, such as git status's of uncommitted files.
+    let error_lines: Vec<String> = record.error.iter().flat_map(|e| e.trim().lines()).map(String::from).collect();
+    if error_lines.len() > 1 {
+        print_section(world, "error", error_lines);
     }
     let width = s.agents.keys().map(|role| role.chars().count()).max().unwrap_or(0);
     let agent_lines = s.agents.iter().map(|(role, a)| format!("{role:<width$}  {:<8}  {}", a.harness, a.pane));

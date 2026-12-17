@@ -1003,6 +1003,19 @@ fn branch_cleanup_once_set() {
 }
 
 #[test]
+fn an_error_of_several_lines_is_shown_whole_below_the_first_line() {
+    let error = "/proj has uncommitted changes; commit or stash them first:\n M src/a.rs\n?? notes.txt";
+    let out = shown(&[show_state(&[("phase", Value::from("build")), ("error", Value::from(error))])]);
+    let section =
+        "\nerror\n    /proj has uncommitted changes; commit or stash them first:\n     M src/a.rs\n    ?? notes.txt\n";
+    assert!(out.contains(section), "{out}");
+    // The first line has an error of one line whole already.
+    for error in ["interrupted", "interrupted\n"] {
+        assert!(!shown(&[show_state(&[("error", Value::from(error))])]).contains("\nerror\n"));
+    }
+}
+
+#[test]
 fn closed_once_set() {
     let out = shown(&[show_state(&[("closed", Value::from("workspace closed; worktree deleted; branch deleted"))])]);
     assert!(out.contains("\nworkspace  w1\nclosed     workspace closed; worktree deleted; branch deleted\n"), "{out}");
