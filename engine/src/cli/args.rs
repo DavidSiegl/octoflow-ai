@@ -408,11 +408,14 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
         },
         _ => unreachable!("clap requires one of the subcommands parser defines"),
     };
-    check_spec_args(&matches, &mut p)?;
+    // The errors below are the subcommand's, so that each shows its usage, as clap's own do, not the program's.
+    let sub = matches.subcommand_name().and_then(|name| p.find_subcommand_mut(name));
+    let sub = sub.expect("clap matched one of the subcommands parser defines");
+    check_spec_args(&matches, sub)?;
     if let Command::Runs(_, RunsCommand::List { json: false, pr_state: true }) = command {
-        return Err(subcommand_error(&mut p, "list", "--pr-state needs --json"));
+        return Err(sub.error(ErrorKind::MissingRequiredArgument, "--pr-state needs --json"));
     }
-    check_flag_values(&command, &mut p)?;
+    check_flag_values(&command, sub)?;
     Ok(command)
 }
 
@@ -985,23 +988,23 @@ fn role_agent_arg(text: &str) -> Result<(String, String), String> {
 }
 
 /// A usage error for a run with no task, --spec or --issue, or with --issue-as-spec but no --issue; or a resume or
-/// drain given --spec.
-fn check_spec_args(matches: &ArgMatches, p: &mut clap::Command) -> Result<(), clap::Error> {
+/// drain given --spec. sub is the subcommand matches chose, whose usage the error shows.
+fn check_spec_args(matches: &ArgMatches, sub: &mut clap::Command) -> Result<(), clap::Error> {
     match matches.subcommand() {
         Some(("run", m)) if !["task", "spec", "issue"].iter().any(|id| m.contains_id(id)) => {
-            Err(subcommand_error(p, "run", "a task, --spec FILE or --issue N is needed"))
+            Err(sub.error(ErrorKind::MissingRequiredArgument, "a task, --spec FILE or --issue N is needed"))
         }
         Some(("run", m)) if m.get_flag("issue-as-spec") && !m.contains_id("issue") => {
-            Err(subcommand_error(p, "run", "--issue-as-spec needs --issue N"))
+            Err(sub.error(ErrorKind::MissingRequiredArgument, "--issue-as-spec needs --issue N"))
         }
-        Some(("resume", m)) if m.contains_id("spec") => Err(subcommand_error(
-            p,
-            "resume",
+        Some(("resume", m)) if m.contains_id("spec") => Err(sub.error(
+            ErrorKind::MissingRequiredArgument,
             "unexpected argument '--spec' found; a resumed run keeps the spec it has",
         )),
-        Some(("drain", m)) if m.contains_id("spec") => {
-            Err(subcommand_error(p, "drain", "unexpected argument '--spec' found; drain runs the specs in DIR"))
-        }
+        Some(("drain", m)) if m.contains_id("spec") => Err(sub.error(
+            ErrorKind::MissingRequiredArgument,
+            "unexpected argument '--spec' found; drain runs the specs in DIR",
+        )),
         _ => Ok(()),
     }
 }
@@ -1012,11 +1015,11 @@ fn check_spec_args(matches: &ArgMatches, p: &mut clap::Command) -> Result<(), cl
 /// --no-watch-pr; --answer-reviews given with --no-watch-pr. Whether a run or drain without --watch-pr watches is the
 /// workflow's to say, so new_state checks --max-watch-fixes and --answer-reviews against it.
 ///
-/// A flag command does not take is not checked.
-fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), clap::Error> {
-    let error = |p: &mut clap::Command, message: &str| Err(p.error(ErrorKind::ValueValidation, message));
+/// A flag command does not take is not checked. sub is command's subcommand, whose usage the error shows.
+fn check_flag_values(command: &Command, sub: &mut clap::Command) -> Result<(), clap::Error> {
+    let mut error = |message: &str| Err(sub.error(ErrorKind::ValueValidation, message));
     if command.target().is_some_and(|t| t.machine.is_some() && t.cwd.is_none()) {
-        return error(p, "--cwd is required with --machine");
+        return error("--cwd is required with --machine");
     }
     // A run or drain watches when its workflow says so, which only new_state knows: taken here as watching.
     let (quality_gate, no_quality_gate, watch_pr, no_watch_pr) = match command {
@@ -1032,16 +1035,16 @@ fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), cla
         _ => false,
     };
     if answer_reviews && no_watch_pr {
-        return error(p, "--answer-reviews does not apply with --no-watch-pr");
+        return error("--answer-reviews does not apply with --no-watch-pr");
     }
     // Two runs in one checkout would write over each other's files.
     if matches!(command, Command::Drain(a) if a.jobs > 1 && !a.run.starts.worktree) {
-        return error(p, "--jobs above 1 needs --worktree, so that each run has a checkout of its own");
+        return error("--jobs above 1 needs --worktree, so that each run has a checkout of its own");
     }
     let unset = Settings::default();
     let settings = command.settings().unwrap_or(&unset);
     if settings.max_rounds.is_some_and(|n| n < 1) {
-        return error(p, "--max-rounds must be at least 1");
+        return error("--max-rounds must be at least 1");
     }
     let starts = matches!(command, Command::Run(_) | Command::Drain(_));
     let limits = [
@@ -1063,7 +1066,7 @@ fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), cla
         },
     ];
     match limits.iter().find_map(|limit| limit.error(starts)) {
-        Some(message) => error(p, &message),
+        Some(message) => error(&message),
         None => Ok(()),
     }
 }
@@ -1100,12 +1103,6 @@ impl FlagLimit {
             None
         }
     }
-}
-
-/// A usage error of the subcommand name, one parser defines, with its usage.
-fn subcommand_error(p: &mut clap::Command, name: &str, message: &str) -> clap::Error {
-    let sub = p.find_subcommand_mut(name).expect("check_spec_args names the subcommands parser defines");
-    sub.error(ErrorKind::MissingRequiredArgument, message)
 }
 
 /// The value of the flag or argument id as given; None when it was not.
