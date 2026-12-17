@@ -494,6 +494,23 @@ fn a_task_or_spec_is_needed() {
 }
 
 #[test]
+fn a_refused_flag_value_shows_the_usage_of_its_subcommand() {
+    for argv in [
+        &["run", "--max-rounds", "0", "x"][..],
+        &["run", "--max-quality-rounds", "0", "x"],
+        &["run", "--max-watch-fixes", "-1", "x"],
+        &["run", "--machine", "box", "x"],
+        &["drain", "--jobs", "2"],
+        &["resume", "a1b2c3", "--max-rounds", "0"],
+        &["list", "--machine", "box"],
+    ] {
+        let (message, status) = refused(argv);
+        assert!(message.contains(&format!("Usage: octoflow {}", argv[0])), "{argv:?}: {message}");
+        assert_eq!(status, 2, "{argv:?}");
+    }
+}
+
+#[test]
 fn resume_takes_no_spec() {
     // Not even as an abbreviation of --spec-model, which an abbreviating parser would otherwise make of it.
     let spec = "--spec=/s.md";
