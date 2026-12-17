@@ -677,16 +677,19 @@ impl World {
         self.servers.failure().check();
         let invocations: Vec<Value> = self.invocations.iter().map(invocation_record).collect();
         let events = self.events();
-        let raw = object([
+        let mut raw = octoflow_engine::json::object([
             ("invocations", Value::Array(invocations)),
             ("events", events),
             ("run_files", self.run_files()),
-            (
-                "repositories",
-                object([("project", self.repository(&self.project)), ("origin", self.repository(&self.origin))]),
-            ),
-            ("notes", Value::Object(self.notes.clone())),
         ]);
+        // repository orders refs by the runs' numbers, so the runs are learnt before it is called.
+        self.normalizer.learn(&Value::Object(raw.clone()));
+        raw.insert(
+            "repositories".into(),
+            object([("project", self.repository(&self.project)), ("origin", self.repository(&self.origin))]),
+        );
+        raw.insert("notes".into(), Value::Object(self.notes.clone()));
+        let raw = Value::Object(raw);
         self.normalizer.learn(&raw);
         self.normalized(&raw)
     }
@@ -768,15 +771,17 @@ impl World {
         Value::Object(files)
     }
 
-    /// The repository's refs, every commit they reach, from the refs in name order and each commit's parents in order,
-    /// and for a repository with a working tree, its worktrees' status and changed files.
+    /// The repository's refs in the order of their normalized names, every commit they reach, from the refs in that
+    /// order and each commit's parents in order, and for a repository with a working tree, its worktrees' status and
+    /// changed files.
+    ///
+    /// A ref named after a run holds its random key, so by their own names two runs' refs, and the numbers their
+    /// commits get, would change places from one run of the scenario to the next. The normalizer must have learnt the
+    /// runs before: a key it does not know sorts as it is.
     fn repository(&self, repo: &Path) -> Value {
         let lines = self.git(repo, &["for-each-ref", "--format=%(refname) %(objectname)"]);
-        let refs: Object = lines
-            .lines()
-            .filter_map(|line| line.split_once(' '))
-            .map(|(name, sha)| (name.to_string(), Value::from(sha)))
-            .collect();
+        let mut named: Vec<(&str, &str)> = lines.lines().filter_map(|line| line.split_once(' ')).collect();
+        named.sort_by_cached_key(|(name, _)| self.normalizer.text(name, false));
         let symbolic = Command::new("git")
             .args(["-C", &repo.to_string_lossy(), "symbolic-ref", "--quiet", "HEAD"])
             .env_clear()
@@ -789,9 +794,7 @@ impl World {
             Some(1) => "detached".to_string(),
             _ => panic!("git symbolic-ref HEAD in {}: {}", repo.display(), String::from_utf8_lossy(&symbolic.stderr)),
         };
-        let mut sorted: Vec<(&String, &Value)> = refs.iter().collect();
-        sorted.sort_by_key(|(name, _)| *name);
-        let mut todo: Vec<String> = sorted.iter().filter_map(|(_, sha)| sha.as_str().map(str::to_string)).collect();
+        let mut todo: Vec<String> = named.iter().map(|(_, sha)| sha.to_string()).collect();
         let mut commits: Object = Object::new();
         while !todo.is_empty() {
             let sha = todo.remove(0);
@@ -811,7 +814,7 @@ impl World {
         }
         let mut out = octoflow_engine::json::object([
             ("head", Value::String(head)),
-            ("refs", Value::Object(refs)),
+            ("refs", object(named.into_iter().map(|(name, sha)| (name, Value::from(sha))))),
             ("commits", Value::Array(commits.into_iter().map(|(_, c)| c).collect())),
         ]);
         if !repo.to_string_lossy().ends_with(".git") {
@@ -972,6 +975,30 @@ fn walk(top: &Path, dir: &Path, files: &mut Object) {
 /// The full path of program on PATH, if any.
 fn find_on_path(program: &str) -> Option<PathBuf> {
     std::env::var_os("PATH")?.to_str()?.split(':').map(|dir| Path::new(dir).join(program)).find(|p| p.is_file())
+}
+
+/// The refs of two runs, and the commits they reach, are recorded in the order the runs were learnt, though the first
+/// run's key sorts after the second's.
+#[test]
+fn refs_and_commits_follow_the_runs_not_their_random_keys() {
+    let mut w = World::new("refs_by_run", &crate::engine::binary());
+    w.normalizer.learn(&Value::from("20260101-120000-ffffff then 20260101-120001-000000"));
+    let commit = |message: &str| {
+        w.git(&w.project, &["commit", "--quiet", "--allow-empty", "-m", message]);
+        w.git(&w.project, &["rev-parse", "HEAD"]).trim().to_string()
+    };
+    let (first, second) = (commit("first run"), commit("second run"));
+    w.git(&w.project, &["reset", "--quiet", "--hard", "HEAD~2"]);
+    w.git(&w.project, &["update-ref", "refs/orchestrator/ffffff/round/1", &first]);
+    w.git(&w.project, &["update-ref", "refs/orchestrator/000000/round/1", &second]);
+    let recorded = w.repository(&w.project);
+    let refs = recorded.get("refs").and_then(Value::as_object).expect("the refs");
+    let of_runs: Vec<&str> = refs.keys().map(String::as_str).filter(|r| r.starts_with("refs/orchestrator/")).collect();
+    assert_eq!(of_runs, ["refs/orchestrator/ffffff/round/1", "refs/orchestrator/000000/round/1"]);
+    let commits = recorded.get("commits").and_then(Value::as_array).expect("the commits");
+    let shas: Vec<&str> = commits.iter().map(|c| str_at(c, "sha")).collect();
+    let at = |sha: &str| shas.iter().position(|s| *s == sha).expect("a run's commit is recorded");
+    assert!(at(&first) < at(&second), "{shas:?}");
 }
 
 /// A world dropped while its engine waits on an agent kills the engine and every process below it.

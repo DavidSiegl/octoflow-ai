@@ -4000,8 +4000,8 @@
    "head": "refs/heads/main",
    "refs": {
     "refs/heads/main": "<sha:1>",
-    "refs/orchestrator/<key:2>/round/1": "<sha:2>",
-    "refs/orchestrator/<key:1>/round/1": "<sha:3>",
+    "refs/orchestrator/<key:1>/round/1": "<sha:2>",
+    "refs/orchestrator/<key:2>/round/1": "<sha:3>",
     "refs/remotes/origin/main": "<sha:1>"
    },
    "commits": [
@@ -4029,7 +4029,7 @@
       "<sha:1>"
      ],
      "author": "Parity <parity@example.com>",
-     "message": "round 1 of run <run:2>\n\n",
+     "message": "round 1 of run <run:1>\n\n",
      "changes": [
       "M\tsrc/calc.py",
       "M\ttests/test_calc.py"
@@ -4045,7 +4045,7 @@
       "<sha:1>"
      ],
      "author": "Parity <parity@example.com>",
-     "message": "round 1 of run <run:1>\n\n",
+     "message": "round 1 of run <run:2>\n\n",
      "changes": [
       "M\tsrc/calc.py",
       "M\ttests/test_calc.py"
