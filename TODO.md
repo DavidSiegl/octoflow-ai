@@ -51,6 +51,15 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **An upload can be steered out of the run directory by the run's own agent.** Review 552 (S1): "`save` can be
+  steered by the run's agent to create the upload outside the run directory. `real_dir(&dir)` checks `attachments/`
+  once, then `create_new` opens `{dir}/{n}-{name}` by path, following whatever `attachments/` is at that moment." The
+  agent, confined by its harness to its granted directories, can swap `attachments/` for a link between the check and
+  the open while the human uploads; serve, unconfined, then creates a new `<n>-<safe name>` holding the human's bytes
+  (never the agent's, and overwriting nothing) where the link leads (`engine/src/serve/attachments.rs`, `save`). A
+  check by path after the create cannot catch a link swapped back. What would close it: opening `attachments/` once
+  with `O_DIRECTORY | O_NOFOLLOW` and creating the file with `openat` on that descriptor (`O_CREAT | O_EXCL |
+  O_NOFOLLOW`), which needs nix's `fs` feature.
 - **A prompt in an agent's conversation has two rules down its left.** Found in todo/194: Conversation renders a prompt
   as `<li class="item prompt">` holding `<div class="prompt from-…">`, and `.conversation .prompt` (`ui/src/styles.css`)
   draws its padding and left border on both, so the prompt is indented twice behind two rules, the inner one the

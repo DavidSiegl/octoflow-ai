@@ -1,10 +1,25 @@
-import { type FormEvent, type KeyboardEvent, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { AcpPermissionOption, AcpPlanEntry, AcpToolCall, AgentEvent, Api, Project, RunRecord } from "../api";
+import { type Attachments, attachedFiles, useAttachments } from "../attachments";
 import { inComposition } from "../composition";
 import { keepDraft, keptDraft } from "../drafts";
 import { useFollowEnd, useSettledRecord } from "../hooks";
 import { nextRead } from "../runs";
 import { AGENT_POLL_MS } from "./AgentPanes";
+import { AttachmentChips } from "./Attachments";
 import { Failure } from "./Failure";
 import { ReadProblem } from "./ReadProblem";
 
@@ -74,6 +89,8 @@ export function Conversation({ api, project, record, role, visible }: Props) {
       keepDraft({ kind: "message", project, run, role, start }, text);
     }
   };
+  // The files attached to the message, kept as its text is: through a refused send, and until a new session.
+  const attachments = useAttachments((file) => api.attach(project, run, role, file), start);
   // True while a message is being sent: it can be neither sent again nor changed until the send settles.
   const [sending, setSending] = useState(false);
   const list = useFollowEnd<HTMLOListElement>(events, start);
@@ -124,14 +141,15 @@ export function Conversation({ api, project, record, role, visible }: Props) {
     [api, project, run, role, settle],
   );
   const sendMessage = (text: string) => {
-    if (!text.trim() || sending) {
+    if (sending) {
       return;
     }
     setSending(true);
-    void settle(api.messageAgent(project, run, role, text)).then((taken) => {
+    void settle(api.messageAgent(project, run, role, text, attachments.paths)).then((taken) => {
       setSending(false);
       if (taken) {
         changeDraft("");
+        attachments.clear();
       }
     });
   };
@@ -174,6 +192,7 @@ export function Conversation({ api, project, record, role, visible }: Props) {
           draft={draft}
           earlier={sent}
           sending={sending}
+          attachments={attachments}
           onDraft={changeDraft}
           onSend={sendMessage}
         />
@@ -204,13 +223,23 @@ const ItemView = memo(function ItemView({
           {item.resumed ? "Resumed its session" : "Started a session"} in {item.harness}
         </p>
       );
-    case "prompt":
+    case "prompt": {
+      // A human's message names its attachments by their paths after its text; they show as the files' names.
+      const { text, names } = item.from === "human" ? attachedFiles(item.text) : { text: item.text, names: [] };
       return (
         <div className={`prompt from-${item.from}`}>
           <span className="who">{item.from === "human" ? "You" : "octoflow"}</span>
-          <p>{item.text}</p>
+          {text && <p>{text}</p>}
+          {names.length > 0 && (
+            <ul className="attached" aria-label="Files you attached">
+              {names.map((name, i) => (
+                <li key={i}>{name}</li>
+              ))}
+            </ul>
+          )}
         </div>
       );
+    }
     case "text":
       return <p className="said">{item.text}</p>;
     case "thought":
@@ -324,10 +353,14 @@ function PlanEntries({ entries }: { entries: AcpPlanEntry[] }) {
   );
 }
 
-/** The box for the human's message to the agent of role, draft, while the run waits on it for why (a WAITING_FOR
- * key): onDraft gets each change to it, and onSend gets the text to send, asked by Send or by Enter (Shift+Enter adds
- * a line). A blank text cannot be sent; while sending, it can be neither changed nor sent. With autoFocus, the box
- * takes the focus as it mounts.
+/** The box for the human's message to the agent of role, draft with attachments, while the run waits on it for why (a
+ * WAITING_FOR key): onDraft gets each change to the text, and onSend gets the text to send, asked by Send or by Enter
+ * (Shift+Enter adds a line), only when it can be: it has text or files, it is not being sent, and none of its files is
+ * uploading or failed (Attachments.unsettled). Files go with it by Attach…, a drop on the box or an image pasted into
+ * it, each shown as a chip (AttachmentChips); a text paste of LONG_PASTE_BYTES or more becomes a file too
+ * (Attachments.takePaste), whose Undo, until the next change to the text, puts the text back where it was pasted, with
+ * the caret after it. While sending, the message can be neither changed nor sent. With autoFocus, the box takes the
+ * focus as it mounts.
  *
  * earlier is what the human sent the agent before, oldest first. While the draft is empty, ArrowUp shows the newest of
  * it in the box, and each further ArrowUp the one before; ArrowDown goes back towards the newest, and past it to the
@@ -339,6 +372,7 @@ export function MessageBox({
   draft,
   earlier = [],
   sending,
+  attachments,
   autoFocus = false,
   onDraft,
   onSend,
@@ -348,6 +382,7 @@ export function MessageBox({
   draft: string;
   earlier?: string[];
   sending: boolean;
+  attachments: Attachments;
   autoFocus?: boolean;
   onDraft: (draft: string) => void;
   onSend: (text: string) => void;
@@ -358,7 +393,18 @@ export function MessageBox({
   const [at, setAt] = useState<number | null>(null);
   const recalled = at !== null && draft === "" ? earlier[at] : undefined;
   const text = recalled ?? draft;
-  const sendable = text.trim() !== "" && !sending;
+  const chooser = useRef<HTMLInputElement>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  // Where the caret goes once the text an Undo put back is in the box, null when no Undo is under way.
+  const caret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (caret.current !== null && textarea.current) {
+      textarea.current.focus();
+      textarea.current.setSelectionRange(caret.current, caret.current);
+      caret.current = null;
+    }
+  }, [text]);
+  const canSend = (text.trim() !== "" || attachments.chips.length > 0) && !sending && !attachments.unsettled;
   const send = () => {
     if (recalled !== undefined) {
       setAt(null);
@@ -368,8 +414,22 @@ export function MessageBox({
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (sendable) {
+    if (canSend) {
       send();
+    }
+  };
+  // An edit ends a recall: the text edited, recalled or typed, is the draft from then on.
+  const edit = (next: string) => {
+    setAt(null);
+    attachments.edited();
+    onDraft(next);
+  };
+  // An Undo's offsets are into the text the box showed at the paste, a recalled message's too.
+  const undo = (id: number) => {
+    const paste = attachments.undo(id);
+    if (paste) {
+      caret.current = paste.start + paste.text.length;
+      edit(text.slice(0, paste.start) + paste.text + text.slice(paste.end));
     }
   };
   // Enter is Send's key, so it never adds a line, even while Send is disabled; an Enter of an input method's
@@ -382,7 +442,7 @@ export function MessageBox({
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      if (sendable) {
+      if (canSend) {
         send();
       }
     } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !(event.altKey || event.ctrlKey || event.metaKey) && draft === "" && !sending) {
@@ -398,26 +458,78 @@ export function MessageBox({
       }
     }
   };
+  // A paste of images attaches them, and so does a long one of text; any other paste is the textarea's.
+  const paste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (sending) {
+      return;
+    }
+    const images = Array.from(event.clipboardData.files).filter((f) => f.type.startsWith("image/"));
+    if (images.length > 0) {
+      event.preventDefault();
+      attachments.add(images);
+      return;
+    }
+    const { selectionStart: start, selectionEnd: end } = event.currentTarget;
+    // With its line ends as a textarea's value holds them (LF only, whatever the clipboard had: the HTML standard's
+    // "API value"), so that its size is what the box would hold, and Undo's offsets match the box's text.
+    const text = event.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
+    if (attachments.takePaste({ text, start, end })) {
+      event.preventDefault();
+    }
+  };
+  // A drag of files attaches them; any other drag, as of text into the textarea, keeps its default.
+  const ofFiles = (event: DragEvent) => Array.from(event.dataTransfer.types).includes("Files");
+  const take = {
+    onDragOver: (event: DragEvent) => {
+      if (ofFiles(event)) {
+        event.preventDefault();
+      }
+    },
+    onDrop: (event: DragEvent) => {
+      if (!ofFiles(event)) {
+        return;
+      }
+      event.preventDefault();
+      if (!sending) {
+        attachments.add(Array.from(event.dataTransfer.files));
+      }
+    },
+  };
   return (
-    <form className="message" onSubmit={submit}>
+    <form className="message" onSubmit={submit} {...take}>
       <p>{WAITING_FOR[why] ?? WAITING_FOR.interview}</p>
+      <AttachmentChips attachments={attachments} disabled={sending} onUndo={undo} />
       <textarea
         aria-label={`Message to the ${role} agent`}
         aria-describedby={keys}
+        ref={textarea}
         value={text}
         readOnly={sending}
         autoFocus={autoFocus}
-        onChange={(event) => {
-          setAt(null);
-          onDraft(event.target.value);
-        }}
+        onChange={(event) => edit(event.target.value)}
         onKeyDown={onKeyDown}
+        onPaste={paste}
       />
       <div className="send">
+        <input
+          ref={chooser}
+          type="file"
+          multiple
+          hidden
+          aria-label="Files to attach"
+          onChange={(event) => {
+            attachments.add(Array.from(event.target.files ?? []));
+            // So that the same file can be chosen again after its chip was removed.
+            event.target.value = "";
+          }}
+        />
+        <button type="button" className="attach" disabled={sending} onClick={() => chooser.current?.click()}>
+          Attach…
+        </button>
         <span id={keys} className="keys">
           Enter to send, Shift+Enter for a new line
         </span>
-        <button type="submit" disabled={!sendable}>
+        <button type="submit" disabled={!canSend}>
           Send
         </button>
       </div>

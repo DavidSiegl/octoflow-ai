@@ -1,5 +1,5 @@
 // The needs-you dialog on its own, given its asks; App.test opens it from the run stream.
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Api, HttpError, type RunRecord } from "../api";
 import type { Ask, PlacedAsk } from "../runs";
@@ -332,8 +332,119 @@ describe("NeedsYouDialog", () => {
 
       expect(within(dialog).getByLabelText("Message to the build agent")).toHaveValue("Go on");
       fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
-      expect(api.messageAgent).toHaveBeenCalledWith(PROJECT, RECORD.id, "build", "Go on");
+      expect(api.messageAgent).toHaveBeenCalledWith(PROJECT, RECORD.id, "build", "Go on", []);
       expect(await within(dialog).findByText("The build agent has your message.")).toBeInTheDocument();
     });
+  });
+});
+
+describe("attachments in the needs-you dialog's message box", () => {
+  const REVIEW: Ask = { ...MESSAGE, role: "review", id: "review waits" };
+  const placed = (ask: Ask): PlacedAsk => ({ ask, project: PROJECT, tab: `tab-${ask.id}`, inView: false });
+
+  /** An Api whose attach answers upload's path, or rejects with its error, and whose messageAgent resolves. */
+  function attachingApi(upload: (file: File) => Promise<string> = async (f) => `/runs/r/attachments/1-${f.name}`) {
+    const attach = vi.fn((_p: unknown, _r: string, _role: string, f: File) => upload(f));
+    const messageAgent = vi.fn(async () => {});
+    return { api: { attach, messageAgent, answerPermission: vi.fn() } as unknown as Api, attach, messageAgent };
+  }
+
+  const file = (name: string, size?: number) => {
+    const made = new File(["bytes"], name, { type: "text/plain" });
+    return size === undefined ? made : Object.defineProperty(made, "size", { value: size });
+  };
+  const choose = (dialog: HTMLElement, ...files: File[]) =>
+    fireEvent.change(within(dialog).getByLabelText("Files to attach"), { target: { files } });
+  /** The names on the dialog's chips, none without a list of them. */
+  const names = (dialog: HTMLElement) =>
+    within(dialog)
+      .queryAllByRole("listitem")
+      .map((c) => c.querySelector(".name")?.textContent);
+
+  it("sends a message with the files attached to it, uploaded to the ask's run and role", async () => {
+    const { api, attach, messageAgent } = attachingApi();
+    const dialog = show(api, MESSAGE);
+
+    choose(dialog, file("trace.log"));
+    const send = within(dialog).getByRole("button", { name: "Send" });
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+
+    expect(attach).toHaveBeenCalledWith(PROJECT, RECORD.id, "build", expect.any(File));
+    expect(messageAgent).toHaveBeenCalledWith(PROJECT, RECORD.id, "build", "", ["/runs/r/attachments/1-trace.log"]);
+    expect(await within(dialog).findByText("The build agent has your message.")).toBeInTheDocument();
+  });
+
+  it("refuses a file over the limit before uploading it, and shows a failed upload with Retry, keeping Send disabled", async () => {
+    let tries = 0;
+    const { api, attach } = attachingApi(async (f) => {
+      if (tries++ === 0) {
+        throw new Error("the run is not running");
+      }
+      return `/runs/r/attachments/1-${f.name}`;
+    });
+    const dialog = show(api, MESSAGE);
+
+    choose(dialog, file("huge.bin", 10 * 1024 * 1024 + 1));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("huge.bin is 10.0 MiB, over the 10.0 MiB a file may be.");
+    expect(attach).not.toHaveBeenCalled();
+    choose(dialog, file("notes.txt"));
+
+    expect(await within(dialog).findByText(/failed: the run is not running/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Send" })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Send" })).toBeEnabled());
+  });
+
+  it("keeps an ask's text and files while another ask is shown, and drops them once the ask goes", async () => {
+    const { api } = attachingApi();
+    const dialogFor = (asks: Ask[]) => <NeedsYouDialog api={api} asks={asks.map(placed)} onOpenRun={() => {}} />;
+    const { rerender } = render(dialogFor([MESSAGE]));
+    const first = screen.getByRole("dialog");
+    fireEvent.change(within(first).getByLabelText("Message to the build agent"), { target: { value: "see the log" } });
+    choose(first, file("trace.log"));
+    await waitFor(() => expect(within(first).getByRole("button", { name: "Send" })).toBeEnabled());
+    fireEvent.click(within(first).getByRole("button", { name: "Later" }));
+
+    rerender(dialogFor([MESSAGE, REVIEW]));
+    const second = screen.getByRole("dialog");
+    expect(within(second).getByText("2 of 2")).toBeInTheDocument();
+    expect(within(second).getByLabelText("Message to the review agent")).toHaveValue("");
+    expect(names(second)).toEqual([]);
+    choose(second, file("diff.patch"));
+    await waitFor(() => expect(names(second)).toEqual(["diff.patch"]));
+
+    rerender(dialogFor([MESSAGE]));
+    const back = screen.getByRole("dialog");
+    expect(within(back).getByLabelText("Message to the build agent")).toHaveValue("see the log");
+    expect(names(back)).toEqual(["trace.log"]);
+
+    rerender(dialogFor([]));
+    rerender(dialogFor([MESSAGE]));
+    const again = screen.getByRole("dialog");
+    expect(within(again).getByLabelText("Message to the build agent")).toHaveValue("");
+    expect(names(again)).toEqual([]);
+  });
+
+  it("takes a text paste of 8 KiB as the file pasted-1.txt, leaves one of 8 KiB − 1 to the box, and puts it back on Undo", async () => {
+    const { api, attach } = attachingApi();
+    const dialog = show(api, MESSAGE);
+    const box = within(dialog).getByLabelText("Message to the build agent") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "see  here" } });
+    const pasteAt = (text: string, at: number) => {
+      box.setSelectionRange(at, at);
+      return fireEvent.paste(box, { clipboardData: { files: [], getData: () => text } });
+    };
+
+    expect(pasteAt("x".repeat(8 * 1024 - 1), 4)).toBe(true);
+    expect(attach).not.toHaveBeenCalled();
+    const log = "x".repeat(8 * 1024);
+    expect(pasteAt(log, 4)).toBe(false);
+    await waitFor(() => expect(names(dialog)).toEqual(["pasted-1.txt"]));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Undo pasted-1.txt" }));
+
+    expect(box).toHaveValue(`see ${log} here`);
+    expect(names(dialog)).toEqual([]);
+    expect([box.selectionStart, box.selectionEnd]).toEqual([4 + log.length, 4 + log.length]);
   });
 });

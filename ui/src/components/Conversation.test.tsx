@@ -1,8 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentEvent, type Api, HttpError, type RunRecord, type Conversation as Session } from "../api";
+import type { Attachments } from "../attachments";
 import { chooseOutputSize } from "../outputSize";
 import { AGENT_POLL_MS } from "./AgentPanes";
+import tauriConf from "../../src-tauri/tauri.conf.json";
 import { Conversation, MessageBox } from "./Conversation";
 
 const PROJECT = { cwd: "/home/me/proj" };
@@ -197,7 +199,7 @@ describe("the conversation of an agent over ACP", () => {
     fireEvent.change(box, { target: { value: "per client" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
-    expect(settle).toHaveBeenCalledWith(PROJECT, RUN, "spec", "per client");
+    expect(settle).toHaveBeenCalledWith(PROJECT, RUN, "spec", "per client", []);
     await waitFor(() => expect(box).toHaveValue(""));
   });
 
@@ -745,7 +747,7 @@ describe("the message box's draft, kept on this computer", () => {
     expect(setItem).toHaveBeenCalled();
     expect(screen.getByLabelText("Message to the spec agent")).toHaveValue("per client");
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(settle).toHaveBeenCalledWith(PROJECT, RUN, "spec", "per client");
+    expect(settle).toHaveBeenCalledWith(PROJECT, RUN, "spec", "per client", []);
   });
 });
 
@@ -817,11 +819,28 @@ describe("recalling what the human sent the agent", () => {
 
     press("Enter");
 
-    expect(settle).toHaveBeenCalledWith(PROJECT, RUN, "spec", "first");
+    expect(settle).toHaveBeenCalledWith(PROJECT, RUN, "spec", "first", []);
     expect(await screen.findByRole("alert")).toHaveTextContent("not waiting");
     expect(box).toHaveValue("first");
     expect(press("ArrowUp")).toBe(true);
     expect(box).toHaveValue("first");
+  });
+
+  it("sends a recalled message with the files attached to it, and then forgets both", async () => {
+    const { api, settle } = fakeApi([sentTwice()]);
+    const path = `/home/me/proj/.octoflow-ai/runs/${RUN}/attachments/1-notes.txt`;
+    Object.assign(api, { attach: vi.fn(async () => path) });
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    press("ArrowUp");
+    fireEvent.change(screen.getByLabelText("Files to attach"), { target: { files: [new File(["notes"], "notes.txt", { type: "text/plain" })] } });
+    await screen.findByRole("button", { name: "Remove notes.txt" });
+
+    press("Enter");
+
+    expect(settle).toHaveBeenCalledWith(PROJECT, RUN, "spec", "second", [path]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove notes.txt" })).not.toBeInTheDocument());
+    expect(box).toHaveValue("");
   });
 
   it("moves the caret through a recalled message of several lines, recalling only from its first line or its last", async () => {
@@ -1041,10 +1060,27 @@ describe("an agent's plan in its conversation", () => {
 });
 
 describe("MessageBox", () => {
+  /** Attachments with no chips, taking nothing. */
+  const none: Attachments = {
+    chips: [],
+    refused: null,
+    unsettled: false,
+    paths: [],
+    add: () => {},
+    takePaste: () => false,
+    edited: () => {},
+    undo: () => null,
+    remove: () => {},
+    retry: () => {},
+    clear: () => {},
+  };
+
   /** The box with draft, sending or not; onSend's mock. */
   function box(draft: string, sending = false) {
     const onSend = vi.fn();
-    render(<MessageBox role="spec" why="interview" draft={draft} sending={sending} onDraft={() => {}} onSend={onSend} />);
+    render(
+      <MessageBox role="spec" why="interview" draft={draft} sending={sending} attachments={none} onDraft={() => {}} onSend={onSend} />,
+    );
     return { onSend, textarea: screen.getByLabelText("Message to the spec agent") };
   }
 
@@ -1085,5 +1121,281 @@ describe("MessageBox", () => {
     const { textarea } = box("");
 
     expect(textarea).toHaveAccessibleDescription("Enter to send, Shift+Enter for a new line");
+  });
+});
+
+describe("attachments in the conversation's message box", () => {
+  /** A file named name of type, size bytes long as the box sees it. */
+  function file(name: string, type: string, size?: number): File {
+    const made = new File(["bytes"], name, { type });
+    return size === undefined ? made : Object.defineProperty(made, "size", { value: size });
+  }
+
+  /** An Api whose agent waits on the human's message, with attach as given and messageAgent resolving, or rejecting
+   * with an HttpError of refused. */
+  function attachingApi(attach: (file: File) => Promise<string>, refused?: number) {
+    const { api } = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }]);
+    const attached = vi.fn((_p: unknown, _r: string, _role: string, f: File) => attach(f));
+    const messageAgent = vi.fn(async () => {
+      if (refused) {
+        throw new HttpError(refused, "the spec agent is not waiting");
+      }
+    });
+    Object.assign(api, { attach: attached, messageAgent });
+    return { api, attached, messageAgent };
+  }
+
+  const uploaded = async (f: File) => `/home/me/proj/.octoflow-ai/runs/${RUN}/attachments/1-${f.name}`;
+
+  /** The box's chips, by their list. */
+  const chips = () => within(screen.getByRole("list", { name: "Attached files" })).getAllByRole("listitem");
+
+  it("adds a removable chip with name and size for a chosen, a dropped and a pasted image file", async () => {
+    const { api, attached } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    fireEvent.change(screen.getByLabelText("Files to attach"), { target: { files: [file("notes.txt", "text/plain")] } });
+    const dropped = { dataTransfer: { types: ["Files"], files: [file("trace.log", "text/plain")] } };
+    expect(fireEvent.drop(box.closest("form") as HTMLFormElement, dropped)).toBe(false);
+    fireEvent.paste(box, { clipboardData: { files: [file("image.png", "image/png")] } });
+
+    await waitFor(() => expect(chips()).toHaveLength(3));
+    expect(chips().map((c) => c.querySelector(".name")?.textContent)).toEqual(["notes.txt", "trace.log", "image.png"]);
+    expect(chips()[0]).toHaveTextContent("5 B");
+    expect(attached).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole("button", { name: "Remove trace.log" }));
+    expect(chips().map((c) => c.querySelector(".name")?.textContent)).toEqual(["notes.txt", "image.png"]);
+  });
+
+  it("leaves a drag of text into the box to the textarea", async () => {
+    const { api, attached } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    const text = { dataTransfer: { types: ["text/plain"], files: [] } };
+
+    expect(fireEvent.dragOver(box, text)).toBe(true);
+    expect(fireEvent.drop(box, text)).toBe(true);
+
+    expect(attached).not.toHaveBeenCalled();
+    expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
+  });
+
+  // Tauri's own drop handler takes a file dropped on the window before the page sees it (wry): the box's drop needs
+  // it off.
+  it("lets the page take a file dropped on the app's window", () => {
+    const main = tauriConf.app.windows.find((w) => w.label === "main");
+
+    expect(main?.dragDropEnabled).toBe(false);
+  });
+
+  it("shows a thumbnail for an image only", async () => {
+    const { api } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    fireEvent.change(screen.getByLabelText("Files to attach"), {
+      target: { files: [file("shot.png", "image/png"), file("notes.txt", "text/plain")] },
+    });
+
+    await waitFor(() => expect(chips()[0]?.querySelector("img")?.getAttribute("src")).toMatch(/^data:image\/png/));
+    expect(chips()[1]?.querySelector("img")).toBeNull();
+    expect(box).toHaveValue("");
+  });
+
+  it("refuses a file over 10 MiB, or one taking the message past 25 MiB, before uploading it", async () => {
+    const { api, attached } = attachingApi(uploaded);
+    show(api);
+    await screen.findByLabelText("Message to the spec agent");
+    const chooser = screen.getByLabelText("Files to attach");
+
+    fireEvent.change(chooser, { target: { files: [file("empty.txt", "text/plain", 0)] } });
+    expect(screen.getByRole("alert")).toHaveTextContent("empty.txt is empty.");
+    fireEvent.change(chooser, { target: { files: [file("huge.bin", "", 10 * 1024 * 1024 + 1)] } });
+    expect(screen.getByRole("alert")).toHaveTextContent("huge.bin is 10.0 MiB, over the 10.0 MiB a file may be.");
+    const most = 10 * 1024 * 1024;
+    fireEvent.change(chooser, { target: { files: [file("a.bin", "", most), file("b.bin", "", most), file("c.bin", "", most)] } });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("c.bin would take the message's files past the 25.0 MiB");
+    expect(attached.mock.calls.map((call) => call[3].name)).toEqual(["a.bin", "b.bin"]);
+  });
+
+  it("shows a failed upload with why and Retry, and keeps Send disabled until it is uploaded", async () => {
+    let tries = 0;
+    const { api } = attachingApi(async (f) => {
+      if (tries++ === 0) {
+        throw new Error("the run is not running");
+      }
+      return uploaded(f);
+    });
+    show(api);
+    await screen.findByLabelText("Message to the spec agent");
+
+    fireEvent.change(screen.getByLabelText("Files to attach"), { target: { files: [file("notes.txt", "text/plain")] } });
+
+    expect(await screen.findByText(/failed: the run is not running/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("keeps Send disabled while a file uploads, and sends a blank text with its file once it is up", async () => {
+    let finish: (path: string) => void = () => {};
+    const { api, messageAgent } = attachingApi(() => new Promise((resolve) => (finish = resolve)));
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    fireEvent.change(screen.getByLabelText("Files to attach"), { target: { files: [file("notes.txt", "text/plain")] } });
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(messageAgent).not.toHaveBeenCalled();
+    await act(async () => finish("/runs/r/attachments/1-notes.txt"));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(messageAgent).toHaveBeenCalledWith(PROJECT, RUN, "spec", "", ["/runs/r/attachments/1-notes.txt"]);
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull());
+  });
+
+  it("keeps the text and the chips when the send is refused with 409", async () => {
+    const { api, messageAgent } = attachingApi(uploaded, 409);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    fireEvent.change(box, { target: { value: "see the log" } });
+    fireEvent.change(screen.getByLabelText("Files to attach"), { target: { files: [file("trace.log", "text/plain")] } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("the spec agent is not waiting");
+    expect(messageAgent).toHaveBeenCalledWith(PROJECT, RUN, "spec", "see the log", [
+      `/home/me/proj/.octoflow-ai/runs/${RUN}/attachments/1-trace.log`,
+    ]);
+    expect(box).toHaveValue("see the log");
+    expect(chips()).toHaveLength(1);
+  });
+
+  it("shows a sent message's attached files by their names, not their paths", async () => {
+    const dir = `/home/me/proj/.octoflow-ai/runs/${RUN}/attachments`;
+    const sent = [
+      event(12, { kind: "prompt", text: `see these\n\nAttached files:\n- ${dir}/1-shot.png\n- ${dir}/2-trace.log`, from: "human" }),
+    ];
+    const { api } = fakeApi([{ session_start: 1, events: [...session("interview"), ...sent], answerable: true }]);
+    const list = show(api);
+
+    expect(await within(list).findByText("see these")).toBeInTheDocument();
+    const names = within(list).getByRole("list", { name: "Files you attached" });
+    expect(within(names).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["shot.png", "trace.log"]);
+    expect(within(list).queryByText(/Attached files:/)).toBeNull();
+  });
+
+  /** Paste text into box, the selection [start, end) of its text; returns whether the paste kept its default, putting
+   * the text in the box. */
+  function paste(box: HTMLElement, text: string, start: number, end = start): boolean {
+    (box as HTMLTextAreaElement).setSelectionRange(start, end);
+    return fireEvent.paste(box, { clipboardData: { files: [], getData: (type: string) => (type === "text/plain" ? text : "") } });
+  }
+
+  // 8 KiB is of the text's UTF-8, the size of the file it becomes: 4096 "é" are 8192 bytes.
+  it.each([
+    ["ASCII", "x".repeat(8 * 1024)],
+    ["two-byte characters", "é".repeat(4 * 1024)],
+  ])("takes a text paste of 8 KiB in %s as the file pasted-1.txt, in place of text in the box", async (_, text) => {
+    const { api, attached } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    expect(paste(box, text, 0)).toBe(false);
+
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    expect(chips()[0]).toHaveTextContent("pasted-1.txt");
+    expect(chips()[0]).toHaveTextContent("8.0 KiB");
+    const sent = attached.mock.calls[0]?.[3] as File;
+    expect(sent.name).toBe("pasted-1.txt");
+    expect(await sent.text()).toBe(text);
+    expect(box).toHaveValue("");
+  });
+
+  it("leaves a text paste of 8 KiB − 1 to the box", async () => {
+    const { api, attached } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    expect(paste(box, "x".repeat(8 * 1024 - 1), 0)).toBe(true);
+
+    expect(attached).not.toHaveBeenCalled();
+    expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
+  });
+
+  it("numbers the long pastes of a message", async () => {
+    const { api } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    paste(box, "x".repeat(8 * 1024), 0);
+    paste(box, "y".repeat(8 * 1024), 0);
+
+    await waitFor(() => expect(chips().map((c) => c.querySelector(".name")?.textContent)).toEqual(["pasted-1.txt", "pasted-2.txt"]));
+  });
+
+  it("puts a long paste back where it was pasted on Undo, over the selection it was pasted on, with the caret after it", async () => {
+    const { api } = attachingApi(uploaded);
+    show(api);
+    const box = (await screen.findByLabelText("Message to the spec agent")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "see THIS log" } });
+    const log = "x".repeat(8 * 1024);
+    paste(box, log, 4, 8);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo pasted-1.txt" }));
+
+    expect(box).toHaveValue(`see ${log} log`);
+    expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
+    expect(box).toHaveFocus();
+    expect([box.selectionStart, box.selectionEnd]).toEqual([4 + log.length, 4 + log.length]);
+  });
+
+  it("takes a long paste's line ends as the box would hold them, LF only, so Undo leaves the caret after the text", async () => {
+    const { api, attached } = attachingApi(uploaded);
+    show(api);
+    const box = (await screen.findByLabelText("Message to the spec agent")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "see  here" } });
+    const lines = "a line of the log\r\n".repeat(500);
+    paste(box, lines, 4);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    const log = lines.replaceAll("\r\n", "\n");
+    expect(await (attached.mock.calls[0]?.[3] as File).text()).toBe(log);
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo pasted-1.txt" }));
+
+    expect(box).toHaveValue(`see ${log} here`);
+    expect([box.selectionStart, box.selectionEnd]).toEqual([4 + log.length, 4 + log.length]);
+  });
+
+  it("refuses a long paste over 10 MiB as a file is, with why, and leaves it out of the box", async () => {
+    const { api, attached } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    expect(paste(box, "x".repeat(10 * 1024 * 1024 + 1), 0)).toBe(false);
+
+    expect(screen.getByRole("alert")).toHaveTextContent("pasted-1.txt is 10.0 MiB, over the 10.0 MiB a file may be.");
+    expect(attached).not.toHaveBeenCalled();
+    expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
+    expect(box).toHaveValue("");
+  });
+
+  it("offers Undo on a long paste only until the next edit", async () => {
+    const { api } = attachingApi(uploaded);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    paste(box, "x".repeat(8 * 1024), 0);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    expect(screen.getByRole("button", { name: "Undo pasted-1.txt" })).toBeInTheDocument();
+
+    fireEvent.change(box, { target: { value: "see the log" } });
+
+    expect(screen.queryByRole("button", { name: "Undo pasted-1.txt" })).toBeNull();
+    expect(chips()).toHaveLength(1);
   });
 });

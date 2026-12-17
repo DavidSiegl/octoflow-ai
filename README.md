@@ -187,33 +187,39 @@ refuses to open it the first time if a browser downloaded it.
   `run` would, and Save stays disabled while there is a problem. Saving over a file that changed since you opened it
   is refused (Reload reads it again). Delete asks first. A run already started keeps its own copy of the workflow.
 - **Run detail.** The run as an octopus map: the head is the run, with its round, and each stage of its workflow (its
-  steps, the quality gate after each gated step, and the pull request) is an arm. Each arm ends in a station showing
-  who holds it, the harness and model of its last turn, its rounds and a verdict step's last verdict. The active arm
-  is amber, and arrows show where a verdict step loops back to. A bubble on the head asks for your answer when the
-  run waits on you. Beside the map (below it under about 1100 px) are what is running now and the run's turns, newest
-  first; above it, the pull request's `#N` link, with its badge as in the overview. Under the map are the run's files
-  written for you, with Markdown rendered and updated live; the orchestrator's own files (journals, `run.log`) are
-  listed separately, folded. A run watching its pull request shows the watch in its status line, such as "fixing
-  failing check build (round 1 of 3)", and counts as running until the watch ends. Stop stops a running run as Ctrl-C
-  would, without asking. Resume continues a run that stopped, failed or lost its orchestrator, in each agent's saved
-  session. Open folder shows the run's worktree, or for a run in the checkout the project's folder, in your file
-  manager (on macOS selected in the Finder); it is hidden while that folder is not there, as before a worktree run
-  makes its worktree and once a closed run's worktree is deleted.
-- **Agents.** One tab per role the run has started, showing its agent's conversation: messages, thoughts
-  (collapsed), tool calls, and permission requests with buttons to answer them. The agent's plan (claude's
-  TodoWrite, codex's plan), each step with its status, is pinned above the conversation while its turn runs, and
-  folds into a collapsed "Plan" item in it when the turn ends. While the run waits on you (the interview, a blocked
-  agent's question) the tab has a message box. What you type there is kept on this computer until you send it, across
-  a restart too, while the agent stays in the same session. In an empty box, ↑ brings back the messages you sent that
-  agent in its session, newest first, and ↓ goes forward again; editing one makes it a new message. A run the app
-  started in herdr before 0.94.0 shows its herdr pane instead, if herdr is reachable, with a box to type to it; resume
-  such a run from the CLI.
-- **Needs you.** When a run in any open project needs you (a permission request, a message, a blocked agent's
-  question), a dialog opens, unless another dialog is open, you are typing, or you are already on that agent's tab.
-  It answers a permission or a message in place, a message typed there kept until sent as in the agent's tab, shows
-  "k of N" when more are waiting, and has Open run, which shows the agent's tab, and Later, which hides it until
-  something new comes up. For a run in herdr it offers only Open run and Later. While the window is in the
-  background, a new request also shows a system notification, "Run <key> needs you", and flags the taskbar entry.
+  steps, the quality gate after each gated step, and the pull request) is an arm. Each arm ends in a station showing who
+  holds it, the harness and model of its last turn, its rounds and a verdict step's last verdict. The active arm is
+  amber, and arrows show where a verdict step loops back to. A bubble on the head asks for your answer when the run
+  waits on you. Beside the map (below it under about 1100 px) are what is running now and the run's turns, newest first;
+  above it, the pull request's `#N` link, with its badge as in the overview. Under the map are the run's files written
+  for you, with Markdown rendered and updated live; the orchestrator's own files (journals, `run.log`) are listed
+  separately, folded. A run watching its pull request shows the watch in its status line, such as "fixing failing check
+  build (round 1 of 3)", and counts as running until the watch ends. Stop stops a running run as Ctrl-C would, without
+  asking. Resume continues a run that stopped, failed or lost its orchestrator, in each agent's saved session. Open
+  folder shows the run's worktree, or for a run in the checkout the project's folder, in your file manager (on macOS
+  selected in the Finder); it is hidden while that folder is not there, as before a worktree run makes its worktree and
+  once a closed run's worktree is deleted.
+- **Agents.** One tab per role the run has started, showing its agent's conversation: messages, thoughts (collapsed),
+  tool calls, and permission requests with buttons to answer them. The agent's plan (claude's TodoWrite, codex's plan),
+  each step with its status, is pinned above the conversation while its turn runs, and folds into a collapsed "Plan"
+  item in it when the turn ends. While the run waits on you (the interview, a blocked agent's question) the tab has a
+  message box. What you type there is kept on this computer until you send it, across a restart too, while the agent
+  stays in the same session; files attached are not. In an empty box, ↑ brings back the messages you sent that agent in
+  its session, newest first, and ↓ goes forward again; editing one makes it a new message. Files go with a message by
+  Attach…, by a drop on the box or, for an image, by pasting it: each shows as a chip with its name and size (an image's
+  with a thumbnail) until it is sent. A text paste of 8 KiB or more becomes the file `pasted-<n>.txt`, whose chip has
+  Undo, until you next edit the text, to put the text back. A file may be 10 MiB, and a message's files 25 MiB together.
+  They are saved in the run's directory, under `attachments/`, and the agent gets their paths after your text. A run the
+  app started in herdr before 0.94.0 shows its herdr pane instead, if herdr is reachable, with a box to type to it;
+  resume such a run from the CLI.
+- **Needs you.** When a run in any open project needs you (a permission request, a message, a blocked agent's question),
+  a dialog opens, unless another dialog is open, you are typing, or you are already on that agent's tab. It answers a
+  permission or a message in place, shows "k of N" when more are waiting, and has Open run, which shows the agent's tab,
+  and Later, which hides it until something new comes up. Its message box takes files as the agent's tab does, long
+  pastes included, with the same limits; what you typed and attached for a request stays while the request stands, as
+  you move between them, and what you typed is kept until sent as in the agent's tab. For a run in herdr it offers only
+  Open run and Later. While the window is in the background, a new request also shows a system notification, "Run <key>
+  needs you", and flags the taskbar entry.
 - **Updates.** The AppImage and the macOS app update themselves: when a newer release is out, a banner under the top
   bar offers it (checked at start, then at most once a day; a check that fails, as offline, shows nothing). **Update
   and restart** asks about unsaved work and running runs as closing the window does, then downloads the release,

@@ -225,7 +225,14 @@ impl Answering {
 
     /// The answer to a POST of target with body, bounded as read_body bounds a body read off the wire.
     fn post(&self, target: &str, body: &str) -> Reply {
-        self.ask("POST", target, within_bounds(body.as_bytes().to_vec()))
+        self.post_bytes(target, body.as_bytes())
+    }
+
+    /// The answer to a POST of target with body, as read_body passes it on for the route's limit.
+    fn post_bytes(&self, target: &str, body: &[u8]) -> Reply {
+        let (path, _) = super::target(target);
+        let limit = Route::of("POST", &path).map_or(MAX_BODY_BYTES, Route::body_limit);
+        self.ask("POST", target, within_bounds(body.to_vec(), limit))
     }
 
     /// The answer to method of target, its body as read_body gave it, as a Reply with no headers. Panics for a
@@ -3550,4 +3557,197 @@ fn pr_states_ask_once_for_a_shared_pull_request() {
 
     assert_eq!(states[NO_PR_ID], states[SERVE_ID]);
     assert_eq!(pr_views(&host).len(), 2);
+}
+
+// -- POST /agent/attachment, and a message's attachments ----------------------------------------------------------
+
+/// A project with SERVE_ID saved as a running run with a build agent, and serve's endpoints for it.
+fn running_run() -> (Project, Answering) {
+    let d = Project::new();
+    let agents = json!({"build": {"name": "build-5e7e00", "pane": "", "kind": "claude"}});
+    d.save(SERVE_ID, &[("agents", agents)]);
+    (d, Answering::real())
+}
+
+/// The target of endpoint for d's run SERVE_ID and its build agent, with more parameters.
+fn to_build(d: &Project, endpoint: &str, more: &[(&str, &str)]) -> String {
+    let root = d.root();
+    let mut params = vec![("cwd", root.as_str()), ("run", SERVE_ID), ("role", "build")];
+    params.extend_from_slice(more);
+    format!("{endpoint}?{}", urlencode(&params))
+}
+
+#[test]
+fn an_attachment_is_saved_numbered_in_the_run_s_attachments_under_a_safe_name() {
+    let (d, answering) = running_run();
+    let dir = d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}/attachments"));
+
+    let first = answering.post_bytes(&to_build(&d, "/agent/attachment", &[("name", "screen shot.png")]), b"\x89PNG");
+    let second = answering.post_bytes(&to_build(&d, "/agent/attachment", &[("name", "../../.env")]), b"A=1\n");
+
+    assert_eq!(first.status, Some(200), "{first:?}");
+    assert_eq!(first.json(), json!({"path": format!("{dir}/1-screen_shot.png"), "bytes": 4}));
+    assert_eq!(second.json(), json!({"path": format!("{dir}/2-env"), "bytes": 4}));
+    assert_eq!(std::fs::read(format!("{dir}/1-screen_shot.png")).unwrap(), b"\x89PNG");
+    assert_eq!(std::fs::read(format!("{dir}/2-env")).unwrap(), b"A=1\n");
+}
+
+#[test]
+fn an_attachment_of_10_mib_is_saved_one_byte_more_refused_and_other_routes_keep_64_kib() {
+    let (d, _) = running_run();
+    let served = Served::real();
+    let bearer = format!("Bearer {}", served.token());
+    let upload = |body: &str| {
+        let length = body.len().to_string();
+        let headers = [
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("Content-Length", &length),
+        ];
+        served.ask_with_body("POST", &to_build(&d, "/agent/attachment", &[("name", "log.txt")]), &headers, body)
+    };
+
+    let whole = upload(&"x".repeat(attachments::MAX_ATTACHMENT_BYTES));
+    let over = upload(&"x".repeat(attachments::MAX_ATTACHMENT_BYTES + 1));
+    let message = format!(r#"{{"text": "{}"}}"#, "x".repeat(MAX_BODY_BYTES - 11));
+    let long_message = served.post(&to_build(&d, "/agent/message", &[]), &message);
+
+    assert_eq!(whole.status, Some(200), "{whole:?}");
+    assert_eq!(whole.json()["bytes"], json!(attachments::MAX_ATTACHMENT_BYTES));
+    assert_eq!(over.status, Some(413), "{over:?}");
+    assert_eq!(message.len(), MAX_BODY_BYTES + 1);
+    assert_eq!(long_message.status, Some(413), "{long_message:?}");
+    let saved = std::fs::read_dir(d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}/attachments"))).unwrap().count();
+    assert_eq!(saved, 1, "the refused upload saved nothing");
+}
+
+#[test]
+fn an_attachment_is_refused_empty_to_a_run_not_running_or_to_a_role_the_run_lacks() {
+    let (d, answering) = running_run();
+    let agents = json!({"build": {"name": "build-5e7e00", "pane": "", "kind": "claude"}});
+    let done = "20261024-110000-f1f1f1";
+    d.save(done, &[("agents", agents), ("closed", json!("workspace closed"))]);
+    let named = [("name", "a.txt")];
+
+    let empty = answering.post_bytes(&to_build(&d, "/agent/attachment", &named), b"");
+    let unnamed = answering.post_bytes(&to_build(&d, "/agent/attachment", &[]), b"x");
+    let role = format!(
+        "/agent/attachment?{}",
+        urlencode(&[("cwd", &d.root()), ("run", SERVE_ID), ("role", "review"), ("name", "a.txt")])
+    );
+    let unknown_role = answering.post_bytes(&role, b"x");
+    let closed = format!(
+        "/agent/attachment?{}",
+        urlencode(&[("cwd", &d.root()), ("run", done), ("role", "build"), ("name", "a.txt")])
+    );
+    let not_running = answering.post_bytes(&closed, b"x");
+
+    assert_eq!(empty.status, Some(400), "{empty:?}");
+    assert_eq!(unnamed.status, Some(400), "{unnamed:?}");
+    assert_eq!((unknown_role.status, unknown_role.error()), (Some(404), format!("run {SERVE_ID} has no review agent")));
+    assert_eq!(not_running.status, Some(409), "{not_running:?}");
+    for run in [SERVE_ID, done] {
+        assert!(!std::path::Path::new(&d.0.join(&format!("{RUNS_DIR}/{run}/attachments"))).exists(), "{run}");
+    }
+}
+
+#[test]
+fn a_message_s_attachments_follow_its_text_as_a_list_of_their_paths() {
+    let (d, answering) = running_run();
+    let sent = run_socket(&d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}")), |_| json!({"ok": {}}));
+    let attach = |name: &str| {
+        let reply = answering.post_bytes(&to_build(&d, "/agent/attachment", &[("name", name)]), b"bytes");
+        reply.json()["path"].as_str().unwrap().to_string()
+    };
+    let (shot, log) = (attach("shot.png"), attach("build.log"));
+    let message = |body: Value| answering.post(&to_build(&d, "/agent/message", &[]), &body.to_string());
+    let real = |path: &str| std::fs::canonicalize(path).unwrap().display().to_string();
+    let (real_shot, real_log) = (real(&shot), real(&log));
+
+    let both = message(json!({"text": "see these", "attachments": [shot, log]}));
+    let blank = message(json!({"text": " ", "attachments": [shot]}));
+    let plain = message(json!({"text": "use 10"}));
+    let none = message(json!({"text": "use 11", "attachments": []}));
+    let shapeless = [
+        json!({"text": " ", "attachments": []}),
+        json!({"attachments": [shot]}),
+        json!({"text": "a", "attachments": [1]}),
+    ];
+
+    assert_eq!((both.status, blank.status, plain.status, none.status), (Some(200), Some(200), Some(200), Some(200)));
+    for body in shapeless {
+        assert_eq!(message(body.clone()).status, Some(400), "{body}");
+    }
+    let plain_blank = message(json!({"text": " "}));
+    assert_eq!(plain_blank.error(), r#"the body must be {"text": "..."}, the text not blank"#);
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [
+            json!({"message": {"role": "build", "text": format!("see these\n\nAttached files:\n- {real_shot}\n- {real_log}")}}),
+            json!({"message": {"role": "build", "text": format!("Attached files:\n- {real_shot}")}}),
+            json!({"message": {"role": "build", "text": "use 10"}}),
+            json!({"message": {"role": "build", "text": "use 11"}}),
+        ]
+    );
+}
+
+#[test]
+fn a_message_refuses_a_path_outside_the_run_s_attachments_or_too_much_and_sends_nothing() {
+    let (d, answering) = running_run();
+    let run = d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}"));
+    let sent = run_socket(&run, |_| json!({"ok": {}}));
+    let other = "20261024-110000-f1f1f1";
+    d.save(other, &[]);
+    let attachments = format!("{run}/attachments");
+    let theirs = d.0.join(&format!("{RUNS_DIR}/{other}/attachments/1-a.txt"));
+    d.write(&format!("{RUNS_DIR}/{SERVE_ID}/attachments/1-a.txt"), "a");
+    d.write(&format!("{RUNS_DIR}/{other}/attachments/1-a.txt"), "theirs");
+    std::os::unix::fs::symlink(format!("{run}/state.json"), format!("{attachments}/2-out")).unwrap();
+    for n in 3..6 {
+        let file = std::fs::File::create(format!("{attachments}/{n}-big")).unwrap();
+        file.set_len(attachments::MAX_MESSAGE_ATTACHMENTS_BYTES / 3 + 1).unwrap();
+    }
+    let message = |paths: &[String]| {
+        answering.post(&to_build(&d, "/agent/message", &[]), &json!({"text": "x", "attachments": paths}).to_string())
+    };
+
+    let dotted = message(&[format!("{attachments}/../state.json")]);
+    let linked = message(&[format!("{attachments}/2-out")]);
+    let another_run = message(&[theirs]);
+    let relative = message(&["1-a.txt".to_string()]);
+    let gone = message(&[format!("{attachments}/9-gone")]);
+    let too_much = message(&(3..6).map(|n| format!("{attachments}/{n}-big")).collect::<Vec<_>>());
+    let mixed = message(&[format!("{attachments}/1-a.txt"), format!("{attachments}/2-out")]);
+
+    for (reply, status) in
+        [(dotted, 403), (linked, 403), (another_run, 403), (relative, 403), (gone, 404), (too_much, 413), (mixed, 403)]
+    {
+        assert_eq!(reply.status, Some(status), "{reply:?}");
+    }
+    assert!(sent.lock().unwrap().is_empty(), "a refused message was sent");
+}
+
+#[test]
+fn a_message_s_attachments_are_named_by_their_real_directory_when_the_project_is_reached_by_another_path() {
+    let (d, answering) = running_run();
+    let sent = run_socket(&d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}")), |_| json!({"ok": {}}));
+    let links = TempDir::new();
+    let reached = links.join("proj");
+    std::os::unix::fs::symlink(d.root(), &reached).unwrap();
+    let to = |endpoint: &str, more: &[(&str, &str)]| {
+        let mut params = vec![("cwd", reached.as_str()), ("run", SERVE_ID), ("role", "build")];
+        params.extend_from_slice(more);
+        format!("{endpoint}?{}", urlencode(&params))
+    };
+    let path = answering.post_bytes(&to("/agent/attachment", &[("name", "a.txt")]), b"a").json()["path"].clone();
+
+    let reply = answering.post(&to("/agent/message", &[]), &json!({"text": "see", "attachments": [path]}).to_string());
+
+    assert_eq!(reply.status, Some(200), "{reply:?}");
+    let attachments = std::fs::canonicalize(d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}/attachments"))).unwrap();
+    let own = format!("{}/1-a.txt", attachments.display());
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [json!({"message": {"role": "build", "text": format!("see\n\nAttached files:\n- {own}")}})]
+    );
 }
