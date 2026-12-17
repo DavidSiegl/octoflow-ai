@@ -463,7 +463,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
         )
         .args(target_args())
         .args(settings_args())
-        .arg(Arg::new("run_ref").value_name("RUN").required(true).help(RUN_REF_HELP))
+        .arg(run_ref_arg().required(true))
         .arg(Arg::new("force").long("force").action(ArgAction::SetTrue).help("Take over a run that still looks alive"))
         // Hidden and refused by check_spec_args: a resumed run keeps its spec, and an abbreviation of --spec-model
         // must not be taken for it.
@@ -491,7 +491,6 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
                      pushed still posts its replies",
         ))
         .arg(review_bot_arg());
-    let run_ref = || Arg::new("run_ref").value_name("RUN").required(true).help(RUN_REF_HELP);
     let list = clap::Command::new("list")
         .about("List the runs in the project directory")
         .long_about("List the runs in the project directory: each run's id, phase, round and outcome, and its task.")
@@ -521,7 +520,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              each role's agent, the files in its run directory, and the last review.",
         )
         .args(target_args())
-        .arg(run_ref());
+        .arg(run_ref_arg().required(true));
     let prune = clap::Command::new("prune")
         .about("Delete the branches of runs whose pull request is done")
         .long_about(format!(
@@ -550,7 +549,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              directories stay, so list and show still show closed runs until forget deletes them.",
         )
         .args(target_args())
-        .arg(Arg::new("run_ref").value_name("RUN").help(RUN_REF_HELP))
+        .arg(run_ref_arg())
         .arg(
             Arg::new("all")
                 .long("all")
@@ -576,7 +575,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              others but makes the exit status 1.",
         )
         .args(target_args())
-        .arg(Arg::new("run_ref").value_name("RUN").help(RUN_REF_HELP))
+        .arg(run_ref_arg())
         .arg(Arg::new("all").long("all").action(ArgAction::SetTrue).help("Every closed run"))
         .group(ArgGroup::new("runs").args(["run_ref", "all"]).required(true))
         .arg(
@@ -668,7 +667,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              whether it does."
         ))
         .args(target_args())
-        .arg(Arg::new("run_ref").value_name("RUN").help(format!("{RUN_REF_HELP}; default: every such run")));
+        .arg(run_ref_arg().help(format!("{RUN_REF_HELP}; default: every such run")));
     let doctor = clap::Command::new("doctor")
         .about("Check what a run needs, and say what to run for each that is missing")
         .long_about(format!(
@@ -745,6 +744,18 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
 
 /// What a RUN argument takes.
 const RUN_REF_HELP: &str = "The run id, or the six-character key at its end";
+
+/// The RUN argument of every command that takes one, optional unless the command requires it. A blank one, empty or
+/// only whitespace, is a usage error; whether any other names a run is the command's to find out.
+fn run_ref_arg() -> Arg {
+    Arg::new("run_ref").value_name("RUN").help(RUN_REF_HELP).value_parser(|text: &str| {
+        if text.trim().is_empty() {
+            Err("it is blank; give the run id, or the six-character key at its end")
+        } else {
+            Ok(text.to_string())
+        }
+    })
+}
 
 /// --machine, --cwd and the hidden --acp (Target::acp).
 fn target_args() -> Vec<Arg> {
