@@ -424,7 +424,8 @@ export function MessageBox({
     attachments.edited();
     onDraft(next);
   };
-  // An Undo's offsets are into the text the box showed at the paste, a recalled message's too.
+  // An Undo's offsets are into the text the box showed at the paste, a recalled message's too; every change to that
+  // text since, an edit or a recall step, has ended the Undo.
   const undo = (id: number) => {
     const paste = attachments.undo(id);
     if (paste) {
@@ -454,6 +455,8 @@ export function MessageBox({
           : !text.slice(selectionEnd).includes("\n") && recallForward(now, earlier.length);
       if (next !== false) {
         event.preventDefault();
+        // The box's text changes, so a long paste's Undo, by offsets into the text it replaces, ends as at an edit.
+        attachments.edited();
         setAt(next);
       }
     }

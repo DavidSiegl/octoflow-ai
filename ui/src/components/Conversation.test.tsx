@@ -1398,4 +1398,31 @@ describe("attachments in the conversation's message box", () => {
     expect(screen.queryByRole("button", { name: "Undo pasted-1.txt" })).toBeNull();
     expect(chips()).toHaveLength(1);
   });
+
+  it("ends a long paste's Undo once ArrowUp or ArrowDown recalls another message into the box", async () => {
+    const events = [
+      ...session(null),
+      event(11, { kind: "waiting", why: "interview" }),
+      event(12, { kind: "prompt", text: "first", from: "human" }),
+      event(13, { kind: "waiting", why: "interview" }),
+      event(14, { kind: "prompt", text: "please check the build log", from: "human" }),
+      event(15, { kind: "waiting", why: "interview" }),
+    ];
+    const { api } = fakeApi([{ session_start: 1, events, answerable: true }]);
+    Object.assign(api, { attach: vi.fn((_p: unknown, _r: string, _role: string, f: File) => uploaded(f)) });
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    fireEvent.keyDown(box, { key: "ArrowUp" });
+    expect(box).toHaveValue("please check the build log");
+    paste(box, "x".repeat(8 * 1024), 17, 22);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    expect(screen.getByRole("button", { name: "Undo pasted-1.txt" })).toBeInTheDocument();
+
+    fireEvent.keyDown(box, { key: "ArrowUp" });
+
+    // The paste's offsets were into the message recalled before; Undo would splice them into "first".
+    expect(box).toHaveValue("first");
+    expect(screen.queryByRole("button", { name: "Undo pasted-1.txt" })).toBeNull();
+    expect(chips()).toHaveLength(1);
+  });
 });
