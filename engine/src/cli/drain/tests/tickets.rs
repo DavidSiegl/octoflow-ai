@@ -545,6 +545,46 @@ fn a_tickets_status_edited_while_drain_runs_holds_or_frees_its_spec() {
 }
 
 #[test]
+fn what_turns_startable_while_drain_runs_is_not_started_over_the_run_on_its_run_line() {
+    const RUN: &str = "20261024-100000-aaaaaa";
+    let run_line = format!("Run: {RUN}");
+    // What holds s/01-x when drain starts: the status of s, and that of its other ticket; a's run frees it.
+    for (spec_status, other_status) in [(SPEC_READY, "bogus"), ("needs-triage", "needs-info")] {
+        let d = Rc::new(Drain::new());
+        d.spec("a", &ready("A"));
+        d.spec("s", &spec_text("Spec", Some(spec_status), &[]));
+        d.ticket("s", "01-x", &spec_text("X", Some(SPEC_READY), &[&run_line]));
+        d.ticket("s", "02-y", &spec_text("Y", Some(other_status), &[]));
+        d.ticket("s", "03-z", &ready_ticket("Z"));
+        let dd = Rc::clone(&d);
+        let free = move || {
+            dd.spec("s", &ready("Spec"));
+            dd.ticket("s", "02-y", &spec_text("Y", Some("needs-info"), &[]));
+        };
+        let r = d.drain(vec![after(free, approved(PR_A, &[])), approved(PR_B, &[])], &[]);
+        assert_eq!((r.status, d.tasks()), (EXIT_WAITING, vec!["A".to_string(), "Z".to_string()]), "{}{}", r.out, r.err);
+        let line = format!("s/01-x: run {RUN}, on its Run: line, is left for the next drain to read\n");
+        assert!(r.out.ends_with(&line), "{other_status}: {}", r.out);
+        assert_eq!(d.ticket_header("s", "01-x"), (some(SPEC_READY), some(RUN), None));
+        // The next drain reads it, and stops at a run that is not finished.
+        d.pull_request(PR_A, "OPEN", &[]);
+        d.pull_request(PR_B, "OPEN", &[]);
+        let r = d.drain(vec![], &[]);
+        assert_eq!(r.status, EXIT_ERROR, "{}", r.out);
+        assert!(r.err.contains(&format!("ticket s/01-x: run {RUN}, on its Run: line")), "{}", r.err);
+    }
+    // A spec drain runs whole, too.
+    let d = Rc::new(Drain::new());
+    d.spec("a", &ready("A"));
+    d.spec("b", &spec_text("B", Some("needs-triage"), &[&run_line]));
+    let dd = Rc::clone(&d);
+    let free = move || dd.spec("b", &spec_text("B", Some(SPEC_READY), &[&format!("Run: {RUN}")]));
+    let r = d.drain(vec![after(free, approved(PR_A, &[]))], &[]);
+    assert_eq!((r.status, d.tasks()), (EXIT_WAITING, vec!["A".to_string()]), "{}{}", r.out, r.err);
+    assert_eq!(d.header("b"), (some(SPEC_READY), some(RUN), None));
+}
+
+#[test]
 fn a_ticket_with_a_known_status_that_is_not_ready_is_skipped_silently() {
     let known = [
         "needs-triage",

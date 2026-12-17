@@ -489,7 +489,7 @@ directly.
 | `0` | Approved, or `FINISHED` for a workflow without a verdict step. |
 | `3` | Changes still requested after the last round, or `QUALITY_GATE_FAILED` for a workflow without a verdict step. The pull request is a draft. |
 | `4` | Approved or finished, but the pull request conflicts with its base branch, so it is a draft. |
-| `5` | `drain`: the specs and tickets left wait on blockers that are not `done` or `resolved`, or were deleted or emptied while it ran. `refresh`: a pull request still conflicts, or GitHub has not yet computed whether it does. |
+| `5` | `drain`: the specs and tickets left wait on blockers that are not `done` or `resolved`, were deleted or emptied while it ran, or became ready while it ran with an earlier run on their `Run:` line, which the next drain reads. `refresh`: a pull request still conflicts, or GitHub has not yet computed whether it does. |
 | `1` | Error. |
 | `130` | Interrupted. |
 

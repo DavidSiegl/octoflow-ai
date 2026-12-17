@@ -764,20 +764,20 @@ over. Tickets are followed the same way, but a ticket's `Run:` line is read only
 `wontfix` then turns `done`, whatever its status, so its dependants can run in this drain. Then drain sweeps the branches of earlier runs once, and runs each
 spec whose blockers are all `done`, and each ticket whose blockers are all `resolved`.
 
-**Specs edited while drain runs.** Drain reads each spec again before choosing the next and before each header
-edit, so your edits are kept, except the `Status:`, `Run:` and `PR:` lines of the spec it is running, which are
-drain's. A spec you set to another status meanwhile is not started, and a ticket's status that becomes readable, or
-stops being so, frees or holds its spec. `Blocked by:` is read once, at the start. A spec
-you delete or empty meanwhile is *gone*: drain neither runs it nor counts it `done`, logs each header line it can no
-longer record, such as the running spec's `Status:` and `PR:`, and goes on; one you restore before drain next chooses
-is run as before. A run another orchestrator takes over with `resume --force` leaves its spec `ready-for-agent` for
-the next drain to pick up.
+**Specs edited while drain runs.** Drain reads each spec again before choosing the next and before each header edit,
+so your edits are kept, except the `Status:`, `Run:` and `PR:` lines of the spec it is running, which are drain's. A
+spec you set to another status meanwhile is not started, and a ticket whose unknown status you correct frees its spec,
+as one you give an unknown status holds it. `Run:` lines of earlier drains are read once, at the start, so a spec or
+ticket with one that your edit makes ready is not started, which would lose that run, but left for the next drain.
+`Blocked by:` is read once, at the start. A spec you delete or empty meanwhile is *gone*: drain neither runs it nor
+counts it `done`, logs each header line it can no longer record, such as the running spec's `Status:` and `PR:`, and
+goes on; one you restore before drain next chooses is run as before. A run another orchestrator takes over with
+`resume --force` leaves its spec `ready-for-agent` for the next drain to pick up.
 
 **Where it stops.** Once nothing more can start, drain prints the specs left with their blockers and pull
-requests, and each `ready-for-agent` spec that is gone, and each ready ticket of one, as `<slug>: gone (<why>)`, and
-exits `5`. The first run that
-does not end in an approved pull request without conflicts stops it at once. Either way it prints what it changed
-in each spec first.
+requests, each `ready-for-agent` spec that is gone, and each ready ticket of one, as `<slug>: gone (<why>)`, and each
+one whose run is left for the next drain to read, and exits `5`. The first run that does not end in an approved pull
+request without conflicts stops it at once. Either way it prints what it changed in each spec first.
 
 Drain does not check that its directory is ignored by git. If it is inside the project's checkout and not
 ignored, the header edits dirty the tree, and an in-place run refuses to start on it: ignore the directory, or use

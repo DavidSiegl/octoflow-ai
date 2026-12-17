@@ -84,9 +84,10 @@ pub(super) fn drain_command(args: &DrainArgs, world: &Connected, cwd: &str) -> R
 
 /// Run the specs and tickets in dir that are ready (queue::read_queue), as drain_command says, recording each in its
 /// header, and return drain's exit status (drain_end): 0 once none it drains is SPEC_READY, EXIT_ERROR when one is held
-/// for the human (held), EXIT_WAITING when those left are blocked or gone; or the status of the run that stopped the
-/// drain. With args.dry_run, print what it would change and run, and each held for the human, and change nothing,
-/// returning EXIT_ERROR when one is held, else 0. Prints the header changes it made, however it ended.
+/// for the human (held), EXIT_WAITING when those left are blocked, gone or have a run for the next drain to read; or
+/// the status of the run that stopped the drain. With args.dry_run, print what it would change and run, and each held
+/// for the human, and change nothing, returning EXIT_ERROR when one is held, else 0. Prints the header changes it made,
+/// however it ended.
 ///
 /// Errors (Stop::Failed), before any run starts: as read_queue and refreshed_headers fail, and a taken-up run's state
 /// that changed since the pass read it or cannot be written (forget_cleared); at any point, a spec header that cannot
@@ -305,13 +306,22 @@ fn gone(item: &Queued, queue: &[Queued], by_slug: &HashMap<String, usize>) -> Op
     spec.gone.as_ref().map(|gone| format!("its spec {} is gone: {gone}", spec.slug))
 }
 
-/// Whether drain runs it next: it drains, is SPEC_READY, is not gone, is not held for the human (held), and waits for
-/// nothing unfinished among queue, by by_slug (waits_for, Queued::finished).
+/// The run on its Run: line that the next drain is to read, for a spec or ticket that is SPEC_READY and that drain is
+/// not running; None for one without. refreshed_headers settles, or stops at, the run of each that is ready when drain
+/// starts, so one with a run still became ready since, as when an edit frees its spec: starting it would lose that run.
+fn unsettled_run(item: &Queued) -> Option<String> {
+    item.run().filter(|r| !r.is_empty())
+}
+
+/// Whether drain runs it next, for one it is not running: it drains, is SPEC_READY, is not gone, is not held for the
+/// human (held), has no run of its own left to read (unsettled_run), and waits for nothing unfinished among queue, by
+/// by_slug (waits_for, Queued::finished).
 fn startable(item: &Queued, queue: &[Queued], by_slug: &HashMap<String, usize>) -> bool {
     drains(item, queue, by_slug)
         && item.status().as_deref() == Some(SPEC_READY)
         && gone(item, queue, by_slug).is_none()
         && held(item, queue, by_slug).is_none()
+        && unsettled_run(item).is_none()
         && waits_for(item, queue, by_slug).into_iter().all(|b| queue[by_slug[b]].finished())
 }
 
@@ -625,7 +635,7 @@ fn dry_run_end(queue: &[Queued], by_slug: &HashMap<String, usize>, jobs: usize, 
 
 /// Print what is left once drain can start nothing (left), and return its exit status: 0 when nothing is;
 /// EXIT_ERROR when one is held for the human (held), each printed with why; else EXIT_WAITING, for those left blocked,
-/// or gone.
+/// gone, or with a run for the next drain to read (unsettled_run).
 fn drain_end(queue: &[Queued], by_slug: &HashMap<String, usize>, world: &Connected) -> i32 {
     let left = left(queue, by_slug);
     if left.is_empty() {
@@ -652,6 +662,10 @@ fn drain_end(queue: &[Queued], by_slug: &HashMap<String, usize>, world: &Connect
         if let Some(why) = held(item, queue, by_slug) {
             world.say(&needs_human_line(item, &why));
             exit_status = EXIT_ERROR;
+            continue;
+        }
+        if let Some(run) = unsettled_run(item) {
+            world.say(&format!("{}: run {run}, on its {RUN_KEY}: line, is left for the next drain to read", item.slug));
             continue;
         }
         world.say(&format!("{} waits on:", item.slug));
