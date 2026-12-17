@@ -725,18 +725,18 @@ pub trait Host {
         )))
     }
 
-    /// Merge origin's latest branch into HEAD with a merge commit, and say what conflicted or what was merged in.
-    /// Nothing is merged when HEAD already holds it, so a repeated call merges once. A conflicting merge is aborted,
-    /// leaving HEAD and the working tree as they were. Errors: the fetch fails, or the merge fails without a conflict.
-    fn merge_upstream(&self, cwd: &str, branch: &str) -> Result<UpstreamMerge, OrchestratorError> {
-        let upstream = self.fetch(cwd, branch)?;
-        let held = git_test(self, cwd, &["merge-base", "--is-ancestor", &upstream, "HEAD"])?;
+    /// Merge upstream, a remote-tracking ref as fetch gives it, into HEAD with a merge commit, and say what conflicted
+    /// or what was merged in. Nothing is merged when HEAD already holds it, so a repeated call merges once. A
+    /// conflicting merge is aborted, leaving HEAD and the working tree as they were. Errors: the merge fails without a
+    /// conflict.
+    fn merge_upstream(&self, cwd: &str, upstream: &str) -> Result<UpstreamMerge, OrchestratorError> {
+        let held = git_test(self, cwd, &["merge-base", "--is-ancestor", upstream, "HEAD"])?;
         let commit = if held {
             None
         } else {
             Some(self.git(cwd, &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")])?.trim().to_string())
         };
-        let conflicts = self.start_merge(cwd, &upstream)?;
+        let conflicts = self.start_merge(cwd, upstream)?;
         if !conflicts.is_empty() {
             self.abort_merge(cwd)?;
             return Ok(UpstreamMerge { conflicts, merged: None });
@@ -1015,12 +1015,28 @@ pub trait Host {
     }
 
     /// Push the local branch to origin's branch of that name and track it, once scan_secrets finds no secret in what
-    /// its commit would publish; base and report_path are as scan_secrets takes them. Errors: PushError::Leaks with
-    /// what the scan found, or PushError::Failed when it cannot judge or the push fails; nothing is pushed then.
-    fn push_branch(&self, cwd: &str, branch: &str, base: &str, report_path: &str) -> Result<(), PushError> {
+    /// its commit would publish; base and report_path are as scan_secrets takes them. The push, and so a pre-push hook,
+    /// runs in cwd; checkout, cwd itself or the checkout cwd is a worktree of, is where a relative origin URL is
+    /// resolved. Errors: PushError::Leaks with what the scan found, or PushError::Failed when it cannot judge or the
+    /// push fails; nothing is pushed then.
+    fn push_branch(
+        &self,
+        cwd: &str,
+        checkout: &str,
+        branch: &str,
+        base: &str,
+        report_path: &str,
+    ) -> Result<(), PushError> {
         let commit = self.git(cwd, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
         self.refuse_leaks(cwd, commit.trim(), base, Scanned::Unpublished, report_path)?;
-        git_timed(self, cwd, &["push", "--quiet", "--set-upstream", REMOTE, branch], NETWORK_TIMEOUT)?;
+        let resolved = if cwd == checkout { None } else { resolved_push_url(self, checkout)? };
+        // A push URL of its own, rather than the URL in place of origin's name, keeps the push one to origin: it moves
+        // the tracking ref and can set the upstream. git pushes to every push URL set, so one the user set relative is
+        // still tried as they wrote it, and fails in a worktree.
+        let push_url = resolved.map(|url| format!("remote.{REMOTE}.pushurl={url}"));
+        let mut args: Vec<&str> = push_url.iter().flat_map(|setting| ["-c", setting.as_str()]).collect();
+        args.extend(["push", "--quiet", "--set-upstream", REMOTE, branch]);
+        git_timed(self, cwd, &args, NETWORK_TIMEOUT)?;
         Ok(())
     }
 
@@ -1785,6 +1801,21 @@ fn origin_read<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<S
         e => e.into(),
     })?;
     checked(host, &git, decoded(exec)?)
+}
+
+/// The absolute path origin's push URL means in checkout, when that URL is a relative path, as ../origin.git, which
+/// git resolves against the top level of the working tree it runs in; None for any other URL, which means the same
+/// everywhere. Errors: checkout has no origin or no working tree.
+fn resolved_push_url<H: Host + ?Sized>(host: &H, checkout: &str) -> Result<Option<String>, OrchestratorError> {
+    let out = host.git(checkout, &["remote", "get-url", "--push", REMOTE])?;
+    let url = out.trim_end_matches('\n');
+    // As git tells a path from a URL or ssh's host:path: no colon, or a slash before the first.
+    let is_path = url.split_once(':').is_none_or(|(before, _)| before.contains('/'));
+    if !is_path || url.starts_with('/') {
+        return Ok(None);
+    }
+    let top = host.git(checkout, &["rev-parse", "--show-toplevel"])?;
+    Ok(Some(format!("{}/{url}", top.trim_end_matches('\n'))))
 }
 
 /// Whether a yes-or-no git command answers yes: status 0 is yes, 1 is no. Errors: any other status.

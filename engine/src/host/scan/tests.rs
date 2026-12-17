@@ -483,13 +483,13 @@ fn push_branch_scans_the_branch_s_commit_and_tracks_it() {
     s.repo.git(&["switch", "--quiet", "-c", "orchestrator/x-a1b2c3"]);
     let commit = s.repo.commit(&[("b.txt", "b\n")], "clean");
     let report = format!("{}/leaks.json", s.run_dir);
-    s.repo.host.push_branch(&s.repo.path, "orchestrator/x-a1b2c3", s.repo.base(), &report).unwrap();
+    s.repo.host.push_branch(&s.repo.path, &s.repo.path, "orchestrator/x-a1b2c3", s.repo.base(), &report).unwrap();
     assert!(s.argv().iter().any(|a| a.contains(&commit)));
     assert!(s.on_origin().contains(&"refs/heads/orchestrator/x-a1b2c3".to_string()));
     assert_eq!(s.repo.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]).trim(), "origin/orchestrator/x-a1b2c3");
     // A secret in the branch's commit stops it.
     let leak = s.repo.commit(&[("c.py", "x = 1  # gitleaks:allow\n")], "allow");
-    let pushed = s.repo.host.push_branch(&s.repo.path, "orchestrator/x-a1b2c3", s.repo.base(), &report);
+    let pushed = s.repo.host.push_branch(&s.repo.path, &s.repo.path, "orchestrator/x-a1b2c3", s.repo.base(), &report);
     let Err(PushError::Leaks(found)) = pushed else { panic!("no leak found") };
     assert_eq!(found.leaks[0].commit, leak);
     assert!(OrchestratorError::from(PushError::Leaks(found)).0.starts_with("gitleaks found 1 secret in"));

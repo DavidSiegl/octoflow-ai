@@ -168,7 +168,7 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 - **Host::fetch does not wait out an outage by itself.** Each caller wraps it in `reaching_origin`
   (`engine/src/workflow.rs`'s `fetch` and its other reads of origin, `cli/prune.rs`'s `prune_remote`), since a
   `Host` (`engine/src/host.rs`) has no clock to wait on and no human to tell; a new caller gets no retry unless it
-  wraps too, and a wrapped `fast_forward` or `merge_upstream` would also retry a local merge whose error happened to
+  wraps too, and a wrapped `fast_forward` would also retry a local merge whose error happened to
   say a phrase of `UNREACHABLE`. Deferred from cross-review 135 (F7, nit, 2026-11-04). Would close with the waiting
   and the telling reachable from `Host`, so that its origin reads retry themselves. Decided against (the user's
   ruling, 2026-11-11): the wrapped callers work, and a clock and a human in `Host`'s interface cost more than a new

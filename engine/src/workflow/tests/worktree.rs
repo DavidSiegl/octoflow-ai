@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 
-use super::proofs::proving_on;
+use super::proofs::{proving_on, Unscanned};
 use super::*;
 use crate::host::tests::Repo;
 use crate::host::{ProcessHost, GIT_STATUS_ARGS};
@@ -126,26 +126,39 @@ fn worktree_is_added_from_origin_before_the_workspace_opens() {
 }
 
 #[test]
-fn a_relative_origin_url_is_fetched_from_as_the_checkout_resolves_it() {
-    // On real git, which resolves the URL against the directory the fetch runs in.
+fn a_relative_origin_url_is_fetched_from_and_pushed_to_as_the_checkout_resolves_it() {
+    // On real git, which resolves the URL against the directory it runs in.
     let interrupt = Interrupt::new();
     let repo = Repo::with_host(&[("a.txt", "one\n")], ProcessHost::local(&interrupt));
-    repo.git(&["clone", "--quiet", "--bare", &repo.path, &format!("{}/origin.git", repo.outside)]);
+    let origin = format!("{}/origin.git", repo.outside);
+    repo.git(&["clone", "--quiet", "--bare", &repo.path, &origin]);
     repo.git(&["remote", "add", "origin", "../outside/origin.git"]);
     let worktree = format!("{}/{}/a1b2c3", repo.path, crate::constants::WORKTREES_DIR);
     let mut state = RunState::new(RUN_ID, TASK, &repo.path);
-    state.worktree = Some(worktree.clone());
-    proving_on(&repo.host, &interrupt, state, |wf, _| {
-        wf.claim().unwrap();
-        wf.open_worktree().unwrap();
-        // Origin's base moves on before the first editing step, so the run's branch shows whether it was fetched.
-        let moved = repo.commit(&[("a.txt", "two\n")], "two");
+    (state.base, state.pull_request, state.worktree) = (repo.base.clone(), true, Some(worktree.clone()));
+    state.verdict = Some(APPROVE.into());
+    // Moves origin's base on and drops the checkout's ref of it, so that only a fetch brings it to the run's branch.
+    let move_base = |text: &str| {
+        let moved = repo.commit(&[("a.txt", text)], text);
         repo.git(&["push", "--quiet", "origin", "main"]);
         repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
-
+        moved
+    };
+    proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, _| {
+        wf.claim().unwrap();
+        wf.open_worktree().unwrap();
+        let moved = move_base("two\n");
         wf.switch_to_branch().unwrap();
-
         assert_eq!(repo.host.git_head(&worktree).unwrap(), Some(moved));
+
+        std::fs::write(format!("{worktree}/b.txt"), "b\n").unwrap();
+        let moved = move_base("three\n");
+        wf.publish().unwrap();
+
+        let branch = wf.state().branch.clone().unwrap();
+        assert_eq!(wf.state().merged_base, Some(moved));
+        assert_eq!(repo.host.git(&origin, &["show", &format!("{branch}:b.txt")]).unwrap(), "b\n");
+        assert_eq!(repo.host.origin_upstream(&repo.path, &branch).unwrap(), Some(branch));
     });
 }
 

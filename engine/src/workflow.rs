@@ -1326,7 +1326,8 @@ impl<'a> Workflow<'a> {
             // conflicts.
             let base_branch = self.base_branch()?;
             self.merge_moved_base(&wd, &branch, &base_branch)?;
-            self.rewrite_on_leak(&base, |host, base, branch| host.push_branch(&wd, branch, base, &leaks))?;
+            let cwd = self.state.cwd.clone();
+            self.rewrite_on_leak(&base, |host, base, branch| host.push_branch(&wd, &cwd, branch, base, &leaks))?;
             let report = self.last_text(pipeline.last_edit(), self.state.round)?;
             let n = self.state.round;
             let reviews: Vec<(String, String)> =
@@ -1358,7 +1359,8 @@ impl<'a> Workflow<'a> {
     /// as RunState::merged_base, which otherwise keeps what an earlier publish saved. A conflicting merge leaves the
     /// branch as it was. Errors: origin cannot be reached, after its retries; the merge fails without a conflict; saving fails.
     fn merge_moved_base(&mut self, wd: &str, branch: &str, base_branch: &str) -> Outcome<()> {
-        let merge = self.reaching_origin(|| self.host.merge_upstream(wd, base_branch))?;
+        let upstream = self.fetch(base_branch)?;
+        let merge = self.host.merge_upstream(wd, &upstream)?;
         self.state.conflicts = merge.conflicts;
         if merge.merged.is_some() {
             self.state.merged_base = merge.merged;

@@ -704,11 +704,11 @@ fn a_ctrl_c_while_a_proof_runs_stops_it_with_what_it_started() {
 
 // -- A proof in a worktree run -------------------------------------------------------------------------------------
 
-/// The repository's Host, but for publishing's secret scan, push and pull request, which find nothing, push nothing
-/// and open https://github.com/o/r/pull/1.
-struct Unpublished<'h>(&'h ProcessHost);
+/// The repository's Host, but for publishing's secret scan and pull request, which find nothing and open
+/// https://github.com/o/r/pull/1.
+pub(super) struct Unscanned<'h>(pub &'h ProcessHost);
 
-impl Host for Unpublished<'_> {
+impl Host for Unscanned<'_> {
     fn ssh_target(&self) -> Option<&str> {
         None
     }
@@ -730,10 +730,6 @@ impl Host for Unpublished<'_> {
         _: Scanned,
         _report_path: &str,
     ) -> Result<(), PushError> {
-        Ok(())
-    }
-
-    fn push_branch(&self, _cwd: &str, _branch: &str, _base: &str, _report_path: &str) -> Result<(), PushError> {
         Ok(())
     }
 
@@ -808,7 +804,7 @@ fn in_a_worktree(body: impl FnOnce(&mut crate::workflow::Workflow, &InAWorktree)
     (state.base, state.base_branch, state.branch) = (repo.base.clone(), Some("main".into()), Some(BRANCH.into()));
     (state.pull_request, state.worktree) = (true, Some(worktree.clone()));
     state.verdict = Some(crate::constants::CHANGES_REQUESTED.into());
-    proving_on(&Unpublished(&repo.host), &interrupt, state, |wf, told| {
+    proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, told| {
         wf.claim().unwrap();
         body(wf, &InAWorktree { repo: &repo, path: &worktree, told, interrupt: &interrupt });
     });

@@ -777,7 +777,8 @@ impl<'a> Workflow<'a> {
         let head = self.host.git_head(&wd)?.unwrap_or_default();
         if head != fix.head {
             let leaks = self.state.leaks_path(&format!("watch-fix-{k}"));
-            self.rewrite_on_leak(&fix.head, |host, base, branch| host.push_branch(&wd, branch, base, &leaks))?;
+            let cwd = self.state.cwd.clone();
+            self.rewrite_on_leak(&fix.head, |host, base, branch| host.push_branch(&wd, &cwd, branch, base, &leaks))?;
         }
         Ok(head)
     }
