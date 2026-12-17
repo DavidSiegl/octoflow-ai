@@ -943,8 +943,9 @@ fn quality_gate_arg() -> Arg {
     })
 }
 
-/// A run's task, unchanged. Errors: it is blank, empty or only whitespace, so the agents would have nothing to build.
-fn task_arg(text: &str) -> Result<String, String> {
+/// A run's task, unchanged. Errors: it is blank, empty or only whitespace, so the agents would have nothing to build;
+/// worded to follow the name of the argument or field it was given as.
+pub fn task_arg(text: &str) -> Result<String, String> {
     if text.trim().is_empty() {
         return Err("it is blank; say what to build".to_string());
     }
