@@ -623,8 +623,8 @@ A ticket's header works like a spec's, except:
   for only the one of that name, `<slug>/02` for one of another spec's, whatever that spec's status. An entry's first
   word counts, so `02 (same file)` works. The spec's own `Blocked by:` holds back all of its tickets.
 - A ticket needs you if a `Blocked by:` entry matches no ticket or more than one, if it is in a cycle of tickets that
-  block each other, or if its blocker is `wontfix`. So does a spec with a ticket drain cannot read, whatever the
-  spec's status, together with all its tickets. Drain runs the rest, prints
+  block each other, none of them `resolved`, or if its blocker is `wontfix`. So does a spec with a ticket drain cannot
+  read, whatever the spec's status, together with all its tickets. Drain runs the rest, prints
   `<slug> needs the human: <why>` for each, and exits `1`; so does `--dry-run`.
 - Drain starts a ticket only while its spec is `ready-for-agent`, but follows every ticket's `PR:` line, so it
   still records a pull request merged or closed while the spec is held. A ticket whose run had not written its

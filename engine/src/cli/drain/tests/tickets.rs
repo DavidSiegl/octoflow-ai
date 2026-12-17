@@ -315,6 +315,26 @@ fn tickets_that_block_each_other_are_held_for_the_human_with_their_cycle_and_the
 }
 
 #[test]
+fn a_resolved_ticket_ends_its_cycle_also_when_this_drain_resolves_it() {
+    let pr_a = format!("PR: {PR_A}");
+    // 04 resolved before the drain, and in review with its pull request merged, which the drain finds.
+    for (status, pr) in [(resolved(1).unwrap(), None), (SPEC_IN_REVIEW.to_string(), Some(pr_a.as_str()))] {
+        let d = Drain::new();
+        d.spec("s", &ready("Spec"));
+        let header: Vec<&str> = ["Blocked by: 05"].into_iter().chain(pr).collect();
+        d.ticket("s", "04-d", &spec_text("Fourth", Some(&status), &header));
+        d.ticket("s", "05-e", &spec_text("Fifth", Some(SPEC_READY), &["Blocked by: 04"]));
+        d.pull_request(PR_A, "MERGED", &[]);
+        let r = d.drain(vec![], &["--dry-run"]);
+        assert_eq!(r.status, 0, "{status}: {}{}", r.out, r.err);
+        assert!(r.out.ends_with("would run, in order: s/05-e\n"), "{status}: {}", r.out);
+        let r = d.drain(vec![approved(PR_B, &[])], &[]);
+        assert_eq!(r.status, 0, "{status}: {}{}", r.out, r.err);
+        assert_eq!(d.tasks(), ["Fifth"], "{status}");
+    }
+}
+
+#[test]
 fn a_cycle_through_a_specs_tickets_stops_the_drain_before_any_run() {
     let d = Drain::new();
     d.spec("x", &ready("X"));
