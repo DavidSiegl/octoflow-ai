@@ -743,9 +743,11 @@ is `ready-for-agent`. A ticket's `Blocked
 by:` is the tracker's free text, so an entry drain cannot read, or a blocker that is `wontfix` and so never
 finishes, holds only that ticket for the human: the rest of the drain goes on, and drain ends with exit status `1`
 naming each held ticket and why, rather than waiting on it forever. A spec blocked by a `wontfix` spec is held the
-same way, and so is a spec with a ticket file drain cannot read, with all its tickets, and the spec is not made
-`done` while it is held. A spec's bad `Blocked by:` still stops drain before it runs anything, and so does a cycle
-among what drain waits on, a spec's tickets included.
+same way, and so is a spec with a ticket drain cannot read, with all its tickets, and the spec is not made `done`
+while it is held. A ticket whose `Status:` is missing or none of the tracker's counts as one drain cannot read: passed
+over like a `needs-info` one, it would keep its spec from ever turning `done` with nothing saying why. A spec's bad
+`Blocked by:` still stops drain before it runs anything, and so does a cycle among what drain waits on, a spec's
+tickets included.
 
 **What one drain does, in order.** It first asks `gh` about each `in-review` spec's pull request: merged makes it
 `done`, closed `ready-for-human`. It refreshes the run on each `in-review` and `ready-for-human` spec's `Run:`

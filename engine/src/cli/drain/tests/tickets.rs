@@ -487,6 +487,50 @@ fn an_unreadable_ticket_holds_its_spec_for_the_human_and_the_other_specs_drain()
 }
 
 #[test]
+fn a_ticket_without_a_known_status_holds_its_spec_for_the_human_and_each_is_named() {
+    let d = Drain::new();
+    d.spec("a", &ready("A"));
+    d.spec("s", &ready("Spec"));
+    d.ticket("s", "01-ok", &ready_ticket("Fine"));
+    d.ticket("s", "02-bogus", &spec_text("Bogus", Some("bogus (a note)"), &[]));
+    d.ticket("s", "03-none", "no heading no status\n");
+    // Below the header, a Status: line is none of the ticket's.
+    d.ticket("s", "04-below", "# Below\n\n## Notes\n\nStatus: resolved\n");
+    let held = "s needs the human: its ticket s/02-bogus has an unknown status, `bogus`; its ticket s/03-none has no \
+                Status: line in its header; its ticket s/04-below has no Status: line in its header\n\
+                s/01-ok needs the human: its spec s needs the human\n";
+    let r = d.drain(vec![], &["--dry-run"]);
+    assert_eq!((r.status, r.out), (EXIT_ERROR, format!("would run, in order: a\n{held}")), "{}", r.err);
+    let r = d.drain(vec![approved(PR_A, &[])], &[]);
+    assert_eq!(r.status, EXIT_ERROR, "{}", r.err);
+    assert_eq!(d.tasks(), ["A"]);
+    assert!(r.out.ends_with(held), "{}", r.out);
+    assert_eq!(d.header("s").0, some(SPEC_READY));
+}
+
+#[test]
+fn a_ticket_with_a_known_status_that_is_not_ready_is_skipped_silently() {
+    let known = [
+        "needs-triage",
+        "needs-info",
+        "ready-for-human",
+        "wontfix",
+        "claimed",
+        "in-review",
+        "resolved (PR #7 merged)",
+        "done",
+    ];
+    for status in known {
+        let d = Drain::new();
+        d.spec("s", &ready("Spec"));
+        d.ticket("s", "01-ok", &ready_ticket("Fine"));
+        d.ticket("s", "02-other", &spec_text("Other", Some(status), &[]));
+        let r = d.drain(vec![], &["--dry-run"]);
+        assert_eq!((r.status, r.out.as_str()), (0, "would run, in order: s/01-ok\n"), "{status}: {}", r.err);
+    }
+}
+
+#[test]
 fn a_watched_runs_ticket_is_resolved_with_its_pull_request() {
     let d = Drain::new();
     d.spec("s", &ready("Spec"));

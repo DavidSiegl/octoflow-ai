@@ -43,6 +43,20 @@ pub const SPEC_FOR_HUMAN: &str = "ready-for-human";
 /// that is TICKET_WONTFIX is held for the human (held).
 pub const TICKET_RESOLVED: &str = "resolved";
 pub const TICKET_WONTFIX: &str = "wontfix";
+/// Every status a ticket can have: those drain writes, to specs or tickets, and the tracker's others. Drain leaves a
+/// ticket alone whose status is one it does not act on, but cannot read one whose status is not among these
+/// (Queued::unread).
+const TICKET_STATUSES: [&str; 9] = [
+    SPEC_READY,
+    SPEC_IN_REVIEW,
+    SPEC_DONE,
+    SPEC_FOR_HUMAN,
+    TICKET_RESOLVED,
+    TICKET_WONTFIX,
+    "needs-triage",
+    "needs-info",
+    "claimed",
+];
 
 /// Run what args.backlog names, in world on the project at cwd, up to args.jobs at once (drain_ready): the specs and
 /// tickets of a directory (drain_specs) or the issues with a label (issues::drain_issues); and say how drain ended, with
@@ -310,12 +324,12 @@ fn waits_for<'q>(item: &'q Queued, queue: &'q [Queued], by_slug: &HashMap<String
     item.blockers.iter().chain(of_spec).map(String::as_str).collect()
 }
 
-/// Why a spec or ticket can never start until the human acts, which holds it out of the drain: what drain could not
+/// Why a spec or ticket can never start until the human acts, which holds it out of the drain: all that drain could not
 /// read for it (Queued::unread), a blocker that is TICKET_WONTFIX, which never finishes, or, for a ticket, that its
 /// spec is held; None for one that can. queue and by_slug are as waits_for's.
 fn held(item: &Queued, queue: &[Queued], by_slug: &HashMap<String, usize>) -> Option<String> {
-    if let Some(unread) = item.unread.first() {
-        return Some(unread.clone());
+    if !item.unread.is_empty() {
+        return Some(item.unread.join("; "));
     }
     let wontfix = waits_for(item, queue, by_slug)
         .into_iter()

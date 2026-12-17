@@ -10,7 +10,7 @@ use crate::human::Human;
 use crate::paths::{file_name, replace_local_file};
 use crate::spec_file::{read_spec_file, SpecFile};
 
-use super::{SPEC_DONE, TICKET_RESOLVED};
+use super::{SPEC_DONE, TICKET_RESOLVED, TICKET_STATUSES};
 
 /// The keys of the header lines that drain reads. It writes all but BLOCKED_BY_KEY. Blocked by: is a comma-separated
 /// list of what must be finished first (Queued::finished), each explanation in parentheses dropped first
@@ -250,8 +250,9 @@ pub struct Queued {
     /// The slugs its Blocked by: line names (BLOCKED_BY_KEY), each of one drain found.
     pub blockers: Vec<String>,
     /// Why drain holds it for the human, for what it could not read: for a ticket, each entry of its Blocked by: line
-    /// that names no single ticket drain found (ticket_blockers); for a spec, each of its tickets that cannot be read
-    /// (read_spec_dir). Empty for none. A spec's bad blockers stop the drain instead (read_queue).
+    /// that names no single ticket drain found (ticket_blockers); for a spec, each of its tickets that cannot be read,
+    /// its file or its status (read_spec_dir). Empty for none. A spec's bad blockers stop the drain instead
+    /// (read_queue).
     pub unread: Vec<String>,
     /// Its status as drain first read it (Queued::status).
     pub was: Option<String>,
@@ -414,9 +415,10 @@ pub fn read_queue(spec_dir: &str) -> Result<Vec<Queued>, OrchestratorError> {
 
 /// The spec spec_dir/name/spec.md, if there is one, then the tickets in spec_dir/name/issues (ticket_files) that can be
 /// read, their blockers not yet read; none when name is no directory. The spec is Kind::Ticketed when there are
-/// tickets, readable or not, and why each one cannot be read is in its unread. Without a spec.md, a ticket that cannot
-/// be read is left out: no ticket of such a directory runs. Errors: as ticket_files, and as read_spec_file for the
-/// spec.
+/// tickets, readable or not, and why each one cannot be read is in its unread, in the tickets' order: its file cannot
+/// (read_spec_file), which leaves the ticket out, or its status cannot (unread_status), which does not, so that another
+/// ticket's Blocked by: still finds it. Without a spec.md, neither is recorded: no ticket of such a directory runs.
+/// Errors: as ticket_files, and as read_spec_file for the spec.
 fn read_spec_dir(spec_dir: &str, name: &str) -> Result<Vec<Queued>, OrchestratorError> {
     // One slash between DIR and the name, none added after an empty DIR or one ending in a slash.
     let sep = if spec_dir.is_empty() || spec_dir.ends_with('/') { "" } else { "/" };
@@ -434,16 +436,33 @@ fn read_spec_dir(spec_dir: &str, name: &str) -> Result<Vec<Queued>, Orchestrator
         read.push(Queued::new(name.to_string(), kind, file, blockers));
     }
     for (stem, path) in tickets {
-        match read_spec_file(&path) {
-            Ok(file) => read.push(Queued::new(format!("{name}/{stem}"), Kind::Ticket(name.to_string()), file, vec![])),
-            Err(e) => {
-                if let Some(spec) = read.first_mut().filter(|q| q.kind == Kind::Ticketed) {
-                    spec.unread.push(e.0);
-                }
+        let unread = match read_spec_file(&path) {
+            Ok(file) => {
+                let ticket = Queued::new(format!("{name}/{stem}"), Kind::Ticket(name.to_string()), file, vec![]);
+                let unread = unread_status(&ticket);
+                read.push(ticket);
+                unread
             }
+            Err(e) => Some(e.0),
+        };
+        if let Some(spec) = read.first_mut().filter(|q| q.kind == Kind::Ticketed) {
+            spec.unread.extend(unread);
         }
     }
     Ok(read)
+}
+
+/// Why drain cannot read the ticket's status, for the human, as its spec's: its header has no Status: line, or one
+/// whose first word is none of TICKET_STATUSES; None when it can.
+fn unread_status(ticket: &Queued) -> Option<String> {
+    let slug = &ticket.slug;
+    match ticket.status() {
+        None => Some(format!("its ticket {slug} has no {STATUS_KEY}: line in its header")),
+        Some(status) if !TICKET_STATUSES.contains(&status.as_str()) => {
+            Some(format!("its ticket {slug} has an unknown status, `{status}`"))
+        }
+        Some(_) => None,
+    }
 }
 
 /// Errors: a spec of queue is blocked by a slug that has no spec.md, naming both; spec_dir is for the message.
