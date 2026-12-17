@@ -101,6 +101,8 @@ pub(crate) struct FakeHerdrState {
     pub server: Option<HerdrServer>,
     /// Other names of the fake's server, each naming it another way, as herdr resolves them (Herdr::reaches).
     pub aliases: Vec<HerdrServer>,
+    /// What own_workspace answers: the workspace of the pane the orchestrator runs in. None unless a test sets it.
+    pub own_workspace: Option<String>,
     /// (workspace, server) of each Workspaces call, in order, the server being the one the call reached: the one it
     /// was given, else server's.
     pub reached: Vec<(String, Option<HerdrServer>)>,
@@ -146,6 +148,7 @@ impl FakeHerdr {
                 prompt_with: None,
                 server: None,
                 aliases: vec![],
+                own_workspace: None,
                 reached: vec![],
             }),
         }
@@ -336,6 +339,10 @@ impl Herdr for FakeHerdr {
 
     fn reaches(&self, server: &HerdrServer) -> Result<bool, HerdrError> {
         Ok(self.state().is_own(Some(server)))
+    }
+
+    fn own_workspace(&self) -> Option<String> {
+        self.state().own_workspace.clone()
     }
 }
 

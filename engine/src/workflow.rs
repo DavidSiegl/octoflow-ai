@@ -216,7 +216,8 @@ enum How {
 ///
 /// With pull_request, the editing steps work on a new branch, and the finished change is committed, pushed and
 /// opened as a pull request against the branch the run started on, which is checked out again afterwards. The
-/// workspace is then closed. A run that fails keeps its workspace and branch, to see what happened.
+/// workspace is then closed. A run that fails keeps its workspace and branch, to see what happened, but for a
+/// workspace no agent was launched in, which it closes (close_unused_place).
 ///
 /// With the quality gate (RunState::quality_gate), each turn of the quality-gated step is followed by a quality
 /// round (phase quality) that has the gate judge a snapshot of the change; a gate that does not pass goes back to that step,
@@ -372,6 +373,7 @@ impl<'a> Workflow<'a> {
                     self.release("interrupted");
                     return Err(Stopped::Interrupted);
                 };
+                self.close_unused_place();
                 self.release(&e.0);
                 return Err(Stopped::Failed(e));
             }
@@ -700,6 +702,15 @@ impl<'a> Workflow<'a> {
             self.label(&contract.role)
         ));
         Ok(())
+    }
+
+    /// Close the place of a run that just failed, if it launched no agent (Agents::close_unused). Before the release,
+    /// once a save has shown the run to be this orchestrator's still: another that resumes it keeps its place, and may
+    /// have agents there. A save that fails leaves the place for `close`, and the release after it logs why.
+    fn close_unused_place(&mut self) {
+        if self.state.agents.is_empty() && self.save().is_ok() {
+            self.agents.close_unused(&self.state, self.human);
+        }
     }
 
     /// Record why the run stopped, and that no process drives it now, as far as saving still works.

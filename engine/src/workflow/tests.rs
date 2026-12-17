@@ -45,6 +45,7 @@ mod round_refs;
 mod secret_scan;
 mod seeded_spec;
 mod turn_timings;
+mod unused_workspace;
 mod verdict_steps;
 mod waits_on_human;
 mod waits_outside;

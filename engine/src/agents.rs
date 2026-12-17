@@ -159,6 +159,12 @@ pub trait Agents: RunPlaces {
     /// backend's words, since it leaves clutter and nothing the run needs.
     fn close(&self, run: &RunState, human: &dyn Human);
 
+    /// Close the place of a run that failed before it launched an agent, when it has one still, as close does: it shows
+    /// nothing of what happened, and a resume opens another. Left open, which human is told in a log line, when this
+    /// orchestrator itself runs in it, as a resume typed in the run's herdr workspace does: closing it would end the
+    /// orchestrator before it said why the run failed.
+    fn close_unused(&self, run: &RunState, human: &dyn Human);
+
     /// The record of the role's next agent, which the caller fills in and saves before Agents::start starts it: in
     /// harness, and placed where it will run (herdr: its name and pane, the role's old pane if it survives, else a new
     /// one laid out by order; ACP: nowhere, its role's journal opened, so that the saved record never lists an agent

@@ -57,6 +57,20 @@ impl<H: Herdr + ?Sized> Agents for H {
         }
     }
 
+    /// The orchestrator's own workspace is told by its id alone: one of the same id in another server is left open too,
+    /// which costs only a stray workspace.
+    fn close_unused(&self, run: &RunState, human: &dyn Human) {
+        if self.own_workspace().is_some_and(|own| own == run.workspace_id) {
+            human.log(&format!("leaving herdr workspace {} open, as this orchestrator runs in it", run.workspace_id));
+            return;
+        }
+        // A resume that failed again finds the workspace its run saved closed already. One that cannot be looked up is
+        // closed all the same, which logs why it cannot be.
+        if !matches!(self.place(run), Ok(None)) {
+            self.close(run, human);
+        }
+    }
+
     /// The layout: the first role of order in the root pane, the second to the right of it, each further one below
     /// the one before. A role whose neighbour's pane is gone is split off any pane of the run that is left.
     fn next_record(
