@@ -5,6 +5,7 @@
 //! Linux only, as the engine's other process tests: GNU env starts the program with SIGINT, SIGTERM and SIGHUP at
 //! their default, whatever the test's own process does with them (Jenkins runs the tests with SIGINT ignored).
 
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -237,6 +238,28 @@ fn a_cwd_that_is_no_directory_is_an_error_naming_it() {
     for (cwd, why) in [("/nonexistent", "no such directory"), ("/dev/null", "not a directory")] {
         let out = program(&dir, &["list", "--cwd", cwd], Some("1")).output().expect("the program runs");
         assert_eq!((out.status.code(), stderr(&out)), (Some(1), format!("error: --cwd {cwd}: {why}\n")));
+    }
+}
+
+#[test]
+fn a_relative_cwd_in_a_directory_that_may_not_be_searched_is_refused_at_once() {
+    let dir = Dir::new("shut-cwd");
+    let shut = dir.path().join("shut");
+    std::fs::create_dir_all(shut.join("proj")).unwrap();
+    // Entered first and shut then, as a user gets there who starts the program as another, with sudo -u.
+    let script = "cd \"$1\" && shift && chmod 000 . && exec \"$@\"";
+    let said = ["nosuch", "proj", "."].map(|cwd| {
+        let mut command = Command::new("sh");
+        command.args(["-c", script, "sh"]).arg(&shut).arg(env!("CARGO_BIN_EXE_octoflow")).args(["list", "--cwd", cwd]);
+        command.env("HERDR_ENV", "1").env("XDG_CONFIG_HOME", dir.path().join("config"));
+        let out = command.output().expect("sh runs");
+        // Before the asserts, so that the next can enter it and dir can be removed whatever they say.
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        (cwd, stderr(&out))
+    });
+    for (cwd, said) in said {
+        assert!(said.starts_with(&format!("error: --cwd {cwd}: cannot be entered: ")), "{said}");
+        assert!(!said.contains("timed out"), "{said}");
     }
 }
 

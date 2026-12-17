@@ -636,15 +636,15 @@ pub trait Host {
         let (word, arg) = shell_path(path);
         // Looked at only once cd has failed, so that whatever cd takes is entered. A path that cannot be looked up
         // fails [ -e ] as one that is not there does. It is missing only when its nearest part that is there may be
-        // searched, and no part on the way is a link, whose target may be what cannot be looked up.
+        // searched, and no part on the way is a link, whose target may be what cannot be looked up. A relative path's
+        // last part is `.`, its own dirname, which fails [ -e ] too when the working directory may not be searched.
+        // On one line, as some login shells, which over SSH read it quoted, take no newline in quotes.
         let script = format!(
-            r#"if cd -- {word}; then pwd; exit; fi
-p={word}
-[ -d "$p" ] && exit 1
-[ -e "$p" ] && exit {NOT_A_DIRECTORY}
-until [ -e "$p" ]; do [ -L "$p" ] && exit 1; p=$(dirname -- "$p") || exit 1; done
-[ -d "$p" ] && [ ! -x "$p" ] && exit 1
-exit {MISSING_FILE_STATUS}"#
+            "if cd -- {word}; then pwd; exit; fi; p={word}; \
+             [ -d \"$p\" ] && exit 1; [ -e \"$p\" ] && exit {NOT_A_DIRECTORY}; \
+             until [ -e \"$p\" ]; do [ -L \"$p\" ] && exit 1; \
+             up=$(dirname -- \"$p\") || exit 1; [ \"$up\" = \"$p\" ] && exit 1; p=$up; done; \
+             [ -d \"$p\" ] && [ ! -x \"$p\" ] && exit 1; exit {MISSING_FILE_STATUS}"
         );
         let argv = ["sh", "-c", &script, "_", arg];
         let refused = |why: String| OrchestratorError(format!("--cwd {}: {why}", path_text(path)));
