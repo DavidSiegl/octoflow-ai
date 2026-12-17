@@ -216,7 +216,8 @@ enum How {
 ///
 /// With pull_request, the editing steps work on a new branch, and the finished change is committed, pushed and
 /// opened as a pull request against the branch the run started on, which is checked out again afterwards. The
-/// workspace is then closed. A run that fails keeps its workspace and branch, to see what happened.
+/// workspace is then closed. A run that fails keeps its workspace and branch, to see what happened, but for a
+/// workspace no agent was launched in, which it closes (close_unused_place).
 ///
 /// With the quality gate (RunState::quality_gate), each turn of the quality-gated step is followed by a quality
 /// round (phase quality) that has the gate judge a snapshot of the change; a gate that does not pass goes back to that step,
@@ -372,7 +373,9 @@ impl<'a> Workflow<'a> {
                     self.release("interrupted");
                     return Err(Stopped::Interrupted);
                 };
-                self.release(&e.0);
+                if self.release(&e.0) {
+                    self.close_unused_place();
+                }
                 return Err(Stopped::Failed(e));
             }
         }
@@ -701,15 +704,30 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
-    /// Record why the run stopped, and that no process drives it now, as far as saving still works.
-    fn release(&mut self, error: &str) {
+    /// Close the place of a failed run that launched no agent, when it has one still: its panes are empty, so it shows
+    /// nothing of what happened, and a resume opens another. For a run released and not taken over since; after the
+    /// release, as end_done_run closes a published run's.
+    fn close_unused_place(&self) {
+        if !self.state.agents.is_empty() {
+            return;
+        }
+        // A resume that failed again finds the place its run saved closed already. One that cannot be looked up is
+        // closed all the same, which logs why it cannot be.
+        if !matches!(self.agents.place(&self.state), Ok(None)) {
+            self.agents.close(&self.state, self.human);
+        }
+    }
+
+    /// Record why the run stopped, and that no process drives it now, as far as saving still works. False when another
+    /// orchestrator has taken the run over, and so its place and files; true also when the save failed otherwise.
+    fn release(&mut self, error: &str) -> bool {
         self.state.error = Some(error.to_string());
         let saved = self.owner.release(&mut self.state);
         if let Err(e) = &saved {
             self.human.log(&format!("could not record the failure in state.json: {e}"));
             if let Stopped::TakenOver(_) = e {
                 // The run is another orchestrator's now, and so is its summary.
-                return;
+                return false;
             }
         }
         self.write_summary();
@@ -717,6 +735,7 @@ impl<'a> Workflow<'a> {
         if saved.is_ok() {
             self.save_after_files();
         }
+        true
     }
 
     /// Save state.json again after writing files of a run no process owns, so that serve lists them

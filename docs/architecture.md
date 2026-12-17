@@ -105,7 +105,8 @@ Then `walk` takes the steps in order, in `work_dir`:
 - `done`: `end_done_run` counts tokens and writes the summary and metrics, `owner` is cleared,
   and with a pull request `Agents::close` ends the run's place, herdr's workspace.
 
-A failure goes through `release`, which records `error`. Each role's turn is `turn`: it takes a handoff file that
+A failure goes through `release`, which records `error`; `close_unused_place` then ends the place of a run that
+launched no agent. Each role's turn is `turn`: it takes a handoff file that
 already exists, and otherwise gets the agent ready through `agent` (`How`: `New`, `Alive`, `Resumed` or `Restarted`; an
 exited agent is resumed into its saved session only if its record's `kind` is the role's harness now, and otherwise
 starts fresh), prompts it with what `prompt_for` picks, and polls for the file in `await_handoff`, where
