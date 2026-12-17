@@ -670,8 +670,8 @@ fn a_done_run_with_only_its_rounds_snapshots_has_them_deleted_and_its_preview_sa
         }
     }
 
-    let (status, out) = c.close(&["a1b2c3", "--dry-run"]);
-    assert_eq!(status, 0);
+    let (code, out) = c.close(&["a1b2c3", "--dry-run"]);
+    assert_eq!(code, 0);
     assert_eq!(
         out,
         format!("would close run {CLOSE_ID}: close workspace w1; delete the refs under refs/orchestrator/a1b2c3/\n")

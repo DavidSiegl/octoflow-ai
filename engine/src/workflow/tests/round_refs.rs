@@ -9,8 +9,11 @@ use super::*;
 const ROUND_1: &str = "refs/orchestrator/a1b2c3/round/1";
 const ROUND_2: &str = "refs/orchestrator/a1b2c3/round/2";
 
+/// Refs, each paired with what it points at: a parent (a commit or ref) or the ref's commit.
+type RefPairs = Vec<(String, String)>;
+
 /// The (ref, parent) of each snapshot the host stored, and the run's local refs with their commits.
-fn stored(f: &Fixture) -> (Vec<(String, String)>, Vec<(String, String)>) {
+fn stored(f: &Fixture) -> (RefPairs, RefPairs) {
     let h = f.host.state();
     (h.stored.clone(), h.refs.iter().map(|(r, sha)| (r.clone(), sha.clone())).collect())
 }

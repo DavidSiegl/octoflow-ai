@@ -3670,8 +3670,8 @@ fn changes_leave_the_work_dir_s_index_head_refs_and_status_as_they_were() {
     crate::host::tests::put(&format!("{wt}/staged.py"), "staged\n");
     repo.host.git(&wt, &["add", "staged.py", "app.py"]).unwrap();
     // git status may rewrite the index as it refreshes it, so it is asked before the index is read.
-    let status = || repo.host.git(&wt, &["status", "--porcelain", "--untracked-files=all"]).unwrap();
-    let before_status = status();
+    let porcelain = || repo.host.git(&wt, &["status", "--porcelain", "--untracked-files=all"]).unwrap();
+    let porcelain_before = porcelain();
     let index = repo.host.git(&wt, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).unwrap();
     let index = index.trim().to_string();
     let held = || {
@@ -3687,8 +3687,8 @@ fn changes_leave_the_work_dir_s_index_head_refs_and_status_as_they_were() {
     }
 
     assert!(held() == before, "the index, HEAD or a ref changed");
-    assert_eq!(status(), before_status);
-    assert!(before_status.contains("A  staged.py") && before_status.contains("?? new.py"), "{before_status}");
+    assert_eq!(porcelain(), porcelain_before);
+    assert!(porcelain_before.contains("A  staged.py") && porcelain_before.contains("?? new.py"), "{porcelain_before}");
 }
 
 #[test]

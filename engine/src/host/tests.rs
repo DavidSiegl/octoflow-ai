@@ -2908,8 +2908,8 @@ fn a_stored_snapshot_leaves_the_index_head_and_status_alone() {
     c.sh(&["git", "-C", &c.a, "add", "staged.py"]);
     c.put("new.py", Some("new\n"));
     // git status may rewrite the index as it refreshes it, so it is asked before the index is read.
-    let status = || c.sh(&["git", "-C", &c.a, "status", "--porcelain", "--untracked-files=all"]);
-    let before_status = status();
+    let porcelain = || c.sh(&["git", "-C", &c.a, "status", "--porcelain", "--untracked-files=all"]);
+    let porcelain_before = porcelain();
     let index = format!("{}/.git/index", c.a);
     let head = || c.sh(&["git", "-C", &c.a, "symbolic-ref", "HEAD"]) + &c.head(&c.a);
     let before = (std::fs::read(&index).unwrap(), head());
@@ -2921,7 +2921,7 @@ fn a_stored_snapshot_leaves_the_index_head_and_status_alone() {
 
     assert!((std::fs::read(&index).unwrap(), head()) == before, "the index or HEAD changed");
     c.put("round.py", Some("two\n"));
-    assert_eq!(status(), before_status);
+    assert_eq!(porcelain(), porcelain_before);
     let rev = |rev: &str| c.sh(&["git", "-C", &c.a, "rev-parse", rev]).trim().to_string();
     assert_eq!((rev(round_1), rev(round_2)), (first.clone(), second.clone()));
     assert_eq!((rev(&format!("{first}^")), rev(&format!("{second}^"))), (base, first.clone()));

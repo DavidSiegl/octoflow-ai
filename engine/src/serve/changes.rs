@@ -346,8 +346,8 @@ fn answer<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<Option
     match proc.status {
         0 => Ok(Some(proc.stdout.trim().to_string())),
         1 => Ok(None),
-        status => {
-            Err(OrchestratorError(format!("git {} in {cwd} exited {status}: {}", args.join(" "), proc.stderr.trim())))
+        code => {
+            Err(OrchestratorError(format!("git {} in {cwd} exited {code}: {}", args.join(" "), proc.stderr.trim())))
         }
     }
 }
