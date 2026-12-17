@@ -2293,6 +2293,7 @@
    "refs": {
     "refs/heads/main": "<sha:1>",
     "refs/heads/orchestrator/add-a-subtract-function-<key:1>": "<sha:3>",
+    "refs/orchestrator/<key:1>/round/1": "<sha:4>",
     "refs/remotes/origin/main": "<sha:1>",
     "refs/remotes/origin/orchestrator/add-a-subtract-function-<key:1>": "<sha:3>"
    },
@@ -2300,7 +2301,7 @@
     {
      "sha": "<sha:1>",
      "parents": [
-      "<sha:4>"
+      "<sha:5>"
      ],
      "author": "Parity <parity@example.com>",
      "message": "Pin the gate\n\n",
@@ -2308,11 +2309,11 @@
       "A\tci/gate.pin"
      ],
      "files": {
-      "ci/gate.pin": "9.9.9 <sha:5>\n"
+      "ci/gate.pin": "9.9.9 <sha:6>\n"
      }
     },
     {
-     "sha": "<sha:4>",
+     "sha": "<sha:5>",
      "parents": [],
      "author": "Parity <parity@example.com>",
      "message": "Start the parity project\n\n",
@@ -2344,6 +2345,22 @@
       "pyproject.toml": "[project]\nname = \"parity-project\"\nversion = \"0.1.0\"\ndependencies = [\"attrs>=25\"]\n",
       "src/calc.py": "def add(a, b):\n    \"\"\"The sum of a and b.\"\"\"\n    return a + b\n\n\ndef subtract(a, b):\n    \"\"\"a minus b.\"\"\"\n    return a - b\n"
      }
+    },
+    {
+     "sha": "<sha:4>",
+     "parents": [
+      "<sha:1>"
+     ],
+     "author": "Parity <parity@example.com>",
+     "message": "round 1 of run <run:1>\n\n",
+     "changes": [
+      "M\tpyproject.toml",
+      "M\tsrc/calc.py"
+     ],
+     "files": {
+      "pyproject.toml": "[project]\nname = \"parity-project\"\nversion = \"0.1.0\"\ndependencies = [\"attrs>=25\"]\n",
+      "src/calc.py": "def add(a, b):\n    \"\"\"The sum of a and b.\"\"\"\n    return a + b\n\n\ndef subtract(a, b):\n    \"\"\"a minus b.\"\"\"\n    return a - b\n"
+     }
     }
    ],
    "worktrees": [
@@ -2365,7 +2382,7 @@
     {
      "sha": "<sha:1>",
      "parents": [
-      "<sha:4>"
+      "<sha:5>"
      ],
      "author": "Parity <parity@example.com>",
      "message": "Pin the gate\n\n",
@@ -2373,11 +2390,11 @@
       "A\tci/gate.pin"
      ],
      "files": {
-      "ci/gate.pin": "9.9.9 <sha:5>\n"
+      "ci/gate.pin": "9.9.9 <sha:6>\n"
      }
     },
     {
-     "sha": "<sha:4>",
+     "sha": "<sha:5>",
      "parents": [],
      "author": "Parity <parity@example.com>",
      "message": "Start the parity project\n\n",

@@ -4626,6 +4626,8 @@
    "refs": {
     "refs/heads/main": "<sha:1>",
     "refs/heads/orchestrator/compare-two-sorts-<key:1>": "<sha:2>",
+    "refs/orchestrator/<key:1>/round/1": "<sha:3>",
+    "refs/orchestrator/<key:1>/round/2": "<sha:4>",
     "refs/remotes/origin/main": "<sha:1>",
     "refs/remotes/origin/orchestrator/compare-two-sorts-<key:1>": "<sha:2>"
    },
@@ -4662,6 +4664,36 @@
      "files": {
       "bench.py": "import random\n\nSEEDS = range(30)\n",
       "paper.md": "# Insertion sort against merge sort\n\nInsertion sort is faster below 32 elements.\n"
+     }
+    },
+    {
+     "sha": "<sha:3>",
+     "parents": [
+      "<sha:1>"
+     ],
+     "author": "Parity <parity@example.com>",
+     "message": "round 1 of run <run:1>\n\n",
+     "changes": [
+      "A\tbench.py",
+      "A\tpaper.md"
+     ],
+     "files": {
+      "bench.py": "import random\n\nrandom.seed(1)\n",
+      "paper.md": "# Insertion sort against merge sort\n\nInsertion sort is faster below 32 elements.\n"
+     }
+    },
+    {
+     "sha": "<sha:4>",
+     "parents": [
+      "<sha:3>"
+     ],
+     "author": "Parity <parity@example.com>",
+     "message": "round 2 of run <run:1>\n\n",
+     "changes": [
+      "M\tbench.py"
+     ],
+     "files": {
+      "bench.py": "import random\n\nSEEDS = range(30)\n"
      }
     }
    ],
