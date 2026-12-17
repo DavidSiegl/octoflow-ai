@@ -244,13 +244,13 @@ impl FakeTools {
                 None => ran(crate::host::MISSING_FILE_STATUS, "", ""),
             };
         }
-        if argv[0] == "sh" && argv[2].ends_with("&& pwd") {
+        if argv[0] == "sh" && argv[2].starts_with("if cd -- ") {
             // Host::resolve_dir, home being /home/u.
             let home = if argv[2].contains("$HOME") { "/home/u" } else { "" };
             let path = format!("{home}{}", argv.last().unwrap());
             return match t.dirs.contains(&path) {
                 true => ran(0, &format!("{path}\n"), ""),
-                false => ran(2, "", "cd: no such dir"),
+                false => ran(crate::host::MISSING_FILE_STATUS, "", "cd: no such dir"),
             };
         }
         if !t.paths.contains_key(&argv[0]) && argv[0] != "gitleaks" {
@@ -1164,10 +1164,13 @@ fn cwd_resolved_as_a_run_resolves_it() {
         (checks["git checkout"].detail.as_str(), checks["origin"].detail.as_str()),
         ("/home/u/proj", "git@github.com:me/p.git")
     );
-    let resolve = ["sh", "-c", "cd -- \"$HOME$1\" && pwd", "_", "/proj"].map(String::from).to_vec();
-    assert!(tools.tools().calls.contains(&(Some("me@box".into()), resolve)));
+    let in_home = |(target, argv): &(Option<String>, Vec<String>)| {
+        let resolves = argv[0] == "sh" && argv[2].starts_with("if cd -- \"$HOME$1\"") && argv[4] == "/proj";
+        target.as_deref() == Some("me@box") && resolves
+    };
+    assert!(tools.tools().calls.iter().any(in_home));
     let checkout = setup(&tools, None, Some("/gone"))["git checkout"].clone();
-    assert_eq!((checkout.ok, checkout.detail.split(':').next()), (false, Some("/gone is not a directory")));
+    assert_eq!((checkout.ok, checkout.detail.as_str()), (false, "--cwd /gone: no such directory"));
 }
 
 #[test]

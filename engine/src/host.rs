@@ -9,7 +9,7 @@
 use indexmap::IndexMap;
 
 use crate::constants::{CONSOLE_TAIL_LINES, NETWORK_TIMEOUT, PROJECT_DIR, PROOF_COPIES_DIR, REMOTE, RUNS_DIR};
-use crate::error::OrchestratorError;
+use crate::error::{path_text, OrchestratorError};
 use crate::harness::{harness, SessionLog};
 use crate::json::ValueExt;
 use crate::paths::file_name;
@@ -39,14 +39,15 @@ pub(crate) mod fake;
 /// How long a command may take when its caller names no other time, in seconds.
 pub const DEFAULT_TIMEOUT: u64 = 60;
 /// The status the scripts of read, read_inside and session_log exit with when the file they read is not there, and
-/// saved_runs::run_dir_resolved's when the run directory is not.
+/// those of resolve_dir and saved_runs::run_dir_resolved when the directory is not.
 pub const MISSING_FILE_STATUS: i32 = 3;
 /// gh's exit status when it is not logged in, and sh's when gh is not installed: no gh call can succeed then.
 pub const GH_UNUSABLE_STATUS: [i32; 2] = [4, 127];
 /// git's exit status for an option it does not know, as merge-tree --write-tree before git 2.38.
 const GIT_USAGE_STATUS: i32 = 129;
 /// Runs a command in a directory: gh, which finds the repository from its working directory and has no -C, and
-/// gitleaks, which reads an `[extend] path` from its working directory.
+/// gitleaks, which reads an `[extend] path` from its working directory. Run as `sh -c IN_DIR _ DIR COMMAND...`, the
+/// words command_text looks for to leave it out of an error.
 pub const IN_DIR: &str = "cd -- \"$1\" && shift && exec \"$@\"";
 /// Runs `git -C "$1"` with the rest of its arguments, a command that reads origin (a fetch, an `ls-remote`), under
 /// limits git and ssh enforce themselves, so that a try that stalls ends, well before NETWORK_TIMEOUT, in an error
@@ -116,7 +117,7 @@ fn print_unless_gone(path: &str, lines: Option<u32>) -> String {
 /// What one command printed, and how it ended, as [`Host::exec`] gives it: its output as the bytes it wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exec {
-    /// The command as it ran, as one line of sh (shlex_join): over SSH, the ssh command that carried it.
+    /// The command as an error about it names it (command_text), over SSH followed by ` on ` and the target.
     pub command: String,
     /// Its exit status, or minus the number of the signal that ended it.
     pub status: i32,
@@ -625,12 +626,26 @@ pub trait Host {
         seconds(&self.check(&["sh", "-c", script, "_", path], None, DEFAULT_TIMEOUT)?, &format!("stat of {path}"))
     }
 
-    /// The absolute form of a directory's path, a leading ~ expanded to the home directory on this host. Errors:
-    /// there is no such directory.
+    /// The absolute form of path, the project directory as --cwd gives it, a leading ~ expanded to the home directory
+    /// on this host. Errors, naming --cwd and path: nothing is there, it is not a directory, or it cannot be entered
+    /// otherwise, with what the shell, or ssh, says of it.
     fn resolve_dir(&self, path: &str) -> Result<String, OrchestratorError> {
+        const NOT_A_DIRECTORY: i32 = 4;
         let (word, arg) = shell_path(path);
-        let script = format!("cd -- {word} && pwd");
-        Ok(self.check(&["sh", "-c", &script, "_", arg], None, DEFAULT_TIMEOUT)?.trim().to_string())
+        // Looked at only once cd has failed, so that whatever cd takes is entered.
+        let script = format!(
+            "if cd -- {word}; then pwd; elif [ -d {word} ]; then exit 1; elif [ -e {word} ]; then \
+             exit {NOT_A_DIRECTORY}; else exit {MISSING_FILE_STATUS}; fi"
+        );
+        let proc = self.run(&["sh", "-c", &script, "_", arg], None, DEFAULT_TIMEOUT)?;
+        let on = self.ssh_target().map(|t| format!(" on {t}")).unwrap_or_default();
+        let why = match proc.status {
+            0 => return Ok(proc.stdout.trim().to_string()),
+            MISSING_FILE_STATUS => format!("no such directory{on}"),
+            NOT_A_DIRECTORY => format!("not a directory{on}"),
+            _ => format!("cannot be entered{on}: {}", proc.stderr.trim()),
+        };
+        Err(OrchestratorError(format!("--cwd {}: {why}", path_text(path))))
     }
 
     /// HEAD's commit, or None when cwd is not a git repository with a commit.
@@ -1283,9 +1298,7 @@ pub trait Host {
 
     /// A gh command in cwd whose failure the caller interprets.
     fn gh_run(&self, cwd: &str, args: &[&str]) -> Result<Completed, OrchestratorError> {
-        let mut argv = vec!["sh", "-c", IN_DIR, "_", cwd, "gh"];
-        argv.extend(args);
-        self.run(&argv, None, NETWORK_TIMEOUT)
+        self.run(&gh_argv(cwd, args), None, NETWORK_TIMEOUT)
     }
 
     /// The pull request at url's state, head commit and closing time, as gh reports them. Errors: GhError::Unusable
@@ -1389,7 +1402,7 @@ pub trait Host {
             }
             let log = check.url.as_deref().and_then(actions_job).map(|(repo, run, job)| {
                 let args = ["run", "view", run, "--job", job, "--log-failed", "--repo", &repo];
-                match self.gh_run(cwd, &args).and_then(|proc| checked(self, &[&["gh"][..], &args].concat(), proc)) {
+                match self.gh_run(cwd, &args).and_then(|proc| checked(self, &gh_argv(cwd, &args), proc)) {
                     Ok(out) => log_tail(&out),
                     Err(e) => format!("(gh could not give the log: {e})"),
                 }
@@ -1526,13 +1539,12 @@ pub trait Host {
 
     /// Make body the description of the pull request at url, with gh.
     fn edit_pr_body(&self, cwd: &str, url: &str, body: &str) -> Result<(), OrchestratorError> {
-        let argv = ["sh", "-c", IN_DIR, "_", cwd, "gh", "pr", "edit", url, "--body-file", "-"];
-        self.check(&argv, Some(body), NETWORK_TIMEOUT).map(drop)
+        self.check(&gh_argv(cwd, &["pr", "edit", url, "--body-file", "-"]), Some(body), NETWORK_TIMEOUT).map(drop)
     }
 
     /// Take the pull request at url out of draft, with gh.
     fn mark_pr_ready(&self, cwd: &str, url: &str) -> Result<(), OrchestratorError> {
-        self.check(&["sh", "-c", IN_DIR, "_", cwd, "gh", "pr", "ready", url], None, NETWORK_TIMEOUT).map(drop)
+        self.check(&gh_argv(cwd, &["pr", "ready", url]), None, NETWORK_TIMEOUT).map(drop)
     }
 
     /// Open a pull request of head into base with gh, a draft when draft says so, and return its URL. Errors: gh
@@ -1546,13 +1558,11 @@ pub trait Host {
         body: &str,
         draft: bool,
     ) -> Result<String, OrchestratorError> {
-        let mut argv =
-            vec!["sh", "-c", IN_DIR, "_", cwd, "gh", "pr", "create", "--base", base, "--head", head, "--title", title];
-        argv.extend(["--body-file", "-"]);
+        let mut args = vec!["pr", "create", "--base", base, "--head", head, "--title", title, "--body-file", "-"];
         if draft {
-            argv.push("--draft");
+            args.push("--draft");
         }
-        let out = self.check(&argv, Some(body), NETWORK_TIMEOUT)?;
+        let out = self.check(&gh_argv(cwd, &args), Some(body), NETWORK_TIMEOUT)?;
         match out.split_whitespace().last() {
             Some(url) => Ok(url.to_string()),
             None => Err(OrchestratorError(format!("gh pr create printed no URL for {head}"))),
@@ -1677,14 +1687,23 @@ pub trait Host {
     }
 }
 
-/// proc's output, proc being argv run on host; Errors, naming argv, the SSH target if any, and proc's standard error,
-/// when it exited with a status other than 0.
+/// argv as an error names it: one line of sh (shlex_join), but for a command run through IN_DIR that command and, in
+/// parentheses, its directory, as `gh pr ready 7 (in /proj)`. For reading only: sh does not take the second form.
+pub(crate) fn command_text(argv: &[&str]) -> String {
+    match argv {
+        ["sh", "-c", IN_DIR, "_", dir, command @ ..] => format!("{} (in {})", shlex_join(command), path_text(dir)),
+        _ => shlex_join(argv),
+    }
+}
+
+/// proc's output, proc being argv run on host; Errors, naming argv (command_text), the SSH target if any, and proc's
+/// standard error, when it exited with a status other than 0.
 pub fn checked<H: Host + ?Sized, T>(host: &H, argv: &[&str], proc: Completed<T>) -> Result<T, OrchestratorError> {
     if proc.status == 0 {
         return Ok(proc.stdout);
     }
     let on = host.ssh_target().map(|t| format!(" on {t}")).unwrap_or_default();
-    Err(OrchestratorError(format!("{} failed{on}: {}", shlex_join(argv), proc.stderr.trim())))
+    Err(OrchestratorError(format!("{} failed{on}: {}", command_text(argv), proc.stderr.trim())))
 }
 
 /// text with each "\r\n" and each lone "\r" made "\n": how the engine reads what a program printed (Host::run,
@@ -1722,6 +1741,13 @@ pub fn shlex_quote(word: &str) -> String {
 /// `git -C cwd args`.
 fn git_argv<'a>(cwd: &'a str, args: &[&'a str]) -> Vec<&'a str> {
     let mut argv = vec!["git", "-C", cwd];
+    argv.extend(args);
+    argv
+}
+
+/// `gh args`, run in cwd through IN_DIR.
+fn gh_argv<'a>(cwd: &'a str, args: &[&'a str]) -> Vec<&'a str> {
+    let mut argv = vec!["sh", "-c", IN_DIR, "_", cwd, "gh"];
     argv.extend(args);
     argv
 }
@@ -2087,17 +2113,16 @@ fn gh_json<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str], what: &str) -> 
 /// GhError::Failed when it fails otherwise.
 fn gh_out<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<String, GhError> {
     let proc = host.gh_run(cwd, args).map_err(GhError::Failed)?;
+    let argv = gh_argv(cwd, args);
     if GH_UNUSABLE_STATUS.contains(&proc.status) {
         let said = if proc.stderr.is_empty() { &proc.stdout } else { &proc.stderr };
         return Err(GhError::Unusable(OrchestratorError(format!(
-            "gh {} failed with status {}: {}",
-            shlex_join(args),
+            "{} failed with status {}: {}",
+            command_text(&argv),
             proc.status,
             said.trim()
         ))));
     }
-    let mut argv = vec!["gh"];
-    argv.extend(args);
     checked(host, &argv, proc).map_err(GhError::Failed)
 }
 

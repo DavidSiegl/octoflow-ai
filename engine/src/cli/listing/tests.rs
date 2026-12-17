@@ -760,7 +760,7 @@ fn unusable_gh_still_lists() {
     assert_eq!(
         pr.get("error").unwrap().text(),
         format!(
-            "gh pr view {PR_URL} --json state,headRefOid,closedAt failed with status 127: sh: 1: exec: gh: not found"
+            "gh pr view {PR_URL} --json state,headRefOid,closedAt (in /proj) failed with status 127: sh: 1: exec: gh: not found"
         )
     );
 }

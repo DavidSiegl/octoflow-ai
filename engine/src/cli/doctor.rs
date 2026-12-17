@@ -731,7 +731,7 @@ fn gh_logged_in(host: &dyn Host) -> Probed {
 /// The top level of the git checkout cwd is in on host, a leading ~ in cwd being host's home as Host::resolve_dir
 /// reads it. Unmet: cwd is no directory there, or in no checkout.
 fn top_level(host: &dyn Host, cwd: &str) -> Probed {
-    let path = host.resolve_dir(cwd).map_err(|e| Unmet::new(format!("{cwd} is not a directory: {e}")))?;
+    let path = host.resolve_dir(cwd)?;
     let proc = host.git_run(&path, &["rev-parse", "--show-toplevel"], DEFAULT_TIMEOUT)?;
     if proc.status != 0 {
         let first = proc.stderr.trim().lines().next().map(|l| format!(": {l}")).unwrap_or_default();

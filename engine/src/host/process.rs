@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use nix::sys::signal::{killpg, SigSet, Signal};
 use nix::unistd::{getuid, Pid};
 
-use super::{shlex_join, Exec, ExecError, Host};
+use super::{command_text, shlex_join, Exec, ExecError, Host};
 use crate::error::{os_error, OrchestratorError};
 use crate::interrupt::Interrupt;
 
@@ -120,9 +120,14 @@ impl ProcessHost {
         self.env.iter().rev().find(|(k, _)| k == name).and_then(|(_, v)| v.to_str()).map(String::from)
     }
 
-    /// Host::exec of argv on this machine, ssh included.
-    fn exec_here(&self, argv: Vec<String>, stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError> {
-        let command = shlex_join(&argv);
+    /// Host::exec of argv on this machine, ssh included. command names it in Exec::command and in the errors.
+    fn exec_here(
+        &self,
+        argv: Vec<String>,
+        command: String,
+        stdin: Option<&[u8]>,
+        timeout: u64,
+    ) -> Result<Exec, ExecError> {
         let failed = |why: String| ExecError::Failed(OrchestratorError(format!("{command}: {why}")));
         match (self.run)(&argv, stdin, Some(Duration::from_secs(timeout)), &self.env) {
             Ok((status, stdout, stderr)) => Ok(Exec { command, status, stdout, stderr }),
@@ -195,14 +200,18 @@ impl Host for ProcessHost {
 
     fn exec(&self, argv: &[&str], stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError> {
         let Some(target) = &self.ssh_target else {
-            return self.exec_here(argv.iter().map(|a| a.to_string()).collect(), stdin, timeout);
+            return self.exec_here(argv.iter().map(|a| a.to_string()).collect(), command_text(argv), stdin, timeout);
         };
-        let exec = self.exec_here(ssh_argv(target, self.ssh_sharing_options(), argv), stdin, timeout)?;
+        let over_ssh = || {
+            let command = format!("{} on {target}", command_text(argv));
+            self.exec_here(ssh_argv(target, self.ssh_sharing_options(), argv), command, stdin, timeout)
+        };
+        let exec = over_ssh()?;
         let refused = exec.status == 255 && String::from_utf8_lossy(&exec.stderr).contains(SSH_SESSION_REFUSED);
         // Once per target: a command refused on a connection of its own has nowhere better to go. ssh refuses before
         // the command starts, so the rerun runs it once, unless the command itself relayed such a refusal.
         if refused && self.ssh.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).refused.insert(target.clone()) {
-            return self.exec_here(ssh_argv(target, self.ssh_sharing_options(), argv), stdin, timeout);
+            return over_ssh();
         }
         Ok(exec)
     }

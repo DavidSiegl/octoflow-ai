@@ -232,6 +232,15 @@ fn a_resume_of_no_run_names_where_it_looked() {
 }
 
 #[test]
+fn a_cwd_that_is_no_directory_is_an_error_naming_it() {
+    let dir = Dir::new("no-cwd");
+    for (cwd, why) in [("/nonexistent", "no such directory"), ("/dev/null", "not a directory")] {
+        let out = program(&dir, &["list", "--cwd", cwd], Some("1")).output().expect("the program runs");
+        assert_eq!((out.status.code(), stderr(&out)), (Some(1), format!("error: --cwd {cwd}: {why}\n")));
+    }
+}
+
+#[test]
 fn a_run_is_named_by_the_time_in_the_machine_s_zone() {
     // herdr fails the run's first command, once its state is saved under its id.
     let dir = Dir::new("run-id");

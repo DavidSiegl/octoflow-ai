@@ -553,8 +553,20 @@ fn real_filesystem_roundtrip() {
     host.rename(&path, &d.join("nested/file.rejected.md")).unwrap();
     assert_eq!(host.read(&path).unwrap(), None);
     assert_eq!(host.read(&d.join("nested/file.rejected.md")).unwrap().as_deref(), Some("hello"));
-    let e = host.resolve_dir(&d.join("nosuch")).unwrap_err();
-    assert!(e.0.contains("failed: ") && e.0.contains("nosuch"), "{e}");
+}
+
+#[test]
+fn a_cwd_that_is_no_directory_is_refused_naming_it_and_not_the_script() {
+    let home = TempDir::new();
+    let file = home.join("a file");
+    put(&file, "x");
+    let gone = home.join("nosuch");
+    let host = ProcessHost::local(&Interrupt::new());
+    let said = |path: &str| host.resolve_dir(path).unwrap_err().0;
+    assert_eq!(said(&gone), format!("--cwd {gone}: no such directory"));
+    assert_eq!(said(&file), format!("--cwd {file:?}: not a directory"));
+    let ssh = FakeSsh::new(&[("HOME", &home.path())]);
+    assert_eq!(ssh.host.resolve_dir("~/nosuch").unwrap_err().0, "--cwd ~/nosuch: no such directory on remote-host");
 }
 
 #[test]
@@ -698,6 +710,15 @@ fn a_command_that_runs_out_of_time_is_killed_with_its_process_group() {
         !alive
     });
     assert!(gone, "sleep {pid} outlived its command");
+}
+
+#[test]
+fn a_command_run_in_a_directory_that_runs_out_of_time_is_named_without_the_script_that_enters_it() {
+    let argv = ["sh", "-c", IN_DIR, "_", "/", "sleep", "30"];
+    let e = ProcessHost::local(&Interrupt::new()).run(&argv, None, 1).unwrap_err();
+    assert_eq!(e.0, "sleep 30 (in /): timed out after 1 seconds");
+    let e = FakeSsh::new(&[]).host.run(&argv, None, 1).unwrap_err();
+    assert_eq!(e.0, "sleep 30 (in /) on remote-host: timed out after 1 seconds");
 }
 
 #[test]
@@ -1460,13 +1481,13 @@ fn unusable_gh() {
     assert_eq!(
         e,
         GhError::Unusable(OrchestratorError(format!(
-            "gh pr view {URL} --json state,headRefOid,closedAt failed with status 4: gh auth login"
+            "gh pr view {URL} --json state,headRefOid,closedAt (in /) failed with status 4: gh auth login"
         )))
     );
     let (host, _bin) = gh_host("", "HTTP 502", 1);
     let e = host.pull_request("/", URL).unwrap_err();
     assert!(matches!(&e, GhError::Failed(e) if e.0.ends_with("failed: HTTP 502")), "{e:?}");
-    let said = format!("gh pr view {URL} --json state,headRefOid,closedAt failed: HTTP 502");
+    let said = format!("gh pr view {URL} --json state,headRefOid,closedAt (in /) failed: HTTP 502");
     assert_eq!(OrchestratorError::from(e).0, said);
     // gh is not installed: sh's status 127.
     let bin = TempDir::new();
@@ -2214,10 +2235,17 @@ fn edit_body_and_ready_run_gh_in_the_project() {
 }
 
 #[test]
-fn a_failed_edit_raises() {
+fn a_failed_change_of_a_pull_request_names_gh_s_command_and_its_directory() {
     let (host, bin) = gh_host("", "HTTP 422", 1);
-    let e = host.mark_pr_ready(&bin.path(), URL).unwrap_err();
-    assert!(e.0.contains("gh pr ready ") && e.0.ends_with(" failed: HTTP 422"), "{e}");
+    let cwd = bin.path();
+    let said = |e: OrchestratorError| e.0;
+    let ready = host.mark_pr_ready(&cwd, URL).map_err(said);
+    assert_eq!(ready, Err(format!("gh pr ready {URL} (in {cwd}) failed: HTTP 422")));
+    let edit = host.edit_pr_body(&cwd, URL, "body").map_err(said);
+    assert_eq!(edit, Err(format!("gh pr edit {URL} --body-file - (in {cwd}) failed: HTTP 422")));
+    let create = host.create_pr(&cwd, "main", "x", "A title", "body", false).map_err(said);
+    let argv = "gh pr create --base main --head x --title 'A title' --body-file -";
+    assert_eq!(create, Err(format!("{argv} (in {cwd}) failed: HTTP 422")));
 }
 
 // -- git: a bare origin, our checkout A and someone else's B ---------------------------------------------------------
