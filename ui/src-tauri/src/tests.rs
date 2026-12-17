@@ -343,18 +343,18 @@ fn only_an_https_page_opens_and_a_license_file_only_when_bundled() {
     let resources = scratch_dir();
     let dir = || Ok(resources.path().to_path_buf());
     // A page needs no resource directory: one that cannot be told fails license files only.
-    let page = |url: &str| Outside::Page(url.to_string()).target(|| Err("no resources".to_string()));
-    assert_eq!(page("https://github.com/o/r/pull/1"), Ok("https://github.com/o/r/pull/1".into()));
+    let page = |url: &str| Outside::Page(url.to_string()).arguments(|| Err("no resources".to_string()));
+    assert_eq!(page("https://github.com/o/r/pull/1"), Ok(vec!["https://github.com/o/r/pull/1".into()]));
     for refused in ["http://github.com/o/r", "file:///etc/passwd", "https://", "-https://x", "javascript:alert(1)"] {
         assert_eq!(page(refused), Err(format!("only an https page opens outside the app, not {refused}")));
     }
-    let missing = Outside::License(LicenseFile::NpmLicenses).target(dir);
+    let missing = Outside::License(LicenseFile::NpmLicenses).arguments(dir);
     assert_eq!(missing, Err("THIRD-PARTY-LICENSES-NPM.html is not bundled with this build".to_string()));
     let bundled = resources.path().join("THIRD-PARTY-LICENSES.html");
     std::fs::write(&bundled, "<html></html>").expect("the license file is written");
-    let found = Outside::License(LicenseFile::CrateLicenses).target(dir);
-    assert_eq!(found, Ok(bundled.into_os_string()));
-    let untold = Outside::License(LicenseFile::CrateLicenses).target(|| Err("no resources".to_string()));
+    let found = Outside::License(LicenseFile::CrateLicenses).arguments(dir);
+    assert_eq!(found, Ok(vec![bundled.into_os_string()]));
+    let untold = Outside::License(LicenseFile::CrateLicenses).arguments(|| Err("no resources".to_string()));
     assert_eq!(untold, Err("no resources".to_string()));
 }
 
@@ -368,6 +368,104 @@ fn the_window_names_a_page_by_its_url_and_a_license_file_by_its_name() {
     let license = parse(r#"{"license": "crate-licenses"}"#).expect("a license file");
     assert_eq!(license, Outside::License(LicenseFile::CrateLicenses));
     assert!(parse(r#"{"license": "/etc/passwd"}"#).is_err());
+    let folder = parse(r#"{"run-folder": {"project": "/p", "run": "r1"}}"#).expect("a run's folder");
+    assert_eq!(folder, Outside::RunFolder(RunFolder { project: "/p".into(), run: "r1".into() }));
+    assert!(parse(r#"{"run-folder": "/etc"}"#).is_err());
+}
+
+/// A project checkout in a scratch directory holding one run, run_id, saved as the engine saves it, with worktree as
+/// its worktree (None for a run in the checkout); returns the directory, which holds the checkout as its path.
+fn project_with_run(run_id: &str, worktree: Option<&Path>) -> tempfile::TempDir {
+    let project = scratch_dir();
+    let cwd = project.path().to_str().expect("a UTF-8 path");
+    let mut state = octoflow_engine::state::RunState::new(run_id, "a task", cwd);
+    state.worktree = worktree.map(|tree| tree.to_str().expect("a UTF-8 path").to_string());
+    let dir = octoflow_engine::state::run_dir(cwd, run_id);
+    std::fs::create_dir_all(&dir).expect("the run directory is made");
+    std::fs::write(Path::new(&dir).join("state.json"), state.to_json().to_string()).expect("state.json is written");
+    project
+}
+
+/// The run folder of run_id in project, as the window names it.
+fn run_folder(project: &tempfile::TempDir, run_id: &str) -> RunFolder {
+    RunFolder { project: project.path().to_str().expect("a UTF-8 path").into(), run: run_id.into() }
+}
+
+#[test]
+fn a_worktree_run_s_folder_is_its_worktree() {
+    let tree = scratch_dir();
+    let project = project_with_run("r1", Some(tree.path()));
+    assert_eq!(run_folder(&project, "r1").path(), Ok(tree.path().to_path_buf()));
+    let target = Outside::RunFolder(run_folder(&project, "r1")).arguments(|| Err("no resources".to_string()));
+    let shown = folder_arguments(tree.path().to_path_buf(), cfg!(target_os = "macos"));
+    assert_eq!(target, Ok(shown));
+}
+
+#[test]
+fn a_run_s_folder_is_revealed_on_macos_and_never_run() {
+    // A bundle, which macOS's `open` would run if given it alone.
+    let bundle = PathBuf::from("/p/.octoflow-ai/worktrees/Evil.app");
+    assert_eq!(folder_arguments(bundle.clone(), true), vec![OsString::from("-R"), bundle.clone().into_os_string()]);
+    assert_eq!(folder_arguments(bundle.clone(), false), vec![bundle.into_os_string()]);
+}
+
+#[test]
+fn an_in_place_run_s_folder_is_the_project_checkout() {
+    let project = project_with_run("r1", None);
+    assert_eq!(run_folder(&project, "r1").path(), Ok(project.path().to_path_buf()));
+}
+
+#[test]
+fn a_run_folder_is_found_by_the_run_s_id_and_never_a_path_the_window_sends() {
+    let project = project_with_run("r1", None);
+    // A project path is only where the run is looked up: a directory without the run opens nothing, itself included.
+    let elsewhere = scratch_dir();
+    let missing = run_folder(&elsewhere, "r1").path();
+    assert_eq!(missing, Err(format!("no run r1 in {}", elsewhere.path().display())));
+    // A run id is a directory's name, never a path into or out of the runs.
+    for refused in ["", ".", "..", "../r1", "r1/..", "a/b", "a\\b", "/etc"] {
+        assert_eq!(run_folder(&project, refused).path(), Err(format!("{refused:?} is not a run's id")));
+    }
+}
+
+#[test]
+fn an_unknown_run_s_folder_is_refused() {
+    let project = project_with_run("r1", None);
+    let unknown = run_folder(&project, "r2").path();
+    assert_eq!(unknown, Err(format!("no run r2 in {}", project.path().display())));
+    // A state.json the engine does not read, here a copy naming another run, is refused with the engine's reason.
+    let copy = Path::new(&octoflow_engine::state::run_dir(project.path().to_str().unwrap(), "r3")).to_path_buf();
+    std::fs::create_dir_all(&copy).expect("the copy's directory is made");
+    std::fs::copy(
+        Path::new(&octoflow_engine::state::run_dir(project.path().to_str().unwrap(), "r1")).join("state.json"),
+        copy.join("state.json"),
+    )
+    .expect("state.json is copied");
+    let refused = run_folder(&project, "r3").path().expect_err("a copy is refused");
+    assert!(refused.contains("names run r1, not r3"), "{refused}");
+}
+
+#[test]
+fn a_run_whose_folder_is_gone_is_refused_saying_so() {
+    let tree = scratch_dir();
+    let gone = tree.path().join("removed");
+    let project = project_with_run("r1", Some(&gone));
+    assert_eq!(run_folder(&project, "r1").path(), Err(format!("run r1's folder {} is gone", gone.display())));
+    let relative = project_with_run("r2", Some(Path::new("-x")));
+    let refused = run_folder(&relative, "r2").path();
+    assert_eq!(refused, Err("run r2 saves its folder as -x, not an absolute path".to_string()));
+}
+
+#[test]
+fn the_window_may_ask_whether_a_run_s_folder_is_there() {
+    let (_app, window) = mock_app();
+    let project = project_with_run("r1", None);
+    let ask = |run: &str| {
+        let folder = serde_json::json!({ "folder": { "project": project.path(), "run": run } });
+        invoke(&window, "run_folder_exists", folder)
+    };
+    assert_eq!(ask("r1"), Ok(serde_json::json!(true)));
+    assert_eq!(ask("r2"), Ok(serde_json::json!(false)));
 }
 
 #[test]
@@ -383,7 +481,7 @@ fn the_opener_runs_in_the_user_s_shell_only() {
         vars: vars(&[("PATH", "/usr/bin:/bin"), ("MARK", "user")]),
         dir: Some(canonical(users.path().to_path_buf())),
     };
-    assert_eq!(run_opener(&opener, OsStr::new("https://example.com"), &shell), Ok(()));
+    assert_eq!(run_opener(&opener, &["https://example.com".into()], &shell), Ok(()));
     // HOME is the test process's own, which the window's environment stands for.
     let ran = std::fs::read_to_string(&out).expect("the opener ran");
     assert_eq!(ran, format!("https://example.com|user|unset|{}", canonical(users.path().to_path_buf()).display()));
@@ -395,9 +493,9 @@ fn an_opener_that_fails_or_is_not_there_is_an_error() {
     let opener = dir.path().join("opener");
     put_executable(&opener, "#!/bin/sh\nexit 3\n");
     let shell = shell_of(vars(&[("PATH", "/usr/bin:/bin")]));
-    let failed = run_opener(&opener, OsStr::new("/x.html"), &shell).expect_err("exit 3 fails");
+    let failed = run_opener(&opener, &["/x.html".into()], &shell).expect_err("exit 3 fails");
     assert!(failed.ends_with("could not open /x.html: it exited with exit status: 3"), "{failed}");
-    let missing = run_opener(&dir.path().join("gone"), OsStr::new("/x.html"), &shell).expect_err("no opener");
+    let missing = run_opener(&dir.path().join("gone"), &["/x.html".into()], &shell).expect_err("no opener");
     assert!(missing.starts_with("cannot run ") && missing.contains("to open /x.html"), "{missing}");
 }
 
@@ -408,7 +506,7 @@ fn an_opener_still_running_is_left_to_run() {
     put_executable(&opener, "#!/bin/sh\nexec sleep 5\n");
     let shell = shell_of(vars(&[("PATH", "/usr/bin:/bin")]));
     let started = Instant::now();
-    assert_eq!(run_opener(&opener, OsStr::new("https://example.com"), &shell), Ok(()));
+    assert_eq!(run_opener(&opener, &["https://example.com".into()], &shell), Ok(()));
     assert!(started.elapsed() < OPENER_CHECK + Duration::from_secs(1));
 }
 

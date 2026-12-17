@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { HttpError, type RunRecord, type Step, type Turn } from "./api";
 import {
   applyEvent, blockedLine, connectionLost, formatAge, formatFileTime, formatRound, heartbeatAge, isOrchestratorFile, nextRead, NO_RUNS, outcome, outcomeLine, prLabel, relisting, roundAndRole,
-  progress, runAsks, runGroups, runLook, runTag, shownAgent, type RunEntry,
+  progress, runAsks, runGroups, runLook, runMatches, runTag, shownAgent, type RunEntry,
 } from "./runs";
 
 /** The default workflow's steps as the server gives them for a run with the quality gate. */
@@ -168,6 +168,36 @@ describe("runGroups", () => {
   it("lists only the closed runs, failed ones too, in one group when asked for closed runs", () => {
     expect(names(runGroups([failed, closed, running, closedFailed], true))).toEqual([["Closed", ["07", "08"]]]);
     expect(runGroups([failed, running], true)).toEqual([]);
+  });
+});
+
+describe("runMatches", () => {
+  const run = record({
+    task: "Add a token-bucket Rate limiter",
+    key: "c0ffee",
+    branch: "octoflow/rate-limit",
+    pr: { url: "https://github.com/o/r/pull/12", state: null, error: null },
+  });
+
+  it("finds the filter in the task, the key, the branch and the pull request's number, case ignored", () => {
+    for (const filter of ["token-BUCKET", "rate LIMITER", "C0FF", "Octoflow/Rate", "#12", "12", "#1"]) {
+      expect(runMatches(run, filter), filter).toBe(true);
+    }
+    for (const filter of ["#13", "github", "build", "c0ffee#12"]) {
+      expect(runMatches(run, filter), filter).toBe(false);
+    }
+  });
+
+  it("lets every run through an empty or blank filter, and drops the blanks around one", () => {
+    expect(runMatches(record(), "")).toBe(true);
+    expect(runMatches(record(), "   ")).toBe(true);
+    expect(runMatches(run, "  c0ffee ")).toBe(true);
+  });
+
+  it("finds a pull request not on GitHub by its URL, and nothing in a branch or pull request a run has not got", () => {
+    expect(runMatches(record({ pr: { url: "https://git.example/mr/7", state: null, error: null } }), "git.example/MR")).toBe(true);
+    expect(runMatches(record({ task: "t", key: "k" }), "#1")).toBe(false);
+    expect(runMatches(record({ task: "t", key: "k" }), "null")).toBe(false);
   });
 });
 

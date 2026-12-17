@@ -334,9 +334,10 @@ export interface FakeEdit {
   posts?: { path: string; body: Record<string, unknown> }[];
 }
 
-/** Stub EventSource, and fetch with a server whose /runs answers that the project has none, and /changes that a run
- * has no base (so no Changes tab); whose /file answers the text of `files` by name, else 404; whose /agent answers
- * the screen of `agents` by role, else 404 as for an agent that has exited; whose POST /agent/input takes any input; whose /setup endpoints answer as `setup` says, a POST of
+/** Stub EventSource, and fetch with a server whose /runs answers that the project has none, /changes that a run has
+ * no base (so no Changes tab), and /pr-states that it has no pull request's state; whose /file answers the
+ * text of `files` by name, else 404; whose /agent answers the screen of `agents` by role, else 404 as for an agent
+ * that has exited; whose POST /agent/input takes any input; whose /setup endpoints answer as `setup` says, a POST of
  * /setup/checked setting its `checked`, and a POST of /setup/gate recording its cwd and one of /setup/adapter its
  * agent; and whose /workflows and POST /run answer as `start` says, POST /close as `close` says, the workflow
  * endpoints as `edit` says, POST /forget as `forget` says, POST /resume as `resume` says, and POST /stop and
@@ -481,6 +482,9 @@ export function stubServer(
     if (pathname === "/changes") {
       // A run with no base, which has no Changes tab: ChangesView.test.tsx covers the tab.
       return answer(200, { source: "none", files: [], rounds: [] });
+    }
+    if (pathname === "/pr-states") {
+      return answer(200, {});
     }
     if ((pathname === "/agent/answer" || pathname === "/agent/message") && init?.method === "POST") {
       const post = { path: pathname, run: searchParams.get("run"), role: searchParams.get("role"), body: JSON.parse(String(init.body)) };

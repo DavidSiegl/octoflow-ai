@@ -1,10 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useState, type ReactNode } from "react";
 
-/** What a link opens outside the app, as the Tauri shell's `open_outside` takes it (`Outside`,
- * ui/src-tauri/src/lib.rs): a web page by its `https` URL, which the shell refuses otherwise, or a third-party license
- * file a packaged app bundles, by its name. */
-export type Outside = { page: string } | { license: "crate-licenses" | "npm-licenses" };
+/** What the app opens outside itself, as the Tauri shell's `open_outside` takes it (`Outside`,
+ * ui/src-tauri/src/lib.rs): a web page by its `https` URL, which the shell refuses otherwise; a third-party license
+ * file a packaged app bundles, by its name; or a run's folder, by the project's checkout and the run's id, which the
+ * shell finds in the run's saved state (RunDetail's Open folder). */
+export type Outside =
+  | { page: string }
+  | { license: "crate-licenses" | "npm-licenses" }
+  | { "run-folder": { project: string; run: string } };
 
 // How many OutsideLinks have been clicked, in any of them: an open that fails after a later click, of this link or
 // another, says nothing.

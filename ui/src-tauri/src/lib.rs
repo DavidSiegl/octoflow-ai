@@ -2,7 +2,8 @@
 //! (`octoflow_engine`). Started with arguments, the app is the orchestrator's CLI: see `cli`. Started with none, it
 //! opens its window and starts itself, as `serve`, as its sidecar, which it stops when it exits and which ends with it
 //! however it ends. The webview talks to the sidecar's server over HTTP; the shell hands it the server's address and
-//! token, through the `server` command, and opens links outside the app, through `open_outside`. It also checks for a
+//! token, through the `server` command, and opens links and a run's folder outside the app, through `open_outside`
+//! (and tells whether a run's folder is there to open, through `run_folder_exists`). It also checks for a
 //! newer release and installs it, through `check_update` and `install_update`.
 //!
 //! The app is built for Linux and macOS only; no Windows build exists or is meant to (the user's ruling, 2026-12-03).
@@ -773,15 +774,64 @@ fn server(sidecar: tauri::State<'_, Sidecar>) -> Result<Connection, String> {
 }
 
 /// What the window can have opened outside the app, as it asks `open_outside` for it: `{"page": "<url>"}`, a web page
-/// in the system's browser, or `{"license": "crate-licenses"}` (or `npm-licenses`), a third-party license file a
-/// packaged app bundles among its resources (packaging/build-desktop.sh), in its HTML viewer. A page must be an
-/// `https` URL, and a file is named, never given by its path, so that nothing the window sends opens a program, a
-/// local file or another scheme's handler.
+/// in the system's browser; `{"license": "crate-licenses"}` (or `npm-licenses`), a third-party license file a
+/// packaged app bundles among its resources (packaging/build-desktop.sh), in its HTML viewer; or
+/// `{"run-folder": {"project": "<checkout>", "run": "<run id>"}}`, a run's folder in the system's file manager
+/// (RunFolder). A page must be an `https` URL, and a file or folder is named, never given by its path, so that
+/// nothing the window sends opens a program, a local file or another scheme's handler.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 enum Outside {
     Page(String),
     License(LicenseFile),
+    RunFolder(RunFolder),
+}
+
+/// A run's folder, where its agents work: its worktree, or else the project's checkout (`RunState::work_dir`), named
+/// by the run. project, the checkout the window shows the run in, is only where the run's saved state is looked up
+/// (`run_dir`); the folder is ever only what that state saves, so no path the window sends is opened.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct RunFolder {
+    project: String,
+    /// The run's full id, its directory's name under the project's runs.
+    run: String,
+}
+
+impl RunFolder {
+    /// The run's folder, as its state.json in project saves it. Errors, saying so: a run that is not one path segment
+    /// (empty, `.`, `..`, or holding `/` or `\`); no such run in project; a state.json that cannot be read, or that
+    /// the engine does not read (`SavedRun::state`, which also refuses one naming another run); a saved folder that is
+    /// not an absolute path; and a folder that is not a directory now, as a closed run's removed worktree is not.
+    fn path(&self) -> Result<PathBuf, String> {
+        let RunFolder { project, run } = self;
+        if run.is_empty() || run == "." || run == ".." || run.contains(['/', '\\']) {
+            return Err(format!("{run:?} is not a run's id"));
+        }
+        let dir = octoflow_engine::state::run_dir(project, run);
+        let text = match std::fs::read(Path::new(&dir).join(octoflow_engine::constants::STATE_FILE)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(format!("no run {run} in {project}")),
+            Err(e) => return Err(format!("cannot read run {run}'s state: {e}")),
+        };
+        let saved = octoflow_engine::state::SavedRun::read(0, &dir, &text);
+        let state = saved.state().map_err(|e| e.0)?;
+        let folder = Path::new(state.work_dir());
+        // A relative folder would be taken from the app's own directory, and one starting with `-` as the opener's flag.
+        if !folder.is_absolute() {
+            return Err(format!("run {run} saves its folder as {}, not an absolute path", folder.display()));
+        }
+        if !folder.is_dir() {
+            return Err(format!("run {run}'s folder {} is gone", folder.display()));
+        }
+        Ok(folder.to_path_buf())
+    }
+}
+
+/// Whether folder's run has a folder to open, as `open_outside` would find it (RunFolder::path), so the window shows
+/// its Open folder only then. Reads the run's state.json off the main thread.
+#[tauri::command(async)]
+fn run_folder_exists(folder: RunFolder) -> bool {
+    folder.path().is_ok()
 }
 
 /// A third-party license file a packaged app bundles, by the name the window gives it.
@@ -793,18 +843,19 @@ enum LicenseFile {
 }
 
 impl Outside {
-    /// What the opener is given for it: a page's URL as `tauri::Url` writes it, or a license file's path in the app's
-    /// resource directory, which resources gives, called for a license file only. Errors, saying so: a page that is
-    /// not an `https` URL with a host; resources' error; a license file the directory does not hold, as in any build
-    /// but a packaged one.
-    fn target(&self, resources: impl FnOnce() -> Result<PathBuf, String>) -> Result<OsString, String> {
+    /// The opener's arguments for it, the target last: a page's URL as `tauri::Url` writes it, a license file's path
+    /// in the app's resource directory, which resources gives, called for a license file only, or a run's folder as
+    /// folder_arguments shows it. Errors, saying so: a page that is not an `https` URL with a host; resources' error; a
+    /// license file the directory does not hold, as in any build but a packaged one; RunFolder::path's.
+    fn arguments(&self, resources: impl FnOnce() -> Result<PathBuf, String>) -> Result<Vec<OsString>, String> {
         let file = match self {
             Outside::Page(page) => {
                 return match tauri::Url::parse(page) {
-                    Ok(url) if url.scheme() == "https" && url.host().is_some() => Ok(url.as_str().into()),
+                    Ok(url) if url.scheme() == "https" && url.host().is_some() => Ok(vec![url.as_str().into()]),
                     _ => Err(format!("only an https page opens outside the app, not {page}")),
                 }
             }
+            Outside::RunFolder(folder) => return Ok(folder_arguments(folder.path()?, cfg!(target_os = "macos"))),
             Outside::License(LicenseFile::CrateLicenses) => "THIRD-PARTY-LICENSES.html",
             Outside::License(LicenseFile::NpmLicenses) => "THIRD-PARTY-LICENSES-NPM.html",
         };
@@ -812,18 +863,27 @@ impl Outside {
         if !path.is_file() {
             return Err(format!("{file} is not bundled with this build"));
         }
-        Ok(path.into_os_string())
+        Ok(vec![path.into_os_string()])
     }
+}
+
+/// The opener's arguments that show folder in the file manager and never run it, for macOS's `open` when macos, else
+/// for `xdg-open`: on macOS `-R`, which reveals the folder in the Finder, since `open` runs a directory that is a
+/// bundle (an `X.app`, an Installer `.pkg`) rather than showing it, and a run's saved state may name one; elsewhere
+/// the folder alone, which `xdg-open` hands to the `inode/directory` handler, the file manager.
+fn folder_arguments(folder: PathBuf, macos: bool) -> Vec<OsString> {
+    let reveal = macos.then(|| OsString::from("-R"));
+    reveal.into_iter().chain([folder.into_os_string()]).collect()
 }
 
 /// Open target outside the app, with the system's default handler, as the user's own shell would: in the user's
 /// environment (`UserShell`), not the window's, whose AppImage variables would start the browser against the bundle's
-/// libraries. Errors, as a line for the window to show: Outside::target's, among them that a license file's directory,
-/// the app's resources, cannot be told; or run_opener's.
+/// libraries. Errors, as a line for the window to show: Outside::arguments', among them that a license file's
+/// directory, the app's resources, cannot be told; or run_opener's.
 #[tauri::command(async)]
 fn open_outside<R: tauri::Runtime>(app: tauri::AppHandle<R>, target: Outside) -> Result<(), String> {
     let resources = || app.path().resource_dir().map_err(|e| format!("cannot tell where the app's resources are: {e}"));
-    run_opener(Path::new(OPENER), &target.target(resources)?, &UserShell::current())
+    run_opener(Path::new(OPENER), &target.arguments(resources)?, &UserShell::current())
 }
 
 /// Draw window in theme, `light` or `dark`, or in the system's for null: its title bar, which the page's styles cannot
@@ -910,14 +970,14 @@ const OPENER: &str = if cfg!(target_os = "macos") { "open" } else { "xdg-open" }
 /// over, but `xdg-open` on a desktop it does not know runs `$BROWSER` itself and waits for it.
 const OPENER_CHECK: Duration = Duration::from_secs(2);
 
-/// Run opener on target in shell's environment and directory (the app's own when shell names none, or one that is no
-/// longer a directory), its standard input closed and its output the app's, and return once
+/// Run opener on arguments, its target last, in shell's environment and directory (the app's own when shell names
+/// none, or one that is no longer a directory), its standard input closed and its output the app's, and return once
 /// it has exited successfully or OPENER_CHECK has passed; one still running then is waited for in the background, so
 /// it leaves no zombie. Errors, naming the target: opener cannot be started, or exits failing within OPENER_CHECK.
-fn run_opener(opener: &Path, target: &OsStr, shell: &UserShell) -> Result<(), String> {
-    let shown = target.to_string_lossy();
+fn run_opener(opener: &Path, arguments: &[OsString], shell: &UserShell) -> Result<(), String> {
+    let shown = arguments.last().map(|target| target.to_string_lossy()).unwrap_or_default();
     let mut command = Command::new(opener);
-    command.arg(target).env_clear().envs(shell.vars.iter().map(|(name, value)| (name, value))).stdin(Stdio::null());
+    command.args(arguments).env_clear().envs(shell.vars.iter().map(|(name, value)| (name, value))).stdin(Stdio::null());
     // Under an AppImage the app's own directory is in the bundle's mount, which goes when the app quits, while a
     // browser the opener starts lives on.
     if let Some(dir) = shell.dir.as_ref().filter(|dir| dir.is_dir()) {
@@ -1138,6 +1198,7 @@ fn app<R: tauri::Runtime>(
         .invoke_handler(tauri::generate_handler![
             server,
             open_outside,
+            run_folder_exists,
             draw_theme,
             check_update,
             updates_itself,

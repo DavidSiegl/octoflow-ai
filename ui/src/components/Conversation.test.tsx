@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentEvent, type Api, HttpError, type RunRecord, type Conversation as Session } from "../api";
 import type { Attachments } from "../attachments";
@@ -688,6 +688,377 @@ describe("the conversation of an agent over ACP", () => {
   });
 });
 
+describe("the message box's draft, kept on this computer", () => {
+  const box = () => screen.findByLabelText("Message to the spec agent");
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("comes back as the conversation mounts again, as after a restart", async () => {
+    const { api } = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }]);
+    const { unmount } = render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
+    fireEvent.change(await box(), { target: { value: "per client" } });
+    unmount();
+
+    show(api);
+
+    expect(await box()).toHaveValue("per client");
+  });
+
+  it("is forgotten once sent", async () => {
+    const { api } = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }]);
+    const { unmount } = render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
+    fireEvent.change(await box(), { target: { value: "per client" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(screen.getByLabelText("Message to the spec agent")).toHaveValue(""));
+    unmount();
+
+    show(api);
+
+    expect(await box()).toHaveValue("");
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("is dropped when the role's session is no longer the one it was typed in", async () => {
+    const first = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }]);
+    const { unmount } = render(<Conversation api={first.api} project={PROJECT} record={RECORD} role="spec" visible />);
+    fireEvent.change(await box(), { target: { value: "per client" } });
+    unmount();
+    const resumed = [...session("interview"), event(12, { kind: "session", session: "s-1", harness: "agy", resumed: true }), event(13, { kind: "waiting", why: "interview" })];
+    const { api } = fakeApi([{ session_start: 12, events: resumed, answerable: true }]);
+
+    show(api);
+
+    expect(await box()).toHaveValue("");
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("stays in the box, typed and sent as ever, where storage cannot be written", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    const { api, settle } = fakeApi([{ session_start: 1, events: session("interview"), answerable: true }]);
+    show(api);
+
+    fireEvent.change(await box(), { target: { value: "per client" } });
+
+    expect(setItem).toHaveBeenCalled();
+    expect(screen.getByLabelText("Message to the spec agent")).toHaveValue("per client");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(settle).toHaveBeenCalledWith(PROJECT, RUN, "spec", "per client", []);
+  });
+});
+
+describe("recalling what the human sent the agent", () => {
+  /** The spec agent's session, in which the human sent "first" and then "second" and the agent waits again; around
+   * them the orchestrator's prompt and one a reopened session replays. */
+  function sentTwice(): Session {
+    const events = [
+      ...session(null),
+      event(11, { kind: "waiting", why: "interview" }),
+      event(12, { kind: "prompt", text: "first", from: "human" }),
+      event(13, { kind: "update", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Which client?" } } }),
+      event(14, { kind: "update", update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "replayed" } } }),
+      event(15, { kind: "waiting", why: "interview" }),
+      event(16, { kind: "prompt", text: "second", from: "human" }),
+      event(17, { kind: "prompt", text: "Go on", from: "orchestrator" }),
+      event(18, { kind: "waiting", why: "interview" }),
+    ];
+    return { session_start: 1, events, answerable: true };
+  }
+  const press = (key: string) => fireEvent.keyDown(screen.getByLabelText("Message to the spec agent"), { key });
+
+  it("goes back from the newest with ArrowUp, forward with ArrowDown and on to the empty box, the orchestrator's prompts skipped", async () => {
+    const { api } = fakeApi([sentTwice()]);
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    expect(press("ArrowUp")).toBe(false);
+    expect(box).toHaveValue("second");
+    press("ArrowUp");
+    expect(box).toHaveValue("first");
+    // Nothing further back: the caret's own move.
+    expect(press("ArrowUp")).toBe(true);
+    expect(box).toHaveValue("first");
+    press("ArrowDown");
+    expect(box).toHaveValue("second");
+    press("ArrowDown");
+    expect(box).toHaveValue("");
+    expect(press("ArrowDown")).toBe(true);
+    expect(box).toHaveValue("");
+    // Recalled, not typed: nothing is kept.
+    press("ArrowUp");
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("makes a recalled message the draft once it is edited, after which the arrows move the caret", async () => {
+    const { api } = fakeApi([sentTwice()]);
+    const { unmount } = render(<Conversation api={api} project={PROJECT} record={RECORD} role="spec" visible />);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    press("ArrowUp");
+
+    fireEvent.change(box, { target: { value: "second, again" } });
+
+    expect(press("ArrowUp")).toBe(true);
+    expect(box).toHaveValue("second, again");
+    expect(press("ArrowDown")).toBe(true);
+    expect(box).toHaveValue("second, again");
+    unmount();
+    show(api);
+    expect(await screen.findByLabelText("Message to the spec agent")).toHaveValue("second, again");
+  });
+
+  it("sends a recalled message as it stands, and keeps it in the box when the send is refused", async () => {
+    const { api, settle } = fakeApi([sentTwice()], "not waiting");
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    press("ArrowUp");
+    press("ArrowUp");
+
+    press("Enter");
+
+    expect(settle).toHaveBeenCalledWith(PROJECT, RUN, "spec", "first", []);
+    expect(await screen.findByRole("alert")).toHaveTextContent("not waiting");
+    expect(box).toHaveValue("first");
+    expect(press("ArrowUp")).toBe(true);
+    expect(box).toHaveValue("first");
+  });
+
+  it("sends a recalled message with the files attached to it, and then forgets both", async () => {
+    const { api, settle } = fakeApi([sentTwice()]);
+    const path = `/home/me/proj/.octoflow-ai/runs/${RUN}/attachments/1-notes.txt`;
+    Object.assign(api, { attach: vi.fn(async () => path) });
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    press("ArrowUp");
+    fireEvent.change(screen.getByLabelText("Files to attach"), { target: { files: [new File(["notes"], "notes.txt", { type: "text/plain" })] } });
+    await screen.findByRole("button", { name: "Remove notes.txt" });
+
+    press("Enter");
+
+    expect(settle).toHaveBeenCalledWith(PROJECT, RUN, "spec", "second", [path]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove notes.txt" })).not.toBeInTheDocument());
+    expect(box).toHaveValue("");
+  });
+
+  it("moves the caret through a recalled message of several lines, recalling only from its first line or its last", async () => {
+    const several = sentTwice();
+    several.events = [...several.events, event(19, { kind: "prompt", text: "one\ntwo\nthree", from: "human" }), event(20, { kind: "waiting", why: "interview" })];
+    const { api } = fakeApi([several]);
+    show(api);
+    const box = (await screen.findByLabelText("Message to the spec agent")) as HTMLTextAreaElement;
+    press("ArrowUp");
+    expect(box).toHaveValue("one\ntwo\nthree");
+
+    box.setSelectionRange(5, 5);
+    expect(press("ArrowUp")).toBe(true);
+    expect(press("ArrowDown")).toBe(true);
+    expect(box).toHaveValue("one\ntwo\nthree");
+    box.setSelectionRange(2, 2);
+    expect(press("ArrowUp")).toBe(false);
+    expect(box).toHaveValue("second");
+    press("ArrowDown");
+    box.setSelectionRange(0, 0);
+    expect(press("ArrowDown")).toBe(true);
+    box.setSelectionRange(10, 10);
+    expect(press("ArrowDown")).toBe(false);
+    expect(box).toHaveValue("");
+  });
+
+  it("keeps the message recalled in the box when a message sent meanwhile arrives", async () => {
+    vi.useFakeTimers();
+    const before = sentTwice();
+    const after = { ...before, events: [...before.events, event(19, { kind: "prompt", text: "third", from: "human" }), event(20, { kind: "waiting", why: "interview" })] };
+    const { api } = fakeApi([before, after]);
+    show(api);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    press("ArrowUp");
+    press("ArrowUp");
+    expect(screen.getByLabelText("Message to the spec agent")).toHaveValue("first");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_POLL_MS);
+    });
+
+    expect(screen.getByText("third")).toBeInTheDocument();
+    expect(screen.getByLabelText("Message to the spec agent")).toHaveValue("first");
+    press("ArrowDown");
+    press("ArrowDown");
+    expect(screen.getByLabelText("Message to the spec agent")).toHaveValue("third");
+  });
+
+  it("leaves the arrows to the caret while a key modifies them or the message is being sent", async () => {
+    const { api, settle } = fakeApi([sentTwice()]);
+    settle.mockImplementation(() => new Promise<void>(() => {}));
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+
+    expect(fireEvent.keyDown(box, { key: "ArrowUp", altKey: true })).toBe(true);
+    expect(fireEvent.keyDown(box, { key: "ArrowUp", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(box, { key: "ArrowUp", isComposing: true })).toBe(true);
+    expect(box).toHaveValue("");
+    fireEvent.change(box, { target: { value: "per client" } });
+    press("Enter");
+    expect(press("ArrowUp")).toBe(true);
+    expect(box).toHaveValue("per client");
+  });
+});
+
+describe("an agent's plan in its conversation", () => {
+  /** An update of seq. */
+  const update = (seq: number, u: Record<string, unknown>) => event(seq, { kind: "update", update: u });
+  /** A plan update of seq, each entry a content and its status. */
+  const plan = (seq: number, ...entries: [string, string][]) =>
+    update(seq, { sessionUpdate: "plan", entries: entries.map(([content, status]) => ({ content, priority: "medium", status })) });
+  /** A text chunk of seq. */
+  const said = (seq: number, text: string) => update(seq, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+  const begun = [event(1, { kind: "session", session: "s-1", harness: "claude", resumed: false }), event(2, { kind: "prompt", text: "Build it", from: "orchestrator" })];
+
+  /** Show the spec agent's conversation of events; returns its list once its first read has landed. */
+  async function shown(events: AgentEvent[]) {
+    const list = show(fakeApi([{ session_start: 1, events, answerable: true }]).api);
+    await within(list).findByText("Build it");
+    return list;
+  }
+  const pinned = () => screen.queryByRole("region", { name: "the spec agent's plan" });
+
+  it("pins the plan of the turn under way above the conversation, each entry with its status", async () => {
+    const list = await shown([...begun, plan(3, ["Read the spec", "completed"], ["Write the code", "in_progress"], ["Test it", "pending"])]);
+
+    const entries = within(pinned() as HTMLElement).getAllByRole("listitem").map((li) => li.textContent);
+    expect(entries).toEqual(["Read the spec completed", "Write the code in progress", "Test it pending"]);
+    expect(within(list).queryByText("Read the spec")).not.toBeInTheDocument();
+    expect(within(list).queryByText("Plan")).not.toBeInTheDocument();
+  });
+
+  it("replaces the plan in place with each later one", async () => {
+    await shown([...begun, plan(3, ["Read the spec", "in_progress"]), said(4, "Reading."), plan(5, ["Read the spec", "completed"], ["Write the code", "pending"])]);
+
+    expect(screen.getAllByRole("region", { name: "the spec agent's plan" })).toHaveLength(1);
+    const entries = within(pinned() as HTMLElement).getAllByRole("listitem").map((li) => li.textContent);
+    expect(entries).toEqual(["Read the spec completed", "Write the code pending"]);
+  });
+
+  it("shows a plan with no entries as empty", async () => {
+    await shown([...begun, plan(3)]);
+
+    expect(pinned()).toHaveTextContent("No entries");
+  });
+
+  /** A tool call of seq, completed. */
+  const tool = (seq: number, title: string) => update(seq, { sessionUpdate: "tool_call", toolCallId: `t${seq}`, title, status: "completed" });
+
+  it.each([
+    ["its turn's end", event(7, { kind: "turn_end", stopReason: "end_turn" })],
+    ["its agent's exit", event(7, { kind: "exited" })],
+  ])("folds the plan where its last update came, collapsed, at %s", async (_, end) => {
+    const list = await shown([...begun, plan(3, ["Read the spec", "in_progress"]), tool(4, "Read spec.md"), plan(5, ["Read the spec", "completed"]), said(6, "Read."), end]);
+
+    expect(pinned()).not.toBeInTheDocument();
+    const folded = within(list).getByText("Plan").closest("details") as HTMLElement;
+    expect(folded).not.toHaveAttribute("open");
+    expect(within(folded).getByRole("listitem")).toHaveTextContent("Read the spec completed");
+    expect([...list.children].map((li) => li.className)).toEqual([
+      "item session",
+      "item prompt",
+      "item tool",
+      "item plan",
+      "item text",
+      `item ${end.kind}`,
+    ]);
+  });
+
+  it("keeps what the agent says across a plan one item, pinned, replaced and folded", async () => {
+    const turn = [...begun, said(3, "Which "), plan(4, ["Ask", "in_progress"]), said(5, "limit"), plan(6, ["Ask", "completed"]), said(7, "?")];
+    const list = await shown([...turn, event(8, { kind: "turn_end", stopReason: "end_turn" })]);
+
+    expect([...list.children].map((li) => li.textContent)).toEqual([
+      "Started a session in claude",
+      "octoflowBuild it",
+      "Which limit?",
+      "PlanAsk completed",
+      "Done",
+    ]);
+  });
+
+  it("pins none of a reopened session's replayed plans, each replayed turn keeping its last, and pins its next turn's", async () => {
+    const replay = (seq: number, text: string) => update(seq, { sessionUpdate: "user_message_chunk", content: { type: "text", text } });
+    const history = [
+      event(1, { kind: "session", session: "s-1", harness: "claude", resumed: true }),
+      replay(2, "Build it"),
+      plan(3, ["First draft", "in_progress"]),
+      plan(4, ["First draft", "completed"]),
+      replay(5, "Go on"),
+      plan(6, ["Second draft", "in_progress"]),
+    ];
+    const list = await shown(history);
+
+    expect(pinned()).not.toBeInTheDocument();
+    expect(within(list).getAllByText("Plan").map((summary) => summary.closest("details")?.textContent)).toEqual([
+      "PlanFirst draft completed",
+      "PlanSecond draft in progress",
+    ]);
+
+    cleanup();
+    await shown([...history, event(7, { kind: "prompt", text: "Now test it", from: "human" }), plan(8, ["Test it", "pending"])]);
+    expect(pinned()).toHaveTextContent("Test it pending");
+  });
+
+  it("leaves the plan in place, not pinned, once the run cannot go on though its turn never ended", async () => {
+    const list = show(fakeApi([{ session_start: 1, events: [...begun, plan(3, ["Write the code", "in_progress"])], answerable: false }]).api);
+
+    expect(await within(list).findByText("Plan")).toBeInTheDocument();
+    expect(within(list).getByText("Plan").closest("details")).toHaveTextContent("Write the code in progress");
+    expect(pinned()).not.toBeInTheDocument();
+  });
+
+  it("drops a plan's entries that have no text, and shows one with a status ACP does not know as pending", async () => {
+    const entries = [null, { status: "completed" }, { content: { text: "x" }, status: "pending" }, { content: "Kept", status: "done" }];
+    await shown([...begun, update(3, { sessionUpdate: "plan", entries })]);
+
+    expect(within(pinned() as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Kept pending"]);
+  });
+
+  it("pins a later turn's plan anew, the earlier turn's staying folded", async () => {
+    const list = await shown([
+      ...begun,
+      plan(3, ["First", "completed"]),
+      event(4, { kind: "turn_end", stopReason: "end_turn" }),
+      event(5, { kind: "prompt", text: "Go on", from: "human" }),
+      plan(6, ["Second", "in_progress"]),
+    ]);
+
+    expect(within(list).getByText("Plan").closest("details")).toHaveTextContent("First completed");
+    expect(pinned()).toHaveTextContent("Second in progress");
+    expect(pinned()).not.toHaveTextContent("First");
+  });
+
+  it("ignores plan_update and plan_removed, and leaves the other updates as they were", async () => {
+    const others = [
+      ...begun,
+      said(3, "Which "),
+      update(4, { sessionUpdate: "plan_update", entries: [{ content: "Hidden", priority: "low", status: "pending" }] }),
+      update(5, { sessionUpdate: "plan_removed" }),
+      said(6, "limit?"),
+      update(7, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Read src/lib.rs", status: "completed" }),
+    ];
+    const list = await shown(others);
+
+    expect(pinned()).not.toBeInTheDocument();
+    expect(screen.queryByText("Hidden")).not.toBeInTheDocument();
+    expect([...list.children].map((li) => li.textContent)).toEqual([
+      "Started a session in claude",
+      "octoflowBuild it",
+      "Which limit?",
+      "Read src/lib.rs completed",
+    ]);
+  });
+});
+
 describe("MessageBox", () => {
   /** Attachments with no chips, taking nothing. */
   const none: Attachments = {
@@ -1024,6 +1395,33 @@ describe("attachments in the conversation's message box", () => {
 
     fireEvent.change(box, { target: { value: "see the log" } });
 
+    expect(screen.queryByRole("button", { name: "Undo pasted-1.txt" })).toBeNull();
+    expect(chips()).toHaveLength(1);
+  });
+
+  it("ends a long paste's Undo once ArrowUp or ArrowDown recalls another message into the box", async () => {
+    const events = [
+      ...session(null),
+      event(11, { kind: "waiting", why: "interview" }),
+      event(12, { kind: "prompt", text: "first", from: "human" }),
+      event(13, { kind: "waiting", why: "interview" }),
+      event(14, { kind: "prompt", text: "please check the build log", from: "human" }),
+      event(15, { kind: "waiting", why: "interview" }),
+    ];
+    const { api } = fakeApi([{ session_start: 1, events, answerable: true }]);
+    Object.assign(api, { attach: vi.fn((_p: unknown, _r: string, _role: string, f: File) => uploaded(f)) });
+    show(api);
+    const box = await screen.findByLabelText("Message to the spec agent");
+    fireEvent.keyDown(box, { key: "ArrowUp" });
+    expect(box).toHaveValue("please check the build log");
+    paste(box, "x".repeat(8 * 1024), 17, 22);
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    expect(screen.getByRole("button", { name: "Undo pasted-1.txt" })).toBeInTheDocument();
+
+    fireEvent.keyDown(box, { key: "ArrowUp" });
+
+    // The paste's offsets were into the message recalled before; Undo would splice them into "first".
+    expect(box).toHaveValue("first");
     expect(screen.queryByRole("button", { name: "Undo pasted-1.txt" })).toBeNull();
     expect(chips()).toHaveLength(1);
   });

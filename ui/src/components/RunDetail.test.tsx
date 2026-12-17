@@ -1,10 +1,18 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { type ComponentProps, useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Api, type RunRecord } from "../api";
 import { CONNECTION } from "../test/fakes";
 import { AGENT_POLL_MS } from "./AgentPanes";
 import { RunDetail, type RunDetailView } from "./RunDetail";
+
+// The shell's commands: by default it finds no run's folder, so the detail shows no Open folder.
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
+beforeEach(() => {
+  invoke.mockReset().mockResolvedValue(false);
+});
 
 // How many times each costly part of the run detail rendered: the handoff file's Markdown, the agent's conversation
 // and the octopus.
@@ -278,6 +286,67 @@ describe("the run detail", () => {
     } as const;
     render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: watching, receivedAt: NOW, files: [] }} onClose={() => {}} />);
     expect(screen.getByText(/^watching: fixing failing check build \(round 1 of 3\), beat/)).toBeInTheDocument();
+  });
+
+  describe("Open folder", () => {
+    const project = { cwd: "/home/me/proj" };
+    /** The detail of r, the shell telling run_folder_exists as there says and opening every folder asked. */
+    function shownWithFolder(r: RunRecord, there: boolean) {
+      invoke.mockImplementation((command: string) => Promise.resolve(command === "run_folder_exists" ? there : undefined));
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ events: [], text: "" }))));
+      return render(<Detail api={new Api(CONNECTION)} project={project} entry={{ record: r, receivedAt: NOW, files: [] }} />);
+    }
+    const folder = { project: project.cwd, run: record().id };
+
+    it("shows when the shell finds the run's folder, and opens it by the project and the run's id", async () => {
+      shownWithFolder(record(), true);
+      fireEvent.click(await screen.findByRole("button", { name: "Open folder" }));
+      expect(invoke).toHaveBeenCalledWith("run_folder_exists", { folder });
+      expect(invoke).toHaveBeenLastCalledWith("open_outside", { target: { "run-folder": folder } });
+    });
+
+    it("is hidden for any run whose folder is gone, closed or not", async () => {
+      const closed = { ...record(), health: null, condition: "closed", closed: "worktree deleted" } as RunRecord;
+      for (const r of [closed, { ...record(), health: null, condition: "finished" } as RunRecord, record()]) {
+        const { unmount } = shownWithFolder(r, false);
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("run_folder_exists", { folder }));
+        expect(screen.queryByRole("button", { name: "Open folder" })).toBeNull();
+        unmount();
+        invoke.mockClear();
+      }
+    });
+
+    it("shows once a running run's folder is made, at the run's next record", async () => {
+      // A --worktree run is listed before its worktree is made, and its condition stays running after.
+      const { rerender } = shownWithFolder(record(), false);
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("run_folder_exists", { folder }));
+      expect(screen.queryByRole("button", { name: "Open folder" })).toBeNull();
+      invoke.mockResolvedValue(true);
+      const next = { ...record(), heartbeat_age: 0, phase: "spec" } as RunRecord;
+      rerender(<Detail api={new Api(CONNECTION)} project={project} entry={{ record: next, receivedAt: NOW, files: [] }} />);
+      await screen.findByRole("button", { name: "Open folder" });
+    });
+
+    it("hides once the folder went, at the run's next record", async () => {
+      const { rerender } = shownWithFolder(record(), true);
+      await screen.findByRole("button", { name: "Open folder" });
+      invoke.mockResolvedValue(false);
+      const closed = { ...record(), health: null, condition: "closed", closed: "worktree deleted" } as RunRecord;
+      rerender(<Detail api={new Api(CONNECTION)} project={project} entry={{ record: closed, receivedAt: NOW, files: [] }} />);
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Open folder" })).toBeNull());
+    });
+
+    it("says why the folder could not be opened, and hides when the shell then finds it gone", async () => {
+      shownWithFolder(record(), true);
+      const button = await screen.findByRole("button", { name: "Open folder" });
+      invoke.mockImplementation((command: string) =>
+        command === "open_outside" ? Promise.reject("run r's folder /x is gone") : Promise.resolve(false),
+      );
+      fireEvent.click(button);
+      expect(await screen.findByRole("alert")).toHaveTextContent("Could not open it: run r's folder /x is gone");
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Open folder" })).toBeNull());
+      expect(screen.getByRole("alert")).toHaveTextContent("Could not open it: run r's folder /x is gone");
+    });
   });
 
   describe("Stop", () => {

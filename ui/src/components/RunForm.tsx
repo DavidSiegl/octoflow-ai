@@ -1,5 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { type Api, DEFAULT_PERMISSION_MODE, DEFAULT_WORKFLOW, type OfferedRole, type OfferedWorkflow, type Project, type RunOptions } from "../api";
+import { keepDraft, keptDraft } from "../drafts";
+import { shortcutOf } from "../shortcuts";
 import { useUnsaved } from "../unsaved";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
@@ -11,7 +13,7 @@ interface Props {
   /** Gets the run once the server has started it. */
   onStarted: (run: string) => void;
   /** Called by Cancel or Escape, which are disabled while the run is being started and while the workflow editor is
-   * open, once a typed task, if any, is confirmed discarded. */
+   * open, once a typed task, if any, is confirmed discarded, and so forgotten. */
   onClose: () => void;
 }
 
@@ -53,12 +55,15 @@ const MODE_NOTES = new Map([["plan", "agents write nothing, so the run stops at 
  * whether it watches its pull request until merged and built, as its workflow says unless the user says otherwise.
  * Under the workflow, Edit… and New… open the workflow editor on the one picked or on a copy of the default one; the
  * form waits while it is open, and after a save reads the workflows again and picks the one saved, where it loads.
- * Start starts it; an error the server answers stays in the form, with what was entered, until the next Start. */
+ * Start starts it, as does Ctrl/Cmd+Enter in the form (shortcuts.ts); an error the server answers stays in the form,
+ * with what was entered, until the next Start. The task is kept for project on this computer (keepDraft) as it is
+ * typed, and the form opens with the one kept, until a run is started or the task is discarded; it counts as unsaved
+ * work all the same, kept or not. */
 export function RunForm({ api, project, onStarted, onClose }: Props) {
   // What /workflows gave, the error that kept it from giving it, or null until it answers.
   const [offered, setOffered] = useState<{ options: RunOptions } | { error: string } | null>(null);
-  const [task, setTask] = useState("");
-  useUnsaved(task.trim() === "" ? null : "the task typed into New run");
+  const [task, setTask] = useState(() => keptDraft({ kind: "task", project }));
+  useUnsaved(task.trim() === "" ? null : "the task typed into New run", "keeps");
   // The workflow picked; null until one is.
   const [picked, setPicked] = useState<string | null>(null);
   // An agent and a model for the run's roles that their rows leave empty; empty for each role's default.
@@ -181,20 +186,40 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
       worktree,
       watch_pr: noPr ? undefined : (watchOverride ?? undefined),
     };
-    api.startRun(project, request).then(onStarted, (error: Error) => {
-      setStarting(false);
-      setProblem(error.message);
-    });
+    api.startRun(project, request).then(
+      (run) => {
+        keepDraft({ kind: "task", project }, "");
+        onStarted(run);
+      },
+      (error: Error) => {
+        setStarting(false);
+        setProblem(error.message);
+      },
+    );
+  };
+  const typeTask = (text: string) => {
+    setTask(text);
+    keepDraft({ kind: "task", project }, text);
   };
   const cancel = () => (task.trim() === "" ? onClose() : setDiscarding(true));
   return (
     <>
       <Dialog title="New run" project={project} className="run-form" onEscape={starting ? undefined : cancel}>
-        <form onSubmit={submit}>
+        {/* Only keys in the form come here, and it holds the focus only while New run is the front dialog: Start's key
+            belongs to it alone. */}
+        <form
+          onSubmit={submit}
+          onKeyDown={(event) => {
+            if (shortcutOf(event.nativeEvent) === "start") {
+              event.preventDefault();
+              event.currentTarget.requestSubmit();
+            }
+          }}
+        >
           <fieldset disabled={starting || editing !== null}>
             <label>
               Task
-              <textarea value={task} onChange={(e) => setTask(e.target.value)} rows={4} autoFocus />
+              <textarea value={task} onChange={(e) => typeTask(e.target.value)} rows={4} autoFocus />
             </label>
             <label>
               Workflow
@@ -317,7 +342,14 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
             <button type="button" onClick={() => setDiscarding(false)} autoFocus>
               Keep editing
             </button>
-            <button type="button" className="danger" onClick={onClose}>
+            <button
+              type="button"
+              className="danger"
+              onClick={() => {
+                keepDraft({ kind: "task", project }, "");
+                onClose();
+              }}
+            >
               Discard
             </button>
           </footer>

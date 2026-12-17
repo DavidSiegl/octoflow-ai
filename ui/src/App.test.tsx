@@ -1,4 +1,4 @@
-import { act, fireEvent, getConfig, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, getConfig, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UserAttentionType } from "@tauri-apps/api/window";
@@ -320,6 +320,121 @@ describe("the runs overview", () => {
 
     act(() => source.emit("record", { run: "20261024-150000-000004", record: null }));
     expect(screen.queryByRole("heading", { name: /^Running/ })).not.toBeInTheDocument();
+  });
+
+  describe("the filter", () => {
+    /** The shown tab's filter field. */
+    const filterField = () => screen.getByRole("searchbox", { name: "Filter runs" });
+    const type = (text: string) => fireEvent.change(filterField(), { target: { value: text } });
+    /** The groups listed, each as [heading, the last character of each of its runs' ids]. */
+    const groups = () =>
+      [...document.querySelectorAll<HTMLElement>(".run-group")].map((g) => [
+        within(g).getByRole("heading").textContent,
+        [...g.querySelectorAll<HTMLElement>("li.run-row")].map((li) => li.dataset.run?.slice(-1)),
+      ]);
+
+    /** Opens the app on five runs: 1 failed, 2 blocked, 3 running on a branch, 4 finished with pull request 12, and 5
+     * closed with pull request 7. */
+    async function openOnRuns() {
+      const opened = await openApp();
+      const { source } = opened;
+      act(() => source.emit("open"));
+      const running = recordThrough(RUN, "the spec was written and the build started");
+      const pr = (n: number) => ({ url: `https://github.com/parity/project/pull/${n}`, state: null, error: null });
+      const runs: Record<string, Record<string, unknown>> = {
+        "20261024-150000-000001": { task: "Fix the flaky Login test", error: "cargo test failed", health: null, condition: "failed" },
+        "20261024-150000-000002": { task: "Add a rate limiter", waiting: { reason: "blocked", detail: "per client?" } },
+        "20261024-150000-000003": { task: "Speed up the build", branch: "octoflow/Faster-CI" },
+        "20261024-150000-000004": { task: "Tidy the README", health: null, condition: "finished", phase: "done", verdict: "APPROVE", pr: pr(12) },
+        "20261024-150000-000005": { task: "Old login work", health: null, condition: "closed", closed: "workspace closed", pr: pr(7) },
+      };
+      act(() => {
+        for (const [id, overrides] of Object.entries(runs)) {
+          source.emit("record", { run: id, record: { ...running, id, key: `key00${id.slice(-1)}`, ...overrides } });
+        }
+        source.emit("listed", {});
+      });
+      return opened;
+    }
+
+    it("narrows the list as the user types, by task, key, branch or pull request, case ignored, groups in order and an emptied one left out", async () => {
+      await openOnRuns();
+      expect(filterField()).toHaveValue("");
+      type("LOGIN");
+      expect(groups()).toEqual([["Needs you · 1", ["1"]]]);
+      type("key002");
+      expect(groups()).toEqual([["Needs you · 1", ["2"]]]);
+      type("faster-ci");
+      expect(groups()).toEqual([["Running · 1", ["3"]]]);
+      type("#12");
+      expect(groups()).toEqual([["Finished · 1", ["4"]]]);
+      type("12");
+      expect(groups()).toEqual([["Finished · 1", ["4"]]]);
+      type("e");
+      expect(groups()).toEqual([
+        ["Needs you · 2", ["2", "1"]],
+        ["Running · 1", ["3"]],
+        ["Finished · 1", ["4"]],
+      ]);
+      type("");
+      expect(groups()).toHaveLength(3);
+    });
+
+    it("finds closed runs only while they are listed, and keeps the closed count whole", async () => {
+      await openOnRuns();
+      type("login");
+      expect(groups()).toEqual([["Needs you · 1", ["1"]]]);
+      type("#7");
+      expect(screen.getByText("No run matches.")).toBeInTheDocument();
+      fireEvent.click(closedToggle(1));
+      expect(filterField()).toHaveValue("#7");
+      expect(groups()).toEqual([["Closed · 1", ["5"]]]);
+      type("login");
+      expect(groups()).toEqual([["Closed · 1", ["5"]]]);
+      type("#12");
+      expect(screen.getByText("No run matches.")).toBeInTheDocument();
+      expect(closedToggle(1)).toBeInTheDocument();
+    });
+
+    it("says when no run matches, and Escape clears the filter, but not during an input method's composition", async () => {
+      await openOnRuns();
+      type("no such run");
+      expect(groups()).toEqual([]);
+      expect(screen.getByText("No run matches.")).toBeInTheDocument();
+      expect(screen.queryByText("No runs.")).not.toBeInTheDocument();
+      fireEvent.keyDown(filterField(), { key: "Escape", isComposing: true });
+      expect(filterField()).toHaveValue("no such run");
+      fireEvent.keyDown(filterField(), { key: "Escape" });
+      expect(filterField()).toHaveValue("");
+      expect(screen.queryByText("No run matches.")).not.toBeInTheDocument();
+      expect(groups()).toHaveLength(3);
+    });
+
+    it("says there are no runs, not that none matches, when there are none to filter", async () => {
+      await openApp();
+      type("anything");
+      expect(screen.getByText("No runs.")).toBeInTheDocument();
+      expect(screen.queryByText("No run matches.")).not.toBeInTheDocument();
+    });
+
+    // The window is narrow (quietMediaQuery), so a run's detail takes the list's place.
+    it("keeps each project tab's text while another tab is shown, and while a run is shown in its place", async () => {
+      await openOnRuns();
+      type("key002");
+      await openProject("~/other");
+      expect(filterField()).toHaveValue("");
+      type("elsewhere");
+      fireEvent.click(projectTab("proj"));
+      expect(filterField()).toHaveValue("key002");
+      expect(groups()).toEqual([["Needs you · 1", ["2"]]]);
+      fireEvent.click(projectTab("other"));
+      expect(filterField()).toHaveValue("elsewhere");
+      fireEvent.click(projectTab("proj"));
+      fireEvent.click(runButton("20261024-150000-000002"));
+      expect(screen.queryByRole("searchbox", { name: "Filter runs" })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
+      expect(filterField()).toHaveValue("key002");
+    });
   });
 
   it("opens another project in a tab of its own and remembers it", async () => {
@@ -1032,6 +1147,63 @@ describe("the run detail", () => {
   });
 });
 
+describe("the pull requests' states", () => {
+  const CHECKED = "2026-12-16T10:04:00+00:00";
+
+  /** openApp, its server's /pr-states answering states. */
+  async function openWithStates(states: Record<string, unknown>) {
+    const fetch = stubServer({});
+    const served = fetch.getMockImplementation();
+    if (!served) {
+      throw new Error("stubServer's fetch has no implementation");
+    }
+    fetch.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(url).pathname === "/pr-states" ? new Response(JSON.stringify(states)) : served(url, init),
+    );
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    return { fetch, source: FakeEventSource.last };
+  }
+
+  /** The cwd of each /pr-states fetch asked, in order. */
+  function prStatesAsked(fetch: ReturnType<typeof stubServer>): (string | null)[] {
+    const urls = fetch.mock.calls.map(([url]) => new URL(url));
+    return urls.filter((url) => url.pathname === "/pr-states").map((url) => url.searchParams.get("cwd"));
+  }
+
+  it("badges a run's pull request in the list and in its detail", async () => {
+    const { source } = await openWithStates({ [DONE]: { state: "MERGED", draft: false, checked_at: CHECKED } });
+    act(() => source.replay("the stream opened"));
+    const badge = await within(row(DONE)).findByText("Merged");
+    expect(badge).toHaveAttribute("title", `Checked ${new Date(CHECKED).toLocaleString()}`);
+    fireEvent.click(row(DONE));
+    const detail = screen.getByRole("region", { name: "run beef00" });
+    expect(within(detail).getByText("Merged")).toHaveClass("pr-badge");
+  });
+
+  it("asks while the list shows, not while a narrow window's run detail or another tab hides it, and as it shows again", async () => {
+    const { fetch, source } = await openWithStates({});
+    await waitFor(() => expect(prStatesAsked(fetch)).toHaveLength(1));
+    const [proj] = prStatesAsked(fetch);
+    const asksOf = (cwd: string | null | undefined) => prStatesAsked(fetch).filter((asked) => asked === cwd).length;
+    act(() => source.replay("the stream opened"));
+
+    fireEvent.click(row(DONE));
+    expect(screen.getByRole("region", { name: "run beef00" })).toBeInTheDocument();
+    await act(async () => {});
+    expect(asksOf(proj)).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "‹ Runs" }));
+    await waitFor(() => expect(asksOf(proj)).toBe(2));
+
+    await openProject("~/other");
+    await waitFor(() => expect(asksOf("/home/me/other")).toBe(1));
+    expect(asksOf(proj)).toBe(2);
+    fireEvent.click(projectTab("proj"));
+    await waitFor(() => expect(asksOf(proj)).toBe(3));
+    expect(asksOf("/home/me/other")).toBe(1);
+  });
+});
+
 // The tests' matchMedia (setup.ts) matches no width, so every other test sees the narrow layout, the list and the
 // detail in turn.
 describe("the runs and the chosen run side by side", () => {
@@ -1168,6 +1340,49 @@ describe("the runs and the chosen run side by side", () => {
     act(() => emitInterviewNotWaiting(source));
     expect(shownKey()).toBe("c0ffee");
     expect(runButton(RUN)).toHaveFocus();
+  });
+
+  // The shown run's button is not drawn while the filter hides the run, so the pane's effect has none to focus; the
+  // next two tests hold where the focus goes instead (review 554 finding 1).
+  it("gives the focus to the list's first enabled button when the run started beside it is one the filter hides", async () => {
+    stubServer({}, {}, {}, { runStatus: 202, runBody: { run: RUN, listed: false } });
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    const source = FakeEventSource.last;
+    act(() => source.replay("the stream opened"));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter runs" }), { target: { value: "beef00" } });
+
+    const column = document.querySelector(".run-column") as HTMLElement;
+    fireEvent.click(within(column).getByRole("button", { name: "New run…" }));
+    const form = await screen.findByRole("dialog", { name: "New run" });
+    await waitFor(() => expect(within(form).queryByText("Reading the workflows…")).not.toBeInTheDocument());
+    fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "Add a rate limiter" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    const pane = document.querySelector(".run-pane") as HTMLElement;
+    expect(await within(pane).findByText(new RegExp(`^Run ${RUN} has started but is not listed yet`))).toBeInTheDocument();
+
+    act(() => within(pane).getByRole("button", { name: "Stop waiting" }).focus());
+    act(() => emitInterviewNotWaiting(source));
+    expect(shownKey()).toBe("c0ffee");
+    expect(listed(RUN)).toBeNull();
+    expect(within(column).getByRole("button", { name: "New run…" })).toHaveFocus();
+  });
+
+  it("opens a run the filter hides from the needs-you dialog with the focus on its asking agent's tab", async () => {
+    stubServer({}, {}, {}, {}, {}, {}, {}, {}, {}, {});
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    const source = FakeEventSource.last;
+    act(() => source.replay("the stream opened"));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter runs" }), { target: { value: "beef00" } });
+    const asks = [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }];
+    const record = { ...recordThrough(RUN, "the spec was written and the build started"), backend: "acp", asks };
+    act(() => source.emit("record", { run: RUN, record }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Run c0ffee needs you" })).getByRole("button", { name: "Open run" }));
+    expect(shownKey()).toBe("c0ffee");
+    expect(listed(RUN)).toBeNull();
+    const detail = screen.getByRole("region", { name: "run c0ffee" });
+    expect(within(detail).getByRole("tab", { name: "build", selected: true })).toHaveFocus();
   });
 
   it("keeps the chosen run through a problem on a reopened stream, showing it again once the stream lists it", async () => {
@@ -2216,6 +2431,56 @@ describe("the run form", () => {
     expect(start.requests).toBeUndefined();
   });
 
+  it("opens with the task typed before the app restarted, until it is discarded", async () => {
+    const first = await openForm();
+    typeTask(first.form, "Add a rate limiter");
+    cleanup();
+
+    const { form } = await openForm();
+    expect(within(form).getByLabelText("Task")).toHaveValue("Add a rate limiter");
+    fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Discard the task?" })).getByRole("button", { name: "Discard" }));
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    expect(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task")).toHaveValue("");
+    expect(localStorage.getItem('orchestrator.draft.task "/home/me/proj"')).toBeNull();
+  });
+
+  it("takes and starts a task as ever where storage cannot be read or written", async () => {
+    const start: FakeStart = {};
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const getItem = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    try {
+      const { form } = await openForm(start);
+      expect(within(form).getByLabelText("Task")).toHaveValue("");
+      typeTask(form, "Add a rate limiter");
+      expect(within(form).getByLabelText("Task")).toHaveValue("Add a rate limiter");
+      fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+      await waitFor(() => expect(start.requests).toHaveLength(1));
+      expect(start.requests?.[0]?.body.task).toBe("Add a rate limiter");
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      getItem.mockRestore();
+      setItem.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("forgets the task kept for the project once its run starts", async () => {
+    const { form } = await openForm();
+    typeTask(form, "Add a rate limiter");
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    expect(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task")).toHaveValue("");
+    expect(localStorage.getItem('orchestrator.draft.task "/home/me/proj"')).toBeNull();
+  });
+
   /** The labels of the rows of roles, in order. */
   const roleRows = (form: HTMLElement) =>
     within(form)
@@ -2649,5 +2914,256 @@ describe("a window whose close cannot be guarded", () => {
     expect(topBar?.compareDocumentPosition(notice)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(notice.compareDocumentPosition(screen.getByRole("tablist"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     warn.mockRestore();
+  });
+});
+
+describe("the keys", () => {
+  /** Presses key with the platform's modifier (Ctrl, or with mac Cmd) in the element that has the focus, init adding to
+   * the event, as the keydown reaches the window through it. code is the letter's or digit's key, or key itself. */
+  function press(key: string, init: KeyboardEventInit = {}, mac = false) {
+    const code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : /^\d$/.test(key) ? `Digit${key}` : key;
+    fireEvent.keyDown(document.activeElement ?? document.body, { key, code, ...(mac ? { metaKey: true } : { ctrlKey: true }), ...init });
+  }
+
+  const filterField = () => screen.getByRole("searchbox", { name: "Filter runs" });
+  const newRun = () => screen.queryByRole("dialog", { name: "New run" });
+  const later = () => fireEvent.click(within(screen.getByRole("dialog", { name: /needs you$/ })).getByRole("button", { name: "Later" }));
+
+  it("opens New run with Ctrl+N from the runs filter, a text field", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the stream opened"));
+    filterField().focus();
+    press("n");
+    expect(newRun()).not.toBeNull();
+    expect(await screen.findByRole("dialog", { name: "New run" })).toBeInTheDocument();
+  });
+
+  it("takes Cmd on macOS, not Ctrl, and Ctrl elsewhere, not Cmd", async () => {
+    await openApp();
+    press("n", {}, true);
+    expect(newRun()).toBeNull();
+
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      press("n");
+      expect(newRun()).toBeNull();
+      press("n", {}, true);
+      expect(newRun()).not.toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("does nothing while another dialog is open, nor during an input method's composition", async () => {
+    await openApp();
+    fireEvent.click(screen.getByRole("button", { name: "Settings…" }));
+    const settings = screen.getByRole("dialog", { name: "Settings" });
+    press("n");
+    press("k");
+    expect(newRun()).toBeNull();
+    expect(filterField()).not.toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(settings).not.toBeInTheDocument();
+
+    filterField().focus();
+    press("n", { isComposing: true });
+    expect(newRun()).toBeNull();
+  });
+
+  it("does nothing with New run… disabled by a problem with the project", async () => {
+    const { source } = await openApp();
+    act(() => source.emit("problem", { error: "ssh: connection refused" }));
+    expect(screen.getByRole("button", { name: "New run…" })).toBeDisabled();
+    press("n");
+    expect(newRun()).toBeNull();
+  });
+
+  it("shows project tab n with Ctrl+n, the focus on its tab, and does nothing for a tab not there", async () => {
+    await openApp();
+    await openProject("~/other");
+    filterField().focus();
+    press("1");
+    expect(projectTab("proj")).toHaveAttribute("aria-selected", "true");
+    expect(projectTab("proj")).toHaveFocus();
+    press("2");
+    expect(projectTab("other")).toHaveAttribute("aria-selected", "true");
+    expect(projectTab("other")).toHaveFocus();
+    press("3");
+    expect(projectTab("other")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("goes with Ctrl+J to the next ask on its agent's tab, across projects, in the needs-you dialog's order, wrapping round", async () => {
+    stubServer({}, {}, {}, {}, {}, {}, {}, {}, {}, {});
+    render(<App connect={connect} appWindow={new FakeWindow()} />);
+    await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+    const proj = FakeEventSource.last;
+    act(() => proj.replay("the stream opened"));
+    await openProject("~/other");
+    const other = FakeEventSource.last;
+    const building = recordThrough(RUN, "the spec was written and the build started");
+    const waits = (role: string) => ({ role, permissions: [], waiting: "idle", message: null, message_cut: false });
+    act(() => proj.emit("record", { run: RUN, record: { ...building, backend: "acp", asks: [waits("build"), waits("spec")] } }));
+    // An older run, so asked of first, in the other project.
+    const older = "20261024-080000-f00d00";
+    act(() => other.emit("record", { run: older, record: { ...building, id: older, key: "f00d00", backend: "acp", asks: [waits("build")] } }));
+    later();
+
+    /** The project tab shown, the run in detail and its agent tab chosen, by name; and that agent tab. */
+    const inView = () => {
+      const detail = screen.getByRole("region", { name: /^run / });
+      const agent = within(detail).getByRole("tab", { selected: true, name: /^(build|spec)$/ });
+      const project = screen.getByRole("tab", { selected: true, name: /^(proj|other)/ }).querySelector(".tab-name")?.textContent;
+      return { shown: [project, detail.getAttribute("aria-label"), agent.textContent], agent };
+    };
+    press("j");
+    expect(inView().shown).toEqual(["other", "run f00d00", "build"]);
+    expect(inView().agent).toHaveFocus();
+    press("j");
+    expect(inView().shown).toEqual(["proj", "run c0ffee", "build"]);
+    expect(inView().agent).toHaveFocus();
+    press("j");
+    expect(inView().shown).toEqual(["proj", "run c0ffee", "spec"]);
+    press("j");
+    expect(inView().shown).toEqual(["other", "run f00d00", "build"]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("does nothing with Ctrl+J or Ctrl+K while the needs-you dialog is open", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the stream opened"));
+    const building = recordThrough(RUN, "the spec was written and the build started");
+    const asks = [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }];
+    act(() => source.emit("record", { run: RUN, record: { ...building, backend: "acp", asks } }));
+    const dialog = screen.getByRole("dialog", { name: "Run c0ffee needs you" });
+    press("j");
+    press("k");
+    expect(dialog).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "run c0ffee" })).toBeNull();
+    expect(filterField()).not.toHaveFocus();
+  });
+
+  it("takes Cmd for J, K, N and Enter on macOS too", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      const start: FakeStart = {};
+      stubServer({}, {}, {}, start);
+      render(<App connect={connect} appWindow={new FakeWindow()} />);
+      await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+      const source = FakeEventSource.last;
+      act(() => source.replay("the stream opened"));
+      const building = recordThrough(RUN, "the spec was written and the build started");
+      const asks = [{ role: "build", permissions: [], waiting: "idle", message: null, message_cut: false }];
+      act(() => source.emit("record", { run: RUN, record: { ...building, backend: "acp", asks } }));
+      later();
+
+      press("j", {}, true);
+      const detail = screen.getByRole("region", { name: "run c0ffee" });
+      expect(within(detail).getByRole("tab", { name: "build", selected: true })).toHaveFocus();
+      press("k", {}, true);
+      expect(filterField()).toHaveFocus();
+      press("n", {}, true);
+      const form = await screen.findByRole("dialog", { name: "New run" });
+      await waitFor(() => expect(within(form).queryByText("Reading the workflows…")).not.toBeInTheDocument());
+      fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "Add a rate limiter" } });
+      press("Enter", {}, true);
+      await waitFor(() => expect(newRun()).toBeNull());
+      expect(start.requests).toHaveLength(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("does nothing with Ctrl+J while nothing asks", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the stream opened"));
+    filterField().focus();
+    press("j");
+    expect(filterField()).toHaveFocus();
+  });
+
+  it("focuses the runs filter with Ctrl+K, going back to the list from a run's detail in a narrow window", async () => {
+    const { source } = await openApp();
+    act(() => source.replay("the stream opened"));
+    fireEvent.click(runButton(DONE));
+    expect(screen.getByRole("region", { name: "run beef00" })).toBeInTheDocument();
+    press("k");
+    expect(screen.queryByRole("region", { name: "run beef00" })).toBeNull();
+    expect(filterField()).toHaveFocus();
+  });
+
+  it("focuses the runs filter with Ctrl+K beside a run's detail in a wide window, keeping the detail", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => (query === "(min-width: 1000px)" ? fakeMediaQuery(true) : quietMediaQuery(query)));
+    const { source } = await openApp();
+    act(() => source.replay("the stream opened"));
+    fireEvent.click(runButton(DONE));
+    press("k");
+    expect(screen.getByRole("region", { name: "run beef00" })).toBeInTheDocument();
+    expect(filterField()).toHaveFocus();
+  });
+
+  describe("Ctrl+Enter", () => {
+    async function openForm(start: FakeStart) {
+      stubServer({}, {}, {}, start);
+      render(<App connect={connect} appWindow={new FakeWindow()} />);
+      await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+      press("n");
+      const form = await screen.findByRole("dialog", { name: "New run" });
+      await waitFor(() => expect(within(form).queryByText("Reading the workflows…")).not.toBeInTheDocument());
+      return form;
+    }
+
+    it("starts the run from the New run form's task", async () => {
+      const start: FakeStart = {};
+      const form = await openForm(start);
+      const task = within(form).getByLabelText("Task");
+      fireEvent.change(task, { target: { value: "Add a rate limiter" } });
+      expect(task).toHaveFocus();
+      press("Enter");
+      await waitFor(() => expect(newRun()).toBeNull());
+      expect(start.requests).toEqual([
+        { cwd: "/home/me/proj", body: { task: "Add a rate limiter", workflow: "default", permission_mode: "default", no_pr: false, worktree: true } },
+      ]);
+    });
+
+    it("starts nothing without a task, nor during an input method's composition", async () => {
+      const start: FakeStart = {};
+      const form = await openForm(start);
+      press("Enter");
+      fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "Add a rate limiter" } });
+      press("Enter", { isComposing: true });
+      expect(newRun()).not.toBeNull();
+      expect(start.requests).toBeUndefined();
+    });
+
+    it("starts nothing from a dialog in front of the form", async () => {
+      const start: FakeStart = {};
+      const form = await openForm(start);
+      fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "Add a rate limiter" } });
+      fireEvent.keyDown(window, { key: "Escape" });
+      const discard = screen.getByRole("dialog", { name: "Discard the task?" });
+      expect(within(discard).getByRole("button", { name: "Keep editing" })).toHaveFocus();
+      press("Enter");
+      expect(start.requests).toBeUndefined();
+      expect(discard).toBeInTheDocument();
+    });
+
+    it("does nothing outside the form", async () => {
+      const start: FakeStart = {};
+      stubServer({}, {}, {}, start);
+      render(<App connect={connect} appWindow={new FakeWindow()} />);
+      await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+      filterField().focus();
+      press("Enter");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(start.requests).toBeUndefined();
+    });
+  });
+
+  it("are listed in Settings, with Ctrl off macOS", async () => {
+    await openApp();
+    fireEvent.click(screen.getByRole("button", { name: "Settings…" }));
+    const keys = within(screen.getByRole("dialog", { name: "Settings" })).getByRole("group", { name: "Keys" });
+    expect(within(keys).getAllByRole("rowheader").map((h) => h.textContent)).toEqual(["Ctrl+N", "Ctrl+1 … Ctrl+9", "Ctrl+J", "Ctrl+K", "Ctrl+Enter"]);
+    expect(within(keys).getByRole("row", { name: /Ctrl\+K/ })).toHaveTextContent("Find runs: the runs filter");
   });
 });

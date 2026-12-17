@@ -8,15 +8,16 @@ use crate::agents::RunPlaces;
 use crate::error::OrchestratorError;
 use crate::herdr::{AgentAddress, AgentConsole, HerdrError, HerdrServer, Workspaces};
 use crate::host::fake::memory_runs;
-use crate::host::{Exec, ExecError, Host, ProcessHost, RunFile, RunFileText};
+use crate::host::{Completed, Exec, ExecError, Host, ProcessHost, RunFile, RunFileText};
 use crate::interrupt::Interrupt;
 use crate::serve::{Reached, SweepConnect, SweepReached};
 use crate::state::SavedRun;
+use serde_json::Value;
 
 /// A Host whose files are `files`, whose saved runs are those files as the real Host would give them
 /// (host/fake/memory_runs.rs), its run files listed by their `mtimes`, and which records the path of every read,
-/// read_inside's included, in `reads`. It is this machine's, runs no command, and none of its
-/// files is a link, so every one stays inside its run directory.
+/// read_inside's included, in `reads`. It is this machine's, runs no command but the gh its `pull_requests` script, and
+/// none of its files is a link, so every one stays inside its run directory.
 #[derive(Default)]
 pub struct ServeHost {
     state: Mutex<Files>,
@@ -45,6 +46,16 @@ pub struct Files {
     /// While set, a change to the files that lands just after the next run_states_inside has read them, before any
     /// other read; it is done once.
     pub after_run_states_inside: Option<FilesChange>,
+    /// By URL, the JSON `gh pr view URL --json state,isDraft` prints of a pull request; gh panics for any other.
+    pub pull_requests: BTreeMap<String, Value>,
+    /// While set, gh cannot be used: each gh command exits with this status, printing the text on stderr, as for gh
+    /// missing (127) or logged out (4).
+    pub gh_unusable: Option<(i32, &'static str)>,
+    /// The arguments of each gh command, in order, an unusable gh's included.
+    pub gh_calls: Vec<Vec<String>>,
+    /// While set, what runs at the start of each gh command, as other requests may while gh runs; outside these files'
+    /// lock, so it may use the ServeHost.
+    pub while_gh: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// A change a test makes to a ServeHost's files.
@@ -113,6 +124,23 @@ impl Host for ServeHost {
         let mut s = self.state();
         s.run_files_inside_calls += 1;
         Ok(memory_runs::run_files(&s.files, |path| s.mtimes.get(path).copied().unwrap_or(0), run_dir))
+    }
+
+    fn gh_run(&self, _cwd: &str, args: &[&str]) -> Result<Completed, OrchestratorError> {
+        let meanwhile = self.state().while_gh.clone();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
+        let mut s = self.state();
+        s.gh_calls.push(args.iter().map(|a| a.to_string()).collect());
+        if let Some((status, said)) = s.gh_unusable {
+            return Ok(Completed { status, stdout: String::new(), stderr: said.into() });
+        }
+        let ["pr", "view", url, "--json", "state,isDraft"] = args else {
+            panic!("ServeHost got an unscripted gh command: {args:?}")
+        };
+        let pr = s.pull_requests.get(*url).unwrap_or_else(|| panic!("ServeHost has no pull request {url}"));
+        Ok(Completed { status: 0, stdout: pr.to_string(), stderr: String::new() })
     }
 }
 

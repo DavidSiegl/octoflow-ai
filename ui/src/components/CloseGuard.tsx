@@ -1,7 +1,7 @@
 import type { UserAttentionType } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 import { type Api, type Project, type StoppedRun, withDeadline } from "../api";
-import type { UnsavedWork } from "../unsaved";
+import type { Unsaved, UnsavedWork } from "../unsaved";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
 
@@ -34,7 +34,7 @@ export interface Leave {
 /** What the app may ask of the close guard besides guarding the window's close (CloseGuard's ref). */
 export interface CloseGuardHandle {
   /** Ask what a close of the window asks, then take the app out by way where a close would destroy the window: with
-   * nothing to ask, once unsaved work is dropped and the runs running are kept (Keep running, or a saved "keep") or
+   * nothing to ask, once unsaved work is let go (dropped, or kept for the next start) and the runs running are kept (Keep running, or a saved "keep") or
    * stopped (Stop all, or a saved "stop"), or on Close anyway. While way.go runs, the window is held as during a close:
    * inert behind a dialog saying way.going, its close refused where the guard can hear it (with the close unguarded,
    * as the notice says, a close still ends the app, during way.go too). Resolves to false on Stay open or Escape, without
@@ -59,8 +59,8 @@ interface Listed {
   runs: StoppedRun[];
 }
 
-/** Where the close dialog is: asking whether to drop the unsaved work (UnsavedWork.list) there was when the window was
- * asked to close; checking which runs are running, once that work is dropped or when there was none, the window inert
+/** Where the close dialog is: asking whether to close on the unsaved work (UnsavedWork.list) there was when the window
+ * was asked to close; checking which runs are running, once that work is let go or when there was none, the window inert
  * meanwhile; asking about the runs running then, by project; stopping the projects asked about; or failed, with the
  * runs that did not stop, by project, empty when the stop left none or there was no stop. problem, on the last two, is
  * a sentence saying why the window did not close when it was asked to. Or, for a leave (CloseGuardHandle.leave) only,
@@ -69,7 +69,7 @@ interface Listed {
  * nothing in it to act on, and a stop that ends meanwhile leaves the window to that destroy, moving to failed only to
  * list the runs it left running. */
 type Closing = (
-  | { step: "unsaved"; unsaved: string[] }
+  | { step: "unsaved"; unsaved: Unsaved[] }
   | { step: "checking" }
   | { step: "ask"; running: Listed[] }
   | { step: "stopping"; running: Listed[]; problem?: string }
@@ -78,9 +78,10 @@ type Closing = (
 ) & { destroying?: boolean };
 
 /** Guards the window's close while unsaved holds work or one of projects, those open, has "acp" runs running
- * (Api.previewStop); a project with no folder (cwd "") has none. With unsaved work it first asks whether to drop it.
- * With runs running it asks whether to keep them running or stop them, listing them under their projects, unless a
- * choice was saved with "Don't ask again" (Api.closeChoice), and then closes the window. Stop all stops the projects
+ * (Api.previewStop); a project with no folder (cwd "") has none. With unsaved work it first asks whether to close on
+ * it, saying what closing drops and what it keeps for the next start. With runs running it asks whether to keep them
+ * running or stop them, listing them under their projects, unless a choice was saved with "Don't ask again"
+ * (Api.closeChoice), and then closes the window. Stop all stops the projects
  * it listed, whatever is open by then. Either question can be left with Stay open or Escape, which keeps the window,
  * its work and its runs as they were. It asks nothing about runs when the choice is to keep them running, when no run
  * is running, and when the server cannot say within CLOSE_CHECK_WAIT (of the projects open when it says), since it
@@ -233,7 +234,7 @@ export function CloseGuard({
     return runsQuestion();
   }, [moveTo, runsQuestion]);
 
-  // Unsaved work is asked about at once, as no server is needed for it; the runs only once it is dropped, or when there
+  // Unsaved work is asked about at once, as no server is needed for it; the runs only once it is let go, or when there
   // was none: asks about them, or closes with none to ask about.
   const checkRuns = useCallback(() => {
     void check().then((question) => (question ? moveTo(question) : close()));
@@ -464,7 +465,9 @@ function CloseWhenLate({ onClose, destroying }: { onClose: () => void; destroyin
   );
 }
 
-/** What closing the window would drop, under title, with "Stay open" (focused, and Escape) or "Discard and close". */
+/** The unsaved work closing the window would drop, and that it would keep for the next start, under title, each list
+ * shown only when it holds something, with "Stay open" (focused, and Escape) or, to close, "Discard and close" while
+ * something would be dropped and "Close" when all would be kept. */
 function UnsavedDialog({
   title,
   unsaved,
@@ -472,28 +475,40 @@ function UnsavedDialog({
   onDiscard,
 }: {
   title: string;
-  unsaved: string[];
+  unsaved: Unsaved[];
   onStay: () => void;
   onDiscard: () => void;
 }) {
+  const dropped = unsaved.filter((u) => u.closing === "drops");
+  const kept = unsaved.filter((u) => u.closing === "keeps");
   return (
     <Dialog title={title} className="close-app" onEscape={onStay}>
-      <p>Closing the app drops what is not saved:</p>
-      <ul>
-        {unsaved.map((what, i) => (
-          // Two holders may word what they hold alike.
-          <li key={i}>{what}</li>
-        ))}
-      </ul>
+      {dropped.length > 0 && <UnsavedList intro="Closing the app drops what is not saved:" unsaved={dropped} />}
+      {kept.length > 0 && <UnsavedList intro="Kept on this computer for the next start:" unsaved={kept} />}
       <footer>
-        <button type="button" className="danger" onClick={onDiscard}>
-          Discard and close
+        <button type="button" className={dropped.length > 0 ? "danger" : undefined} onClick={onDiscard}>
+          {dropped.length > 0 ? "Discard and close" : "Close"}
         </button>
         <button type="button" onClick={onStay} autoFocus>
           Stay open
         </button>
       </footer>
     </Dialog>
+  );
+}
+
+/** A list of the close dialog's unsaved work, after the sentence intro. */
+function UnsavedList({ intro, unsaved }: { intro: string; unsaved: Unsaved[] }) {
+  return (
+    <>
+      <p>{intro}</p>
+      <ul>
+        {unsaved.map(({ what }, i) => (
+          // Two holders may word what they hold alike.
+          <li key={i}>{what}</li>
+        ))}
+      </ul>
+    </>
   );
 }
 

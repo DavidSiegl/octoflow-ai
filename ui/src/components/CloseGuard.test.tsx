@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import type { Api, Project, StoppedRun } from "../api";
@@ -162,12 +162,64 @@ describe("closing the app", () => {
     expect(screen.queryByRole("dialog", { name: "Close the app?" })).not.toBeInTheDocument();
     expect(within(form).getByLabelText("Task")).toHaveValue("a task");
     await close(win);
-    fireEvent.click(screen.getByRole("button", { name: "Discard and close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(win.destroyed).toBe(false);
     // The question about the runs replaces the one about unsaved work, and the one saying it is looking for them.
     await waitFor(() => expect(screen.getByRole("dialog", { name: "Close the app?" })).toHaveTextContent(`1 run is running: ${RUN}.`));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Close the app?" })).getByRole("button", { name: "Keep running" }));
     await waitFor(() => expect(win.destroyed).toBe(true));
+  });
+
+  it("asks about a task New run kept from before the app restarted", async () => {
+    const win = await openApp({});
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    fireEvent.change(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task"), { target: { value: "a task" } });
+    cleanup();
+    await openApp({}, win);
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    expect(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task")).toHaveValue("a task");
+
+    await close(win);
+
+    expect(screen.getByRole("dialog", { name: "Close the app?" })).toHaveTextContent("the task typed into New run");
+  });
+
+  it("says a task typed into New run is kept for the next start, not dropped, and opens New run with it after the close", async () => {
+    const win = await openApp({});
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    fireEvent.change(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task"), { target: { value: "a task" } });
+
+    await close(win);
+
+    const ask = screen.getByRole("dialog", { name: "Close the app?" });
+    expect(ask).toHaveTextContent("Kept on this computer for the next start:the task typed into New run");
+    expect(ask).not.toHaveTextContent(/drop|lost|discard/i);
+    expect(within(ask).queryByRole("button", { name: /discard/i })).toBeNull();
+    fireEvent.click(within(ask).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(win.destroyed).toBe(true));
+    cleanup();
+    await openApp({});
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    expect(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task")).toHaveValue("a task");
+  });
+
+  it("lists a workflow's changes as dropped and a task as kept when it holds both, with Discard and close", async () => {
+    const win = await openApp({});
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    const form = await screen.findByRole("dialog", { name: "New run" });
+    fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "a task" } });
+    fireEvent.change(await within(form).findByLabelText("Workflow"), { target: { value: "tdd" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Edit…" }));
+    const editor = await screen.findByRole("dialog", { name: "tdd" });
+    fireEvent.change(await within(editor).findByLabelText("Description"), { target: { value: "Changed." } });
+
+    await close(win);
+
+    const ask = screen.getByRole("dialog", { name: "Close the app?" });
+    expect(ask).toHaveTextContent(
+      "Closing the app drops what is not saved:the changes to tddKept on this computer for the next start:the task typed into New run",
+    );
+    expect(within(ask).getByRole("button", { name: "Discard and close" })).toHaveClass("danger");
   });
 
   it("asks about unsaved work before the server answers, and about the runs as they are once it is discarded", async () => {
@@ -178,10 +230,10 @@ describe("closing the app", () => {
     fireEvent.change(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task"), { target: { value: "a task" } });
     // The server holds its answer about the runs: a close that waited on it would not settle.
     await close(win);
-    expect(screen.getByRole("dialog", { name: "Close the app?" })).toHaveTextContent("Closing the app drops what is not saved:");
+    expect(screen.getByRole("dialog", { name: "Close the app?" })).toHaveTextContent("Kept on this computer for the next start:");
     stop.running = [];
     answer();
-    fireEvent.click(screen.getByRole("button", { name: "Discard and close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(win.destroyed).toBe(true));
     expect(screen.queryByRole("button", { name: "Keep running" })).not.toBeInTheDocument();
   });
