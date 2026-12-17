@@ -274,6 +274,15 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   two checkpoints differs from run to run. Decided against (the user's ruling, 2026-11-11): a serve whose poll the
   harness can step, a hook in the engine; the folded stream is the contract, as the desktop app reads it.
 
+- **The e2e scenario `branches_pruned` fails about every other run.** Found in cli-explore-findings/01, on 4bd583cf
+  too (4 of 6 runs): `World::repository` (`engine/e2e/tests/e2e/world.rs`) walks the refs by name to list the commits,
+  and the normalizer numbers the shas in that order. With two runs' `refs/orchestrator/<key>/round/1` left in the
+  project, the order is that of their random keys, so `<sha:2>` and `<sha:3>` swap. Closed by walking the refs in an
+  order that does not depend on the keys, as by their normalized names.
+- **The app's run map calls a branch pushed alone a pull request.** Found in cli-explore-findings/01: the publish
+  stage of a run ended by `resume --no-pr` reads "pull request" (`ui/src/components/RunMap.tsx`), since a run's record
+  (`RunRecord`) does not carry `RunState::push_only`; `show` and summary.md say what became of it. Closed by a key in
+  the record and a label of its own.
 - **unexpected-paths reads only the contract step's file.** `unexpected_paths` judges each path the change touches
   against `RunChange.spec`, the contract step's file, so a workflow whose contract is in business terms, such as
   the built-in `product-team`, whose requirements name no file and whose `design.md` lists the

@@ -156,6 +156,7 @@ impl FakeTools {
             ("gh auth status", completed("github.com\n  ✓ Logged in to github.com\n")),
             ("gitleaks git --help", completed("Usage: gitleaks git [flags]\n")),
             ("sh -c", completed("")),
+            ("gh repo view", completed(r#"{"url": "https://github.com/me/proj"}"#)),
             ("git -C /proj rev-parse --show-toplevel", completed("/proj\n")),
             ("git -C /proj remote get-url origin", completed("git@github.com:me/proj.git\n")),
             ("git -C /home/u/proj rev-parse --show-toplevel", completed("/home/u/proj\n")),
@@ -227,6 +228,10 @@ impl FakeTools {
         if is_preflight(&argv) {
             let answer = t.answers[&vec!["sh".to_string(), "-c".to_string()]].clone();
             return played(&answer);
+        }
+        // Host::github_repository's script, answered as the gh command it ends in.
+        if argv[0] == "sh" && argv[2].ends_with("&& gh repo view --json url") {
+            return played(&t.answers[&["gh", "repo", "view"].map(String::from).to_vec()].clone());
         }
         if argv[0] == "sh" && argv[2] == crate::herdr::PANE_SHELL_SCRIPT {
             return played(&t.pane_shell);
@@ -367,7 +372,9 @@ fn all_present() {
     for kind in HARNESS_NAMES {
         want.extend([format!("{kind} CLI"), format!("{kind} integration")]);
     }
-    want.extend(["git", "gh", "gitleaks", "git checkout", "origin", "local quality gate"].map(String::from));
+    want.extend(
+        ["git", "gh", "gitleaks", "git checkout", "origin", "origin on GitHub", "local quality gate"].map(String::from),
+    );
     assert_eq!(order, want);
     let checks = setup(&tools, None, Some("/proj"));
     assert_eq!(failed(&checks, &order), Vec::<String>::new());
@@ -375,6 +382,7 @@ fn all_present() {
     assert_eq!(checks["pane shell"].detail, "/bin/bash ($SHELL)");
     assert_eq!(checks["claude integration"].detail, "current (v3)");
     assert_eq!(checks["origin"].detail, "git@github.com:me/proj.git");
+    assert_eq!(checks["origin on GitHub"].detail, "https://github.com/me/proj");
     let (out, status) = reported(&checks, &order);
     assert_eq!(status, 0);
     assert!(out.lines().all(|l| l.starts_with("ok      ")), "{out}");
@@ -1157,6 +1165,47 @@ fn no_origin() {
 }
 
 #[test]
+fn an_origin_gh_finds_no_repository_at_is_a_warning() {
+    let tools = FakeTools::new();
+    tools.answer("git -C /proj remote get-url origin", completed("/srv/origin.git\n"));
+    tools.answer("gh repo view", failing("none of the git remotes configured for this repository point to", 1));
+    let order = names(&tools, Some("/proj"));
+    let checks = setup(&tools, None, Some("/proj"));
+    assert!(checks["origin"].ok);
+    let want = check_of(
+        "origin on GitHub",
+        Level::Optional,
+        false,
+        "gh finds no GitHub repository at /srv/origin.git; a run without --no-pr refuses to start",
+        "point origin at a GitHub repository, or run with --no-pr",
+    );
+    assert_eq!(checks["origin on GitHub"], want);
+    let (out, status) = reported(&checks, &order);
+    assert_eq!(status, 0, "{out}");
+    assert!(out.contains("warn    origin on GitHub: "), "{out}");
+    tools.answer("gh repo view", Answer::TimesOut);
+    let unanswered = setup(&tools, None, Some("/proj"))["origin on GitHub"].clone();
+    assert!(
+        unanswered.detail.starts_with("gh could not look up origin: gh repo view --json url did not answer within"),
+        "{unanswered:?}"
+    );
+    assert_eq!(unanswered.fix, "see what gh says and run doctor again, or run with --no-pr");
+    // gh is not asked while it cannot answer.
+    tools.answer("gh auth status", failing("logged out", 1));
+    assert!(setup(&tools, None, Some("/proj"))["origin on GitHub"].detail.starts_with("skipped: needs gh"));
+}
+
+#[test]
+fn a_credential_in_origins_url_is_not_shown() {
+    let tools = FakeTools::new();
+    tools.answer("git -C /proj remote get-url origin", completed("https://u:hunter2@git.example/o/r.git\n"));
+    tools.answer("gh repo view", failing("none of the git remotes configured for this repository point to", 1));
+    let checks = setup(&tools, None, Some("/proj"));
+    assert_eq!(checks["origin"].detail, "https://git.example/o/r.git");
+    assert!(checks["origin on GitHub"].detail.starts_with("gh finds no GitHub repository at https://git.example/o/r"));
+}
+
+#[test]
 fn cwd_resolved_as_a_run_resolves_it() {
     let tools = FakeTools::new();
     let checks = setup(&tools, Some("box"), Some("~/proj"));
@@ -1459,7 +1508,9 @@ fn the_app_s_acp_setup_checks_each_harness_over_acp_and_nothing_of_herdr() {
     let (checks, order, asked) = acp_setup(&tools, &env, acp_answers);
 
     let mut want: Vec<String> = HARNESS_NAMES.iter().map(|kind| format!("{kind} over ACP")).collect();
-    want.extend(["git", "gh", "gitleaks", "git checkout", "origin", "local quality gate"].map(String::from));
+    want.extend(
+        ["git", "gh", "gitleaks", "git checkout", "origin", "origin on GitHub", "local quality gate"].map(String::from),
+    );
     assert_eq!(order, want);
     assert_eq!(asked, HARNESS_NAMES);
     assert_eq!(checks["agy over ACP"], check_of("agy over ACP", Level::Optional, true, "/usr/bin/agy: agy 1.0", ""));

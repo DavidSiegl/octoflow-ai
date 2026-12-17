@@ -18,7 +18,7 @@ use crate::prompts::{load_prompts, Prompts};
 use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
 use crate::state::LOCAL_GATE;
-use crate::state::{find_run, run_dir, QualityGate, RunState, SavedRun, SourceIssue};
+use crate::state::{find_run, run_dir, PushOnly, QualityGate, RunState, SavedRun, SourceIssue};
 use crate::workflow::{check_gate_mid_run, turn_quality_gate_off, turn_quality_gate_on};
 use crate::workflow_file::{load_workflow_file, named_workflow};
 
@@ -275,8 +275,9 @@ pub fn resumed_state(
 ///
 /// Errors: no run or several match args.run_ref; resume_gate's, with args' --acp and --force; it is past the round
 /// limit it would have; a --role-model or --role-agent names a role its workflow lacks; its quality round limit
-/// does not hold (resume_quality_limit); --watch-pr is given for a --no-pr run; or --max-watch-fixes or
-/// --answer-reviews for a run that does not watch its pull request.
+/// does not hold (resume_quality_limit); --no-pr is given for a run it does not apply to (resume_without_pr);
+/// --watch-pr is given for a --no-pr run; or --max-watch-fixes or --answer-reviews for a run that does not watch its
+/// pull request.
 pub fn resumable_state(
     runs: &[SavedRun],
     args: &ResumeArgs,
@@ -319,26 +320,51 @@ pub fn resumable_state(
         )));
     }
     resume_quality_limit(&mut state, &pipeline, args)?;
+    if args.no_pr {
+        resume_without_pr(&mut state)?;
+    }
     resume_watch(&mut state, args)?;
     // The herdr this resume addresses: the saved one may name the same herdr reached another way.
     state.machine = args.target.machine.clone();
     Ok((state, pipeline))
 }
 
-/// Apply resume's watch flags to state: --watch-pr and --no-watch-pr, the latter also ending its answering of reviews
-/// and its watch's stage; --answer-reviews and --no-answer-reviews; --review-bot, given, replacing the saved bots; and
-/// --max-watch-fixes. Errors: --watch-pr for a --no-pr run; --answer-reviews or --max-watch-fixes for a run that does
-/// not watch its pull request, with the flags applied.
+/// Apply resume's --no-pr to state: the run ends with its branch pushed and no pull request (RunState::push_only).
+/// Errors: the run was started with --no-pr, so it has no branch to push, or its pull request is already open.
+fn resume_without_pr(state: &mut RunState) -> Result<(), OrchestratorError> {
+    if !state.pull_request {
+        return Err(OrchestratorError(format!(
+            "run {} was started with --no-pr, so it opens no pull request and leaves its change uncommitted; resume it \
+             without --no-pr",
+            state.run_id
+        )));
+    }
+    if let Some(url) = state.pr_url.as_deref().filter(|url| !url.is_empty()) {
+        return Err(OrchestratorError(format!(
+            "run {} has already opened {url}, so --no-pr does not apply",
+            state.run_id
+        )));
+    }
+    state.push_only.get_or_insert(PushOnly::Asked);
+    // What a publish that failed to open the pull request found of it.
+    state.conflicts.clear();
+    Ok(())
+}
+
+/// Apply resume's watch flags to state: --watch-pr and --no-watch-pr, the latter, as --no-pr, also ending its
+/// answering of reviews and its watch's stage; --answer-reviews and --no-answer-reviews; --review-bot, given, replacing
+/// the saved bots; and --max-watch-fixes. Errors: --watch-pr for a run that opens no pull request; --answer-reviews or
+/// --max-watch-fixes for a run that does not watch its pull request, with the flags applied.
 fn resume_watch(state: &mut RunState, args: &ResumeArgs) -> Result<(), OrchestratorError> {
     if args.watch_pr {
-        if !state.pull_request {
+        if !state.opens_pull_request() {
             return Err(OrchestratorError(format!(
                 "run {} is a --no-pr run, so it has no pull request to watch",
                 state.run_id
             )));
         }
         state.watch_pr = true;
-    } else if args.no_watch_pr {
+    } else if args.no_watch_pr || args.no_pr {
         state.watch_pr = false;
         state.answer_reviews = false;
         state.watch = None;

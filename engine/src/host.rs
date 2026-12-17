@@ -71,6 +71,25 @@ exec ssh $t'
   export GIT_SSH_COMMAND GIT_SSH_VARIANT
 fi
 exec git -C "$c" "$@""#;
+/// Prints the JSON gh gives for the repository a git remote at the URL on stdin is, run in an empty repository whose
+/// only remote that is: in a project's checkout gh answers for any of its remotes on GitHub, and an argument in place of
+/// a remote would lose the host aliases of ssh's configuration, which gh resolves in a remote's URL alone.
+///
+/// The URL may hold a credential, so it comes by stdin and reaches git in the environment, after any configuration
+/// already there, and is never in a command's arguments, which every user of the machine can read. The repository is
+/// not bare, since git refuses to work in a bare one it was not pointed at where safe.bareRepository is explicit.
+const REMOTE_REPOSITORY: &str = r#"IFS= read -r url; n=${GIT_CONFIG_COUNT:-0}
+export "GIT_CONFIG_KEY_$n=remote.origin.url" "GIT_CONFIG_VALUE_$n=$url" "GIT_CONFIG_COUNT=$((n + 1))"
+d=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$d"' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+git init --quiet "$d" && cd -- "$d" && gh repo view --json url"#;
+/// What gh says when it has its answer about REMOTE_REPOSITORY's remote and the answer is that there is no repository:
+/// the remote's URL names no host gh knows, or no repository gh's login can see there.
+const NO_REPOSITORY: [&str; 2] = ["none of the git remotes configured", "Could not resolve to a Repository"];
+/// What the error of a lookup of origin's repository (Host::github_repository) starts with when a later one may
+/// succeed: crate::workflow::origin_unreachable tries it again. No other command's error says it.
+pub const ORIGIN_LOOKUP_FAILED: &str = "gh could not look up origin";
 /// What the error of a read of origin (ORIGIN_READ) says, after the git command and before NETWORK_TIMEOUT, when the
 /// host killed it for running past that: crate::workflow::origin_unreachable tries it again. No other command's error
 /// says it.
@@ -1315,6 +1334,40 @@ pub trait Host {
         self.run(&gh_argv(cwd, args), None, NETWORK_TIMEOUT)
     }
 
+    /// The page, https://HOST/OWNER/REPO, of the GitHub repository that gh finds at origin_url, origin's URL as `git
+    /// remote get-url` gives it; None when there is none gh knows of, as for a path, another forge's URL or a
+    /// repository gh's login cannot see. Asks GitHub. No error shows origin_url, which may hold a credential. Errors:
+    /// GhError::Unusable when gh is missing or logged out; GhError::Failed, starting with ORIGIN_LOOKUP_FAILED, when gh
+    /// gave no answer, as while GitHub cannot be reached.
+    fn github_repository(&self, origin_url: &str) -> Result<Option<String>, GhError> {
+        let failed = |e: OrchestratorError| GhError::Failed(OrchestratorError(format!("{ORIGIN_LOOKUP_FAILED}: {e}")));
+        let argv = ["gh", "repo", "view", "--json", "url"];
+        let exec = self
+            .exec(&["sh", "-c", REMOTE_REPOSITORY], Some(format!("{origin_url}\n").as_bytes()), NETWORK_TIMEOUT)
+            .map_err(|e| match e {
+                // Its own error would show the whole script.
+                ExecError::TimedOut(_) => {
+                    OrchestratorError(format!("{} did not answer within {NETWORK_TIMEOUT} seconds", shlex_join(&argv)))
+                }
+                e => e.into(),
+            })
+            .map_err(failed)?;
+        let proc = decoded(exec).map_err(failed)?;
+        if proc.status != 0 && NO_REPOSITORY.iter().any(|said| proc.stderr.contains(said)) {
+            return Ok(None);
+        }
+        let answered = || {
+            let (reply, out) = parsed_json(gh_printed(self, &argv, proc)?, "gh repo view")?;
+            text(&reply, "url").map(String::from).map_err(|why| {
+                GhError::Failed(OrchestratorError(format!("gh repo view printed {:?}: {why}", out.trim())))
+            })
+        };
+        answered().map(Some).map_err(|e| match e {
+            GhError::Failed(e) => failed(e),
+            unusable => unusable,
+        })
+    }
+
     /// The pull request at url's state, head commit and closing time, as gh reports them. Errors: GhError::Unusable
     /// when gh is missing or logged out, GhError::Failed when it fails otherwise or prints what is not that.
     fn pull_request(&self, cwd: &str, url: &str) -> Result<PullRequest, GhError> {
@@ -1720,6 +1773,15 @@ pub fn checked<H: Host + ?Sized, T>(host: &H, argv: &[&str], proc: Completed<T>)
     Err(OrchestratorError(format!("{} failed{on}: {}", command_text(argv), proc.stderr.trim())))
 }
 
+/// remote_url, a git remote's URL, as it may be shown or saved: without the user name and password before its host, the
+/// password being a token as a rule. One with no `://`, such as `git@host:path`, holds no password and is as it was.
+pub fn without_credentials(remote_url: &str) -> String {
+    let Some((scheme, rest)) = remote_url.split_once("://") else { return remote_url.to_string() };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = rest[..end].rfind('@').map_or(0, |at| at + 1);
+    format!("{scheme}://{}", &rest[host..])
+}
+
 /// text with each "\r\n" and each lone "\r" made "\n": how the engine reads what a program printed (Host::run,
 /// herdr) and a prompt file, so that what splits it into lines has one line end to split at, and a progress bar's
 /// updates, each ended by a lone "\r", are lines of their own.
@@ -2116,7 +2178,11 @@ fn gh_graphql<H: Host + ?Sized>(
 /// The JSON that gh, given args in cwd, printed, and the text it came as; what names the command in an error about
 /// what it printed. Errors: as gh_out's, and GhError::Failed when it prints what is no JSON.
 fn gh_json<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str], what: &str) -> Result<(Value, String), GhError> {
-    let out = gh_out(host, cwd, args)?;
+    parsed_json(gh_out(host, cwd, args)?, what)
+}
+
+/// out, what the gh command what printed, as JSON, and out again. Errors: GhError::Failed when it is no JSON.
+fn parsed_json(out: String, what: &str) -> Result<(Value, String), GhError> {
     match serde_json::from_str::<Value>(&out) {
         Ok(json) => Ok((json, out)),
         Err(e) => Err(GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {e}", out.trim())))),
@@ -2127,17 +2193,22 @@ fn gh_json<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str], what: &str) -> 
 /// GhError::Failed when it fails otherwise.
 fn gh_out<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<String, GhError> {
     let proc = host.gh_run(cwd, args).map_err(GhError::Failed)?;
-    let argv = gh_argv(cwd, args);
+    gh_printed(host, &gh_argv(cwd, args), proc)
+}
+
+/// What gh printed on stdout, proc being argv, a gh command, run on host; an error names argv (command_text). Errors:
+/// as gh_out's.
+fn gh_printed<H: Host + ?Sized>(host: &H, argv: &[&str], proc: Completed) -> Result<String, GhError> {
     if GH_UNUSABLE_STATUS.contains(&proc.status) {
         let said = if proc.stderr.is_empty() { &proc.stdout } else { &proc.stderr };
         return Err(GhError::Unusable(OrchestratorError(format!(
             "{} failed with status {}: {}",
-            command_text(&argv),
+            command_text(argv),
             proc.status,
             said.trim()
         ))));
     }
-    checked(host, &argv, proc).map_err(GhError::Failed)
+    checked(host, argv, proc).map_err(GhError::Failed)
 }
 
 /// The files that conflict when origin's head branch is merged into its base, fetched into the checkout at cwd, as git

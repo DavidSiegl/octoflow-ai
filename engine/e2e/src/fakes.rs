@@ -5,8 +5,9 @@
 //! - herdr keeps workspaces, panes and agents, and plays each role's agent from `script["agents"][role]`, one action
 //!   per prompt (`perform` says what an action holds). `--machine M` is taken off the front, and M must be one of
 //!   `script["machines"]`.
-//! - gh answers `pr create`, `pr view`, `pr edit`, `pr ready` and `auth status` from the pull requests it has opened,
-//!   which the world changes between invocations; a head commit is read from the origin repository.
+//! - gh answers `pr create`, `pr view`, `pr edit` and `pr ready` from the pull requests it has opened, which the world
+//!   changes between invocations; a head commit is read from the origin repository. To `auth status` it is logged in,
+//!   and to `repo view` every remote is REPOSITORY, the world's bare origin too.
 //! - ssh runs its command here with sh, so that `--machine` reaches this machine's files through the engine's remote
 //!   code.
 //! - gate is octoflow-gate's `gate`, which the release World::local_gate pins runs from its shim: it plays one of
@@ -29,6 +30,9 @@ use serde_json::Value;
 
 use crate::ledger::{invocation, wait_until, Ledger};
 use crate::{array_at, holds, object, object_at, run_dir, str_at, strings};
+
+/// The page of the repository the fake gh takes every remote for.
+const REPOSITORY: &str = "https://github.com/parity/project";
 
 /// The URL of pull request n as gh prints it once it has opened it.
 fn pr_url(n: i64) -> String {
@@ -394,6 +398,10 @@ pub fn gh(ledger: &Ledger, args: &[String]) -> i32 {
     let hold = logged(ledger, &words, stdin.as_deref());
     if words.starts_with(&["auth", "status"]) {
         println!("github.com\n  Logged in to github.com account parity");
+        return 0;
+    }
+    if words == ["repo", "view", "--json", "url"] {
+        println!("{}", object([("url", Value::from(REPOSITORY))]));
         return 0;
     }
     if let Some(hold) = hold {

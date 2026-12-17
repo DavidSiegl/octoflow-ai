@@ -8,7 +8,7 @@ use crate::error::OrchestratorError;
 use crate::harness::Adapter;
 use crate::harness::{AcpProgram, Harness, HARNESSES};
 use crate::herdr::ProcessHerdr;
-use crate::host::{checked, decoded, Completed, ExecError, Host, ProcessHost, DEFAULT_TIMEOUT};
+use crate::host::{checked, decoded, without_credentials, Completed, ExecError, Host, ProcessHost, DEFAULT_TIMEOUT};
 use crate::local_gate::{self, ProjectRelease};
 use std::cmp::Ordering;
 use std::ffi::OsString;
@@ -156,8 +156,8 @@ pub(super) fn doctor_command(
 
 /// A Check of each thing a run needs, in this order: herdr, reaching herdr, with herdr's machine herdr on that machine,
 /// the shell herdr's panes start (crate::herdr::pane_shell), each harness's CLI, offering the flags a run may start it
-/// with (takes_its_flags), and herdr integration, git, gh, gitleaks, with cwd the project's git checkout and its
-/// origin, and the local quality gate, with the release that judges the project.
+/// with (takes_its_flags), and herdr integration, git, gh, gitleaks, with cwd the project's git checkout, its
+/// origin and whether that is on GitHub, and the local quality gate, with the release that judges the project.
 ///
 /// host runs commands on this machine, where the orchestrator runs and whose herdr a run drives. Without a machine the
 /// agents run here too, and herdr is reached from a herdr pane, which in_herdr_pane says this process is in. With one,
@@ -295,14 +295,15 @@ fn unrunnable_fix(h: &Harness, installs: Option<&Installs>) -> String {
 
 /// Add to checks the Checks every run needs whatever runs its agents, made on agents, the host they run on, each
 /// skipped when on_machine, the Check of reaching that host, is given and not ok: git, gh, gitleaks, with cwd the
-/// project's checkout and its origin, and the local quality gate, with the release that judges the project.
+/// project's checkout, its origin and whether that is on GitHub, and the local quality gate, with the release that
+/// judges the project.
 fn check_tools(checks: &mut Vec<Check>, agents: &ProcessHost, on_machine: Option<&Check>, cwd: Option<&str>) {
     let fix = format!("install git {} or later", dotted(&GIT_MIN_VERSION));
     let git = check(checks, "git", Level::Required, &fix, on_machine, "", &mut || {
         tool_version(agents, "git", &GIT_MIN_VERSION)
     });
     let fix = "install gh (https://cli.github.com)";
-    check(checks, "gh", Level::NeededForPr, fix, on_machine, "", &mut || gh_logged_in(agents));
+    let gh = check(checks, "gh", Level::NeededForPr, fix, on_machine, "", &mut || gh_logged_in(agents));
     let level = Level::NeededForPr;
     let gitleaks = check(checks, "gitleaks", level, GITLEAKS_INSTALL, on_machine, "", &mut || {
         agents.gitleaks_problem().map_or_else(|| Ok("`gitleaks git` runs".to_string()), |p| Err(Unmet::new(p)))
@@ -314,8 +315,22 @@ fn check_tools(checks: &mut Vec<Check>, agents: &ProcessHost, on_machine: Option
         let checkout =
             check(checks, "git checkout", Level::NeededForPr, fix, Some(&git), "", &mut || top_level(agents, cwd));
         let fix = format!("git remote add {REMOTE} <url>");
-        check(checks, "origin", Level::NeededForPr, &fix, Some(&checkout), "", &mut || {
-            Ok(agents.git(&checkout.detail, &["remote", "get-url", REMOTE])?.trim().to_string())
+        // Origin's URL with any credential in it, which no check shows; empty until its check reads it.
+        let mut url = String::new();
+        let origin = check(checks, "origin", Level::NeededForPr, &fix, Some(&checkout), "", &mut || {
+            url = agents.git(&checkout.detail, &["remote", "get-url", REMOTE])?.trim().to_string();
+            Ok(without_credentials(&url))
+        });
+        // What a run that opens a pull request checks before its first turn (Workflow::check_origin_on_github).
+        let fix = format!("point {REMOTE} at a GitHub repository, or run with --no-pr");
+        let needs = if gh.ok { &origin } else { &gh };
+        let note = "a run without --no-pr refuses to start";
+        check(checks, "origin on GitHub", Level::Optional, &fix, Some(needs), note, &mut || {
+            let page = agents.github_repository(&url).map_err(|e| {
+                let fix = "see what gh says and run doctor again, or run with --no-pr";
+                Unmet::with_fix(OrchestratorError::from(e).0, fix)
+            })?;
+            page.ok_or_else(|| Unmet::new(format!("gh finds no GitHub repository at {}", origin.detail)))
         });
         top = Some(checkout);
     }

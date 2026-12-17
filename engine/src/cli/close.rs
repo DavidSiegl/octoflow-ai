@@ -130,8 +130,8 @@ struct Plan<'r> {
 
 /// What close does to a run's worktree.
 enum WorktreeFate<'r> {
-    /// Nothing: the run has none (an in-place run, whose checkout is the human's), or a finished run's went with its
-    /// pull request, or, holding nothing, when the run found nothing to publish.
+    /// Nothing: the run has none (an in-place run, whose checkout is the human's), or a finished run's went once
+    /// it published (RunState::published), or, holding nothing, when the run found nothing to publish.
     None,
     /// A finished run's worktree, at this path, holds a --no-pr run's change, or what a run with nothing to publish
     /// wrote in ignored files (RunState::nothing_to_publish), or git refused to remove it, so it stays.

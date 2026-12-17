@@ -91,6 +91,40 @@ fn resume_turns_the_watch_on_and_off() {
 }
 
 #[test]
+fn resume_no_pr_has_the_run_push_its_branch_alone() {
+    let watching = [
+        ("pull_request", Value::Bool(true)),
+        ("watch_pr", Value::Bool(true)),
+        ("answer_reviews", Value::Bool(true)),
+        ("conflicts", serde_json::json!(["calc.py"])),
+    ];
+    let state = resumable(&["--no-pr"], &saved_settings(&watching)).unwrap();
+    assert_eq!((state.pull_request, state.push_only), (true, Some(PushOnly::Asked)));
+    // The pull request it was to watch, and to open as a draft over the conflict, will not be.
+    assert_eq!((state.watch_pr, state.answer_reviews, state.conflicts.len()), (false, false, 0));
+    // Kept by a resume without it, and by one after the push.
+    for saved in ["asked", "pushed"] {
+        let more = [("pull_request", Value::Bool(true)), ("push_only", saved.into())];
+        for argv in [&[][..], &["--no-pr"]] {
+            let state = resumable(argv, &saved_settings(&more)).unwrap();
+            assert_eq!(serde_json::to_value(state.push_only).unwrap(), Value::from(saved), "{argv:?}");
+        }
+        let e = resumable(&["--watch-pr"], &saved_settings(&more)).unwrap_err();
+        assert_eq!(e.0, "run 20260929-120000-a1b2c3 is a --no-pr run, so it has no pull request to watch");
+    }
+}
+
+#[test]
+fn resume_no_pr_is_refused_for_a_run_without_a_branch_to_push_or_with_its_pull_request_open() {
+    let e = resumable(&["--no-pr"], &saved_settings(&[])).unwrap_err();
+    assert!(e.0.starts_with("run 20260929-120000-a1b2c3 was started with --no-pr"), "{e}");
+    let url = "https://github.com/o/r/pull/7";
+    let opened = [("pull_request", Value::Bool(true)), ("pr_url", url.into())];
+    let e = resumable(&["--no-pr"], &saved_settings(&opened)).unwrap_err();
+    assert_eq!(e.0, format!("run 20260929-120000-a1b2c3 has already opened {url}, so --no-pr does not apply"));
+}
+
+#[test]
 fn resume_sets_the_fix_limit_of_a_watching_run_alone() {
     let watching = [("pull_request", Value::Bool(true)), ("watch_pr", Value::Bool(true))];
     assert_eq!(resumable(&[], &saved_settings(&watching)).unwrap().max_watch_fixes, 3);
