@@ -704,8 +704,8 @@ fn a_ctrl_c_while_a_proof_runs_stops_it_with_what_it_started() {
 
 // -- A proof in a worktree run -------------------------------------------------------------------------------------
 
-/// The repository's Host, but for publishing's secret scan and pull request, which find nothing and open
-/// https://github.com/o/r/pull/1.
+/// The repository's Host, but for publishing's secret scan, which finds nothing, and for what it asks of GitHub, where
+/// any origin is https://github.com/o/r and its pull request 1 is opened.
 pub(super) struct Unscanned<'h>(pub &'h ProcessHost);
 
 impl Host for Unscanned<'_> {
@@ -733,6 +733,10 @@ impl Host for Unscanned<'_> {
         Ok(())
     }
 
+    fn github_repository(&self, _origin_url: &str) -> Result<Option<String>, crate::host::GhError> {
+        Ok(Some("https://github.com/o/r".to_string()))
+    }
+
     fn create_pr(
         &self,
         _cwd: &str,
@@ -750,7 +754,7 @@ impl Host for Unscanned<'_> {
 const BRANCH: &str = "orchestrator/a1b2c3-rate";
 
 /// Call body with the Workflow of a quick run of state, put in review in round 1, on host, and with what the run told
-/// the human; interrupt is the run's Ctrl-C.
+/// the human; interrupt is the run's Ctrl-C. The run ends in a pull request when state says so.
 pub(super) fn proving_on(
     host: &dyn Host,
     interrupt: &Interrupt,
@@ -771,7 +775,8 @@ pub(super) fn proving_on(
             Default::default(),
         )),
     };
-    let mut wf = crate::workflow::Workflow::new(with, state, settings(&proving(), 3)).unwrap();
+    let settings = RunSettings { pull_request: state.pull_request, ..settings(&proving(), 3) };
+    let mut wf = crate::workflow::Workflow::new(with, state, settings).unwrap();
     body(&mut wf, &told);
 }
 
