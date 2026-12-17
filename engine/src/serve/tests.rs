@@ -21,7 +21,7 @@ use crate::http::quote;
 use crate::json::ValueExt;
 use crate::serve::fake::{reached, sweep_by, sweep_here, FakeConsole, ServeHost};
 use crate::state::{Backend, RunState};
-use crate::test_support::TempDir;
+use crate::test_support::{until_told, TempDir};
 use serde_json::json;
 
 /// The pairs as a query string, each name and value quoted (crate::http::quote), in the order given.
@@ -224,7 +224,14 @@ impl Answering {
 
     /// The answer to a POST of target with body, bounded as read_body bounds a body read off the wire.
     fn post(&self, target: &str, body: &str) -> Reply {
-        self.ask("POST", target, within_bounds(body.as_bytes().to_vec()))
+        self.post_bytes(target, body.as_bytes())
+    }
+
+    /// The answer to a POST of target with body, as read_body passes it on for the route's limit.
+    fn post_bytes(&self, target: &str, body: &[u8]) -> Reply {
+        let (path, _) = super::target(target);
+        let limit = Route::of("POST", &path).map_or(MAX_BODY_BYTES, Route::body_limit);
+        self.ask("POST", target, within_bounds(body.to_vec(), limit))
     }
 
     /// The answer to method of target, its body as read_body gave it, as a Reply with no headers. Panics for a
@@ -1686,18 +1693,24 @@ fn fake_orchestrator(
     commands
 }
 
+/// A sweep's line for a running run, the reason its orchestrator gives for running (Condition::running_why).
+fn still_running(run_id: &str, why: &str) -> Outcome {
+    Outcome::Skipped(format!("run {run_id} is still running ({why}); stop it before closing it"))
+}
+
+/// The desktop app's run run_id still running in repo, saved as save_app_run saves it; gives its state.
+fn save_running_app_run(repo: &Repo, run_id: &str) -> RunState {
+    let dir = save_app_run(&repo.path, run_id, |state| state.error = None);
+    RunState::from_text(&std::fs::read_to_string(format!("{dir}/state.json")).unwrap()).unwrap()
+}
+
+/// The Clean up dialog's sweep closes a desktop app's stopped run from its state and skips its running one as still
+/// running, sending its socket nothing, so that its worktree's work stays; herdr is never asked of either.
 #[test]
-fn a_desktop_app_s_run_is_closed_through_its_socket_while_running_and_from_state_once_not_never_asking_herdr() {
+fn a_desktop_app_s_running_run_is_skipped_untold_and_its_stopped_one_closed_from_state_never_asking_herdr() {
     let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
-    let save = |id: &str, error: Option<&str>| {
-        let mut state = RunState::new(id, "a task", &repo.path);
-        (state.phase, state.round, state.backend) = ("build".into(), 1, Backend::Acp);
-        state.error = error.map(String::from);
-        repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
-        state
-    };
-    let running = save(APP_RUNNING, None);
-    save(APP_STOPPED, Some("interrupted"));
+    let running = save_running_app_run(&repo, APP_RUNNING);
+    save_app_run(&repo.path, APP_STOPPED, |_| {});
     let sock_dir = TempDir::for_sockets();
     let commands = fake_orchestrator(running, &sock_dir.path(), |_| {});
     let answering = answering_in(&repo);
@@ -1706,23 +1719,24 @@ fn a_desktop_app_s_run_is_closed_through_its_socket_while_running_and_from_state
     let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
     let runs = closed_runs(&answering.post(&target, &close_body(&preview)));
 
+    let Outcome::Skipped(why) = &preview[0].outcome else { panic!("{preview:?}") };
+    assert!(why.starts_with(&format!("run {APP_RUNNING} is still running (")), "{why}");
+    let skipped = preview[0].clone();
     let nothing_left = "record it as closed; nothing else is left";
-    let stop_it = format!("stop it; {nothing_left}");
-    assert_eq!(preview, [swept(APP_RUNNING, closed(&stop_it, &[])), swept(APP_STOPPED, closed(nothing_left, &[]))]);
-    let no_agent = closed("no agent left", &[]);
-    assert_eq!(runs, [swept(APP_RUNNING, no_agent.clone()), swept(APP_STOPPED, no_agent)]);
-    assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
-    assert_eq!(saved_closed(&repo, APP_RUNNING).as_deref(), Some("no agent left"));
+    assert_eq!(preview, [skipped, swept(APP_STOPPED, closed(nothing_left, &[]))]);
+    assert_eq!(runs, [swept(APP_STOPPED, closed("no agent left", &[]))]);
+    assert!(commands.recv_timeout(Duration::from_millis(500)).is_err(), "the running run was told something");
+    assert_eq!(saved_closed(&repo, APP_RUNNING), None);
     assert_eq!(saved_closed(&repo, APP_STOPPED).as_deref(), Some("no agent left"));
     let s = answering.console.state();
     assert!(s.workspace_calls.is_empty() && s.typed.is_empty(), "herdr was asked: {:?}", s.workspace_calls);
 }
 
 /// A2: an app's run whose heartbeat is late while its orchestrator, this test's process as its owner record names it,
-/// still runs here is a running one to the Clean up dialog's sweep: its preview says it will stop it, and the close
-/// stops it through its socket before closing it, rather than closing it outright.
+/// still runs here is a running one to the Clean up dialog's sweep: its preview skips it as still running, and a close
+/// sent the preview's runs, which offer it not, or that run by name as one to close, neither stops nor closes it.
 #[test]
-fn a_desktop_app_s_run_whose_heartbeat_is_late_while_its_orchestrator_still_runs_here_is_stopped_before_closing() {
+fn a_desktop_app_s_run_whose_heartbeat_is_late_while_its_orchestrator_still_runs_here_is_skipped_not_stopped() {
     let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
     let mut late = RunState::new(APP_RUNNING, "a task", &repo.path);
     (late.phase, late.round, late.backend) = ("build".into(), 1, Backend::Acp);
@@ -1737,46 +1751,48 @@ fn a_desktop_app_s_run_whose_heartbeat_is_late_while_its_orchestrator_still_runs
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
     crate::host::tests::set_mtime(&path, now - (crate::constants::STALE_SECONDS as i64 + 120));
     let sock_dir = TempDir::for_sockets();
-    // Released as an orchestrator releases a run: no owner left.
     let commands = fake_orchestrator(late, &sock_dir.path(), |released| released.owner = None);
     let answering = answering_in(&repo);
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
 
     let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
-    assert_eq!(preview, [swept(APP_RUNNING, closed("stop it; record it as closed; nothing else is left", &[]))]);
-    let runs = closed_runs(&answering.post(&target, &close_body(&preview)));
+    let why = format!("no heartbeat for 12m, but its orchestrator, pid {me}, is still running here");
+    assert_eq!(preview, [swept(APP_RUNNING, still_running(APP_RUNNING, &why))]);
+    assert_eq!(closed_runs(&answering.post(&target, &close_body(&preview))), []);
+    let as_if_previewed = [swept(APP_RUNNING, closed("record it as closed; nothing else is left", &[]))];
+    let runs = closed_runs(&answering.post(&target, &close_body(&as_if_previewed)));
 
-    assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
-    assert_eq!(runs, [swept(APP_RUNNING, closed("no agent left", &[]))]);
-    assert_eq!(saved_closed(&repo, APP_RUNNING).as_deref(), Some("no agent left"));
+    assert_eq!(runs, [swept(APP_RUNNING, still_running(APP_RUNNING, &why))]);
+    assert!(commands.recv_timeout(Duration::from_millis(500)).is_err(), "the run was told to stop");
+    assert_eq!(saved_closed(&repo, APP_RUNNING), None);
 }
 
+/// A3: close of one named desktop app's run still running, as `close <run> --acp` asks it, stops it through its
+/// socket and, once it is released, closes it; only a sweep leaves such a run alone.
 #[test]
-fn a_running_app_run_that_changes_while_it_stops_is_skipped_saying_it_was_stopped() {
-    let (repo, wt, answering) = closing();
-    let mut running = RunState::new(APP_RUNNING, "a task", &repo.path);
-    (running.phase, running.round, running.backend) = ("build".into(), 1, Backend::Acp);
-    (running.worktree, running.branch, running.base) =
-        (Some(wt.clone()), Some(CLOSE_BRANCH.into()), Some(repo.base().to_string()));
-    repo.host.write(&format!("{}/state.json", running.dir()), &running.to_text(), false).unwrap();
+fn closing_one_named_running_desktop_app_run_stops_it_then_closes_it() {
+    let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
+    let running = save_running_app_run(&repo, APP_RUNNING);
     let sock_dir = TempDir::for_sockets();
-    let new_file = format!("{wt}/new.py");
-    let commands = fake_orchestrator(running, &sock_dir.path(), move |_| crate::host::tests::put(&new_file, "new\n"));
-    let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
-    let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
-    let app_only: Vec<_> = preview.into_iter().filter(|r| r.run_id == APP_RUNNING).collect();
+    let commands = fake_orchestrator(running, &sock_dir.path(), |_| {});
+    let stopping = Interrupt::new();
+    let host = ProcessHost::local(&stopping);
+    let here = crate::runs::local_host();
+    let sweeper = crate::cli::sweep::Sweeper {
+        host: &host,
+        interrupt: &stopping,
+        machine: crate::runs::ThisMachine::new(&here, &|_| false, &|_| None),
+        stdout: &|_| {},
+        scope: crate::host::RunScope::Inside,
+        acp: true,
+    };
+    let places = crate::agents::EitherBackend { herdr: &FakeConsole::default(), acp: &crate::acp::LeftoverGroups };
 
-    let runs = closed_runs(&answering.post(&target, &close_body(&app_only)));
+    let closed = crate::cli::close::close_run(&sweeper, &places, &repo.path, APP_RUNNING, false).unwrap();
 
     assert_eq!(commands.recv_timeout(Duration::from_secs(5)).unwrap(), json!({"stop": {}}));
-    let now = format!("delete worktree {wt}; delete branch {CLOSE_BRANCH}");
-    let skipped = format!(
-        "run {APP_RUNNING} was stopped, but not closed: run {APP_RUNNING} changed since the preview: closing it would \
-         now {now}"
-    );
-    assert_eq!(runs, [swept(APP_RUNNING, Outcome::Skipped(skipped))]);
-    assert!(std::path::Path::new(&wt).exists());
-    assert_eq!(saved_closed(&repo, APP_RUNNING), None);
+    assert_eq!(closed, "no agent left");
+    assert_eq!(saved_closed(&repo, APP_RUNNING).as_deref(), Some("no agent left"));
 }
 
 /// serve's side of Stop all: each running app run's socket is sent `stop`, and the run is waited for until released.
@@ -2915,6 +2931,22 @@ fn detached_project(dir: &str, stopping: &Interrupt) -> ProjectRuns {
     ProjectRuns::new(reached, vec![])
 }
 
+/// What resumes holds once n resumes' programs have started, each writing its pid there as it starts: waited for, as a
+/// program started a moment ago may not have run yet on a loaded machine. Fails when more than n started, or n did not
+/// within 10 seconds.
+fn resumes_started(resumes: &str, n: usize) -> String {
+    let started = Instant::now();
+    loop {
+        let pids = std::fs::read_to_string(resumes).unwrap_or_default();
+        assert!(pids.lines().count() <= n, "{pids}");
+        if pids.lines().count() == n {
+            return pids;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{pids}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A program in dir's bin, as a run's: a shell script that does script, given the run's argv as its arguments.
 fn run_program(dir: &str, script: &str) -> String {
     let path = format!("{dir}/bin/octoflow");
@@ -3051,8 +3083,8 @@ fn a_resume_is_refused_while_one_whose_wait_ended_is_still_starting_and_not_once
     let id = "20261120-000000-abcdef";
     save_app_run(&tmp.path(), id, |_| {});
     // Neither takes the run up nor exits until the test lets it, after the wait: a resume the app is answered 202 for.
-    let (resumes, go) = (format!("{}/resumes", tmp.path()), format!("{}/go", tmp.path()));
-    let script = format!(r#"echo $$ >> "{resumes}"; while [ ! -e "{go}" ]; do sleep 0.01; done"#);
+    let (resumes, go) = (tmp.join("resumes"), tmp.join("go"));
+    let script = format!(r#"echo $$ >> "{resumes}"; {}"#, until_told(&go));
     let program = run_program(&tmp.path(), &script);
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_millis(100) };
 
@@ -3062,8 +3094,7 @@ fn a_resume_is_refused_while_one_whose_wait_ended_is_still_starting_and_not_once
     assert_eq!(first, Ok(Started::Unlisted));
     let Err(RunReadError::Conflict(why)) = &second else { panic!("not a conflict: {second:?}") };
     assert!(why.starts_with(&format!("run {id} is still being resumed")), "{why}");
-    let pids = std::fs::read_to_string(&resumes).unwrap();
-    assert_eq!(pids.lines().count(), 1, "{pids}");
+    let pids = resumes_started(&resumes, 1);
     let first_process = crate::host::Detached::of(pids.trim().parse().unwrap());
     std::fs::write(&go, "").unwrap();
     let started = Instant::now();
@@ -3071,7 +3102,8 @@ fn a_resume_is_refused_while_one_whose_wait_ended_is_still_starting_and_not_once
         assert!(started.elapsed() < Duration::from_secs(10), "the first resume did not exit");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let third = project.resume(&program, id, wait, &stopping);
+    // Told to go already, it exits at once; the wait ends as it does, so a long one costs a passing run nothing.
+    let third = project.resume(&program, id, StartWait { limit: Duration::from_secs(10), ..wait }, &stopping);
     assert!(matches!(third, Ok(Started::Exited(_))), "{third:?}");
     assert_eq!(std::fs::read_to_string(&resumes).unwrap().lines().count(), 2);
 }
@@ -3103,8 +3135,8 @@ fn a_resume_finds_a_run_taken_up_by_a_still_starting_resume_just_after_it_read_t
     ]);
     taken["error"] = Value::Null;
     host.state().files.insert(state.clone(), interrupted);
-    let (resumes, go) = (format!("{}/resumes", tmp.path()), format!("{}/go", tmp.path()));
-    let script = format!(r#"echo $$ >> "{resumes}"; while [ ! -e "{go}" ]; do sleep 0.01; done"#);
+    let (resumes, go) = (tmp.join("resumes"), tmp.join("go"));
+    let script = format!(r#"echo $$ >> "{resumes}"; {}"#, until_told(&go));
     let program = run_program(&tmp.path(), &script);
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_millis(100) };
     let first = project.resume(&program, id, wait, &stopping);
@@ -3118,8 +3150,7 @@ fn a_resume_finds_a_run_taken_up_by_a_still_starting_resume_just_after_it_read_t
     assert_eq!(first, Ok(Started::Unlisted));
     let Err(RunReadError::Conflict(why)) = &second else { panic!("not a conflict: {second:?}") };
     assert!(why.starts_with(&format!("run {id} looks alive")), "{why}");
-    let pids = std::fs::read_to_string(&resumes).unwrap();
-    assert_eq!(pids.lines().count(), 1, "{pids}");
+    resumes_started(&resumes, 1);
 }
 
 #[test]
@@ -3855,4 +3886,197 @@ fn a_kept_branch_rewritten_off_its_base_lists_its_own_files_from_where_it_forks(
     repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
 
     assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("branch".into(), vec!["app.py".into()]));
+}
+
+// -- POST /agent/attachment, and a message's attachments ----------------------------------------------------------
+
+/// A project with SERVE_ID saved as a running run with a build agent, and serve's endpoints for it.
+fn running_run() -> (Project, Answering) {
+    let d = Project::new();
+    let agents = json!({"build": {"name": "build-5e7e00", "pane": "", "kind": "claude"}});
+    d.save(SERVE_ID, &[("agents", agents)]);
+    (d, Answering::real())
+}
+
+/// The target of endpoint for d's run SERVE_ID and its build agent, with more parameters.
+fn to_build(d: &Project, endpoint: &str, more: &[(&str, &str)]) -> String {
+    let root = d.root();
+    let mut params = vec![("cwd", root.as_str()), ("run", SERVE_ID), ("role", "build")];
+    params.extend_from_slice(more);
+    format!("{endpoint}?{}", urlencode(&params))
+}
+
+#[test]
+fn an_attachment_is_saved_numbered_in_the_run_s_attachments_under_a_safe_name() {
+    let (d, answering) = running_run();
+    let dir = d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}/attachments"));
+
+    let first = answering.post_bytes(&to_build(&d, "/agent/attachment", &[("name", "screen shot.png")]), b"\x89PNG");
+    let second = answering.post_bytes(&to_build(&d, "/agent/attachment", &[("name", "../../.env")]), b"A=1\n");
+
+    assert_eq!(first.status, Some(200), "{first:?}");
+    assert_eq!(first.json(), json!({"path": format!("{dir}/1-screen_shot.png"), "bytes": 4}));
+    assert_eq!(second.json(), json!({"path": format!("{dir}/2-env"), "bytes": 4}));
+    assert_eq!(std::fs::read(format!("{dir}/1-screen_shot.png")).unwrap(), b"\x89PNG");
+    assert_eq!(std::fs::read(format!("{dir}/2-env")).unwrap(), b"A=1\n");
+}
+
+#[test]
+fn an_attachment_of_10_mib_is_saved_one_byte_more_refused_and_other_routes_keep_64_kib() {
+    let (d, _) = running_run();
+    let served = Served::real();
+    let bearer = format!("Bearer {}", served.token());
+    let upload = |body: &str| {
+        let length = body.len().to_string();
+        let headers = [
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("Content-Length", &length),
+        ];
+        served.ask_with_body("POST", &to_build(&d, "/agent/attachment", &[("name", "log.txt")]), &headers, body)
+    };
+
+    let whole = upload(&"x".repeat(attachments::MAX_ATTACHMENT_BYTES));
+    let over = upload(&"x".repeat(attachments::MAX_ATTACHMENT_BYTES + 1));
+    let message = format!(r#"{{"text": "{}"}}"#, "x".repeat(MAX_BODY_BYTES - 11));
+    let long_message = served.post(&to_build(&d, "/agent/message", &[]), &message);
+
+    assert_eq!(whole.status, Some(200), "{whole:?}");
+    assert_eq!(whole.json()["bytes"], json!(attachments::MAX_ATTACHMENT_BYTES));
+    assert_eq!(over.status, Some(413), "{over:?}");
+    assert_eq!(message.len(), MAX_BODY_BYTES + 1);
+    assert_eq!(long_message.status, Some(413), "{long_message:?}");
+    let saved = std::fs::read_dir(d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}/attachments"))).unwrap().count();
+    assert_eq!(saved, 1, "the refused upload saved nothing");
+}
+
+#[test]
+fn an_attachment_is_refused_empty_to_a_run_not_running_or_to_a_role_the_run_lacks() {
+    let (d, answering) = running_run();
+    let agents = json!({"build": {"name": "build-5e7e00", "pane": "", "kind": "claude"}});
+    let done = "20261024-110000-f1f1f1";
+    d.save(done, &[("agents", agents), ("closed", json!("workspace closed"))]);
+    let named = [("name", "a.txt")];
+
+    let empty = answering.post_bytes(&to_build(&d, "/agent/attachment", &named), b"");
+    let unnamed = answering.post_bytes(&to_build(&d, "/agent/attachment", &[]), b"x");
+    let role = format!(
+        "/agent/attachment?{}",
+        urlencode(&[("cwd", &d.root()), ("run", SERVE_ID), ("role", "review"), ("name", "a.txt")])
+    );
+    let unknown_role = answering.post_bytes(&role, b"x");
+    let closed = format!(
+        "/agent/attachment?{}",
+        urlencode(&[("cwd", &d.root()), ("run", done), ("role", "build"), ("name", "a.txt")])
+    );
+    let not_running = answering.post_bytes(&closed, b"x");
+
+    assert_eq!(empty.status, Some(400), "{empty:?}");
+    assert_eq!(unnamed.status, Some(400), "{unnamed:?}");
+    assert_eq!((unknown_role.status, unknown_role.error()), (Some(404), format!("run {SERVE_ID} has no review agent")));
+    assert_eq!(not_running.status, Some(409), "{not_running:?}");
+    for run in [SERVE_ID, done] {
+        assert!(!std::path::Path::new(&d.0.join(&format!("{RUNS_DIR}/{run}/attachments"))).exists(), "{run}");
+    }
+}
+
+#[test]
+fn a_message_s_attachments_follow_its_text_as_a_list_of_their_paths() {
+    let (d, answering) = running_run();
+    let sent = run_socket(&d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}")), |_| json!({"ok": {}}));
+    let attach = |name: &str| {
+        let reply = answering.post_bytes(&to_build(&d, "/agent/attachment", &[("name", name)]), b"bytes");
+        reply.json()["path"].as_str().unwrap().to_string()
+    };
+    let (shot, log) = (attach("shot.png"), attach("build.log"));
+    let message = |body: Value| answering.post(&to_build(&d, "/agent/message", &[]), &body.to_string());
+    let real = |path: &str| std::fs::canonicalize(path).unwrap().display().to_string();
+    let (real_shot, real_log) = (real(&shot), real(&log));
+
+    let both = message(json!({"text": "see these", "attachments": [shot, log]}));
+    let blank = message(json!({"text": " ", "attachments": [shot]}));
+    let plain = message(json!({"text": "use 10"}));
+    let none = message(json!({"text": "use 11", "attachments": []}));
+    let shapeless = [
+        json!({"text": " ", "attachments": []}),
+        json!({"attachments": [shot]}),
+        json!({"text": "a", "attachments": [1]}),
+    ];
+
+    assert_eq!((both.status, blank.status, plain.status, none.status), (Some(200), Some(200), Some(200), Some(200)));
+    for body in shapeless {
+        assert_eq!(message(body.clone()).status, Some(400), "{body}");
+    }
+    let plain_blank = message(json!({"text": " "}));
+    assert_eq!(plain_blank.error(), r#"the body must be {"text": "..."}, the text not blank"#);
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [
+            json!({"message": {"role": "build", "text": format!("see these\n\nAttached files:\n- {real_shot}\n- {real_log}")}}),
+            json!({"message": {"role": "build", "text": format!("Attached files:\n- {real_shot}")}}),
+            json!({"message": {"role": "build", "text": "use 10"}}),
+            json!({"message": {"role": "build", "text": "use 11"}}),
+        ]
+    );
+}
+
+#[test]
+fn a_message_refuses_a_path_outside_the_run_s_attachments_or_too_much_and_sends_nothing() {
+    let (d, answering) = running_run();
+    let run = d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}"));
+    let sent = run_socket(&run, |_| json!({"ok": {}}));
+    let other = "20261024-110000-f1f1f1";
+    d.save(other, &[]);
+    let attachments = format!("{run}/attachments");
+    let theirs = d.0.join(&format!("{RUNS_DIR}/{other}/attachments/1-a.txt"));
+    d.write(&format!("{RUNS_DIR}/{SERVE_ID}/attachments/1-a.txt"), "a");
+    d.write(&format!("{RUNS_DIR}/{other}/attachments/1-a.txt"), "theirs");
+    std::os::unix::fs::symlink(format!("{run}/state.json"), format!("{attachments}/2-out")).unwrap();
+    for n in 3..6 {
+        let file = std::fs::File::create(format!("{attachments}/{n}-big")).unwrap();
+        file.set_len(attachments::MAX_MESSAGE_ATTACHMENTS_BYTES / 3 + 1).unwrap();
+    }
+    let message = |paths: &[String]| {
+        answering.post(&to_build(&d, "/agent/message", &[]), &json!({"text": "x", "attachments": paths}).to_string())
+    };
+
+    let dotted = message(&[format!("{attachments}/../state.json")]);
+    let linked = message(&[format!("{attachments}/2-out")]);
+    let another_run = message(&[theirs]);
+    let relative = message(&["1-a.txt".to_string()]);
+    let gone = message(&[format!("{attachments}/9-gone")]);
+    let too_much = message(&(3..6).map(|n| format!("{attachments}/{n}-big")).collect::<Vec<_>>());
+    let mixed = message(&[format!("{attachments}/1-a.txt"), format!("{attachments}/2-out")]);
+
+    for (reply, status) in
+        [(dotted, 403), (linked, 403), (another_run, 403), (relative, 403), (gone, 404), (too_much, 413), (mixed, 403)]
+    {
+        assert_eq!(reply.status, Some(status), "{reply:?}");
+    }
+    assert!(sent.lock().unwrap().is_empty(), "a refused message was sent");
+}
+
+#[test]
+fn a_message_s_attachments_are_named_by_their_real_directory_when_the_project_is_reached_by_another_path() {
+    let (d, answering) = running_run();
+    let sent = run_socket(&d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}")), |_| json!({"ok": {}}));
+    let links = TempDir::new();
+    let reached = links.join("proj");
+    std::os::unix::fs::symlink(d.root(), &reached).unwrap();
+    let to = |endpoint: &str, more: &[(&str, &str)]| {
+        let mut params = vec![("cwd", reached.as_str()), ("run", SERVE_ID), ("role", "build")];
+        params.extend_from_slice(more);
+        format!("{endpoint}?{}", urlencode(&params))
+    };
+    let path = answering.post_bytes(&to("/agent/attachment", &[("name", "a.txt")]), b"a").json()["path"].clone();
+
+    let reply = answering.post(&to("/agent/message", &[]), &json!({"text": "see", "attachments": [path]}).to_string());
+
+    assert_eq!(reply.status, Some(200), "{reply:?}");
+    let attachments = std::fs::canonicalize(d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}/attachments"))).unwrap();
+    let own = format!("{}/1-a.txt", attachments.display());
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [json!({"message": {"role": "build", "text": format!("see\n\nAttached files:\n- {own}")}})]
+    );
 }

@@ -1187,6 +1187,52 @@ fn a_sweep_of_the_cli_skips_the_desktop_app_s_runs() {
     assert_eq!(c.project(), before);
 }
 
+/// A1: a sweep that may close the desktop app's runs (--acp, as serve's always may) stops none: its running run is
+/// skipped as still running, as one that is not the app's is, by the dry run and the close alike, and keeps its
+/// worktree and branch; only the finished run is closed.
+#[test]
+fn a_sweep_skips_a_running_desktop_app_run_as_still_running_and_stops_it_not() {
+    let c = Close::new();
+    let running = [("error", Value::Null), ("owner", me())];
+    c.add(0, true, &[&app_run()[..], &running].concat());
+    let finished = [("phase", Value::from("done")), ("error", Value::Null), ("verdict", Value::from(APPROVE))];
+    c.add_in_place(FINISHED, 0, &finished);
+    let (live_worktree, live_branch) = (format!("/proj/{WORKTREES_DIR}/ddddd4"), "orchestrator/ddddd4");
+    let live_fields = [("worktree", Value::from(live_worktree.as_str())), ("branch", Value::from(live_branch))];
+    c.add_in_place(LIVE, 0, &[&running[..], &live_fields].concat());
+    {
+        let mut h = c.cli.f.host.state();
+        h.worktrees.insert(live_worktree.clone(), live_branch.into());
+        h.changed.insert(format!("{live_worktree}/b.py"));
+        h.branches.insert(live_branch.into(), "base1".into());
+    }
+    let still_running = |id: &str| {
+        format!("skipped: run {id} is still running (pid 4242 on here, beat 0s ago); stop it before closing it")
+    };
+
+    for (more, counted) in [
+        (&["--all", "--acp", "--dry-run"][..], "1 to close, 2 skipped, 0 already closed"),
+        (&["--all", "--acp"], "1 closed, 2 skipped, 0 already closed"),
+    ] {
+        let (status, out) = c.close(more);
+        assert_eq!(status, 0, "{more:?}: {out}");
+        for id in [CLOSE_ID, LIVE] {
+            assert!(out.contains(&still_running(id)), "{more:?}: {out}");
+        }
+        assert!(!out.contains("stopping run"), "{more:?}: {out}");
+        assert!(out.ends_with(&format!("{counted}\n")), "{more:?}: {out}");
+    }
+    assert_eq!(c.closed_of(FINISHED), Value::from("workspace closed"));
+    assert_eq!((c.closed_of(CLOSE_ID), c.closed_of(LIVE)), (Value::Null, Value::Null));
+    assert_eq!(c.calls(), [Call::Close { workspace: format!("w-{FINISHED}") }]);
+    let h = c.cli.f.host.state();
+    for (worktree, branch) in [(worktree(), CLOSE_BRANCH), (live_worktree, live_branch)] {
+        assert!(h.worktrees.contains_key(&worktree), "{worktree}: {:?}", h.worktrees);
+        assert!(h.changed.iter().any(|path| path.starts_with(&worktree)), "{worktree}: {:?}", h.changed);
+        assert!(h.branches.contains_key(branch), "{branch}: {:?}", h.branches);
+    }
+}
+
 /// Each Outcome as serve's POST /close answers it, byte for byte, and read back as it was.
 #[test]
 fn a_closed_run_s_serde_form_is_serve_s_wire_form_both_ways() {

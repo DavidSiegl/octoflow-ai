@@ -1343,6 +1343,50 @@ ul.files time {
   color: var(--text-muted);
 }
 
+/* The files attached to a message being written (AttachmentChips): a chip each, with an image's thumbnail, wrapping
+ * onto more lines; a failed one in the error colour. */
+form.message .attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+form.message .attachments .chip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+}
+
+form.message .attachments .chip img {
+  max-width: 48px;
+  max-height: 48px;
+}
+
+form.message .attachments .size,
+form.message .attachments .state {
+  color: var(--text-muted);
+}
+
+form.message .attachments .chip.failed {
+  border-color: var(--error);
+}
+
+form.message .attachments .chip.failed .state {
+  color: var(--error);
+}
+
+/* The names of the files a sent message attached, under its text. */
+.conversation .prompt .attached {
+  margin: 2px 0 0;
+  padding-left: 1.2em;
+}
+
 /* The dialogs (setup, the run form, About, cleaning up runs), over the rest of the window. */
 .dialog-backdrop {
   position: fixed;

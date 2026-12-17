@@ -33,6 +33,7 @@ use setup::Setup;
 use start::{RunRequest, StartWait, Started, START_WAIT};
 use url::{parse_qsl, urlsplit};
 
+pub mod attachments;
 pub mod changes;
 pub mod close_choice;
 #[cfg(test)]
@@ -219,7 +220,7 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 
 /// serve's HTTP server, on a free port of 127.0.0.1, with its token, answering until it is dropped. Its endpoints
 /// but /setup/checked, /close-choice and the workflow ones each name a project on this machine by ?cwd=, and answer
-/// JSON; each is a GET but the fifteen POSTs:
+/// JSON; each is a GET but the sixteen POSTs:
 ///
 /// - /runs: {"version", "runs"}, as `list --json` prints it.
 /// - /files?run=ID: {"run", "files"}, the run's files as ProjectRuns::files lists them.
@@ -255,12 +256,20 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 ///   journal (any role of a run in herdr), 409 for a journal of another version of octoflow.
 /// - POST /agent/answer?run=ID&role=ROLE: answers the permission request the JSON body's {"request": N, "option":
 ///   "ID"} names, N being the journal's `request` number and ID one of its options' optionId, through the run's
-///   socket (crate::acp::ask); POST /agent/message?run=ID&role=ROLE sends the body's {"text": "..."} as the human's
-///   message, the agent's next prompt, while the run waits on the human (the journal's pending `waiting`). Both
-///   answer {"run", "role"}; 400 for a body of another shape and 413 as for /agent/input, both before the project is
-///   reached; 409 for a run not running or of another version. A refusal of the run's
-///   adds "code", the socket's error code: 404 for `no_agent` and `no_request`, 409 for `already_answered` (the
-///   first answer won) and `not_waiting`, 400 for `bad_option`.
+///   socket (crate::acp::ask); POST /agent/message?run=ID&role=ROLE sends the body's {"text": "...", "attachments":
+///   ["PATH", ...]} as the human's message, the agent's next prompt, while the run waits on the human (the journal's
+///   pending `waiting`): the text, followed by the list of the attachments' paths (attachments::message_text) when
+///   there are any. attachments may be left out, and text may be blank only with attachments. Both answer {"run",
+///   "role"}; 400 for a body of another shape and 413 as for /agent/input, both before the project is reached; for a
+///   message, 403 for a path that is not one of the run's attachments, 404 for one that is gone, 413 for attachments
+///   over attachments::MAX_MESSAGE_ATTACHMENTS_BYTES together, each sending nothing; 409 for a run not running or of
+///   another version. A refusal of the run's adds "code", the socket's error code: 404 for `no_agent` and
+///   `no_request`, 409 for `already_answered` (the first answer won) and `not_waiting`, 400 for `bad_option`.
+/// - POST /agent/attachment?run=ID&role=ROLE&name=NAME: saves the body, a file's bytes as they are, as an attachment
+///   of the run for a message to its agent of the role (ProjectRuns::attach), named after NAME, and answers {"path",
+///   "bytes"}, the absolute path it was saved at and its size. 400 for an empty body, 413 for one over
+///   attachments::MAX_ATTACHMENT_BYTES, both before the project is reached; 404 for no such run or agent, 409 for a
+///   run that is not running, 502 for a file that cannot be saved.
 /// - /setup?cwd=DIR: {"checks", "passed", "adapters"}, the project's setup checks, and the ACP adapters the dialog
 ///   offers to install, as Setup::checks gives them; 400 for a cwd missing or empty. It does not reach the project as
 ///   the others do, so that a folder that is missing shows as a failed check, not as 502.
@@ -576,6 +585,7 @@ enum Route {
     AgentInput,
     AgentAnswer,
     AgentMessage,
+    AgentAttachment,
     MarkSetupChecked,
     SetupGate,
     SetupAdapter,
@@ -624,6 +634,7 @@ impl Route {
             ("POST", "/agent/input") => Route::AgentInput,
             ("POST", "/agent/answer") => Route::AgentAnswer,
             ("POST", "/agent/message") => Route::AgentMessage,
+            ("POST", "/agent/attachment") => Route::AgentAttachment,
             ("POST", "/setup/checked") => Route::MarkSetupChecked,
             ("POST", "/setup/gate") => Route::SetupGate,
             ("POST", "/setup/adapter") => Route::SetupAdapter,
@@ -638,6 +649,14 @@ impl Route {
             ("POST", "/workflow/delete") => Route::WorkflowDelete,
             _ => return None,
         })
+    }
+
+    /// The most bytes of a POST's body this route reads; a longer one gets 413 (read_body).
+    fn body_limit(self) -> usize {
+        match self {
+            Route::AgentAttachment => attachments::MAX_ATTACHMENT_BYTES,
+            _ => MAX_BODY_BYTES,
+        }
     }
 }
 
@@ -670,7 +689,7 @@ fn respond(shared: &Shared, mut request: Request) {
     let Some(route) = route else {
         return send_json(request, 404, &error(&format!("no endpoint {path}")));
     };
-    let body = if method == "POST" { read_body(&mut request) } else { Ok(vec![]) };
+    let body = if method == "POST" { read_body(&mut request, route.body_limit()) } else { Ok(vec![]) };
     match shared.endpoints.answer(route, &query, body) {
         Answered::Json((code, reply)) => send_json(request, code, &reply),
         Answered::Events(project) => events(shared, request, &project),
@@ -788,6 +807,7 @@ impl Endpoints {
             },
             Route::AgentInput => self.input(query, run, role, body),
             Route::AgentAnswer | Route::AgentMessage => self.to_agent(route, query, run, role, body),
+            Route::AgentAttachment => self.attach(query, run, role, body),
             Route::MarkSetupChecked => self.mark_checked(),
             Route::SetupGate => self.setup_gate(query),
             Route::SetupAdapter => self.setup_adapter(query),
@@ -949,18 +969,34 @@ impl Endpoints {
         role: &str,
         body: Result<Vec<u8>, Answer>,
     ) -> Answer {
-        let command = match body.and_then(|body| agent_command(route, role, &body)) {
-            Ok(command) => command,
+        let asked = match body.and_then(|body| agent_command(route, &body)) {
+            Ok(asked) => asked,
             Err(answer) => return answer,
         };
-        let dir = self
-            .project_of(query, &["cwd", "run", "role"])
-            .and_then(|project| project.acp_dir(run).map_err(read_failure));
-        match dir.map(|dir| acp::ask(&dir, &command)) {
+        let command = self.project_of(query, &["cwd", "run", "role"]).and_then(|project| {
+            let dir = project.acp_dir(run).map_err(read_failure)?;
+            Ok((asked.command(project.cwd(), run, role)?, dir))
+        });
+        match command.map(|(command, dir)| acp::ask(&dir, &command)) {
             Ok(Ok(_)) => (200, object([("run", Value::from(run)), ("role", Value::from(role))])),
             Ok(Err(e)) => socket_failure(e),
             Err(answer) => answer,
         }
+    }
+
+    /// The answer to a POST of /agent/attachment with the query's parameters, run and role among them, and body: the
+    /// body saved as the run's attachment, as RunServer's doc comment says.
+    fn attach(&self, query: &HashMap<String, String>, run: &str, role: &str, body: Result<Vec<u8>, Answer>) -> Answer {
+        let bytes = match body {
+            Ok(bytes) if bytes.is_empty() => return (400, error("the body is empty: it must be the file's bytes")),
+            Ok(bytes) => bytes,
+            Err(answer) => return answer,
+        };
+        self.reading(query, &["cwd", "run", "role", "name"], |project| {
+            let name = query.get("name").map_or("", String::as_str);
+            let path = project.attach(run, role, name, &bytes)?;
+            Ok((200, object([("path", Value::from(path)), ("bytes", Value::from(bytes.len()))])))
+        })
     }
 
     /// The answer to a POST of /setup/checked, which needs no parameter, by writing the setup marker. It trusts the
@@ -1140,10 +1176,34 @@ fn lines_asked(given: Option<&String>) -> Result<Option<u32>, Answer> {
         .ok_or_else(|| (400, error(&format!("lines must be a whole number from 1 to {MOST_LINES}"))))
 }
 
-/// The run socket's command (crate::acp::ask) for a POST of route, Route::AgentAnswer or Route::AgentMessage, to the
-/// agent of role, from the request's body: {"request": N, "option": "..."} for an answer, {"text": "..."} for a
-/// message. Errors: 400 for a body of another shape.
-fn agent_command(route: Route, role: &str, body: &[u8]) -> Result<Value, Answer> {
+/// What a POST of Route::AgentAnswer or Route::AgentMessage asks to send an agent, as its body gives it.
+enum AgentCommand {
+    /// The answer {"request": N, "option": "..."} to a permission request.
+    Answer { request: Value, option: Value },
+    /// The human's message: its text, and the paths of its attachments, as the client gave them.
+    Message { text: String, attachments: Vec<String> },
+}
+
+impl AgentCommand {
+    /// The run socket's command (crate::acp::ask) for this, to the agent of role, of run run of the project whose
+    /// directory is project. Errors: attachments::message_text's, for a message's attachments.
+    fn command(self, project: &str, run: &str, role: &str) -> Result<Value, Answer> {
+        Ok(match self {
+            AgentCommand::Answer { request, option } => {
+                serde_json::json!({"answer": {"role": role, "request": request, "option": option}})
+            }
+            AgentCommand::Message { text, attachments } => {
+                let text = attachments::message_text(project, run, &text, &attachments)?;
+                serde_json::json!({"message": {"role": role, "text": text}})
+            }
+        })
+    }
+}
+
+/// What the body of a POST of route, Route::AgentAnswer or Route::AgentMessage, asks to send an agent: {"request": N,
+/// "option": "..."} for an answer, {"text": "...", "attachments": ["...", ...]} for a message, attachments optional
+/// and the text blank only with some. Errors: 400 for a body of another shape.
+fn agent_command(route: Route, body: &[u8]) -> Result<AgentCommand, Answer> {
     let fields = json_object(body);
     let field = |key: &str| fields.as_ref().and_then(|f| f.get(key)).cloned();
     if route == Route::AgentAnswer {
@@ -1152,12 +1212,30 @@ fn agent_command(route: Route, role: &str, body: &[u8]) -> Result<Value, Answer>
         else {
             return Err((400, error(r#"the body must be {"request": N, "option": "..."}"#)));
         };
-        return Ok(serde_json::json!({"answer": {"role": role, "request": request, "option": option}}));
+        return Ok(AgentCommand::Answer { request, option });
     }
-    let Some(text) = field("text").filter(|t| t.as_str().is_some_and(|t| !t.trim().is_empty())) else {
-        return Err((400, error(r#"the body must be {"text": "..."}, the text not blank"#)));
+    // A body without attachments is refused in the words it was before they came, as a plain message's errors stay.
+    let shape = || {
+        let why = match field("attachments") {
+            None => r#"the body must be {"text": "..."}, the text not blank"#,
+            Some(_) => {
+                r#"the body must be {"text": "...", "attachments": ["...", ...]}, the text not blank without attachments"#
+            }
+        };
+        (400, error(why))
     };
-    Ok(serde_json::json!({"message": {"role": role, "text": text}}))
+    let text = field("text").and_then(|t| t.as_str().map(String::from)).ok_or_else(shape)?;
+    let attachments = match field("attachments") {
+        None => vec![],
+        Some(Value::Array(paths)) => {
+            paths.iter().map(|p| p.as_str().map(String::from)).collect::<Option<Vec<_>>>().ok_or_else(shape)?
+        }
+        Some(_) => return Err(shape()),
+    };
+    if text.trim().is_empty() && attachments.is_empty() {
+        return Err(shape());
+    }
+    Ok(AgentCommand::Message { text, attachments })
 }
 
 /// The answer to a POST to an agent whose run's socket did not answer `ok`, as RunServer's doc comment gives it.
@@ -1269,20 +1347,20 @@ fn live_program(path: String, exists: impl Fn(&str) -> bool) -> String {
     }
 }
 
-/// request's body. Errors: 413 for one over MAX_BODY_BYTES, 400 for one that cannot be read.
-fn read_body(request: &mut Request) -> Result<Vec<u8>, Answer> {
+/// request's body, of at most limit bytes (Route::body_limit). Errors: 413 for a longer one, 400 for one that cannot
+/// be read.
+fn read_body(request: &mut Request, limit: usize) -> Result<Vec<u8>, Answer> {
     let mut body = Vec::new();
-    let limit = MAX_BODY_BYTES as u64 + 1;
-    if let Err(e) = request.as_reader().take(limit).read_to_end(&mut body) {
+    if let Err(e) = request.as_reader().take(limit as u64 + 1).read_to_end(&mut body) {
         return Err((400, error(&format!("cannot read the body: {}", os_error(&e, None)))));
     }
-    within_bounds(body)
+    within_bounds(body, limit)
 }
 
-/// body, as read_body passes it on. Errors: 413 for one over MAX_BODY_BYTES.
-fn within_bounds(body: Vec<u8>) -> Result<Vec<u8>, Answer> {
-    if body.len() > MAX_BODY_BYTES {
-        return Err((413, error(&format!("the body is over {MAX_BODY_BYTES} bytes"))));
+/// body, as read_body passes it on for a limit of limit bytes. Errors: 413 for a longer one.
+fn within_bounds(body: Vec<u8>, limit: usize) -> Result<Vec<u8>, Answer> {
+    if body.len() > limit {
+        return Err((413, error(&format!("the body is over {limit} bytes"))));
     }
     Ok(body)
 }

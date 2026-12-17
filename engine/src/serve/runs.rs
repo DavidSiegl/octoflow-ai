@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::attachments;
 use super::changes::{saved_rounds, Diff, RunChange, Source};
 use super::start::{RunRequest, StartWait, Started};
 use super::{Reached, SweepConnect, SweepReached};
@@ -169,9 +170,9 @@ impl ProjectRuns {
 
     /// Close the project's runs that sweep names, as crate::cli::close::close_all does, of those records shows
     /// (RunScope::Inside), and give each run's outcome; the lines close prints are dropped, as the outcomes hold what
-    /// they say. A desktop app's run (crate::state::Backend::Acp) still running is stopped through its socket first,
-    /// and its leftover agents, not herdr, are its place (crate::acp::LeftoverGroups). A raised stopping starts no
-    /// further run. Errors: as close_all's.
+    /// they say. A run still running, the desktop app's (crate::state::Backend::Acp) too, is skipped, not stopped; a
+    /// desktop app's run's leftover agents, not herdr, are its place (crate::acp::LeftoverGroups). A raised stopping
+    /// starts no further run. Errors: as close_all's.
     pub fn close_all(
         &self,
         sweep: Sweep<RunClosed>,
@@ -466,6 +467,17 @@ impl ProjectRuns {
         change.diff(&*self.host, &self.cwd, file)?.ok_or_else(refused)
     }
 
+    /// Save bytes as an attachment of the run, which its agent of role is to get with a message
+    /// (crate::serve::attachments::save, which names it after name), and give the absolute path it was saved at.
+    /// Errors: as agent's, but that an agent that has exited is no error; Conflict for a run that is not
+    /// Condition::Running, closed or stale, whose agents cannot get a message; Failed when the file cannot be saved.
+    pub fn attach(&self, run_id: &str, role: &str, name: &str, bytes: &[u8]) -> Result<String, RunReadError> {
+        if !self.agent(run_id, role)?.running {
+            return Err(RunReadError::Conflict(format!("run {run_id} is not running, so its agents get no message")));
+        }
+        Ok(attachments::save(&self.dir(run_id)?, name, bytes)?)
+    }
+
     /// The directory of the run, which a run over ACP records its socket in (crate::acp::ask). Errors: Refused for a
     /// run id that is not a plain name.
     pub fn acp_dir(&self, run_id: &str) -> Result<String, RunReadError> {
@@ -483,11 +495,12 @@ impl ProjectRuns {
             return Err(RunReadError::Missing(format!("run {run_id} has no {role} agent")));
         };
         let here = local_host();
-        let alive =
+        let running =
             matches!(run.condition(ThisMachine::new(&here, &*self.pid_alive, &pid_started)), Condition::Running { .. });
         Ok(RunAgent {
             address: AgentAddress { name: record.name.clone(), server: state.herdr_server.clone() },
-            starting: record.unprompted.is_some() && alive,
+            running,
+            starting: record.unprompted.is_some() && running,
         })
     }
 
@@ -682,6 +695,8 @@ fn herdr_failure(role: &str, e: HerdrError) -> RunReadError {
 struct RunAgent {
     /// Its herdr name and its run's herdr server.
     address: AgentAddress,
+    /// Whether its run is Condition::Running: its orchestrator drives it, as far as its heartbeat tells.
+    running: bool,
     /// True when herdr may not have created the agent yet: its record says it has taken no prompt from the run
     /// (AgentRecord::unprompted) and the run is Condition::Running, so neither closed nor stale. Workflow::start saves
     /// an agent's record before herdr creates the agent, so in that window herdr's agent_not_found means "not yet",
