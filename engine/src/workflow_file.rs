@@ -501,7 +501,8 @@ pub fn workflow_definition(p: &Pipeline) -> Value {
     Value::Object(d)
 }
 
-/// The workflow as a workflow file: workflow_definition as TOML, a role and a step a table each.
+/// The workflow as a workflow file: workflow_definition as TOML, a role and a step a table each, with a blank line
+/// between two tables and between the keys ahead of them, if any, and the first.
 pub fn workflow_toml(p: &Pipeline) -> String {
     let d = workflow_definition(p);
     let text = |key: &str| d.get(key).and_then(Value::as_str);
@@ -526,25 +527,25 @@ pub fn workflow_toml(p: &Pipeline) -> String {
         let logins: Vec<String> = logins.iter().map(|login| toml_string(login.as_str().unwrap_or_default())).collect();
         lines.push(format!("review_bots = [{}]", logins.join(", ")));
     }
+    let mut sections = Vec::new();
+    if !lines.is_empty() {
+        sections.push(lines.join("\n"));
+    }
     let tables = |key: &str| d.get(key).cloned();
     if let Some(Value::Object(roles)) = tables("roles") {
-        for (role, table) in roles.iter() {
-            lines.extend(toml_table(&format!("[roles.{role}]"), table));
-        }
+        sections.extend(roles.iter().map(|(role, table)| toml_table(&format!("[roles.{role}]"), table)));
     }
     if let Some(Value::Array(steps)) = tables("steps") {
-        for st in &steps {
-            lines.extend(toml_table("[[steps]]", st));
-        }
+        sections.extend(steps.iter().map(|st| toml_table("[[steps]]", st)));
     }
-    lines.join("\n") + "\n"
+    sections.join("\n\n") + "\n"
 }
 
-/// The lines of a TOML table under header, such as "[[steps]]", led by a blank line: a `key = value` line for each
-/// field of table in its order, a boolean written as one and anything else as toml_string writes a string, "" for a
-/// value that is not one. A table that is not a JSON object has no fields.
-fn toml_table(header: &str, table: &Value) -> Vec<String> {
-    let mut lines = vec![String::new(), header.to_string()];
+/// A TOML table under header, such as "[[steps]]", without a newline at its end: a `key = value` line for each field
+/// of table in its order, a boolean written as one and anything else as toml_string writes a string, "" for a value
+/// that is not one. A table that is not a JSON object has no fields.
+fn toml_table(header: &str, table: &Value) -> String {
+    let mut lines = vec![header.to_string()];
     for (k, v) in table.as_object().into_iter().flat_map(Object::iter) {
         let value = match v {
             Value::Bool(b) => b.to_string(),
@@ -552,7 +553,7 @@ fn toml_table(header: &str, table: &Value) -> Vec<String> {
         };
         lines.push(format!("{k} = {value}"));
     }
-    lines
+    lines.join("\n")
 }
 
 /// s as a TOML string. A multi-line literal string keeps a prompt readable, but cannot hold ''' or end in a quote,
@@ -583,8 +584,8 @@ pub struct DefinitionFile {
     pub path: String,
     /// The file's text as read: what save_workflow and delete_workflow take as their base.
     pub text: String,
-    /// Whether text is not workflow_toml of the workflow it defines, as when it has a comment or a `use`, so that
-    /// saving it again loses something of its text.
+    /// Whether text is not workflow_toml of the workflow it defines, a blank line ahead of it aside, as when it has a
+    /// comment or a `use`, so that saving it again loses something of its text.
     pub hand_written: bool,
 }
 
@@ -640,7 +641,8 @@ pub fn read_workflow(config: &ConfigDir, name: &str) -> Result<EditableWorkflow,
     let text = std::str::from_utf8(&bytes)
         .map_err(|e| invalid(OrchestratorError(format!("{path}: {e}")), Some(&String::from_utf8_lossy(&bytes))))?;
     let pipeline = workflow_from_text(path, text, &built_in).map_err(|e| invalid(e, Some(text)))?;
-    let hand_written = text != workflow_toml(&pipeline);
+    // Earlier engines saved a workflow without top-level keys with a blank line first.
+    let hand_written = text.strip_prefix('\n').unwrap_or(text) != workflow_toml(&pipeline);
     let file = DefinitionFile { path: path.clone(), text: text.to_string(), hand_written };
     Ok(EditableWorkflow { definition: workflow_definition(&pipeline), file: Some(file) })
 }

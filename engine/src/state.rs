@@ -28,16 +28,31 @@ pub fn run_dir(cwd: &str, run_id: &str) -> String {
 /// the desktop app's run view (ui/src/components/RunDetail.tsx) says the same in a sentence of its own.
 pub const NOTHING_TO_PUBLISH: &str = "none: nothing tracked changed since the base, so there was nothing to publish";
 
+/// How summary.md and `show` word the pull request of a run that ended with its branch pushed alone
+/// (PushOnly::Pushed).
+pub const BRANCH_PUSHED_ONLY: &str = "none: the branch was pushed without one, as resume --no-pr asked";
+
+/// How far a run is that ends with its branch pushed and no pull request (RunState::push_only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushOnly {
+    /// resume --no-pr asked for it, and publish has not pushed the branch since.
+    Asked,
+    /// publish pushed the branch, so the change is safe on origin though the run's worktree may be gone.
+    Pushed,
+}
+
 /// What a run has done so far, saved as state.json in its run directory.
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
-/// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
-/// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, merged_base, issue and watch,
-/// saved only when set, and review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a
-/// missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked,
-/// Restored, ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later release wrote is
-/// written back as it was read, and one that does not read as its type makes the whole state unreadable (from_saved).
-/// ci, a dropped Jenkins build, and workflow_definition, which crate::workflow_file reads, stay JSON.
+/// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier release
+/// lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, merged_base, push_only, issue and
+/// watch, saved only when set, and review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at
+/// their defaults; a missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner,
+/// QualityRound, Blocked, Restored, ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later
+/// release wrote is written back as it was read, and one that does not read as its type makes the whole state
+/// unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which crate::workflow_file reads,
+/// stay JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     pub run_id: String,
@@ -79,13 +94,18 @@ pub struct RunState {
     /// it as NOTHING_TO_PUBLISH. Saved only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_to_publish: bool,
+    /// Set once resume --no-pr had the run end with its branch pushed and no pull request, and kept by later resumes;
+    /// None for a run that opens one. Only a run with pull_request has it: run --no-pr pushes nothing. Saved only when
+    /// set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_only: Option<PushOnly>,
     /// The GitHub issue the run's task was taken from (`run --issue`); None for a run given its task or spec. Saved
     /// only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<SourceIssue>,
     /// Whether the run, once its pull request is open, watches it until it is merged and its merge commit's checks
-    /// pass (Workflow::watch), as --watch-pr or the workflow's watch_pr asks (cli::start::watches_pr). Only a run with
-    /// pull_request has it. Saved only when true.
+    /// pass (Workflow::watch), as --watch-pr or the workflow's watch_pr asks (cli::start::watches_pr). Only a run that
+    /// opens_pull_request has it. Saved only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub watch_pr: bool,
     /// Whether the watch also answers the pull request's unresolved review threads by its writers, in review rounds
@@ -154,7 +174,8 @@ pub struct RunState {
     /// A role missing here runs in DEFAULT_HARNESS. Saved as "agent_kinds", the name earlier releases gave it.
     #[serde(rename = "agent_kinds")]
     pub next_harnesses: IndexMap<String, String>,
-    /// Whether the run works on a branch of its own and ends in a pull request; false for a --no-pr run.
+    /// Whether the run works on a branch of its own and ends by publishing it: in a pull request, or with push_only in
+    /// the pushed branch alone. False for a run started with --no-pr.
     pub pull_request: bool,
     /// Basename of the handoff file whose prompt was delivered, so a resume does not prompt for it again.
     pub prompted: Option<String>,
@@ -927,6 +948,7 @@ impl RunState {
             branch: None,
             pr_url: None,
             nothing_to_publish: false,
+            push_only: None,
             issue: None,
             watch_pr: false,
             answer_reviews: false,
@@ -1068,6 +1090,28 @@ impl RunState {
     /// Whether the run's verdict counts as its success: one of SUCCEEDED. False without a verdict.
     pub fn succeeded(&self) -> bool {
         self.verdict.as_deref().is_some_and(|v| SUCCEEDED.contains(&v))
+    }
+
+    /// Whether the run is to end in a pull request, or has: not one started with --no-pr, nor one resumed with it.
+    pub fn opens_pull_request(&self) -> bool {
+        self.pull_request && self.push_only.is_none()
+    }
+
+    /// Whether the run's change is on origin as the run is to leave it: its pull request is open, or with push_only
+    /// its branch pushed.
+    pub fn published(&self) -> bool {
+        self.pr_url.as_deref().is_some_and(|url| !url.is_empty()) || self.push_only == Some(PushOnly::Pushed)
+    }
+
+    /// The run's pull request as summary.md and `show` word it: its URL, or why a run that published has none; None
+    /// for a run without one otherwise.
+    pub fn pull_request_words(&self) -> Option<&str> {
+        match self.pr_url.as_deref().filter(|url| !url.is_empty()) {
+            Some(url) => Some(url),
+            None if self.nothing_to_publish => Some(NOTHING_TO_PUBLISH),
+            None if self.published() => Some(BRANCH_PUSHED_ONLY),
+            None => None,
+        }
     }
 
     /// The run's workflow, from the definition and prompts it saved, as resume and list take it. Errors: the saved
@@ -1481,10 +1525,11 @@ fn blank_fields() -> Object {
     let Value::Object(mut fields) = RunState::new("", "", "").to_json() else {
         unreachable!("a run state is an object")
     };
-    // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, merged_base, issue,
-    // watch_pr, answer_reviews, review_bots, watch, open_questions, max_watch_fixes and watch_fixes.
+    // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, push_only,
+    // merged_base, issue, watch_pr, answer_reviews, review_bots, watch, open_questions, max_watch_fixes and watch_fixes.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
+    fields.insert("push_only".into(), Value::Null);
     fields.insert("issue".into(), Value::Null);
     fields.insert("merged_base".into(), Value::Null);
     fields.insert("watch_pr".into(), Value::Bool(false));

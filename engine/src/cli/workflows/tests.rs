@@ -6,7 +6,7 @@ use crate::env::ConfigDir;
 use crate::pipeline::DEFAULT_WORKFLOW;
 use crate::prompts::Prompts;
 use crate::test_support::{built_in_as_file, TempDir};
-use crate::workflow_file::{find_workflow, parse_toml, parse_workflow};
+use crate::workflow_file::{find_workflow, parse_toml, parse_workflow, WORKFLOWS};
 
 /// A Cli whose configuration directory, d, holds files, each a (path in it, text) pair.
 fn configured(d: &TempDir, files: &[(&str, &str)]) -> Cli {
@@ -88,6 +88,20 @@ fn workflows_prints_one_as_a_file() {
         let printed = parse_workflow(name, &parse_toml(&text).unwrap(), &Prompts::default()).unwrap();
         let built_in = if name == "team" { "product-team" } else { name };
         assert_eq!(printed.steps(), find_workflow(built_in, &Prompts::default()).unwrap().steps(), "{reference}");
+    }
+}
+
+#[test]
+fn a_built_in_prints_without_a_leading_blank_line_and_its_file_prints_the_same() {
+    let d = TempDir::new();
+    let cli = configured(&d, &[]);
+    assert_eq!(printed(&cli, &["default"]).lines().next(), Some("[roles.spec]"));
+    for name in WORKFLOWS {
+        let text = printed(&cli, &[name]);
+        assert!(!text.starts_with('\n'), "{name}: {text}");
+        let path = d.join(&format!("my-{name}.toml"));
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(printed(&cli, &[&path]), text, "{name}");
     }
 }
 

@@ -51,6 +51,10 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A workflow file's `review_bots` takes a blank login.** `review_bots = [""]` parses (`parse_workflow`,
+  `engine/src/workflow_file.rs`) and is saved with the run, though it names no bot and so matches none; `--review-bot`
+  refuses a blank login since cli-explore-findings/06 (`bot_login_arg`, `engine/src/cli/args.rs`). What would close it:
+  the same refusal where the key is read.
 - **A run's `base` from state.json reaches git as a bare revision.** Review 553 (S1): "`run.base` from state.json
   goes to `git diff` and `git merge-base` as a bare argument, ahead of any `--`, with nothing checking it is a commit
   id", so a state.json whose `base` is `--output=<path>` makes a git call write that path. serve's /changes refuses
@@ -166,9 +170,9 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   repeat, then routed through `reaching_origin`. Decided against (the user's ruling, 2026-11-11): a run a write fails
   is resumed once origin is back, and making each write safe to repeat costs more than that resume.
 - **Host::fetch does not wait out an outage by itself.** Each caller wraps it in `reaching_origin`
-  (`engine/src/workflow.rs`'s five, `cli/prune.rs`'s `prune_remote`), since a
+  (`engine/src/workflow.rs`'s `fetch` and its other reads of origin, `cli/prune.rs`'s `prune_remote`), since a
   `Host` (`engine/src/host.rs`) has no clock to wait on and no human to tell; a new caller gets no retry unless it
-  wraps too, and a wrapped `fast_forward` or `merge_upstream` would also retry a local merge whose error happened to
+  wraps too, and a wrapped `fast_forward` would also retry a local merge whose error happened to
   say a phrase of `UNREACHABLE`. Deferred from cross-review 135 (F7, nit, 2026-11-04). Would close with the waiting
   and the telling reachable from `Host`, so that its origin reads retry themselves. Decided against (the user's
   ruling, 2026-11-11): the wrapped callers work, and a clock and a human in `Host`'s interface cost more than a new
@@ -274,6 +278,10 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   two checkpoints differs from run to run. Decided against (the user's ruling, 2026-11-11): a serve whose poll the
   harness can step, a hook in the engine; the folded stream is the contract, as the desktop app reads it.
 
+- **The app's run map calls a branch pushed alone a pull request.** Found in cli-explore-findings/01: the publish
+  stage of a run ended by `resume --no-pr` reads "pull request" (`ui/src/components/RunMap.tsx`), since a run's record
+  (`RunRecord`) does not carry `RunState::push_only`; `show` and summary.md say what became of it. Closed by a key in
+  the record and a label of its own.
 - **unexpected-paths reads only the contract step's file.** `unexpected_paths` judges each path the change touches
   against `RunChange.spec`, the contract step's file, so a workflow whose contract is in business terms, such as
   the built-in `product-team`, whose requirements name no file and whose `design.md` lists the

@@ -15,7 +15,7 @@ use crate::runs::{Condition, Health, ThisMachine, STALE};
 use crate::state::LOCAL_GATE;
 use crate::state::{
     find_run, judged_by_several, run_dir, AgentRecord, Backend, QualityGate, RunState, SavedRun, StepVerdict,
-    TurnRecord, Turns, WatchStage, NOTHING_TO_PUBLISH,
+    TurnRecord, Turns, WatchStage,
 };
 use crate::summary::turn_lines;
 use serde::Serialize;
@@ -40,7 +40,8 @@ pub struct RunRecord {
     pub workflow: String,
     /// The workflow's steps, in order; None when the workflow cannot be loaded.
     pub steps: Option<Vec<StepRef>>,
-    /// Whether the run opens a pull request; false for a --no-pr run.
+    /// Whether the run ends by publishing (RunState::pull_request), so has a publish stage: in a pull request, or
+    /// resumed with --no-pr in its pushed branch. False for a run started with --no-pr.
     pub pull_request: bool,
     /// As saved.
     pub phase: String,
@@ -364,12 +365,12 @@ fn run_row(record: &RunRecord) -> [String; 5] {
     [record.id.clone(), record.phase.clone(), run_round(record), run_outcome(record), task]
 }
 
-/// A run record's outcome as `list` words it: its error, verdict (RunRecord::verdict_words) or, for a run something
-/// drives or drove, what driven_outcome says; then what it has besides, its closing, pull request and a workflow other
-/// than the default.
+/// A run record's outcome as `list` words it, on one line, also where a text it quotes has several: its error, verdict
+/// (RunRecord::verdict_words) or, for a run something drives or drove, what driven_outcome says; then what it has
+/// besides, its closing, pull request and a workflow other than the default.
 pub fn run_outcome(record: &RunRecord) -> String {
-    let closed = set(&record.closed);
-    let mut outcome = if let Some(error) = set(&record.error) {
+    let closed = one_line(&record.closed);
+    let mut outcome = if let Some(error) = one_line(&record.error) {
         format!("error: {error}")
     } else if let Some(health) = &record.health {
         // Stale by its heartbeat, but resume refuses it, so neither its staleness nor the command is worth showing.
@@ -394,9 +395,12 @@ pub fn run_outcome(record: &RunRecord) -> String {
     outcome
 }
 
-/// text, unless it is None or "": a field saved as "" reads as absent.
-fn set(text: &Option<String>) -> Option<String> {
-    text.clone().filter(|t| !t.is_empty())
+/// text as an outcome quotes it, on one line: its lines trimmed and joined by a space, the blank ones dropped. None for
+/// None and "": a field saved as "" reads as absent.
+fn one_line(text: &Option<String>) -> Option<String> {
+    let text = text.as_deref().filter(|t| !t.is_empty())?;
+    let lines: Vec<&str> = text.split(['\n', '\r']).map(str::trim).filter(|line| !line.is_empty()).collect();
+    Some(lines.join(" "))
 }
 
 /// The outcome of a record whose run has health, and is not closed: "blocked", with the question it is blocked on and
@@ -409,10 +413,10 @@ fn driven_outcome(record: &RunRecord, health: &Health) -> String {
     }
     if let Some(Waiting { reason: WaitReason::Blocked, detail }) = &record.waiting {
         let mut blocked = WaitReason::Blocked.name().to_string();
-        if let Some(question) = set(detail) {
+        if let Some(question) = one_line(detail) {
             blocked += &format!(": {question}");
         }
-        if let Some(pane) = set(&record.pane) {
+        if let Some(pane) = one_line(&record.pane) {
             blocked += &format!(" (pane {pane})");
         }
         return blocked;
@@ -474,9 +478,9 @@ fn quality_gate_line(s: &RunState) -> Option<String> {
 }
 
 /// Print one run of the project at cwd on world's standard output, by its id or its key run_ref: its list line and
-/// whole task, workflow, branch, agents, turns, verdicts, files and last review, as far as its state reads
-/// (SavedRun::shown). target is resume_command's. Errors: no run or several match run_ref, and what world's host
-/// gives reading the runs and the run's directory.
+/// whole task, workflow, branch, error when it has several lines, agents, turns, verdicts, files and last review, as
+/// far as its state reads (SavedRun::shown). target is resume_command's. Errors: no run or several match run_ref, and
+/// what world's host gives reading the runs and the run's directory.
 pub fn show_run(world: &Connected, cwd: &str, run_ref: &str, target: &[String]) -> Result<(), OrchestratorError> {
     let host = world.with.host;
     let runs = host.run_states(cwd)?;
@@ -498,13 +502,7 @@ pub fn show_run(world: &Connected, cwd: &str, run_ref: &str, target: &[String]) 
         ("branch", s.branch.clone()),
         ("base", s.base_branch.clone()),
         ("issue", s.issue.as_ref().map(|issue| format!("#{} {}", issue.number, issue.url))),
-        (
-            "pr",
-            s.pr_url
-                .clone()
-                .filter(|url| !url.is_empty())
-                .or_else(|| s.nothing_to_publish.then(|| NOTHING_TO_PUBLISH.into())),
-        ),
+        ("pr", s.pull_request_words().map(String::from)),
         ("cleanup", s.branch_cleanup.clone()),
         ("quality", quality_gate_line(s)),
         ("conflicts", Some(s.conflicts.join(", "))),
@@ -516,6 +514,11 @@ pub fn show_run(world: &Connected, cwd: &str, run_ref: &str, target: &[String]) 
         if let Some(value) = value.filter(|v| !v.is_empty()) {
             world.say(&format!("{label:<9}  {value}"));
         }
+    }
+    // The first line folds an error of several lines, which may be a list, such as git status's of uncommitted files.
+    let error_lines: Vec<String> = record.error.iter().flat_map(|e| e.trim().lines()).map(String::from).collect();
+    if error_lines.len() > 1 {
+        print_section(world, "error", error_lines);
     }
     let width = s.agents.keys().map(|role| role.chars().count()).max().unwrap_or(0);
     let agent_lines = s.agents.iter().map(|(role, a)| format!("{role:<width$}  {:<8}  {}", a.harness, a.pane));

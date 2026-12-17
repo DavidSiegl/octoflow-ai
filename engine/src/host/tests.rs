@@ -385,6 +385,100 @@ fn gh_argv(bin: &str) -> Vec<String> {
     read(&format!("{bin}/gh-argv")).split_terminator('\0').map(String::from).collect()
 }
 
+/// gh as it resolves a remote: it names the ones it sees, and answers only for one on github.com.
+const GH_RESOLVING_REMOTES: &str = "#!/bin/sh\nd=$(dirname \"$0\")\npwd > \"$d/gh-cwd\"\n\
+     git remote -v > \"$d/remotes\" || exit\necho \"$*\" > \"$d/gh-args\"\n\
+     grep -q github.com \"$d/remotes\" && echo '{\"url\": \"https://github.com/o/r\"}' && exit\n\
+     echo 'none of the git remotes configured for this repository point to a known GitHub host.' >&2; exit 1\n";
+
+#[test]
+fn github_repository_shows_gh_the_remote_alone() {
+    let ssh = FakeSsh::new(&[]);
+    let bin = ssh.dir.join("bin");
+    tool(&bin, "gh", GH_RESOLVING_REMOTES);
+    let url = "git@github.com:o/r it's.git";
+    assert_eq!(ssh.host.github_repository(url).unwrap().as_deref(), Some("https://github.com/o/r"));
+    assert_eq!(read(&format!("{bin}/gh-args")).trim(), "repo view --json url");
+    assert_eq!(
+        read(&format!("{bin}/remotes")).lines().collect::<Vec<_>>(),
+        [format!("origin\t{url} (fetch)"), format!("origin\t{url} (push)")]
+    );
+    // The repository it was asked in is gone.
+    assert!(!std::path::Path::new(read(&format!("{bin}/gh-cwd")).trim()).exists());
+    assert_eq!(ssh.host.github_repository("/srv/origin.git").unwrap(), None);
+    tool(
+        &bin,
+        "gh",
+        "#!/bin/sh\necho \"GraphQL: Could not resolve to a Repository with the name 'o/r'.\" >&2; exit 1\n",
+    );
+    assert_eq!(ssh.host.github_repository(url).unwrap(), None);
+}
+
+#[test]
+fn github_repository_works_under_the_users_git_configuration() {
+    let dir = TempDir::new();
+    let config = dir.join("gitconfig");
+    std::fs::write(&config, "[safe]\n\tbareRepository = explicit\n").unwrap();
+    // A configuration already in the environment stays, as a safe.directory given so must.
+    let ssh = FakeSsh::new(&[
+        ("GIT_CONFIG_GLOBAL", &config),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "remote.other.url"),
+        ("GIT_CONFIG_VALUE_0", "/srv/other.git"),
+    ]);
+    let bin = ssh.dir.join("bin");
+    tool(&bin, "gh", GH_RESOLVING_REMOTES);
+    assert!(ssh.host.github_repository("https://github.com/o/r.git").unwrap().is_some());
+    let remotes = read(&format!("{bin}/remotes"));
+    assert!(remotes.contains("other\t/srv/other.git (fetch)"), "{remotes}");
+}
+
+#[test]
+fn github_repository_passes_no_credential_in_a_commands_arguments() {
+    let ssh = FakeSsh::new(&[]);
+    tool(&ssh.dir.join("bin"), "gh", GH_RESOLVING_REMOTES);
+    ssh.host.github_repository("https://x-access-token:hunter2@github.com/o/r.git").unwrap();
+    assert!(!ssh.calls().concat().concat().contains("hunter2"));
+}
+
+#[test]
+fn github_repository_tells_a_lookup_without_an_answer_from_a_gh_that_cannot_give_one() {
+    let ssh = FakeSsh::new(&[]);
+    let bin = ssh.dir.join("bin");
+    let lookup = || ssh.host.github_repository("git@github.com:o/r.git").unwrap_err();
+    for (gh, why) in [
+        ("#!/bin/sh\necho 'error connecting to api.github.com' >&2; exit 1\n", "error connecting to api.github.com"),
+        ("#!/bin/sh\necho '{}'\n", "gh repo view printed \"{}\""),
+    ] {
+        tool(&bin, "gh", gh);
+        let e = lookup();
+        assert!(
+            matches!(&e, GhError::Failed(e) if e.0.starts_with(ORIGIN_LOOKUP_FAILED) && e.0.contains(why)),
+            "{e:?}"
+        );
+    }
+    tool(&bin, "gh", "#!/bin/sh\necho 'run gh auth login' >&2; exit 4\n");
+    let e = lookup();
+    assert!(
+        matches!(&e, GhError::Unusable(e) if e.0.ends_with("run gh auth login") && !e.0.contains(ORIGIN_LOOKUP_FAILED)),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn without_credentials_leaves_out_what_stands_before_the_host() {
+    for (url, shown) in [
+        ("https://x-access-token:t0k@github.com/o/r.git", "https://github.com/o/r.git"),
+        ("https://u:p@ss@github.com/o/r.git", "https://github.com/o/r.git"),
+        ("https://t0k@github.com", "https://github.com"),
+        ("https://github.com/o/r@v1.git", "https://github.com/o/r@v1.git"),
+        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+        ("/srv/origin.git", "/srv/origin.git"),
+    ] {
+        assert_eq!(without_credentials(url), shown);
+    }
+}
+
 #[test]
 fn create_pr_runs_gh_in_the_project() {
     let project = TempDir::new();
@@ -553,8 +647,57 @@ fn real_filesystem_roundtrip() {
     host.rename(&path, &d.join("nested/file.rejected.md")).unwrap();
     assert_eq!(host.read(&path).unwrap(), None);
     assert_eq!(host.read(&d.join("nested/file.rejected.md")).unwrap().as_deref(), Some("hello"));
-    let e = host.resolve_dir(&d.join("nosuch")).unwrap_err();
-    assert!(e.0.contains("failed: ") && e.0.contains("nosuch"), "{e}");
+}
+
+#[test]
+fn a_cwd_that_is_no_directory_is_refused_naming_it_and_not_the_script() {
+    let home = TempDir::new();
+    let file = home.join("a file");
+    put(&file, "x");
+    let gone = home.join("nosuch");
+    let host = ProcessHost::local(&Interrupt::new());
+    let said = |path: &str| host.resolve_dir(path).unwrap_err().0;
+    assert_eq!(said(&gone), format!("--cwd {gone}: no such directory"));
+    assert_eq!(said(&file), format!("--cwd {file:?}: not a directory"));
+    let ssh = FakeSsh::new(&[("HOME", &home.path())]);
+    assert_eq!(ssh.host.resolve_dir("~/nosuch").unwrap_err().0, "--cwd ~/nosuch: no such directory on remote-host");
+}
+
+#[test]
+fn a_cwd_that_cannot_be_looked_up_is_not_said_to_be_missing() {
+    let d = TempDir::new();
+    let (shut, link) = (d.join("shut"), d.join("link"));
+    std::fs::create_dir_all(format!("{shut}/proj")).unwrap();
+    std::os::unix::fs::symlink(format!("{shut}/proj"), &link).unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let host = ProcessHost::local(&Interrupt::new());
+    let cwds = [shut.clone(), format!("{shut}/proj"), format!("{shut}/proj/deeper"), link];
+    let said = cwds.clone().map(|cwd| host.resolve_dir(&cwd).map_err(|e| e.0));
+    // Before the asserts, so that the directory can be removed whatever they say.
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (cwd, said) in cwds.iter().zip(said) {
+        let said = said.unwrap_err();
+        assert!(said.starts_with(&format!("--cwd {cwd}: cannot be entered: ")), "{said}");
+    }
+    // A missing one below a file, or several levels down, is still missing.
+    put(&d.join("file"), "x");
+    for gone in [d.join("file/proj"), d.join("a/b/c")] {
+        assert_eq!(host.resolve_dir(&gone).unwrap_err().0, format!("--cwd {gone}: no such directory"));
+    }
+}
+
+#[test]
+fn a_cwd_whose_lookup_does_not_end_is_named_without_the_script() {
+    let silent = ProcessHost::with_runner(std::iter::empty(), |_, _, _, _| Err(ProcessError::Timeout));
+    let said = |host: &ProcessHost| host.resolve_dir("~/proj").unwrap_err().0;
+    assert_eq!(said(&silent), "--cwd ~/proj: cannot be entered: timed out after 60 seconds");
+    let remote = silent.over_ssh("box");
+    assert_eq!(said(&remote), "--cwd ~/proj: cannot be entered on box: timed out after 60 seconds");
+    let missing = |_: &[String], _: Option<&[u8]>, _: Option<std::time::Duration>, _: &[(OsString, OsString)]| {
+        Err(ProcessError::Start(std::io::Error::from_raw_os_error(2)))
+    };
+    let shell_less = ProcessHost::with_runner(std::iter::empty(), missing);
+    assert_eq!(said(&shell_less), "--cwd ~/proj: cannot be entered: sh: No such file or directory");
 }
 
 #[test]
@@ -698,6 +841,15 @@ fn a_command_that_runs_out_of_time_is_killed_with_its_process_group() {
         !alive
     });
     assert!(gone, "sleep {pid} outlived its command");
+}
+
+#[test]
+fn a_command_run_in_a_directory_that_runs_out_of_time_is_named_without_the_script_that_enters_it() {
+    let argv = ["sh", "-c", IN_DIR, "_", "/", "sleep", "30"];
+    let e = ProcessHost::local(&Interrupt::new()).run(&argv, None, 1).unwrap_err();
+    assert_eq!(e.0, "sleep 30 (in /): timed out after 1 seconds");
+    let e = FakeSsh::new(&[]).host.run(&argv, None, 1).unwrap_err();
+    assert_eq!(e.0, "sleep 30 (in /) on remote-host: timed out after 1 seconds");
 }
 
 #[test]
@@ -1460,13 +1612,13 @@ fn unusable_gh() {
     assert_eq!(
         e,
         GhError::Unusable(OrchestratorError(format!(
-            "gh pr view {URL} --json state,headRefOid,closedAt failed with status 4: gh auth login"
+            "gh pr view {URL} --json state,headRefOid,closedAt (in /) failed with status 4: gh auth login"
         )))
     );
     let (host, _bin) = gh_host("", "HTTP 502", 1);
     let e = host.pull_request("/", URL).unwrap_err();
     assert!(matches!(&e, GhError::Failed(e) if e.0.ends_with("failed: HTTP 502")), "{e:?}");
-    let said = format!("gh pr view {URL} --json state,headRefOid,closedAt failed: HTTP 502");
+    let said = format!("gh pr view {URL} --json state,headRefOid,closedAt (in /) failed: HTTP 502");
     assert_eq!(OrchestratorError::from(e).0, said);
     // gh is not installed: sh's status 127.
     let bin = TempDir::new();
@@ -1661,7 +1813,8 @@ fn failed_checks_give_a_status_s_description_and_an_actions_job_s_log() {
     put(&bin.join("status-run"), "1");
     let failed = host.failed_checks("/", URL, &head).unwrap();
     let log = failed[1].log.as_deref().unwrap_or_default();
-    assert!(log.starts_with("(gh could not give the log: ") && log.contains("HTTP 410: log expired"), "{log}");
+    let argv = "gh run view 11 --job 22 --log-failed --repo github.com/o/r";
+    assert_eq!(log, format!("(gh could not give the log: {argv} (in /) failed: HTTP 410: log expired)"));
     // gh failing at the query: a failure the caller asks again after.
     put(&bin.join("status"), "1");
     assert!(matches!(host.failed_checks("/", URL, &head), Err(GhError::Failed(_))));
@@ -2214,10 +2367,17 @@ fn edit_body_and_ready_run_gh_in_the_project() {
 }
 
 #[test]
-fn a_failed_edit_raises() {
+fn a_failed_change_of_a_pull_request_names_gh_s_command_and_its_directory() {
     let (host, bin) = gh_host("", "HTTP 422", 1);
-    let e = host.mark_pr_ready(&bin.path(), URL).unwrap_err();
-    assert!(e.0.contains("gh pr ready ") && e.0.ends_with(" failed: HTTP 422"), "{e}");
+    let cwd = bin.path();
+    let said = |e: OrchestratorError| e.0;
+    let ready = host.mark_pr_ready(&cwd, URL).map_err(said);
+    assert_eq!(ready, Err(format!("gh pr ready {URL} (in {cwd}) failed: HTTP 422")));
+    let edit = host.edit_pr_body(&cwd, URL, "body").map_err(said);
+    assert_eq!(edit, Err(format!("gh pr edit {URL} --body-file - (in {cwd}) failed: HTTP 422")));
+    let create = host.create_pr(&cwd, "main", "x", "A title", "body", false).map_err(said);
+    let argv = "gh pr create --base main --head x --title 'A title' --body-file -";
+    assert_eq!(create, Err(format!("{argv} (in {cwd}) failed: HTTP 422")));
 }
 
 // -- git: a bare origin, our checkout A and someone else's B ---------------------------------------------------------
@@ -2276,6 +2436,11 @@ impl Clones {
         let upstream = self.commit(&self.b, name, text);
         self.sh(&["git", "-C", &self.b, "push", "--quiet", "origin", "main"]);
         upstream
+    }
+
+    /// Host::merge_upstream in cwd of origin's main, fetched first.
+    fn merge_main(&self, cwd: &str) -> Result<UpstreamMerge, OrchestratorError> {
+        self.host.merge_upstream(cwd, &self.host.fetch(cwd, "main")?)
     }
 
     fn feature_branch(&self) -> String {
@@ -2492,7 +2657,7 @@ fn merge_of_a_moved_base_is_a_merge_commit() {
     let c = Clones::new();
     let mine = c.feature_branch();
     let upstream = c.push_from_b("lib.py", "new\n");
-    let merge = c.host.merge_upstream(&c.a, "main").unwrap();
+    let merge = c.merge_main(&c.a).unwrap();
     assert_eq!(merge, UpstreamMerge { conflicts: vec![], merged: Some(upstream.clone()) });
     let parents = c.sh(&["git", "-C", &c.a, "rev-list", "--parents", "-n", "1", "HEAD"]);
     assert_eq!(parents.split_whitespace().skip(1).collect::<Vec<_>>(), [mine, upstream]);
@@ -2503,9 +2668,9 @@ fn merge_is_skipped_when_the_base_is_in_head() {
     let c = Clones::new();
     c.feature_branch();
     c.push_from_b("lib.py", "new\n");
-    c.host.merge_upstream(&c.a, "main").unwrap();
+    c.merge_main(&c.a).unwrap();
     let merged = c.head(&c.a);
-    assert_eq!(c.host.merge_upstream(&c.a, "main").unwrap(), UpstreamMerge { conflicts: vec![], merged: None });
+    assert_eq!(c.merge_main(&c.a).unwrap(), UpstreamMerge { conflicts: vec![], merged: None });
     assert_eq!(c.head(&c.a), merged);
 }
 
@@ -2558,7 +2723,7 @@ fn conflicting_merge_is_aborted_and_reported() {
     let c = Clones::new();
     let mine = c.feature_branch();
     c.push_from_b("app.py", "one\ntheirs\n");
-    assert_eq!(c.host.merge_upstream(&c.a, "main").unwrap().conflicts, ["app.py"]);
+    assert_eq!(c.merge_main(&c.a).unwrap().conflicts, ["app.py"]);
     assert_eq!(c.head(&c.a), mine);
     assert_eq!(c.sh(&["git", "-C", &c.a, "status", "--porcelain"]), "");
     assert!(!c.host.abort_merge(&c.a).unwrap());
@@ -2663,7 +2828,7 @@ fn a_merge_that_fails_without_a_conflict_raises() {
     c.push_from_b("lib.py", "theirs\n");
     // An untracked file the merge would overwrite stops it before any conflict.
     c.put("lib.py", Some("mine\n"));
-    let e = c.host.merge_upstream(&c.a, "main").unwrap_err();
+    let e = c.merge_main(&c.a).unwrap_err();
     assert!(e.0.starts_with(&format!("git merge origin/main failed in {}: ", c.a)), "{e}");
 }
 
@@ -2820,6 +2985,23 @@ fn has_origin_on_real_git() {
     assert!(!c.host.has_origin(&c.a).unwrap());
     // Outside a repository git cannot name a URL either.
     assert!(!c.host.has_origin(&c.dir()).unwrap());
+}
+
+#[test]
+fn only_a_push_url_that_is_a_relative_path_is_resolved_and_against_the_top_level() {
+    let repo = Repo::new(&[("sub/a.txt", "a\n")]);
+    repo.git(&["remote", "add", "origin", "/unused"]);
+    let top = repo.git(&["rev-parse", "--show-toplevel"]).trim().to_string();
+    let resolved = |url: &str| {
+        repo.git(&["remote", "set-url", "origin", url]);
+        resolved_push_url(&repo.host, &format!("{}/sub", repo.path)).unwrap()
+    };
+    for url in ["../origin.git", "origin.git", "./a:b/origin.git"] {
+        assert_eq!(resolved(url), Some(format!("{top}/{url}")));
+    }
+    for url in ["/srv/origin.git", "git@github.com:o/r.git", "https://github.com/o/r.git", "file:///srv/origin.git"] {
+        assert_eq!(resolved(url), None, "{url}");
+    }
 }
 
 #[test]
@@ -3042,7 +3224,7 @@ fn a_conflict_outside_a_subdirectory_is_reported_under_diff_relative() {
     let mine = c.commit(&c.a, "sub/lib.py", "lib\n");
     let sub = c.diff_relative_sub();
     c.push_from_b("app.py", "one\ntheirs\n");
-    assert_eq!(c.host.merge_upstream(&sub, "main").unwrap().conflicts, ["app.py"]);
+    assert_eq!(c.merge_main(&sub).unwrap().conflicts, ["app.py"]);
     assert_eq!(c.head(&c.a), mine);
 }
 

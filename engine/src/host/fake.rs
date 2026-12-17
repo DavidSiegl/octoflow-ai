@@ -288,6 +288,12 @@ pub(crate) struct FakeState {
     pub remove_unrun: Option<String>,
     /// The arguments of each gh command, in order.
     pub gh_calls: Vec<Vec<String>>,
+    /// origin's URL, while has_origin.
+    pub origin_url: String,
+    /// What github_repository answers, whatever the URL.
+    pub github_repository: Result<Option<String>, GhError>,
+    /// The URL of each github_repository call, in order.
+    pub repositories_asked: Vec<String>,
     /// Every path written with keep_mtime.
     pub mtime_kept: Vec<String>,
     /// The workflow's clock, in seconds; the host's own time is HOST_EPOCH later: now() reads it, and write() stamps
@@ -439,6 +445,9 @@ impl FakeHost {
                 remove_error: None,
                 remove_unrun: None,
                 gh_calls: vec![],
+                origin_url: "git@github.com:o/r.git".to_string(),
+                github_repository: Ok(Some("https://github.com/o/r".to_string())),
+                repositories_asked: vec![],
                 mtime_kept: vec![],
                 clock: None,
                 mtimes: HashMap::new(),
@@ -647,11 +656,11 @@ impl FakeState {
             }
             ["push", ..] => return self.git_push(args),
             ["ls-remote", ..] => return self.git_ls_remote(args),
-            ["remote", "get-url", "origin"] => {
+            ["remote", "get-url", "origin"] | ["remote", "get-url", "--push", "origin"] => {
                 if !self.has_origin {
                     return Completed::new(2, "", "error: No such remote 'origin'");
                 }
-                return ok("git@github.com:o/r.git\n");
+                return ok(&format!("{}\n", self.origin_url));
             }
             ["update-ref", "-d", git_ref] => {
                 let b = git_ref.strip_prefix("refs/remotes/origin/").unwrap_or(git_ref);
@@ -1295,6 +1304,12 @@ impl Host for FakeHost {
             }
             _ => panic!("FakeHost got an unscripted gh command: {args:?}"),
         }
+    }
+
+    fn github_repository(&self, origin_url: &str) -> Result<Option<String>, GhError> {
+        let mut s = self.state();
+        s.repositories_asked.push(origin_url.to_string());
+        s.github_repository.clone()
     }
 
     fn create_pr(

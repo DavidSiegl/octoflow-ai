@@ -31,6 +31,9 @@ the process that drives them. `resume` picks the run up where `state.json` says 
 - A run stopped while opening its pull request does not commit twice, merge the base branch twice, or open a
   second pull request. A merge it left half done is aborted before anything is committed, so conflict markers
   never are.
+- A run whose pull request `gh` cannot open, as for an `origin` that is not on GitHub, stops after the push.
+  `resume --no-pr` ends it with the branch pushed and no pull request. It is not `run --no-pr`, whose change stays
+  uncommitted: a run that was to publish has its change on a branch of its own, and may have committed it already.
 - Past the spec phase, the Builder's change lives uncommitted on the run's branch until the pull request. A
   resume refuses to start, and publishing refuses to commit, while HEAD is another branch or detached; the error
   names the branch to check out, and nothing is switched or stashed for you. Once you check it out, `resume`
@@ -441,11 +444,13 @@ from its pull request: with the pull request's "Restore branch" button, or with
 ## Closing a run
 
 A run that opens a pull request closes its workspace and removes its worktree itself. A failed or stale run, and
-a `--no-pr` one, leave them, and `close` cleans up after one of them. It refuses a run that is `running`, or saved
-as `done` while its orchestrator is still ending it, since an orchestrator still drives it. Every run it accepts
-loses its herdr workspace, and its local refs under `refs/orchestrator/<key>/`, which hold the commits of the files
-its locking steps locked and its rounds' snapshots: a run that ends `done` deletes the first itself and keeps the
-second for the Changes tab, but a closed run is never resumed, and without `close` nothing would delete them, so
+a `--no-pr` one, leave them, and `close` cleans up after one of them; only a run that fails, not one interrupted,
+before it launched an agent closes its workspace itself, whose panes are still empty, unless the command that failed was
+typed in that workspace, whose closing would end it before it printed why. `close` refuses a run that is
+`running`, or saved as `done` while its orchestrator is still ending it, since an orchestrator still drives it. Every
+run it accepts loses its herdr workspace, and its local refs under `refs/orchestrator/<key>/`, which hold the commits
+of the files its locking steps locked and its rounds' snapshots: a run that ends `done` deletes the first itself and
+keeps the second for the Changes tab, but a closed run is never resumed, and without `close` nothing would delete them, so
 `git gc` would keep those commits for good. A ref can exist although
 `state.json`'s `locked` is empty, as a round's snapshot always is, or when the run's first lock failed after making
 it, so `close` looks for them whatever `locked` says. A run that locked nothing in a directory that is not a git repository with a commit, such
@@ -740,12 +745,14 @@ is followed while its spec is held, so its merge is not lost. A ticket's `Run:` 
 `ready-for-agent` and not held, so that a stale run under a held spec stops nothing; a run that opened its pull
 request before the spec was held is caught up once the spec is ready again. It starts a ticket only while its spec
 is `ready-for-agent`. A ticket's `Blocked
-by:` is the tracker's free text, so an entry drain cannot read, or a blocker that is `wontfix` and so never
-finishes, holds only that ticket for the human: the rest of the drain goes on, and drain ends with exit status `1`
-naming each held ticket and why, rather than waiting on it forever. A spec blocked by a `wontfix` spec is held the
-same way, and so is a spec with a ticket file drain cannot read, with all its tickets, and the spec is not made
-`done` while it is held. A spec's bad `Blocked by:` still stops drain before it runs anything, and so does a cycle
-among what drain waits on, a spec's tickets included.
+by:` is the tracker's free text, so an entry drain cannot read, a cycle of tickets, none of them `resolved`, each of
+which waits for the next, or a blocker that is `wontfix` and so never finishes, holds only that ticket, or those of
+the cycle, for the human: the rest of the drain goes on, and drain ends with exit status `1` naming each held ticket
+and why, rather than waiting on it forever. A spec blocked by a `wontfix` spec is held the same way, and so is a spec
+with a ticket drain cannot read, with all its tickets, and the spec is not made `done` while it is held. A ticket
+whose `Status:` is missing or none of the tracker's counts as one drain cannot read: passed over like a `needs-info`
+one, it would keep its spec from ever turning `done` with nothing saying why. A spec's bad `Blocked by:` still stops
+drain before it runs anything, and so does a cycle with a spec in it, whether of specs alone or through their tickets.
 
 **What one drain does, in order.** It first asks `gh` about each `in-review` spec's pull request: merged makes it
 `done`, closed `ready-for-human`. It refreshes the run on each `in-review` and `ready-for-human` spec's `Run:`
@@ -762,19 +769,20 @@ over. Tickets are followed the same way, but a ticket's `Run:` line is read only
 `wontfix` then turns `done`, whatever its status, so its dependants can run in this drain. Then drain sweeps the branches of earlier runs once, and runs each
 spec whose blockers are all `done`, and each ticket whose blockers are all `resolved`.
 
-**Specs edited while drain runs.** Drain reads each spec again before choosing the next and before each header
-edit, so your edits are kept, except the `Status:`, `Run:` and `PR:` lines of the spec it is running, which are
-drain's. A spec you set to another status meanwhile is not started. `Blocked by:` is read once, at the start. A
-spec you delete or empty meanwhile is *gone*: drain neither runs it nor counts it `done`, logs each header line it
-can no longer record, such as the running spec's `Status:` and `PR:`, and goes on; one you restore before drain
-next chooses is run as before. A run another orchestrator takes over with `resume --force` leaves its spec
-`ready-for-agent` for the next drain to pick up.
+**Specs edited while drain runs.** Drain reads each spec again before choosing the next and before each header edit,
+so your edits are kept, except the `Status:`, `Run:` and `PR:` lines of the spec it is running, which are drain's. A
+spec you set to another status meanwhile is not started, and a ticket whose unknown status you correct frees its spec,
+as one you give an unknown status holds it. `Run:` lines of earlier drains are read once, at the start, so a spec or
+ticket with one that your edit makes ready is not started, which would lose that run, but left for the next drain.
+`Blocked by:` is read once, at the start. A spec you delete or empty meanwhile is *gone*: drain neither runs it nor
+counts it `done`, logs each header line it can no longer record, such as the running spec's `Status:` and `PR:`, and
+goes on; one you restore before drain next chooses is run as before. A run another orchestrator takes over with
+`resume --force` leaves its spec `ready-for-agent` for the next drain to pick up.
 
 **Where it stops.** Once nothing more can start, drain prints the specs left with their blockers and pull
-requests, and each `ready-for-agent` spec that is gone, and each ready ticket of one, as `<slug>: gone (<why>)`, and
-exits `5`. The first run that
-does not end in an approved pull request without conflicts stops it at once. Either way it prints what it changed
-in each spec first.
+requests, each `ready-for-agent` spec that is gone, and each ready ticket of one, as `<slug>: gone (<why>)`, and each
+one whose run is left for the next drain to read, and exits `5`. The first run that does not end in an approved pull
+request without conflicts stops it at once. Either way it prints what it changed in each spec first.
 
 Drain does not check that its directory is ignored by git. If it is inside the project's checkout and not
 ignored, the header edits dirty the tree, and an in-place run refuses to start on it: ignore the directory, or use

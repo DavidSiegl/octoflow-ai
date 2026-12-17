@@ -294,6 +294,9 @@ impl Agents for AcpAgents<'_> {
         }
     }
 
+    /// Nothing: the run's place is its agents, and it launched none.
+    fn close_unused(&self, _run: &RunState, _human: &dyn Human) {}
+
     /// The record names the agent `<role>-<run key>`, as herdr's, and places it nowhere. The role's journal is opened
     /// first (journal), so that a saved record never lists an agent whose conversation the app cannot read.
     /// Errors: the journal cannot be read, created or begun.

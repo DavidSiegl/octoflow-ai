@@ -243,6 +243,20 @@ fn review_bot_repeats_on_run_drain_and_resume_and_each_help_lists_it() {
 }
 
 #[test]
+fn a_blank_review_bot_is_a_usage_error_on_run_drain_and_resume() {
+    let commands: [&[&str]; 3] = [&["run", "t"], &["drain", "--dry-run"], &["resume", "a1b2c3"]];
+    for command in commands {
+        for login in ["", "  "] {
+            let argv = [command, &["--review-bot", login]].concat();
+            let (message, status) = refused(&argv);
+            let why = format!("invalid value '{login}' for '--review-bot <LOGIN>': it is blank; name a bot's login");
+            assert!(message.contains(&why), "{argv:?}: {message}");
+            assert_eq!(status, 2, "{argv:?}");
+        }
+    }
+}
+
+#[test]
 fn every_flag_of_resume() {
     let args = resume(&["a1b2c3", "--force", "--quality-gate", "local", "--max-rounds", "5"]);
     assert_eq!((args.run_ref.as_str(), args.force, args.quality_gate), ("a1b2c3", true, true));
@@ -303,13 +317,6 @@ fn usage_errors_exit_2_naming_the_problem() {
             &["resume", "a1b2c3", "--max-quality-rounds", "2", "--no-quality-gate"],
             "does not apply with --no-quality-gate",
         ),
-        (
-            &["run", "--quality-gate", "folder/job", "t"],
-            "the Jenkins quality gate was removed in 0.72.0; use --quality-gate local",
-        ),
-        (&["drain", "--quality-gate", "folder/job", "dir"], "the Jenkins quality gate was removed in 0.72.0"),
-        (&["resume", "a1b2c3", "--quality-gate", "/local"], "the Jenkins quality gate was removed in 0.72.0"),
-        (&["run", "--quality-gate", "", "t"], "the Jenkins quality gate was removed in 0.72.0"),
         (&["run", "--role-model", "build", "t"], "expected ROLE=MODEL, not \"build\""),
         (&["run", "--role-model", "=m", "t"], "expected ROLE=MODEL"),
         (
@@ -348,6 +355,36 @@ fn usage_errors_exit_2_naming_the_problem() {
         assert!(message.contains(why), "{argv:?}: {message}");
         assert_eq!(status, 2, "{argv:?}");
     }
+}
+
+#[test]
+fn a_blank_task_is_a_usage_error_naming_it() {
+    for blank in ["", "   ", "\t\n"] {
+        for argv in [&["run", blank][..], &["run", "--", blank], &["run", "--spec", "/s.md", blank]] {
+            let (message, status) = refused(argv);
+            assert!(message.contains("for '[task]': it is blank; say what to build"), "{argv:?}: {message}");
+            assert_eq!(status, 2, "{argv:?}");
+        }
+    }
+}
+
+#[test]
+fn a_blank_run_is_a_usage_error_naming_it() {
+    for command in ["show", "close", "forget", "resume", "refresh"] {
+        for blank in ["", "  ", "\t\n"] {
+            let (message, status) = refused(&[command, blank]);
+            // clap writes a required argument as <RUN>, an optional one as [RUN].
+            let why = "RUN: it is blank; give the run id, or the six-character key at its end";
+            assert!(message.replace(['<', '>', '[', ']', '\''], "").contains(why), "{command} {blank:?}: {message}");
+            assert_eq!(status, 2, "{command} {blank:?}");
+        }
+    }
+}
+
+#[test]
+fn a_run_of_a_spec_needs_no_task() {
+    let args = run(&["--spec", "/s.md"]);
+    assert_eq!((args.spec.as_deref(), args.task), (Some("/s.md"), None));
 }
 
 #[test]
@@ -409,11 +446,23 @@ fn unknown_workflow_is_a_usage_error() {
 
 #[test]
 fn flags_of_how_a_run_starts_are_run_only() {
-    // A resumed run keeps its workflow, where it works and whether it ends in a pull request.
-    for flag in [&["--workflow", "default"][..], &["--workflow-file", "/w.toml"], &["--worktree"], &["--no-pr"]] {
+    // A resumed run keeps its workflow and where it works.
+    for flag in [&["--workflow", "default"][..], &["--workflow-file", "/w.toml"], &["--worktree"]] {
         let argv: Vec<&str> = ["resume", "a1b2c3"].iter().chain(flag).copied().collect();
         let (message, status) = refused(&argv);
         assert!(message.contains(&format!("unexpected argument '{}'", flag[0])), "{message}");
+        assert_eq!(status, 2);
+    }
+}
+
+#[test]
+fn resume_takes_no_pr_without_the_flags_of_a_pull_request() {
+    assert!(!resume(&["a1b2c3"]).no_pr);
+    assert!(resume(&["a1b2c3", "--no-pr"]).no_pr);
+    assert!(parse(&["resume", "--help"]).unwrap_err().to_string().contains("--no-pr"));
+    for flag in ["--watch-pr", "--answer-reviews"] {
+        let (message, status) = refused(&["resume", "a1b2c3", "--no-pr", flag]);
+        assert!(message.contains(flag) && message.contains("cannot be used with"), "{message}");
         assert_eq!(status, 2);
     }
 }
@@ -435,6 +484,23 @@ fn a_task_or_spec_is_needed() {
     // The run command's usage, not the program's.
     assert!(message.contains("Usage: octoflow run"), "{message}");
     assert_eq!(status, 2);
+}
+
+#[test]
+fn a_refused_flag_value_shows_the_usage_of_its_subcommand() {
+    for argv in [
+        &["run", "--max-rounds", "0", "x"][..],
+        &["run", "--max-quality-rounds", "0", "x"],
+        &["run", "--max-watch-fixes", "-1", "x"],
+        &["run", "--machine", "box", "x"],
+        &["drain", "--jobs", "2"],
+        &["resume", "a1b2c3", "--max-rounds", "0"],
+        &["list", "--machine", "box"],
+    ] {
+        let (message, status) = refused(argv);
+        assert!(message.contains(&format!("Usage: octoflow {}", argv[0])), "{argv:?}: {message}");
+        assert_eq!(status, 2, "{argv:?}");
+    }
 }
 
 #[test]
@@ -470,6 +536,26 @@ fn unknown_kinds_are_usage_errors() {
         let (message, status) = refused(argv);
         assert!(message.contains("agy, claude, codex, opencode, pi"), "{argv:?}: {message}");
         assert_eq!(status, 2);
+    }
+}
+
+#[test]
+fn an_unknown_quality_gate_is_refused_by_name_whether_a_typo_or_an_old_jenkins_job() {
+    for gate in ["bogus", "folder/job", "/local", ""] {
+        let argvs: [&[&str]; 3] = [
+            &["run", "--quality-gate", gate, "t"],
+            &["drain", "--quality-gate", gate, "dir"],
+            &["resume", "a1b2c3", "--quality-gate", gate],
+        ];
+        let why = format!(
+            "unknown quality gate {gate:?}: local is the only one (the Jenkins gate, which took a job name, was \
+             removed in 0.72.0)"
+        );
+        for argv in argvs {
+            let (message, status) = refused(argv);
+            assert!(message.contains(&why), "{argv:?}: {message}");
+            assert_eq!(status, 2, "{argv:?}");
+        }
     }
 }
 

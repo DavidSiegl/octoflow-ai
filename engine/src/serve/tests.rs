@@ -949,6 +949,17 @@ fn an_unreadable_project_is_a_bad_gateway() {
 }
 
 #[test]
+fn a_project_that_is_no_directory_is_a_bad_gateway_worded_as_the_cli_words_it() {
+    let answering = Answering::real();
+    let said = |cwd: &str| {
+        let reply = answering.get(&format!("/runs?{}", urlencode(&[("cwd", cwd)])));
+        (reply.status, reply.error())
+    };
+    assert_eq!(said("/nonexistent"), (Some(502), "--cwd /nonexistent: no such directory".to_string()));
+    assert_eq!(said("/dev/null"), (Some(502), "--cwd /dev/null: not a directory".to_string()));
+}
+
+#[test]
 fn runs_that_cannot_be_read_are_a_bad_gateway() {
     let host = Arc::new(ServeHost::default());
     host.state().run_states_inside_error = Some("ssh: connection refused".to_string());

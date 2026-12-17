@@ -153,7 +153,8 @@ pub struct RunArgs {
     pub settings: Settings,
     /// What the run is started with.
     pub starts: Starts,
-    /// What to build; None only with spec, whose title is then the task, or with issue, which is then the task.
+    /// What to build, never blank; None only with spec, whose title is then the task, or with issue, which is then the
+    /// task.
     pub task: Option<String>,
     /// --spec: the spec file, on this machine, that the run starts from instead of an interview.
     pub spec: Option<String>,
@@ -215,6 +216,9 @@ pub struct ResumeArgs {
     pub watch_pr: bool,
     /// --no-watch-pr: have the run stop watching its pull request, or not start.
     pub no_watch_pr: bool,
+    /// --no-pr: end the run with its branch pushed and no pull request. Unlike run's (RunArgs::no_pr), which leaves
+    /// the change uncommitted.
+    pub no_pr: bool,
     /// --answer-reviews: have the run's watch answer review threads, as run --answer-reviews does.
     pub answer_reviews: bool,
     /// --no-answer-reviews: have the run's watch stop answering review threads.
@@ -383,6 +387,7 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
             no_quality_gate: m.get_flag("no-quality-gate"),
             watch_pr: m.get_flag("watch-pr"),
             no_watch_pr: m.get_flag("no-watch-pr"),
+            no_pr: m.get_flag("no-pr"),
             answer_reviews: m.get_flag("answer-reviews"),
             no_answer_reviews: m.get_flag("no-answer-reviews"),
             review_bots: review_bots(m),
@@ -407,11 +412,14 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
         },
         _ => unreachable!("clap requires one of the subcommands parser defines"),
     };
-    check_spec_args(&matches, &mut p)?;
+    // The errors below are the subcommand's, so that each shows its usage, as clap's own do, not the program's.
+    let sub = matches.subcommand_name().and_then(|name| p.find_subcommand_mut(name));
+    let sub = sub.expect("clap matched one of the subcommands parser defines");
+    check_spec_args(&matches, sub)?;
     if let Command::Runs(_, RunsCommand::List { json: false, pr_state: true }) = command {
-        return Err(subcommand_error(&mut p, "list", "--pr-state needs --json"));
+        return Err(sub.error(ErrorKind::MissingRequiredArgument, "--pr-state needs --json"));
     }
-    check_flag_values(&command, &mut p)?;
+    check_flag_values(&command, sub)?;
     Ok(command)
 }
 
@@ -422,7 +430,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
         .args(target_args())
         .args(settings_args())
         .args(starts_args(config))
-        .arg(Arg::new("task").help(
+        .arg(Arg::new("task").value_parser(task_arg).help(
             "What to build, as you would tell the Spec Collector; optional with --spec, which then takes the \
              spec's title, and not given with --issue, whose issue is the task",
         ))
@@ -445,7 +453,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
                      pull request says it closes the issue",
                 ),
         )
-        // Run only: a resumed run may already be on its own branch, so whether it ends in a pull request is fixed.
+        // Not resume's --no-pr, which pushes the branch: a resumed run may already be on it, its change committed.
         .arg(Arg::new("no-pr").long("no-pr").action(ArgAction::SetTrue).conflicts_with("watch-pr").help(
             "Leave the change uncommitted in the working tree and the workspace open, instead of opening a pull \
              request",
@@ -462,7 +470,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
         )
         .args(target_args())
         .args(settings_args())
-        .arg(Arg::new("run_ref").value_name("RUN").required(true).help(RUN_REF_HELP))
+        .arg(run_ref_arg().required(true))
         .arg(Arg::new("force").long("force").action(ArgAction::SetTrue).help("Take over a run that still looks alive"))
         // Hidden and refused by check_spec_args: a resumed run keeps its spec, and an abbreviation of --spec-model
         // must not be taken for it.
@@ -484,13 +492,22 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
                 .action(ArgAction::SetTrue)
                 .help("Stop watching the run's pull request, or never start: a run in its watch ends done"),
         )
+        .arg(
+            Arg::new("no-pr")
+                .long("no-pr")
+                .action(ArgAction::SetTrue)
+                .conflicts_with_all(["watch-pr", "answer-reviews"])
+                .help(
+                    "End the run with its branch pushed and no pull request, as when gh cannot open one for its origin; \
+                     later resumes keep to it. Refused for a run whose pull request is open, or started with --no-pr",
+                ),
+        )
         .arg(answer_reviews_arg().conflicts_with("no-answer-reviews"))
         .arg(Arg::new("no-answer-reviews").long("no-answer-reviews").action(ArgAction::SetTrue).help(
             "Stop answering the pull request's review threads: a review round not yet pushed is given up, one \
                      pushed still posts its replies",
         ))
         .arg(review_bot_arg());
-    let run_ref = || Arg::new("run_ref").value_name("RUN").required(true).help(RUN_REF_HELP);
     let list = clap::Command::new("list")
         .about("List the runs in the project directory")
         .long_about("List the runs in the project directory: each run's id, phase, round and outcome, and its task.")
@@ -520,7 +537,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              each role's agent, the files in its run directory, and the last review.",
         )
         .args(target_args())
-        .arg(run_ref());
+        .arg(run_ref_arg().required(true));
     let prune = clap::Command::new("prune")
         .about("Delete the branches of runs whose pull request is done")
         .long_about(format!(
@@ -549,7 +566,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              directories stay, so list and show still show closed runs until forget deletes them.",
         )
         .args(target_args())
-        .arg(Arg::new("run_ref").value_name("RUN").help(RUN_REF_HELP))
+        .arg(run_ref_arg())
         .arg(
             Arg::new("all")
                 .long("all")
@@ -575,7 +592,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              others but makes the exit status 1.",
         )
         .args(target_args())
-        .arg(Arg::new("run_ref").value_name("RUN").help(RUN_REF_HELP))
+        .arg(run_ref_arg())
         .arg(Arg::new("all").long("all").action(ArgAction::SetTrue).help("Every closed run"))
         .group(ArgGroup::new("runs").args(["run_ref", "all"]).required(true))
         .arg(
@@ -606,9 +623,10 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              is not run itself: each of its {SPEC_READY} tickets is, in number order, once the tickets on its Blocked \
              by: line are {TICKET_RESOLVED}, moving as a spec does but to `{TICKET_RESOLVED} (PR #<n> merged)`; the \
              spec is marked {SPEC_DONE} once each ticket is {TICKET_RESOLVED} or {TICKET_WONTFIX}. A ticket whose \
-             blockers cannot be read, or include a {TICKET_WONTFIX} one, is held for the human, as is a spec blocked \
-             by a {TICKET_WONTFIX} spec or with a ticket drain cannot read, with its tickets; drain runs the rest and \
-             then exits {EXIT_ERROR}, and --dry-run, which lists them too, exits {EXIT_ERROR} as well. A status is \
+             blockers cannot be read, form a cycle of tickets, or include a {TICKET_WONTFIX} one, is held for the \
+             human, as is a spec blocked by a {TICKET_WONTFIX} spec or with a ticket drain cannot read (its status \
+             missing or unknown, say), with its tickets; drain runs the rest and then exits {EXIT_ERROR}, and \
+             --dry-run, which lists them too, exits {EXIT_ERROR} as well. A status is \
              read by its first word. With --watch-pr, each run watches its pull request until it is merged and \
              built before the next spec takes its place. With --jobs N above 1 and --worktree, up to N runs go at once, each \
              started once what it waits for is done; once one stops the drain, none more starts, and drain waits for \
@@ -667,7 +685,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              whether it does."
         ))
         .args(target_args())
-        .arg(Arg::new("run_ref").value_name("RUN").help(format!("{RUN_REF_HELP}; default: every such run")));
+        .arg(run_ref_arg().help(format!("{RUN_REF_HELP}; default: every such run")));
     let doctor = clap::Command::new("doctor")
         .about("Check what a run needs, and say what to run for each that is missing")
         .long_about(format!(
@@ -675,8 +693,8 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              later and a way to reach it, each harness's CLI, taking the flags of each permission mode a run \
              maps for it, fresh and resumed, where that CLI refuses an unknown flag even when asked its version, \
              and its herdr integration, git {} or later, gh logged in, gitleaks, and with --cwd a git checkout \
-             with an {REMOTE}, then what --quality-gate local needs and which gate release judges the project. \
-             Prints a \
+             with an {REMOTE}, on GitHub for a run that opens a pull request, then what --quality-gate local \
+             needs and which gate release judges the project. Prints a \
              line each, ok, missing, or warn for one only some runs need, with a fix under each that is not ok. \
              Installs nothing and writes nothing into the project, unless --setup-gate asks it to write the local \
              quality gate's files there; checking the gate makes the gate's cache directory, as a gated run does. Exit status 0 when nothing is missing and any setup succeeded, {EXIT_ERROR} otherwise.",
@@ -744,6 +762,18 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
 
 /// What a RUN argument takes.
 const RUN_REF_HELP: &str = "The run id, or the six-character key at its end";
+
+/// The RUN argument of every command that takes one, optional unless the command requires it. A blank one, empty or
+/// only whitespace, is a usage error; whether any other names a run is the command's to find out.
+fn run_ref_arg() -> Arg {
+    Arg::new("run_ref").value_name("RUN").help(RUN_REF_HELP).value_parser(|text: &str| {
+        if text.trim().is_empty() {
+            Err("it is blank; give the run id, or the six-character key at its end")
+        } else {
+            Ok(text.to_string())
+        }
+    })
+}
 
 /// --machine, --cwd and the hidden --acp (Target::acp).
 fn target_args() -> Vec<Arg> {
@@ -899,14 +929,19 @@ fn starts_args(config: &ConfigDir) -> Vec<Arg> {
 
 /// The --review-bot flag of run, drain and resume.
 fn review_bot_arg() -> Arg {
-    Arg::new("review-bot").long("review-bot").value_name("LOGIN").action(ArgAction::Append).help(
-        "For a run that answers reviews (--answer-reviews): also answer review threads the bot LOGIN opened, the \
-         comment that opens one counted as a writer's, though not the bot's replies. LOGIN is as GitHub's GraphQL \
-         API names it, the app's slug, such as copilot-pull-request-reviewer; a trailing [bot], as GitHub's pages show it, is \
-         ignored. No bot's comment counts unless named. Repeat for more bots; given, the flags replace the \
-         workflow's review_bots, or for resume the run's. Saved with the run even while it does not answer \
-         reviews, for a resume --answer-reviews",
-    )
+    Arg::new("review-bot")
+        .long("review-bot")
+        .value_name("LOGIN")
+        .action(ArgAction::Append)
+        .value_parser(bot_login_arg)
+        .help(
+            "For a run that answers reviews (--answer-reviews): also answer review threads the bot LOGIN opened, the \
+             comment that opens one counted as a writer's, though not the bot's replies. LOGIN is as GitHub's GraphQL \
+             API names it, the app's slug, such as copilot-pull-request-reviewer; a trailing [bot], as GitHub's pages \
+             show it, is ignored. No bot's comment counts unless named. Repeat for more bots; given, the flags \
+             replace the workflow's review_bots, or for resume the run's. Saved with the run even while it does not \
+             answer reviews, for a resume --answer-reviews",
+        )
 }
 
 /// The --answer-reviews flag of run, drain and resume.
@@ -930,16 +965,29 @@ fn watch_pr_arg() -> Arg {
     )
 }
 
-/// The --quality-gate flag of run, drain and resume, whose one value is LOCAL_GATE; any other is a usage error
-/// naming the release that removed the Jenkins gate, the flag's other values.
+/// The --quality-gate flag of run, drain and resume, whose one value is LOCAL_GATE. Any other is a usage error worded
+/// for both a typo and an old Jenkins job name, which nothing tells apart: it quotes the value as unknown and names
+/// the release that removed the Jenkins gate.
 fn quality_gate_arg() -> Arg {
     Arg::new("quality-gate").long("quality-gate").value_name("GATE").value_parser(|text: &str| {
         if text == LOCAL_GATE {
             Ok(text.to_string())
         } else {
-            Err(format!("the Jenkins quality gate was removed in 0.72.0; use --quality-gate {LOCAL_GATE}"))
+            Err(format!(
+                "unknown quality gate {text:?}: {LOCAL_GATE} is the only one (the Jenkins gate, which took a job \
+                 name, was removed in 0.72.0)"
+            ))
         }
     })
+}
+
+/// A run's task, unchanged. Errors: it is blank, empty or only whitespace, so the agents would have nothing to build;
+/// worded to follow the name of the argument or field it was given as.
+pub fn task_arg(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("it is blank; say what to build".to_string());
+    }
+    Ok(text.to_string())
 }
 
 /// A run id as new_run_id makes them: YYYYMMDD-HHMMSS-hhhhhh, digits and then six lowercase hex digits.
@@ -951,6 +999,14 @@ fn run_id_arg(text: &str) -> Result<String, String> {
         [date, time, key] if digits(date, 8) && digits(time, 6) && hex(key) => Ok(text.to_string()),
         _ => Err(format!("expected a run id such as 20261029-142233-a1b2c3, not {text:?}")),
     }
+}
+
+/// A bot's login, unchanged. Errors: it is blank, empty or only whitespace, which names no bot.
+fn bot_login_arg(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("it is blank; name a bot's login".to_string());
+    }
+    Ok(text.to_string())
 }
 
 /// ROLE=MODEL, each part non-empty.
@@ -975,23 +1031,23 @@ fn role_agent_arg(text: &str) -> Result<(String, String), String> {
 }
 
 /// A usage error for a run with no task, --spec or --issue, or with --issue-as-spec but no --issue; or a resume or
-/// drain given --spec.
-fn check_spec_args(matches: &ArgMatches, p: &mut clap::Command) -> Result<(), clap::Error> {
+/// drain given --spec. sub is the subcommand matches chose, whose usage the error shows.
+fn check_spec_args(matches: &ArgMatches, sub: &mut clap::Command) -> Result<(), clap::Error> {
     match matches.subcommand() {
         Some(("run", m)) if !["task", "spec", "issue"].iter().any(|id| m.contains_id(id)) => {
-            Err(subcommand_error(p, "run", "a task, --spec FILE or --issue N is needed"))
+            Err(sub.error(ErrorKind::MissingRequiredArgument, "a task, --spec FILE or --issue N is needed"))
         }
         Some(("run", m)) if m.get_flag("issue-as-spec") && !m.contains_id("issue") => {
-            Err(subcommand_error(p, "run", "--issue-as-spec needs --issue N"))
+            Err(sub.error(ErrorKind::MissingRequiredArgument, "--issue-as-spec needs --issue N"))
         }
-        Some(("resume", m)) if m.contains_id("spec") => Err(subcommand_error(
-            p,
-            "resume",
+        Some(("resume", m)) if m.contains_id("spec") => Err(sub.error(
+            ErrorKind::MissingRequiredArgument,
             "unexpected argument '--spec' found; a resumed run keeps the spec it has",
         )),
-        Some(("drain", m)) if m.contains_id("spec") => {
-            Err(subcommand_error(p, "drain", "unexpected argument '--spec' found; drain runs the specs in DIR"))
-        }
+        Some(("drain", m)) if m.contains_id("spec") => Err(sub.error(
+            ErrorKind::MissingRequiredArgument,
+            "unexpected argument '--spec' found; drain runs the specs in DIR",
+        )),
         _ => Ok(()),
     }
 }
@@ -1002,11 +1058,11 @@ fn check_spec_args(matches: &ArgMatches, p: &mut clap::Command) -> Result<(), cl
 /// --no-watch-pr; --answer-reviews given with --no-watch-pr. Whether a run or drain without --watch-pr watches is the
 /// workflow's to say, so new_state checks --max-watch-fixes and --answer-reviews against it.
 ///
-/// A flag command does not take is not checked.
-fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), clap::Error> {
-    let error = |p: &mut clap::Command, message: &str| Err(p.error(ErrorKind::ValueValidation, message));
+/// A flag command does not take is not checked. sub is command's subcommand, whose usage the error shows.
+fn check_flag_values(command: &Command, sub: &mut clap::Command) -> Result<(), clap::Error> {
+    let mut error = |message: &str| Err(sub.error(ErrorKind::ValueValidation, message));
     if command.target().is_some_and(|t| t.machine.is_some() && t.cwd.is_none()) {
-        return error(p, "--cwd is required with --machine");
+        return error("--cwd is required with --machine");
     }
     // A run or drain watches when its workflow says so, which only new_state knows: taken here as watching.
     let (quality_gate, no_quality_gate, watch_pr, no_watch_pr) = match command {
@@ -1022,16 +1078,16 @@ fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), cla
         _ => false,
     };
     if answer_reviews && no_watch_pr {
-        return error(p, "--answer-reviews does not apply with --no-watch-pr");
+        return error("--answer-reviews does not apply with --no-watch-pr");
     }
     // Two runs in one checkout would write over each other's files.
     if matches!(command, Command::Drain(a) if a.jobs > 1 && !a.run.starts.worktree) {
-        return error(p, "--jobs above 1 needs --worktree, so that each run has a checkout of its own");
+        return error("--jobs above 1 needs --worktree, so that each run has a checkout of its own");
     }
     let unset = Settings::default();
     let settings = command.settings().unwrap_or(&unset);
     if settings.max_rounds.is_some_and(|n| n < 1) {
-        return error(p, "--max-rounds must be at least 1");
+        return error("--max-rounds must be at least 1");
     }
     let starts = matches!(command, Command::Run(_) | Command::Drain(_));
     let limits = [
@@ -1053,7 +1109,7 @@ fn check_flag_values(command: &Command, p: &mut clap::Command) -> Result<(), cla
         },
     ];
     match limits.iter().find_map(|limit| limit.error(starts)) {
-        Some(message) => error(p, &message),
+        Some(message) => error(&message),
         None => Ok(()),
     }
 }
@@ -1090,12 +1146,6 @@ impl FlagLimit {
             None
         }
     }
-}
-
-/// A usage error of the subcommand name, one parser defines, with its usage.
-fn subcommand_error(p: &mut clap::Command, name: &str, message: &str) -> clap::Error {
-    let sub = p.find_subcommand_mut(name).expect("check_spec_args names the subcommands parser defines");
-    sub.error(ErrorKind::MissingRequiredArgument, message)
 }
 
 /// The value of the flag or argument id as given; None when it was not.

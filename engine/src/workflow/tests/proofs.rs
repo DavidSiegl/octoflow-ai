@@ -704,11 +704,11 @@ fn a_ctrl_c_while_a_proof_runs_stops_it_with_what_it_started() {
 
 // -- A proof in a worktree run -------------------------------------------------------------------------------------
 
-/// The repository's Host, but for publishing's secret scan, push and pull request, which find nothing, push nothing
-/// and open https://github.com/o/r/pull/1.
-struct Unpublished<'h>(&'h ProcessHost);
+/// The repository's Host, but for publishing's secret scan, which finds nothing, and for what it asks of GitHub, where
+/// any origin is https://github.com/o/r and its pull request 1 is opened.
+pub(super) struct Unscanned<'h>(pub &'h ProcessHost);
 
-impl Host for Unpublished<'_> {
+impl Host for Unscanned<'_> {
     fn ssh_target(&self) -> Option<&str> {
         None
     }
@@ -733,8 +733,8 @@ impl Host for Unpublished<'_> {
         Ok(())
     }
 
-    fn push_branch(&self, _cwd: &str, _branch: &str, _base: &str, _report_path: &str) -> Result<(), PushError> {
-        Ok(())
+    fn github_repository(&self, _origin_url: &str) -> Result<Option<String>, crate::host::GhError> {
+        Ok(Some("https://github.com/o/r".to_string()))
     }
 
     fn create_pr(
@@ -754,8 +754,8 @@ impl Host for Unpublished<'_> {
 const BRANCH: &str = "orchestrator/a1b2c3-rate";
 
 /// Call body with the Workflow of a quick run of state, put in review in round 1, on host, and with what the run told
-/// the human; interrupt is the run's Ctrl-C.
-fn proving_on(
+/// the human; interrupt is the run's Ctrl-C. The run ends in a pull request when state says so.
+pub(super) fn proving_on(
     host: &dyn Host,
     interrupt: &Interrupt,
     mut state: RunState,
@@ -775,7 +775,8 @@ fn proving_on(
             Default::default(),
         )),
     };
-    let mut wf = crate::workflow::Workflow::new(with, state, settings(&proving(), 3)).unwrap();
+    let settings = RunSettings { pull_request: state.pull_request, ..settings(&proving(), 3) };
+    let mut wf = crate::workflow::Workflow::new(with, state, settings).unwrap();
     body(&mut wf, &told);
 }
 
@@ -808,7 +809,7 @@ fn in_a_worktree(body: impl FnOnce(&mut crate::workflow::Workflow, &InAWorktree)
     (state.base, state.base_branch, state.branch) = (repo.base.clone(), Some("main".into()), Some(BRANCH.into()));
     (state.pull_request, state.worktree) = (true, Some(worktree.clone()));
     state.verdict = Some(crate::constants::CHANGES_REQUESTED.into());
-    proving_on(&Unpublished(&repo.host), &interrupt, state, |wf, told| {
+    proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, told| {
         wf.claim().unwrap();
         body(wf, &InAWorktree { repo: &repo, path: &worktree, told, interrupt: &interrupt });
     });

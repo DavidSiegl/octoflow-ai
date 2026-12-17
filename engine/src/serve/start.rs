@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::cli::args::task_arg;
 use crate::constants::{DEFAULT_HARNESS, HARNESS_NAMES};
 use crate::env::ConfigDir;
 use crate::error::OrchestratorError;
@@ -63,7 +64,7 @@ pub enum Started {
 /// of the same meaning. An unset one is left to `run`'s default.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunRequest {
-    /// What to build: run's task. Never empty.
+    /// What to build: run's task. Never blank.
     pub task: String,
     /// --workflow; None for run's default.
     pub workflow: Option<String>,
@@ -101,9 +102,9 @@ const FIELDS: [&str; 10] = [
 ];
 
 impl RunRequest {
-    /// The run body asks for: a JSON object with "task", a string that is not empty, and any of "workflow", "agent" and
-    /// "model", each a string that is not empty, "agent" a harness kind; "role_agents" and "role_models", each an
-    /// object of role to harness kind or to model, each role and model not empty and a role without `=`;
+    /// The run body asks for: a JSON object with "task", a string that is not blank (task_arg), and any of "workflow",
+    /// "agent" and "model", each a string that is not empty, "agent" a harness kind; "role_agents" and "role_models",
+    /// each an object of role to harness kind or to model, each role and model not empty and a role without `=`;
     /// "permission_mode", one of PERMISSION_MODES; "no_pr", "worktree" and "watch_pr", each a boolean, watch_pr not
     /// true with no_pr true, as a run without a pull request has none to watch; null for any of them but "task" is
     /// leaving it out. Errors: why the body is not so, in words a client can show, naming the first field that is wrong
@@ -132,6 +133,7 @@ impl RunRequest {
             Some(_) => Err(format!("{name} must be true or false")),
         };
         let task = text("task")?.ok_or_else(|| "task must be a string that is not empty".to_string())?;
+        let task = task_arg(&task).map_err(|why| format!("task: {why}"))?;
         let workflow = text("workflow")?;
         let agent = text("agent")?;
         if let Some(kind) = &agent {

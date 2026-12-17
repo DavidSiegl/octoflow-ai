@@ -575,6 +575,19 @@ fn the_server_herdr_reaches_is_its_environment_s() {
 }
 
 #[test]
+fn the_workspace_herdr_s_client_runs_in_is_its_pane_s() {
+    let own = |machine: Option<&str>, set: &[(&str, &str)]| {
+        let vars: Vec<_> = set.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect();
+        ProcessHerdr::in_environment(machine, vars.into_iter(), &Interrupt::new()).own_workspace()
+    };
+    let pane = [("HERDR_ENV", "1"), ("HERDR_WORKSPACE_ID", "w2F")];
+    assert_eq!(own(None, &pane).as_deref(), Some("w2F"));
+    assert_eq!(own(None, &[("PATH", "/bin")]), None);
+    // The pane is this machine's, the run's workspaces the herdr machine's.
+    assert_eq!(own(Some("box"), &pane), None);
+}
+
+#[test]
 fn one_herdr_server_named_two_ways_is_reached_by_either() {
     // A herdr that resolves the socket as herdr 0.9.1 does: HERDR_SOCKET_PATH, else the session's, else the default.
     let d = TempDir::new();

@@ -108,6 +108,9 @@ pub const HERDR_SOCKET_PATH: &str = "HERDR_SOCKET_PATH";
 /// it reaches the default session (herdr 0.9.1's src/session.rs, SESSION_ENV_VAR).
 pub const HERDR_SESSION: &str = "HERDR_SESSION";
 
+/// The variable herdr sets in every pane it starts to the id of the pane's workspace.
+const HERDR_WORKSPACE_ID: &str = "HERDR_WORKSPACE_ID";
+
 /// Which of this machine's herdr servers the herdr CLI reaches, as the two variables of its environment that pick it,
 /// HERDR_SOCKET_PATH and HERDR_SESSION, each as it was set or unset. herdr's own `--session` flag, which wins over
 /// both, is never given. state.json holds it as {"HERDR_SOCKET_PATH": ..., "HERDR_SESSION": ...}, each a string, or
@@ -245,6 +248,10 @@ pub trait Herdr: Workspaces {
     /// environment names its own. Errors: bad_response for an answer that
     /// names no socket; exec's.
     fn reaches(&self, server: &HerdrServer) -> Result<bool, HerdrError>;
+
+    /// The workspace of the pane this process runs in, whose closing would end the process, without asking herdr. None
+    /// outside a herdr pane, and when the commands are forwarded to a herdr machine, whose workspaces are others.
+    fn own_workspace(&self) -> Option<String>;
 }
 
 /// A run's herdr workspace, by its id and the server of this machine it is in: what close tells and closes after the
@@ -734,6 +741,14 @@ impl Herdr for ProcessHerdr {
             return Ok(true);
         }
         Ok(self.socket()? == self.in_server(server).socket()?)
+    }
+
+    fn own_workspace(&self) -> Option<String> {
+        if self.machine.is_some() {
+            return None;
+        }
+        let (_, workspace) = self.env.iter().rev().find(|(k, _)| k == HERDR_WORKSPACE_ID)?;
+        workspace.to_str().map(String::from)
     }
 }
 

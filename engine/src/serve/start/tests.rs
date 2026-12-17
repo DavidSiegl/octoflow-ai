@@ -61,6 +61,7 @@ fn a_body_of_another_shape_is_refused_naming_what_is_wrong() {
         ("\u{ff}", "the body must be a JSON object"),
         ("{}", "task must be a string that is not empty"),
         (r#"{"task": 1}"#, "task must be a string that is not empty"),
+        (r#"{"task": " \t\n"}"#, "task: it is blank; say what to build"),
         (r#"{"task": "t", "model": ""}"#, "model must be a string that is not empty"),
         (r#"{"task": "t", "agent": "vim"}"#, "agent vim is not a harness this orchestrator supports; it takes agy, claude, codex, opencode, pi"),
         (r#"{"task": "t", "agent": "gemini"}"#, "agent gemini is not a harness this orchestrator supports any more; agy replaced it"),

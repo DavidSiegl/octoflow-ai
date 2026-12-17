@@ -20,7 +20,7 @@ use crate::constants::{
 use crate::error::OrchestratorError;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
-use crate::host::{git_status, holds_nothing, Host, PushError, Scanned};
+use crate::host::{git_status, holds_nothing, without_credentials, Host, PushError, Scanned};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
 use crate::json::ValueExt;
@@ -37,7 +37,7 @@ use crate::quality::parse_gate;
 use crate::run_commands::RunCommands;
 use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
-use crate::state::{AgentStart, RunState, SavedRun};
+use crate::state::{AgentStart, PushOnly, RunState, SavedRun};
 use crate::summary::{run_metrics, run_summary, turn_tokens};
 use crate::workflow_file::{run_pipeline, workflow_definition};
 use step_prompt::RunView;
@@ -216,7 +216,8 @@ enum How {
 ///
 /// With pull_request, the editing steps work on a new branch, and the finished change is committed, pushed and
 /// opened as a pull request against the branch the run started on, which is checked out again afterwards. The
-/// workspace is then closed. A run that fails keeps its workspace and branch, to see what happened.
+/// workspace is then closed. A run that fails keeps its workspace and branch, to see what happened, but for a
+/// workspace no agent was launched in, which it closes (close_unused_place).
 ///
 /// With the quality gate (RunState::quality_gate), each turn of the quality-gated step is followed by a quality
 /// round (phase quality) that has the gate judge a snapshot of the change; a gate that does not pass goes back to that step,
@@ -372,6 +373,7 @@ impl<'a> Workflow<'a> {
                     self.release("interrupted");
                     return Err(Stopped::Interrupted);
                 };
+                self.close_unused_place();
                 self.release(&e.0);
                 return Err(Stopped::Failed(e));
             }
@@ -585,6 +587,7 @@ impl<'a> Workflow<'a> {
                 "--worktree starts the run from {REMOTE}'s branch, and {cwd} has no {REMOTE}"
             ))));
         }
+        self.check_origin_on_github()?;
         if let Some(base) = self.base_to_take(&branch)? {
             // The worktree is made from origin's base, so the base can be recorded before it.
             self.state.base_branch = Some(base);
@@ -596,18 +599,18 @@ impl<'a> Workflow<'a> {
             return Ok(());
         }
         let base_branch = self.base_branch()?;
-        let upstream = self.reaching_origin(|| self.host.fetch(&cwd, &base_branch))?;
+        let upstream = self.fetch(&base_branch)?;
         self.host.add_worktree(&cwd, &worktree, &upstream)?;
         self.human.log(&format!("run {run_id} in worktree {worktree}, at {REMOTE}/{base_branch}"));
         self.save()
     }
 
-    /// Fail if the run's worktree, which holds its change, is gone; unless the pull request has the change, or the run
-    /// has none to lose (RunState::nothing_to_publish).
+    /// Fail if the run's worktree, which holds its change, is gone; unless origin has the change
+    /// (RunState::published), or the run has none to lose (RunState::nothing_to_publish).
     fn check_worktree(&self) -> Result<(), OrchestratorError> {
         let s = &self.state;
         let worktree = s.worktree.as_deref().unwrap_or_default();
-        let nothing_to_lose = !s.pr_url.as_deref().unwrap_or_default().is_empty() || s.nothing_to_publish;
+        let nothing_to_lose = s.published() || s.nothing_to_publish;
         if nothing_to_lose || self.host.is_worktree(&s.cwd, worktree)? {
             return Ok(());
         }
@@ -699,6 +702,15 @@ impl<'a> Workflow<'a> {
             self.label(&contract.role)
         ));
         Ok(())
+    }
+
+    /// Close the place of a run that just failed, if it launched no agent (Agents::close_unused). Before the release,
+    /// once a save has shown the run to be this orchestrator's still: another that resumes it keeps its place, and may
+    /// have agents there. A save that fails leaves the place for `close`, and the release after it logs why.
+    fn close_unused_place(&mut self) {
+        if self.state.agents.is_empty() && self.save().is_ok() {
+            self.agents.close_unused(&self.state, self.human);
+        }
     }
 
     /// Record why the run stopped, and that no process drives it now, as far as saving still works.
@@ -832,6 +844,7 @@ impl<'a> Workflow<'a> {
                 "{cwd} is on a detached HEAD; check out the branch the pull request targets"
             )));
         }
+        self.check_origin_on_github()?;
         let taken = self.base_to_take(&branch)?;
         self.require_clean()?;
         let fell_back = taken.as_ref().is_some_and(|base| *base != branch);
@@ -850,6 +863,33 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
+    /// Fail before the interview if gh finds no GitHub repository at origin, as it is to open the run's pull request
+    /// there (Host::github_repository); a run that opens none is not checked. Errors also when the project has no
+    /// origin, and when gh cannot tell, which a short outage of GitHub is waited out for first. No error shows a
+    /// credential in origin's URL, since the run saves its error.
+    fn check_origin_on_github(&self) -> Result<(), OrchestratorError> {
+        if !self.state.opens_pull_request() {
+            return Ok(());
+        }
+        let url = self.host.git(&self.state.cwd, &["remote", "get-url", REMOTE])?;
+        let url = url.trim();
+        let repository =
+            self.reaching_origin(|| self.host.github_repository(url).map_err(Into::into)).map_err(|e| {
+                OrchestratorError(format!(
+                    "could not check that {REMOTE} is on GitHub, where the run is to open its pull request (--no-pr \
+                     opens none): {e}"
+                ))
+            })?;
+        match repository {
+            Some(_) => Ok(()),
+            None => Err(OrchestratorError(format!(
+                "gh finds no GitHub repository at {REMOTE}, {}, to open the run's pull request in; pass --no-pr, or \
+                 point {REMOTE} at a GitHub repository that gh is logged in to see",
+                without_credentials(url)
+            ))),
+        }
+    }
+
     /// Check base out in the project's checkout in place of gone, the branch checked out, which origin deleted: the
     /// local base branch, made from origin's when there is none. gone stays, as the human's.
     ///
@@ -859,7 +899,7 @@ impl<'a> Workflow<'a> {
         let cwd = &self.state.cwd;
         let switch = || -> Result<(), OrchestratorError> {
             if self.host.branch_commit(cwd, base)?.is_none() {
-                let upstream = self.reaching_origin(|| self.host.fetch(cwd, base))?;
+                let upstream = self.fetch(base)?;
                 self.host.git(cwd, &["branch", "--quiet", "--track", base, &upstream])?;
             }
             self.host.git(cwd, &["switch", "--quiet", base]).map(drop)
@@ -971,11 +1011,11 @@ impl<'a> Workflow<'a> {
         Ok(default)
     }
 
-    /// Whether publish is still to push the run's branch: the run ends in a pull request, has not opened it, and has
-    /// not found it has nothing to publish.
+    /// Whether publish is still to push the run's branch: the run ends by publishing, has not yet, and has not found it
+    /// has nothing to publish.
     fn will_push(&self) -> bool {
         let s = &self.state;
-        s.pull_request && !s.nothing_to_publish && s.pr_url.as_deref().is_none_or(str::is_empty)
+        s.pull_request && !s.nothing_to_publish && !s.published()
     }
 
     /// Whether the run has the quality gate and may yet judge a snapshot with it: it is not publishing, after its
@@ -1045,6 +1085,15 @@ impl<'a> Workflow<'a> {
     /// origin::reaching_origin tries it.
     fn reaching_origin<T>(&self, reach: impl FnMut() -> Result<T, OrchestratorError>) -> Result<T, OrchestratorError> {
         origin::reaching_origin(self.clocks, self.human, self.interrupt, reach)
+    }
+
+    /// Host::fetch of origin's branch for the run, tried again through a short outage of origin: its remote-tracking
+    /// ref, which the run's worktree, if it has one, reads as the checkout does. Errors: as Host::fetch's, after the
+    /// retries.
+    fn fetch(&self, branch: &str) -> Result<String, OrchestratorError> {
+        // Never in the worktree: git resolves a relative origin URL, such as ../origin.git, against the directory it
+        // runs in, and the human wrote it for the checkout.
+        self.reaching_origin(|| self.host.fetch(&self.state.cwd, branch))
     }
 
     /// The branch the pull request targets, recorded before the interview. Errors: none is recorded.
@@ -1253,7 +1302,7 @@ impl<'a> Workflow<'a> {
             if self.state.worktree.is_some() {
                 // From origin's base itself: the worktree's detached HEAD is where it was before the interview, and
                 // the project's own base branch is the human's.
-                let upstream = self.reaching_origin(|| self.host.fetch(&work_dir, &base_branch))?;
+                let upstream = self.fetch(&base_branch)?;
                 self.host.git(&work_dir, &["switch", "-c", &branch, &upstream])?;
             } else {
                 if current != base_branch {
@@ -1270,7 +1319,8 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
-    /// Commit the change, merge the latest base into it, push its branch and open a pull request for it.
+    /// Commit the change, merge the latest base into it, push its branch and open a pull request for it. With
+    /// RunState::push_only, commit and push alone: the base is merged for the pull request's sake.
     ///
     /// A run that succeeded (RunState::succeeded) without changing anything git tracks, as when its work is only in
     /// ignored files, has nothing to publish: it opens no pull request and leaves its branch
@@ -1285,7 +1335,7 @@ impl<'a> Workflow<'a> {
         if self.state.nothing_to_publish {
             return self.drop_unpublished_branch();
         }
-        if self.state.pr_url.as_deref().is_none_or(str::is_empty) {
+        if !self.state.published() {
             let wd = self.state.work_dir().to_string();
             let branch = self.state.branch.clone();
             let branch = branch.ok_or_else(|| OrchestratorError("a publish before the run has a branch".into()))?;
@@ -1313,34 +1363,60 @@ impl<'a> Workflow<'a> {
             self.rewrite_on_leak(&base, |host, base, branch| {
                 host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished, &leaks)
             })?;
-            // A conflict is left to the human: the branch is pushed without the merge and the pull request says what
-            // conflicts.
-            let base_branch = self.base_branch()?;
-            self.merge_moved_base(&wd, &branch, &base_branch)?;
-            self.rewrite_on_leak(&base, |host, base, branch| host.push_branch(&wd, branch, base, &leaks))?;
-            let report = self.last_text(pipeline.last_edit(), self.state.round)?;
-            let n = self.state.round;
-            let reviews: Vec<(String, String)> =
-                self.round_reviews(n)?.into_iter().map(|(step, text)| (step.name(n, 0), text)).collect();
-            let s = &self.state;
-            let body = pr_body(s, &spec, &report, &reviews, &quality);
-            if let Some(issue) = s.issue.as_ref().filter(|issue| issue.default_branch != base_branch) {
-                self.human.log(&format!(
-                    "the pull request goes into {base_branch}, not {}, its repository's default branch, so merging it \
-                     will not close issue #{}",
-                    issue.default_branch, issue.number
-                ));
-            }
-            let draft = !s.succeeded() || !s.conflicts.is_empty();
-            let url = self.host.create_pr(&wd, &base_branch, &branch, &title, &body, draft)?;
-            self.state.pr_url = Some(url.clone());
-            self.save()?;
-            self.human.log(&format!("opened {url}"));
-            if !self.state.conflicts.is_empty() {
-                self.human.notify(&format!("Pull request conflicts with {base_branch}"), &url);
+            let cwd = self.state.cwd.clone();
+            let push = |host: &dyn Host, base: &str, branch: &str| host.push_branch(&wd, &cwd, branch, base, &leaks);
+            if self.state.opens_pull_request() {
+                // A conflict is left to the human: the branch is pushed without the merge and the pull request says
+                // what conflicts.
+                let base_branch = self.base_branch()?;
+                self.merge_moved_base(&wd, &branch, &base_branch)?;
+                self.rewrite_on_leak(&base, push)?;
+                self.open_pull_request(&wd, &branch, &base_branch, &title, &spec, &quality)?;
+            } else {
+                self.rewrite_on_leak(&base, push)?;
+                self.state.push_only = Some(PushOnly::Pushed);
+                self.save()?;
+                self.human.log(&format!("pushed {branch}, without a pull request, as --no-pr asked"));
             }
         }
         Ok(self.leave_work_dir()?)
+    }
+
+    /// Open the pull request of branch, pushed from wd, into base_branch, titled title, a draft for a run that did not
+    /// succeed or conflicts with its base, and save its URL; its body is pr_body's, of the contract spec, the last
+    /// round's report and reviews, and quality. Tells the human of it, and of a conflict. Errors: a handoff file
+    /// cannot be read; gh does not open it; saving fails.
+    fn open_pull_request(
+        &mut self,
+        wd: &str,
+        branch: &str,
+        base_branch: &str,
+        title: &str,
+        spec: &str,
+        quality: &GateEvidence,
+    ) -> Outcome<()> {
+        let n = self.state.round;
+        let report = self.last_text(self.pipeline.last_edit(), n)?;
+        let reviews: Vec<(String, String)> =
+            self.round_reviews(n)?.into_iter().map(|(step, text)| (step.name(n, 0), text)).collect();
+        let s = &self.state;
+        let body = pr_body(s, spec, &report, &reviews, quality);
+        if let Some(issue) = s.issue.as_ref().filter(|issue| issue.default_branch != base_branch) {
+            self.human.log(&format!(
+                "the pull request goes into {base_branch}, not {}, its repository's default branch, so merging it \
+                 will not close issue #{}",
+                issue.default_branch, issue.number
+            ));
+        }
+        let draft = !s.succeeded() || !s.conflicts.is_empty();
+        let url = self.host.create_pr(wd, base_branch, branch, title, &body, draft)?;
+        self.state.pr_url = Some(url.clone());
+        self.save()?;
+        self.human.log(&format!("opened {url}"));
+        if !self.state.conflicts.is_empty() {
+            self.human.notify(&format!("Pull request conflicts with {base_branch}"), &url);
+        }
+        Ok(())
     }
 
     /// Merge origin's base_branch, as it is now, into the run's branch in wd, since the base may have moved on while the
@@ -1349,7 +1425,8 @@ impl<'a> Workflow<'a> {
     /// as RunState::merged_base, which otherwise keeps what an earlier publish saved. A conflicting merge leaves the
     /// branch as it was. Errors: origin cannot be reached, after its retries; the merge fails without a conflict; saving fails.
     fn merge_moved_base(&mut self, wd: &str, branch: &str, base_branch: &str) -> Outcome<()> {
-        let merge = self.reaching_origin(|| self.host.merge_upstream(wd, base_branch))?;
+        let upstream = self.fetch(base_branch)?;
+        let merge = self.host.merge_upstream(wd, &upstream)?;
         self.state.conflicts = merge.conflicts;
         if merge.merged.is_some() {
             self.state.merged_base = merge.merged;
@@ -1495,7 +1572,7 @@ impl<'a> Workflow<'a> {
         }
     }
 
-    /// Once the pull request has the change: check the base branch out again, or remove the run's worktree.
+    /// Once origin has the change (RunState::published): check the base branch out again, or remove the run's worktree.
     ///
     /// The base branch leaves the checkout where the human had it, so the next run branches from there too. The
     /// worktree goes without --force, which git refuses for one with untracked or modified files. publish has

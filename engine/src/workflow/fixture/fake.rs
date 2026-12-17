@@ -110,6 +110,9 @@ impl Agents for FakeAgents {
     fn close(&self, run: &RunState, human: &dyn Human) {
         self.herdr.close(run, human)
     }
+    fn close_unused(&self, run: &RunState, human: &dyn Human) {
+        self.herdr.close_unused(run, human)
+    }
     fn next_record(&self, run: &RunState, role: &str, order: &[String], kind: &str) -> Result<AgentRecord, AgentError> {
         self.herdr.next_record(run, role, order, kind)
     }

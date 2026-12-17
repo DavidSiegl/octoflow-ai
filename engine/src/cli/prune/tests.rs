@@ -696,7 +696,7 @@ fn gh_failure_on_one_run_skips_only_that_run() {
     let pruned: IndexMap<String, PrunedRun> = p.prune(false, false).into_iter().collect();
     assert_eq!(
         pruned.get(&failed).unwrap().skipped.as_deref(),
-        Some("failed: gh pr view https://github.com/o/r/pull/7 --json state,headRefOid,closedAt failed: HTTP 502: Bad Gateway")
+        Some("failed: gh pr view https://github.com/o/r/pull/7 --json state,headRefOid,closedAt (in /proj) failed: HTTP 502: Bad Gateway")
     );
     let said = format!("could not prune the branch of run {failed}: gh pr view");
     assert!(p.log().iter().any(|l| l.starts_with(&said)), "{:?}", p.log());
@@ -733,7 +733,7 @@ fn unusable_gh_stops_the_sweep_after_one_line() {
         assert_eq!(p.host().gh_calls.len(), 1);
         let said = format!(
             "stopped pruning run branches: gh pr view https://github.com/o/r/pull/7 --json state,headRefOid,closedAt \
-             failed with status {status}: {stderr}"
+             (in /proj) failed with status {status}: {stderr}"
         );
         assert_eq!(p.log().len(), 1, "{:?}", p.log());
         assert!(p.log()[0].contains(&said), "{:?}", p.log());

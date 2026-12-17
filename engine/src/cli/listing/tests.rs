@@ -14,6 +14,7 @@ use crate::host::fake::{FakeHost, FakePr, HOST_EPOCH};
 use crate::host::{Completed, ProcessHost};
 use crate::interrupt::Interrupt;
 use crate::json::{Object, ValueExt};
+use crate::state::{BRANCH_PUSHED_ONLY, NOTHING_TO_PUBLISH};
 use crate::test_support::{accepting, impl_, read_saved, solo, TempDir};
 use crate::timestamp::iso_utc;
 use crate::workflow_file::workflow_definition;
@@ -638,6 +639,31 @@ fn show_starts_with_the_list_line() {
 }
 
 #[test]
+fn an_outcome_of_several_lines_is_listed_and_shown_on_one_that_ends_in_the_workflow() {
+    let error = "git fetch failed: fatal: Could not read from remote repository.\r\n\nPlease make sure you have the \
+                 correct access rights\n  and the repository exists.\n";
+    let gone = ("workflow", Value::from("gone"));
+    let failed = [("error", Value::from(error)), ("closed", Value::from("workspace closed")), gone.clone()];
+    let question = json(r#"{"file": "build-1.md", "question": "which db?\n\n- a\n- b", "k": 1}"#);
+    let cases = [
+        (
+            with(run("build"), &failed),
+            "error: git fetch failed: fatal: Could not read from remote repository. Please make sure you have the \
+             correct access rights and the repository exists.; closed: workspace closed  [gone workflow]",
+        ),
+        (with(mine(), &[("blocked", question), gone]), "blocked: which db? - a - b  [gone workflow]"),
+    ];
+    for (state, outcome) in cases {
+        let line = format!("20260930-070000-c0ffee  build    round 1  {outcome}");
+        assert_eq!(listed(&[(40, state.clone())], &[]), std::slice::from_ref(&line));
+        let cli = alive();
+        cli.save(&state, 40);
+        cli.with(|world| show_run(world, "/proj", "c0ffee", &[])).unwrap();
+        assert_eq!(cli.lines()[0], line);
+    }
+}
+
+#[test]
 fn pr_states_are_filled_per_run() {
     let cli = Cli::new();
     let (unusable, broken) = (format!("{PR_URL}/unusable"), format!("{PR_URL}/broken"));
@@ -760,7 +786,7 @@ fn unusable_gh_still_lists() {
     assert_eq!(
         pr.get("error").unwrap().text(),
         format!(
-            "gh pr view {PR_URL} --json state,headRefOid,closedAt failed with status 127: sh: 1: exec: gh: not found"
+            "gh pr view {PR_URL} --json state,headRefOid,closedAt (in /proj) failed with status 127: sh: 1: exec: gh: not found"
         )
     );
 }
@@ -917,6 +943,12 @@ fn branch_pull_request_and_conflicts() {
 }
 
 #[test]
+fn a_run_whose_branch_was_pushed_alone_says_so_where_its_pull_request_would_be() {
+    let out = shown(&[show_state(&[("pr_url", Value::Null), ("push_only", "pushed".into())])]);
+    assert!(out.contains(&format!("\npr         {BRANCH_PUSHED_ONLY}\n")), "{out}");
+}
+
+#[test]
 fn a_run_with_nothing_to_publish_says_so_where_its_pull_request_would_be() {
     let out = shown(&[show_state(&[("pr_url", Value::Null), ("nothing_to_publish", Value::from(true))])]);
     assert!(out.contains(&format!("\npr         {NOTHING_TO_PUBLISH}\n")), "{out}");
@@ -974,6 +1006,19 @@ fn branch_cleanup_once_set() {
     assert!(out.contains(&format!("pr         {PR_URL}\ncleanup    kept: checked out in /proj\n")), "{out}");
     for saved in [published.clone(), with(published, &[("branch_cleanup", Value::Null)])] {
         assert!(!has_line(&shown(&[saved]), "cleanup"));
+    }
+}
+
+#[test]
+fn an_error_of_several_lines_is_shown_whole_below_the_first_line() {
+    let error = "/proj has uncommitted changes; commit or stash them first:\n M src/a.rs\n?? notes.txt";
+    let out = shown(&[show_state(&[("phase", Value::from("build")), ("error", Value::from(error))])]);
+    let section =
+        "\nerror\n    /proj has uncommitted changes; commit or stash them first:\n     M src/a.rs\n    ?? notes.txt\n";
+    assert!(out.contains(section), "{out}");
+    // The first line has an error of one line whole already.
+    for error in ["interrupted", "interrupted\n"] {
+        assert!(!shown(&[show_state(&[("error", Value::from(error))])]).contains("\nerror\n"));
     }
 }
 
