@@ -570,6 +570,43 @@ fn a_cwd_that_is_no_directory_is_refused_naming_it_and_not_the_script() {
 }
 
 #[test]
+fn a_cwd_that_cannot_be_looked_up_is_not_said_to_be_missing() {
+    let d = TempDir::new();
+    let (shut, link) = (d.join("shut"), d.join("link"));
+    std::fs::create_dir_all(format!("{shut}/proj")).unwrap();
+    std::os::unix::fs::symlink(format!("{shut}/proj"), &link).unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let host = ProcessHost::local(&Interrupt::new());
+    let cwds = [shut.clone(), format!("{shut}/proj"), format!("{shut}/proj/deeper"), link];
+    let said = cwds.clone().map(|cwd| host.resolve_dir(&cwd).map_err(|e| e.0));
+    // Before the asserts, so that the directory can be removed whatever they say.
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (cwd, said) in cwds.iter().zip(said) {
+        let said = said.unwrap_err();
+        assert!(said.starts_with(&format!("--cwd {cwd}: cannot be entered: ")), "{said}");
+    }
+    // A missing one below a file, or several levels down, is still missing.
+    put(&d.join("file"), "x");
+    for gone in [d.join("file/proj"), d.join("a/b/c")] {
+        assert_eq!(host.resolve_dir(&gone).unwrap_err().0, format!("--cwd {gone}: no such directory"));
+    }
+}
+
+#[test]
+fn a_cwd_whose_lookup_does_not_end_is_named_without_the_script() {
+    let silent = ProcessHost::with_runner(std::iter::empty(), |_, _, _, _| Err(ProcessError::Timeout));
+    let said = |host: &ProcessHost| host.resolve_dir("~/proj").unwrap_err().0;
+    assert_eq!(said(&silent), "--cwd ~/proj: cannot be entered: timed out after 60 seconds");
+    let remote = silent.over_ssh("box");
+    assert_eq!(said(&remote), "--cwd ~/proj: cannot be entered on box: timed out after 60 seconds");
+    let missing = |_: &[String], _: Option<&[u8]>, _: Option<std::time::Duration>, _: &[(OsString, OsString)]| {
+        Err(ProcessError::Start(std::io::Error::from_raw_os_error(2)))
+    };
+    let shell_less = ProcessHost::with_runner(std::iter::empty(), missing);
+    assert_eq!(said(&shell_less), "--cwd ~/proj: cannot be entered: sh: No such file or directory");
+}
+
+#[test]
 fn now_and_mtime_on_the_real_host() {
     let d = TempDir::new();
     let path = d.join("review 1.md");
@@ -1682,7 +1719,8 @@ fn failed_checks_give_a_status_s_description_and_an_actions_job_s_log() {
     put(&bin.join("status-run"), "1");
     let failed = host.failed_checks("/", URL, &head).unwrap();
     let log = failed[1].log.as_deref().unwrap_or_default();
-    assert!(log.starts_with("(gh could not give the log: ") && log.contains("HTTP 410: log expired"), "{log}");
+    let argv = "gh run view 11 --job 22 --log-failed --repo github.com/o/r";
+    assert_eq!(log, format!("(gh could not give the log: {argv} (in /) failed: HTTP 410: log expired)"));
     // gh failing at the query: a failure the caller asks again after.
     put(&bin.join("status"), "1");
     assert!(matches!(host.failed_checks("/", URL, &head), Err(GhError::Failed(_))));

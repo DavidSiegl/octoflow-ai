@@ -498,6 +498,7 @@ pub trait Host {
     /// output. stdin, when given, is its standard input, else it reads none. Errors: ExecError::NotFound when argv[0]
     /// is not on PATH; ExecError::TimedOut when it runs longer than timeout seconds, in which case every process it
     /// started that has not left its process group is killed; ExecError::Failed when it cannot be started otherwise.
+    /// Each one's text is the command as Exec::command names it, `: ` and why.
     fn exec(&self, argv: &[&str], stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError>;
 
     /// argv's exit status and output as text, each line end made "\n", which suits output that is parsed, such as
@@ -627,25 +628,38 @@ pub trait Host {
     }
 
     /// The absolute form of path, the project directory as --cwd gives it, a leading ~ expanded to the home directory
-    /// on this host. Errors, naming --cwd and path: nothing is there, it is not a directory, or it cannot be entered
-    /// otherwise, with what the shell, or ssh, says of it.
+    /// on this host. Errors, each naming --cwd, path and the SSH target if any: there is no such directory; it is not a
+    /// directory; or it cannot be entered or looked up otherwise, as under a directory this user may not search or on
+    /// a host that does not answer, with what the shell, ssh or exec says of it.
     fn resolve_dir(&self, path: &str) -> Result<String, OrchestratorError> {
         const NOT_A_DIRECTORY: i32 = 4;
         let (word, arg) = shell_path(path);
-        // Looked at only once cd has failed, so that whatever cd takes is entered.
+        // Looked at only once cd has failed, so that whatever cd takes is entered. A path that cannot be looked up
+        // fails [ -e ] as one that is not there does. It is missing only when its nearest part that is there may be
+        // searched, and no part on the way is a link, whose target may be what cannot be looked up.
         let script = format!(
-            "if cd -- {word}; then pwd; elif [ -d {word} ]; then exit 1; elif [ -e {word} ]; then \
-             exit {NOT_A_DIRECTORY}; else exit {MISSING_FILE_STATUS}; fi"
+            r#"if cd -- {word}; then pwd; exit; fi
+p={word}
+[ -d "$p" ] && exit 1
+[ -e "$p" ] && exit {NOT_A_DIRECTORY}
+until [ -e "$p" ]; do [ -L "$p" ] && exit 1; p=$(dirname -- "$p") || exit 1; done
+[ -d "$p" ] && [ ! -x "$p" ] && exit 1
+exit {MISSING_FILE_STATUS}"#
         );
-        let proc = self.run(&["sh", "-c", &script, "_", arg], None, DEFAULT_TIMEOUT)?;
+        let argv = ["sh", "-c", &script, "_", arg];
+        let refused = |why: String| OrchestratorError(format!("--cwd {}: {why}", path_text(path)));
+        let proc = self.run(&argv, None, DEFAULT_TIMEOUT).map_err(|e| {
+            // exec's errors open with the command, here the script above, which says nothing to whoever gave --cwd.
+            let why = e.0.strip_prefix(&command_text(&argv)).map(String::from);
+            refused(format!("cannot be entered{}", why.unwrap_or_else(|| format!(": {e}"))))
+        })?;
         let on = self.ssh_target().map(|t| format!(" on {t}")).unwrap_or_default();
-        let why = match proc.status {
-            0 => return Ok(proc.stdout.trim().to_string()),
-            MISSING_FILE_STATUS => format!("no such directory{on}"),
-            NOT_A_DIRECTORY => format!("not a directory{on}"),
-            _ => format!("cannot be entered{on}: {}", proc.stderr.trim()),
-        };
-        Err(OrchestratorError(format!("--cwd {}: {why}", path_text(path))))
+        match proc.status {
+            0 => Ok(proc.stdout.trim().to_string()),
+            MISSING_FILE_STATUS => Err(refused(format!("no such directory{on}"))),
+            NOT_A_DIRECTORY => Err(refused(format!("not a directory{on}"))),
+            _ => Err(refused(format!("cannot be entered{on}: {}", proc.stderr.trim()))),
+        }
     }
 
     /// HEAD's commit, or None when cwd is not a git repository with a commit.
