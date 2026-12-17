@@ -166,7 +166,7 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   repeat, then routed through `reaching_origin`. Decided against (the user's ruling, 2026-11-11): a run a write fails
   is resumed once origin is back, and making each write safe to repeat costs more than that resume.
 - **Host::fetch does not wait out an outage by itself.** Each caller wraps it in `reaching_origin`
-  (`engine/src/workflow.rs`'s five, `cli/prune.rs`'s `prune_remote`), since a
+  (`engine/src/workflow.rs`'s `fetch` and its other reads of origin, `cli/prune.rs`'s `prune_remote`), since a
   `Host` (`engine/src/host.rs`) has no clock to wait on and no human to tell; a new caller gets no retry unless it
   wraps too, and a wrapped `fast_forward` or `merge_upstream` would also retry a local merge whose error happened to
   say a phrase of `UNREACHABLE`. Deferred from cross-review 135 (F7, nit, 2026-11-04). Would close with the waiting

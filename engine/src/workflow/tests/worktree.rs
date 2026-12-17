@@ -8,8 +8,11 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 
+use super::proofs::proving_on;
 use super::*;
-use crate::host::GIT_STATUS_ARGS;
+use crate::host::tests::Repo;
+use crate::host::{ProcessHost, GIT_STATUS_ARGS};
+use crate::interrupt::Interrupt;
 use crate::pull_request::commit_note;
 
 /// The worktree of a run --worktree run of the default run.
@@ -120,6 +123,30 @@ fn worktree_is_added_from_origin_before_the_workspace_opens() {
     );
     assert_eq!(*at_workspace.borrow(), [(Some(Value::from(WORKTREE)), true)]);
     assert_eq!(wf.state().base_branch.as_deref(), Some("main"));
+}
+
+#[test]
+fn a_relative_origin_url_is_fetched_from_as_the_checkout_resolves_it() {
+    // On real git, which resolves the URL against the directory the fetch runs in.
+    let interrupt = Interrupt::new();
+    let repo = Repo::with_host(&[("a.txt", "one\n")], ProcessHost::local(&interrupt));
+    repo.git(&["clone", "--quiet", "--bare", &repo.path, &format!("{}/origin.git", repo.outside)]);
+    repo.git(&["remote", "add", "origin", "../outside/origin.git"]);
+    let worktree = format!("{}/{}/a1b2c3", repo.path, crate::constants::WORKTREES_DIR);
+    let mut state = RunState::new(RUN_ID, TASK, &repo.path);
+    state.worktree = Some(worktree.clone());
+    proving_on(&repo.host, &interrupt, state, |wf, _| {
+        wf.claim().unwrap();
+        wf.open_worktree().unwrap();
+        // Origin's base moves on before the first editing step, so the run's branch shows whether it was fetched.
+        let moved = repo.commit(&[("a.txt", "two\n")], "two");
+        repo.git(&["push", "--quiet", "origin", "main"]);
+        repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+
+        wf.switch_to_branch().unwrap();
+
+        assert_eq!(repo.host.git_head(&worktree).unwrap(), Some(moved));
+    });
 }
 
 #[test]

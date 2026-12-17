@@ -755,7 +755,7 @@ const BRANCH: &str = "orchestrator/a1b2c3-rate";
 
 /// Call body with the Workflow of a quick run of state, put in review in round 1, on host, and with what the run told
 /// the human; interrupt is the run's Ctrl-C.
-fn proving_on(
+pub(super) fn proving_on(
     host: &dyn Host,
     interrupt: &Interrupt,
     mut state: RunState,

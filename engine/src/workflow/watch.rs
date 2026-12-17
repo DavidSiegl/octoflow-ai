@@ -296,7 +296,7 @@ impl<'a> Workflow<'a> {
             return Ok(None);
         }
         let base_branch = self.base_branch()?;
-        let upstream = self.reaching_origin(|| self.host.fetch(&wd, &base_branch))?;
+        let upstream = self.fetch(&base_branch)?;
         if !resumed {
             let base = self.host.git(&wd, &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")])?;
             self.set_base(base.trim())?;
@@ -342,7 +342,7 @@ impl<'a> Workflow<'a> {
         }
         let wd = self.state.work_dir().to_string();
         let base_branch = self.base_branch()?;
-        let upstream = self.reaching_origin(|| self.host.fetch(&wd, &base_branch))?;
+        let upstream = self.fetch(&base_branch)?;
         let base = self.host.git(&wd, &["merge-base", "HEAD", &upstream])?;
         self.set_base(base.trim())
     }
@@ -617,7 +617,7 @@ impl<'a> Workflow<'a> {
             self.on_run_branch(&tree, &branch)?;
             if let Some(at) = self.host.git_head(&tree)?.filter(|at| at != head) {
                 // Fetched first: head may be a push this clone has not seen.
-                self.reaching_origin(|| self.host.fetch(&tree, &branch))?;
+                self.fetch(&branch)?;
                 if !self.host.is_ancestor(&tree, head, &at)? {
                     if self.host.merging(&tree)? || !git_status(self.host, &tree)?.trim().is_empty() {
                         return Err(Stopped::Failed(OrchestratorError(format!(
