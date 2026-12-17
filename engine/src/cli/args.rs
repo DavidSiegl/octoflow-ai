@@ -153,7 +153,8 @@ pub struct RunArgs {
     pub settings: Settings,
     /// What the run is started with.
     pub starts: Starts,
-    /// What to build; None only with spec, whose title is then the task, or with issue, which is then the task.
+    /// What to build, never blank; None only with spec, whose title is then the task, or with issue, which is then the
+    /// task.
     pub task: Option<String>,
     /// --spec: the spec file, on this machine, that the run starts from instead of an interview.
     pub spec: Option<String>,
@@ -422,7 +423,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
         .args(target_args())
         .args(settings_args())
         .args(starts_args(config))
-        .arg(Arg::new("task").help(
+        .arg(Arg::new("task").value_parser(task_arg).help(
             "What to build, as you would tell the Spec Collector; optional with --spec, which then takes the \
              spec's title, and not given with --issue, whose issue is the task",
         ))
@@ -940,6 +941,14 @@ fn quality_gate_arg() -> Arg {
             Err(format!("the Jenkins quality gate was removed in 0.72.0; use --quality-gate {LOCAL_GATE}"))
         }
     })
+}
+
+/// A run's task, unchanged. Errors: it is blank, empty or only whitespace, so the agents would have nothing to build.
+fn task_arg(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("it is blank; say what to build".to_string());
+    }
+    Ok(text.to_string())
 }
 
 /// A run id as new_run_id makes them: YYYYMMDD-HHMMSS-hhhhhh, digits and then six lowercase hex digits.

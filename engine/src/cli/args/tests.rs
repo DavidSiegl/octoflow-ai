@@ -351,6 +351,23 @@ fn usage_errors_exit_2_naming_the_problem() {
 }
 
 #[test]
+fn a_blank_task_is_a_usage_error_naming_it() {
+    for blank in ["", "   ", "\t\n"] {
+        for argv in [&["run", blank][..], &["run", "--", blank], &["run", "--spec", "/s.md", blank]] {
+            let (message, status) = refused(argv);
+            assert!(message.contains("for '[task]': it is blank; say what to build"), "{argv:?}: {message}");
+            assert_eq!(status, 2, "{argv:?}");
+        }
+    }
+}
+
+#[test]
+fn a_run_of_a_spec_needs_no_task() {
+    let args = run(&["--spec", "/s.md"]);
+    assert_eq!((args.spec.as_deref(), args.task), (Some("/s.md"), None));
+}
+
+#[test]
 fn help_exits_0_and_no_arguments_print_it() {
     for argv in [&["--help"][..], &["run", "--help"], &["resume", "-h"]] {
         let e = parse(argv).unwrap_err();
