@@ -487,6 +487,126 @@ fn an_unreadable_ticket_holds_its_spec_for_the_human_and_the_other_specs_drain()
 }
 
 #[test]
+fn a_ticket_without_a_known_status_holds_its_spec_for_the_human_and_each_is_named() {
+    let d = Drain::new();
+    d.spec("a", &ready("A"));
+    d.spec("s", &ready("Spec"));
+    d.ticket("s", "01-ok", &ready_ticket("Fine"));
+    d.ticket("s", "02-bogus", &spec_text("Bogus", Some("bogus (a note)"), &[]));
+    d.ticket("s", "03-none", "no heading no status\n");
+    // Below the header, a Status: line is none of the ticket's.
+    d.ticket("s", "04-below", "# Below\n\n## Notes\n\nStatus: resolved\n");
+    d.ticket("s", "05-empty", &spec_text("Empty", Some(""), &[]));
+    let held = "s needs the human: its ticket s/02-bogus has an unknown status, `bogus`; its ticket s/03-none has no \
+                Status: line in its header; its ticket s/04-below has no Status: line in its header; \
+                its ticket s/05-empty has an empty Status: line\n\
+                s/01-ok needs the human: its spec s needs the human\n";
+    let r = d.drain(vec![], &["--dry-run"]);
+    assert_eq!((r.status, r.out), (EXIT_ERROR, format!("would run, in order: a\n{held}")), "{}", r.err);
+    let r = d.drain(vec![approved(PR_A, &[])], &[]);
+    assert_eq!(r.status, EXIT_ERROR, "{}", r.err);
+    assert_eq!(d.tasks(), ["A"]);
+    assert!(r.out.ends_with(held), "{}", r.out);
+    assert_eq!(d.header("s").0, some(SPEC_READY));
+}
+
+#[test]
+fn a_tickets_status_edited_while_drain_runs_holds_or_frees_its_spec() {
+    // What the human does to 01-x while a runs, its status before that, and the tasks and exit that follow.
+    type Edit = fn(&Drain);
+    let set_ready: Edit = |d| d.ticket("s", "01-x", &ready_ticket("X"));
+    let set_bogus: Edit = |d| d.ticket("s", "01-x", &spec_text("X", Some("bogus"), &[]));
+    let delete: Edit = |d| std::fs::remove_file(d.ticket_path("s", "01-x")).unwrap();
+    let cases: [(&str, Edit, &[&str], i32); 3] = [
+        ("bogus", set_ready, &["A", "X", "Y"], 0),
+        ("bogus", delete, &["A", "Y"], 0),
+        ("needs-info", set_bogus, &["A"], EXIT_ERROR),
+    ];
+    for (n, (before, edit, tasks, exit)) in cases.into_iter().enumerate() {
+        let d = Rc::new(Drain::new());
+        d.spec("a", &ready("A"));
+        d.spec("s", &ready("Spec"));
+        d.ticket("s", "01-x", &spec_text("X", Some(before), &[]));
+        d.ticket("s", "02-y", &ready_ticket("Y"));
+        let dd = Rc::clone(&d);
+        let mut outcomes = vec![after(move || edit(&dd), approved(PR_A, &[]))];
+        outcomes.extend([PR_B, PR_C].into_iter().take(tasks.len() - 1).map(|pr| approved(pr, &[])));
+        let r = d.drain(outcomes, &[]);
+        assert_eq!(
+            (r.status, d.tasks()),
+            (exit, tasks.iter().map(|t| t.to_string()).collect()),
+            "{n}: {}{}",
+            r.out,
+            r.err
+        );
+        let held = "s needs the human: its ticket s/01-x has an unknown status, `bogus`\n";
+        assert_eq!(r.out.contains(held), exit == EXIT_ERROR, "{n}: {}", r.out);
+    }
+}
+
+#[test]
+fn what_turns_startable_while_drain_runs_is_not_started_over_the_run_on_its_run_line() {
+    const RUN: &str = "20261024-100000-aaaaaa";
+    let run_line = format!("Run: {RUN}");
+    // What holds s/01-x when drain starts: the status of s, and that of its other ticket; a's run frees it.
+    for (spec_status, other_status) in [(SPEC_READY, "bogus"), ("needs-triage", "needs-info")] {
+        let d = Rc::new(Drain::new());
+        d.spec("a", &ready("A"));
+        d.spec("s", &spec_text("Spec", Some(spec_status), &[]));
+        d.ticket("s", "01-x", &spec_text("X", Some(SPEC_READY), &[&run_line]));
+        d.ticket("s", "02-y", &spec_text("Y", Some(other_status), &[]));
+        d.ticket("s", "03-z", &ready_ticket("Z"));
+        let dd = Rc::clone(&d);
+        let free = move || {
+            dd.spec("s", &ready("Spec"));
+            dd.ticket("s", "02-y", &spec_text("Y", Some("needs-info"), &[]));
+        };
+        let r = d.drain(vec![after(free, approved(PR_A, &[])), approved(PR_B, &[])], &[]);
+        assert_eq!((r.status, d.tasks()), (EXIT_WAITING, vec!["A".to_string(), "Z".to_string()]), "{}{}", r.out, r.err);
+        let line = format!("s/01-x: run {RUN}, on its Run: line, is left for the next drain to read\n");
+        assert!(r.out.ends_with(&line), "{other_status}: {}", r.out);
+        assert_eq!(d.ticket_header("s", "01-x"), (some(SPEC_READY), some(RUN), None));
+        // The next drain reads it, and stops at a run that is not finished.
+        d.pull_request(PR_A, "OPEN", &[]);
+        d.pull_request(PR_B, "OPEN", &[]);
+        let r = d.drain(vec![], &[]);
+        assert_eq!(r.status, EXIT_ERROR, "{}", r.out);
+        assert!(r.err.contains(&format!("ticket s/01-x: run {RUN}, on its Run: line")), "{}", r.err);
+    }
+    // A spec drain runs whole, too.
+    let d = Rc::new(Drain::new());
+    d.spec("a", &ready("A"));
+    d.spec("b", &spec_text("B", Some("needs-triage"), &[&run_line]));
+    let dd = Rc::clone(&d);
+    let free = move || dd.spec("b", &spec_text("B", Some(SPEC_READY), &[&format!("Run: {RUN}")]));
+    let r = d.drain(vec![after(free, approved(PR_A, &[]))], &[]);
+    assert_eq!((r.status, d.tasks()), (EXIT_WAITING, vec!["A".to_string()]), "{}{}", r.out, r.err);
+    assert_eq!(d.header("b"), (some(SPEC_READY), some(RUN), None));
+}
+
+#[test]
+fn a_ticket_with_a_known_status_that_is_not_ready_is_skipped_silently() {
+    let known = [
+        "needs-triage",
+        "needs-info",
+        "ready-for-human",
+        "wontfix",
+        "claimed",
+        "in-review",
+        "resolved (PR #7 merged)",
+        "done",
+    ];
+    for status in known {
+        let d = Drain::new();
+        d.spec("s", &ready("Spec"));
+        d.ticket("s", "01-ok", &ready_ticket("Fine"));
+        d.ticket("s", "02-other", &spec_text("Other", Some(status), &[]));
+        let r = d.drain(vec![], &["--dry-run"]);
+        assert_eq!((r.status, r.out.as_str()), (0, "would run, in order: s/01-ok\n"), "{status}: {}", r.err);
+    }
+}
+
+#[test]
 fn a_watched_runs_ticket_is_resolved_with_its_pull_request() {
     let d = Drain::new();
     d.spec("s", &ready("Spec"));

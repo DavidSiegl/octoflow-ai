@@ -491,12 +491,12 @@ directly.
 | `0` | Approved, or `FINISHED` for a workflow without a verdict step. |
 | `3` | Changes still requested after the last round, or `QUALITY_GATE_FAILED` for a workflow without a verdict step. The pull request is a draft. |
 | `4` | Approved or finished, but the pull request conflicts with its base branch, so it is a draft. |
-| `5` | `drain`: the specs and tickets left wait on blockers that are not `done` or `resolved`, or were deleted or emptied while it ran. `refresh`: a pull request still conflicts, or GitHub has not yet computed whether it does. |
+| `5` | `drain`: the specs and tickets left wait on blockers that are not `done` or `resolved`, were deleted or emptied while it ran, or became ready while it ran with an earlier run on their `Run:` line, which the next drain reads. `refresh`: a pull request still conflicts, or GitHub has not yet computed whether it does. |
 | `1` | Error. |
 | `130` | Interrupted. |
 
 `drain` exits with the status of the run that stopped it, `0` once no spec or ticket is `ready-for-agent`, `1` when a
-ticket needs you (its blockers cannot be read, or one is `wontfix`), or `5`.
+spec or ticket needs you (it or its blockers cannot be read, or a blocker is `wontfix`), or `5`.
 
 ## How a run works
 
@@ -625,8 +625,10 @@ A ticket's header works like a spec's, except:
   for only the one of that name, `<slug>/02` for one of another spec's, whatever that spec's status. An entry's first
   word counts, so `02 (same file)` works. The spec's own `Blocked by:` holds back all of its tickets.
 - A ticket needs you if a `Blocked by:` entry matches no ticket or more than one, or if its blocker is `wontfix`.
-  So does a spec with a ticket drain cannot read, whatever the spec's status, together with all its tickets. Drain
-  runs the rest, prints `<slug> needs the human: <why>` for each, and exits `1`; so does `--dry-run`.
+  So does a spec with a ticket drain cannot read, whatever the spec's status, together with all its tickets. Such a
+  ticket's file cannot be read, or its header has no `Status:` line or one that starts with no status of the tracker's
+  (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`, `claimed`, `in-review`, `resolved`
+  or `done`). Drain runs the rest, prints `<slug> needs the human: <why>` for each, and exits `1`; so does `--dry-run`.
 - Drain starts a ticket only while its spec is `ready-for-agent`, but follows every ticket's `PR:` line, so it
   still records a pull request merged or closed while the spec is held. A ticket whose run had not written its
   `PR:` line yet catches up once its spec is `ready-for-agent` again.
