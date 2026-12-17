@@ -496,8 +496,10 @@ fn a_ticket_without_a_known_status_holds_its_spec_for_the_human_and_each_is_name
     d.ticket("s", "03-none", "no heading no status\n");
     // Below the header, a Status: line is none of the ticket's.
     d.ticket("s", "04-below", "# Below\n\n## Notes\n\nStatus: resolved\n");
+    d.ticket("s", "05-empty", &spec_text("Empty", Some(""), &[]));
     let held = "s needs the human: its ticket s/02-bogus has an unknown status, `bogus`; its ticket s/03-none has no \
-                Status: line in its header; its ticket s/04-below has no Status: line in its header\n\
+                Status: line in its header; its ticket s/04-below has no Status: line in its header; \
+                its ticket s/05-empty has an empty Status: line\n\
                 s/01-ok needs the human: its spec s needs the human\n";
     let r = d.drain(vec![], &["--dry-run"]);
     assert_eq!((r.status, r.out), (EXIT_ERROR, format!("would run, in order: a\n{held}")), "{}", r.err);
@@ -506,6 +508,40 @@ fn a_ticket_without_a_known_status_holds_its_spec_for_the_human_and_each_is_name
     assert_eq!(d.tasks(), ["A"]);
     assert!(r.out.ends_with(held), "{}", r.out);
     assert_eq!(d.header("s").0, some(SPEC_READY));
+}
+
+#[test]
+fn a_tickets_status_edited_while_drain_runs_holds_or_frees_its_spec() {
+    // What the human does to 01-x while a runs, its status before that, and the tasks and exit that follow.
+    type Edit = fn(&Drain);
+    let set_ready: Edit = |d| d.ticket("s", "01-x", &ready_ticket("X"));
+    let set_bogus: Edit = |d| d.ticket("s", "01-x", &spec_text("X", Some("bogus"), &[]));
+    let delete: Edit = |d| std::fs::remove_file(d.ticket_path("s", "01-x")).unwrap();
+    let cases: [(&str, Edit, &[&str], i32); 3] = [
+        ("bogus", set_ready, &["A", "X", "Y"], 0),
+        ("bogus", delete, &["A", "Y"], 0),
+        ("needs-info", set_bogus, &["A"], EXIT_ERROR),
+    ];
+    for (n, (before, edit, tasks, exit)) in cases.into_iter().enumerate() {
+        let d = Rc::new(Drain::new());
+        d.spec("a", &ready("A"));
+        d.spec("s", &ready("Spec"));
+        d.ticket("s", "01-x", &spec_text("X", Some(before), &[]));
+        d.ticket("s", "02-y", &ready_ticket("Y"));
+        let dd = Rc::clone(&d);
+        let mut outcomes = vec![after(move || edit(&dd), approved(PR_A, &[]))];
+        outcomes.extend([PR_B, PR_C].into_iter().take(tasks.len() - 1).map(|pr| approved(pr, &[])));
+        let r = d.drain(outcomes, &[]);
+        assert_eq!(
+            (r.status, d.tasks()),
+            (exit, tasks.iter().map(|t| t.to_string()).collect()),
+            "{n}: {}{}",
+            r.out,
+            r.err
+        );
+        let held = "s needs the human: its ticket s/01-x has an unknown status, `bogus`\n";
+        assert_eq!(r.out.contains(held), exit == EXIT_ERROR, "{n}: {}", r.out);
+    }
 }
 
 #[test]

@@ -766,11 +766,12 @@ spec whose blockers are all `done`, and each ticket whose blockers are all `reso
 
 **Specs edited while drain runs.** Drain reads each spec again before choosing the next and before each header
 edit, so your edits are kept, except the `Status:`, `Run:` and `PR:` lines of the spec it is running, which are
-drain's. A spec you set to another status meanwhile is not started. `Blocked by:` is read once, at the start. A
-spec you delete or empty meanwhile is *gone*: drain neither runs it nor counts it `done`, logs each header line it
-can no longer record, such as the running spec's `Status:` and `PR:`, and goes on; one you restore before drain
-next chooses is run as before. A run another orchestrator takes over with `resume --force` leaves its spec
-`ready-for-agent` for the next drain to pick up.
+drain's. A spec you set to another status meanwhile is not started, and a ticket's status that becomes readable, or
+stops being so, frees or holds its spec. `Blocked by:` is read once, at the start. A spec
+you delete or empty meanwhile is *gone*: drain neither runs it nor counts it `done`, logs each header line it can no
+longer record, such as the running spec's `Status:` and `PR:`, and goes on; one you restore before drain next chooses
+is run as before. A run another orchestrator takes over with `resume --force` leaves its spec `ready-for-agent` for
+the next drain to pick up.
 
 **Where it stops.** Once nothing more can start, drain prints the specs left with their blockers and pull
 requests, and each `ready-for-agent` spec that is gone, and each ready ticket of one, as `<slug>: gone (<why>)`, and

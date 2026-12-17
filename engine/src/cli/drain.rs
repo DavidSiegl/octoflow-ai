@@ -45,7 +45,7 @@ pub const TICKET_RESOLVED: &str = "resolved";
 pub const TICKET_WONTFIX: &str = "wontfix";
 /// Every status a ticket can have: those drain writes, to specs or tickets, and the tracker's others. Drain leaves a
 /// ticket alone whose status is one it does not act on, but cannot read one whose status is not among these
-/// (Queued::unread).
+/// (Queued::unread_status).
 const TICKET_STATUSES: [&str; 9] = [
     SPEC_READY,
     SPEC_IN_REVIEW,
@@ -324,12 +324,25 @@ fn waits_for<'q>(item: &'q Queued, queue: &'q [Queued], by_slug: &HashMap<String
     item.blockers.iter().chain(of_spec).map(String::as_str).collect()
 }
 
-/// Why a spec or ticket can never start until the human acts, which holds it out of the drain: all that drain could not
-/// read for it (Queued::unread), a blocker that is TICKET_WONTFIX, which never finishes, or, for a ticket, that its
+/// Each thing drain cannot read for item, worded for the human: what it could not at the start (Queued::unread), and
+/// for a Ticketed spec, the status of each of its tickets among queue, as drain last read it (Queued::unread_status),
+/// so that an edit made while drain runs counts. Empty when it can read all.
+fn unread(item: &Queued, queue: &[Queued]) -> Vec<String> {
+    let mut unread = item.unread.clone();
+    if item.kind == Kind::Ticketed {
+        let ticket = Kind::Ticket(item.slug.clone());
+        unread.extend(queue.iter().filter(|q| q.kind == ticket).filter_map(Queued::unread_status));
+    }
+    unread
+}
+
+/// Why a spec or ticket can never start until the human acts, which holds it out of the drain: all that drain cannot
+/// read for it (unread), a blocker that is TICKET_WONTFIX, which never finishes, or, for a ticket, that its
 /// spec is held; None for one that can. queue and by_slug are as waits_for's.
 fn held(item: &Queued, queue: &[Queued], by_slug: &HashMap<String, usize>) -> Option<String> {
-    if !item.unread.is_empty() {
-        return Some(item.unread.join("; "));
+    let unread = unread(item, queue);
+    if !unread.is_empty() {
+        return Some(unread.join("; "));
     }
     let wontfix = waits_for(item, queue, by_slug)
         .into_iter()
@@ -579,11 +592,11 @@ fn print_changes(queue: &[Queued], world: &Connected) {
 
 /// Those of queue, by by_slug, that a drain which can start nothing more leaves to report: each it drains that was
 /// SPEC_READY as drain last read it, each Ticketed spec so that is held for the human (held), which may have no ticket
-/// to report it, and each Ticketed spec with a ticket drain cannot read (Queued::unread), whatever its status.
+/// to report it, and each Ticketed spec with a ticket drain cannot read (unread), whatever its status.
 fn left<'q>(queue: &'q [Queued], by_slug: &HashMap<String, usize>) -> Vec<&'q Queued> {
     let ready = |s: &Queued| s.status_as_read().as_deref() == Some(SPEC_READY);
     let held_ticketed = |s: &Queued| s.kind == Kind::Ticketed && held(s, queue, by_slug).is_some();
-    let unread_ticket = |s: &Queued| s.kind == Kind::Ticketed && !s.unread.is_empty();
+    let unread_ticket = |s: &Queued| s.kind == Kind::Ticketed && !unread(s, queue).is_empty();
     queue.iter().filter(|s| (ready(s) && (drains(s, queue, by_slug) || held_ticketed(s))) || unread_ticket(s)).collect()
 }
 
