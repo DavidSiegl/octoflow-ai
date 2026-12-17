@@ -385,20 +385,19 @@ fn gh_argv(bin: &str) -> Vec<String> {
     read(&format!("{bin}/gh-argv")).split_terminator('\0').map(String::from).collect()
 }
 
+/// gh as it resolves a remote: it names the ones it sees, and answers only for one on github.com.
+const GH_RESOLVING_REMOTES: &str = "#!/bin/sh\nd=$(dirname \"$0\")\npwd > \"$d/gh-cwd\"\n\
+     git remote -v > \"$d/remotes\" || exit\necho \"$*\" > \"$d/gh-args\"\n\
+     grep -q github.com \"$d/remotes\" && echo '{\"url\": \"https://github.com/o/r\"}' && exit\n\
+     echo 'none of the git remotes configured for this repository point to a known GitHub host.' >&2; exit 1\n";
+
 #[test]
 fn github_repository_shows_gh_the_remote_alone() {
     let ssh = FakeSsh::new(&[]);
     let bin = ssh.dir.join("bin");
-    // gh as it resolves a remote: it names the ones it sees, and answers only for one on github.com.
-    tool(
-        &bin,
-        "gh",
-        "#!/bin/sh\nd=$(dirname \"$0\")\npwd > \"$d/gh-cwd\"\ngit remote -v > \"$d/remotes\"\necho \"$*\" > \"$d/gh-args\"\n\
-         grep -q github.com \"$d/remotes\" && echo '{\"url\": \"https://github.com/o/r\"}' && exit\n\
-         echo 'no known GitHub host' >&2; exit 1\n",
-    );
+    tool(&bin, "gh", GH_RESOLVING_REMOTES);
     let url = "git@github.com:o/r it's.git";
-    assert_eq!(ssh.host.github_repository(url).unwrap(), "https://github.com/o/r");
+    assert_eq!(ssh.host.github_repository(url).unwrap().as_deref(), Some("https://github.com/o/r"));
     assert_eq!(read(&format!("{bin}/gh-args")).trim(), "repo view --json url");
     assert_eq!(
         read(&format!("{bin}/remotes")).lines().collect::<Vec<_>>(),
@@ -406,16 +405,78 @@ fn github_repository_shows_gh_the_remote_alone() {
     );
     // The repository it was asked in is gone.
     assert!(!std::path::Path::new(read(&format!("{bin}/gh-cwd")).trim()).exists());
-    let e = ssh.host.github_repository("/srv/origin.git").unwrap_err();
-    let GhError::Failed(e) = e else { panic!("{e:?}") };
-    assert!(e.0.starts_with("gh repo view --json url failed"), "{e}");
-    assert!(e.0.ends_with(": no known GitHub host"), "{e}");
+    assert_eq!(ssh.host.github_repository("/srv/origin.git").unwrap(), None);
+    tool(
+        &bin,
+        "gh",
+        "#!/bin/sh\necho \"GraphQL: Could not resolve to a Repository with the name 'o/r'.\" >&2; exit 1\n",
+    );
+    assert_eq!(ssh.host.github_repository(url).unwrap(), None);
+}
+
+#[test]
+fn github_repository_works_under_the_users_git_configuration() {
+    let dir = TempDir::new();
+    let config = dir.join("gitconfig");
+    std::fs::write(&config, "[safe]\n\tbareRepository = explicit\n").unwrap();
+    // A configuration already in the environment stays, as a safe.directory given so must.
+    let ssh = FakeSsh::new(&[
+        ("GIT_CONFIG_GLOBAL", &config),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "remote.other.url"),
+        ("GIT_CONFIG_VALUE_0", "/srv/other.git"),
+    ]);
+    let bin = ssh.dir.join("bin");
+    tool(&bin, "gh", GH_RESOLVING_REMOTES);
+    assert!(ssh.host.github_repository("https://github.com/o/r.git").unwrap().is_some());
+    let remotes = read(&format!("{bin}/remotes"));
+    assert!(remotes.contains("other\t/srv/other.git (fetch)"), "{remotes}");
+}
+
+#[test]
+fn github_repository_passes_no_credential_in_a_commands_arguments() {
+    let ssh = FakeSsh::new(&[]);
+    tool(&ssh.dir.join("bin"), "gh", GH_RESOLVING_REMOTES);
+    ssh.host.github_repository("https://x-access-token:hunter2@github.com/o/r.git").unwrap();
+    assert!(!ssh.calls().concat().concat().contains("hunter2"));
+}
+
+#[test]
+fn github_repository_tells_a_lookup_without_an_answer_from_a_gh_that_cannot_give_one() {
+    let ssh = FakeSsh::new(&[]);
+    let bin = ssh.dir.join("bin");
+    let lookup = || ssh.host.github_repository("git@github.com:o/r.git").unwrap_err();
+    for (gh, why) in [
+        ("#!/bin/sh\necho 'error connecting to api.github.com' >&2; exit 1\n", "error connecting to api.github.com"),
+        ("#!/bin/sh\necho '{}'\n", "gh repo view printed \"{}\""),
+    ] {
+        tool(&bin, "gh", gh);
+        let e = lookup();
+        assert!(
+            matches!(&e, GhError::Failed(e) if e.0.starts_with(ORIGIN_LOOKUP_FAILED) && e.0.contains(why)),
+            "{e:?}"
+        );
+    }
     tool(&bin, "gh", "#!/bin/sh\necho 'run gh auth login' >&2; exit 4\n");
-    let e = ssh.host.github_repository(url).unwrap_err();
-    assert!(matches!(&e, GhError::Unusable(e) if e.0.ends_with("run gh auth login")), "{e:?}");
-    tool(&bin, "gh", "#!/bin/sh\necho '{}'\n");
-    let e = ssh.host.github_repository(url).unwrap_err();
-    assert!(matches!(&e, GhError::Failed(e) if e.0.starts_with("gh repo view printed \"{}\"")), "{e:?}");
+    let e = lookup();
+    assert!(
+        matches!(&e, GhError::Unusable(e) if e.0.ends_with("run gh auth login") && !e.0.contains(ORIGIN_LOOKUP_FAILED)),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn without_credentials_leaves_out_what_stands_before_the_host() {
+    for (url, shown) in [
+        ("https://x-access-token:t0k@github.com/o/r.git", "https://github.com/o/r.git"),
+        ("https://u:p@ss@github.com/o/r.git", "https://github.com/o/r.git"),
+        ("https://t0k@github.com", "https://github.com"),
+        ("https://github.com/o/r@v1.git", "https://github.com/o/r@v1.git"),
+        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+        ("/srv/origin.git", "/srv/origin.git"),
+    ] {
+        assert_eq!(without_credentials(url), shown);
+    }
 }
 
 #[test]

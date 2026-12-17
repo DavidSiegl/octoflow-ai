@@ -45,13 +45,14 @@ pub enum PushOnly {
 /// What a run has done so far, saved as state.json in its run directory.
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
-/// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
-/// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, merged_base, push_only, issue
-/// and watch, saved only when set, and review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when
-/// not at their defaults; a missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner,
-/// QualityRound, Blocked, Restored, ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later release wrote is
-/// written back as it was read, and one that does not read as its type makes the whole state unreadable (from_saved).
-/// ci, a dropped Jenkins build, and workflow_definition, which crate::workflow_file reads, stay JSON.
+/// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier release
+/// lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, merged_base, push_only, issue and
+/// watch, saved only when set, and review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at
+/// their defaults; a missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner,
+/// QualityRound, Blocked, Restored, ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later
+/// release wrote is written back as it was read, and one that does not read as its type makes the whole state
+/// unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which crate::workflow_file reads,
+/// stay JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     pub run_id: String,

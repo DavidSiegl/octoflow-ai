@@ -8,7 +8,7 @@ use crate::error::OrchestratorError;
 use crate::harness::Adapter;
 use crate::harness::{AcpProgram, Harness, HARNESSES};
 use crate::herdr::ProcessHerdr;
-use crate::host::{checked, decoded, Completed, ExecError, Host, ProcessHost, DEFAULT_TIMEOUT};
+use crate::host::{checked, decoded, without_credentials, Completed, ExecError, Host, ProcessHost, DEFAULT_TIMEOUT};
 use crate::local_gate::{self, ProjectRelease};
 use std::cmp::Ordering;
 use std::ffi::OsString;
@@ -315,18 +315,22 @@ fn check_tools(checks: &mut Vec<Check>, agents: &ProcessHost, on_machine: Option
         let checkout =
             check(checks, "git checkout", Level::NeededForPr, fix, Some(&git), "", &mut || top_level(agents, cwd));
         let fix = format!("git remote add {REMOTE} <url>");
+        // Origin's URL with any credential in it, which no check shows; empty until its check reads it.
+        let mut url = String::new();
         let origin = check(checks, "origin", Level::NeededForPr, &fix, Some(&checkout), "", &mut || {
-            Ok(agents.git(&checkout.detail, &["remote", "get-url", REMOTE])?.trim().to_string())
+            url = agents.git(&checkout.detail, &["remote", "get-url", REMOTE])?.trim().to_string();
+            Ok(without_credentials(&url))
         });
         // What a run that opens a pull request checks before its first turn (Workflow::check_origin_on_github).
         let fix = format!("point {REMOTE} at a GitHub repository, or run with --no-pr");
         let needs = if gh.ok { &origin } else { &gh };
         let note = "a run without --no-pr refuses to start";
         check(checks, "origin on GitHub", Level::Optional, &fix, Some(needs), note, &mut || {
-            agents.github_repository(&origin.detail).map_err(|e| {
-                let e = OrchestratorError::from(e);
-                Unmet::new(format!("gh finds no GitHub repository at {}: {e}", origin.detail))
-            })
+            let page = agents.github_repository(&url).map_err(|e| {
+                let fix = "see what gh says and run doctor again, or run with --no-pr";
+                Unmet::with_fix(OrchestratorError::from(e).0, fix)
+            })?;
+            page.ok_or_else(|| Unmet::new(format!("gh finds no GitHub repository at {}", origin.detail)))
         });
         top = Some(checkout);
     }

@@ -94,8 +94,8 @@ later runs.
   session ([Running the agents on another machine](docs/design.md#running-the-agents-on-another-machine)).
 - Unless you use `--no-pr`: a git checkout with an `origin` you can push to that is a GitHub repository, and
   [`gh`](https://cli.github.com) logged in. A run checks before its first turn that `gh` finds the repository at
-  `origin`, and refuses to start otherwise; `doctor` warns of it. `--worktree` needs a branch checked out and an `origin` even with `--no-pr`. `--issue` needs `gh`
-  logged in even with `--no-pr`.
+  `origin`, and refuses to start otherwise; `doctor` warns of it. `--worktree` needs a branch checked out and an
+  `origin` even with `--no-pr`. `--issue` needs `gh` logged in even with `--no-pr`.
 - For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.19+ and git 2.36+. Every
   push, and every reply `--answer-reviews` posts, is first scanned for secrets with the base's `.gitleaks.toml` and
   `.gitleaksignore`, and refused on a finding. A reply's finding has the fingerprint `:<rule>:<line>`, which names no
@@ -448,10 +448,10 @@ only when given `--cwd`.
 | `--json`, `--pr-state` | `list` only: print the runs as one JSON document, and with `--pr-state` ask `gh` for each pull request's state. |
 | `--setup-gate`, `--pin-gate VERSION` | `doctor` only: write the local gate's starter files into the project, and with `--pin-gate` a `ci/gate.pin`; see [Requirements](#requirements). |
 
-A run saves its settings. `resume` takes the same flags as `run` except `--worktree`, `--workflow`,
-`--workflow-file` and `--spec`, and a flag given to `resume` overrides the saved value; its `--no-pr` pushes the
-branch, unlike `run`'s. Turning the quality gate on
-or off on `resume` has [its own rules](docs/quality-gate.md#turning-the-gate-on-or-off-on-resume).
+A run saves its settings. `resume` takes the same flags as `run` except `--worktree`, `--workflow`, `--workflow-file`
+and `--spec`, and a flag given to `resume` overrides the saved value; its `--no-pr` pushes the branch, unlike `run`'s.
+Turning the quality gate on or off on `resume` has
+[its own rules](docs/quality-gate.md#turning-the-gate-on-or-off-on-resume).
 
 ### Harnesses
 
@@ -565,10 +565,10 @@ untracked and ignored files, such as a `.venv`, are not in it, though Claude Cod
 get access to it through a flag, opencode through a `permission.external_directory` rule in its
 `OPENCODE_CONFIG_CONTENT`; pi never asks before a write, so it needs nothing.
 
-The worktree is removed once the pull request is open, or the branch pushed by `resume --no-pr`. A failed or `--no-pr` run keeps its worktree, whose path
-`show` prints. `close` removes a failed run's worktree, discarding its changes, but keeps a finished `--no-pr`
-run's, which holds the change. A `--worktree` run whose worktree is gone can be resumed only if its pull request
-is already open or its branch was pushed by `resume --no-pr`.
+The worktree is removed once the pull request is open, or the branch pushed by `resume --no-pr`. A failed or `--no-pr`
+run keeps its worktree, whose path `show` prints. `close` removes a failed run's worktree, discarding its changes, but
+keeps a finished `--no-pr` run's, which holds the change. A `--worktree` run whose worktree is gone can be resumed only
+if its pull request is already open or its branch was pushed by `resume --no-pr`.
 
 If the worktree could not be removed because it had changes, it stays, with the run's branch checked out. Once the pull
 request is merged, or has been closed for 14 days, `prune` removes it, if it is under `.octoflow-ai/worktrees/` and it

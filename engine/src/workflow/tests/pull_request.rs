@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use super::*;
 use crate::error::OrchestratorError;
-use crate::host::GhError;
+use crate::host::{GhError, ORIGIN_LOOKUP_FAILED};
 
 /// The default run with one review round per verdict, each Builder turn changing /proj/limiter.py.
 pub(super) fn rounds(verdicts: &[&str]) -> Script {
@@ -118,20 +118,55 @@ fn an_origin_gh_finds_no_repository_at_is_refused_before_the_interview_in_place_
         let mut state = new_state();
         state.worktree = worktree;
         let f = Fixture::on(Rc::new(FakeHost::default()), state, vec![("spec", vec![])]);
-        let said = "gh repo view --json url failed: none of the git remotes point to a known GitHub host";
-        f.host.state().github_repository = Err(GhError::Failed(OrchestratorError::new(said)));
+        f.host.state().origin_url = "https://x-access-token:hunter2@git.example/o/r.git".into();
+        f.host.state().github_repository = Ok(None);
         let message = failure(f.workflow(RunSettings::default()).run());
         assert_eq!(
             message,
-            format!(
-                "gh finds no GitHub repository at origin, git@github.com:o/r.git, to open the run's pull request in: \
-                 {said}; pass --no-pr, or point origin at a GitHub repository"
-            )
+            "gh finds no GitHub repository at origin, https://git.example/o/r.git, to open the run's pull request in; \
+             pass --no-pr, or point origin at a GitHub repository that gh is logged in to see"
         );
+        // Nor is the credential in what the run saved of itself.
+        for (path, text) in &f.host.state().files {
+            assert!(!text.contains("hunter2"), "{path}: {text}");
+        }
+        assert_eq!(f.clock.now(), 0.0);
         assert!(f.herdr.state().calls.is_empty());
         let host = f.host.state();
-        assert_eq!(host.repositories_asked, ["git@github.com:o/r.git"]);
+        assert_eq!(host.repositories_asked, ["https://x-access-token:hunter2@git.example/o/r.git"]);
         assert!(host.worktrees.is_empty() && host.git_calls.iter().all(|c| c[0] != "fetch"), "{:?}", host.git_calls);
+    }
+}
+
+/// gh's failure to look origin up while GitHub cannot be reached, as Host::github_repository words it.
+fn no_answer() -> GhError {
+    GhError::Failed(OrchestratorError(format!("{ORIGIN_LOOKUP_FAILED}: error connecting to api.github.com")))
+}
+
+#[test]
+fn a_short_outage_of_github_is_waited_out_before_the_interview() {
+    let f = Fixture::new(rounds(&[APPROVE]));
+    f.host.state().github_repository = Err(no_answer());
+    let host = Rc::clone(&f.host);
+    f.clock.hook(move |_| host.state().github_repository = Ok(Some("https://github.com/o/r".into())));
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    assert_eq!(f.host.state().repositories_asked.len(), 2);
+}
+
+#[test]
+fn an_origin_gh_cannot_look_up_is_refused_without_saying_it_is_not_on_github() {
+    let logged_out = GhError::Unusable(OrchestratorError::new("gh repo view failed with status 4: run gh auth login"));
+    for (error, tries, said) in
+        [(no_answer(), 4, "error connecting to api.github.com"), (logged_out, 1, "run gh auth login")]
+    {
+        let f = Fixture::new(vec![("spec", vec![])]);
+        f.host.state().github_repository = Err(error);
+        let message = failure(f.workflow(RunSettings::default()).run());
+        assert!(message.starts_with("could not check that origin is on GitHub"), "{message}");
+        assert!(message.contains("--no-pr") && message.contains(said), "{message}");
+        assert!(!message.contains("finds no GitHub repository"), "{message}");
+        assert_eq!(f.host.state().repositories_asked.len(), tries);
+        assert!(f.herdr.state().calls.is_empty());
     }
 }
 
@@ -141,7 +176,7 @@ fn a_run_without_a_pull_request_does_not_ask_gh_about_origin() {
         let mut state = new_state();
         state.worktree = worktree;
         let f = Fixture::on(Rc::new(FakeHost::default()), state, rounds(&[APPROVE]));
-        f.host.state().github_repository = Err(GhError::Failed(OrchestratorError::new("no GitHub host")));
+        f.host.state().github_repository = Ok(None);
         let settings = RunSettings { pull_request: false, ..RunSettings::default() };
         assert_eq!(f.workflow(settings).run(), verdict(APPROVE));
         assert!(f.host.state().repositories_asked.is_empty());

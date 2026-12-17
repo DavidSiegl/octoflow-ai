@@ -161,7 +161,8 @@ export interface RunRecord {
   task: string;
   workflow: string;
   steps: Step[] | null;
-  /** Whether the run opens a pull request. */
+  /** Whether the run ends by publishing its branch: in a pull request, or after `resume --no-pr` in the pushed branch
+   * alone. False for a run started with `--no-pr`. */
   pull_request: boolean;
   phase: string;
   round: number;

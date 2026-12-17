@@ -20,7 +20,7 @@ use crate::constants::{
 use crate::error::OrchestratorError;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
-use crate::host::{git_status, holds_nothing, Host, PushError, Scanned};
+use crate::host::{git_status, holds_nothing, without_credentials, Host, PushError, Scanned};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
 use crate::json::ValueExt;
@@ -854,20 +854,29 @@ impl<'a> Workflow<'a> {
 
     /// Fail before the interview if gh finds no GitHub repository at origin, as it is to open the run's pull request
     /// there (Host::github_repository); a run that opens none is not checked. Errors also when the project has no
-    /// origin.
+    /// origin, and when gh cannot tell, which a short outage of GitHub is waited out for first. No error shows a
+    /// credential in origin's URL, since the run saves its error.
     fn check_origin_on_github(&self) -> Result<(), OrchestratorError> {
         if !self.state.opens_pull_request() {
             return Ok(());
         }
         let url = self.host.git(&self.state.cwd, &["remote", "get-url", REMOTE])?;
         let url = url.trim();
-        self.host.github_repository(url).map(drop).map_err(|e| {
-            OrchestratorError(format!(
-                "gh finds no GitHub repository at {REMOTE}, {url}, to open the run's pull request in: {}; pass --no-pr, \
-                 or point {REMOTE} at a GitHub repository",
-                OrchestratorError::from(e)
-            ))
-        })
+        let repository =
+            self.reaching_origin(|| self.host.github_repository(url).map_err(Into::into)).map_err(|e| {
+                OrchestratorError(format!(
+                    "could not check that {REMOTE} is on GitHub, where the run is to open its pull request (--no-pr \
+                     opens none): {e}"
+                ))
+            })?;
+        match repository {
+            Some(_) => Ok(()),
+            None => Err(OrchestratorError(format!(
+                "gh finds no GitHub repository at {REMOTE}, {}, to open the run's pull request in; pass --no-pr, or \
+                 point {REMOTE} at a GitHub repository that gh is logged in to see",
+                without_credentials(url)
+            ))),
+        }
     }
 
     /// Check base out in the project's checkout in place of gone, the branch checked out, which origin deleted: the

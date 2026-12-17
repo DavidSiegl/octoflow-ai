@@ -288,8 +288,10 @@ pub(crate) struct FakeState {
     pub remove_unrun: Option<String>,
     /// The arguments of each gh command, in order.
     pub gh_calls: Vec<Vec<String>>,
+    /// origin's URL, while has_origin.
+    pub origin_url: String,
     /// What github_repository answers, whatever the URL.
-    pub github_repository: Result<String, GhError>,
+    pub github_repository: Result<Option<String>, GhError>,
     /// The URL of each github_repository call, in order.
     pub repositories_asked: Vec<String>,
     /// Every path written with keep_mtime.
@@ -443,7 +445,8 @@ impl FakeHost {
                 remove_error: None,
                 remove_unrun: None,
                 gh_calls: vec![],
-                github_repository: Ok("https://github.com/o/r".to_string()),
+                origin_url: "git@github.com:o/r.git".to_string(),
+                github_repository: Ok(Some("https://github.com/o/r".to_string())),
                 repositories_asked: vec![],
                 mtime_kept: vec![],
                 clock: None,
@@ -657,7 +660,7 @@ impl FakeState {
                 if !self.has_origin {
                     return Completed::new(2, "", "error: No such remote 'origin'");
                 }
-                return ok("git@github.com:o/r.git\n");
+                return ok(&format!("{}\n", self.origin_url));
             }
             ["update-ref", "-d", git_ref] => {
                 let b = git_ref.strip_prefix("refs/remotes/origin/").unwrap_or(git_ref);
@@ -1303,9 +1306,9 @@ impl Host for FakeHost {
         }
     }
 
-    fn github_repository(&self, remote_url: &str) -> Result<String, GhError> {
+    fn github_repository(&self, origin_url: &str) -> Result<Option<String>, GhError> {
         let mut s = self.state();
-        s.repositories_asked.push(remote_url.to_string());
+        s.repositories_asked.push(origin_url.to_string());
         s.github_repository.clone()
     }
 

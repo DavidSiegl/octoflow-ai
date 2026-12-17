@@ -1168,7 +1168,7 @@ fn no_origin() {
 fn an_origin_gh_finds_no_repository_at_is_a_warning() {
     let tools = FakeTools::new();
     tools.answer("git -C /proj remote get-url origin", completed("/srv/origin.git\n"));
-    tools.answer("gh repo view", failing("none of the git remotes point to a known GitHub host", 1));
+    tools.answer("gh repo view", failing("none of the git remotes configured for this repository point to", 1));
     let order = names(&tools, Some("/proj"));
     let checks = setup(&tools, None, Some("/proj"));
     assert!(checks["origin"].ok);
@@ -1176,8 +1176,7 @@ fn an_origin_gh_finds_no_repository_at_is_a_warning() {
         "origin on GitHub",
         Level::Optional,
         false,
-        "gh finds no GitHub repository at /srv/origin.git: gh repo view --json url failed: none of the git remotes \
-         point to a known GitHub host; a run without --no-pr refuses to start",
+        "gh finds no GitHub repository at /srv/origin.git; a run without --no-pr refuses to start",
         "point origin at a GitHub repository, or run with --no-pr",
     );
     assert_eq!(checks["origin on GitHub"], want);
@@ -1185,11 +1184,25 @@ fn an_origin_gh_finds_no_repository_at_is_a_warning() {
     assert_eq!(status, 0, "{out}");
     assert!(out.contains("warn    origin on GitHub: "), "{out}");
     tools.answer("gh repo view", Answer::TimesOut);
-    let detail = setup(&tools, None, Some("/proj"))["origin on GitHub"].detail.clone();
-    assert!(detail.contains("/srv/origin.git: gh repo view --json url did not answer within"), "{detail}");
+    let unanswered = setup(&tools, None, Some("/proj"))["origin on GitHub"].clone();
+    assert!(
+        unanswered.detail.starts_with("gh could not look up origin: gh repo view --json url did not answer within"),
+        "{unanswered:?}"
+    );
+    assert_eq!(unanswered.fix, "see what gh says and run doctor again, or run with --no-pr");
     // gh is not asked while it cannot answer.
     tools.answer("gh auth status", failing("logged out", 1));
     assert!(setup(&tools, None, Some("/proj"))["origin on GitHub"].detail.starts_with("skipped: needs gh"));
+}
+
+#[test]
+fn a_credential_in_origins_url_is_not_shown() {
+    let tools = FakeTools::new();
+    tools.answer("git -C /proj remote get-url origin", completed("https://u:hunter2@git.example/o/r.git\n"));
+    tools.answer("gh repo view", failing("none of the git remotes configured for this repository point to", 1));
+    let checks = setup(&tools, None, Some("/proj"));
+    assert_eq!(checks["origin"].detail, "https://git.example/o/r.git");
+    assert!(checks["origin on GitHub"].detail.starts_with("gh finds no GitHub repository at https://git.example/o/r"));
 }
 
 #[test]
