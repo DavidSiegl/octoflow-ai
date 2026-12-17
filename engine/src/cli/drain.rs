@@ -22,7 +22,7 @@ use crate::state::{Backend, RunState, SavedRun};
 mod issues;
 pub mod queue;
 
-use queue::{entry, merge, read_queue, status_word, Entries, Kind, Queued, PR_KEY, RUN_KEY, STATUS_KEY};
+use queue::{cycle_through, entry, merge, read_queue, status_word, Entries, Kind, Queued, PR_KEY, RUN_KEY, STATUS_KEY};
 
 /// Where drain looks for specs when given no DIR, relative to the current directory.
 pub const DRAIN_DIR: &str = ".scratch";
@@ -347,8 +347,9 @@ fn unread(item: &Queued, queue: &[Queued]) -> Vec<String> {
 }
 
 /// Why a spec or ticket can never start until the human acts, which holds it out of the drain: all that drain cannot
-/// read for it (unread), a blocker that is TICKET_WONTFIX, which never finishes, or, for a ticket, that its
-/// spec is held; None for one that can. queue and by_slug are as waits_for's.
+/// read for it (unread), a blocker that is TICKET_WONTFIX, which never finishes, or, for a ticket, a cycle of
+/// tickets that wait on each other, or that its spec is held; None for one that can. queue and by_slug are as
+/// waits_for's.
 fn held(item: &Queued, queue: &[Queued], by_slug: &HashMap<String, usize>) -> Option<String> {
     let unread = unread(item, queue);
     if !unread.is_empty() {
@@ -359,6 +360,15 @@ fn held(item: &Queued, queue: &[Queued], by_slug: &HashMap<String, usize>) -> Op
         .find(|b| queue[by_slug[*b]].status().as_deref() == Some(TICKET_WONTFIX));
     if let Some(wontfix) = wontfix {
         return Some(format!("it is blocked by {wontfix}, which is {TICKET_WONTFIX}"));
+    }
+    // A finished ticket ends its cycle, as nothing waits on it. No spec is in one (queue::read_queue).
+    let unfinished = |slug| {
+        let mut blockers = waits_for(&queue[by_slug[slug]], queue, by_slug);
+        blockers.retain(|b| !queue[by_slug[*b]].finished());
+        blockers
+    };
+    if let Some(cycle) = cycle_through(&item.slug, unfinished) {
+        return Some(format!("its blockers form a cycle: {}", cycle.join(" -> ")));
     }
     let spec = spec_of(item, queue, by_slug)?;
     held(spec, queue, by_slug).map(|_| format!("its spec {} needs the human", spec.slug))
