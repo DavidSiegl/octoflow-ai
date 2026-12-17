@@ -281,6 +281,18 @@ fn review_bots_are_saved_only_when_named_and_a_state_without_them_reads_back() {
 }
 
 #[test]
+fn the_merged_base_is_saved_only_when_set_and_a_state_without_it_reads_as_none() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    let text = state.to_text();
+    assert!(!text.contains("merged_base"), "{text}");
+    assert_eq!(RunState::from_text(&text).unwrap().merged_base, None);
+    state.merged_base = Some("a".repeat(40));
+    let text = state.to_text();
+    assert!(text.contains(&format!(r#""merged_base":"{}""#, "a".repeat(40))), "{text}");
+    assert_eq!(RunState::from_text(&text).unwrap(), state);
+}
+
+#[test]
 fn a_review_round_is_worded_by_its_threads() {
     let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
     state.watch = Some(WatchStage::Fixing);

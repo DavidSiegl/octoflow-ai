@@ -456,6 +456,38 @@ export interface StoppedRun {
  * chose not to be asked again, keep them running or stop them. Kept by the server in its configuration directory. */
 export type CloseChoice = "ask" | "keep" | "stop";
 
+/** One file a run's change touches, as GET /changes lists it: path where it is in the change (where it was, for a
+ * deleted one), old_path where a renamed one was. added and removed are its lines; absent for a binary file, whose
+ * lines git does not count. */
+export interface ChangedFile {
+  path: string;
+  old_path?: string;
+  status: "added" | "modified" | "deleted" | "renamed";
+  added?: number;
+  removed?: number;
+  binary: boolean;
+}
+
+/** Which of a run's changes GET /changes is asked for: the whole run's, or round k's own, from round k−1's snapshot
+ * (or the run's base) to round k's. */
+export type ChangeSource = "run" | `round:${number}`;
+
+/** What a run changed, as GET /changes gives it. Of the whole run: read from its work dir ("worktree"), or once that
+ * is gone from its branch since its base ("branch"); gone once neither is on this computer; "none", with no files,
+ * for a run with no base, in a project that is not a git repository. Of a round: "round". rounds, in every answer, are
+ * the numbers of the rounds whose snapshot is saved, ascending, each one a source "round:<k>" can ask for. */
+export type RunChanges = (
+  | { source: "worktree" | "branch" | "round" | "none"; files: ChangedFile[] }
+  | { gone: true }
+) & { rounds: number[] };
+
+/** One file's unified diff, as GET /changes/file gives it; cut when text is only its first lines (the engine's
+ * DIFF_MAX_BYTES). */
+export interface FileDiff {
+  text: string;
+  cut: boolean;
+}
+
 /** A run's pull request as the server's GET /pr-states looked it up with gh: its state, whether it is a draft, and when
  * gh answered, as RFC 3339 text; or, for a lookup that failed (gh missing or logged out among the causes), why. The
  * server gives an answer again for up to 5 minutes, check time and all (PR_STATE_KEPT, engine/src/serve/pr_states.rs).
@@ -526,6 +558,23 @@ export class Api {
   async fileText(project: Project, run: string, name: string, lines?: number): Promise<string> {
     const query: Record<string, string> = lines === undefined ? { run, name } : { run, name, lines: String(lines) };
     return this.text(this.url("/file", project, query));
+  }
+
+  /** What the run changed, the change source names (serve's /changes); rejects with the server's error message, with
+   * status 404 for a round with no snapshot saved. */
+  async runChanges(project: Project, run: string, source: ChangeSource): Promise<RunChanges> {
+    return (await this.json(this.url("/changes", project, { run, source }))) as RunChanges;
+  }
+
+  /** The unified diff of path, a file runChanges last listed for the run and source; rejects with the server's error
+   * message, with status 403 for a path that change does not list. */
+  async fileDiff(project: Project, run: string, path: string, source: ChangeSource): Promise<FileDiff> {
+    const url = this.url("/changes/file", project, { run, source, path });
+    const body = (await this.json(url)) as Partial<FileDiff>;
+    if (typeof body.text !== "string") {
+      throw new HttpError(200, "the answer has no text");
+    }
+    return { text: body.text, cut: body.cut === true };
   }
 
   /** The last lines of what the run's agent of role shows; rejects with the server's error message, with status 404

@@ -123,8 +123,8 @@ struct Plan<'r> {
     /// What becomes of the run's worktree.
     worktree: WorktreeFate<'r>,
     /// True when the run's local refs (crate::state::refs_prefix) are to be deleted: it locked files, so it has or had
-    /// refs, which a close that failed part way may have deleted already, or it has refs nonetheless (its first lock
-    /// failed after making one).
+    /// refs, which a close that failed part way may have deleted already, or it has refs nonetheless, as its rounds'
+    /// snapshots, which its end in done keeps, or a lock that failed after making its ref.
     refs: bool,
 }
 
@@ -183,7 +183,7 @@ pub fn close_command(
 /// (Plan::preview), and return that line.
 ///
 /// Every run loses its agents' place and its local refs (crate::state::refs_prefix), which hold the files its steps
-/// locked and which nothing else deletes once it is closed. A failed or stale --worktree run also loses its worktree,
+/// locked and its rounds' snapshots and which nothing else deletes once it is closed. A failed or stale --worktree run also loses its worktree,
 /// changes and all (listed first), and its branch if that holds no commit beyond the run's base. A finished run's
 /// worktree, where it is still there, is a --no-pr run's change, a run's ignored files or one git refused to remove
 /// (WorktreeFate::Kept), and an in-place run's checkout and branch are the human's to sort out, so both stay. Each step
@@ -495,7 +495,7 @@ fn decide<'r>(
         _ => WorktreeFate::None,
     };
     // A run that locked nothing, in a cwd that is no git repository with a commit, such as a --no-pr run's, has no
-    // refs, and no git command runs for them.
+    // refs, round snapshots included, and no git command runs for them.
     let refs = !state.locked.is_empty() || {
         let prefix = refs_prefix(&state.run_id);
         let unreadable =

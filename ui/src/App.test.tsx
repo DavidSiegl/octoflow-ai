@@ -1435,6 +1435,8 @@ describe("the runs and the chosen run side by side", () => {
     const unopened = mapRenders.count;
     fireEvent.click(runButton(RUN));
     expect(mapRenders.count).toBeGreaterThan(unopened);
+    // The detail's one read on opening (its Changes list) answers before the ticks are counted.
+    await act(async () => {});
     const age = () => within(row(RUN)).getByText(/^running, beat/).textContent;
     const before = { age: age(), renders: mapRenders.count };
     await act(async () => {

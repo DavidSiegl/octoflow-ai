@@ -1014,6 +1014,87 @@ ul.files {
   cursor: pointer;
 }
 
+/* A run's Changes tab (ChangesView): Refresh with its notes, then the changed files beside the chosen one's diff. */
+.changes-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.changes-bar .note,
+.diff-and-note .note {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.changed-files {
+  min-width: 14em;
+  max-width: 40%;
+}
+
+.changed-files button {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+}
+
+.change-path {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.change-status {
+  font-family: ui-monospace, monospace;
+  font-weight: bold;
+}
+
+.change-counts {
+  font-family: ui-monospace, monospace;
+  white-space: nowrap;
+}
+
+.diff-and-note {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* A unified diff, coloured line by line (diffLines): added and removed lines by the colours the counts use too. */
+pre.diff {
+  font-family: ui-monospace, monospace;
+}
+
+.change-status.added,
+.diff-added {
+  color: var(--accent);
+}
+
+.change-status.deleted,
+.diff-removed {
+  color: var(--error);
+}
+
+.change-status.renamed,
+.diff-hunk {
+  color: var(--warn);
+}
+
+.diff-meta {
+  color: var(--text-muted);
+}
+
+pre.diff .diff-added {
+  background: light-dark(rgb(42 157 143 / 12%), rgb(127 224 210 / 10%));
+}
+
+pre.diff .diff-removed {
+  background: light-dark(rgb(166 54 27 / 10%), rgb(247 160 137 / 10%));
+}
+
 /* An orchestrator's file, its last lines only, under a line saying so. */
 .run-file-tail {
   flex: 1;

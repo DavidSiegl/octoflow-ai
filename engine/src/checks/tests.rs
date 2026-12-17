@@ -57,7 +57,7 @@ pub(crate) fn new_file_diff(path: &str, lines: usize) -> String {
 }
 
 pub(crate) fn changed(base_path: &str, path: &str, added: u64, removed: u64) -> ChangedFile {
-    ChangedFile { base_path: base_path.to_string(), path: path.to_string(), added, removed }
+    ChangedFile { base_path: base_path.to_string(), path: path.to_string(), added, removed, binary: false }
 }
 
 /// The change of a quality round from base to new, as RunChange holds it: its diff, each file's text by

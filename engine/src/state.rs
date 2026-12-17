@@ -32,8 +32,8 @@ pub const NOTHING_TO_PUBLISH: &str = "none: nothing tracked changed since the ba
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
-/// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, issue and watch, saved only
-/// when set, and review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a
+/// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, merged_base, issue and watch,
+/// saved only when set, and review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a
 /// missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked,
 /// Restored, ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later release wrote is
 /// written back as it was read, and one that does not read as its type makes the whole state unreadable (from_saved).
@@ -64,6 +64,13 @@ pub struct RunState {
     /// The commit the change is judged against, fixed before the first editing step.
     pub base: Option<String>,
     pub base_branch: Option<String>,
+    /// The commit of origin's base branch that publish last merged into the run's branch, once that merge commit is
+    /// made (Workflow::publish, Host::merge_upstream); None while publish has merged nothing in, as when the base had
+    /// not moved, and for every run saved before this field. What the desktop app's Changes tab compares the run's
+    /// change with, so that the base's own changes are not taken for the run's (crate::serve::changes). Saved only
+    /// when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_base: Option<String>,
     /// The run's own branch, from round 0 on; None again once publish deleted it for a run with nothing to publish.
     pub branch: Option<String>,
     pub pr_url: Option<String>,
@@ -882,10 +889,22 @@ pub fn run_key(run_id: &str) -> &str {
     run_id.rsplit('-').next().unwrap_or(run_id)
 }
 
-/// Where the run of run_id keeps its local refs, `refs/orchestrator/<key>/`, in the project's repository. Nothing
-/// pushes them; the run's end in done (Workflow::clean_up_locks) and its close (cli::close::close_run) delete them.
+/// Where the run of run_id keeps its local refs, `refs/orchestrator/<key>/`, in the project's repository: its locks
+/// under locks_prefix and its rounds' snapshots under rounds_prefix. Nothing pushes them; the run's end in done
+/// deletes its locks (Workflow::clean_up_locks), and its close (cli::close::close_run) all of them.
 pub fn refs_prefix(run_id: &str) -> String {
     format!("{LOCAL_REFS_PREFIX}{}/", run_key(run_id))
+}
+
+/// Where the run of run_id keeps the commits of the files its steps locked, one ref per locking step
+/// (RunState::lock_ref).
+pub fn locks_prefix(run_id: &str) -> String {
+    format!("{}locked/", refs_prefix(run_id))
+}
+
+/// Where the run of run_id keeps its rounds' snapshots, `<rounds_prefix><n>` for round n (RunState::round_ref).
+pub fn rounds_prefix(run_id: &str) -> String {
+    format!("{}round/", refs_prefix(run_id))
 }
 
 impl RunState {
@@ -904,6 +923,7 @@ impl RunState {
             root_pane: String::new(),
             base: None,
             base_branch: None,
+            merged_base: None,
             branch: None,
             pr_url: None,
             nothing_to_publish: false,
@@ -1187,7 +1207,13 @@ impl RunState {
 
     /// The local ref of the commit that holds the files the step locked.
     pub fn lock_ref(&self, step_id: &str) -> String {
-        format!("{}locked/{step_id}", refs_prefix(&self.run_id))
+        format!("{}{step_id}", locks_prefix(&self.run_id))
+    }
+
+    /// The local ref of round n's snapshot: the work dir as round n's last editing turn left it, committed on top of
+    /// round n−1's snapshot, or of base for round 1 or where round n−1 has none (Workflow::save_round).
+    pub fn round_ref(&self, n: u32) -> String {
+        format!("{}{n}", rounds_prefix(&self.run_id))
     }
 
     /// The default workflow's spec; the quality files below are every workflow's.
@@ -1455,11 +1481,12 @@ fn blank_fields() -> Object {
     let Value::Object(mut fields) = RunState::new("", "", "").to_json() else {
         unreachable!("a run state is an object")
     };
-    // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, issue, watch_pr,
-    // answer_reviews, review_bots, watch, open_questions, max_watch_fixes and watch_fixes.
+    // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, merged_base, issue,
+    // watch_pr, answer_reviews, review_bots, watch, open_questions, max_watch_fixes and watch_fixes.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
     fields.insert("issue".into(), Value::Null);
+    fields.insert("merged_base".into(), Value::Null);
     fields.insert("watch_pr".into(), Value::Bool(false));
     fields.insert("answer_reviews".into(), Value::Bool(false));
     fields.insert("review_bots".into(), Value::Array(vec![]));

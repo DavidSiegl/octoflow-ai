@@ -318,10 +318,14 @@ pub(crate) struct FakeState {
     /// By snapshot: the text of each file changed then, by path, None for a deleted one; lock, locked_changes and
     /// restore play the locked files on it.
     pub trees: HashMap<String, BTreeMap<String, Option<String>>>,
-    /// The local refs lock made, with their snapshot.
+    /// The local refs lock and store_snapshot made, with their snapshot.
     pub refs: IndexMap<String, String>,
     /// The error of a failing delete_refs, which then deletes nothing; None deletes.
     pub delete_refs_error: Option<String>,
+    /// (ref, parent) of each store_snapshot that stored one, in order; its commit is stored<n> for the nth.
+    pub stored: Vec<(String, String)>,
+    /// The error every store_snapshot fails with, storing nothing; None stores.
+    pub store_snapshot_error: Option<String>,
     /// Run directories, by path, that remove_run_dir fails to delete, leaving them whole.
     pub undeletable_run_dirs: BTreeSet<String>,
     /// (ref, paths) of each restore.
@@ -450,6 +454,8 @@ impl FakeHost {
                 trees: HashMap::new(),
                 refs: IndexMap::new(),
                 delete_refs_error: None,
+                stored: vec![],
+                store_snapshot_error: None,
                 undeletable_run_dirs: BTreeSet::new(),
                 restores: vec![],
                 tree_snapshots: vec![],
@@ -703,7 +709,7 @@ impl FakeState {
 
     /// `git rev-parse` in the checkout: the branch checked out, whether a merge is in progress, a local branch's
     /// commit, quietly or failing as git does for no such branch, whether this clone has a commit, or the commit
-    /// another ref names, played as the ref's own name.
+    /// another ref names: upstream for a ref of origin's while there is one, else played as the ref's own name.
     fn git_rev_parse(&self, args: &[&str]) -> Completed {
         match args {
             ["rev-parse", "--abbrev-ref", "HEAD"] => ok(&format!("{}\n", self.branch)),
@@ -725,7 +731,9 @@ impl FakeState {
                 status(if self.missing_commits.contains(commit) { 1 } else { 0 })
             }
             ["rev-parse", "--verify", object] if object.ends_with("^{commit}") => {
-                ok(&format!("{}\n", &object[..object.len() - "^{commit}".len()]))
+                let named = &object[..object.len() - "^{commit}".len()];
+                let fetched = self.upstream.as_deref().filter(|_| named.starts_with("origin/"));
+                ok(&format!("{}\n", fetched.unwrap_or(named)))
             }
             _ => unplayed(args),
         }
@@ -1065,6 +1073,24 @@ impl Host for FakeHost {
         Ok(self.state().snapshot(cwd, parent, message))
     }
 
+    /// Recorded in stored, apart from snapshot's record, its commit stored<n> holding nothing lock's could read.
+    fn store_snapshot(
+        &self,
+        _cwd: &str,
+        parent: &str,
+        git_ref: &str,
+        _message: &str,
+    ) -> Result<String, OrchestratorError> {
+        let mut s = self.state();
+        if let Some(error) = &s.store_snapshot_error {
+            return Err(OrchestratorError(error.clone()));
+        }
+        s.stored.push((git_ref.to_string(), parent.to_string()));
+        let sha = format!("stored{}", s.stored.len());
+        s.refs.insert(git_ref.to_string(), sha.clone());
+        Ok(sha)
+    }
+
     fn lock(&self, cwd: &str, base: &str, git_ref: &str) -> Result<Vec<String>, OrchestratorError> {
         let mut s = self.state();
         let sha = s.snapshot(cwd, base, &format!("locked files, {git_ref}"));
@@ -1184,6 +1210,7 @@ impl Host for FakeHost {
                 path: path.to_string(),
                 added: lines.len() as u64,
                 removed: 0,
+                binary: false,
             })
             .collect())
     }

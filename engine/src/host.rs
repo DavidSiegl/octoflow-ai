@@ -147,6 +147,16 @@ impl Completed {
     }
 }
 
+/// What [`Host::merge_upstream`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpstreamMerge {
+    /// The files that conflict, the merge aborted; empty for a merge made or one not needed.
+    pub conflicts: Vec<String>,
+    /// The commit of origin's branch the merge commit merged in; None when nothing was merged, HEAD holding it
+    /// already, or the merge conflicted.
+    pub merged: Option<String>,
+}
+
 /// A file a change touches, as [`Host::changed_line_counts`] gives it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ChangedFile {
@@ -158,6 +168,8 @@ pub struct ChangedFile {
     pub added: u64,
     /// Lines removed; 0 for a binary file.
     pub removed: u64,
+    /// True when git counts no lines of it, as for a file it takes for binary (`-` in `--numstat`).
+    pub binary: bool,
 }
 
 /// What [`Host::restore_tree`] changed in a working tree, and the way back.
@@ -684,16 +696,23 @@ pub trait Host {
         )))
     }
 
-    /// Merge origin's latest branch into HEAD with a merge commit, and return the files that conflict. Nothing is
-    /// merged when HEAD already holds it, so a repeated call merges once. A conflicting merge is aborted, leaving HEAD
-    /// and the working tree as they were. Errors: the fetch fails, or the merge fails without a conflict.
-    fn merge_upstream(&self, cwd: &str, branch: &str) -> Result<Vec<String>, OrchestratorError> {
+    /// Merge origin's latest branch into HEAD with a merge commit, and say what conflicted or what was merged in.
+    /// Nothing is merged when HEAD already holds it, so a repeated call merges once. A conflicting merge is aborted,
+    /// leaving HEAD and the working tree as they were. Errors: the fetch fails, or the merge fails without a conflict.
+    fn merge_upstream(&self, cwd: &str, branch: &str) -> Result<UpstreamMerge, OrchestratorError> {
         let upstream = self.fetch(cwd, branch)?;
+        let held = git_test(self, cwd, &["merge-base", "--is-ancestor", &upstream, "HEAD"])?;
+        let commit = if held {
+            None
+        } else {
+            Some(self.git(cwd, &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")])?.trim().to_string())
+        };
         let conflicts = self.start_merge(cwd, &upstream)?;
         if !conflicts.is_empty() {
             self.abort_merge(cwd)?;
+            return Ok(UpstreamMerge { conflicts, merged: None });
         }
-        Ok(conflicts)
+        Ok(UpstreamMerge { conflicts, merged: commit })
     }
 
     /// Merge upstream, a commit or ref, into HEAD with a merge commit, and return the files that conflict. Nothing is
@@ -831,15 +850,29 @@ pub trait Host {
         }
     }
 
+    /// Snapshot the working tree on top of parent, as snapshot does, with message, and store the commit under ref, a
+    /// full local ref name, replacing what ref held; returns the commit. The ref keeps the commit from git gc; nothing
+    /// pushes it. No other ref moves and the index stays as it was. Errors: as snapshot's; git cannot write the ref.
+    fn store_snapshot(
+        &self,
+        cwd: &str,
+        parent: &str,
+        git_ref: &str,
+        message: &str,
+    ) -> Result<String, OrchestratorError> {
+        let sha = self.snapshot(cwd, parent, message)?;
+        self.git(cwd, &["update-ref", git_ref, &sha])?;
+        Ok(sha)
+    }
+
     // Locked files (Step.locks). Their paths are relative to the repository's top level, whatever directory of the
     // repository cwd is.
 
-    /// Snapshot the working tree on top of base, store the commit under ref, replacing what ref held, and return the
-    /// paths whose files the snapshot changes from base: added, edited or deleted, a rename as its two paths. ref is a
-    /// local ref, which keeps the commit from git gc; nothing pushes it.
+    /// Snapshot the working tree on top of base, store the commit under ref, replacing what ref held
+    /// (store_snapshot), and return the paths whose files the snapshot changes from base: added, edited or deleted, a
+    /// rename as its two paths.
     fn lock(&self, cwd: &str, base: &str, git_ref: &str) -> Result<Vec<String>, OrchestratorError> {
-        let sha = self.snapshot(cwd, base, &format!("locked files, {git_ref}"))?;
-        self.git(cwd, &["update-ref", git_ref, &sha])?;
+        let sha = self.store_snapshot(cwd, base, git_ref, &format!("locked files, {git_ref}"))?;
         utf8_paths(&names_between(self, cwd, base, &sha, &[])?)
     }
 
@@ -1973,17 +2006,15 @@ fn numstat(out: &[u8]) -> Result<Vec<ChangedFile>, OrchestratorError> {
     let fields: Vec<&[u8]> = out.split(|&b| b == 0).collect();
     let bad = || OrchestratorError(format!("git diff --numstat printed {:?}", String::from_utf8_lossy(out)));
     let count = |n: &[u8]| -> Result<u64, OrchestratorError> {
-        if n == b"-" {
-            return Ok(0);
-        }
         std::str::from_utf8(n).ok().and_then(decimal_int).and_then(|n| u64::try_from(n).ok()).ok_or_else(bad)
     };
     let mut files = vec![];
     let mut i = 0;
     while i < fields.len() && !fields[i].is_empty() {
         let mut parts = fields[i].splitn(3, |&b| b == b'\t');
-        let (added, removed, path) = match (parts.next(), parts.next(), parts.next()) {
-            (Some(a), Some(r), Some(p)) => (count(a)?, count(r)?, p),
+        let (added, removed, binary, path) = match (parts.next(), parts.next(), parts.next()) {
+            (Some(b"-"), Some(b"-"), Some(p)) => (0, 0, true, p),
+            (Some(a), Some(r), Some(p)) => (count(a)?, count(r)?, false, p),
             _ => return Err(bad()),
         };
         let (base_path, path) = if path.is_empty() {
@@ -1994,7 +2025,7 @@ fn numstat(out: &[u8]) -> Result<Vec<ChangedFile>, OrchestratorError> {
             i += 1;
             (utf8_path(path)?, utf8_path(path)?)
         };
-        files.push(ChangedFile { base_path, path, added, removed });
+        files.push(ChangedFile { base_path, path, added, removed, binary });
     }
     Ok(files)
 }
@@ -2562,7 +2593,7 @@ fn subscript<'a>(value: &'a Value, key: &str) -> Result<&'a Value, String> {
 }
 
 /// Whether text is a full commit id: 40 to 64 lowercase hex digits, as SHA-1 and SHA-256 repositories write them.
-fn is_commit_id(text: &str) -> bool {
+pub(crate) fn is_commit_id(text: &str) -> bool {
     (40..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 

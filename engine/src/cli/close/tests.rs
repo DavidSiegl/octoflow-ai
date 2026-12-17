@@ -659,6 +659,31 @@ fn refs_of_a_run_whose_first_lock_failed_are_deleted_too() {
 }
 
 #[test]
+fn a_done_run_with_only_its_rounds_snapshots_has_them_deleted_and_its_preview_says_so() {
+    // Its end in done deleted its locks' refs and kept its rounds' (Workflow::clean_up_locks); it saves no locked.
+    let c = Close::new();
+    c.add(0, false, &[("phase", Value::from("done")), ("error", Value::Null), ("verdict", Value::from(APPROVE))]);
+    {
+        let refs = &mut c.cli.f.host.state().refs;
+        for git_ref in ["refs/orchestrator/a1b2c3/round/1", "refs/orchestrator/a1b2c3/round/2", OTHER_REF] {
+            refs.insert(git_ref.to_string(), "stored1".to_string());
+        }
+    }
+
+    let (code, out) = c.close(&["a1b2c3", "--dry-run"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        format!("would close run {CLOSE_ID}: close workspace w1; delete the refs under refs/orchestrator/a1b2c3/\n")
+    );
+    assert_eq!(c.refs().len(), 3);
+
+    assert_eq!(c.close(&[]).0, 0);
+    assert_eq!(c.refs(), [OTHER_REF]);
+    c.assert_closed("workspace closed; refs deleted");
+}
+
+#[test]
 fn a_done_run_still_ending_is_refused_untouched() {
     // Its orchestrator may be deleting its refs (Workflow::clean_up_locks) as close would.
     let c = Close::new();

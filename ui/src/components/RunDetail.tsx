@@ -1,10 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { Api, PrState, Project, RunFile, RunRecord } from "../api";
+import { changesLabel, hasChangesTab, useRunChanges } from "../changes";
 import { focusOnShow, useNow } from "../hooks";
 import type { RunEntry } from "../runs";
 import { blockedLine, formatFileTime, heartbeatAge, isOrchestratorFile, outcome, roundAndRole } from "../runs";
 import { AgentPanes } from "./AgentPanes";
+import { ChangesView } from "./ChangesView";
 import { Failure } from "./Failure";
 import type { Outside } from "./OutsideLink";
 import { PullRequestLink } from "./PullRequestLink";
@@ -15,7 +17,7 @@ import { Tabs } from "./Tabs";
 /** Which of a run detail's tabs is chosen, and the role of the agent chosen in its Agents tab, null for none
  * (AgentPanes then shows the current role's). */
 export interface RunDetailView {
-  tab: "files" | "agents";
+  tab: "files" | "agents" | "changes";
   agent: string | null;
 }
 
@@ -37,11 +39,16 @@ interface Props {
   prState?: PrState;
 }
 
-/** One run: its header and map, then two tabs, Handoff files and Agents, chosen as view says. The first holds
- * the run's files for the human, with the orchestrator's own (isOrchestratorFile) folded away below them, and the
- * selected one rendered, the newest file for the human until one is chosen; the second its agents (AgentPanes). */
+/** One run: its header and map, then three tabs, Handoff files, Agents and Changes, chosen as view says. The first
+ * holds the run's files for the human, with the orchestrator's own (isOrchestratorFile) folded away below them, and the
+ * selected one rendered, the newest file for the human until one is chosen; the second its agents (AgentPanes); the
+ * third what the run changed (ChangesView), whose list is read whenever the detail is visible, for the tab's count,
+ * and which is left out, the files shown in its place, for a run with no base. */
 export function RunDetail({ api, project, entry, view, onView, visible, onClose, prState }: Props) {
   const { record, files } = entry;
+  const changes = useRunChanges(api, project, record, "run", visible);
+  const withChanges = hasChangesTab(changes);
+  const tab = view.tab === "changes" && !withChanges ? "files" : view.tab;
   // The file times' day: a time on another day shows its date too. Read as the detail renders, not ticking.
   const now = new Date();
   const [chosen, setChosen] = useState<string | null>(null);
@@ -94,24 +101,27 @@ export function RunDetail({ api, project, entry, view, onView, visible, onClose,
         )}
       </header>
       <RunMap record={record} />
-      {/* Both tabs' panels stay mounted, so going to the files and back keeps the agent chosen and a reply typed; each
-       * reads only while it is shown, its project tab with it. */}
+      {/* Every tab's panel stays mounted, so going to the files and back keeps the agent chosen and a reply typed; each
+       * reads only while it is shown, its project tab with it, but for the Changes list, read while the detail is. */}
       <Tabs
         tabs={[
           { key: "files", label: `Handoff files · ${handoffs.length}` },
           { key: "agents", label: `Agents · ${record.agents.length}` },
+          ...(withChanges ? [{ key: "changes" as const, label: changesLabel(changes) }] : []),
         ]}
-        chosen={view.tab}
+        chosen={tab}
         onChoose={(tab) => onView({ ...view, tab })}
         panel={(key) =>
-          key === "agents" ? (
+          key === "changes" ? (
+            <ChangesView api={api} project={project} record={record} read={changes} visible={visible && tab === "changes"} />
+          ) : key === "agents" ? (
             <AgentPanes
               api={api}
               project={project}
               record={record}
               chosen={view.agent}
               onChoose={(agent) => onView({ ...view, agent })}
-              visible={visible && view.tab === "agents"}
+              visible={visible && tab === "agents"}
             />
           ) : (
             <div className="files-and-file">
@@ -125,7 +135,7 @@ export function RunDetail({ api, project, entry, view, onView, visible, onClose,
                 )}
               </div>
               {file ? (
-                <RunFileView api={api} project={project} run={record.id} file={file} visible={visible && view.tab === "files"} />
+                <RunFileView api={api} project={project} run={record.id} file={file} visible={visible && tab === "files"} />
               ) : (
                 <p className="empty">{files ? "No handoff file yet." : "Loading…"}</p>
               )}

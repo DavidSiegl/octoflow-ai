@@ -1592,6 +1592,7 @@
    "refs": {
     "refs/heads/main": "<sha:2>",
     "refs/heads/orchestrator/add-a-subtract-function-<key:1>": "<sha:1>",
+    "refs/orchestrator/<key:1>/round/1": "<sha:3>",
     "refs/remotes/origin/main": "<sha:2>"
    },
    "commits": [
@@ -1620,6 +1621,24 @@
      ],
      "author": "Parity <parity@example.com>",
      "message": "Add a subtract function\n\nOrchestrator run <run:1>: APPROVE after 1 review round(s).\n\nOctoflow-Run: <run:1>\nOctoflow-Workflow: default\nOctoflow-Role: spec=claude/default\nOctoflow-Role: build=claude/default\nOctoflow-Role: review=claude/default\n\n",
+     "changes": [
+      "M\tsrc/calc.py",
+      "A\tsrc/settings.py",
+      "M\ttests/test_calc.py"
+     ],
+     "files": {
+      "src/calc.py": "def add(a, b):\n    \"\"\"The sum of a and b.\"\"\"\n    return a + b\n\n\ndef subtract(a, b):\n    \"\"\"a minus b.\"\"\"\n    return a - b\n",
+      "src/settings.py": "API_KEY = \"<api-key>\"\n",
+      "tests/test_calc.py": "from calc import add, subtract\n\n\ndef test_add():\n    assert add(1, 2) == 3\n\n\ndef test_subtract():\n    assert subtract(3, 2) == 1\n"
+     }
+    },
+    {
+     "sha": "<sha:3>",
+     "parents": [
+      "<sha:2>"
+     ],
+     "author": "Parity <parity@example.com>",
+     "message": "round 1 of run <run:1>\n\n",
      "changes": [
       "M\tsrc/calc.py",
       "A\tsrc/settings.py",

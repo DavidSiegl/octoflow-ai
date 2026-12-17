@@ -3407,6 +3407,488 @@ fn a_message_to_a_run_that_is_not_running_is_409() {
     assert!(reply.error().starts_with("the run is not running"), "{}", reply.error());
 }
 
+// /changes and /changes/file, on real repositories.
+
+const CHANGES_RUN: &str = "20261216-120000-c4a9e1";
+const CHANGES_BRANCH: &str = "orchestrator/changes-c4a9e1";
+
+/// The lines of the base's lib.py, enough for git to pair it with a copy one line longer as a rename.
+fn lib_lines() -> String {
+    (0..20).map(|i| format!("line {i}\n")).collect()
+}
+
+/// A repository whose base holds app.py, lib.py, gone.py and a .gitignore of `*.log`; a run CHANGES_RUN of it in a
+/// worktree (the second value) on CHANGES_BRANCH from the base, saved as set leaves it; and endpoints over it.
+fn changes_run(set: impl FnOnce(&mut RunState, &str)) -> (Repo, String, Answering) {
+    let repo = Repo::new(&[
+        ("app.py", "one\n"),
+        ("lib.py", &lib_lines()),
+        ("gone.py", "x\ny\n"),
+        (".gitignore", "*.log\n"),
+        (".octoflow-ai/.gitignore", "*\n"),
+    ]);
+    let wt = format!("{}/{WORKTREES_DIR}/c4a9e1", repo.path);
+    repo.host.add_worktree(&repo.path, &wt, repo.base()).unwrap();
+    repo.host.git(&wt, &["switch", "--quiet", "-c", CHANGES_BRANCH]).unwrap();
+    let mut state = RunState::new(CHANGES_RUN, "a task", &repo.path);
+    (state.phase, state.round) = ("build".into(), 1);
+    (state.worktree, state.branch, state.base) = (Some(wt.clone()), Some(CHANGES_BRANCH.into()), repo.base.clone());
+    set(&mut state, &wt);
+    repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
+    let answering = answering_in(&repo);
+    (repo, wt, answering)
+}
+
+/// The answer to /changes, or with a path to /changes/file, for CHANGES_RUN of repo, source run unless params give
+/// one.
+fn changes_reply(answering: &Answering, repo: &Repo, path: Option<&str>, params: &[(&str, &str)]) -> Reply {
+    let mut all = vec![("cwd", repo.path.as_str()), ("run", CHANGES_RUN)];
+    if !params.iter().any(|(name, _)| *name == "source") {
+        all.push(("source", "run"));
+    }
+    all.extend_from_slice(params);
+    let endpoint = match path {
+        Some(path) => {
+            all.push(("path", path));
+            "/changes/file"
+        }
+        None => "/changes",
+    };
+    answering.get(&format!("{endpoint}?{}", urlencode(&all)))
+}
+
+/// A 200 /changes answer's JSON, its files sorted by path.
+fn changes_json(reply: &Reply) -> Value {
+    assert_eq!(reply.status, Some(200), "{reply:?}");
+    let mut body = reply.json();
+    if let Some(Value::Array(files)) = body.get_mut("files") {
+        files.sort_by_key(|f| f["path"].text());
+    }
+    body
+}
+
+/// In the worktree at wt: app.py modified, gone.py deleted, lib.py renamed to `sub dir/lib.py` with a line added, an
+/// untracked new.py and an ignored debug.log.
+fn change_four_files(wt: &str) {
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    std::fs::remove_file(format!("{wt}/gone.py")).unwrap();
+    std::fs::remove_file(format!("{wt}/lib.py")).unwrap();
+    std::fs::create_dir_all(format!("{wt}/sub dir")).unwrap();
+    crate::host::tests::put(&format!("{wt}/sub dir/lib.py"), &format!("{}added\n", lib_lines()));
+    crate::host::tests::put(&format!("{wt}/new.py"), "a\nb\nc\n");
+    crate::host::tests::put(&format!("{wt}/debug.log"), "noise\n");
+}
+
+#[test]
+fn changes_list_a_worktree_run_s_modified_added_deleted_and_renamed_files_and_diff_one() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    change_four_files(&wt);
+
+    let listed = changes_json(&changes_reply(&answering, &repo, None, &[]));
+
+    let file = |path: &str, status: &str, added: u64, removed: u64| json!({"path": path, "status": status, "added": added, "removed": removed, "binary": false});
+    let mut renamed = file("sub dir/lib.py", "renamed", 1, 0);
+    renamed["old_path"] = json!("lib.py");
+    let files =
+        [file("app.py", "modified", 1, 1), file("gone.py", "deleted", 0, 2), file("new.py", "added", 3, 0), renamed];
+    assert_eq!(listed, json!({"source": "worktree", "files": files, "rounds": []}));
+    let diff = changes_reply(&answering, &repo, Some("app.py"), &[]);
+    assert_eq!(diff.status, Some(200), "{diff:?}");
+    let diff = diff.json();
+    assert_eq!(
+        (diff["run"].text(), diff["path"].text(), &diff["cut"]),
+        (CHANGES_RUN.into(), "app.py".into(), &json!(false))
+    );
+    let text = diff["text"].text();
+    assert!(text.contains("--- a/app.py\n+++ b/app.py\n") && text.ends_with("-one\n+two\n"), "{text}");
+    let renamed = changes_reply(&answering, &repo, Some("sub dir/lib.py"), &[]).json()["text"].text();
+    assert!(renamed.contains("rename from lib.py\nrename to sub dir/lib.py\n"), "{renamed}");
+}
+
+#[test]
+fn changes_leave_an_ignored_file_out() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/debug.log"), "noise\n");
+    crate::host::tests::put(&format!("{wt}/kept.py"), "kept\n");
+
+    let listed = changes_json(&changes_reply(&answering, &repo, None, &[]));
+
+    let paths: Vec<String> = listed["files"].as_array().unwrap().iter().map(|f| f["path"].text()).collect();
+    assert_eq!(paths, ["kept.py"]);
+    assert_eq!(changes_reply(&answering, &repo, Some("debug.log"), &[]).status, Some(403));
+}
+
+#[test]
+fn changes_mark_a_binary_file_binary_with_no_counts() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    std::fs::write(format!("{wt}/logo.png"), b"\x00\x01\x02\xff").unwrap();
+
+    let listed = changes_json(&changes_reply(&answering, &repo, None, &[]));
+
+    assert_eq!(listed["files"], json!([{"path": "logo.png", "status": "added", "binary": true}]));
+    let text = changes_reply(&answering, &repo, Some("logo.png"), &[]).json()["text"].text();
+    assert!(text.contains("Binary files /dev/null and b/logo.png differ"), "{text}");
+}
+
+#[test]
+fn changes_of_a_closed_run_whose_worktree_went_are_its_branch_s_since_base() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    repo.host.git(&wt, &["commit", "--quiet", "-am", "the run's"]).unwrap();
+    repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
+    // main moves on after the run's base, which base...branch leaves out.
+    repo.commit(&[("other.py", "main's\n")], "main's");
+
+    let listed = changes_json(&changes_reply(&answering, &repo, None, &[]));
+
+    assert_eq!(
+        listed,
+        json!({"source": "branch", "files": [{"path": "app.py", "status": "modified", "added": 1, "removed": 1, "binary": false}], "rounds": []})
+    );
+    let text = changes_reply(&answering, &repo, Some("app.py"), &[]).json()["text"].text();
+    assert!(text.ends_with("-one\n+two\n"), "{text}");
+}
+
+#[test]
+fn changes_of_a_run_whose_worktree_and_branch_went_are_gone() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
+    repo.git(&["branch", "--quiet", "-D", CHANGES_BRANCH]);
+
+    assert_eq!(changes_json(&changes_reply(&answering, &repo, None, &[])), json!({"gone": true, "rounds": []}));
+    assert_eq!(changes_reply(&answering, &repo, Some("app.py"), &[]).status, Some(403));
+}
+
+#[test]
+fn changes_of_a_run_with_no_base_are_none() {
+    let (repo, wt, answering) = changes_run(|state, _| state.base = None);
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+
+    assert_eq!(
+        changes_json(&changes_reply(&answering, &repo, None, &[])),
+        json!({"source": "none", "files": [], "rounds": []})
+    );
+    assert_eq!(changes_reply(&answering, &repo, Some("app.py"), &[]).status, Some(403));
+}
+
+#[test]
+fn a_change_s_file_is_refused_unless_changes_lists_it_and_a_source_must_be_one() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+
+    for path in ["lib.py", "../app.py", "/etc/passwd", ":(top)app.py", ""] {
+        let reply = changes_reply(&answering, &repo, Some(path), &[]);
+        assert_eq!(reply.status, Some(403), "{path}: {reply:?}");
+        assert!(reply.error().contains("is not a file run"), "{}", reply.error());
+    }
+    for path in [None, Some("app.py")] {
+        for source in ["all", "round:0", "round:x"] {
+            assert_eq!(changes_reply(&answering, &repo, path, &[("source", source)]).status, Some(400), "{source}");
+        }
+    }
+    let unknown = answering.get(&format!(
+        "/changes?{}",
+        urlencode(&[("cwd", &repo.path), ("run", "20990101-000000-000000"), ("source", "run")])
+    ));
+    assert_eq!(unknown.status, Some(404), "{unknown:?}");
+}
+
+/// Save the worktree wt of changes_run's run as round k's snapshot, as Workflow::save_round does: on round k−1's,
+/// or the base for round 1.
+fn save_round(repo: &Repo, wt: &str, k: u32) {
+    let state = RunState::new(CHANGES_RUN, "a task", &repo.path);
+    let parent = if k == 1 { repo.base().to_string() } else { state.round_ref(k - 1) };
+    repo.host.store_snapshot(wt, &parent, &state.round_ref(k), &format!("round {k}")).unwrap();
+}
+
+#[test]
+fn a_round_s_change_is_its_snapshot_against_the_round_before_s_and_changes_list_the_rounds_saved() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    save_round(&repo, &wt, 1);
+    crate::host::tests::put(&format!("{wt}/app.py"), "three\n");
+    crate::host::tests::put(&format!("{wt}/new.py"), "new\n");
+    save_round(&repo, &wt, 2);
+    // After round 2, the work dir moves on, which neither round holds.
+    crate::host::tests::put(&format!("{wt}/later.py"), "later\n");
+    fn round(k: &str) -> [(&str, &str); 1] {
+        [("source", k)]
+    }
+
+    let file = |path: &str, status: &str, added: u64, removed: u64| json!({"path": path, "status": status, "added": added, "removed": removed, "binary": false});
+    assert_eq!(
+        changes_json(&changes_reply(&answering, &repo, None, &round("round:1"))),
+        json!({"source": "round", "files": [file("app.py", "modified", 1, 1)], "rounds": [1, 2]})
+    );
+    assert_eq!(
+        changes_json(&changes_reply(&answering, &repo, None, &round("round:2"))),
+        json!({"source": "round", "files": [file("app.py", "modified", 1, 1), file("new.py", "added", 1, 0)], "rounds": [1, 2]})
+    );
+    let whole = changes_json(&changes_reply(&answering, &repo, None, &[]));
+    assert_eq!((whole["source"].text(), &whole["rounds"]), ("worktree".into(), &json!([1, 2])));
+
+    let text = |path, k| changes_reply(&answering, &repo, Some(path), &round(k)).json()["text"].text();
+    assert!(text("app.py", "round:1").ends_with("-one\n+two\n"), "{}", text("app.py", "round:1"));
+    assert!(text("app.py", "round:2").ends_with("-two\n+three\n"), "{}", text("app.py", "round:2"));
+    // Each source diffs only what its own list showed.
+    assert_eq!(changes_reply(&answering, &repo, Some("new.py"), &round("round:1")).status, Some(403));
+    assert_eq!(changes_reply(&answering, &repo, Some("later.py"), &round("round:2")).status, Some(403));
+    assert!(text("app.py", "run").ends_with("-one\n+three\n"), "{}", text("app.py", "run"));
+}
+
+#[test]
+fn a_round_with_no_snapshot_is_refused_naming_it() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    save_round(&repo, &wt, 1);
+
+    for path in [None, Some("app.py")] {
+        let reply = changes_reply(&answering, &repo, path, &[("source", "round:3")]);
+        assert_eq!(reply.status, Some(404), "{reply:?}");
+        assert_eq!(reply.error(), format!("run {CHANGES_RUN} has no round 3 saved"));
+    }
+}
+
+#[test]
+fn a_diff_over_the_limit_is_cut_at_a_line_end_and_says_so() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    let line = "x".repeat(99);
+    let lines: String = (0..changes::DIFF_MAX_BYTES / 100 + 100).map(|_| format!("{line}\n")).collect();
+    crate::host::tests::put(&format!("{wt}/big.txt"), &lines);
+
+    let diff = changes_reply(&answering, &repo, Some("big.txt"), &[]).json();
+
+    assert_eq!(diff["cut"], json!(true));
+    let text = diff["text"].text();
+    assert!(text.len() <= changes::DIFF_MAX_BYTES && text.len() > changes::DIFF_MAX_BYTES - 101, "{}", text.len());
+    assert!(text.ends_with(&format!("+{line}\n")), "{:?}", &text[text.len() - 20..]);
+}
+
+#[test]
+fn changes_leave_the_work_dir_s_index_head_refs_and_status_as_they_were() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    change_four_files(&wt);
+    crate::host::tests::put(&format!("{wt}/staged.py"), "staged\n");
+    repo.host.git(&wt, &["add", "staged.py", "app.py"]).unwrap();
+    // git status may rewrite the index as it refreshes it, so it is asked before the index is read.
+    let porcelain = || repo.host.git(&wt, &["status", "--porcelain", "--untracked-files=all"]).unwrap();
+    let porcelain_before = porcelain();
+    let index = repo.host.git(&wt, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).unwrap();
+    let index = index.trim().to_string();
+    let held = || {
+        let refs = repo.git(&["for-each-ref", "--format=%(refname) %(objectname)"]);
+        let head = repo.host.git(&wt, &["symbolic-ref", "HEAD"]).unwrap()
+            + &repo.host.git(&wt, &["rev-parse", "HEAD"]).unwrap();
+        (std::fs::read(&index).unwrap(), head, refs)
+    };
+    let before = held();
+
+    for path in [None, Some("app.py"), Some("staged.py"), Some("new.py")] {
+        assert_eq!(changes_reply(&answering, &repo, path, &[]).status, Some(200), "{path:?}");
+    }
+
+    assert!(held() == before, "the index, HEAD or a ref changed");
+    assert_eq!(porcelain(), porcelain_before);
+    assert!(porcelain_before.contains("A  staged.py") && porcelain_before.contains("?? new.py"), "{porcelain_before}");
+}
+
+#[test]
+fn a_worktree_directory_left_without_its_git_file_is_no_work_dir_and_the_branch_is_shown() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    repo.host.git(&wt, &["commit", "--quiet", "-am", "the run's"]).unwrap();
+    // A removal that failed partway: the directory and a file stay, its .git file and git's record of it go.
+    crate::host::tests::put(&format!("{wt}/left.py"), "left\n");
+    std::fs::remove_file(format!("{wt}/.git")).unwrap();
+    repo.git(&["worktree", "prune"]);
+    // The project's own checkout has a change of its own, which is not the run's.
+    repo.put("lib.py", "the user's\n");
+
+    let listed = changes_json(&changes_reply(&answering, &repo, None, &[]));
+
+    assert_eq!(
+        listed,
+        json!({"source": "branch", "files": [{"path": "app.py", "status": "modified", "added": 1, "removed": 1, "binary": false}], "rounds": []})
+    );
+}
+
+#[test]
+fn a_change_s_file_is_diffed_as_the_last_list_showed_it_until_the_list_is_read_again() {
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    assert_eq!(changes_reply(&answering, &repo, None, &[]).status, Some(200));
+    // The Builder writes on after the list was read.
+    crate::host::tests::put(&format!("{wt}/app.py"), "three\n");
+    crate::host::tests::put(&format!("{wt}/new.py"), "new\n");
+
+    let text = |path| changes_reply(&answering, &repo, Some(path), &[]).json()["text"].text();
+    assert!(text("app.py").ends_with("-one\n+two\n"), "{}", text("app.py"));
+    assert_eq!(changes_reply(&answering, &repo, Some("new.py"), &[]).status, Some(403));
+
+    assert_eq!(changes_reply(&answering, &repo, None, &[]).status, Some(200));
+    assert!(text("app.py").ends_with("-one\n+three\n"), "{}", text("app.py"));
+    assert!(text("new.py").ends_with("+new\n"), "{}", text("new.py"));
+}
+
+#[test]
+fn a_base_that_is_no_commit_id_is_never_given_to_git() {
+    let out = TempDir::new();
+    let target = out.join("written");
+    let base = format!("--output={target}");
+    let (repo, wt, answering) = changes_run(|state, _| state.base = Some(base.clone()));
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+
+    for path in [None, Some("app.py")] {
+        let reply = changes_reply(&answering, &repo, path, &[]);
+        assert_eq!(reply.status, Some(502), "{reply:?}");
+        assert!(reply.error().contains("is not a commit id"), "{}", reply.error());
+    }
+    assert!(!std::path::Path::new(&target).exists());
+}
+
+/// Rewrites CHANGES_RUN's saved state in repo as set changes it.
+fn resave_changes_run(repo: &Repo, set: impl FnOnce(&mut RunState)) {
+    let path = format!("{}/state.json", RunState::new(CHANGES_RUN, "a task", &repo.path).dir());
+    let mut state = RunState::from_text(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    set(&mut state);
+    repo.host.write(&path, &state.to_text(), false).unwrap();
+}
+
+/// changes_run's run, its base branch main, after main gained other.py at the commit returned and publish merged that
+/// commit into the run's branch, saving it as the run's merged base; app.py is the run's own change.
+fn changes_run_after_publish_merged_main() -> (Repo, String, Answering, String) {
+    let (repo, wt, answering) = changes_run(|state, _| state.base_branch = Some("main".into()));
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    repo.host.git(&wt, &["commit", "--quiet", "-am", "the run's"]).unwrap();
+    let newer = repo.commit(&[("other.py", "main's\n")], "main's");
+    repo.host.git(&wt, &["merge", "--quiet", "--no-edit", &newer]).unwrap();
+    resave_changes_run(&repo, |state| state.merged_base = Some(newer.clone()));
+    (repo, wt, answering, newer)
+}
+
+/// The paths a 200 /changes answer lists, and its source.
+fn listed_paths(reply: &Reply) -> (String, Vec<String>) {
+    let body = changes_json(reply);
+    let paths = body["files"].as_array().unwrap().iter().map(|f| f["path"].text()).collect();
+    (body["source"].text(), paths)
+}
+
+#[test]
+fn a_newer_base_publish_merged_in_is_not_listed_as_the_run_s_change_from_the_work_dir_or_the_branch() {
+    let (repo, wt, answering, _) = changes_run_after_publish_merged_main();
+
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("worktree".into(), vec!["app.py".into()]));
+    repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("branch".into(), vec!["app.py".into()]));
+    let text = changes_reply(&answering, &repo, Some("app.py"), &[]).json()["text"].text();
+    assert!(text.ends_with("-one\n+two\n"), "{text}");
+}
+
+#[test]
+fn a_run_saved_without_a_merged_base_is_read_against_base() {
+    // As a run saved before the field, or one whose publish merged nothing in: the merge is there, the field is not.
+    let (repo, _wt, answering, _) = changes_run_after_publish_merged_main();
+    resave_changes_run(&repo, |state| state.merged_base = None);
+
+    let (source, paths) = listed_paths(&changes_reply(&answering, &repo, None, &[]));
+
+    assert_eq!((source.as_str(), paths), ("worktree", vec!["app.py".to_string(), "other.py".to_string()]));
+}
+
+#[test]
+fn a_conflict_round_s_merge_in_progress_lists_only_the_run_s_files() {
+    // A watch conflict round: main moved on to U, which also changes app.py; base is set to U, which descends from the
+    // merged base, and the merge of U stands in the work dir with app.py in conflict.
+    let (repo, wt, answering, _) = changes_run_after_publish_merged_main();
+    let upstream = repo.commit(&[("app.py", "main's two\n"), ("third.py", "main's\n")], "main's again");
+    resave_changes_run(&repo, |state| state.base = Some(upstream.clone()));
+    assert!(repo.host.git(&wt, &["merge", "--quiet", "--no-edit", &upstream]).is_err());
+
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("worktree".into(), vec!["app.py".into()]));
+}
+
+#[test]
+fn a_finished_in_place_run_lists_only_the_checkout_s_own_changes_not_the_base_publish_merged() {
+    // An in-place run: publish merged U1, a commit of origin's main that local main never got, into the run's branch,
+    // then checked main out again at the old base; the human has edited lib.py there.
+    let (repo, wt, answering) = changes_run(|state, _| {
+        state.worktree = None;
+        state.base_branch = Some("main".into());
+    });
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    repo.host.git(&wt, &["commit", "--quiet", "-am", "the run's"]).unwrap();
+    repo.host.git(&wt, &["switch", "--quiet", "-c", "upstream", repo.base()]).unwrap();
+    crate::host::tests::put(&format!("{wt}/other.py"), "main's\n");
+    repo.host.git(&wt, &["add", "other.py"]).unwrap();
+    repo.host.git(&wt, &["commit", "--quiet", "-m", "main's"]).unwrap();
+    let upstream = repo.host.git_head(&wt).unwrap().unwrap();
+    repo.host.git(&wt, &["switch", "--quiet", CHANGES_BRANCH]).unwrap();
+    repo.host.git(&wt, &["merge", "--quiet", "--no-edit", &upstream]).unwrap();
+    repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
+    resave_changes_run(&repo, |state| state.merged_base = Some(upstream.clone()));
+    repo.put("lib.py", "the human's\n");
+
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("worktree".into(), vec!["lib.py".into()]));
+}
+
+#[test]
+fn a_conflict_round_whose_merge_was_aborted_lists_only_the_run_s_files() {
+    // base moved on to U2 for a conflict round, whose merge the role then aborted: the work dir holds the run's tip.
+    let (repo, _wt, answering, _) = changes_run_after_publish_merged_main();
+    let upstream = repo.commit(&[("third.py", "main's\n")], "main's again");
+    resave_changes_run(&repo, |state| state.base = Some(upstream.clone()));
+
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("worktree".into(), vec!["app.py".into()]));
+}
+
+#[test]
+fn a_run_whose_pull_request_merged_and_was_fetched_still_lists_its_own_files() {
+    for how in ["--no-ff", "--ff-only"] {
+        let (repo, wt, answering, _) = changes_run_after_publish_merged_main();
+        // The pull request merges into main, and a fetch since moves origin's ref to it.
+        repo.git(&["merge", "--quiet", how, "--no-edit", CHANGES_BRANCH]);
+        let merged = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+        repo.git(&["update-ref", "refs/remotes/origin/main", &merged]);
+
+        let listed = listed_paths(&changes_reply(&answering, &repo, None, &[]));
+        assert_eq!(listed, ("worktree".into(), vec!["app.py".into()]), "{how}");
+        repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
+        let listed = listed_paths(&changes_reply(&answering, &repo, None, &[]));
+        assert_eq!(listed, ("branch".into(), vec!["app.py".into()]), "{how}");
+    }
+}
+
+#[test]
+fn a_merged_base_that_is_no_commit_id_is_never_given_to_git() {
+    let (repo, _wt, answering) = changes_run(|_, _| {});
+    let target = format!("{}/written", repo.path);
+    resave_changes_run(&repo, |state| state.merged_base = Some(format!("--output={target}")));
+
+    assert_eq!(changes_reply(&answering, &repo, None, &[]).status, Some(502));
+    assert!(!std::path::Path::new(&target).exists());
+}
+
+#[test]
+fn a_kept_branch_rewritten_off_its_base_lists_its_own_files_from_where_it_forks() {
+    // base is a commit of the branch's own, other.py; the user then rewrote the branch without it, so base is no
+    // longer an ancestor of the tip. No origin: the base branch has no ref of origin's to compare with.
+    let (repo, wt, answering) = changes_run(|_, _| {});
+    crate::host::tests::put(&format!("{wt}/other.py"), "base's\n");
+    repo.host.git(&wt, &["add", "other.py"]).unwrap();
+    repo.host.git(&wt, &["commit", "--quiet", "-m", "base"]).unwrap();
+    let base = repo.host.git_head(&wt).unwrap().unwrap();
+    let mut state = RunState::new(CHANGES_RUN, "a task", &repo.path);
+    (state.phase, state.round) = ("build".into(), 1);
+    (state.worktree, state.branch, state.base) = (Some(wt.clone()), Some(CHANGES_BRANCH.into()), Some(base.clone()));
+    repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
+    crate::host::tests::put(&format!("{wt}/app.py"), "two\n");
+    repo.host.git(&wt, &["commit", "--quiet", "-am", "the run's"]).unwrap();
+    repo.host.git(&wt, &["rebase", "--quiet", "--onto", repo.base(), &base]).unwrap();
+    repo.host.remove_worktree(&repo.path, &wt, true).unwrap();
+
+    assert_eq!(listed_paths(&changes_reply(&answering, &repo, None, &[])), ("branch".into(), vec!["app.py".into()]));
+}
+
 const MERGED_ID: &str = "20261024-130000-5e7e01";
 const NO_PR_ID: &str = "20261024-140000-5e7e02";
 const DRAFT_URL: &str = "https://github.com/o/r/pull/7";

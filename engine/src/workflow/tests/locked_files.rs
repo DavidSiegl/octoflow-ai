@@ -13,6 +13,8 @@ const D: &str = "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3";
 const TEST_FILE: &str = "/proj/test_limiter.py";
 /// The ref that holds the files the Test Writer locked.
 const LOCK_REF: &str = "refs/orchestrator/a1b2c3/locked/tests";
+/// Round 1's snapshot (Workflow::save_round).
+const ROUND_1: &str = "refs/orchestrator/a1b2c3/round/1";
 
 fn with_pipeline(p: &Pipeline, settings: RunSettings) -> RunSettings {
     RunSettings { pipeline: Some(p.clone()), ..settings }
@@ -96,8 +98,22 @@ fn an_edited_locked_test_is_restored_and_the_reviewer_told() {
     );
     let note = locked_note("tests", "`test_limiter.py`", &format!("{D}/locked-build-1.diff"));
     assert!(seen.borrow()[0].contains(&note), "{}", seen.borrow()[0]);
-    // done: the run's local refs are gone.
-    assert!(h.refs.is_empty());
+    // done: the locks' refs are gone, round 1's snapshot stays.
+    assert_eq!(h.refs.keys().collect::<Vec<_>>(), [ROUND_1]);
+}
+
+#[test]
+fn done_deletes_the_locks_refs_and_keeps_the_rounds_snapshots() {
+    let (f, _) = run_locking(
+        vec![build_turn(1), build_turn(2)],
+        Some(vec![review_turn(1, CHANGES_REQUESTED), review_turn(2, APPROVE)]),
+    );
+    let mut wf = f.workflow(with_pipeline(&locking(), RunSettings::default()));
+
+    assert_eq!(wf.run(), verdict(APPROVE));
+
+    assert_eq!(wf.state().locked, tests_locked());
+    assert_eq!(f.host.state().refs.keys().collect::<Vec<_>>(), [ROUND_1, "refs/orchestrator/a1b2c3/round/2"]);
 }
 
 #[test]
@@ -138,7 +154,8 @@ fn a_workflow_without_locks_restores_nothing() {
     let mut wf = f.workflow(with_pipeline(&four(), RunSettings::default()));
     assert_eq!(wf.run(), verdict(APPROVE));
     let h = f.host.state();
-    assert_eq!((h.files.get(TEST_FILE).unwrap().as_str(), h.restores.len(), h.refs.len()), ("assert True", 0, 0));
+    assert_eq!((h.files.get(TEST_FILE).unwrap().as_str(), h.restores.len()), ("assert True", 0));
+    assert_eq!(h.refs.keys().collect::<Vec<_>>(), [ROUND_1]);
     assert_eq!((wf.state().locked.len(), wf.state().restored.len()), (0, 0));
 }
 

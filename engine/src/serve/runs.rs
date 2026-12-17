@@ -9,6 +9,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::attachments;
+use super::changes::{saved_rounds, Diff, RunChange, Source};
 use super::pr_states::PrStates;
 use super::start::{RunRequest, StartWait, Started};
 use super::{Reached, SweepConnect, SweepReached};
@@ -31,7 +32,7 @@ use crate::local_gate::SetUpFile;
 use crate::paths::file_name;
 use crate::runs::{local_host, pid_alive, pid_started, Condition, Health, ThisMachine};
 use crate::serve::FINISHED_RUN_WRITES;
-use crate::state::{run_dir, Backend, SavedRun};
+use crate::state::{run_dir, Backend, RunState, SavedRun};
 use serde_json::Value;
 
 /// Why serve did not give what a client asked of a run: the variants say which.
@@ -107,6 +108,9 @@ pub struct ProjectRuns {
     /// By run id, what ProjectRuns::asks last read of a running "acp" run, while every journal of it read; an entry
     /// goes when a call finds the run not running, so a run forgotten while running keeps its entry until serve ends.
     asks_read: Mutex<HashMap<String, AsksRead>>,
+    /// By run id and source, the change ProjectRuns::changes last gave of the run, whose files change_diff diffs: the
+    /// files the app lists, without the work dir snapshotted again for each one. An entry stays until serve ends.
+    changes_read: Mutex<HashMap<(String, Source), RunChange>>,
     /// The project's pull requests' states, as pr_states last looked them up.
     pr_states: PrStates,
 }
@@ -152,6 +156,7 @@ impl ProjectRuns {
             forgetting: Mutex::new(()),
             resuming: Mutex::default(),
             asks_read: Mutex::default(),
+            changes_read: Mutex::default(),
             pr_states: PrStates::default(),
         }
     }
@@ -435,6 +440,48 @@ impl ProjectRuns {
         ]))
     }
 
+    /// The change of the run source names, as its Changes tab shows it (RunChange::of), now, as /changes answers it
+    /// (RunChange::to_json), with the run's saved rounds. Writes git objects and nothing else. Errors: as agent's for
+    /// the run; Missing for a round the run has no snapshot of, naming it; Failed when git fails, or for a base that is
+    /// not a commit id.
+    pub fn changes(&self, run_id: &str, source: Source) -> Result<Value, RunReadError> {
+        let (change, rounds) = self.read_change(run_id, source)?;
+        Ok(change.to_json(&rounds))
+    }
+
+    /// The change changes answers with, and the run's saved rounds; kept as the change change_diff diffs for run_id
+    /// and source. Errors: as changes'.
+    fn read_change(&self, run_id: &str, source: Source) -> Result<(RunChange, Vec<u32>), RunReadError> {
+        let run = self.saved_run(run_id)?;
+        let state = self.state_of(run_id, &run)?;
+        let rounds = saved_rounds(&*self.host, &self.cwd, state)?;
+        if let Source::Round(k) = source {
+            if !rounds.contains(&k) {
+                return Err(RunReadError::Missing(format!("run {run_id} has no round {k} saved")));
+            }
+        }
+        let change = RunChange::of(&*self.host, &self.cwd, state, source)?;
+        let mut read = self.changes_read.lock().unwrap_or_else(PoisonError::into_inner);
+        read.insert((run_id.to_string(), source), change.clone());
+        Ok((change, rounds))
+    }
+
+    /// The diff of the file at path in the change changes last gave for run_id and source, so the diff is of the
+    /// files the list shows; of the change now when changes has not been asked for the run and source since serve
+    /// started. Errors: as changes'; Refused, having read no file, for a path that change does not list.
+    pub fn change_diff(&self, run_id: &str, source: Source, path: &str) -> Result<Diff, RunReadError> {
+        plain_name(run_id)?;
+        let key = (run_id.to_string(), source);
+        let read = self.changes_read.lock().unwrap_or_else(PoisonError::into_inner).get(&key).cloned();
+        let change = match read {
+            Some(change) => change,
+            None => self.read_change(run_id, source)?.0,
+        };
+        let refused = || RunReadError::Refused(format!("{path:?} is not a file run {run_id}'s change lists"));
+        let file = change.file(path).ok_or_else(refused)?;
+        change.diff(&*self.host, &self.cwd, file)?.ok_or_else(refused)
+    }
+
     /// Save bytes as an attachment of the run, which its agent of role is to get with a message
     /// (crate::serve::attachments::save, which names it after name), and give the absolute path it was saved at.
     /// Errors: as agent's, but that an agent that has exited is no error; Conflict for a run that is not
@@ -457,16 +504,8 @@ impl ProjectRuns {
     /// leaves it out, or no started agent of that role in it; Failed when state.json cannot be read, is not JSON, or
     /// is not a state this engine reads (SavedRun::problem).
     fn agent(&self, run_id: &str, role: &str) -> Result<RunAgent, RunReadError> {
-        let dir = self.dir(run_id)?;
-        let path = format!("{dir}/state.json");
-        let Some(run) = self.host.run_state_inside(&self.cwd, run_id)? else {
-            return Err(RunReadError::Missing(format!("no run {run_id}")));
-        };
-        // A problem with the file's text names the file already; one with its fields names only the run.
-        let state = run.state().map_err(|e| match e.0.starts_with(&path) {
-            true => e,
-            false => OrchestratorError(format!("{path}: {e}")),
-        })?;
+        let run = self.saved_run(run_id)?;
+        let state = self.state_of(run_id, &run)?;
         let Some(record) = state.agents.get(role).filter(|a| !a.name.is_empty()) else {
             return Err(RunReadError::Missing(format!("run {run_id} has no {role} agent")));
         };
@@ -582,6 +621,28 @@ impl ProjectRuns {
             Some(if saved() { Started::Listed } else { Started::Exited(log_tail(&log)) })
         });
         Ok((started, run))
+    }
+
+    /// The run's state.json as saved, of a run records lists. Errors: Refused for a run id that is not a plain name;
+    /// Missing for no such run, or one whose state.json leads out as records leaves it out; Failed when it cannot be
+    /// read.
+    fn saved_run(&self, run_id: &str) -> Result<SavedRun, RunReadError> {
+        self.dir(run_id)?;
+        match self.host.run_state_inside(&self.cwd, run_id)? {
+            Some(run) => Ok(run),
+            None => Err(RunReadError::Missing(format!("no run {run_id}"))),
+        }
+    }
+
+    /// run's state, run being the run of run_id's SavedRun. Errors: Failed, naming its state.json, for a state.json
+    /// that is not JSON or not a state this engine reads (SavedRun::problem).
+    fn state_of<'r>(&self, run_id: &str, run: &'r SavedRun) -> Result<&'r RunState, RunReadError> {
+        let path = format!("{}/state.json", self.dir(run_id)?);
+        // A problem with the file's text names the file already; one with its fields names only the run.
+        Ok(run.state().map_err(|e| match e.0.starts_with(&path) {
+            true => e,
+            false => OrchestratorError(format!("{path}: {e}")),
+        })?)
     }
 
     fn dir(&self, run_id: &str) -> Result<String, RunReadError> {

@@ -2348,6 +2348,7 @@ fn changed_line_counts_pair_renames_and_count_binary_files_as_none() {
         path: path.into(),
         added,
         removed,
+        binary: false,
     };
     assert_eq!(
         counts,
@@ -2355,7 +2356,7 @@ fn changed_line_counts_pair_renames_and_count_binary_files_as_none() {
             file("app.py", "app.py", 1, 1),
             file("gone.py", "gone.py", 0, 2),
             file("lib.py", "sub dir/lib.py", 1, 0),
-            file("logo.png", "logo.png", 0, 0)
+            ChangedFile { binary: true, ..file("logo.png", "logo.png", 0, 0) }
         ]
     );
 }
@@ -2491,7 +2492,8 @@ fn merge_of_a_moved_base_is_a_merge_commit() {
     let c = Clones::new();
     let mine = c.feature_branch();
     let upstream = c.push_from_b("lib.py", "new\n");
-    assert_eq!(c.host.merge_upstream(&c.a, "main").unwrap(), Vec::<String>::new());
+    let merge = c.host.merge_upstream(&c.a, "main").unwrap();
+    assert_eq!(merge, UpstreamMerge { conflicts: vec![], merged: Some(upstream.clone()) });
     let parents = c.sh(&["git", "-C", &c.a, "rev-list", "--parents", "-n", "1", "HEAD"]);
     assert_eq!(parents.split_whitespace().skip(1).collect::<Vec<_>>(), [mine, upstream]);
 }
@@ -2503,7 +2505,7 @@ fn merge_is_skipped_when_the_base_is_in_head() {
     c.push_from_b("lib.py", "new\n");
     c.host.merge_upstream(&c.a, "main").unwrap();
     let merged = c.head(&c.a);
-    assert!(c.host.merge_upstream(&c.a, "main").unwrap().is_empty());
+    assert_eq!(c.host.merge_upstream(&c.a, "main").unwrap(), UpstreamMerge { conflicts: vec![], merged: None });
     assert_eq!(c.head(&c.a), merged);
 }
 
@@ -2556,7 +2558,7 @@ fn conflicting_merge_is_aborted_and_reported() {
     let c = Clones::new();
     let mine = c.feature_branch();
     c.push_from_b("app.py", "one\ntheirs\n");
-    assert_eq!(c.host.merge_upstream(&c.a, "main").unwrap(), ["app.py"]);
+    assert_eq!(c.host.merge_upstream(&c.a, "main").unwrap().conflicts, ["app.py"]);
     assert_eq!(c.head(&c.a), mine);
     assert_eq!(c.sh(&["git", "-C", &c.a, "status", "--porcelain"]), "");
     assert!(!c.host.abort_merge(&c.a).unwrap());
@@ -2923,6 +2925,38 @@ fn snapshot_in_a_worktree_holds_only_its_change() {
 }
 
 #[test]
+fn a_stored_snapshot_leaves_the_index_head_and_status_alone() {
+    let c = Clones::new();
+    c.commit(&c.a, "round.py", "one\n");
+    let base = c.head(&c.a);
+    c.put("round.py", Some("two\n"));
+    c.put("staged.py", Some("staged\n"));
+    c.sh(&["git", "-C", &c.a, "add", "staged.py"]);
+    c.put("new.py", Some("new\n"));
+    // git status may rewrite the index as it refreshes it, so it is asked before the index is read.
+    let porcelain = || c.sh(&["git", "-C", &c.a, "status", "--porcelain", "--untracked-files=all"]);
+    let porcelain_before = porcelain();
+    let index = format!("{}/.git/index", c.a);
+    let head = || c.sh(&["git", "-C", &c.a, "symbolic-ref", "HEAD"]) + &c.head(&c.a);
+    let before = (std::fs::read(&index).unwrap(), head());
+    let (round_1, round_2) = ("refs/orchestrator/a1b2c3/round/1", "refs/orchestrator/a1b2c3/round/2");
+
+    let first = c.host.store_snapshot(&c.a, &base, round_1, "round 1").unwrap();
+    c.put("round.py", Some("three\n"));
+    let second = c.host.store_snapshot(&c.a, round_1, round_2, "round 2").unwrap();
+
+    assert!((std::fs::read(&index).unwrap(), head()) == before, "the index or HEAD changed");
+    c.put("round.py", Some("two\n"));
+    assert_eq!(porcelain(), porcelain_before);
+    let rev = |rev: &str| c.sh(&["git", "-C", &c.a, "rev-parse", rev]).trim().to_string();
+    assert_eq!((rev(round_1), rev(round_2)), (first.clone(), second.clone()));
+    assert_eq!((rev(&format!("{first}^")), rev(&format!("{second}^"))), (base, first.clone()));
+    let names = c.sh(&["git", "-C", &c.a, "diff", "--name-only", &first, &second]);
+    assert_eq!(names, "round.py\n");
+    assert_eq!(c.sh(&["git", "-C", &c.a, "show", &format!("{first}:new.py")]), "new\n");
+}
+
+#[test]
 fn locked_files_are_restored_and_the_index_is_left_alone() {
     let c = Clones::new();
     c.commit(&c.a, "gone.py", "old\n");
@@ -3008,7 +3042,7 @@ fn a_conflict_outside_a_subdirectory_is_reported_under_diff_relative() {
     let mine = c.commit(&c.a, "sub/lib.py", "lib\n");
     let sub = c.diff_relative_sub();
     c.push_from_b("app.py", "one\ntheirs\n");
-    assert_eq!(c.host.merge_upstream(&sub, "main").unwrap(), ["app.py"]);
+    assert_eq!(c.host.merge_upstream(&sub, "main").unwrap().conflicts, ["app.py"]);
     assert_eq!(c.head(&c.a), mine);
 }
 

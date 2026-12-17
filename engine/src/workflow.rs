@@ -48,6 +48,7 @@ mod origin;
 mod owner;
 mod proof_runs;
 mod quality_rounds;
+mod round_refs;
 mod step_prompt;
 mod system;
 mod turn;
@@ -1121,8 +1122,9 @@ impl<'a> Workflow<'a> {
         }
         let out = self.step_turn(step, n)?;
         if step.edits {
-            // Before the quality round, so the gate judges the locked files.
+            // Before the quality round, so the gate judges the locked files; the snapshot after, so it holds them too.
             self.hold_locks(step, n)?;
+            self.save_round(n);
         }
         // Only the round's first report is spared the gate: from quality round 1 on, the round's quality files are the
         // gate's record of it, and the report the next step reads is numbered by quality_round (Step::last_path).
@@ -1311,18 +1313,10 @@ impl<'a> Workflow<'a> {
             self.rewrite_on_leak(&base, |host, base, branch| {
                 host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished, &leaks)
             })?;
-            // The base moved on while the run built and reviewed. A conflict is left to the human: the branch is
-            // pushed without the merge and the pull request says what conflicts.
+            // A conflict is left to the human: the branch is pushed without the merge and the pull request says what
+            // conflicts.
             let base_branch = self.base_branch()?;
-            self.state.conflicts = self.reaching_origin(|| self.host.merge_upstream(&wd, &base_branch))?;
-            self.save()?;
-            let s = &self.state;
-            if !s.conflicts.is_empty() {
-                self.human.log(&format!(
-                    "{branch} conflicts with {REMOTE}/{base_branch} in {}; the pull request will be a draft",
-                    s.conflicts.join(", ")
-                ));
-            }
+            self.merge_moved_base(&wd, &branch, &base_branch)?;
             self.rewrite_on_leak(&base, |host, base, branch| host.push_branch(&wd, branch, base, &leaks))?;
             let report = self.last_text(pipeline.last_edit(), self.state.round)?;
             let n = self.state.round;
@@ -1347,6 +1341,27 @@ impl<'a> Workflow<'a> {
             }
         }
         Ok(self.leave_work_dir()?)
+    }
+
+    /// Merge origin's base_branch, as it is now, into the run's branch in wd, since the base may have moved on while the
+    /// run built and reviewed (Host::merge_upstream): what conflicted is saved as RunState::conflicts, empty for a
+    /// clean merge, and logged as making the pull request a draft; the commit merged in, when a merge commit was made,
+    /// as RunState::merged_base, which otherwise keeps what an earlier publish saved. A conflicting merge leaves the
+    /// branch as it was. Errors: origin cannot be reached, after its retries; the merge fails without a conflict; saving fails.
+    fn merge_moved_base(&mut self, wd: &str, branch: &str, base_branch: &str) -> Outcome<()> {
+        let merge = self.reaching_origin(|| self.host.merge_upstream(wd, base_branch))?;
+        self.state.conflicts = merge.conflicts;
+        if merge.merged.is_some() {
+            self.state.merged_base = merge.merged;
+        }
+        self.save()?;
+        if !self.state.conflicts.is_empty() {
+            self.human.log(&format!(
+                "{branch} conflicts with {REMOTE}/{base_branch} in {}; the pull request will be a draft",
+                self.state.conflicts.join(", ")
+            ));
+        }
+        Ok(())
     }
 
     /// Whether the run, on branch, changed nothing git tracks (tracked_unchanged) and so has nothing to publish; saved

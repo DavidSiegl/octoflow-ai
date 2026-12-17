@@ -212,6 +212,16 @@ refuses to open it the first time if a browser downloaded it.
   They are saved in the run's directory, under `attachments/`, and the agent gets their paths after your text. A run the
   app started in herdr before 0.94.0 shows its herdr pane instead, if herdr is reachable, with a box to type to it;
   resume such a run from the CLI.
+- **Changes.** A tab listing each file the run changed, added, modified, deleted or renamed, with its lines added
+  and removed (a binary file is marked binary), and the chosen file's unified diff in colour. While the run's worktree
+  (or, for a run without one, the checkout) exists, the tab shows it as committing it would, untracked files included
+  and ignored ones not; for an in-place run this includes your own changes to the checkout, and the tab says so. Once
+  the worktree is gone it shows the run's branch since its base, and once that is gone too it links the pull request.
+  A newer base that publishing merged into the run is not counted as the run's change.
+  Once a round's editing is done, a picker above the list offers that round's own change beside the whole run's: the
+  engine keeps each round as a local ref, which a finished run keeps until it is closed.
+  It reads again when a turn ends and on Refresh, never on a timer. A run in a project that is not a git repository has
+  no Changes tab.
 - **Needs you.** When a run in any open project needs you (a permission request, a message, a blocked agent's question),
   a dialog opens, unless another dialog is open, you are typing, or you are already on that agent's tab. It answers a
   permission or a message in place, shows "k of N" when more are waiting, and has Open run, which shows the agent's tab,
