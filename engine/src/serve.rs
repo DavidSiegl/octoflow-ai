@@ -860,28 +860,22 @@ impl Endpoints {
                     None => (404, error(&format!("no file {name} in run {run}"))),
                 })
             }),
-            ProjectRead::Changes => self.reading(query, &["cwd", "run", "source"], |project| {
-                let source = match source_asked(param("source")) {
-                    Ok(source) => source,
-                    Err(answer) => return Ok(answer),
-                };
+            ProjectRead::Changes => self.reading_change(query, &["cwd", "run", "source"], |project, source| {
                 Ok((200, project.changes(run, source)?))
             }),
-            ProjectRead::ChangesFile => self.reading(query, &["cwd", "run", "source", "path"], |project| {
-                let source = match source_asked(param("source")) {
-                    Ok(source) => source,
-                    Err(answer) => return Ok(answer),
-                };
-                let path = param("path");
-                let Diff { text, cut } = project.change_diff(run, source, path)?;
-                let fields = [
-                    ("run", Value::from(run)),
-                    ("path", Value::from(path)),
-                    ("text", Value::from(text)),
-                    ("cut", Value::from(cut)),
-                ];
-                Ok((200, object(fields)))
-            }),
+            ProjectRead::ChangesFile => {
+                self.reading_change(query, &["cwd", "run", "source", "path"], |project, source| {
+                    let path = param("path");
+                    let Diff { text, cut } = project.change_diff(run, source, path)?;
+                    let fields = [
+                        ("run", Value::from(run)),
+                        ("path", Value::from(path)),
+                        ("text", Value::from(text)),
+                        ("cut", Value::from(cut)),
+                    ];
+                    Ok((200, object(fields)))
+                })
+            }
             ProjectRead::Agent => self.reading(query, &["cwd", "run", "role"], |project| {
                 let lines = match lines_asked(query.get("lines")) {
                     Ok(lines) => lines.unwrap_or(AGENT_LINES),
@@ -944,6 +938,21 @@ impl Endpoints {
             Ok(project) => read(&project).unwrap_or_else(read_failure),
             Err(answer) => answer,
         }
+    }
+
+    /// The answer read gives, as reading's does, from the project query names and the change its ?source= picks,
+    /// once query holds every one of params, cwd, run and source among them; 400 for a source that is no source
+    /// (Source::of).
+    fn reading_change(
+        &self,
+        query: &HashMap<String, String>,
+        params: &[&str],
+        read: impl FnOnce(&ProjectRuns, Source) -> Result<Answer, RunReadError>,
+    ) -> Answer {
+        self.reading(query, params, |project| match Source::of(query.get("source").map_or("", String::as_str)) {
+            Ok(source) => read(project, source),
+            Err(why) => Ok((400, error(&why))),
+        })
     }
 
     /// The answer to a POST of /agent/input with the query's parameters, run and role among them, and body.
@@ -1156,12 +1165,6 @@ impl Endpoints {
         let given = self.run_program.as_ref().filter(|path| std::path::Path::new(path).exists());
         given.cloned().map_or_else(serve_program, Ok)
     }
-}
-
-/// The source /changes and /changes/file are asked for by their ?source=. Errors: 400 for one that is no source
-/// (Source::of).
-fn source_asked(asked: &str) -> Result<Source, Answer> {
-    Source::of(asked).map_err(|why| (400, error(&why)))
 }
 
 /// The last lines /agent or /file is asked for by its ?lines=, given; None without one. Errors: 400 for one that is not
