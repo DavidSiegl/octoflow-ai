@@ -2438,6 +2438,11 @@ impl Clones {
         upstream
     }
 
+    /// Host::merge_upstream in cwd of origin's main, fetched first.
+    fn merge_main(&self, cwd: &str) -> Result<UpstreamMerge, OrchestratorError> {
+        self.host.merge_upstream(cwd, &self.host.fetch(cwd, "main")?)
+    }
+
     fn feature_branch(&self) -> String {
         self.sh(&["git", "-C", &self.a, "switch", "--quiet", "-c", "feature"]);
         self.commit(&self.a, "app.py", "one\nfeature\n")
@@ -2652,7 +2657,7 @@ fn merge_of_a_moved_base_is_a_merge_commit() {
     let c = Clones::new();
     let mine = c.feature_branch();
     let upstream = c.push_from_b("lib.py", "new\n");
-    let merge = c.host.merge_upstream(&c.a, "main").unwrap();
+    let merge = c.merge_main(&c.a).unwrap();
     assert_eq!(merge, UpstreamMerge { conflicts: vec![], merged: Some(upstream.clone()) });
     let parents = c.sh(&["git", "-C", &c.a, "rev-list", "--parents", "-n", "1", "HEAD"]);
     assert_eq!(parents.split_whitespace().skip(1).collect::<Vec<_>>(), [mine, upstream]);
@@ -2663,9 +2668,9 @@ fn merge_is_skipped_when_the_base_is_in_head() {
     let c = Clones::new();
     c.feature_branch();
     c.push_from_b("lib.py", "new\n");
-    c.host.merge_upstream(&c.a, "main").unwrap();
+    c.merge_main(&c.a).unwrap();
     let merged = c.head(&c.a);
-    assert_eq!(c.host.merge_upstream(&c.a, "main").unwrap(), UpstreamMerge { conflicts: vec![], merged: None });
+    assert_eq!(c.merge_main(&c.a).unwrap(), UpstreamMerge { conflicts: vec![], merged: None });
     assert_eq!(c.head(&c.a), merged);
 }
 
@@ -2718,7 +2723,7 @@ fn conflicting_merge_is_aborted_and_reported() {
     let c = Clones::new();
     let mine = c.feature_branch();
     c.push_from_b("app.py", "one\ntheirs\n");
-    assert_eq!(c.host.merge_upstream(&c.a, "main").unwrap().conflicts, ["app.py"]);
+    assert_eq!(c.merge_main(&c.a).unwrap().conflicts, ["app.py"]);
     assert_eq!(c.head(&c.a), mine);
     assert_eq!(c.sh(&["git", "-C", &c.a, "status", "--porcelain"]), "");
     assert!(!c.host.abort_merge(&c.a).unwrap());
@@ -2823,7 +2828,7 @@ fn a_merge_that_fails_without_a_conflict_raises() {
     c.push_from_b("lib.py", "theirs\n");
     // An untracked file the merge would overwrite stops it before any conflict.
     c.put("lib.py", Some("mine\n"));
-    let e = c.host.merge_upstream(&c.a, "main").unwrap_err();
+    let e = c.merge_main(&c.a).unwrap_err();
     assert!(e.0.starts_with(&format!("git merge origin/main failed in {}: ", c.a)), "{e}");
 }
 
@@ -2980,6 +2985,23 @@ fn has_origin_on_real_git() {
     assert!(!c.host.has_origin(&c.a).unwrap());
     // Outside a repository git cannot name a URL either.
     assert!(!c.host.has_origin(&c.dir()).unwrap());
+}
+
+#[test]
+fn only_a_push_url_that_is_a_relative_path_is_resolved_and_against_the_top_level() {
+    let repo = Repo::new(&[("sub/a.txt", "a\n")]);
+    repo.git(&["remote", "add", "origin", "/unused"]);
+    let top = repo.git(&["rev-parse", "--show-toplevel"]).trim().to_string();
+    let resolved = |url: &str| {
+        repo.git(&["remote", "set-url", "origin", url]);
+        resolved_push_url(&repo.host, &format!("{}/sub", repo.path)).unwrap()
+    };
+    for url in ["../origin.git", "origin.git", "./a:b/origin.git"] {
+        assert_eq!(resolved(url), Some(format!("{top}/{url}")));
+    }
+    for url in ["/srv/origin.git", "git@github.com:o/r.git", "https://github.com/o/r.git", "file:///srv/origin.git"] {
+        assert_eq!(resolved(url), None, "{url}");
+    }
 }
 
 #[test]
@@ -3202,7 +3224,7 @@ fn a_conflict_outside_a_subdirectory_is_reported_under_diff_relative() {
     let mine = c.commit(&c.a, "sub/lib.py", "lib\n");
     let sub = c.diff_relative_sub();
     c.push_from_b("app.py", "one\ntheirs\n");
-    assert_eq!(c.host.merge_upstream(&sub, "main").unwrap().conflicts, ["app.py"]);
+    assert_eq!(c.merge_main(&sub).unwrap().conflicts, ["app.py"]);
     assert_eq!(c.head(&c.a), mine);
 }
 

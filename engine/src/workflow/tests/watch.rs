@@ -378,6 +378,7 @@ fn a_conflict_is_merged_resolved_and_pushed() {
     let calls: Vec<(String, Vec<String>)> = f.host.state().git_log.clone();
     let in_tree: Vec<&Vec<String>> = calls.iter().filter(|(cwd, _)| *cwd == tree).map(|(_, args)| args).collect();
     assert!(in_tree.iter().any(|args| args[0] == "merge" && args[1] == "--no-edit"), "{in_tree:?}");
+    assert!(!in_tree.iter().any(|args| args[0] == "fetch"), "{in_tree:?}");
     let title = format!("Merge origin/main into {BRANCH}");
     assert!(in_tree.iter().any(|args| args.starts_with(&strings(&["commit", "--quiet", "-m", &title]))), "{in_tree:?}");
     assert_eq!(pushes(&f).len(), 2);
@@ -455,6 +456,11 @@ fn with_the_gate_a_checks_round_judges_the_change_from_the_merge_base_with_origi
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     assert!(git_calls(&f).contains(&strings(&["merge-base", "HEAD", "origin/main"])), "{:?}", git_calls(&f));
     assert_eq!(text(&f.saved(), "base"), Some("merge-base-of-origin/main".into()));
+    let tree = fix_tree(&f);
+    let log = f.host.state().git_log.clone();
+    assert!(!log.iter().any(|(cwd, args)| *cwd == tree && args[0] == "fetch"), "{log:?}");
+    // The push from the fix tree resolves origin's URL in the checkout.
+    assert!(log.contains(&("/proj".into(), strings(&["remote", "get-url", "--push", "origin"]))), "{log:?}");
 }
 
 #[test]
@@ -568,6 +574,7 @@ fn a_worktree_an_earlier_round_left_at_another_commit_is_reset_to_the_head_answe
     let in_tree: Vec<Vec<String>> =
         f.host.state().git_log.iter().filter(|(cwd, _)| *cwd == tree).map(|(_, args)| args.clone()).collect();
     assert!(in_tree.contains(&strings(&["reset", "--quiet", "--hard", PUBLISHED])), "{in_tree:?}");
+    assert!(!in_tree.iter().any(|args| args[0] == "fetch"), "{in_tree:?}");
     assert!(f
         .told
         .lines()

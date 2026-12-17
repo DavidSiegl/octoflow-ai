@@ -656,7 +656,7 @@ impl FakeState {
             }
             ["push", ..] => return self.git_push(args),
             ["ls-remote", ..] => return self.git_ls_remote(args),
-            ["remote", "get-url", "origin"] => {
+            ["remote", "get-url", "origin"] | ["remote", "get-url", "--push", "origin"] => {
                 if !self.has_origin {
                     return Completed::new(2, "", "error: No such remote 'origin'");
                 }

@@ -82,10 +82,11 @@ fast-forwards the base branch; `open_worktree` and `check_repo` record the check
 whose upstream still names it (`check_repo` switching an in-place checkout to it before recording it) and refuses one
 never pushed (an in-place `--no-pr` run records no base, and is not checked); in a later round, a worktree run's
 `check_worktree` refuses a run whose worktree is gone unless the run is `published` (`pr_url` set, or `push_only`
-`pushed`). Each fetch of the run, its merge of `origin`'s base branch and `gh`'s lookup of `origin` go through
-`reaching_origin` (`workflow/origin.rs`), which waits out a short outage of `origin`; each read of `origin` by git runs
-under `ORIGIN_READ` (`host.rs`), whose git and ssh limits end a stalled try in an error `reaching_origin` tries again
-on, as it does the host's kill of a try at `NETWORK_TIMEOUT`. Then `walk` takes the steps in order, in `work_dir`:
+`pushed`). Each fetch of the run runs in the project's checkout, where a relative `origin` URL resolves, and
+goes, as `gh`'s lookup of `origin` does, through `reaching_origin` (`workflow/origin.rs`), which waits out a short
+outage of `origin`; each read of `origin` by git runs under `ORIGIN_READ` (`host.rs`), whose git and ssh limits end a
+stalled try in an error `reaching_origin` tries again on, as it does the host's kill of a try at `NETWORK_TIMEOUT`.
+Then `walk` takes the steps in order, in `work_dir`:
 
 - Each step's turn is `take_turn` and `step_turn`, prompted with `RunView::step_prompt`'s texts
   (`workflow/step_prompt.rs`): a read of the run's state, workflow, prompts and files, through `placeholder` and the

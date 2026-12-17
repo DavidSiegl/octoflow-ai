@@ -597,7 +597,7 @@ impl<'a> Workflow<'a> {
             return Ok(());
         }
         let base_branch = self.base_branch()?;
-        let upstream = self.reaching_origin(|| self.host.fetch(&cwd, &base_branch))?;
+        let upstream = self.fetch(&base_branch)?;
         self.host.add_worktree(&cwd, &worktree, &upstream)?;
         self.human.log(&format!("run {run_id} in worktree {worktree}, at {REMOTE}/{base_branch}"));
         self.save()
@@ -888,7 +888,7 @@ impl<'a> Workflow<'a> {
         let cwd = &self.state.cwd;
         let switch = || -> Result<(), OrchestratorError> {
             if self.host.branch_commit(cwd, base)?.is_none() {
-                let upstream = self.reaching_origin(|| self.host.fetch(cwd, base))?;
+                let upstream = self.fetch(base)?;
                 self.host.git(cwd, &["branch", "--quiet", "--track", base, &upstream])?;
             }
             self.host.git(cwd, &["switch", "--quiet", base]).map(drop)
@@ -1074,6 +1074,15 @@ impl<'a> Workflow<'a> {
     /// origin::reaching_origin tries it.
     fn reaching_origin<T>(&self, reach: impl FnMut() -> Result<T, OrchestratorError>) -> Result<T, OrchestratorError> {
         origin::reaching_origin(self.clocks, self.human, self.interrupt, reach)
+    }
+
+    /// Host::fetch of origin's branch for the run, tried again through a short outage of origin: its remote-tracking
+    /// ref, which the run's worktree, if it has one, reads as the checkout does. Errors: as Host::fetch's, after the
+    /// retries.
+    fn fetch(&self, branch: &str) -> Result<String, OrchestratorError> {
+        // Never in the worktree: git resolves a relative origin URL, such as ../origin.git, against the directory it
+        // runs in, and the human wrote it for the checkout.
+        self.reaching_origin(|| self.host.fetch(&self.state.cwd, branch))
     }
 
     /// The branch the pull request targets, recorded before the interview. Errors: none is recorded.
@@ -1282,7 +1291,7 @@ impl<'a> Workflow<'a> {
             if self.state.worktree.is_some() {
                 // From origin's base itself: the worktree's detached HEAD is where it was before the interview, and
                 // the project's own base branch is the human's.
-                let upstream = self.reaching_origin(|| self.host.fetch(&work_dir, &base_branch))?;
+                let upstream = self.fetch(&base_branch)?;
                 self.host.git(&work_dir, &["switch", "-c", &branch, &upstream])?;
             } else {
                 if current != base_branch {
@@ -1343,7 +1352,8 @@ impl<'a> Workflow<'a> {
             self.rewrite_on_leak(&base, |host, base, branch| {
                 host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished, &leaks)
             })?;
-            let push = |host: &dyn Host, base: &str, branch: &str| host.push_branch(&wd, branch, base, &leaks);
+            let cwd = self.state.cwd.clone();
+            let push = |host: &dyn Host, base: &str, branch: &str| host.push_branch(&wd, &cwd, branch, base, &leaks);
             if self.state.opens_pull_request() {
                 // A conflict is left to the human: the branch is pushed without the merge and the pull request says
                 // what conflicts.
@@ -1404,7 +1414,8 @@ impl<'a> Workflow<'a> {
     /// as RunState::merged_base, which otherwise keeps what an earlier publish saved. A conflicting merge leaves the
     /// branch as it was. Errors: origin cannot be reached, after its retries; the merge fails without a conflict; saving fails.
     fn merge_moved_base(&mut self, wd: &str, branch: &str, base_branch: &str) -> Outcome<()> {
-        let merge = self.reaching_origin(|| self.host.merge_upstream(wd, base_branch))?;
+        let upstream = self.fetch(base_branch)?;
+        let merge = self.host.merge_upstream(wd, &upstream)?;
         self.state.conflicts = merge.conflicts;
         if merge.merged.is_some() {
             self.state.merged_base = merge.merged;
