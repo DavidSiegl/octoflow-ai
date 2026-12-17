@@ -243,6 +243,20 @@ fn review_bot_repeats_on_run_drain_and_resume_and_each_help_lists_it() {
 }
 
 #[test]
+fn a_blank_review_bot_is_a_usage_error_on_run_drain_and_resume() {
+    let commands: [&[&str]; 3] = [&["run", "t"], &["drain", "--dry-run"], &["resume", "a1b2c3"]];
+    for command in commands {
+        for login in ["", "  "] {
+            let argv = [command, &["--review-bot", login]].concat();
+            let (message, status) = refused(&argv);
+            let why = format!("invalid value '{login}' for '--review-bot <LOGIN>': it is blank; name a bot's login");
+            assert!(message.contains(&why), "{argv:?}: {message}");
+            assert_eq!(status, 2, "{argv:?}");
+        }
+    }
+}
+
+#[test]
 fn every_flag_of_resume() {
     let args = resume(&["a1b2c3", "--force", "--quality-gate", "local", "--max-rounds", "5"]);
     assert_eq!((args.run_ref.as_str(), args.force, args.quality_gate), ("a1b2c3", true, true));
