@@ -281,6 +281,20 @@ fn review_bots_are_saved_only_when_named_and_a_state_without_them_reads_back() {
 }
 
 #[test]
+fn push_only_is_saved_only_when_set_and_a_state_without_it_reads_as_none() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    let text = state.to_text();
+    assert!(!text.contains("push_only"), "{text}");
+    assert_eq!(RunState::from_text(&text).unwrap().push_only, None);
+    for (push_only, saved) in [(PushOnly::Asked, "asked"), (PushOnly::Pushed, "pushed")] {
+        state.push_only = Some(push_only);
+        let text = state.to_text();
+        assert!(text.contains(&format!(r#""push_only":"{saved}""#)), "{text}");
+        assert_eq!(RunState::from_text(&text).unwrap(), state);
+    }
+}
+
+#[test]
 fn the_merged_base_is_saved_only_when_set_and_a_state_without_it_reads_as_none() {
     let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
     let text = state.to_text();

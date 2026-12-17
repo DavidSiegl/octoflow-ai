@@ -15,7 +15,7 @@ use crate::runs::{Condition, Health, ThisMachine, STALE};
 use crate::state::LOCAL_GATE;
 use crate::state::{
     find_run, judged_by_several, run_dir, AgentRecord, Backend, QualityGate, RunState, SavedRun, StepVerdict,
-    TurnRecord, Turns, WatchStage, NOTHING_TO_PUBLISH,
+    TurnRecord, Turns, WatchStage,
 };
 use crate::summary::turn_lines;
 use serde::Serialize;
@@ -40,7 +40,8 @@ pub struct RunRecord {
     pub workflow: String,
     /// The workflow's steps, in order; None when the workflow cannot be loaded.
     pub steps: Option<Vec<StepRef>>,
-    /// Whether the run opens a pull request; false for a --no-pr run.
+    /// Whether the run ends by publishing (RunState::pull_request), so has a publish stage: in a pull request, or
+    /// resumed with --no-pr in its pushed branch. False for a run started with --no-pr.
     pub pull_request: bool,
     /// As saved.
     pub phase: String,
@@ -498,13 +499,7 @@ pub fn show_run(world: &Connected, cwd: &str, run_ref: &str, target: &[String]) 
         ("branch", s.branch.clone()),
         ("base", s.base_branch.clone()),
         ("issue", s.issue.as_ref().map(|issue| format!("#{} {}", issue.number, issue.url))),
-        (
-            "pr",
-            s.pr_url
-                .clone()
-                .filter(|url| !url.is_empty())
-                .or_else(|| s.nothing_to_publish.then(|| NOTHING_TO_PUBLISH.into())),
-        ),
+        ("pr", s.pull_request_words().map(String::from)),
         ("cleanup", s.branch_cleanup.clone()),
         ("quality", quality_gate_line(s)),
         ("conflicts", Some(s.conflicts.join(", "))),

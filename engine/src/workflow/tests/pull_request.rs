@@ -4,6 +4,8 @@
 use std::cell::RefCell;
 
 use super::*;
+use crate::error::OrchestratorError;
+use crate::host::GhError;
 
 /// The default run with one review round per verdict, each Builder turn changing /proj/limiter.py.
 pub(super) fn rounds(verdicts: &[&str]) -> Script {
@@ -108,6 +110,42 @@ fn detached_head_is_refused() {
 fn not_a_git_repo_needs_no_pr() {
     let f = Fixture::on(Rc::new(FakeHost::new(None, "main")), new_state(), vec![("spec", vec![])]);
     assert!(failure(f.workflow(RunSettings::default()).run()).contains("--no-pr"));
+}
+
+#[test]
+fn an_origin_gh_finds_no_repository_at_is_refused_before_the_interview_in_place_and_in_a_worktree() {
+    for worktree in [None, Some("/proj/.octoflow-ai/worktrees/a1b2c3".to_string())] {
+        let mut state = new_state();
+        state.worktree = worktree;
+        let f = Fixture::on(Rc::new(FakeHost::default()), state, vec![("spec", vec![])]);
+        let said = "gh repo view --json url failed: none of the git remotes point to a known GitHub host";
+        f.host.state().github_repository = Err(GhError::Failed(OrchestratorError::new(said)));
+        let message = failure(f.workflow(RunSettings::default()).run());
+        assert_eq!(
+            message,
+            format!(
+                "gh finds no GitHub repository at origin, git@github.com:o/r.git, to open the run's pull request in: \
+                 {said}; pass --no-pr, or point origin at a GitHub repository"
+            )
+        );
+        assert!(f.herdr.state().calls.is_empty());
+        let host = f.host.state();
+        assert_eq!(host.repositories_asked, ["git@github.com:o/r.git"]);
+        assert!(host.worktrees.is_empty() && host.git_calls.iter().all(|c| c[0] != "fetch"), "{:?}", host.git_calls);
+    }
+}
+
+#[test]
+fn a_run_without_a_pull_request_does_not_ask_gh_about_origin() {
+    for worktree in [None, Some("/proj/.octoflow-ai/worktrees/a1b2c3".to_string())] {
+        let mut state = new_state();
+        state.worktree = worktree;
+        let f = Fixture::on(Rc::new(FakeHost::default()), state, rounds(&[APPROVE]));
+        f.host.state().github_repository = Err(GhError::Failed(OrchestratorError::new("no GitHub host")));
+        let settings = RunSettings { pull_request: false, ..RunSettings::default() };
+        assert_eq!(f.workflow(settings).run(), verdict(APPROVE));
+        assert!(f.host.state().repositories_asked.is_empty());
+    }
 }
 
 /// A Builder turn of round n that writes its report and nothing git tracks: whatever else it did is in ignored files.

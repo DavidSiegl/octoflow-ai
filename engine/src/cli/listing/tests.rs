@@ -14,6 +14,7 @@ use crate::host::fake::{FakeHost, FakePr, HOST_EPOCH};
 use crate::host::{Completed, ProcessHost};
 use crate::interrupt::Interrupt;
 use crate::json::{Object, ValueExt};
+use crate::state::{BRANCH_PUSHED_ONLY, NOTHING_TO_PUBLISH};
 use crate::test_support::{accepting, impl_, read_saved, solo, TempDir};
 use crate::timestamp::iso_utc;
 use crate::workflow_file::workflow_definition;
@@ -914,6 +915,12 @@ fn branch_pull_request_and_conflicts() {
     for label in ["branch", "base", "pr", "conflicts"] {
         assert!(!has_line(&out, label), "{label}: {out}");
     }
+}
+
+#[test]
+fn a_run_whose_branch_was_pushed_alone_says_so_where_its_pull_request_would_be() {
+    let out = shown(&[show_state(&[("pr_url", Value::Null), ("push_only", "pushed".into())])]);
+    assert!(out.contains(&format!("\npr         {BRANCH_PUSHED_ONLY}\n")), "{out}");
 }
 
 #[test]

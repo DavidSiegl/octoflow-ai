@@ -72,6 +72,14 @@
      "auth",
      "status"
     ]
+   },
+   {
+    "gh": [
+     "repo",
+     "view",
+     "--json",
+     "url"
+    ]
    }
   ],
   "3": [
@@ -102,6 +110,14 @@
     "gh": [
      "auth",
      "status"
+    ]
+   },
+   {
+    "gh": [
+     "repo",
+     "view",
+     "--json",
+     "url"
     ]
    }
   ],
@@ -220,7 +236,8 @@
     "ok      gh: logged in",
     "ok      gitleaks: `gitleaks git` runs",
     "ok      git checkout: <world>/project",
-    "ok      origin: <world>/origin.git"
+    "ok      origin: <world>/origin.git",
+    "ok      origin on GitHub: https://github.com/parity/project"
    ],
    [
     "ok      herdr: herdr 0.9.4",
@@ -240,7 +257,8 @@
     "ok      gh: logged in",
     "ok      gitleaks: `gitleaks git` runs",
     "ok      git checkout: <world>/project",
-    "ok      origin: <world>/origin.git"
+    "ok      origin: <world>/origin.git",
+    "ok      origin on GitHub: https://github.com/parity/project"
    ],
    [
     "ok      herdr: herdr 0.9.4",
@@ -277,7 +295,9 @@
     "missing git checkout: skipped: needs git",
     "        fix: fix git first",
     "missing origin: skipped: needs git checkout",
-    "        fix: fix git checkout first"
+    "        fix: fix git checkout first",
+    "warn    origin on GitHub: skipped: needs gh; a run without --no-pr refuses to start",
+    "        fix: fix gh first"
    ]
   ]
  }

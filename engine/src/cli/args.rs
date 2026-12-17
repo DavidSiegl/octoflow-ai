@@ -215,6 +215,9 @@ pub struct ResumeArgs {
     pub watch_pr: bool,
     /// --no-watch-pr: have the run stop watching its pull request, or not start.
     pub no_watch_pr: bool,
+    /// --no-pr: end the run with its branch pushed and no pull request. Unlike run's (RunArgs::no_pr), which leaves
+    /// the change uncommitted.
+    pub no_pr: bool,
     /// --answer-reviews: have the run's watch answer review threads, as run --answer-reviews does.
     pub answer_reviews: bool,
     /// --no-answer-reviews: have the run's watch stop answering review threads.
@@ -383,6 +386,7 @@ pub fn parse_args(argv: impl IntoIterator<Item = OsString>, config: &ConfigDir) 
             no_quality_gate: m.get_flag("no-quality-gate"),
             watch_pr: m.get_flag("watch-pr"),
             no_watch_pr: m.get_flag("no-watch-pr"),
+            no_pr: m.get_flag("no-pr"),
             answer_reviews: m.get_flag("answer-reviews"),
             no_answer_reviews: m.get_flag("no-answer-reviews"),
             review_bots: review_bots(m),
@@ -445,7 +449,7 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
                      pull request says it closes the issue",
                 ),
         )
-        // Run only: a resumed run may already be on its own branch, so whether it ends in a pull request is fixed.
+        // Not resume's --no-pr, which pushes the branch: a resumed run may already be on it, its change committed.
         .arg(Arg::new("no-pr").long("no-pr").action(ArgAction::SetTrue).conflicts_with("watch-pr").help(
             "Leave the change uncommitted in the working tree and the workspace open, instead of opening a pull \
              request",
@@ -483,6 +487,16 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
                 .long("no-watch-pr")
                 .action(ArgAction::SetTrue)
                 .help("Stop watching the run's pull request, or never start: a run in its watch ends done"),
+        )
+        .arg(
+            Arg::new("no-pr")
+                .long("no-pr")
+                .action(ArgAction::SetTrue)
+                .conflicts_with_all(["watch-pr", "answer-reviews"])
+                .help(
+                    "End the run with its branch pushed and no pull request, as when gh cannot open one for its origin; \
+                     later resumes keep to it. Refused for a run whose pull request is open, or started with --no-pr",
+                ),
         )
         .arg(answer_reviews_arg().conflicts_with("no-answer-reviews"))
         .arg(Arg::new("no-answer-reviews").long("no-answer-reviews").action(ArgAction::SetTrue).help(
@@ -675,8 +689,8 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
              later and a way to reach it, each harness's CLI, taking the flags of each permission mode a run \
              maps for it, fresh and resumed, where that CLI refuses an unknown flag even when asked its version, \
              and its herdr integration, git {} or later, gh logged in, gitleaks, and with --cwd a git checkout \
-             with an {REMOTE}, then what --quality-gate local needs and which gate release judges the project. \
-             Prints a \
+             with an {REMOTE}, on GitHub for a run that opens a pull request, then what --quality-gate local \
+             needs and which gate release judges the project. Prints a \
              line each, ok, missing, or warn for one only some runs need, with a fix under each that is not ok. \
              Installs nothing and writes nothing into the project, unless --setup-gate asks it to write the local \
              quality gate's files there; checking the gate makes the gate's cache directory, as a gated run does. Exit status 0 when nothing is missing and any setup succeeded, {EXIT_ERROR} otherwise.",

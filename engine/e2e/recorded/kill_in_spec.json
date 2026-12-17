@@ -149,6 +149,14 @@
     }
    },
    {
+    "gh": [
+     "repo",
+     "view",
+     "--json",
+     "url"
+    ]
+   },
+   {
     "herdr": [
      "workspace",
      "create",
@@ -853,6 +861,14 @@
       "proofs": []
      }
     }
+   },
+   {
+    "gh": [
+     "repo",
+     "view",
+     "--json",
+     "url"
+    ]
    },
    {
     "herdr": [

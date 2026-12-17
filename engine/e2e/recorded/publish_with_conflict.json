@@ -139,6 +139,14 @@
     }
    },
    {
+    "gh": [
+     "repo",
+     "view",
+     "--json",
+     "url"
+    ]
+   },
+   {
     "herdr": [
      "workspace",
      "create",

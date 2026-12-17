@@ -92,8 +92,9 @@ later runs.
 - For `--machine`, which only the CLI has: the machine saved in herdr, and non-interactive SSH to it. The
   orchestrator's commands share one SSH connection (OpenSSH's `ControlMaster`) unless the server refuses a second
   session ([Running the agents on another machine](docs/design.md#running-the-agents-on-another-machine)).
-- Unless you use `--no-pr`: a git checkout with an `origin` you can push to, and [`gh`](https://cli.github.com)
-  logged in. `--worktree` needs a branch checked out and an `origin` even with `--no-pr`. `--issue` needs `gh`
+- Unless you use `--no-pr`: a git checkout with an `origin` you can push to that is a GitHub repository, and
+  [`gh`](https://cli.github.com) logged in. A run checks before its first turn that `gh` finds the repository at
+  `origin`, and refuses to start otherwise; `doctor` warns of it. `--worktree` needs a branch checked out and an `origin` even with `--no-pr`. `--issue` needs `gh`
   logged in even with `--no-pr`.
 - For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.19+ and git 2.36+. Every
   push, and every reply `--answer-reviews` posts, is first scanned for secrets with the base's `.gitleaks.toml` and
@@ -430,7 +431,7 @@ only when given `--cwd`.
 | `--workflow-file FILE` | `run` and `drain`: like `--workflow`, for the workflow file at `FILE`. |
 | `--spec FILE` | `run` only: skip the interview. `FILE` is read on this machine, relative to the current directory, not `--cwd`. It becomes the first step's handoff file, and the run starts at the next step. Without a task, the task is the spec's level-one heading on its first line, else `FILE`'s name. Needs a workflow whose first step writes the spec, such as `default` or `product-team`. Later steps that wait for you, such as `design`'s direction and acceptance, still wait. |
 | `--issue N` | `run` only: the task is issue `N` of the repository `gh` finds in the project, the one the pull request opens in. The task's first line is `Issue #N: <title>`, then comes the issue's body, if the issue's author has write access (admin, maintain or write) to the repository; otherwise the first line is `Issue #N` alone, since the author can edit the title at any time. Then come the comments by people with write access, oldest first; bots' text is left out. The issue is refused if it is closed, or if its author has no write access and no one with write access has commented. The Spec Collector interviews you from it. `show` names the issue, and the pull request's body says `Closes #N`, which GitHub honours only for a pull request into the default branch; for any other base the run logs that merging will not close the issue. Not with a task or `--spec`. |
-| `--no-pr` | `run` only: leave the change uncommitted and the workspace open instead of opening a pull request. Works outside git. |
+| `--no-pr` | `run`: leave the change uncommitted and the workspace open instead of opening a pull request. Works outside git. `resume`: end the run with its branch pushed and no pull request, as when `gh` cannot open one; later resumes keep to it. Refused for a run started with `--no-pr` or whose pull request is open. |
 | `--watch-pr` | `run`, `drain` and `resume`: after opening the pull request, check it every minute until it is merged and its merge commit's checks pass, then end the run done. The Builder fixes a failing check or a conflict with the base in its own worktree and pushes on top. The run fails past `--max-watch-fixes`, if the pull request is closed unmerged, or if the merge commit's checks fail. `resume` picks the watch up from the pull request's current state. A workflow with `watch_pr = true` ([Your own workflows](#your-own-workflows)) watches without the flag. Not with `--no-pr`; see [Watching the pull request](docs/design.md#watching-the-pull-request). |
 | `--max-watch-fixes N` | For a run that watches its pull request: fix rounds, review rounds among them, before a failing check, a conflict or a review thread to answer fails the run (default 3); `0` fails it at the first. |
 | `--answer-reviews` | `run`, `drain` and `resume`: for a run that watches its pull request, also answer its unresolved review threads where someone with write access to the repository commented since the run last replied. In a review round, the Builder fixes, declines or asks in each thread, and sees only the comments of people with write access; the run pushes what changed, then replies in each thread, naming the run and the round, and never resolves one. A reply gitleaks finds a secret in is not posted: the run stops for you to take it out of that thread's answer in the round's report (`watch-fix-<n>.md` in the run's directory) and resume. A writer's later comment in a thread makes it count again. A round that asks in a thread notifies you (`Builder asks in 2 review threads of <pull request URL>`), and `list`, `show` and the app say "waiting on your answer in 2 review threads" until you answer or resolve them. Review rounds come after a conflict and a failing check, and count toward `--max-watch-fixes`. A workflow with `answer_reviews = true` answers without the flag. See [Watching the pull request](docs/design.md#watching-the-pull-request). |
@@ -447,8 +448,9 @@ only when given `--cwd`.
 | `--json`, `--pr-state` | `list` only: print the runs as one JSON document, and with `--pr-state` ask `gh` for each pull request's state. |
 | `--setup-gate`, `--pin-gate VERSION` | `doctor` only: write the local gate's starter files into the project, and with `--pin-gate` a `ci/gate.pin`; see [Requirements](#requirements). |
 
-A run saves its settings. `resume` takes the same flags as `run` except `--no-pr`, `--worktree`, `--workflow`,
-`--workflow-file` and `--spec`, and a flag given to `resume` overrides the saved value. Turning the quality gate on
+A run saves its settings. `resume` takes the same flags as `run` except `--worktree`, `--workflow`,
+`--workflow-file` and `--spec`, and a flag given to `resume` overrides the saved value; its `--no-pr` pushes the
+branch, unlike `run`'s. Turning the quality gate on
 or off on `resume` has [its own rules](docs/quality-gate.md#turning-the-gate-on-or-off-on-resume).
 
 ### Harnesses
@@ -563,10 +565,10 @@ untracked and ignored files, such as a `.venv`, are not in it, though Claude Cod
 get access to it through a flag, opencode through a `permission.external_directory` rule in its
 `OPENCODE_CONFIG_CONTENT`; pi never asks before a write, so it needs nothing.
 
-The worktree is removed once the pull request is open. A failed or `--no-pr` run keeps its worktree, whose path
+The worktree is removed once the pull request is open, or the branch pushed by `resume --no-pr`. A failed or `--no-pr` run keeps its worktree, whose path
 `show` prints. `close` removes a failed run's worktree, discarding its changes, but keeps a finished `--no-pr`
 run's, which holds the change. A `--worktree` run whose worktree is gone can be resumed only if its pull request
-is already open.
+is already open or its branch was pushed by `resume --no-pr`.
 
 If the worktree could not be removed because it had changes, it stays, with the run's branch checked out. Once the pull
 request is merged, or has been closed for 14 days, `prune` removes it, if it is under `.octoflow-ai/worktrees/` and it

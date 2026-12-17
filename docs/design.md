@@ -31,6 +31,9 @@ the process that drives them. `resume` picks the run up where `state.json` says 
 - A run stopped while opening its pull request does not commit twice, merge the base branch twice, or open a
   second pull request. A merge it left half done is aborted before anything is committed, so conflict markers
   never are.
+- A run whose pull request `gh` cannot open, as for an `origin` that is not on GitHub, stops after the push.
+  `resume --no-pr` ends it with the branch pushed and no pull request. It is not `run --no-pr`, whose change stays
+  uncommitted: a run that was to publish has its change on a branch of its own, and may have committed it already.
 - Past the spec phase, the Builder's change lives uncommitted on the run's branch until the pull request. A
   resume refuses to start, and publishing refuses to commit, while HEAD is another branch or detached; the error
   names the branch to check out, and nothing is switched or stashed for you. Once you check it out, `resume`

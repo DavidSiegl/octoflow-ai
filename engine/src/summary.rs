@@ -4,7 +4,7 @@
 use crate::harness::{Tokens, Usage};
 use crate::json::{Object, ValueExt};
 use crate::pipeline::Pipeline;
-use crate::state::{RunState, TurnRecord, NOTHING_TO_PUBLISH};
+use crate::state::{RunState, TurnRecord};
 use crate::timestamp::{epoch_seconds, iso_utc};
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
@@ -161,11 +161,7 @@ pub fn run_summary(state: &RunState, pipeline: &Pipeline, rounds: &[String], now
         let harness = s.harness(role);
         format!("| {label} ({role}) | {harness} | {} |", s.model_ran_on(role))
     });
-    let pr = match s.pr_url.as_deref().filter(|u| !u.is_empty()) {
-        Some(url) => url,
-        None if s.nothing_to_publish => NOTHING_TO_PUBLISH,
-        None => "none",
-    };
+    let pr = s.pull_request_words().unwrap_or("none");
     let branch = s.branch.as_deref().filter(|b| !b.is_empty()).map_or("none".to_string(), |b| format!("`{b}`"));
     let mut lines = vec![
         format!("# Run {}", s.run_id),

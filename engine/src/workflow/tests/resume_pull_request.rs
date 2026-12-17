@@ -7,6 +7,7 @@
 use super::pull_request::{git_calls, BRANCH, FAST_FORWARD, FETCH, MERGE};
 use super::*;
 use crate::host::GIT_STATUS_ARGS;
+use crate::state::{PushOnly, BRANCH_PUSHED_ONLY};
 use crate::test_support::herdr_server;
 
 const ON_BRANCH: &[&str] = &["rev-parse", "--abbrev-ref", "HEAD"];
@@ -153,6 +154,59 @@ fn publish_resumed_after_the_pull_request_only_switches_back() {
     assert!(f.host.state().prs.is_empty());
     assert_eq!(git_calls(&f), [strings(&["switch", "--quiet", "main"])]);
     assert_eq!(wf.state().phase, "done");
+}
+
+/// state, resumed with --no-pr (cli::start's resume_without_pr).
+fn push_only(mut state: RunState) -> RunState {
+    state.push_only = Some(PushOnly::Asked);
+    state
+}
+
+#[test]
+fn publish_resumed_with_no_pr_pushes_the_branch_and_opens_no_pull_request() {
+    // Stuck at gh: the change committed, and the base moved on since.
+    let host = host_on("def456", BRANCH);
+    host.state().upstream = Some("u3".into());
+    let f = Fixture::resume(host, push_only(approved_publish()), vec![], &[], &[]);
+    let mut wf = f.workflow(f.as_saved());
+    assert_eq!(wf.run(), verdict(APPROVE));
+    let s = wf.state();
+    assert_eq!((s.phase.as_str(), s.push_only, s.pr_url.as_deref()), ("done", Some(PushOnly::Pushed), None));
+    assert_eq!((s.branch.as_deref(), s.error.as_deref()), (Some(BRANCH), None));
+    let calls = git_calls(&f);
+    assert_eq!(count(&calls, &["push", "--quiet", "--set-upstream", "origin", BRANCH]), 1);
+    assert!(!calls.iter().any(|c| c[0] == "merge" || c[0] == "commit"), "{calls:?}");
+    assert_eq!(calls.last(), Some(&strings(&["switch", "--quiet", "main"])));
+    let host = f.host.state();
+    assert!(host.prs.is_empty() && host.repositories_asked.is_empty());
+    let summary = &host.files[&format!("{}/summary.md", f.state.dir())];
+    assert!(summary.contains(&format!("- **Pull request:** {BRANCH_PUSHED_ONLY}\n")), "{summary}");
+    drop(host);
+    assert!(called(&f, &Call::Close { workspace: "w1".into() }));
+}
+
+#[test]
+fn review_resumed_with_no_pr_commits_and_pushes_once_approved() {
+    let host = host_on("abc123", BRANCH);
+    host.state().changed.insert("/proj/limiter.py".into());
+    let script = vec![("review", vec![review_turn(1, APPROVE)])];
+    let f = Fixture::resume(host, push_only(pr_run("review")), script, &[], &[]);
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    let calls = git_calls(&f);
+    assert_eq!(calls.iter().filter(|c| c[0] == "commit").count(), 1);
+    assert_eq!(count(&calls, &["push", "--quiet", "--set-upstream", "origin", BRANCH]), 1);
+    assert!(f.host.state().prs.is_empty());
+}
+
+#[test]
+fn a_run_stopped_after_pushing_its_branch_alone_finishes_without_its_worktree() {
+    let mut state = approved_publish();
+    (state.push_only, state.worktree) = (Some(PushOnly::Pushed), Some("/proj/.octoflow-ai/worktrees/a1b2c3".into()));
+    let f = Fixture::resume(host_on("abc123", "main"), state, vec![], &[], &[]);
+    let mut wf = f.workflow(f.as_saved());
+    assert_eq!(wf.run(), verdict(APPROVE));
+    assert_eq!(wf.state().phase, "done");
+    assert!(!git_calls(&f).iter().any(|c| MUTATING.contains(&c[0].as_str())), "{:?}", git_calls(&f));
 }
 
 #[test]

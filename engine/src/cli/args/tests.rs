@@ -409,11 +409,23 @@ fn unknown_workflow_is_a_usage_error() {
 
 #[test]
 fn flags_of_how_a_run_starts_are_run_only() {
-    // A resumed run keeps its workflow, where it works and whether it ends in a pull request.
-    for flag in [&["--workflow", "default"][..], &["--workflow-file", "/w.toml"], &["--worktree"], &["--no-pr"]] {
+    // A resumed run keeps its workflow and where it works.
+    for flag in [&["--workflow", "default"][..], &["--workflow-file", "/w.toml"], &["--worktree"]] {
         let argv: Vec<&str> = ["resume", "a1b2c3"].iter().chain(flag).copied().collect();
         let (message, status) = refused(&argv);
         assert!(message.contains(&format!("unexpected argument '{}'", flag[0])), "{message}");
+        assert_eq!(status, 2);
+    }
+}
+
+#[test]
+fn resume_takes_no_pr_without_the_flags_of_a_pull_request() {
+    assert!(!resume(&["a1b2c3"]).no_pr);
+    assert!(resume(&["a1b2c3", "--no-pr"]).no_pr);
+    assert!(parse(&["resume", "--help"]).unwrap_err().to_string().contains("--no-pr"));
+    for flag in ["--watch-pr", "--answer-reviews"] {
+        let (message, status) = refused(&["resume", "a1b2c3", "--no-pr", flag]);
+        assert!(message.contains(flag) && message.contains("cannot be used with"), "{message}");
         assert_eq!(status, 2);
     }
 }

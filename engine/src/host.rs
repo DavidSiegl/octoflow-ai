@@ -70,6 +70,13 @@ exec ssh $t'
   export GIT_SSH_COMMAND GIT_SSH_VARIANT
 fi
 exec git -C "$c" "$@""#;
+/// Prints the JSON gh gives for the repository a git remote at the URL `$1` is, run in an empty repository whose only
+/// remote that is: in a project's checkout gh answers for any of its remotes on GitHub, and an argument in place of a
+/// remote would lose the host aliases of ssh's configuration, which gh resolves in a remote's URL alone.
+const REMOTE_REPOSITORY: &str = r#"d=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$d"' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+git init --quiet --bare "$d" && git -C "$d" remote add origin "$1" && cd -- "$d" && gh repo view --json url"#;
 /// What the error of a read of origin (ORIGIN_READ) says, after the git command and before NETWORK_TIMEOUT, when the
 /// host killed it for running past that: crate::workflow::origin_unreachable tries it again. No other command's error
 /// says it.
@@ -1288,6 +1295,29 @@ pub trait Host {
         self.run(&argv, None, NETWORK_TIMEOUT)
     }
 
+    /// The page, https://HOST/OWNER/REPO, of the GitHub repository that gh finds at remote_url, the URL of a git
+    /// remote as `git remote get-url` gives it. Asks GitHub. Errors: GhError::Unusable when gh is missing or logged
+    /// out; GhError::Failed when it finds none, as for a path or another forge's URL, or fails otherwise.
+    fn github_repository(&self, remote_url: &str) -> Result<String, GhError> {
+        let args = ["repo", "view", "--json", "url"];
+        // A timeout's own error would show the whole script.
+        let exec =
+            self.exec(&["sh", "-c", REMOTE_REPOSITORY, "_", remote_url], None, NETWORK_TIMEOUT).map_err(|e| {
+                GhError::Failed(match e {
+                    ExecError::TimedOut(_) => OrchestratorError(format!(
+                        "gh {} did not answer within {NETWORK_TIMEOUT} seconds",
+                        shlex_join(&args)
+                    )),
+                    e => e.into(),
+                })
+            })?;
+        let out = gh_printed(self, &args, decoded(exec).map_err(GhError::Failed)?)?;
+        let (reply, out) = parsed_json(out, "gh repo view")?;
+        text(&reply, "url")
+            .map(String::from)
+            .map_err(|why| GhError::Failed(OrchestratorError(format!("gh repo view printed {:?}: {why}", out.trim()))))
+    }
+
     /// The pull request at url's state, head commit and closing time, as gh reports them. Errors: GhError::Unusable
     /// when gh is missing or logged out, GhError::Failed when it fails otherwise or prints what is not that.
     fn pull_request(&self, cwd: &str, url: &str) -> Result<PullRequest, GhError> {
@@ -2076,7 +2106,11 @@ fn gh_graphql<H: Host + ?Sized>(
 /// The JSON that gh, given args in cwd, printed, and the text it came as; what names the command in an error about
 /// what it printed. Errors: as gh_out's, and GhError::Failed when it prints what is no JSON.
 fn gh_json<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str], what: &str) -> Result<(Value, String), GhError> {
-    let out = gh_out(host, cwd, args)?;
+    parsed_json(gh_out(host, cwd, args)?, what)
+}
+
+/// out, what the gh command what printed, as JSON, and out again. Errors: GhError::Failed when it is no JSON.
+fn parsed_json(out: String, what: &str) -> Result<(Value, String), GhError> {
     match serde_json::from_str::<Value>(&out) {
         Ok(json) => Ok((json, out)),
         Err(e) => Err(GhError::Failed(OrchestratorError(format!("{what} printed {:?}: {e}", out.trim())))),
@@ -2086,7 +2120,11 @@ fn gh_json<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str], what: &str) -> 
 /// What gh, given args in cwd, printed on stdout. Errors: GhError::Unusable when gh is missing or logged out,
 /// GhError::Failed when it fails otherwise.
 fn gh_out<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<String, GhError> {
-    let proc = host.gh_run(cwd, args).map_err(GhError::Failed)?;
+    gh_printed(host, args, host.gh_run(cwd, args).map_err(GhError::Failed)?)
+}
+
+/// What gh printed on stdout, proc being gh given args on host. Errors: as gh_out's.
+fn gh_printed<H: Host + ?Sized>(host: &H, args: &[&str], proc: Completed) -> Result<String, GhError> {
     if GH_UNUSABLE_STATUS.contains(&proc.status) {
         let said = if proc.stderr.is_empty() { &proc.stdout } else { &proc.stderr };
         return Err(GhError::Unusable(OrchestratorError(format!(

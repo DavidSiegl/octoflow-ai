@@ -72,9 +72,9 @@ That is the default workflow's; in general a run's `phase` is the id of its curr
 first step. Before anything else, `check_start` checks that the run can finish: `check_alone` refuses a run
 in the checkout while another one there is live (a worktree run neither refuses nor counts); in round 0 (before
 its first editing step), a worktree run's `open_worktree` checks for a branch and an `origin`, fetches the base
-branch and adds the worktree at `origin`'s (or finds it from before), a run that pushes or is gated checks that
+branch and adds the worktree at `origin`'s (or finds it from before), a run that opens a pull request checks by `check_origin_on_github`, before anything is fetched or a worktree made, that `gh` finds a GitHub repository at `origin` (`Host::github_repository`, which shows `gh` that remote alone), a run that pushes or is gated checks that
 gitleaks runs, `check_gate` checks the working tree and `local_gate::preflight`, and for an in-place run `check_repo` fast-forwards the base branch; `open_worktree` and `check_repo` record the checked-out branch as the base by `base_to_take`, which refuses the branch of another run that is not closed, or of a closed one that `origin` lacks by `git ls-remote`, and then, by `base_on_origin`, takes `origin`'s default branch in place of a branch `origin` deleted whose upstream still names it (`check_repo` switching an in-place checkout to it before recording it) and refuses one never pushed (an in-place `--no-pr` run records no base, and is not checked); in a later round,
-a worktree run's `check_worktree` refuses a run whose worktree is gone unless `pr_url` is set. Each fetch of the run, and its merge of `origin`'s base branch, goes through `reaching_origin` (`workflow/origin.rs`), which waits out a short
+a worktree run's `check_worktree` refuses a run whose worktree is gone unless the run is `published` (`pr_url` set, or `push_only` `pushed`). Each fetch of the run, and its merge of `origin`'s base branch, goes through `reaching_origin` (`workflow/origin.rs`), which waits out a short
 outage of `origin`; each read of `origin` runs under `ORIGIN_READ` (`host.rs`), whose git and ssh limits end a
 stalled try in an error `reaching_origin` tries again on, as it does the host's kill of a try at `NETWORK_TIMEOUT`.
 Then `walk` takes the steps in order, in `work_dir`:
@@ -99,7 +99,7 @@ Then `walk` takes the steps in order, in `work_dir`:
   gate, a last quality round that did not pass (`gate_passed`) records `QUALITY_GATE_FAILED` instead, which does not
   count.
 - `publish`, only with a pull request: `publish` commits, merges `origin`'s base branch in (recording
-  `conflicts` and aborting when it conflicts, else `merged_base`, the commit merged, when it made a merge commit), pushes and records `pr_url`, skipping any step already done.
+  `conflicts` and aborting when it conflicts, else `merged_base`, the commit merged, when it made a merge commit), pushes and records `pr_url`, skipping any step already done. After `resume --no-pr` (`push_only`) it merges nothing and opens nothing: it commits, pushes and records `push_only` as `pushed`.
   Then `leave_work_dir` checks the base branch out again, or in a worktree run removes the worktree, only
   logging a failure.
 - `done`: `end_done_run` counts tokens and writes the summary and metrics, `owner` is cleared,

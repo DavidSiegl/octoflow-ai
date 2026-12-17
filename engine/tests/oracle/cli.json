@@ -69,6 +69,7 @@
    "--max-rounds",
    "--model",
    "--no-quality-gate",
+   "--no-pr",
    "--no-watch-pr",
    "--answer-reviews",
    "--no-answer-reviews",

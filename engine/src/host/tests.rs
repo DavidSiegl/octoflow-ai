@@ -386,6 +386,39 @@ fn gh_argv(bin: &str) -> Vec<String> {
 }
 
 #[test]
+fn github_repository_shows_gh_the_remote_alone() {
+    let ssh = FakeSsh::new(&[]);
+    let bin = ssh.dir.join("bin");
+    // gh as it resolves a remote: it names the ones it sees, and answers only for one on github.com.
+    tool(
+        &bin,
+        "gh",
+        "#!/bin/sh\nd=$(dirname \"$0\")\npwd > \"$d/gh-cwd\"\ngit remote -v > \"$d/remotes\"\necho \"$*\" > \"$d/gh-args\"\n\
+         grep -q github.com \"$d/remotes\" && echo '{\"url\": \"https://github.com/o/r\"}' && exit\n\
+         echo 'no known GitHub host' >&2; exit 1\n",
+    );
+    let url = "git@github.com:o/r it's.git";
+    assert_eq!(ssh.host.github_repository(url).unwrap(), "https://github.com/o/r");
+    assert_eq!(read(&format!("{bin}/gh-args")).trim(), "repo view --json url");
+    assert_eq!(
+        read(&format!("{bin}/remotes")).lines().collect::<Vec<_>>(),
+        [format!("origin\t{url} (fetch)"), format!("origin\t{url} (push)")]
+    );
+    // The repository it was asked in is gone.
+    assert!(!std::path::Path::new(read(&format!("{bin}/gh-cwd")).trim()).exists());
+    let e = ssh.host.github_repository("/srv/origin.git").unwrap_err();
+    let GhError::Failed(e) = e else { panic!("{e:?}") };
+    assert!(e.0.starts_with("gh repo view --json url failed"), "{e}");
+    assert!(e.0.ends_with(": no known GitHub host"), "{e}");
+    tool(&bin, "gh", "#!/bin/sh\necho 'run gh auth login' >&2; exit 4\n");
+    let e = ssh.host.github_repository(url).unwrap_err();
+    assert!(matches!(&e, GhError::Unusable(e) if e.0.ends_with("run gh auth login")), "{e:?}");
+    tool(&bin, "gh", "#!/bin/sh\necho '{}'\n");
+    let e = ssh.host.github_repository(url).unwrap_err();
+    assert!(matches!(&e, GhError::Failed(e) if e.0.starts_with("gh repo view printed \"{}\"")), "{e:?}");
+}
+
+#[test]
 fn create_pr_runs_gh_in_the_project() {
     let project = TempDir::new();
     let ssh = FakeSsh::new(&[]);
