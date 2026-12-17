@@ -317,13 +317,6 @@ fn usage_errors_exit_2_naming_the_problem() {
             &["resume", "a1b2c3", "--max-quality-rounds", "2", "--no-quality-gate"],
             "does not apply with --no-quality-gate",
         ),
-        (
-            &["run", "--quality-gate", "folder/job", "t"],
-            "the Jenkins quality gate was removed in 0.72.0; use --quality-gate local",
-        ),
-        (&["drain", "--quality-gate", "folder/job", "dir"], "the Jenkins quality gate was removed in 0.72.0"),
-        (&["resume", "a1b2c3", "--quality-gate", "/local"], "the Jenkins quality gate was removed in 0.72.0"),
-        (&["run", "--quality-gate", "", "t"], "the Jenkins quality gate was removed in 0.72.0"),
         (&["run", "--role-model", "build", "t"], "expected ROLE=MODEL, not \"build\""),
         (&["run", "--role-model", "=m", "t"], "expected ROLE=MODEL"),
         (
@@ -543,6 +536,26 @@ fn unknown_kinds_are_usage_errors() {
         let (message, status) = refused(argv);
         assert!(message.contains("agy, claude, codex, opencode, pi"), "{argv:?}: {message}");
         assert_eq!(status, 2);
+    }
+}
+
+#[test]
+fn an_unknown_quality_gate_is_refused_by_name_whether_a_typo_or_an_old_jenkins_job() {
+    for gate in ["bogus", "folder/job", "/local", ""] {
+        let argvs: [&[&str]; 3] = [
+            &["run", "--quality-gate", gate, "t"],
+            &["drain", "--quality-gate", gate, "dir"],
+            &["resume", "a1b2c3", "--quality-gate", gate],
+        ];
+        let why = format!(
+            "unknown quality gate {gate:?}: local is the only one (the Jenkins gate, which took a job name, was \
+             removed in 0.72.0)"
+        );
+        for argv in argvs {
+            let (message, status) = refused(argv);
+            assert!(message.contains(&why), "{argv:?}: {message}");
+            assert_eq!(status, 2, "{argv:?}");
+        }
     }
 }
 

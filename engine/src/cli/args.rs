@@ -965,14 +965,18 @@ fn watch_pr_arg() -> Arg {
     )
 }
 
-/// The --quality-gate flag of run, drain and resume, whose one value is LOCAL_GATE; any other is a usage error
-/// naming the release that removed the Jenkins gate, the flag's other values.
+/// The --quality-gate flag of run, drain and resume, whose one value is LOCAL_GATE. Any other is a usage error worded
+/// for both a typo and an old Jenkins job name, which nothing tells apart: it quotes the value as unknown and names
+/// the release that removed the Jenkins gate.
 fn quality_gate_arg() -> Arg {
     Arg::new("quality-gate").long("quality-gate").value_name("GATE").value_parser(|text: &str| {
         if text == LOCAL_GATE {
             Ok(text.to_string())
         } else {
-            Err(format!("the Jenkins quality gate was removed in 0.72.0; use --quality-gate {LOCAL_GATE}"))
+            Err(format!(
+                "unknown quality gate {text:?}: {LOCAL_GATE} is the only one (the Jenkins gate, which took a job \
+                 name, was removed in 0.72.0)"
+            ))
         }
     })
 }
