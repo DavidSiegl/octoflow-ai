@@ -376,6 +376,19 @@ fn a_blank_task_is_a_usage_error_naming_it() {
 }
 
 #[test]
+fn a_blank_run_is_a_usage_error_naming_it() {
+    for command in ["show", "close", "forget", "resume", "refresh"] {
+        for blank in ["", "  ", "\t\n"] {
+            let (message, status) = refused(&[command, blank]);
+            // clap writes a required argument as <RUN>, an optional one as [RUN].
+            let why = "RUN: it is blank; give the run id, or the six-character key at its end";
+            assert!(message.replace(['<', '>', '[', ']', '\''], "").contains(why), "{command} {blank:?}: {message}");
+            assert_eq!(status, 2, "{command} {blank:?}");
+        }
+    }
+}
+
+#[test]
 fn a_run_of_a_spec_needs_no_task() {
     let args = run(&["--spec", "/s.md"]);
     assert_eq!((args.spec.as_deref(), args.task), (Some("/s.md"), None));
