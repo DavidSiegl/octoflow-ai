@@ -381,6 +381,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   trip through `parse_args` already catches the two checks drifting apart.
 - **A stale run's wait repeats its condition.** `run_record` (`engine/src/cli/listing.rs`) gives a resumable stale
   run `waiting: {reason: "stale", detail: <resume command>}` (`WaitReason::Stale`), which says no more than its
-  stale condition (`Condition::Stale`, `engine/src/runs.rs`) and `resume_command` together. Kept (run-condition spec,
-  2026-12-03): removing it changes what a `list --json` key means. What would close it: dropping `WaitReason::Stale`
-  with `RUN_RECORD_VERSION` raised, once the record carries the condition and the app reads it.
+  stale condition (`Condition::Stale`, `engine/src/runs.rs`) and `resume_command` together. Decided against (the
+  user's ruling, 2026-12-09): dropping `WaitReason::Stale` changes what `list --json`'s `waiting` key means, and
+  breaks its record, to save one redundant key.
