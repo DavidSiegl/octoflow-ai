@@ -16,15 +16,25 @@ const JSON: &str = "{\"schema_version\": 1, \"gate\": \"ERROR\"}";
 const CANNOT_JUDGE: &str = "error: gate.toml: unknown key \"x\"";
 
 /// A machine with the stub release served, a repository whose base commit holds base_files, and a cache of its own.
-struct Bench {
-    dir: TempDir,
-    repo: Repo,
+/// serve's tests set up the gate with it too.
+pub(crate) struct Bench {
+    pub dir: TempDir,
+    pub repo: Repo,
     /// The served tarball's sha256, as a pin names it.
     sha256: String,
 }
 
 impl Bench {
-    /// The stub release is a gate that records its physical working directory and arguments in <dir>/gate-args
+    /// curl prints the served tarball's sha256 for a URL it is not given -o for, as the release's `.sha256` asset;
+    /// a download fails when <dir>/served.tar.gz is gone.
+    ///
+    /// As `gate init`, the stub gate records its physical working directory and `init` in <dir>/gate-args. When
+    /// <dir>/init-said exists, it prints that, prints <dir>/init-err on standard error and exits as <dir>/init-exit says
+    /// (0 when missing). Otherwise it writes `# from gate init` to gate.toml, unless something is there, and for a
+    /// Cargo.toml there an empty .config/nextest.toml as well, printing `written <path>` or `kept <path>` for each and
+    /// exiting 1 when gate.toml was kept, as a release's init does.
+    ///
+    /// Otherwise the stub release is a gate that records its physical working directory and arguments in <dir>/gate-args
     /// and the names in that directory in <dir>/gate-files, writes coverage.xml there, sleeps 30 s when <dir>/hang
     /// exists, then exits as <dir>/exit says (0 when it is missing): with 2 it says <dir>/said, else CANNOT_JUDGE, on
     /// standard error and writes nothing but <dir>/unjudged, when that exists, as quality.json beside --out, as a release
@@ -39,8 +49,9 @@ impl Bench {
             &bin,
             "curl",
             &format!(
-                "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in -o) out=$2; shift ;; -*) ;; *) url=$1 ;; esac; shift; done\n\
-                 echo \"$url\" >> '{log}'\ncp -- '{served}' \"$out\"\n",
+                "#!/bin/sh\nout=\nwhile [ $# -gt 0 ]; do case $1 in -o) out=$2; shift ;; -*) ;; *) url=$1 ;; esac; shift; done\n\
+                 echo \"$url\" >> '{log}'\n\
+                 if [ -z \"$out\" ]; then cat '{served}.sha256'; else cp -- '{served}' \"$out\" 2>/dev/null || exit 22; fi\n",
                 log = dir.join("curl-log"),
             ),
         );
@@ -50,6 +61,16 @@ impl Bench {
             "gate",
             &format!(
                 "#!/bin/sh\n\
+                 if [ \"$1\" = init ]; then\n\
+                 pwd -P > '{args}'; echo init >> '{args}'\n\
+                 if [ -e '{init_said}' ]; then cat '{init_said}'; cat '{init_err}' >&2 2>/dev/null; \
+                 exit \"$(cat '{init_exit}' 2>/dev/null || echo 0)\"; fi\n\
+                 if [ -e gate.toml ]; then echo 'kept gate.toml'; exit 1; fi\n\
+                 echo '# from gate init' > gate.toml; echo 'written gate.toml'\n\
+                 if [ -e Cargo.toml ]; then mkdir -p .config && : > .config/nextest.toml && \
+                 echo 'written .config/nextest.toml'; fi\n\
+                 exit 0\n\
+                 fi\n\
                  [ -e '{hang}' ] && trap \": > '{interrupted}'; exit 130\" INT\n\
                  pwd -P > '{args}'; printf '%s\\n' \"$@\" >> '{args}'; ls -A > '{files}'; : > coverage.xml\n\
                  [ -e '{hang}' ] && sleep 30\n\
@@ -67,12 +88,16 @@ impl Bench {
                 said = dir.join("said"),
                 silent = dir.join("silent"),
                 unjudged = dir.join("unjudged"),
+                init_said = dir.join("init-said"),
+                init_err = dir.join("init-err"),
+                init_exit = dir.join("init-exit"),
             ),
         );
         let tar = std::process::Command::new("tar").args(["-czf", &served, "-C", &rel, "."]).status().expect("tar");
         assert!(tar.success(), "tar the stub release");
         let sum = std::process::Command::new("sha256sum").arg(&served).output().expect("sha256sum");
         let sha256 = String::from_utf8(sum.stdout).unwrap().split(' ').next().unwrap().to_string();
+        put(&format!("{served}.sha256"), &format!("{sha256}  octoflow-gate-1.2.3.tar.gz\n"));
         let cache = dir.join("cache");
         // ps under the C locale shows a byte outside ASCII as `?`, as over an SSH connection that sets no locale.
         let vars = environment(Some(&bin), &[("XDG_CACHE_HOME", &cache), ("LC_ALL", "C")]);
@@ -81,7 +106,7 @@ impl Bench {
     }
 
     /// A bench whose base pins the stub release as version 1.2.3.
-    fn pinned() -> Bench {
+    pub(crate) fn pinned() -> Bench {
         let mut bench = Bench::new(&[("README", "base\n")]);
         let pin = format!("# the gate\n1.2.3 {}\n", bench.sha256);
         bench.repo.base = Some(bench.repo.commit(&[("ci/gate.pin", &pin)], "pin"));
@@ -549,98 +574,195 @@ fn the_preflight_needs_linux_on_x86_64_the_jobs_tools_a_full_ps_an_env_that_rest
     assert!(e.starts_with(fails) && e.contains("cannot write the cache"), "{e}");
 }
 
-#[test]
-fn set_up_writes_starter_settings_at_the_top_level_uncommitted_and_no_pin_unless_asked() {
-    let pyproject = "[tool.pytest.ini_options]\n";
-    let repo = Repo::new(&[("Cargo.toml", "[package]\n"), ("pyproject.toml", pyproject), ("sub/README", "x\n")]);
-    let files = set_up(&repo.host, &format!("{}/sub", repo.path), None).unwrap();
-    assert_eq!(files, [SetUpFile { path: "gate.toml", written: true }]);
-    let settings = read(&format!("{}/gate.toml", repo.path));
-    assert_eq!(settings, starter_settings(&["Cargo.toml"], Some(pyproject)));
-    assert_eq!(tests_of(&settings).len(), 2, "{settings}");
-    assert_eq!(repo.git(&["status", "--porcelain"]), "?? gate.toml\n");
+/// set_up's SetUpFile for a file written (true) or kept (false).
+fn set(path: &str, written: bool) -> SetUpFile {
+    SetUpFile { path: path.to_string(), written }
 }
 
-/// A host whose curl prints asset and records each URL it is given in <dir>/curl-log, or, for asset None, fails as
-/// curl -f does for a release that is missing.
-fn sha256_server(dir: &TempDir, asset: Option<&str>) -> ProcessHost {
-    let bin = dir.join("bin");
-    let answer = match asset {
-        Some(asset) => format!("printf '%s' '{asset}'"),
-        None => "echo 'curl: (22) The requested URL returned error: 404' >&2; exit 22".to_string(),
-    };
-    let log = dir.join("curl-log");
-    tool(&bin, "curl", &format!("#!/bin/sh\neval \"url=\\${{$#}}\"\necho \"$url\" >> '{log}'\n{answer}\n"));
-    ProcessHost::in_environment(environment(Some(&bin), &[]).into_iter(), &Interrupt::new())
+/// The stub release's URL, for the version it is pinned as.
+const STUB_URL: &str =
+    "https://github.com/DavidSiegl/octoflow-gate/releases/download/v1.2.3/octoflow-gate-1.2.3.tar.gz";
+
+#[test]
+fn set_up_runs_the_pinned_release_s_init_at_the_top_level_and_reports_what_it_wrote_and_kept() {
+    let mut bench = Bench::pinned();
+    bench.repo.base = Some(bench.repo.commit(&[("Cargo.toml", "[package]\n"), ("sub/README", "x\n")], "rust"));
+    let sub = format!("{}/sub", bench.repo.path);
+    let files = set_up(&bench.repo.host, &sub, None).unwrap();
+    assert_eq!(files, [set("gate.toml", true), set(".config/nextest.toml", true)]);
+    let top = std::fs::canonicalize(&bench.repo.path).unwrap();
+    assert_eq!(bench.gate_args(), [top.to_str().unwrap(), "init"]);
+    assert_eq!(bench.downloads(), [STUB_URL], "the release ci/gate.pin names, and not its .sha256 asset");
+    assert_eq!(read(&format!("{}/gate.toml", bench.repo.path)), "# from gate init\n");
+    assert_eq!(bench.repo.git(&["status", "--porcelain"]), "?? .config/\n?? gate.toml\n");
+    // The release was unpacked aside and removed; the cache keeps the tarball for the next run.
+    assert_eq!(bench.cached(), [format!("octoflow-gate-1.2.3-{}.tar.gz", bench.sha256)]);
+
+    let files = set_up(&bench.repo.host, &sub, None).unwrap();
+    assert_eq!(files, [set("gate.toml", false)]);
+    assert_eq!(bench.downloads().len(), 1, "the second run unpacks the cached tarball");
 }
 
 #[test]
-fn set_up_pins_the_built_in_release_without_the_network() {
-    let repo = Repo::new(&[]);
-    let dir = TempDir::new();
-    let host = sha256_server(&dir, None);
+fn set_up_writes_the_pin_asked_for_first_and_runs_that_release_s_init() {
+    let bench = Bench::new(&[("README", "base\n")]);
+    let files = set_up(&bench.repo.host, &bench.repo.path, Some("1.2.3")).unwrap();
+    assert_eq!(files, [set("ci/gate.pin", true), set("gate.toml", true)]);
+    let pin = read(&format!("{}/ci/gate.pin", bench.repo.path));
+    assert_eq!(pin, pin_text("1.2.3", &bench.sha256));
+    assert_eq!(bench.downloads(), [format!("{STUB_URL}.sha256"), STUB_URL.to_string()]);
+    assert_eq!(bench.repo.git(&["status", "--porcelain"]), "?? ci/\n?? gate.toml\n");
+}
+
+#[test]
+fn set_up_keeps_a_pin_already_there_and_runs_its_release_not_the_one_asked_for() {
+    let bench = Bench::pinned();
+    let files = set_up(&bench.repo.host, &bench.repo.path, Some("9.9.9")).unwrap();
+    assert_eq!(files, [set("ci/gate.pin", false), set("gate.toml", true)]);
+    assert_eq!(bench.downloads(), [STUB_URL], "nothing was fetched for the pin it keeps");
+    assert_eq!(bench.repo.git(&["status", "--porcelain"]), "?? gate.toml\n");
+}
+
+#[test]
+fn set_up_keeps_a_pin_made_after_it_looked() {
+    let bench = Bench::new(&[("README", "base\n")]);
+    // A mktemp that makes ci/gate.pin, as a second set_up would, before the pin is written.
+    let pin = format!("{}/ci/gate.pin", bench.repo.path);
+    tool(
+        &bench.dir.join("bin"),
+        "mktemp",
+        &format!(
+            "#!/bin/sh\nmkdir -p '{dir}' && printf '# mine\\n' > '{pin}'\n\
+             for s in /usr/bin/mktemp /bin/mktemp; do [ -x \"$s\" ] && exec \"$s\" \"$@\"; done\nexit 127\n",
+            dir = format!("{}/ci", bench.repo.path),
+        ),
+    );
+    let files = set_up(&bench.repo.host, &bench.repo.path, Some("1.2.3")).unwrap();
+    assert_eq!(files, [set("ci/gate.pin", false), set("gate.toml", true)]);
+    assert_eq!(read(&pin), "# mine\n");
+}
+
+#[test]
+fn set_up_without_a_pin_fetches_the_built_in_release_and_writes_nothing_that_does_not_match_it() {
+    let bench = Bench::new(&[("README", "base\n")]);
     let (version, sha256) = parse_pin(BUILT_IN_PIN).unwrap();
-    let files = set_up(&host, &repo.path, Some(&version)).unwrap();
-    let written = |path| SetUpFile { path, written: true };
-    assert_eq!(files, [written("gate.toml"), written("ci/gate.pin")]);
-    let pin = read(&format!("{}/ci/gate.pin", repo.path));
-    assert_eq!(pin, pin_text(&version, &sha256));
-    assert_eq!(parse_pin(&pin).unwrap(), (version.clone(), sha256));
-    assert!(pin.starts_with(&format!("# Holds this project at octoflow-gate {version}")), "{pin}");
-    assert!(!std::path::Path::new(&dir.join("curl-log")).exists(), "the built-in release's sha256 is known");
-    assert_eq!(repo.git(&["status", "--porcelain"]), "?? ci/\n?? gate.toml\n");
+    let url = RELEASE_URL.replace("{v}", &version);
+    let top = &bench.repo.path;
+    let mismatch = format!(
+        "setting up the gate in {top} with octoflow-gate {version}: {url} has sha256 {}, not the pinned {sha256}",
+        bench.sha256
+    );
+    let e = set_up(&bench.repo.host, top, None).unwrap_err().to_string();
+    assert_eq!(e, mismatch);
+    // Pinned at the built-in release, whose sha256 the engine knows: no asset is fetched, and no pin written.
+    let e = set_up(&bench.repo.host, top, Some(&version)).unwrap_err().to_string();
+    assert_eq!(e, mismatch);
+    assert_eq!(bench.downloads(), [url.clone(), url]);
+    assert_eq!(bench.repo.git(&["status", "--porcelain"]), "");
 }
 
 #[test]
-fn set_up_pins_another_release_by_its_sha256_asset() {
-    let repo = Repo::new(&[]);
-    let dir = TempDir::new();
-    let sha256 = "ab".repeat(32);
-    let host = sha256_server(&dir, Some(&format!("{sha256}  octoflow-gate-0.9.1.tar.gz\n")));
-    let files = set_up(&host, &repo.path, Some("0.9.1")).unwrap();
-    assert_eq!(files[1], SetUpFile { path: "ci/gate.pin", written: true });
-    assert_eq!(parse_pin(&read(&format!("{}/ci/gate.pin", repo.path))).unwrap(), ("0.9.1".to_string(), sha256));
-    let url = "https://github.com/DavidSiegl/octoflow-gate/releases/download/v0.9.1/octoflow-gate-0.9.1.tar.gz.sha256";
-    assert_eq!(read(&dir.join("curl-log")), format!("{url}\n"));
-}
-
-#[test]
-fn set_up_writes_nothing_for_a_pin_it_cannot_make() {
-    let repo = Repo::new(&[]);
-    let dir = TempDir::new();
-    let missing = sha256_server(&dir, None);
-    let e = set_up(&missing, &repo.path, Some("0.99.0")).unwrap_err().to_string();
-    assert!(e.starts_with("fetching https://github.com/DavidSiegl/octoflow-gate/releases/download/v0.99.0/"), "{e}");
-    assert!(e.ends_with("returned error: 404"), "{e}");
-    let junk_dir = TempDir::new();
-    let junk = sha256_server(&junk_dir, Some("<html>Not Found</html>"));
-    let e = set_up(&junk, &repo.path, Some("0.9.1")).unwrap_err().to_string();
-    assert!(e.ends_with("octoflow-gate-0.9.1.tar.gz.sha256 holds no sha256: \"<html>Not Found</html>\""), "{e}");
-    // A release before the gate, and no version at all, are refused before the host is asked anything.
-    let e = set_up(&missing, &repo.path, Some("0.6.3")).unwrap_err().to_string();
-    assert_eq!(e, "--pin-gate: octoflow-gate 0.6.3 ships no gate, which the local gate runs from 0.7.0 on");
-    let e = set_up(&missing, &repo.path, Some("0.9 x")).unwrap_err().to_string();
-    assert_eq!(e, "'0.9 x' is not an octoflow-gate version");
-    // The release's tag spells it so, and its URL adds the v itself.
-    let e = set_up(&missing, &repo.path, Some("v0.9.1")).unwrap_err().to_string();
-    assert_eq!(e, "'v0.9.1' is not an octoflow-gate version");
-    assert_eq!(read(&dir.join("curl-log")).lines().count(), 1, "only the 0.99.0 fetch reached curl");
-    assert_eq!(repo.git(&["status", "--porcelain"]), "");
-}
-
-#[test]
-fn set_up_keeps_a_file_already_there() {
-    let repo = Repo::new(&[("gate.toml", "# mine\n")]);
+fn the_built_in_release_has_gate_init() {
     let (version, _) = parse_pin(BUILT_IN_PIN).unwrap();
-    let files = set_up(&repo.host, &repo.path, Some(&version)).unwrap();
-    let (kept, written) = (|path| SetUpFile { path, written: false }, |path| SetUpFile { path, written: true });
-    assert_eq!(files, [kept("gate.toml"), written("ci/gate.pin")]);
-    assert_eq!(read(&format!("{}/gate.toml", repo.path)), "# mine\n");
-    repo.put("ci/gate.pin", "0.4.0 mine\n");
-    std::fs::remove_file(format!("{}/gate.toml", repo.path)).unwrap();
-    let files = set_up(&repo.host, &repo.path, Some(&version)).unwrap();
-    assert_eq!(files, [written("gate.toml"), kept("ci/gate.pin")]);
-    assert_eq!(read(&format!("{}/ci/gate.pin", repo.path)), "0.4.0 mine\n");
+    assert!(refuse_before_init(&version, "BUILT_IN_PIN").is_ok(), "{version}");
+}
+
+#[test]
+fn set_up_refuses_a_release_before_gate_init_before_writing_anything() {
+    let bench = Bench::new(&[("README", "base\n")]);
+    let refused = |whose: &str| {
+        format!("{whose}: octoflow-gate 0.27.2 has no `gate init`, which setting up the gate runs: pin 0.28.0 or a later release")
+    };
+    let e = set_up(&bench.repo.host, &bench.repo.path, Some("0.27.2")).unwrap_err().to_string();
+    assert_eq!(e, refused("--pin-gate"));
+    for bad in ["0.9 x", "v0.28.0"] {
+        let e = set_up(&bench.repo.host, &bench.repo.path, Some(bad)).unwrap_err().to_string();
+        assert_eq!(e, format!("'{bad}' is not an octoflow-gate version"));
+    }
+    bench.repo.put("ci/gate.pin", &format!("# old\n0.27.2 {}\n", "0".repeat(64)));
+    let e = set_up(&bench.repo.host, &bench.repo.path, Some("1.2.3")).unwrap_err().to_string();
+    assert_eq!(e, refused("ci/gate.pin"));
+    bench.repo.put("ci/gate.pin", "0.28.0\n");
+    let e = set_up(&bench.repo.host, &bench.repo.path, None).unwrap_err().to_string();
+    let top = &bench.repo.path;
+    assert_eq!(e, format!("{top}/ci/gate.pin: its first line '0.28.0' is not '<version> <sha256>'"));
+    assert_eq!(bench.downloads(), Vec::<String>::new());
+    assert_eq!(bench.repo.git(&["status", "--porcelain"]), "?? ci/\n");
+}
+
+#[test]
+fn set_up_writes_nothing_when_the_release_cannot_be_downloaded() {
+    let bench = Bench::new(&[("README", "base\n")]);
+    std::fs::remove_file(bench.dir.join("served.tar.gz")).unwrap();
+    let e = set_up(&bench.repo.host, &bench.repo.path, Some("1.2.3")).unwrap_err().to_string();
+    let top = &bench.repo.path;
+    assert_eq!(e, format!("setting up the gate in {top} with octoflow-gate 1.2.3: cannot download {STUB_URL}"));
+    assert_eq!(bench.repo.git(&["status", "--porcelain"]), "", "not even the pin asked for");
+}
+
+#[test]
+fn set_up_writes_nothing_for_a_pin_whose_sha256_it_cannot_fetch() {
+    let bench = Bench::new(&[("README", "base\n")]);
+    let asset = format!("{}/served.tar.gz.sha256", bench.dir.path());
+    put(&asset, "<html>Not Found</html>");
+    let e = set_up(&bench.repo.host, &bench.repo.path, Some("1.2.3")).unwrap_err().to_string();
+    assert_eq!(e, format!("{STUB_URL}.sha256 holds no sha256: \"<html>Not Found</html>\""));
+    std::fs::remove_file(&asset).unwrap();
+    let e = set_up(&bench.repo.host, &bench.repo.path, Some("1.2.3")).unwrap_err().to_string();
+    assert!(e.starts_with(&format!("fetching {STUB_URL}.sha256: ")), "{e}");
+    assert_eq!(bench.downloads(), [format!("{STUB_URL}.sha256"), format!("{STUB_URL}.sha256")], "no tarball");
+    assert_eq!(bench.repo.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn set_up_names_the_release_and_init_s_standard_error_when_init_fails_or_says_what_it_cannot_read() {
+    let bench = Bench::pinned();
+    let top = &bench.repo.path;
+    put(&bench.dir.join("init-said"), "");
+    put(&bench.dir.join("init-err"), "error: cannot write gate.toml: Read-only file system\n");
+    for status in ["2", "3"] {
+        put(&bench.dir.join("init-exit"), status);
+        let e = set_up(&bench.repo.host, top, None).unwrap_err().to_string();
+        let want = format!(
+            "setting up the gate in {top} with octoflow-gate 1.2.3: its gate init exited {status}: \
+             error: cannot write gate.toml: Read-only file system"
+        );
+        assert_eq!(e, want);
+    }
+    put(&bench.dir.join("init-exit"), "0");
+    for said in ["wrote gate.toml\n", "written\n", "written gate.toml\nnote\n"] {
+        put(&bench.dir.join("init-said"), said);
+        let e = set_up(&bench.repo.host, top, None).unwrap_err().to_string();
+        let start = format!(
+            "setting up the gate in {top} with octoflow-gate 1.2.3: its gate init printed {:?}",
+            said.trim_end()
+        );
+        assert!(e.starts_with(&start), "{e}");
+    }
+    assert_eq!(bench.repo.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn set_up_is_two_commands_over_ssh_from_a_directory_under_home() {
+    let bench = Bench::pinned();
+    let home = TempDir::new();
+    let cache = bench.dir.join("cache");
+    let ssh = FakeSsh::new(&[("HOME", &home.path()), ("XDG_CACHE_HOME", &cache)]);
+    std::fs::copy(bench.dir.join("bin/curl"), ssh.dir.join("bin/curl")).unwrap();
+    std::os::unix::fs::symlink(&bench.repo.path, home.join("proj")).unwrap();
+    let files = set_up(&ssh.host, "~/proj", None).unwrap();
+    assert_eq!(ssh.calls().len(), 2);
+    assert_eq!(files, [set("gate.toml", true)]);
+    assert_eq!(read(&format!("{}/gate.toml", bench.repo.path)), "# from gate init\n");
+}
+
+#[test]
+fn set_up_needs_a_checkout() {
+    let repo = Repo::new(&[]);
+    let e = set_up(&repo.host, &repo.outside, None).unwrap_err().to_string();
+    assert!(e.starts_with(&format!("looking at {}: ", repo.outside)) && e.contains("not a git repository"), "{e}");
+    assert!(set_up(&repo.host, &format!("{}/gone", repo.outside), None).is_err());
+    assert!(!std::path::Path::new(&format!("{}/gate.toml", repo.outside)).exists());
 }
 
 #[test]
@@ -664,154 +786,4 @@ fn project_release_reads_the_checkouts_pin_against_the_built_in_release() {
     repo.put("ci/gate.pin", &format!("0.6.3 {sha256}\n"));
     let why = "ci/gate.pin: octoflow-gate 0.6.3 ships no gate, which the local gate runs from 0.7.0 on";
     assert_eq!(project_release(&repo.host, &repo.path).unwrap(), ProjectRelease::Refused(why.to_string()));
-}
-
-#[test]
-fn set_up_keeps_a_pin_already_there_without_fetching_the_one_asked_for() {
-    let repo = Repo::new(&[("ci/gate.pin", "0.8.0 mine\n")]);
-    let dir = TempDir::new();
-    let offline = sha256_server(&dir, None);
-    let files = set_up(&offline, &repo.path, Some("0.9.1")).unwrap();
-    let (kept, written) = (|path| SetUpFile { path, written: false }, |path| SetUpFile { path, written: true });
-    assert_eq!(files, [written("gate.toml"), kept("ci/gate.pin")]);
-    assert_eq!(read(&format!("{}/ci/gate.pin", repo.path)), "0.8.0 mine\n");
-    assert!(!std::path::Path::new(&dir.join("curl-log")).exists(), "nothing was fetched for a pin it keeps");
-}
-
-#[test]
-fn set_up_keeps_a_file_made_after_it_looked() {
-    let repo = Repo::new(&[("Cargo.toml", "[package]\n")]);
-    // An ln and an mv that make gate.toml, as a second set_up would, just before they put theirs there.
-    let bin = TempDir::new();
-    for name in ["ln", "mv"] {
-        tool(
-            &bin.path(),
-            name,
-            &format!(
-                "#!/bin/sh\neval \"last=\\${{$#}}\"\ncase $last in *gate.toml) printf '# mine\\n' > \"$last\";; esac\n\
-                 for s in /usr/bin/{name} /bin/{name}; do [ -x \"$s\" ] && exec \"$s\" \"$@\"; done\nexit 127\n"
-            ),
-        );
-    }
-    let host = ProcessHost::in_environment(environment(Some(&bin.path()), &[]).into_iter(), &Interrupt::new());
-    let files = set_up(&host, &repo.path, None).unwrap();
-    assert_eq!(files, [SetUpFile { path: "gate.toml", written: false }]);
-    assert_eq!(read(&format!("{}/gate.toml", repo.path)), "# mine\n");
-    assert_eq!(repo.git(&["status", "--porcelain"]), "?? gate.toml\n");
-}
-
-#[test]
-fn set_up_keeps_a_directory_made_after_it_looked_and_leaves_nothing_in_it() {
-    let repo = Repo::new(&[("Cargo.toml", "[package]\n")]);
-    // An ln that finds a directory at gate.toml, which it would make its link in.
-    let bin = TempDir::new();
-    tool(
-        &bin.path(),
-        "ln",
-        "#!/bin/sh\neval \"last=\\${$#}\"\ncase $last in *gate.toml) mkdir -- \"$last\" || exit 1;; esac\n\
-         for s in /usr/bin/ln /bin/ln; do [ -x \"$s\" ] && exec \"$s\" \"$@\"; done\nexit 127\n",
-    );
-    let host = ProcessHost::in_environment(environment(Some(&bin.path()), &[]).into_iter(), &Interrupt::new());
-    let files = set_up(&host, &repo.path, None).unwrap();
-    assert_eq!(files, [SetUpFile { path: "gate.toml", written: false }]);
-    let left: Vec<_> =
-        std::fs::read_dir(format!("{}/gate.toml", repo.path)).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert!(left.is_empty(), "{left:?}");
-}
-
-#[test]
-fn set_up_is_two_commands_over_ssh_from_a_directory_under_home() {
-    let home = TempDir::new();
-    let ssh = FakeSsh::new(&[("HOME", &home.path())]);
-    let repo = Repo::with_host(&[("go.mod", "module m\n"), ("pyproject.toml", "[tool.pytest]\n")], ssh.host.clone());
-    std::os::unix::fs::symlink(&repo.path, home.join("proj")).unwrap();
-    let before = ssh.calls().len();
-    let (version, _) = parse_pin(BUILT_IN_PIN).unwrap();
-    let files = set_up(&ssh.host, "~/proj", Some(&version)).unwrap();
-    assert_eq!(ssh.calls().len() - before, 2);
-    assert!(files.len() == 2 && files.iter().all(|f| f.written), "{files:?}");
-    let settings = read(&format!("{}/gate.toml", repo.path));
-    assert_eq!(settings, starter_settings(&["go.mod"], Some("[tool.pytest]\n")));
-}
-
-#[test]
-fn set_up_needs_a_checkout() {
-    let repo = Repo::new(&[]);
-    let e = set_up(&repo.host, &repo.outside, None).unwrap_err().to_string();
-    assert!(e.starts_with(&format!("looking at {}: ", repo.outside)) && e.contains("not a git repository"), "{e}");
-    assert!(set_up(&repo.host, &format!("{}/gone", repo.outside), None).is_err());
-    assert!(!std::path::Path::new(&format!("{}/gate.toml", repo.outside)).exists());
-}
-
-/// A [[test]] table as the gate reads it: (name, command, junit).
-type TestTable<S, L> = (S, L, Option<L>);
-
-/// The [[test]] tables of a starter gate.toml.
-fn tests_of(settings: &str) -> Vec<TestTable<String, Vec<String>>> {
-    let table: toml::Table = toml::from_str(settings).unwrap_or_else(|e| panic!("{e}\n{settings}"));
-    let Some(tests) = table.get("test") else { return vec![] };
-    let strings = |v: &toml::Value| -> Vec<String> {
-        v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect()
-    };
-    tests
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| {
-            let t = t.as_table().unwrap();
-            let keys: Vec<&str> = t.keys().map(String::as_str).collect();
-            assert!(keys.iter().all(|k| ["name", "command", "junit", "coverage"].contains(k)), "{keys:?}");
-            (t["name"].as_str().unwrap().to_string(), strings(&t["command"]), t.get("junit").map(strings))
-        })
-        .collect()
-}
-
-/// Assert that the starter gate.toml for a top level holding present, and pyproject.toml's text, has the [[test]]s
-/// of want and asks for them to be checked.
-fn assert_guessed(present: &[&str], pyproject: Option<&str>, want: &[TestTable<&str, &str>]) {
-    let argv = |words: &str| words.split(' ').map(String::from).collect::<Vec<_>>();
-    let settings = starter_settings(present, pyproject);
-    let want: Vec<_> = want.iter().map(|(n, c, j)| (n.to_string(), argv(c), j.map(|j| vec![j.to_string()]))).collect();
-    assert_eq!(tests_of(&settings), want, "{present:?} {pyproject:?}");
-    assert!(settings.contains("check that each command runs this project's tests"), "{settings}");
-}
-
-#[test]
-fn starter_settings_guess_the_tests_from_the_projects_kind() {
-    let cargo = ("cargo-test", "cargo test --workspace", None);
-    let pytest = ("pytest", "python3 -m pytest --junitxml=junit.xml", Some("junit.xml"));
-    assert_guessed(&["Cargo.toml"], None, &[cargo]);
-    assert_guessed(&["pytest.ini"], None, &[pytest]);
-    let uv_pytest = ("pytest", "uv run pytest --junitxml=junit.xml", Some("junit.xml"));
-    assert_guessed(&["uv.lock"], Some("[project]\n\n[tool.pytest.ini_options]\n"), &[uv_pytest]);
-    assert_guessed(
-        &["go.mod", "package.json"],
-        None,
-        &[("npm-test", "npm test", None), ("go-test", "go test ./...", None)],
-    );
-    assert_guessed(&["Cargo.toml", "conftest.py"], None, &[cargo, pytest]);
-}
-
-#[test]
-fn a_go_project_s_starter_settings_name_golangci_lint() {
-    // The gate fails every round of a project that tracks Go files and lacks golangci-lint (octoflow-gate 0.9.0).
-    let go = starter_settings(&["go.mod"], None);
-    assert!(go.contains("golangci-lint, which must be on PATH"), "{go}");
-    assert!(go.contains("# [linters]\n# golangci-lint = []\n"), "{go}");
-    assert_eq!(tests_of(&go), [("go-test".to_string(), vec!["go".into(), "test".into(), "./...".into()], None)]);
-    assert!(!starter_settings(&["Cargo.toml"], None).contains("golangci-lint"));
-}
-
-#[test]
-fn a_pyproject_toml_without_pytest_settings_is_no_python_tests() {
-    // As this repository's: it configures tools, and pytest would collect nothing.
-    let tools = "[tool.pymarkdown]\nplugins.md013.enabled = false\n";
-    assert_guessed(&["Cargo.toml", "uv.lock"], Some(tools), &[("cargo-test", "cargo test --workspace", None)]);
-}
-
-#[test]
-fn starter_settings_without_a_known_kind_say_to_add_the_tests() {
-    let settings = starter_settings(&["uv.lock"], Some("[project]\nname = \"p\"\n"));
-    assert_eq!(tests_of(&settings), []);
-    assert!(settings.contains("Add a [[test]] for each command that runs them"), "{settings}");
 }

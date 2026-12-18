@@ -13,6 +13,7 @@
 //! base's gate.toml and pyproject.toml, never the change's, so a change cannot loosen how it is itself judged. Every
 //! step runs as a command on the host, so a project on another machine is judged there, as its git steps are.
 
+use crate::constants::NETWORK_TIMEOUT;
 use crate::error::OrchestratorError;
 use crate::host::{last_lines, shell_path, Host, DEFAULT_TIMEOUT};
 use crate::quality::read_unjudged;
@@ -77,29 +78,38 @@ while ! mkdir -- "$1/job-$k" 2>/dev/null; do
 done
 echo "$k""#;
 
-/// The job, run by sh as $0 job_name(<its job directory>), with its job directory, the release's version and sha256,
-/// its URL and the base as $1..$5. The job directory holds judge/ and tree/, the checkout, when it starts. It ends by
-/// writing `exit`, renamed into place: the gate's exit status, or `setup` when it failed before the gate ran, having
-/// said why on standard error, which goes to job.log. The gate's own standard error goes to gate.err.
+/// Shell functions that JOB and RUN_INIT define before their own lines. `fetch_release DIR VERSION SHA256 URL` unpacks
+/// octoflow-gate VERSION, whose tarball is at URL, into DIR/release: from the host's cache (the module's comment) when
+/// that holds a copy matching SHA256, else downloaded into DIR/download.tar.gz, checked, and kept in the cache. A step
+/// that fails calls `fail` with why, which the script defines and which must not return.
+const FETCH: &str = r#"sha_of() { if command -v sha256sum >/dev/null; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi | cut -d' ' -f1; }
+fetch_release() {
+    cache=${XDG_CACHE_HOME:-$HOME/.cache}/octoflow/gate
+    tarball=$cache/octoflow-gate-$2-$3.tar.gz
+    # A tarball cached for this pin that no longer matches it, being cut short or edited, is downloaded again.
+    if [ ! -f "$tarball" ] || [ "$(sha_of "$tarball")" != "$3" ]; then
+        curl -fsSL --connect-timeout 30 -o "$1/download.tar.gz" -- "$4" || fail "cannot download $4"
+        got=$(sha_of "$1/download.tar.gz")
+        [ "$got" = "$3" ] || fail "$4 has sha256 $got, not the pinned $3"
+        # Copied beside its final name first, so the name never holds part of it.
+        mkdir -p -- "$cache" && cp -- "$1/download.tar.gz" "$tarball.$$" && mv -f -- "$tarball.$$" "$tarball" ||
+            fail "cannot keep the release in $cache"
+    fi
+    mkdir -- "$1/release" && tar -xzf "$tarball" -C "$1/release" || fail "cannot unpack $tarball"
+    [ "$(sha_of "$tarball")" = "$3" ] || fail "$tarball changed while it was unpacked"
+}
+"#;
+
+/// The job, run by sh after FETCH as $0 job_name(<its job directory>), with its job directory, the release's version
+/// and sha256, its URL and the base as $1..$5. The job directory holds judge/ and tree/, the checkout, when it starts.
+/// It ends by writing `exit`, renamed into place: the gate's exit status, or `setup` when it failed before the gate
+/// ran, having said why on standard error, which goes to job.log. The gate's own standard error goes to gate.err.
 const JOB: &str = r#"set -u
 out=$1 v=$2 sum=$3 url=$4 base=$5
 ended() { printf '%s\n' "$1" > "$out/exit.tmp" && mv -f -- "$out/exit.tmp" "$out/exit"; }
-setup_failed() { echo "$1" >&2; ended setup; exit 1; }
-sha_of() { if command -v sha256sum >/dev/null; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi | cut -d' ' -f1; }
-cache=${XDG_CACHE_HOME:-$HOME/.cache}/octoflow/gate
-tarball=$cache/octoflow-gate-$v-$sum.tar.gz
-# A tarball cached for this pin that no longer matches it, being cut short or edited, is downloaded again.
-if [ ! -f "$tarball" ] || [ "$(sha_of "$tarball")" != "$sum" ]; then
-    curl -fsSL --connect-timeout 30 -o "$out/download.tar.gz" -- "$url" || setup_failed "cannot download $url"
-    got=$(sha_of "$out/download.tar.gz")
-    [ "$got" = "$sum" ] || setup_failed "$url has sha256 $got, not the pinned $sum"
-    # Copied beside its final name first, so the name never holds part of it.
-    mkdir -p -- "$cache" && cp -- "$out/download.tar.gz" "$tarball.$$" && mv -f -- "$tarball.$$" "$tarball" ||
-        setup_failed "cannot keep the release in $cache"
-fi
-mkdir -- "$out/release" && tar -xzf "$tarball" -C "$out/release" || setup_failed "cannot unpack $tarball"
-[ "$(sha_of "$tarball")" = "$sum" ] || setup_failed "$tarball changed while it was unpacked"
-cd -- "$out/tree" || setup_failed "cannot enter $out/tree"
+fail() { echo "$1" >&2; ended setup; exit 1; }
+fetch_release "$out" "$v" "$sum" "$url"
+cd -- "$out/tree" || fail "cannot enter $out/tree"
 "$out/release/gate" --base "$base" --config "$out/judge/gate.toml" --out "$out/quality.md" 2> "$out/gate.err"
 ended "$?""#;
 
@@ -229,7 +239,8 @@ pub fn start(
     let url = RELEASE_URL.replace("{v}", &release);
     let log = format!("{dir}/job.log");
     let name = job_name(&dir);
-    let argv = ["sh", "-c", LAUNCH, "_", &log, "sh", "-c", JOB, &name, &dir, &release, &sha256, &url, base];
+    let job = [FETCH, JOB].concat();
+    let argv = ["sh", "-c", LAUNCH, "_", &log, "sh", "-c", &job, &name, &dir, &release, &sha256, &url, base];
     let group = host.check(&argv, None, DEFAULT_TIMEOUT)?.trim().to_string();
     host.write(&format!("{dir}/group"), &group, false)?;
     Ok(Judging { cwd: cwd.to_string(), dir, release, group })
@@ -362,72 +373,99 @@ fn clean_up(host: &dyn Host, cwd: &str, dir: &str) -> Result<(), OrchestratorErr
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetUpFile {
     /// Its path from the checkout's top level, such as `gate.toml`.
-    pub path: &'static str,
+    pub path: String,
     /// true when set_up wrote it; false when something was at its path already, which set_up left as it was.
     pub written: bool,
 }
 
-/// The project's gate settings file, relative to the top level of its checkout.
-const SETTINGS_PATH: &str = "gate.toml";
+/// The first octoflow-gate release, as (major, minor), that ships `gate init`, which set_up runs.
+const FIRST_WITH_INIT: (u64, u64) = (0, 28);
 
 /// Make the project in cwd on host ready for `--quality-gate local`, as `doctor --setup-gate` and serve's
-/// `POST /setup/gate` ask: at the top level of the checkout cwd is in, write a starter gate.toml whose [[test]]
-/// commands are guessed from the project's kind (starter_settings) and, with pin, a version of octoflow-gate,
-/// ci/gate.pin holding the project at that release (pin_text); each only where nothing is at its path yet, a file
-/// already there being kept, even one made while set_up runs. Without a pin each run is judged by the release built
-/// into the octoflow that started its first quality round (BUILT_IN_PIN, RunState::built_in_gate_pin). Nothing is
-/// committed: a run's gate reads both from the run's base commit, so they count once committed. cwd may start with ~,
-/// host's home. Returns gate.toml's SetUpFile, then the pin's when asked for. Two commands on host, so two round trips
-/// over SSH, and a third, a curl of the release's `.sha256` asset, for a pin other than the built-in release, whose
-/// sha256 this engine knows, unless a ci/gate.pin is there already.
+/// `POST /setup/gate` ask. At the top level of the checkout cwd is in, with pin, a version of octoflow-gate, it first
+/// writes ci/gate.pin holding the project at that release (pin_text); then it runs `gate init` of the release that
+/// judges the project, the one ci/gate.pin there names, else BUILT_IN_PIN's, which writes a starter gate.toml for the
+/// files it finds there, and for Rust a `.config/nextest.toml`. Every file is written only where nothing is at its
+/// path, a file already there being kept, even one made while set_up runs. Without a pin each run is judged by the
+/// release built into the octoflow that started its first quality round (BUILT_IN_PIN, RunState::built_in_gate_pin).
+/// Nothing is committed: a run's gate reads the files from the run's base commit, so they count once committed. cwd
+/// may start with ~, host's home.
 ///
-/// Errors: pin is no version a pin can name, or one before FIRST_WITH_GATE (both before host is asked anything); cwd
-/// is no directory on host, or in no git checkout; the release's `.sha256` asset cannot be fetched or holds no
-/// sha256; a command fails, as a write to a read-only checkout.
+/// Returns the pin's SetUpFile first when pin is given, then one for each file init said it wrote or kept, in its
+/// order. The release is fetched into the host's gate cache and checked against its sha256 as a run's job does (the
+/// module's comment). Two commands on host, so two round trips over SSH, and a third, a curl of the release's
+/// `.sha256` asset, for a pin other than the built-in release, whose sha256 this engine knows, unless a ci/gate.pin is
+/// there already.
+///
+/// Errors, with nothing written: pin is no version a pin can name, or one before FIRST_WITH_INIT (both before host is
+/// asked anything); cwd is no directory on host, or in no git checkout; a ci/gate.pin there has no `<version>
+/// <sha256>` line, or names a release before FIRST_WITH_INIT; the `.sha256` asset cannot be fetched or holds no
+/// sha256; the release cannot be downloaded, unpacked or kept in the cache, or does not match its sha256. Then, the
+/// pin being written already: the pin cannot be written, as in a read-only checkout; init exits other than 0 (it wrote
+/// gate.toml) or 1 (one was there), or prints a line other than `written <path>` or `kept <path>`, said with what it
+/// said on standard error.
 pub fn set_up(host: &dyn Host, cwd: &str, pin: Option<&str>) -> Result<Vec<SetUpFile>, OrchestratorError> {
     if let Some(version) = pin {
         if !is_version(version) {
             return Err(OrchestratorError(format!("'{version}' is not an octoflow-gate version")));
         }
-        refuse_before_gate(version, "--pin-gate")?;
+        refuse_before_init(version, "--pin-gate")?;
     }
     let (word, arg) = shell_path(cwd);
-    let look = format!("cd -- {word} && {SET_UP_LOOK}");
-    let mut argv = vec!["sh", "-c", &look, "_", arg];
-    argv.extend(KIND_MARKERS);
-    argv.extend([PYPROJECT_PATH, PIN_PATH]);
-    let looked = set_up_step(host, &argv, &format!("looking at {cwd}"))?;
+    let look = format!("cd -- {word} && {TOP_AND_PIN}");
+    let looked = set_up_step(host, &["sh", "-c", &look, "_", arg, PIN_PATH], &format!("looking at {cwd}"))?;
     let unread = || OrchestratorError(format!("looking at {cwd}: the look printed {looked:?}"));
-    let (top, mut rest) = looked.split_once('\0').ok_or_else(unread)?;
-    let mut present = Vec::new();
-    loop {
-        let (name, after) = rest.split_once('\0').ok_or_else(unread)?;
-        rest = after;
-        match KIND_MARKERS.iter().chain([&PYPROJECT_PATH, &PIN_PATH]).find(|m| **m == name) {
-            Some(marker) => present.push(*marker),
-            None if name.is_empty() => break,
-            None => return Err(unread()),
+    let (top, there) = looked.split_once('\0').ok_or_else(unread)?;
+    let there = match there {
+        "" => None,
+        _ => Some(there.strip_prefix("pin\0").ok_or_else(unread)?),
+    };
+    // The release init comes from is the one that will judge the project, so it writes only keys that release reads.
+    let (release, sha256, pin_to_write) = match (there, pin) {
+        (Some(text), _) => {
+            let (version, sha256) =
+                parse_pin(text).map_err(|why| OrchestratorError(format!("{top}/{PIN_PATH}: {why}")))?;
+            refuse_before_init(&version, PIN_PATH)?;
+            (version, sha256, None)
         }
+        (None, Some(version)) => {
+            let sha256 = release_sha256(host, version)?;
+            let text = pin_text(version, &sha256);
+            (version.to_string(), sha256, Some(text))
+        }
+        (None, None) => {
+            let (version, sha256) = parse_pin(BUILT_IN_PIN)?;
+            (version, sha256, None)
+        }
+    };
+    let url = RELEASE_URL.replace("{v}", &release);
+    let script = [FETCH, RUN_INIT].concat();
+    let mut argv = vec!["sh", "-c", &script, "_", top, &release, &sha256, &url];
+    if let Some(text) = &pin_to_write {
+        argv.extend([PIN_PATH, text.as_str()]);
     }
-    let pyproject = present.contains(&PYPROJECT_PATH).then_some(rest);
-    let pin_there = present.contains(&PIN_PATH);
-    let mut files = vec![(SETTINGS_PATH, starter_settings(&present, pyproject))];
-    if let Some(version) = pin.filter(|_| !pin_there) {
-        files.push((PIN_PATH, pin_text(version, &release_sha256(host, version)?)));
+    let done = host.run(&argv, None, NETWORK_TIMEOUT)?;
+    let failed =
+        |what: String| OrchestratorError(format!("setting up the gate in {top} with octoflow-gate {release}: {what}"));
+    let mut lines: Vec<&str> = done.stdout.lines().collect();
+    let Some(status) = lines.pop().and_then(|last| last.strip_prefix("ran ")) else {
+        return Err(failed(done.stderr.trim().to_string()));
+    };
+    let init_said = |what: String| failed(format!("its gate init {what}: {}", done.stderr.trim()));
+    if !["0", "1"].contains(&status) {
+        return Err(init_said(format!("exited {status}")));
     }
-    let mut argv = vec!["sh", "-c", SET_UP_WRITE, "_", top];
-    for (path, text) in &files {
-        argv.extend([*path, text.as_str()]);
+    let mut set = Vec::new();
+    if pin.is_some() && pin_to_write.is_none() {
+        set.push(SetUpFile { path: PIN_PATH.to_string(), written: false });
     }
-    let wrote = set_up_step(host, &argv, &format!("setting up the gate in {top}"))?;
-    let said: Vec<&str> = wrote.lines().collect();
-    if said.len() != files.len() || !said.iter().all(|w| ["written", "kept"].contains(w)) {
-        return Err(OrchestratorError(format!("setting up the gate in {top}: the write printed {wrote:?}")));
-    }
-    let mut set: Vec<SetUpFile> =
-        files.iter().zip(said).map(|((path, _), w)| SetUpFile { path, written: w == "written" }).collect();
-    if pin.is_some() && pin_there {
-        set.push(SetUpFile { path: PIN_PATH, written: false });
+    for line in &lines {
+        let file = match line.split_once(' ') {
+            Some(("written", path)) if !path.is_empty() => SetUpFile { path: path.to_string(), written: true },
+            Some(("kept", path)) if !path.is_empty() => SetUpFile { path: path.to_string(), written: false },
+            _ => return Err(init_said(format!("printed {:?}", lines.join("\n")))),
+        };
+        set.push(file);
     }
     Ok(set)
 }
@@ -509,103 +547,39 @@ fn set_up_step(host: &dyn Host, argv: &[&str], doing: &str) -> Result<String, Or
     }
 }
 
-/// pyproject.toml's path from a checkout's top level, whose text starter_settings reads.
-const PYPROJECT_PATH: &str = "pyproject.toml";
-
-/// The rest of set_up's look, run where cwd is, given the files to look for as its arguments: the checkout's top level,
-/// then each of those files present there, each ended by a NUL, an empty name after the last, then pyproject.toml's
-/// text when it is present.
-pub(crate) const SET_UP_LOOK: &str = r#"top=$(git rev-parse --show-toplevel) && cd -- "$top" || exit 1
-shift
+/// The rest of set_up's look, run where cwd is, given the pin's path from the top level as $2: prints the checkout's
+/// top level and a NUL, then, when something is at the pin's path, `pin`, a NUL and the pin's text.
+pub(crate) const TOP_AND_PIN: &str = r#"top=$(git rev-parse --show-toplevel) || exit 1
 printf '%s\0' "$top"
-for f; do if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi; done
-printf '\0'
-if [ -e pyproject.toml ]; then cat pyproject.toml || exit 1; fi"#;
+p=$top/$2
+if [ -e "$p" ] || [ -L "$p" ]; then printf 'pin\0'; cat -- "$p" || exit 1; fi"#;
 
-/// set_up's write: given the top level, then a path from it and its text for each file to write, writes each where
-/// nothing is at its path, making its directory, and prints a line for each: `written`, or `kept` for what was there.
-/// The text is written aside and hard-linked into place, which fails rather than replace what another process made
-/// meanwhile; a directory made there meanwhile, which ln puts the link in, gets it taken out again and is kept.
-pub(crate) const SET_UP_WRITE: &str = r#"cd -- "$1" || exit 1; shift
-while [ $# -ge 2 ]; do
-  if [ -e "$1" ] || [ -L "$1" ]; then echo kept; shift 2; continue; fi
-  t="$1.tmp.$$"
-  { mkdir -p -- "$(dirname -- "$1")" && printf %s "$2" > "$t"; } || { rm -f -- "$t"; exit 1; }
-  if e=$(ln -- "$t" "$1" 2>&1); then
-    if [ "$1" -ef "$t" ]; then echo written; else rm -f -- "$1/${t##*/}" || exit 1; echo kept; fi
-  elif [ -e "$1" ] || [ -L "$1" ]; then echo kept
-  else echo "$e" >&2; rm -f -- "$t"; exit 1
-  fi
-  rm -f -- "$t" || exit 1
-  shift 2
-done"#;
-
-/// The files at a checkout's top level whose presence starter_settings guesses a project's tests from; it also reads
-/// PYPROJECT_PATH's text, which set_up passes it apart.
-const KIND_MARKERS: [&str; 6] = ["Cargo.toml", "pytest.ini", "conftest.py", "uv.lock", "package.json", "go.mod"];
-
-/// The gate.toml set_up writes for a project whose top level holds the KIND_MARKERS in present, and pyproject.toml
-/// with the text pyproject (None: there is none): a comment on what the file is and that its guesses need checking,
-/// then a [[test]] for each kind of project found, Rust, Python, JavaScript and Go in that order, a Go project's
-/// preceded by a comment that the gate needs golangci-lint and how to turn it off; with none found, no [[test]] and a
-/// comment saying how to add one. A project has Python tests only when pytest is configured there, by
-/// pytest.ini, conftest.py or a [tool.pytest…] table: a pyproject.toml may hold only other tools' settings, and
-/// pytest would then collect nothing and fail every round.
-fn starter_settings(present: &[&str], pyproject: Option<&str>) -> String {
-    let has = |marker: &str| present.contains(&marker);
-    let mut text = String::from(
-        "# octoflow-gate's settings for judging this project (docs/quality-gate.md, \"The gate's settings\", in\n\
-         # https://github.com/DavidSiegl/octoflow-gate): written by `octoflow doctor --setup-gate` or the desktop\n\
-         # app's \"Set up the quality gate\". A run with --quality-gate local reads this file from the run's base commit,\n\
-         # so an edit counts once it is committed. A run is judged by the octoflow-gate release built into the\n\
-         # octoflow that started its first quality round, unless ci/gate.pin holds the project at one\n\
-         # (`octoflow doctor --setup-gate --pin-gate <version>`).\n\
-         #\n\
-         # Each [[test]] runs at the top level, as an argv: `name`, `command`, and the reports it writes, `junit` and\n\
-         # `coverage`, paths from the top level. A command without `junit` is judged by its exit status alone: one that\n\
-         # exits non-zero fails the gate as tests that could not be judged, naming no test.\n",
-    );
-    let mut tests = Vec::new();
-    if has("Cargo.toml") {
-        tests.push(("cargo-test", "[\"cargo\", \"test\", \"--workspace\"]", None));
-    }
-    let pytest_settings = pyproject.is_some_and(|text| text.contains("[tool.pytest"));
-    if has("pytest.ini") || has("conftest.py") || pytest_settings {
-        let command = match has("uv.lock") {
-            true => "[\"uv\", \"run\", \"pytest\", \"--junitxml=junit.xml\"]",
-            false => "[\"python3\", \"-m\", \"pytest\", \"--junitxml=junit.xml\"]",
-        };
-        tests.push(("pytest", command, Some("[\"junit.xml\"]")));
-    }
-    if has("package.json") {
-        tests.push(("npm-test", "[\"npm\", \"test\"]", None));
-    }
-    if has("go.mod") {
-        tests.push(("go-test", "[\"go\", \"test\", \"./...\"]", None));
-    }
-    if tests.is_empty() {
-        text.push_str(
-            "#\n# No kind of project was recognised, so no tests run. Add a [[test]] for each command that runs them:\n\
-             #\n# [[test]]\n# name = \"tests\"\n# command = [\"make\", \"test\"]\n# junit = [\"junit.xml\"]\n",
-        );
-        return text;
-    }
-    text.push_str("#\n# Guessed from the files at the top level: check that each command runs this project's tests.\n");
-    if has("go.mod") {
-        // From octoflow-gate 0.9.0 on, the gate fails every round of a project that tracks Go files and lacks it.
-        text.push_str(
-            "#\n# Go is linted with golangci-lint, which must be on PATH where the gate runs; to judge without it:\n\
-             #\n# [linters]\n# golangci-lint = []\n",
-        );
-    }
-    for (name, command, junit) in tests {
-        text.push_str(&format!("\n[[test]]\nname = \"{name}\"\ncommand = {command}\n"));
-        if let Some(junit) = junit {
-            text.push_str(&format!("junit = {junit}\n"));
-        }
-    }
-    text
-}
+/// set_up's work on host, run by sh after FETCH with the checkout's top level and the release's version, sha256 and
+/// URL as $1..$4, and, when a pin is to be written, its path from the top level and its text as $5 and $6. It unpacks
+/// the release into a directory of its own, removed after; writes the pin where nothing is at its path, printing
+/// `written <path>`, or `kept <path>` for what is there; runs the release's `gate init` at the top level, which prints
+/// such a line for each file it looks after; and last prints `ran <init's exit status>`. A step before init that fails
+/// says why on standard error and exits 1, without that line.
+///
+/// The pin's path is claimed by a create that fails on anything there (sh's noclobber) and then filled, so it never
+/// replaces a file made meanwhile; a reader may meet the pin empty for that moment.
+pub(crate) const RUN_INIT: &str = r#"top=$1 v=$2 sum=$3 url=$4
+fail() { echo "$1" >&2; exit 1; }
+d=$(mktemp -d) || fail "cannot make a directory to unpack the release in"
+trap 'rm -rf -- "$d"' EXIT
+fetch_release "$d" "$v" "$sum" "$url"
+cd -- "$top" || fail "cannot enter $top"
+if [ $# -ge 6 ]; then
+    mkdir -p -- "$(dirname -- "$5")" || fail "cannot make the directory of $top/$5"
+    if (set -C; : > "$5") 2>/dev/null; then
+        printf '%s' "$6" > "$5" || { rm -f -- "$5"; fail "cannot write $top/$5"; }
+        echo "written $5"
+    elif [ -e "$5" ] || [ -L "$5" ]; then echo "kept $5"
+    else fail "cannot write $top/$5"
+    fi
+fi
+"$d/release/gate" init
+echo "ran $?""#;
 
 /// The release version and sha256 a pin names, read as ci/fetch-gate.sh reads one: the first line not starting with
 /// #, `<version> <sha256>`, the version only letters, digits and `.+-`, as it goes into a URL, and the sha256 64
@@ -659,7 +633,7 @@ fn is_sha256(sha256: &str) -> bool {
 
 /// Refuse release, a version as a pin names it, when it is before FIRST_WITH_GATE, naming what gave it, as `whose`.
 fn refuse_before_gate(release: &str, whose: &str) -> Result<(), OrchestratorError> {
-    if ships_gate(release) {
+    if is_at_least(release, FIRST_WITH_GATE) {
         return Ok(());
     }
     let (major, minor) = FIRST_WITH_GATE;
@@ -668,15 +642,27 @@ fn refuse_before_gate(release: &str, whose: &str) -> Result<(), OrchestratorErro
     )))
 }
 
-/// Whether the release version, as a pin names it, ships `gate`: is FIRST_WITH_GATE or later. A version whose major
-/// and minor are not numbers is given the benefit of the doubt, for the job to find out.
-fn ships_gate(version: &str) -> bool {
+/// Refuse release, a version as a pin names it, when it is before FIRST_WITH_INIT, naming what gave it, as `whose`.
+fn refuse_before_init(release: &str, whose: &str) -> Result<(), OrchestratorError> {
+    if is_at_least(release, FIRST_WITH_INIT) {
+        return Ok(());
+    }
+    let (major, minor) = FIRST_WITH_INIT;
+    Err(OrchestratorError(format!(
+        "{whose}: octoflow-gate {release} has no `gate init`, which setting up the gate runs: pin {major}.{minor}.0 \
+         or a later release"
+    )))
+}
+
+/// Whether the release version, as a pin names it, is first, a (major, minor), or later. A version whose major and
+/// minor are not numbers is given the benefit of the doubt, for running the release to find out.
+fn is_at_least(version: &str, first: (u64, u64)) -> bool {
     let mut parts = version.split('.').map(|part| part.parse::<u64>());
     match (parts.next(), parts.next()) {
-        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= FIRST_WITH_GATE,
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= first,
         _ => true,
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -909,14 +909,19 @@ fn the_setup_marker_needs_the_token() {
 }
 
 #[test]
-fn setup_gate_names_each_file_and_pins_no_release() {
-    let repo = crate::host::tests::Repo::new(&[]);
-    let answering = Answering::real();
-    let path = format!("/setup/gate?{}", urlencode(&[("cwd", &repo.path)]));
+fn setup_gate_names_each_file_init_wrote_or_kept_and_pins_no_release() {
+    // A project pinned at the stub release, which the bench's host serves and whose init writes gate.toml.
+    let bench = crate::local_gate::tests::Bench::pinned();
+    let host = bench.repo.host.clone();
+    let connect = move |cwd: &str, stopping: &Interrupt| {
+        project_host(cwd, stopping).map(|reached| Reached { host: Arc::new(host.clone()), ..reached })
+    };
+    let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
+    let path = format!("/setup/gate?{}", urlencode(&[("cwd", &bench.repo.path)]));
     let reply = answering.post(&path, "");
     assert_eq!(reply.status, Some(200), "{reply:?}");
     assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": true}]}));
-    assert!(!std::path::Path::new(&format!("{}/ci/gate.pin", repo.path)).exists(), "the project follows the built-in");
+    assert_eq!(bench.repo.git(&["status", "--porcelain"]), "?? gate.toml\n", "the pin is left as it was");
     let reply = answering.post(&path, "");
     assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": false}]}));
 }

@@ -347,12 +347,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   the flake back in that crate." Decided against (the user's ruling, 2026-11-11): one writer in a test-support crate
   of the workspace's own; the scratch directories removed on drop, which such a crate would also have held, are the
   `tempfile` crate's since todo/48, so it would hold this writer alone.
-- **The starter `gate.toml`'s Rust and npm tests name no failing test.** `starter_settings`
-  (`engine/src/local_gate.rs`) guesses `cargo test --workspace` and `npm test` without a `junit` report: neither
-  writes JUnit without configuration that `doctor --setup-gate` does not write (nextest's through a
-  `.config/nextest.toml` profile, jest's through a reporter), so a failing test fails the gate as tests that could not
-  be judged, naming the command, not the test. Kept by choice (doctor-gate-setup ticket 01, 2026-11-11): setup writes
-  only `ci/gate.pin` and `gate.toml`. Closes, if wanted, with setup also writing the reporter's configuration.
 - **opencode's exported config stays set in its pane's shell.** Cross-review 174 F3: "Nothing unsets
   `OPENCODE_CONFIG_CONTENT` after the agent exits … A failed or `--no-pr` run keeps its workspace; an `opencode` the
   user starts in that pane inherits the run's model and its `<run dir>/*` allow rule." `Herdr::export` says so

@@ -1043,36 +1043,39 @@ fn doctor_printed(tools: &FakeTools, argv: &[&str]) -> (Result<i32, Orchestrator
     (ended, out.into_inner())
 }
 
-/// Have tools play local_gate::set_up's look and write on target (None: here), home being /home/u: the look finds the
-/// directory it is given to be a checkout's top level, holding no file it looks for; the write keeps each path from
-/// the top level that there names and writes the others.
+/// Have tools play local_gate::set_up's look and its run of `gate init` on target (None: here), home being /home/u:
+/// the look finds the directory it is given to be a checkout's top level, with no ci/gate.pin; the run keeps each of
+/// the pin it is given and gate.toml whose path from the top level there names, and writes the others.
 fn play_files(tools: &FakeTools, target: Option<&'static str>, there: &'static [&'static str]) {
     tools.tools().answer_with = Some(Box::new(move |t, argv| {
         if t != target || argv[0] != "sh" {
             return None;
         }
-        if argv[2].ends_with(crate::local_gate::SET_UP_LOOK) {
+        if argv[2].ends_with(crate::local_gate::TOP_AND_PIN) {
             let home = if argv[2].contains("$HOME") { "/home/u" } else { "" };
-            return Some(completed(&format!("{home}{}\0\0", argv[4])));
+            return Some(completed(&format!("{home}{}\0", argv[4])));
         }
-        (argv[2] == crate::local_gate::SET_UP_WRITE).then(|| {
+        argv[2].ends_with(crate::local_gate::RUN_INIT).then(|| {
             let top = &argv[4];
-            let said: String = argv[5..]
-                .iter()
-                .step_by(2)
-                .map(|path| if there.contains(&format!("{top}/{path}").as_str()) { "kept\n" } else { "written\n" })
+            let pin = argv.get(8).map(String::as_str);
+            let kept = |path: &str| there.contains(&format!("{top}/{path}").as_str());
+            let said: String = pin
+                .into_iter()
+                .chain(["gate.toml"])
+                .map(|path| format!("{} {path}\n", if kept(path) { "kept" } else { "written" }))
                 .collect();
-            completed(&said)
+            // init exits 1 when gate.toml was there.
+            completed(&format!("{said}ran {}\n", u8::from(kept("gate.toml"))))
         })
     }));
 }
 
-/// The top level of each checkout local_gate::set_up wrote files into on target, in order.
+/// The top level of each checkout local_gate::set_up ran `gate init` in on target, in order.
 fn set_up_writes(tools: &FakeTools, target: Option<&str>) -> Vec<String> {
     let calls = tools.tools().calls.clone();
     calls
         .into_iter()
-        .filter(|(t, a)| t.as_deref() == target && a[0] == "sh" && a[2] == crate::local_gate::SET_UP_WRITE)
+        .filter(|(t, a)| t.as_deref() == target && a[0] == "sh" && a[2].ends_with(crate::local_gate::RUN_INIT))
         .map(|(_, a)| a[4].clone())
         .collect()
 }
@@ -1107,10 +1110,11 @@ fn setup_gate_pins_the_release_pin_gate_names() {
     let (version, _) = local_gate::parse_pin(local_gate::BUILT_IN_PIN).unwrap();
     let (status, out) = doctor_printed(&tools, &["doctor", "--cwd", "/proj", "--setup-gate", "--pin-gate", &version]);
     assert_eq!(status.unwrap(), 0);
-    assert!(out.contains("wrote   gate.toml\nwrote   ci/gate.pin\n"), "{out}");
+    assert!(out.contains("wrote   ci/gate.pin\nwrote   gate.toml\n"), "{out}");
     let calls = tools.tools().calls.clone();
-    let pinned = calls.iter().any(|(_, a)| a[0] == "sh" && a[2] == local_gate::SET_UP_WRITE && a[7] == "ci/gate.pin");
-    assert!(pinned, "the write was given the pin");
+    let pinned =
+        calls.iter().any(|(_, a)| a[0] == "sh" && a[2].ends_with(local_gate::RUN_INIT) && a[8] == "ci/gate.pin");
+    assert!(pinned, "the run was given the pin");
 }
 
 #[test]
@@ -1127,7 +1131,7 @@ fn setup_gate_outside_a_checkout_is_an_error_after_the_checks() {
     let tools = FakeTools::new();
     tools.answer("git -C /proj rev-parse --show-toplevel", failing("fatal: not a git repository", 128));
     tools.tools().answer_with = Some(Box::new(|_, argv| {
-        let look = argv[0] == "sh" && argv[2].ends_with(crate::local_gate::SET_UP_LOOK);
+        let look = argv[0] == "sh" && argv[2].ends_with(crate::local_gate::TOP_AND_PIN);
         look.then(|| failing("fatal: not a git repository", 128))
     }));
     let (status, out) = doctor_printed(&tools, &["doctor", "--cwd", "/proj", "--setup-gate"]);

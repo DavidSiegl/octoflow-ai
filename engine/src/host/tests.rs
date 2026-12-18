@@ -136,7 +136,8 @@ impl Repo {
 /// the host's environment it fails a call that shares a connection (ControlMaster=auto) as OpenSSH 10.0's client does
 /// when the server refuses the master another session (MaxSessions), running nothing.
 pub(crate) struct FakeSsh {
-    dir: TempDir,
+    /// Holds bin/, whose ssh is the fake and whose other tools the remote host finds first on PATH.
+    pub dir: TempDir,
     pub host: ProcessHost,
 }
 
