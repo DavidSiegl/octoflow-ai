@@ -94,7 +94,21 @@
       "files": [
         "gate.toml"
       ],
-      "text": "The change edits `gate.toml`. The gate took its settings from `main.toml`, so the edit did not change how the change was judged."
+      "text": "The change edits `gate.toml`. The gate took its settings from `main.toml`, so the edit did not change how the change was judged.",
+      "loosened": [
+        "`complexity.exempt` adds `g00/**`",
+        "`complexity.exempt` adds `g01/**`",
+        "`complexity.exempt` adds `g02/**`",
+        "`complexity.exempt` adds `g03/**`",
+        "`complexity.exempt` adds `g04/**`",
+        "`complexity.exempt` adds `g05/**`",
+        "`complexity.exempt` adds `g06/**`",
+        "`complexity.exempt` adds `g07/**`",
+        "`complexity.exempt` adds `g08/**`",
+        "`complexity.exempt` adds `g09/**`",
+        "`complexity.exempt` adds `g10/**`",
+        "`complexity.exempt` adds `g11/**`"
+      ]
     },
     {
       "files": [

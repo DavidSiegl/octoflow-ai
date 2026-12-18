@@ -70,6 +70,16 @@
         "uv.lock"
       ],
       "text": "The change edits `uv.lock`, which pins the versions of the linters the gate ran."
+    },
+    {
+      "files": [
+        "gate.toml"
+      ],
+      "text": "The change edits `gate.toml`, which holds the gate's settings; the change was judged by the edited settings.",
+      "loosened": [
+        "`complexity.exempt` adds `gen/**`",
+        "`[[test]]` named `unit` is removed"
+      ]
     }
   ],
   "metrics": {
@@ -80,9 +90,9 @@
     },
     "mutation": {},
     "size": {
-      "lines_added": 28,
-      "lines_removed": 5,
-      "files": 6,
+      "lines_added": 29,
+      "lines_removed": 10,
+      "files": 7,
       "test_files": 1,
       "tests_added": 0,
       "tests_edited": 1

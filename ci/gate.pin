@@ -7,4 +7,4 @@
 # Gate stage runs a release's `gate`, which the ones before do not ship, so going below 0.7.0 means reverting the
 # commit that raised the pin to it with the Gate stage. The release named here must read this commit's gate.toml,
 # which refuses keys it does not know.
-0.27.2 6c24ca083ef7530a548f960a3ac14a5d25c81384aa3aec57775a378fca17ee9a
+0.28.0 b53dbe69bff4fd8475a3860b692039611b669b46562458c8d4c2434e583a1d52
