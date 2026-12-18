@@ -2,8 +2,9 @@
 //! snapshot that holds secrets).
 //!
 //! A quality round reads the gate's word and what failed it from quality.json (read_report), whose format is the
-//! gate's: the schema/quality-v1.json of the octoflow-gate release ci/gate.pin names, as docs/quality-gate.md's "The
-//! report as a contract" says. From a quality file it reads them only where there is no quality.json (parse_gate,
+//! gate's: the schema/quality-v1.json or quality-v2.json of the octoflow-gate release ci/gate.pin names, as
+//! docs/quality-gate.md's "The report as a contract" says. Since schema_version 2 the gate also writes one for a change
+//! it could not judge (read_unjudged). From a quality file it reads them only where there is no quality.json (parse_gate,
 //! gate_failures): the files the engine writes itself, a build that archived none, and a quality file written before
 //! its round was recorded (Workflow::quality). That reading is the engine's copy of the quality file's format, the
 //! gate's QualityReport.markdown and its sections; engine/tests/oracle/quality.json, the expected reading of recorded
@@ -27,8 +28,12 @@ pub const QUALITY_BUILD_FAILED: &str = "BUILD_FAILED";
 /// Only the engine writes LEAK too: gitleaks found a secret in the quality round's snapshot, so the gate did not judge
 /// it (leak_report).
 pub const QUALITY_LEAK: &str = "LEAK";
-/// The quality.json schema_version read_report reads: the gate's schema/quality-v1.json.
-pub const QUALITY_SCHEMA_VERSION: u64 = 1;
+/// The quality.json schema_versions read_report and read_unjudged read: the gate's schema/quality-v1.json and
+/// quality-v2.json. A judged report of 2 is one of 1 but for the number; 2 adds the unjudged report (read_unjudged).
+pub const QUALITY_SCHEMA_VERSIONS: [u64; 2] = [1, 2];
+/// The gate of a quality.json, from schema_version 2 on, for a change the gate could not judge (read_unjudged). No
+/// quality file the engine reads carries it: for such a change the engine writes its own (could_not_judge_report).
+pub const QUALITY_UNJUDGED: &str = "UNJUDGED";
 /// The headings of the sections gate_failures reads, besides its numbered findings.
 pub const QUALITY_FAILED_CONDITIONS: &str = "## Failed conditions";
 pub const QUALITY_FAILING_TESTS: &str = "## Failing tests";
@@ -114,11 +119,11 @@ pub fn leak_report(leaks: &[Leak], intro: &str) -> String {
 }
 
 /// The quality file of a local gate that could not judge the change (crate::local_gate::LocalVerdict::CouldNotJudge):
-/// GATE: BUILD_FAILED, then intro, then said, the end of what the gate wrote on standard error, unless it is empty.
+/// GATE: BUILD_FAILED, then intro, then said, the gate's word on why, unless it is empty.
 pub fn could_not_judge_report(intro: &str, said: &str) -> String {
     let mut out: Vec<String> = [&format!("GATE: {QUALITY_BUILD_FAILED}"), "", intro].map(|s| s.to_string()).to_vec();
     if !said.is_empty() {
-        out.extend(["", "## What the gate said on standard error", "", "````", said, "````"].map(String::from));
+        out.extend(["", "## What the gate said", "", "````", said, "````"].map(String::from));
     }
     out.join("\n") + "\n"
 }
@@ -214,31 +219,16 @@ pub struct Judgement {
     pub failures: GateFailures,
 }
 
-/// The judgement of quality.json, as the gate's schema/quality-v1.json describes it: its gate, its failed conditions,
+/// The judgement of quality.json, a judged report as the gate's schema/quality-v1.json and quality-v2.json describe it:
+/// its gate, its failed conditions,
 /// the fingerprint quality.json gives each finding that fails the gate, under its check, and each failing test, as
 /// gate_failures reads them from the quality file. Unlike the quality file, quality.json lists every finding and
 /// test, so a report over QUALITY_FINDINGS_LIMIT yields more fingerprints than its quality file. Fields the engine
 /// does not read are not checked.
 ///
-/// Errors: json is not a JSON object; its schema_version is missing or another than QUALITY_SCHEMA_VERSION, which
-/// the error names, for the engine never guesses at a format it does not know; a field it reads is missing or of
-/// another type, or its gate is not OK or ERROR.
+/// Errors: as of_known_schema's; a field it reads is missing or of another type, or its gate is not OK or ERROR.
 pub fn read_report(json: &str) -> Result<Judgement, OrchestratorError> {
-    let malformed = |e: serde_json::Error| OrchestratorError(format!("quality.json does not follow its schema: {e}"));
-    let report: serde_json::Value = serde_json::from_str(json).map_err(malformed)?;
-    match report.get("schema_version") {
-        Some(v) if v.as_u64() == Some(QUALITY_SCHEMA_VERSION) => {}
-        found => {
-            let found = found.map_or("no schema_version".to_string(), |v| format!("schema_version {v}"));
-            return Err(OrchestratorError(format!(
-                "quality.json has {found}, and this engine reads only schema_version {QUALITY_SCHEMA_VERSION}: the \
-                 gate release that judged the run (the one the run's base pins in ci/gate.pin, else the one built into \
-                 this engine) writes a report this engine cannot read; pin a release that writes schema_version \
-                 {QUALITY_SCHEMA_VERSION} in the base's ci/gate.pin, or use an octoflow that reads {found}"
-            )));
-        }
-    }
-    let report: Report = serde_json::from_value(report).map_err(malformed)?;
+    let report: Report = of_known_schema(json)?;
     let gate = match report.gate.as_str() {
         QUALITY_OK => QUALITY_OK,
         QUALITY_ERROR => QUALITY_ERROR,
@@ -252,6 +242,53 @@ pub fn read_report(json: &str) -> Result<Judgement, OrchestratorError> {
         failures.add("tests", test_fingerprint(&one_line(&test.name)));
     }
     Ok(Judgement { gate, failures })
+}
+
+/// Why the gate could not judge the change, as quality.json, an unjudged report of the gate's
+/// schema/quality-v2.json, gives it: its reason, the message the gate also prints after `error: ` on standard error.
+/// Fields the engine does not read are not checked.
+///
+/// Errors: as of_known_schema's; its gate is not QUALITY_UNJUDGED, which the error names; it has no reason that is a
+/// string, or one that is blank, which would leave the Builder nothing to mend.
+pub fn read_unjudged(json: &str) -> Result<String, OrchestratorError> {
+    let report: UnjudgedReport = of_known_schema(json)?;
+    if report.gate != QUALITY_UNJUDGED {
+        return Err(OrchestratorError(format!("quality.json's gate is {}, not {QUALITY_UNJUDGED}", report.gate)));
+    }
+    if report.reason.trim().is_empty() {
+        return Err(OrchestratorError("quality.json's reason is blank".into()));
+    }
+    Ok(report.reason)
+}
+
+/// json, a quality.json, read as T once its schema_version is shown to be one of QUALITY_SCHEMA_VERSIONS.
+///
+/// Errors: json is not a JSON object; its schema_version is missing or none of QUALITY_SCHEMA_VERSIONS, which the
+/// error names, for the engine never guesses at a format it does not know; it does not deserialize as T.
+fn of_known_schema<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, OrchestratorError> {
+    let malformed = |e: serde_json::Error| OrchestratorError(format!("quality.json does not follow its schema: {e}"));
+    let report: serde_json::Value = serde_json::from_str(json).map_err(malformed)?;
+    match report.get("schema_version") {
+        Some(v) if v.as_u64().is_some_and(|v| QUALITY_SCHEMA_VERSIONS.contains(&v)) => {}
+        found => {
+            let found = found.map_or("no schema_version".to_string(), |v| format!("schema_version {v}"));
+            let [first, last] = QUALITY_SCHEMA_VERSIONS;
+            return Err(OrchestratorError(format!(
+                "quality.json has {found}, and this engine reads only schema_version {first} or {last}: the gate \
+                 release that judged the run (the one the run's base pins in ci/gate.pin, else the one built into \
+                 this engine) writes a report this engine cannot read; pin a release that writes schema_version \
+                 {last} in the base's ci/gate.pin, or use an octoflow that reads {found}"
+            )));
+        }
+    }
+    serde_json::from_value(report).map_err(malformed)
+}
+
+/// What read_unjudged reads of quality.json; serde leaves out the fields it does not name.
+#[derive(Deserialize)]
+struct UnjudgedReport {
+    gate: String,
+    reason: String,
 }
 
 /// What read_report reads of quality.json; serde leaves out the fields it does not name.

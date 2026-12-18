@@ -15,6 +15,7 @@
 
 use crate::error::OrchestratorError;
 use crate::host::{last_lines, shell_path, Host, DEFAULT_TIMEOUT};
+use crate::quality::read_unjudged;
 
 /// The release a base without ci/gate.pin is judged by in a run whose first quality round this engine starts
 /// (RunState::built_in_gate_pin), as a `<version> <sha256>` line: the octoflow-gate release this
@@ -130,8 +131,9 @@ pub enum LocalVerdict {
         /// Its quality.json.
         json: String,
     },
-    /// The gate could not judge the change and wrote nothing, as for a gate.toml it refuses: the end of what it said
-    /// on standard error.
+    /// The gate could not judge the change, as for a gate.toml it refuses: the reason its quality.json gives, or,
+    /// from a release before quality.json's schema_version 2, which writes nothing then, the end of what it said on
+    /// standard error.
     CouldNotJudge(String),
 }
 
@@ -239,7 +241,8 @@ impl Judging {
     /// Errors: the job could not fetch or unpack the release, as for a download that fails or does not match the pin's
     /// sha256; it ended without saying how, as when killed; the gate exits other than
     /// 0, 1 or 2, as 127 where the machine cannot run it, or 2 without an error of its own, as for arguments the
-    /// release does not take, or exits 0 or 1 without both reports; git or a file fails.
+    /// release does not take, or 2 with a quality.json that is no unjudged report (crate::quality::read_unjudged), or
+    /// exits 0 or 1 without both reports; git or a file fails.
     pub fn verdict(&self, host: &dyn Host) -> Result<Option<LocalVerdict>, OrchestratorError> {
         let out = &self.dir;
         let ended = match host.read(&format!("{out}/exit"))? {
@@ -262,6 +265,14 @@ impl Judging {
                 };
                 let (quality, json) = (read("quality.md")?, read("quality.json")?);
                 Ok(Some(LocalVerdict::Judged { quality, json, release: release.clone() }))
+            }
+            // A release that writes quality.json's schema_version 2 also reports there a change it could not judge, and
+            // writes nothing for an error in its arguments; one before it writes nothing on any exit 2.
+            "2" if host.exists(&format!("{out}/quality.json"))? => {
+                let json = host.read(&format!("{out}/quality.json"))?.unwrap_or_default();
+                let why = read_unjudged(&json)
+                    .map_err(|e| OrchestratorError(format!("octoflow-gate {release} exited 2: {}", e.0)))?;
+                Ok(Some(LocalVerdict::CouldNotJudge(why)))
             }
             // The gate says `error: <why>` when it cannot judge the change, and its usage before an error in its
             // arguments: there the release is at fault, which nothing the Builder changes mends.

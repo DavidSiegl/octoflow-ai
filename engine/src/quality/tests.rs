@@ -283,17 +283,70 @@ fn golden_json(name: &str, change: impl FnOnce(&mut Object)) -> String {
 }
 
 #[test]
+fn a_judged_report_of_schema_version_2_reads_as_one_of_1() {
+    for name in GOLDEN_REPORTS {
+        let v1 = golden_json(name, |r| {
+            r.insert("schema_version".into(), Value::from(1));
+        });
+        let v2 = golden_json(name, |r| {
+            r.insert("schema_version".into(), Value::from(2));
+        });
+        assert_eq!(read_report(&v2).unwrap(), read_report(&v1).unwrap(), "{name}");
+    }
+}
+
+#[test]
 fn an_unknown_schema_version_is_an_error_that_names_it() {
     let newer = golden_json("gate_ok", |r| {
-        r.insert("schema_version".into(), Value::from(2));
+        r.insert("schema_version".into(), Value::from(3));
     });
     let e = read_report(&newer).unwrap_err().0;
-    assert!(e.contains("schema_version 2"), "{e}");
+    assert!(e.contains("quality.json has schema_version 3, and this engine reads only schema_version 1 or 2"), "{e}");
     let none = golden_json("gate_ok", |r| {
         r.remove("schema_version");
     });
     let e = read_report(&none).unwrap_err().0;
     assert!(e.contains("schema_version"), "{e}");
+    let unjudged = r#"{"schema_version": 3, "gate": "UNJUDGED", "reason": "x"}"#;
+    assert!(read_unjudged(unjudged).unwrap_err().0.contains("schema_version 3"));
+}
+
+/// An unjudged report of the gate's schema/quality-v2.json whose reason is reason.
+fn unjudged_json(reason: &str) -> String {
+    serde_json::json!({"schema_version": 2, "gate": "UNJUDGED", "gate_version": "0.90.0", "reason": reason}).to_string()
+}
+
+#[test]
+fn an_unjudged_report_gives_its_reason_as_it_is() {
+    let reason = "not a git work tree: /x\nsecond line";
+    assert_eq!(read_unjudged(&unjudged_json(reason)).unwrap(), reason);
+}
+
+#[test]
+fn a_blank_reason_is_no_reason() {
+    for blank in ["", " \n\t"] {
+        let e = read_unjudged(&unjudged_json(blank)).unwrap_err().0;
+        assert_eq!(e, "quality.json's reason is blank", "{blank:?}");
+    }
+}
+
+#[test]
+fn an_unjudged_report_is_no_judgement_and_a_judged_one_no_reason() {
+    assert!(read_report(&unjudged_json("x")).is_err());
+    let e = read_unjudged(&gate_golden("gate_error", "json")).unwrap_err().0;
+    assert!(e.contains("does not follow its schema") && e.contains("reason"), "{e}");
+    let judged = golden_json("gate_error", |r| {
+        r.insert("reason".into(), Value::from("x"));
+    });
+    assert_eq!(read_unjudged(&judged).unwrap_err().0, "quality.json's gate is ERROR, not UNJUDGED");
+    assert!(read_unjudged("error: x\n").is_err());
+}
+
+#[test]
+fn a_could_not_judge_report_holds_what_the_gate_said() {
+    let report = could_not_judge_report("intro", "REV x names no commit");
+    assert!(report.contains("\n\nintro\n\n## What the gate said\n\n````\nREV x names no commit\n````\n"), "{report}");
+    assert_eq!(could_not_judge_report("intro", ""), format!("GATE: {QUALITY_BUILD_FAILED}\n\nintro\n"));
 }
 
 #[test]
