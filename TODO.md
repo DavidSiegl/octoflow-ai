@@ -51,6 +51,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **Setting up the gate drops what `gate init` says on standard error when it succeeds.** Review 577 (F2): "set_up
+  reads `done.stderr` only when init fails. Spec decision 3 (octoflow-gate/.scratch/gate-init/spec.md:33-36) says that
+  when `.config/nextest.toml` already exists, 'a line on standard error name[s] the profile it needs'. Through
+  octoflow, the user's only way to run init (doctor --setup-gate, the desktop app), that line is dropped." The user
+  sees `kept .config/nextest.toml: already there`, and init's comment over the Rust command in gate.toml names the
+  profile. What would close it: set_up (`engine/src/local_gate.rs`) also returns init's notes, `doctor --setup-gate`
+  prints them, and `POST /setup/gate` answers them for the desktop app's setup dialog (`ui/src/api.ts`) to show.
 - **A workflow file's `review_bots` takes a blank login.** `review_bots = [""]` parses (`parse_workflow`,
   `engine/src/workflow_file.rs`) and is saved with the run, though it names no bot and so matches none; `--review-bot`
   refuses a blank login since cli-explore-findings/06 (`bot_login_arg`, `engine/src/cli/args.rs`). What would close it:

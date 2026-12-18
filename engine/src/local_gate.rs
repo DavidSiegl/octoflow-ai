@@ -39,12 +39,12 @@ const PIN_PATH: &str = "ci/gate.pin";
 /// engine no longer runs. Public for xtask's raise-gate-pin, whose tests check that it refuses the same releases.
 pub const FIRST_WITH_GATE: (u64, u64) = (0, 7);
 
-/// What the preflight needs: a machine the release's gate is built for (the module's comment), the job's fetch
+/// What the preflight needs, run by sh after FETCH: a machine the release's gate is built for (check_machine), the job's fetch
 /// (curl, tar, and sha256sum or shasum) and LAUNCH's setsid on PATH, an env that restores a signal's default as
 /// LAUNCH asks it to and a ps that names a process's command line as STOP asks it to, which BusyBox's do not, and a
 /// cache it can write.
-const PREFLIGHT: &str = r#"m=$(uname -sm)
-[ "$m" = "Linux x86_64" ] || { echo "the gate is built for Linux x86_64, and this machine is $m" >&2; exit 1; }
+const PREFLIGHT: &str = r#"fail() { echo "$1" >&2; exit 1; }
+check_machine
 for c in curl tar setsid; do command -v "$c" >/dev/null || { echo "$c is not on PATH" >&2; exit 1; }; done
 env --default-signal=INT true 2>/dev/null || { echo "env does not take --default-signal, which starting the gate needs" >&2; exit 1; }
 ps -ww -o stat=,args= -p $$ >/dev/null 2>&1 || { echo "ps does not take -ww -o stat=,args= -p, which stopping the gate needs" >&2; exit 1; }
@@ -78,12 +78,19 @@ while ! mkdir -- "$1/job-$k" 2>/dev/null; do
 done
 echo "$k""#;
 
-/// Shell functions that JOB and RUN_INIT define before their own lines. `fetch_release DIR VERSION SHA256 URL` unpacks
-/// octoflow-gate VERSION, whose tarball is at URL, into DIR/release: from the host's cache (the module's comment) when
-/// that holds a copy matching SHA256, else downloaded into DIR/download.tar.gz, checked, and kept in the cache. A step
-/// that fails calls `fail` with why, which the script defines and which must not return.
-const FETCH: &str = r#"sha_of() { if command -v sha256sum >/dev/null; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi | cut -d' ' -f1; }
+/// Shell functions that PREFLIGHT, JOB and RUN_INIT define before their own lines. `check_machine` fails unless this
+/// is the machine the release's gate is built for, Linux x86_64 (the module's comment). `fetch_release DIR VERSION
+/// SHA256 URL` checks the machine, then unpacks octoflow-gate VERSION, whose tarball is at URL, into DIR/release: from
+/// the host's cache (the module's comment) when that holds a copy matching SHA256, else downloaded into
+/// DIR/download.tar.gz, checked, and kept in the cache. A step that fails calls `fail` with why, which the script
+/// defines and which must not return.
+const FETCH: &str = r#"check_machine() {
+    m=$(uname -sm)
+    [ "$m" = "Linux x86_64" ] || fail "the gate is built for Linux x86_64, and this machine is $m"
+}
+sha_of() { if command -v sha256sum >/dev/null; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi | cut -d' ' -f1; }
 fetch_release() {
+    check_machine
     cache=${XDG_CACHE_HOME:-$HOME/.cache}/octoflow/gate
     tarball=$cache/octoflow-gate-$2-$3.tar.gz
     # A tarball cached for this pin that no longer matches it, being cut short or edited, is downloaded again.
@@ -177,7 +184,7 @@ enum Known {
 /// the gate cache cannot be made or written to. What the project's own tests need, such as a Python interpreter for
 /// the gate's `--python`, is not looked for: the gate reports a check it could not run.
 pub fn preflight(host: &dyn Host) -> Result<(), OrchestratorError> {
-    let tools = host.run(&["sh", "-c", PREFLIGHT], None, DEFAULT_TIMEOUT)?;
+    let tools = host.run(&["sh", "-c", &[FETCH, PREFLIGHT].concat()], None, DEFAULT_TIMEOUT)?;
     if tools.status != 0 {
         return Err(OrchestratorError(format!(
             "the local quality gate fetches octoflow-gate and runs it on the project's machine: {}",
@@ -398,12 +405,12 @@ const FIRST_WITH_INIT: (u64, u64) = (0, 28);
 /// there already.
 ///
 /// Errors, with nothing written: pin is no version a pin can name, or one before FIRST_WITH_INIT (both before host is
-/// asked anything); cwd is no directory on host, or in no git checkout; a ci/gate.pin there has no `<version>
-/// <sha256>` line, or names a release before FIRST_WITH_INIT; the `.sha256` asset cannot be fetched or holds no
-/// sha256; the release cannot be downloaded, unpacked or kept in the cache, or does not match its sha256. Then, the
-/// pin being written already: the pin cannot be written, as in a read-only checkout; init exits other than 0 (it wrote
-/// gate.toml) or 1 (one was there), or prints a line other than `written <path>` or `kept <path>`, said with what it
-/// said on standard error.
+/// asked anything); cwd is no directory on host, or in no git checkout; a ci/gate.pin there has no `<version> <sha256>`
+/// line, or names a release before FIRST_WITH_INIT; the `.sha256` asset cannot be fetched or holds no sha256; host is
+/// not the machine the release's gate is built for; the release cannot be downloaded, unpacked or kept in the cache, or
+/// does not match its sha256. Then, the pin being written already: the pin cannot be written, as in a read-only
+/// checkout; init exits other than 0 (it wrote gate.toml) or 1 (one was there), or prints a line other than `written
+/// <path>` or `kept <path>`, said with what it said on standard error.
 pub fn set_up(host: &dyn Host, cwd: &str, pin: Option<&str>) -> Result<Vec<SetUpFile>, OrchestratorError> {
     if let Some(version) = pin {
         if !is_version(version) {
@@ -425,7 +432,12 @@ pub fn set_up(host: &dyn Host, cwd: &str, pin: Option<&str>) -> Result<Vec<SetUp
         (Some(text), _) => {
             let (version, sha256) =
                 parse_pin(text).map_err(|why| OrchestratorError(format!("{top}/{PIN_PATH}: {why}")))?;
-            refuse_before_init(&version, PIN_PATH)?;
+            refuse_before_init(&version, PIN_PATH).map_err(|e| {
+                OrchestratorError(format!(
+                    "{e}, by editing {PIN_PATH}, or delete it to follow the built-in release; set_up keeps a pin that \
+                     is there, whatever --pin-gate asks"
+                ))
+            })?;
             (version, sha256, None)
         }
         (None, Some(version)) => {

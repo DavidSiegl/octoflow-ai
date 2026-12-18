@@ -681,13 +681,30 @@ fn set_up_refuses_a_release_before_gate_init_before_writing_anything() {
     }
     bench.repo.put("ci/gate.pin", &format!("# old\n0.27.2 {}\n", "0".repeat(64)));
     let e = set_up(&bench.repo.host, &bench.repo.path, Some("1.2.3")).unwrap_err().to_string();
-    assert_eq!(e, refused("ci/gate.pin"));
+    let advice = ", by editing ci/gate.pin, or delete it to follow the built-in release; set_up keeps a pin that is \
+                  there, whatever --pin-gate asks";
+    assert_eq!(e, format!("{}{advice}", refused("ci/gate.pin")));
     bench.repo.put("ci/gate.pin", "0.28.0\n");
     let e = set_up(&bench.repo.host, &bench.repo.path, None).unwrap_err().to_string();
     let top = &bench.repo.path;
     assert_eq!(e, format!("{top}/ci/gate.pin: its first line '0.28.0' is not '<version> <sha256>'"));
     assert_eq!(bench.downloads(), Vec::<String>::new());
     assert_eq!(bench.repo.git(&["status", "--porcelain"]), "?? ci/\n");
+}
+
+#[test]
+fn set_up_writes_nothing_on_a_machine_the_release_is_not_built_for() {
+    let bench = Bench::new(&[("README", "base\n")]);
+    tool(&bench.dir.join("bin"), "uname", "#!/bin/sh\necho 'Darwin arm64'\n");
+    let e = set_up(&bench.repo.host, &bench.repo.path, Some("1.2.3")).unwrap_err().to_string();
+    let top = &bench.repo.path;
+    let want = format!(
+        "setting up the gate in {top} with octoflow-gate 1.2.3: the gate is built for Linux x86_64, and this machine is \
+         Darwin arm64"
+    );
+    assert_eq!(e, want);
+    assert_eq!(bench.downloads(), [format!("{STUB_URL}.sha256")], "no tarball");
+    assert_eq!(bench.repo.git(&["status", "--porcelain"]), "", "not even the pin asked for");
 }
 
 #[test]
@@ -733,11 +750,12 @@ fn set_up_names_the_release_and_init_s_standard_error_when_init_fails_or_says_wh
     for said in ["wrote gate.toml\n", "written\n", "written gate.toml\nnote\n"] {
         put(&bench.dir.join("init-said"), said);
         let e = set_up(&bench.repo.host, top, None).unwrap_err().to_string();
-        let start = format!(
-            "setting up the gate in {top} with octoflow-gate 1.2.3: its gate init printed {:?}",
+        let want = format!(
+            "setting up the gate in {top} with octoflow-gate 1.2.3: its gate init printed {:?}: \
+             error: cannot write gate.toml: Read-only file system",
             said.trim_end()
         );
-        assert!(e.starts_with(&start), "{e}");
+        assert_eq!(e, want);
     }
     assert_eq!(bench.repo.git(&["status", "--porcelain"]), "");
 }
