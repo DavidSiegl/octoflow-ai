@@ -27,7 +27,8 @@ impl Bench {
     /// The stub release is a gate that records its physical working directory and arguments in <dir>/gate-args
     /// and the names in that directory in <dir>/gate-files, writes coverage.xml there, sleeps 30 s when <dir>/hang
     /// exists, then exits as <dir>/exit says (0 when it is missing): with 2 it says <dir>/said, else CANNOT_JUDGE, on
-    /// standard error and writes nothing; with 0 or 1 it writes QUALITY to --out and JSON beside it, unless
+    /// standard error and writes nothing but <dir>/unjudged, when that exists, as quality.json beside --out, as a release
+    /// writing schema_version 2 does; with 0 or 1 it writes QUALITY to --out and JSON beside it, unless
     /// <dir>/silent exists. When <dir>/hang exists, a SIGINT from the moment gate-args exists on is recorded in
     /// <dir>/interrupted and exits 130. uname names the machine the release's gate is built for, whatever the
     /// tests run on.
@@ -53,8 +54,9 @@ impl Bench {
                  pwd -P > '{args}'; printf '%s\\n' \"$@\" >> '{args}'; ls -A > '{files}'; : > coverage.xml\n\
                  [ -e '{hang}' ] && sleep 30\n\
                  status=$(cat '{exit}' 2>/dev/null || echo 0)\n\
-                 [ \"$status\" = 2 ] && {{ cat '{said}' >&2 2>/dev/null || echo '{CANNOT_JUDGE}' >&2; exit 2; }}\n\
                  while [ $# -gt 0 ]; do [ \"$1\" = --out ] && out=$2; shift; done\n\
+                 [ \"$status\" = 2 ] && {{ cat '{said}' >&2 2>/dev/null || echo '{CANNOT_JUDGE}' >&2; \
+                 [ -e '{unjudged}' ] && cp -- '{unjudged}' \"${{out%.md}}.json\"; exit 2; }}\n\
                  [ -e '{silent}' ] || {{ printf '%s' '{QUALITY}' > \"$out\"; printf '%s' '{JSON}' > \"${{out%.md}}.json\"; }}\n\
                  exit \"$status\"\n",
                 args = dir.join("gate-args"),
@@ -64,6 +66,7 @@ impl Bench {
                 exit = dir.join("exit"),
                 said = dir.join("said"),
                 silent = dir.join("silent"),
+                unjudged = dir.join("unjudged"),
             ),
         );
         let tar = std::process::Command::new("tar").args(["-czf", &served, "-C", &rel, "."]).status().expect("tar");
@@ -253,6 +256,25 @@ fn a_gate_that_cannot_judge_says_why() {
     let bench = Bench::pinned();
     bench.gate_exits(2);
     assert_eq!(bench.judge().unwrap(), LocalVerdict::CouldNotJudge(CANNOT_JUDGE.into()));
+}
+
+#[test]
+fn a_gate_that_reports_it_cannot_judge_gives_its_reports_reason() {
+    let bench = Bench::pinned();
+    bench.gate_exits(2);
+    let report =
+        r#"{"schema_version": 2, "gate": "UNJUDGED", "gate_version": "1.2.3", "reason": "REV x names no commit"}"#;
+    put(&bench.dir.join("unjudged"), report);
+    assert_eq!(bench.judge().unwrap(), LocalVerdict::CouldNotJudge("REV x names no commit".into()));
+}
+
+#[test]
+fn an_exit_status_2_with_a_report_that_is_not_unjudged_is_an_error() {
+    let bench = Bench::pinned();
+    bench.gate_exits(2);
+    put(&bench.dir.join("unjudged"), r#"{"schema_version": 2, "gate": "ERROR", "reason": "x"}"#);
+    let e = bench.judge().unwrap_err().to_string();
+    assert_eq!(e, "octoflow-gate 1.2.3 exited 2: quality.json's gate is ERROR, not UNJUDGED");
 }
 
 #[test]

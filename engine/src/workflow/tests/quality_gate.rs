@@ -383,13 +383,26 @@ fn stuck_compares_every_failure_quality_json_lists() {
 }
 
 #[test]
+fn a_round_judged_in_schema_version_2_records_what_one_in_1_does() {
+    let v2 = |outcome| {
+        reporting(outcome, |r| {
+            r.insert("schema_version".into(), Value::from(2));
+        })
+    };
+    let f = gated_building(fixed_once(), vec![v2(red_with_more_in_its_json()), v2(green())]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    let f401 = finding_fingerprint(Some("limiter.py"), "ruff F401", "`os` imported but unused");
+    assert_eq!(recorded_fingerprints(&f, 1), serde_json::json!({"ruff": [f401], "mypy": ["0123456789abcdef"]}));
+}
+
+#[test]
 fn an_unknown_schema_version_stops_the_round_naming_it() {
     let newer = reporting(red(), |r| {
-        r.insert("schema_version".into(), Value::from(2));
+        r.insert("schema_version".into(), Value::from(3));
     });
     let f = gated_building(approved(), vec![newer]);
     let e = failure(f.workflow(RunSettings::default()).run());
-    assert!(e.contains("quality.json has schema_version 2, and this engine reads only schema_version 1"), "{e}");
+    assert!(e.contains("quality.json has schema_version 3, and this engine reads only schema_version 1 or 2"), "{e}");
     assert!(f.host.state().files.get(&f.state.quality_path(1, 1)).is_none(), "no quality file is written");
     assert_build_is_left_to_build_again(&f);
 }
