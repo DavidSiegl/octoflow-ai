@@ -68,10 +68,10 @@ octoflow run "add a token-bucket rate limiter" --role-agent review=codex --role-
 
 `octoflow doctor` checks these, both here and where the agents run, and prints a fix for each one missing. It also
 checks, as optional (a warning, not exit 1), what [the local quality gate](docs/quality-gate.md#the-local-gate) needs
-and which gate release judges the project. `doctor --setup-gate` writes a starter `gate.toml` into the project, and
-`--pin-gate <version>` adds a `ci/gate.pin` that holds the project at that gate release. Without a pin, a run uses the
-gate release built into the octoflow that started its first quality round, so updating octoflow updates the gate for
-later runs.
+and which gate release judges the project. `doctor --setup-gate` runs `gate init` of the gate release that judges the
+project, which writes a starter `gate.toml` into it, and `--pin-gate <version>` first adds a `ci/gate.pin` that holds
+the project at that gate release, 0.28.0 or later. Without a pin, a run uses the gate release built into the octoflow
+that started its first quality round, so updating octoflow updates the gate for later runs.
 
 - The orchestrator itself is a single [binary](#install), with nothing else to install. Building it from a checkout
   needs Rust, at the version `rust-toolchain.toml` pins. [Running the gate by hand](docs/quality-gate.md#the-gate) needs
@@ -352,7 +352,7 @@ octoflow doctor --machine <machine> --cwd ~/GitHub/myproject
 octoflow doctor --cwd ~/GitHub/myproject --setup-gate
 
 # The same, and pin the project to one octoflow-gate release regardless of octoflow updates
-octoflow doctor --cwd ~/GitHub/myproject --setup-gate --pin-gate 0.15.2
+octoflow doctor --cwd ~/GitHub/myproject --setup-gate --pin-gate 0.28.0
 
 # From a herdr pane, on the project in the current directory
 octoflow run "add a token-bucket rate limiter to the API client"

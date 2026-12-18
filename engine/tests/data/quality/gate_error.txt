@@ -37,3 +37,6 @@ These do not fail the gate. Fix each, or say in your report why it should stand.
 ## Build configuration
 
 - The change edits `uv.lock`, which pins the versions of the linters the gate ran.
+- The change edits `gate.toml`, which holds the gate's settings; the change was judged by the edited settings.
+  - `complexity.exempt` adds `gen/**`
+  - `[[test]]` named `unit` is removed
