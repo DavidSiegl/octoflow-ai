@@ -323,6 +323,14 @@ fn an_unjudged_report_gives_its_reason_as_it_is() {
 }
 
 #[test]
+fn a_blank_reason_is_no_reason() {
+    for blank in ["", " \n\t"] {
+        let e = read_unjudged(&unjudged_json(blank)).unwrap_err().0;
+        assert_eq!(e, "quality.json's reason is blank", "{blank:?}");
+    }
+}
+
+#[test]
 fn an_unjudged_report_is_no_judgement_and_a_judged_one_no_reason() {
     assert!(read_report(&unjudged_json("x")).is_err());
     let e = read_unjudged(&gate_golden("gate_error", "json")).unwrap_err().0;

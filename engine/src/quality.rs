@@ -248,12 +248,15 @@ pub fn read_report(json: &str) -> Result<Judgement, OrchestratorError> {
 /// schema/quality-v2.json, gives it: its reason, the message the gate also prints after `error: ` on standard error.
 /// Fields the engine does not read are not checked.
 ///
-/// Errors: as of_known_schema's; its gate is not QUALITY_UNJUDGED, which the error names, or it has no reason that
-/// is a string.
+/// Errors: as of_known_schema's; its gate is not QUALITY_UNJUDGED, which the error names; it has no reason that is a
+/// string, or one that is blank, which would leave the Builder nothing to mend.
 pub fn read_unjudged(json: &str) -> Result<String, OrchestratorError> {
     let report: UnjudgedReport = of_known_schema(json)?;
     if report.gate != QUALITY_UNJUDGED {
         return Err(OrchestratorError(format!("quality.json's gate is {}, not {QUALITY_UNJUDGED}", report.gate)));
+    }
+    if report.reason.trim().is_empty() {
+        return Err(OrchestratorError("quality.json's reason is blank".into()));
     }
     Ok(report.reason)
 }

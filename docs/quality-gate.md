@@ -105,10 +105,10 @@ Each round, the orchestrator:
    `GATE: BUILD_FAILED` with why, and goes back to the Builder for a fix turn: exiting 2, a release that writes
    `schema_version` 2 says why in a `quality.json` whose `gate` is `UNJUDGED`, as its `reason`, and one before it
    writes nothing and says it with its own `error: …` line on standard error, of which the end is shown. A
-   `quality.json` on exit 2 that is not such a report, and any other exit status 2, as for an argument
-   the release does not take, and any status but 0 and 1, as 127 where the machine cannot run the gate, stops the
-   run with an error: nothing the Builder changes would mend the release or the machine. So does a download that
-   fails or does not match the pin.
+   `quality.json` on exit 2 that is not such a report or whose `reason` is blank, and any other exit status 2, as for
+   an argument the release does not take, and any status but 0 and 1, as 127 where the machine cannot run the gate,
+   stops the run with an error: nothing the Builder changes would mend the release or the machine. So does a download
+   that fails or does not match the pin.
 
 What it needs on that machine, which the preflight checks before the interview, and `octoflow doctor` as its
 optional check `local quality gate`: Linux on x86_64, and on `PATH` curl, tar, setsid, a `ps` that takes
@@ -148,10 +148,9 @@ was in flight on Jenkins starts again here, and `show` names this gate for such 
 
 The gate writes one report two ways, and the orchestrator reads both back after each quality round.
 `quality.json` is the contract: the gate's JSON Schema,
-[schema/quality-v1.json](https://github.com/DavidSiegl/octoflow-gate/blob/main/schema/quality-v1.json), and since
-`schema_version` 2
-[schema/quality-v2.json](https://github.com/DavidSiegl/octoflow-gate/blob/main/schema/quality-v2.json), says what
-each field holds, and the gate's own docs say when its `schema_version` is raised ([the report as a
+[schema/quality-v1.json](https://github.com/DavidSiegl/octoflow-gate/blob/main/schema/quality-v1.json), and
+`schema/quality-v2.json` beside it from the release that brings `schema_version` 2, says what each field holds, and
+the gate's own docs say when its `schema_version` is raised ([the report as a
 contract](https://github.com/DavidSiegl/octoflow-gate/blob/main/docs/quality-gate.md#the-report-as-a-contract)).
 From it the orchestrator takes whether the gate passed and what failed it (`quality::read_report`): the failed
 conditions, the `fingerprint` of each finding that `fails`, under its `check`, and each failing test, which it
