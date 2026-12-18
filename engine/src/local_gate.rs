@@ -460,12 +460,12 @@ pub fn set_up(host: &dyn Host, cwd: &str, pin: Option<&str>) -> Result<Vec<SetUp
     let failed =
         |what: String| OrchestratorError(format!("setting up the gate in {top} with octoflow-gate {release}: {what}"));
     let mut lines: Vec<&str> = done.stdout.lines().collect();
-    let Some(status) = lines.pop().and_then(|last| last.strip_prefix("ran ")) else {
+    let Some(init_exit) = lines.pop().and_then(|last| last.strip_prefix("ran ")) else {
         return Err(failed(done.stderr.trim().to_string()));
     };
     let init_said = |what: String| failed(format!("its gate init {what}: {}", done.stderr.trim()));
-    if !["0", "1"].contains(&status) {
-        return Err(init_said(format!("exited {status}")));
+    if !["0", "1"].contains(&init_exit) {
+        return Err(init_said(format!("exited {init_exit}")));
     }
     let mut set = Vec::new();
     if pin.is_some() && pin_to_write.is_none() {
@@ -645,25 +645,26 @@ fn is_sha256(sha256: &str) -> bool {
 
 /// Refuse release, a version as a pin names it, when it is before FIRST_WITH_GATE, naming what gave it, as `whose`.
 fn refuse_before_gate(release: &str, whose: &str) -> Result<(), OrchestratorError> {
-    if is_at_least(release, FIRST_WITH_GATE) {
-        return Ok(());
-    }
-    let (major, minor) = FIRST_WITH_GATE;
-    Err(OrchestratorError(format!(
-        "{whose}: octoflow-gate {release} ships no gate, which the local gate runs from {major}.{minor}.0 on"
-    )))
+    refuse_before(release, FIRST_WITH_GATE, |first| {
+        format!("{whose}: octoflow-gate {release} ships no gate, which the local gate runs from {first} on")
+    })
 }
 
 /// Refuse release, a version as a pin names it, when it is before FIRST_WITH_INIT, naming what gave it, as `whose`.
 fn refuse_before_init(release: &str, whose: &str) -> Result<(), OrchestratorError> {
-    if is_at_least(release, FIRST_WITH_INIT) {
+    refuse_before(release, FIRST_WITH_INIT, |first| {
+        format!("{whose}: octoflow-gate {release} has no `gate init`, which setting up the gate runs: pin {first} or a later release")
+    })
+}
+
+/// Refuse release, a version as a pin names it, when it is before first, a (major, minor), with the error why gives
+/// for that first release's version, `<major>.<minor>.0`.
+fn refuse_before(release: &str, first: (u64, u64), why: impl FnOnce(&str) -> String) -> Result<(), OrchestratorError> {
+    if is_at_least(release, first) {
         return Ok(());
     }
-    let (major, minor) = FIRST_WITH_INIT;
-    Err(OrchestratorError(format!(
-        "{whose}: octoflow-gate {release} has no `gate init`, which setting up the gate runs: pin {major}.{minor}.0 \
-         or a later release"
-    )))
+    let (major, minor) = first;
+    Err(OrchestratorError(why(&format!("{major}.{minor}.0"))))
 }
 
 /// Whether the release version, as a pin names it, is first, a (major, minor), or later. A version whose major and

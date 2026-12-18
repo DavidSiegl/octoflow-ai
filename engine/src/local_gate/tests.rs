@@ -627,14 +627,13 @@ fn set_up_keeps_a_pin_already_there_and_runs_its_release_not_the_one_asked_for()
 fn set_up_keeps_a_pin_made_after_it_looked() {
     let bench = Bench::new(&[("README", "base\n")]);
     // A mktemp that makes ci/gate.pin, as a second set_up would, before the pin is written.
-    let pin = format!("{}/ci/gate.pin", bench.repo.path);
+    let (dir, pin) = (format!("{}/ci", bench.repo.path), format!("{}/ci/gate.pin", bench.repo.path));
     tool(
         &bench.dir.join("bin"),
         "mktemp",
         &format!(
             "#!/bin/sh\nmkdir -p '{dir}' && printf '# mine\\n' > '{pin}'\n\
              for s in /usr/bin/mktemp /bin/mktemp; do [ -x \"$s\" ] && exec \"$s\" \"$@\"; done\nexit 127\n",
-            dir = format!("{}/ci", bench.repo.path),
         ),
     );
     let files = set_up(&bench.repo.host, &bench.repo.path, Some("1.2.3")).unwrap();
@@ -737,11 +736,11 @@ fn set_up_names_the_release_and_init_s_standard_error_when_init_fails_or_says_wh
     let top = &bench.repo.path;
     put(&bench.dir.join("init-said"), "");
     put(&bench.dir.join("init-err"), "error: cannot write gate.toml: Read-only file system\n");
-    for status in ["2", "3"] {
-        put(&bench.dir.join("init-exit"), status);
+    for exit in ["2", "3"] {
+        put(&bench.dir.join("init-exit"), exit);
         let e = set_up(&bench.repo.host, top, None).unwrap_err().to_string();
         let want = format!(
-            "setting up the gate in {top} with octoflow-gate 1.2.3: its gate init exited {status}: \
+            "setting up the gate in {top} with octoflow-gate 1.2.3: its gate init exited {exit}: \
              error: cannot write gate.toml: Read-only file system"
         );
         assert_eq!(e, want);
