@@ -41,7 +41,7 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   Decided 2026-10-28.
 
 - **What a run cost shows nowhere without jq.** Turns' tokens are in metrics.json only (`engine/src/summary.rs`,
-  `run_metrics`), totalled by the README's `jq` recipe, and summary.md's turn table has no tokens column. A herdr run
+  `run_metrics`), totalled by docs/usage.md's `jq` recipe, and summary.md's turn table has no tokens column. A herdr run
   of agy, codex or opencode records `"unknown"` (docs/design.md, Token usage), and ACP's `usage_update` cost is not
   read. What would close it, smallest first: `metrics --summary` (a table, `--json` for scripts) of totals per run,
   role and model, and a tokens column in summary.md; then the cost an ACP agent reports, where any does; then codex's

@@ -115,7 +115,7 @@ const NOTIFY_COMMAND_VAR: &str = "OCTOFLOW_NOTIFY_COMMAND";
 /// The human's own notify command, OCTOFLOW_NOTIFY_COMMAND: a line of sh run on this machine with each
 /// notification, as `sh -c <line> octoflow-notify <title> <body>`, so that the title is `$1` and the body `$2`,
 /// passed as arguments and never spliced into the line. It reaches the human where herdr and the desktop do not,
-/// such as a phone by `curl` to ntfy (README, "Notify command").
+/// such as a phone by `curl` to ntfy (docs/usage.md, "Notify command").
 #[derive(Debug)]
 pub struct NotifyCommand {
     /// The line of sh, not empty.

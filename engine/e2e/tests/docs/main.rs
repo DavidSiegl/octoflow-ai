@@ -65,12 +65,15 @@ const OTHER_PROGRAMS_NAMES: &[(&str, &str)] = &[
     ("PR_STATUS_CREATOR", "the Jenkinsfile's"),
     ("CHANGE_TARGET", "an environment variable Jenkins sets"),
     ("OPTIONS", "an HTTP method"),
-    ("NAME", "the README's placeholder for a prompt's name"),
+    ("NAME", "docs/usage.md's placeholder for a prompt's name"),
     ("COLLABORATOR", "a value of GitHub's authorAssociation, which docs/design.md says the watch does not read"),
 ];
 
 /// Backticked names the docs give that read as Type.member but are file names, with whose files they are.
 const FILE_NAMES: &[(&str, &str)] = &[("Cargo.toml", "cargo's manifest"), ("Cargo.lock", "cargo's lock file")];
+
+/// The document, from the repository's root, whose `| Flag | Description |` table documents the orchestrator's flags.
+const FLAG_TABLE_DOC: &str = "docs/usage.md";
 
 /// A markdown document the check reads: README.md or one of docs/*.md.
 struct Doc {
@@ -204,7 +207,7 @@ fn each_command_the_docs_run_takes_the_flags_they_give_it() {
     assert_no_errors(&errors);
 }
 
-/// A row of README.md's `| Flag | Description |` table.
+/// A row of the `| Flag | Description |` table of FLAG_TABLE_DOC.
 struct FlagRow<'a> {
     line: Line<'a>,
     flags: Vec<&'a str>,
@@ -256,14 +259,14 @@ fn row_scope(description: &str) -> Option<(BTreeSet<String>, bool)> {
 }
 
 #[test]
-fn the_readme_flag_table_gives_each_flag_the_commands_that_take_it() {
+fn the_flag_table_gives_each_flag_the_commands_that_take_it() {
     let commands = cli::commands();
-    let readme = read_doc(ROOT.join("README.md"));
-    let rows = flag_table(&readme);
-    assert!(rows.len() > 10, "README.md's | Flag | Description | table has {} rows", rows.len());
+    let usage = read_doc(ROOT.join(FLAG_TABLE_DOC));
+    let rows = flag_table(&usage);
+    assert!(rows.len() > 10, "{FLAG_TABLE_DOC}'s | Flag | Description | table has {} rows", rows.len());
     let mut errors = Vec::new();
     for row in &rows {
-        let at = readme.at(&row.line);
+        let at = usage.at(&row.line);
         let scope = row_scope(&row.description);
         // A command row_scope can read: lowercase letters and hyphens.
         let opening = code_spans(&row.description)
@@ -301,16 +304,16 @@ fn the_readme_flag_table_gives_each_flag_the_commands_that_take_it() {
     assert_no_errors(&errors);
 }
 
-// In the README or, for a command the README's table leaves out, in docs/. A flag counts as named
-// wherever its name appears, said of any command or program. A missing flag has no line of its own, so the failure
-// names the line of the README's flag table, where a flag of the orchestrator's is documented.
+// In FLAG_TABLE_DOC's table or, for a command the table leaves out, elsewhere in README.md or docs/. A flag counts as
+// named wherever its name appears, said of any command or program. A missing flag has no line of its own, so the
+// failure names the line of FLAG_TABLE_DOC's flag table, where a flag of the orchestrator's is documented.
 #[test]
 fn each_flag_is_documented() {
     let docs = docs();
     let documented: BTreeSet<&str> = docs.iter().flat_map(|d| flags(&d.text)).collect();
-    let readme = &docs[0];
-    let table = readme.lines().into_iter().find(|l| l.text.starts_with("| Flag | Description |"));
-    let at = table.map_or_else(|| readme.shown.clone(), |l| readme.at(&l));
+    let usage = docs.iter().find(|d| d.shown == FLAG_TABLE_DOC).unwrap_or_else(|| panic!("no {FLAG_TABLE_DOC}"));
+    let table = usage.lines().into_iter().find(|l| l.text.starts_with("| Flag | Description |"));
+    let at = table.map_or_else(|| usage.shown.clone(), |l| usage.at(&l));
     let errors: Vec<String> = cli::commands()
         .iter()
         .flat_map(|(name, defined)| defined.iter().map(move |flag| (name, flag)))

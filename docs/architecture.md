@@ -1,6 +1,6 @@
 # Architecture
 
-A map of the code for someone about to change it. Usage is in the [README](../README.md), and the reasons behind
+A map of the code for someone about to change it. Usage is in [usage.md](usage.md), and the reasons behind
 resume and stale-run detection are in [design.md](design.md). Code is named by symbol, not line, so this stays
 true as lines move.
 
@@ -233,7 +233,7 @@ whichever round wrote it.
 `engine/src/workflows/` that the binary embeds and parses as it would a user's, so a prompt file words the steps
 they `use`. Other workflows are TOML files: `run --workflow NAME` finds
 `NAME.toml` in `workflows_dir` (`~/.config/octoflow-ai/workflows/`), and `run --workflow-file` takes
-one by path; the README's [Your own workflows](../README.md#your-own-workflows) gives the format. A file's
+one by path; usage's [Your own workflows](usage.md#your-own-workflows) gives the format. A file's
 step can `use` a default step and override some of its fields; a role without a label keeps the default
 workflow's label for its key, or else is named after the key; a role's `model` sits under every model flag,
 and its `agent` (`Pipeline::agents`, one of `HARNESS_NAMES`) under `--agent` and `--role-agent`. A
@@ -484,7 +484,7 @@ to octoflow-gate-<version>.tar.gz>` runs it on that tarball instead, a gate rele
 raise-gate-pin`, it makes a raise's pull request the test that octoflow can drive the release it raises to.
 
 The package's other test, `tests/docs/`, holds the README and `docs/` to the code: each command the docs run takes the
-flags they give it, the README's flag table gives each flag the commands that take it, every flag is documented, the
+flags they give it, usage.md's flag table gives each flag the commands that take it, every flag is documented, the
 names they give in backticks exist, and every relative link and its anchor resolve. It reads the commands and flags
 from the help of the same binary the scenarios run (`src/engine.rs`), and the names by parsing `engine/src` and
 `ui/src-tauri/src` with syn. Each failure names `file:line`.
