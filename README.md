@@ -45,8 +45,8 @@ Apple Silicon macOS, each with its `.sha256`:
 # Linux x86_64; on an Apple Silicon Mac, octoflow-macos-arm64 and `shasum -a 256 -c`
 curl -fLO https://github.com/DavidSiegl/octoflow-ai/releases/latest/download/octoflow-linux-x86_64
 curl -fLO https://github.com/DavidSiegl/octoflow-ai/releases/latest/download/octoflow-linux-x86_64.sha256
-sha256sum -c octoflow-linux-x86_64.sha256 && chmod +x octoflow-linux-x86_64
-mv octoflow-linux-x86_64 ~/.local/bin/octoflow
+sha256sum -c octoflow-linux-x86_64.sha256 && chmod +x octoflow-linux-x86_64 &&
+  mkdir -p ~/.local/bin && mv octoflow-linux-x86_64 ~/.local/bin/octoflow   # a directory on your PATH
 ```
 
 The macOS binary is not notarized: if a browser downloaded it, run
@@ -69,7 +69,7 @@ orchestrator, so it also works as the CLI. [Desktop app](docs/desktop-app.md) de
   (`herdr integration install claude`). The desktop app needs no herdr.
 - To open a pull request: a checkout whose `origin` is a GitHub repository you can push to,
   [`gh`](https://cli.github.com) logged in, and [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.19+ with
-  git 2.36+, which scan every push for secrets. `--no-pr` needs none of these.
+  git 2.36+, which scan every push for secrets.
 - For `--quality-gate local`: a Linux x86_64 machine and the tools the project's `gate.toml` runs.
   `octoflow doctor --cwd <project> --setup-gate` writes a starter `gate.toml`.
 
