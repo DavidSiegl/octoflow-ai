@@ -46,7 +46,7 @@ Apple Silicon macOS, each with its `.sha256`:
 curl -fLO https://github.com/DavidSiegl/octoflow-ai/releases/latest/download/octoflow-linux-x86_64
 curl -fLO https://github.com/DavidSiegl/octoflow-ai/releases/latest/download/octoflow-linux-x86_64.sha256
 sha256sum -c octoflow-linux-x86_64.sha256 && chmod +x octoflow-linux-x86_64 &&
-  mkdir -p ~/.local/bin && mv octoflow-linux-x86_64 ~/.local/bin/octoflow   # a directory on your PATH
+  mkdir -p ~/.local/bin && mv octoflow-linux-x86_64 ~/.local/bin/octoflow   # it must be on your PATH
 ```
 
 The macOS binary is not notarized: if a browser downloaded it, run
