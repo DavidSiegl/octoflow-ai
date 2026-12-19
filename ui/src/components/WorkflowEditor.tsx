@@ -51,7 +51,7 @@ type DraftStep = {
 } & Flags;
 
 /** The definition's fields the editor has no widget for: the diff budget (docs/quality-gate.md) and proof_command
- * (README, "Your own workflows"), set by hand in the file. A save writes them back as they were read, but for
+ * (docs/usage.md, "Your own workflows"), set by hand in the file. A save writes them back as they were read, but for
  * proof_command while no step is a verdict step: the engine refuses a proof command with no proofs to run, and the
  * editor has no field to clear it, so it is left out until a step loops back again. */
 type Kept = Omit<WorkflowDefinition, "description" | "watch_pr" | "roles" | "steps">;

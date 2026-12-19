@@ -393,7 +393,7 @@ export interface StepDefinition {
 export const STEP_FLAGS = ["fresh_repeats_again", "human_paced", "edits", "quality_gated", "locks"] as const;
 
 /** What each step flag does, in one sentence for the editor's user: its checkbox's tooltip and accessible
- * description. Written from the engine's Step fields (engine/src/pipeline.rs) and kept in step with the README's
+ * description. Written from the engine's Step fields (engine/src/pipeline.rs) and kept in step with docs/usage.md's
  * table of step keys. */
 export const STEP_FLAG_HELP: Record<(typeof STEP_FLAGS)[number], string> = {
   fresh_repeats_again: 'In a later round, a fresh session also gets the "again" prompt, not just the first one.',

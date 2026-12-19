@@ -241,7 +241,7 @@ smoke_appimage() {
     echo "smoke-tested dist/$(basename "$1") as the CLI"
 }
 
-# smoke_dmg DMG: get the CLI from the .dmg, an absolute path, as the README tells a Mac user to, and run it from a
+# smoke_dmg DMG: get the CLI from the .dmg, an absolute path, as docs/desktop-app.md tells a Mac user to, and run it from a
 # new directory, as smoke_cli does, through a symlink to Contents/MacOS/octoflow in the mounted Octoflow.app: the
 # app's own executable, which runs the CLI when given arguments (cli in ui/src-tauri/src/lib.rs). Detaches the .dmg;
 # exits 1, naming the check, when one fails.
@@ -275,7 +275,7 @@ smoke_dmg() {
 
 # The Cargo workspace's target directory (Cargo.toml at the top), where tauri build writes the shell's bundles.
 out="target/release/bundle"
-# Each bundle's executable must be octoflow (mainBinaryName in ui/src-tauri/tauri.conf.json): the README gives the
+# Each bundle's executable must be octoflow (mainBinaryName in ui/src-tauri/tauri.conf.json): docs/desktop-app.md gives the
 # .deb's /usr/bin/octoflow and the .app's Contents/MacOS/octoflow as the CLI.
 if [ "$os" = linux ]; then
     for deb in "$out/deb/Octoflow_${version}_"*.deb; do

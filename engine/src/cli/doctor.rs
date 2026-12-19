@@ -23,7 +23,7 @@ pub fn dotted(version: &[u64]) -> String {
     version.iter().map(u64::to_string).collect::<Vec<_>>().join(".")
 }
 
-/// How much a failed Check matters, as README's Requirements lists them.
+/// How much a failed Check matters, as docs/usage.md's "Requirements in detail" lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     /// No run starts without it.
