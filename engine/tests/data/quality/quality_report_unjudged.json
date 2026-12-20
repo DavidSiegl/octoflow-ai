@@ -1,0 +1,6 @@
+{
+  "schema_version": 2,
+  "gate": "UNJUDGED",
+  "gate_version": "<version>",
+  "reason": "no-such-rev names no commit in /repo:\nfatal: bad revision"
+}
