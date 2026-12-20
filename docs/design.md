@@ -1,7 +1,7 @@
 # Design
 
 How resuming, stale-run detection, turn timings, notifications, remote machines, the GUI and the release
-builds work, and why. The [README](../README.md) covers installing and running the orchestrator.
+builds work, and why. The [README](../README.md) covers installing the orchestrator, and [usage](usage.md) running it.
 
 ## Resuming a run
 
@@ -840,8 +840,8 @@ body `$2`, as arguments, never spliced into the line; for example
 `OCTOFLOW_NOTIFY_COMMAND='curl -s -d "$1: $2" https://ntfy.sh/<topic>'`. Its standard input is empty and its output
 discarded. The run does not wait for it, and a failure is logged once per run, later notifications still running
 it; unset or empty, nothing runs. A blocked report waits with no timeout, so this is how an unattended `drain` or
-`--machine` run reaches you: drain's runs inherit the variable with the rest of its environment. The README's
-[Notify command](../README.md#notify-command) says the same for users.
+`--machine` run reaches you: drain's runs inherit the variable with the rest of its environment. Usage's
+[Notify command](usage.md#notify-command) says the same for users.
 
 A `BLOCKED:` report is the agent asking, rather than herdr noticing. Every step but a human-paced one, such as
 the interview, and the verdict step can report it; in the default workflow that is the Builder, both for
@@ -883,7 +883,7 @@ Steps 1–3 run on the machine you start the orchestrator from.
    enabled.
 3. **Check that SSH works non-interactively.** File and `git` access runs over `ssh -o BatchMode=yes`, so
    `ssh -o BatchMode=yes <ssh-target> true` must succeed without a password, passphrase or host-key prompt.
-4. **Prepare the remote machine** as in the README's Requirements: herdr with the integration of each harness
+4. **Prepare the remote machine** as in [Requirements in detail](usage.md#requirements-in-detail): herdr with the integration of each harness
    the run uses (`herdr integration install <integration>`; `antigravity-cli` for agy), that harness's CLI on
    `PATH` (`claude` by default), the project's git checkout with an `origin` it can push to, and `gh` logged in unless you use `--no-pr`.
 
