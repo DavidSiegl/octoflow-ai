@@ -82,6 +82,9 @@ pub struct Reached {
     pub host: Arc<dyn Host + Send + Sync>,
     /// The project's absolute directory.
     pub dir: String,
+    /// Whether dir is kept apart from its checkout's project (Project::apart), so that a later Connect of the same
+    /// directory may reach another project.
+    pub apart: bool,
     /// Reaches its herdr runs' agents, each by its AgentAddress.
     pub console: Arc<dyn AgentConsole>,
     /// What each sweep (POST /close, /forget and /stop) reaches the project by. Each sweep runs under an Interrupt of
@@ -192,8 +195,7 @@ fn serve(
     }
 }
 
-/// The project cwd, a directory on this machine which may start with ~, is in (find_project, which says why for one
-/// kept apart from its checkout's on serve's standard error): the Host that reaches it and this machine's herdr as its
+/// The project cwd, a directory on this machine which may start with ~, is in (find_project): the Host that reaches it and this machine's herdr as its
 /// herdr runs' console, each command stopped by stopping; its absolute directory; and, for each sweep, a Host and
 /// herdr places like them, stopped by the Interrupt the sweep gives instead (Reached::sweep). Reading a project
 /// sends herdr no command, so a project without herdr is read too. An agent's commands go to the herdr server its run
@@ -204,9 +206,6 @@ fn serve(
 pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, OrchestratorError> {
     let host = ProcessHost::local(stopping);
     let Project { dir, apart } = find_project(&host, cwd)?;
-    if let Some(why) = apart {
-        let _ = writeln!(io::stderr(), "{why}");
-    }
     let moved = crate::old_project_dir::move_project_dir(&host, &dir, false)?;
     if let Some(moved) = moved {
         // Nowhere else to say it, if stderr does not take it.
@@ -219,6 +218,7 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
     Ok(Reached {
         host: Arc::new(host),
         dir,
+        apart: apart.is_some(),
         console: Arc::new(ProcessHerdr::new(None, stopping)),
         sweep: Arc::new(sweep),
     })
@@ -929,7 +929,8 @@ impl Endpoints {
 
     /// The project in directory cwd, which may start with ~. Errors: it cannot be reached.
     fn project(&self, cwd: &str) -> Result<Arc<ProjectRuns>, OrchestratorError> {
-        if let Some(project) = self.lock_projects().get(cwd) {
+        // One kept apart is looked for again each time, as it is its checkout's once its own runs are forgotten.
+        if let Some(project) = self.lock_projects().get(cwd).filter(|p| !p.apart()) {
             return Ok(Arc::clone(project));
         }
         let reached = (self.connect)(cwd, &self.stopping)?;
@@ -939,7 +940,8 @@ impl Endpoints {
         let mut projects = self.lock_projects();
         let stored = projects.values().find(|p| p.cwd() == project.cwd());
         let project = Arc::clone(stored.unwrap_or(&project));
-        Ok(Arc::clone(projects.entry(cwd.to_string()).or_insert(project)))
+        projects.insert(cwd.to_string(), Arc::clone(&project));
+        Ok(project)
     }
 
     fn lock_projects(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<ProjectRuns>>> {

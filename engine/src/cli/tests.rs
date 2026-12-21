@@ -822,9 +822,8 @@ fn a_directory_that_keeps_runs_of_its_own_lists_them_and_starts_none() {
     let state = RunState::new(id, "a task", "/proj").to_text();
     cli.save(&serde_json::from_str(&state).unwrap(), 0);
     cli.f.host.state().above = Some("/repo".into());
-    let why =
-        "/proj holds runs of its own that are not closed: aaaaaa; close them there, and its project is the whole \
-               checkout, /repo";
+    let why = "/proj holds runs of its own, from before a project was a whole checkout; they are managed there until \
+               they are forgotten, and new runs start at the checkout's top level: give --cwd /repo";
     assert_eq!(cli.main(&["list", "--cwd", "/proj"]), 0);
     assert!(cli.take_out().contains("a task"));
     assert_eq!(std::mem::take(&mut *cli.err.borrow_mut()), format!("{why}\n"));

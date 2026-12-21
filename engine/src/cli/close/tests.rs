@@ -252,7 +252,7 @@ fn running_run_is_refused_untouched() {
         format!("run {CLOSE_ID} is still running (pid 4242 on here, beat 0s ago); stop it before closing it")
     );
     assert!(c.calls().is_empty());
-    assert!(c.changing_git_calls().is_empty() && c.cli.f.host.state().writes.is_empty());
+    assert!(c.cli.f.host.state().git_calls.is_empty() && c.cli.f.host.state().writes.is_empty());
     assert_eq!(c.project(), before);
 }
 
@@ -392,9 +392,9 @@ fn failed_in_place_run_only_loses_its_workspace() {
     c.add(0, false, &[]);
     assert_eq!(c.close(&[]), (0, format!("closed workspace w1\nclosed run {CLOSE_ID}: workspace closed\n")));
     assert_eq!(c.calls(), closing_w1());
-    assert_eq!(c.changing_git_calls(), Vec::<Vec<String>>::new());
     {
         let h = c.cli.f.host.state();
+        assert!(h.git_calls.is_empty());
         assert_eq!(h.branch, CLOSE_BRANCH);
         assert_eq!(h.changed.iter().collect::<Vec<_>>(), ["/proj/a.py"]);
     }
@@ -472,7 +472,7 @@ fn second_close_only_prints_the_record() {
         c.close(&[]),
         (0, format!("run {CLOSE_ID} is already closed: workspace closed; worktree deleted; branch deleted\n"))
     );
-    assert!(c.calls().is_empty() && c.changing_git_calls().is_empty());
+    assert!(c.calls().is_empty() && c.cli.f.host.state().git_calls.is_empty());
     assert_eq!(c.cli.f.host.state().writes, writes);
 }
 
@@ -524,7 +524,7 @@ fn a_run_an_earlier_release_saved_is_left_to_that_release() {
     c.cli.f.host.state().files.insert(close_state(), text.clone());
     let problem = format_problem(&c.saved()).unwrap();
     assert_eq!(c.error(), problem);
-    assert!(c.cli.f.herdr.state().calls.is_empty() && c.changing_git_calls().is_empty());
+    assert!(c.cli.f.herdr.state().calls.is_empty() && c.cli.f.host.state().git_calls.is_empty());
     assert_eq!(c.cli.f.host.state().files.get(&close_state()), Some(&text));
 }
 

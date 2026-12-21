@@ -173,3 +173,18 @@ fn a_worktree_run_and_one_in_the_checkout_do_not_refuse_each_other() {
         assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     }
 }
+
+#[test]
+fn a_new_run_is_refused_while_another_runs_in_a_directory_kept_apart_below_the_top_level() {
+    let host = host_with_other_run(16, &[("cwd", Value::from("/proj/pkg"))]);
+    {
+        let mut h = host.state();
+        let state = h.files.shift_remove(&format!("{}/state.json", other_dir())).unwrap();
+        h.files.insert(format!("/proj/pkg/.octoflow-ai/runs/{OTHER_ID}/state.json"), state);
+        h.nested = vec!["pkg".to_string()];
+    }
+    let f = Fixture::on(host, new_state(), approved());
+    let message = failure(f.workflow(RunSettings::default()).run());
+    assert!(message.starts_with(&format!("run {OTHER_ID} is running in /proj/pkg (pid ")), "{message}");
+    assert!(f.herdr.state().calls.is_empty());
+}

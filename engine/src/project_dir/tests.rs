@@ -49,16 +49,70 @@ fn a_directory_in_no_checkout_is_its_own_project() {
 }
 
 #[test]
-fn a_directory_below_the_top_level_keeps_its_own_runs_until_they_are_closed() {
+fn a_directory_below_the_top_level_that_holds_runs_is_apart_until_they_are_forgotten() {
     let repo = Repo::new(&[("pkg/a.txt", "a\n")]);
-    let top = repo.git(&["rev-parse", "--show-toplevel"]).trim().to_string();
-    let pkg = repo.host.resolve_dir(&format!("{}/pkg", repo.path)).unwrap();
-    save_run(&pkg, false);
+    let top = repo.host.resolve_dir(&repo.path).unwrap();
+    let pkg = format!("{top}/pkg");
     let apart = format!(
-        "{pkg} holds runs of its own that are not closed: k1a2b3; close them there, and its project is the whole \
-         checkout, {top}"
+        "{pkg} holds runs of its own, from before a project was a whole checkout; they are managed there until they are \
+         forgotten, and new runs start at the checkout's top level: give --cwd {top}"
     );
-    assert_eq!(find_project(&repo.host, &pkg).unwrap(), Project { dir: pkg.clone(), apart: Some(apart) });
+    let is_apart = |why: &str| {
+        let project = Project { dir: pkg.clone(), apart: Some(apart.clone()) };
+        assert_eq!(find_project(&repo.host, &pkg).unwrap(), project, "{why}");
+    };
+    save_run(&pkg, false);
+    is_apart("an open run");
     save_run(&pkg, true);
+    is_apart("a closed run, which prune, show and forget still need");
+    put(&format!("{pkg}/.octoflow-ai/runs/{RUN}/state.json"), "{");
+    is_apart("a run that cannot be read");
+    repo.host.forget_run(&pkg, RUN, crate::host::RunScope::Every).unwrap();
     assert_eq!(dir_of(&repo, &pkg), top);
+}
+
+#[test]
+fn a_directory_below_the_top_level_with_runs_under_the_old_name_is_apart() {
+    let repo = Repo::new(&[("pkg/a.txt", "a\n")]);
+    let pkg = format!("{}/pkg", repo.host.resolve_dir(&repo.path).unwrap());
+    put(&format!("{pkg}/.orchestrator/runs/{RUN}/state.json"), &RunState::new(RUN, "a task", &pkg).to_text());
+    let project = find_project(&repo.host, &pkg).unwrap();
+    assert_eq!((project.dir, project.apart.is_some()), (pkg, true));
+}
+
+#[test]
+fn the_top_level_is_named_as_the_directory_is_unless_a_symlink_inside_the_checkout_leads_there() {
+    let repo = Repo::new(&[("pkg/src/a.txt", "a\n")]);
+    let elsewhere = crate::test_support::TempDir::new();
+    let link = format!("{}/link", repo.host.resolve_dir(&elsewhere.path()).unwrap());
+    std::os::unix::fs::symlink(&repo.path, &link).unwrap();
+    assert_eq!(dir_of(&repo, &format!("{link}/pkg/src")), link);
+    std::os::unix::fs::symlink(format!("{}/pkg/src", repo.path), format!("{}/short", repo.path)).unwrap();
+    let top = repo.git(&["rev-parse", "--show-toplevel"]).trim().to_string();
+    assert_eq!(dir_of(&repo, &format!("{link}/short")), top);
+}
+
+#[test]
+fn every_directory_of_a_checkout_that_holds_runs_is_found_from_each() {
+    let repo = Repo::new(&[("pkg/\u{fc} b/a.txt", "a\n"), ("other/a.txt", "a\n")]);
+    let top = repo.host.resolve_dir(&repo.path).unwrap();
+    let (pkg, deep) = (format!("{top}/pkg"), format!("{top}/pkg/\u{fc} b"));
+    for dir in [&pkg, &deep] {
+        save_run(dir, false);
+        put(&format!("{dir}/.octoflow-ai/.gitignore"), "*\n");
+    }
+    let sorted = |dir: &str| {
+        let mut dirs = project_dirs(&repo.host, dir).unwrap();
+        assert_eq!(dirs[0], dir);
+        dirs.sort();
+        dirs
+    };
+    assert_eq!(sorted(&top), [top.clone(), pkg.clone(), deep.clone()]);
+    assert_eq!(sorted(&pkg), [pkg.clone(), deep]);
+    save_run(&top, false);
+    put(&format!("{top}/.octoflow-ai/.gitignore"), "*\n");
+    assert!(sorted(&pkg).contains(&top));
+    let outside = crate::test_support::TempDir::new();
+    let outside = repo.host.resolve_dir(&outside.path()).unwrap();
+    assert_eq!(project_dirs(&repo.host, &outside).unwrap(), [outside]);
 }

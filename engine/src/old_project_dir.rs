@@ -10,7 +10,7 @@ use crate::host::{run_dirs_not_utf8_in, run_states_in, Host, DEFAULT_TIMEOUT};
 use crate::state::{run_dir, SavedRun};
 
 /// A project's own directory under its old name, relative to the project, as PROJECT_DIR is.
-const OLD_PROJECT_DIR: &str = ".orchestrator";
+pub(crate) const OLD_PROJECT_DIR: &str = ".orchestrator";
 
 /// Move the project at cwd's own directory, on host, from its old name to PROJECT_DIR, when the old one is an older
 /// engine's (it has a runs directory, which forget leaves even when it deleted every run), every run in it is

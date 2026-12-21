@@ -1,46 +1,82 @@
 //! Which directory is the project a command names: one per git checkout, so that every run that edits a checkout is
 //! kept, and looked for, in one place.
 
+use crate::constants::PROJECT_DIR;
 use crate::error::OrchestratorError;
-use crate::host::{Host, DEFAULT_TIMEOUT};
-use crate::state::run_key;
+use crate::host::{nul_separated, Host, DEFAULT_TIMEOUT};
+use crate::old_project_dir::OLD_PROJECT_DIR;
 
 /// The project a directory is in (find_project).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Project {
     /// Its absolute directory, which holds PROJECT_DIR.
     pub dir: String,
-    /// Why dir is a directory below its checkout's top level, for the human: it holds runs that are not closed, kept
-    /// there by an engine that took each directory for a project of its own. Nothing else would find those runs, so
-    /// they are managed there until they are closed; no new run may start there, since the runs of the rest of the
-    /// checkout do not see it. None for every other project.
+    /// Why dir is a directory below its checkout's top level, for the human, and where to start a run instead: it
+    /// holds runs an engine kept there that took each directory for a project of its own. Their files name one another
+    /// by path, so they are managed there until they are forgotten, and no new run may start there. None for every
+    /// other project.
     pub apart: Option<String>,
 }
 
 /// The project path is in on host, path as --cwd takes it (Host::resolve_dir): the top level of its git checkout, a
-/// linked worktree or a submodule being a checkout of its own; path's own directory where that is the top level, by
-/// the name path gives it, or where git finds no checkout; or path's own directory for the reason Project::apart
-/// gives. Errors: as Host::resolve_dir's; git cannot be run on host; the runs in path's directory cannot be read.
+/// linked worktree or a submodule being a checkout of its own; path's own directory where that is the top level or
+/// where git finds no checkout; or path's own directory for the reason Project::apart gives. The directory is named as
+/// path names it, through a symlink or not. Errors: as Host::resolve_dir's; git cannot be run on host; the runs in
+/// path's directory cannot be read.
 pub fn find_project(host: &dyn Host, path: &str) -> Result<Project, OrchestratorError> {
     let dir = host.resolve_dir(path)?;
-    // The first line is the way up to the top level, empty at the top itself.
-    let asked = host.git_run(&dir, &["rev-parse", "--show-cdup", "--show-toplevel"], DEFAULT_TIMEOUT)?;
-    let top = asked.stdout.split_once('\n').filter(|(up, _)| asked.status == 0 && !up.is_empty());
-    let Some(top) = top.map(|(_, top)| top.strip_suffix('\n').unwrap_or(top).to_string()) else {
-        return Ok(Project { dir, apart: None });
-    };
-    let runs = host.run_states(&dir)?;
-    let open: Vec<&str> =
-        runs.iter().map(|r| r.shown()).filter(|s| !s.is_closed()).map(|s| run_key(&s.run_id)).collect();
-    if open.is_empty() {
+    let Some(top) = top_above(host, &dir)? else { return Ok(Project { dir, apart: None }) };
+    let old_runs = host.exists(&format!("{dir}/{OLD_PROJECT_DIR}/runs"))?;
+    if host.run_states(&dir)?.is_empty() && !(old_runs && !host.exists(&format!("{dir}/{PROJECT_DIR}"))?) {
         return Ok(Project { dir: top, apart: None });
     }
     let apart = format!(
-        "{dir} holds runs of its own that are not closed: {}; close them there, and its project is the whole checkout, \
-         {top}",
-        open.join(", ")
+        "{dir} holds runs of its own, from before a project was a whole checkout; they are managed there until they \
+         are forgotten, and new runs start at the checkout's top level: give --cwd {top}"
     );
     Ok(Project { dir, apart: Some(apart) })
+}
+
+/// Each directory of the checkout dir is in that holds runs or may: dir itself first, then every other one git lists a
+/// PROJECT_DIR in, whose runs share the checkout's working tree though find_project keeps them apart. Only dir outside
+/// a checkout. dir is absolute, as Host::resolve_dir gives it. Errors: git cannot be run on host.
+pub fn project_dirs(host: &dyn Host, dir: &str) -> Result<Vec<String>, OrchestratorError> {
+    let mut dirs = vec![dir.to_string()];
+    let top = top_above(host, dir)?.unwrap_or_else(|| dir.to_string());
+    // The engine has git ignore everything in a PROJECT_DIR. A directory ignored as a whole is not looked into.
+    let anywhere = format!(":(top,glob)**/{PROJECT_DIR}/**");
+    let list = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--full-name", "--"];
+    let listed = host.git_run_verbatim(&top, &[&list[..], &[&anywhere]].concat(), DEFAULT_TIMEOUT)?;
+    if listed.status != 0 {
+        return Ok(dirs);
+    }
+    for path in nul_separated(&listed.stdout) {
+        let below = format!("/{path}");
+        let Some((parent, _)) = below.split_once(&format!("/{PROJECT_DIR}/")) else { continue };
+        let found = format!("{top}{parent}");
+        if !dirs.contains(&found) {
+            dirs.push(found);
+        }
+    }
+    Ok(dirs)
+}
+
+/// The top level of the checkout the absolute directory dir is below, named as dir names it; None for the top level
+/// itself, and outside a checkout. Errors: git cannot be run on host.
+fn top_above(host: &dyn Host, dir: &str) -> Result<Option<String>, OrchestratorError> {
+    // The way up from a directory to its checkout's top level, empty at the top itself, and git's name for the top,
+    // every symlink resolved.
+    let ask = |dir: &str| -> Result<Option<(String, String)>, OrchestratorError> {
+        let asked = host.git_run(dir, &["rev-parse", "--show-cdup", "--show-toplevel"], DEFAULT_TIMEOUT)?;
+        let lines = asked.stdout.split_once('\n').filter(|_| asked.status == 0);
+        Ok(lines.map(|(up, top)| (up.to_string(), top.strip_suffix('\n').unwrap_or(top).to_string())))
+    };
+    let Some((up, top)) = ask(dir)?.filter(|(up, _)| !up.is_empty()) else { return Ok(None) };
+    // Going up by name leads elsewhere when dir's name goes through a symlink inside the checkout.
+    let named = host.resolve_dir(&format!("{dir}/{up}")).ok();
+    let Some(named) = named else { return Ok(Some(top)) };
+    let is_top = ask(&named)?.is_some_and(|(up, its_top)| up.is_empty() && its_top == top);
+    Ok(Some(if is_top { named } else { top }))
 }
 
 #[cfg(test)]

@@ -281,7 +281,7 @@ A `--worktree` run works in `.octoflow-ai/worktrees/<key>`, checked out from `or
 branch, so your checkout need not be clean and stays yours to use. The worktree holds only what git tracks:
 untracked and ignored files, such as a `.venv`, are not in it, though Claude Code still reads the project's
 `CLAUDE.md` from the parent directory. The handoff files stay in the project's run directory. agy and claude
-get access to it through a flag, codex through its config of writable folders (`plan`, and a folder you have not told
+get access to it through a flag, codex through one or its config of writable folders (`plan`, and a folder you have not told
 Codex to trust, are read-only, so there it asks before it writes one), opencode through a `permission.external_directory` rule in its
 `OPENCODE_CONFIG_CONTENT`; pi never asks before a write, so it needs nothing.
 
