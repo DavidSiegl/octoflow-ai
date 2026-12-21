@@ -366,6 +366,9 @@ fn check_step_value(key: &str, value: &Value, place: &str) -> Result<(), String>
     if (key == "id" || key == "role") && !is_name(text) {
         return Err(format!("{place}: {key} may use only letters, digits, - and _"));
     }
+    if key == "prompt" && text.trim().is_empty() {
+        return Err(format!("{place}: prompt is blank"));
+    }
     placeholders(text).map(|_| ()).map_err(|e| format!("{place}: {key}: {e}"))
 }
 
