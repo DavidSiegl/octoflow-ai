@@ -29,6 +29,7 @@ use crate::human::Notify;
 use crate::interrupt::Interrupt;
 use crate::package_index::PackageIndexes;
 use crate::pipeline::Pipeline;
+use crate::project_dir::{find_project, Project};
 use crate::run_commands::RunCommands;
 use crate::runs::{local_host, pid_alive, pid_started, ThisMachine};
 use crate::spec_file::{read_spec_file, SpecFile};
@@ -396,16 +397,24 @@ fn run_command(command: &Command, world: &Connected) -> Result<Ended, Stop> {
     }
 }
 
-/// The project directory command's target names, the current directory without one, as world's host resolves it,
-/// its own directory moved from its old name first if it has to be (crate::old_project_dir::move_project_dir, which
-/// says so on standard error, and refuses a --dry-run command). Errors: the current directory cannot be read, the
-/// host cannot resolve the directory, or the move is refused or fails.
+/// The directory of the project that the directory command's target names is in, the current directory without one
+/// (crate::project_dir::find_project on world's host), its own directory moved from its old name first if it has to be
+/// (crate::old_project_dir::move_project_dir, which says so on standard error, and refuses a --dry-run command). For a
+/// project kept apart from its checkout's (Project::apart), why goes to standard error. Errors: the current directory
+/// cannot be read, the project cannot be found, command would start a run in one kept apart, or the move is refused or
+/// fails.
 fn project_dir(command: &Command, world: &Connected) -> Result<String, OrchestratorError> {
     let cwd = match command.target().and_then(|t| t.cwd.clone()) {
         Some(cwd) => cwd,
         None => current_dir()?,
     };
-    let cwd = world.with.host.resolve_dir(&cwd)?;
+    let Project { dir: cwd, apart } = find_project(world.with.host, &cwd)?;
+    if let Some(why) = apart {
+        if matches!(command, Command::Run(_) | Command::Drain(_)) {
+            return Err(OrchestratorError(why));
+        }
+        world.say_err(&why);
+    }
     let moved = crate::old_project_dir::move_project_dir(world.with.host, &cwd, command.dry_run())?;
     if let Some(moved) = moved {
         world.say_err(&moved);

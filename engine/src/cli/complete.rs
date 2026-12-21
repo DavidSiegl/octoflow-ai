@@ -18,6 +18,7 @@ use crate::constants::PROGRAM;
 use crate::env::ConfigDir;
 use crate::host::{Host, ProcessHost};
 use crate::interrupt::Interrupt;
+use crate::project_dir::{find_project, Project};
 use crate::state::run_key;
 
 /// When the environment's OCTOFLOW_COMPLETE names a shell (bash, zsh, fish, elvish or powershell), answer it on
@@ -113,12 +114,12 @@ fn with_run_candidates(command: clap::Command, target: LineTarget) -> clap::Comm
     })
 }
 
-/// RUN's candidates in the project at dir, on host, dir as --cwd takes it (a leading ~ is the home directory): every
+/// RUN's candidates in the project dir is in (find_project), on host, dir as --cwd takes it: every
 /// run Host::run_states finds, readable or not, newest first, each by its key, or by its full id where another run
 /// has its key, since find_run takes such a key for neither; each with its phase and the first line of its task as its
 /// help. None when dir is not a directory, or the runs cannot be read.
 fn run_candidates(host: &dyn Host, dir: &str) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = host.resolve_dir(dir) else { return vec![] };
+    let Ok(Project { dir: cwd, .. }) = find_project(host, dir) else { return vec![] };
     let Ok(runs) = host.run_states(&cwd) else { return vec![] };
     let mut runs_by_key: HashMap<&str, usize> = HashMap::new();
     for run in &runs {

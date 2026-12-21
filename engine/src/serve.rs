@@ -24,6 +24,7 @@ use crate::harness::Adapter;
 use crate::herdr::{AgentConsole, ProcessHerdr};
 use crate::host::{Host, ProcessHost};
 use crate::interrupt::Interrupt;
+use crate::project_dir::{find_project, Project};
 use changes::{Diff, Source};
 use close_choice::CloseChoice;
 use runs::{plain_name, AgentInput, Event, ProjectRuns, RunReadError, RunWatch};
@@ -191,17 +192,21 @@ fn serve(
     }
 }
 
-/// The project in cwd on this machine, which may start with ~: the Host that reaches it and this machine's herdr as its
+/// The project cwd, a directory on this machine which may start with ~, is in (find_project, which says why for one
+/// kept apart from its checkout's on serve's standard error): the Host that reaches it and this machine's herdr as its
 /// herdr runs' console, each command stopped by stopping; its absolute directory; and, for each sweep, a Host and
 /// herdr places like them, stopped by the Interrupt the sweep gives instead (Reached::sweep). Reading a project
 /// sends herdr no command, so a project without herdr is read too. An agent's commands go to the herdr server its run
 /// saved (RunState::herdr_server); an agent of a run saved before runs saved it is reached in the one serve's
-/// environment picks (HERDR_SOCKET_PATH, else HERDR_SESSION, else the default session). Errors: the directory cannot
-/// be entered; the project's own directory has to move from its old name, and that is refused or fails
+/// environment picks (HERDR_SOCKET_PATH, else HERDR_SESSION, else the default session). Errors: the project cannot be
+/// found; the project's own directory has to move from its old name, and that is refused or fails
 /// (crate::old_project_dir::move_project_dir, whose line saying it moved goes to serve's standard error).
 pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, OrchestratorError> {
     let host = ProcessHost::local(stopping);
-    let dir = host.resolve_dir(cwd)?;
+    let Project { dir, apart } = find_project(&host, cwd)?;
+    if let Some(why) = apart {
+        let _ = writeln!(io::stderr(), "{why}");
+    }
     let moved = crate::old_project_dir::move_project_dir(&host, &dir, false)?;
     if let Some(moved) = moved {
         // Nowhere else to say it, if stderr does not take it.

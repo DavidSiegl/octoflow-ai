@@ -21,7 +21,8 @@ that started its first quality round, so updating octoflow updates the gate for 
   the flag.
 - Each harness able to start in the project directory without asking first. Claude Code asks once per folder
   whether to trust it: open `claude` there once, or answer in the pane when the run says the role "needs your answer
-  before it starts". A `--worktree` run starts its agents in `.octoflow-ai/worktrees/<key>`, which a harness may ask
+  before it starts". Codex asks that too, and once whether to run the hook herdr's integration adds: open `codex` there
+  first and answer both, since a prompt sent while the hook question is open is lost. A `--worktree` run starts its agents in `.octoflow-ai/worktrees/<key>`, which a harness may ask
   about again.
 - For the CLI: herdr 0.9+ where the agents run, with the integration for each harness a run uses
   (`herdr integration install <kind>`, e.g. `claude`, but `antigravity-cli` for `agy`). herdr's panes must start a
@@ -126,7 +127,7 @@ only when given `--cwd`.
 | Flag | Description |
 |---|---|
 | `--machine NAME` | Saved herdr machine to run the agents on. Requires `--cwd`. |
-| `--cwd PATH` | Project directory, on the machine if `--machine` is given. Default: current directory. |
+| `--cwd PATH` | Project directory, on the machine if `--machine` is given. Default: current directory. In a git checkout, the project is the whole checkout: its top level, where its runs are kept and its agents start. |
 | `--max-rounds N` | Review rounds before giving up (default 3). |
 | `--timeout SECONDS` | How long one Builder or Reviewer turn may take (default 1800), not counting time its agent reports waiting on something outside the run; 0 or less for no limit. The interview has no limit. |
 | `--agent KIND` | The [harness](#harnesses) every role runs in. Overrides a role's `agent` in the workflow file. |
@@ -279,8 +280,9 @@ this machine ([Stale runs](design.md#stale-runs)).
 A `--worktree` run works in `.octoflow-ai/worktrees/<key>`, checked out from `origin`'s version of the project's
 branch, so your checkout need not be clean and stays yours to use. The worktree holds only what git tracks:
 untracked and ignored files, such as a `.venv`, are not in it, though Claude Code still reads the project's
-`CLAUDE.md` from the parent directory. The handoff files stay in the project's run directory. agy, claude and codex
-get access to it through a flag, opencode through a `permission.external_directory` rule in its
+`CLAUDE.md` from the parent directory. The handoff files stay in the project's run directory. agy and claude
+get access to it through a flag, codex through its config of writable folders (`plan`, and a folder you have not told
+Codex to trust, are read-only, so there it asks before it writes one), opencode through a `permission.external_directory` rule in its
 `OPENCODE_CONFIG_CONTENT`; pi never asks before a write, so it needs nothing.
 
 The worktree is removed once the pull request is open, or the branch pushed by `resume --no-pr`. A failed or `--no-pr`
@@ -326,7 +328,8 @@ PR: https://github.com/o/r/pull/7
 
 - `Status:` moves from `ready-for-agent` to `in-review` while the run's pull request is open, and to `done` once it
   has merged. A run that does not approve, conflicts or fails sets it to `ready-for-human`. Drain leaves any other
-  status alone. It reads only the first word, so a note may follow: `ready-for-agent (reviewed)`.
+  status of the tracker's alone (listed below, for tickets), and a spec with no `Status:` line, or one that starts with
+  no such status, needs you. It reads only the first word, so a note may follow: `ready-for-agent (reviewed)`.
 - `Blocked by:` lists the specs that must be `done` first, by slug or by a path ending in `<slug>/spec.md`;
   `none` or `-` means none, as in `none (independent)`. Notes in parentheses are dropped before the line is split
   on commas. A missing blocker or a cycle with a spec in it stops drain before it runs anything; a `wontfix` blocker

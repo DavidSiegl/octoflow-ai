@@ -181,6 +181,8 @@ pub(crate) struct FakeState {
     pub head: Option<String>,
     /// Every path written, in order.
     pub writes: Vec<String>,
+    /// The top level of the checkout every directory is below; None: each directory is its checkout's top level.
+    pub above: Option<String>,
     /// The checked-out branch of /proj; "HEAD" for a detached one.
     pub branch: String,
     /// The paths of the uncommitted changes.
@@ -394,6 +396,7 @@ impl FakeHost {
                 files: IndexMap::new(),
                 head: head.map(String::from),
                 writes: vec![],
+                above: None,
                 branch: branch.to_string(),
                 changed: BTreeSet::new(),
                 ignored: BTreeSet::new(),
@@ -722,6 +725,10 @@ impl FakeState {
     fn git_rev_parse(&self, args: &[&str]) -> Completed {
         match args {
             ["rev-parse", "--abbrev-ref", "HEAD"] => ok(&format!("{}\n", self.branch)),
+            ["rev-parse", "--show-cdup", "--show-toplevel"] => ok(&match &self.above {
+                Some(top) => format!("../\n{top}\n"),
+                None => "\n/proj\n".to_string(),
+            }),
             ["rev-parse", "-q", "--verify", "MERGE_HEAD"] => status(if self.merge_head { 0 } else { 1 }),
             ["rev-parse", "-q", "--verify", git_ref] if git_ref.starts_with("refs/heads/") => {
                 match self.branch_commit(&git_ref["refs/heads/".len()..]) {

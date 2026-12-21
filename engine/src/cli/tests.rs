@@ -814,3 +814,21 @@ fn record_in_state_refuses_a_changed_file_naming_what_it_does_not_record() {
     }
     assert!(host.state().writes.is_empty());
 }
+
+#[test]
+fn a_directory_that_keeps_runs_of_its_own_lists_them_and_starts_none() {
+    let cli = Cli::new();
+    let id = "20261024-100000-aaaaaa";
+    let state = RunState::new(id, "a task", "/proj").to_text();
+    cli.save(&serde_json::from_str(&state).unwrap(), 0);
+    cli.f.host.state().above = Some("/repo".into());
+    let why =
+        "/proj holds runs of its own that are not closed: aaaaaa; close them there, and its project is the whole \
+               checkout, /repo";
+    assert_eq!(cli.main(&["list", "--cwd", "/proj"]), 0);
+    assert!(cli.take_out().contains("a task"));
+    assert_eq!(std::mem::take(&mut *cli.err.borrow_mut()), format!("{why}\n"));
+    for argv in [&["run", "another", "--cwd", "/proj"][..], &["drain", "/specs", "--cwd", "/proj"]] {
+        assert_eq!(cli.error(argv), why, "{argv:?}");
+    }
+}
