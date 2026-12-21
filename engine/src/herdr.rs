@@ -228,8 +228,8 @@ pub trait Herdr: Workspaces {
     /// time runs out first.
     fn wait(&self, name: &str, timeout_ms: Option<u64>, until: &[&str]) -> Result<String, HerdrError>;
 
-    /// herdr's record of the agent; None once it has exited, also from a startup dialog (start_agent), as when the
-    /// human refuses what it asks.
+    /// herdr's record of the agent; None once it has exited, which waits up to a few seconds for herdr to free its name
+    /// for the agent started next.
     fn agent(&self, name: &str) -> Result<Option<Agent>, HerdrError>;
 
     /// Whether the pane is still there (herdr's pane_not_found is false).
@@ -363,7 +363,8 @@ pub struct ProcessHerdr {
     env: Arc<Vec<(OsString, OsString)>>,
     /// Runs one herdr command.
     run: Arc<RunHerdr>,
-    /// The time it gives a pane's shell to reach its prompt before export types into it.
+    /// The time it gives a pane's shell to reach its prompt before export types into it, and herdr to drop the record
+    /// of an agent that has quit (agent).
     shell_ready: Poll,
 }
 
@@ -715,19 +716,26 @@ impl Herdr for ProcessHerdr {
     }
 
     fn agent(&self, name: &str) -> Result<Option<Agent>, HerdrError> {
-        let Some(r) = unless_code("agent_not_found", self.call(&["agent", "get", name]))? else { return Ok(None) };
-        let status = field(&r, "agent get", &["agent", "agent_status"])?;
-        // For a moment after an agent quits in its startup dialog, herdr (0.9.1) keeps its record, still pending its
-        // launch and without the harness it found running, but idle, as one that answered the dialog is. An agent
-        // whose harness herdr has yet to find looks the same but for its status, unknown.
-        let of_agent = |key: &str| r.get("agent").and_then(|a| a.get(key));
-        let pending = of_agent("launch_pending").and_then(Value::as_bool) == Some(true);
-        if pending && of_agent("agent").is_none_or(Value::is_null) && status != "unknown" {
-            return Ok(None);
+        let Poll { limit, every } = self.shell_ready;
+        let deadline = Instant::now() + limit;
+        loop {
+            let Some(r) = unless_code("agent_not_found", self.call(&["agent", "get", name]))? else { return Ok(None) };
+            let status = field(&r, "agent get", &["agent", "agent_status"])?;
+            let of_agent = |key: &str| r.get("agent").and_then(|a| a.get(key));
+            // For a moment after an agent quits, herdr (0.9.1) keeps its record, at rest but without the harness it
+            // found running (`agent`), and refuses its name to a new one. An agent whose harness herdr has yet to
+            // find lacks it too, with the status unknown.
+            let quit = of_agent("agent").is_none_or(Value::is_null) && matches!(status.as_str(), "idle" | "done");
+            if !quit {
+                let session = of_agent("agent_session").and_then(|s| s.get("value"));
+                let session = session.and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
+                return Ok(Some(Agent { status, session }));
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(every);
         }
-        let session = of_agent("agent_session").and_then(|s| s.get("value"));
-        let session = session.and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
-        Ok(Some(Agent { status, session }))
     }
 
     fn pane_exists(&self, pane: &str) -> Result<bool, HerdrError> {

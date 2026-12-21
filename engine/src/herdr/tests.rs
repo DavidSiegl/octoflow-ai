@@ -58,7 +58,8 @@ fn argv(words: &[&str]) -> Vec<String> {
 
 #[test]
 fn call_returns_result_and_forwards_machine() {
-    let (herdr, ran) = answering(Some("remote"), 0, &result(r#"{"agent": {"agent_status": "idle"}}"#), "");
+    let (herdr, ran) =
+        answering(Some("remote"), 0, &result(r#"{"agent": {"agent": "claude", "agent_status": "idle"}}"#), "");
     assert_eq!(herdr.agent("build-x").map(|a| a.map(|a| a.status)), Ok(Some("idle".to_string())));
     assert_eq!(last(&ran).0, argv(&["herdr", "--machine", "remote", "agent", "get", "build-x"]));
     assert_eq!(herdr.machine(), Some("remote"));
@@ -628,7 +629,7 @@ echo 'status: not running'; echo "socket: $s"
 
 #[test]
 fn agent_record() {
-    let record = r#"{"agent": {"agent_status": "idle", "agent_session": {"value": "abc"}}}"#;
+    let record = r#"{"agent": {"agent": "claude", "agent_status": "idle", "agent_session": {"value": "abc"}}}"#;
     let (herdr, _) = answering(None, 0, &result(record), "");
     let expected = Agent { status: "idle".to_string(), session: Some("abc".to_string()) };
     assert_eq!(herdr.agent("spec-x"), Ok(Some(expected)));
@@ -645,12 +646,17 @@ fn agent_record() {
 }
 
 #[test]
-fn an_agent_that_quits_in_its_startup_dialog_is_none() {
-    // herdr 0.9.1's records of a claude whose folder-trust question was refused, and of one still starting: neither
-    // has its harness's process, and only the first has a status.
-    let quit = r#"{"agent": {"agent_status": "idle", "launch_pending": true}}"#;
-    let (herdr, _) = answering(None, 0, &result(quit), "");
-    assert_eq!(herdr.agent("build-x"), Ok(None));
+fn an_agent_that_has_just_quit_is_none() {
+    // herdr 0.9.1's records of a claude whose folder-trust question was refused, and of a codex that failed to start.
+    for quit in
+        [r#"{"agent": {"agent_status": "idle", "launch_pending": true}}"#, r#"{"agent": {"agent_status": "idle"}}"#]
+    {
+        let (mut herdr, ran) = answering(None, 0, &result(quit), "");
+        herdr.shell_ready = Poll { limit: Duration::from_millis(50), every: Duration::from_millis(20) };
+        assert_eq!(herdr.agent("build-x"), Ok(None), "{quit}");
+        assert!(ran.lock().unwrap().len() > 1, "herdr is given time to free the name");
+    }
+    // One still starting, whose harness herdr has yet to find, and those it has found.
     for record in [
         r#"{"agent": {"agent_status": "unknown", "launch_pending": true}}"#,
         r#"{"agent": {"agent": "claude", "agent_status": "idle", "launch_pending": true}}"#,
