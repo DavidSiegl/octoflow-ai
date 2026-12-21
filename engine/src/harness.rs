@@ -161,12 +161,20 @@ pub(crate) enum Resume {
     Subcommand(&'static str),
 }
 
+/// The key of codex's config that lists the directories its workspace-write sandbox may write to beside the workspace.
+const CODEX_WRITABLE_ROOTS: &str = "sandbox_workspace_write.writable_roots";
+
 /// How a harness takes the model its agent starts on and a directory it is granted.
 #[derive(Debug, PartialEq, Eq)]
 enum Config {
     /// By flags: `--model` before the model, and add_dir before the directory; add_dir None when the harness has no
     /// such flag.
     Flags { add_dir: Option<&'static str> },
+    /// The model by `--model`, and the directory as codex's config of its workspace-write sandbox's writable roots, in
+    /// place of any the human's own config names. codex 0.179.0 exits on `--add-dir` when its sandbox is read-only, as
+    /// under plan, and by default in a directory it has not been told to trust; the config is ignored there, and codex
+    /// asks before it writes.
+    CodexOverride,
     /// By opencode's JSON config in OPENCODE_CONFIG_CONTENT: opencode 2.0.24's TUI has no `--model` and no flag that
     /// grants a directory, and asks before writing outside its working directory. Only a `--standalone` opencode
     /// reads the variable; without that flag the TUI joins opencode's background service, whose config was read when
@@ -275,7 +283,7 @@ pub const HARNESSES: [Harness; 5] = [
             ("plan", &["--sandbox", "read-only"]),
         ]),
         resume: Resume::Subcommand("resume"),
-        config: Config::Flags { add_dir: Some("--add-dir") },
+        config: Config::CodexOverride,
         session_log: None,
         // Through its adapter, 2.5.0 (crate::acp_adapter), whose session modes herdr-gui-decoupling ticket 08 found:
         // read-only (asks before an edit or the network), workspace-write (edits the workspace, asks outside it),
@@ -405,6 +413,15 @@ impl Harness {
                 }
                 if let (Some(dir), Some(flag)) = (extra_dir, add_dir) {
                     args.extend([flag.to_string(), dir.to_string()]);
+                }
+            }
+            Config::CodexOverride => {
+                if let Some(model) = model {
+                    args.extend(["--model".to_string(), model.to_string()]);
+                }
+                if let Some(dir) = extra_dir {
+                    // A JSON string is a TOML one.
+                    args.extend(["-c".to_string(), format!("{CODEX_WRITABLE_ROOTS}=[{}]", Value::from(dir))]);
                 }
             }
             Config::OpencodeEnv => {
