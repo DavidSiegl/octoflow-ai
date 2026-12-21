@@ -359,10 +359,11 @@ impl Agents for AcpAgents<'_> {
         }
     }
 
-    fn prompt(&self, _run: &RunState, role: &str, text: &str) -> Result<(), AgentError> {
+    fn prompt(&self, _run: &RunState, role: &str, text: &str) -> Result<bool, AgentError> {
         let agents = self.lock();
         let agent = agents.get(role).ok_or_else(|| no_agent(role))?;
-        Ok(agent.connection.prompt(&agent.session, text)?)
+        agent.connection.prompt(&agent.session, text)?;
+        Ok(true)
     }
 
     /// An ACP agent takes a prompt as it is sent: taken while it is alive.

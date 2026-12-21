@@ -175,7 +175,8 @@ impl Workflow<'_> {
             self.end_turn(role, path)?;
             return Ok(out);
         }
-        let how = self.agent(role)?;
+        let last = self.state.agents.get(role).cloned();
+        let how = self.agent(role).map_err(|e| self.keep_session(role, last.as_ref(), e))?;
         // A wait is the session's that reported it (waiting_path): one that is not the session prompted for this turn
         // going on, as after its agent exited and was started again, knows nothing of it.
         let goes_on = matches!(how, How::Alive | How::Started(AgentStart::Resumed))
@@ -192,7 +193,7 @@ impl Workflow<'_> {
             // agent can write its file before its turn started (its mtime still can: end_turn counts that as the
             // start).
             let started = if self.state.turns.under_way(&file).is_some() { None } else { Some(self.host.now()?) };
-            self.deliver(role, path, &message)?;
+            self.deliver(role, path, &message).map_err(|e| self.keep_session(role, last.as_ref(), e))?;
             // Recorded only once the prompt is taken. Dying between sending and confirming costs one duplicate
             // prompt, which the role answers by writing the same file again.
             self.state.prompted = Some(file.clone());
@@ -211,6 +212,20 @@ impl Workflow<'_> {
         self.agents.end_human_wait(&self.state, role);
         self.end_turn(role, path)?;
         Ok(out)
+    }
+
+    /// e, which ended the start or first prompt of the role's agent, once the role's record holds the session of last,
+    /// its record before, again (unsaved) if a fresh agent that took last's place has exited unprompted. What made the
+    /// fresh one exit may have kept the session from being resumed too, so the next resume has to try it again.
+    fn keep_session(&mut self, role: &str, last: Option<&AgentRecord>, e: Stopped) -> Stopped {
+        let Some(last) = last.filter(|l| l.session.is_some()) else { return e };
+        let exited = matches!(self.agents.find(&self.state, role), Ok(None));
+        if let Some(agent) = self.state.agents.get_mut(role) {
+            if exited && agent.unprompted == Some(AgentStart::Restarted) {
+                *agent = AgentRecord { pane: agent.pane.clone(), ..last.clone() };
+            }
+        }
+        e
     }
 
     /// Take the role's agent as prompted (AgentRecord::unprompted), unsaved; a role with no agent is left as it is.
@@ -329,13 +344,13 @@ impl Workflow<'_> {
     /// Errors: the agent takes neither prompt, naming what a resume does about it, or exits meanwhile; its backend
     /// fails.
     fn deliver(&mut self, role: &str, path: &str, message: &str) -> Outcome<()> {
-        self.agents.prompt(&self.state, role, message)?;
+        self.prompt(role, message)?;
         if self.taken(role, path)? {
             return Ok(());
         }
         self.human
             .log(&format!("[{role}] did not take its prompt within {PROMPT_DELIVERY_SECONDS}s; sending it again"));
-        self.agents.prompt(&self.state, role, message)?;
+        self.prompt(role, message)?;
         if !self.taken(role, path)? {
             let (label, place) = (self.label(role), self.whereabouts(role));
             return Err(Stopped::Failed(OrchestratorError(format!(
@@ -344,6 +359,23 @@ impl Workflow<'_> {
             ))));
         }
         Ok(())
+    }
+
+    /// Send the role's agent message as a prompt. Errors: the agent has exited (exited_unprompted); its backend fails.
+    fn prompt(&self, role: &str, message: &str) -> Outcome<()> {
+        if self.agents.prompt(&self.state, role, message)? {
+            Ok(())
+        } else {
+            Err(self.exited_unprompted(role))
+        }
+    }
+
+    /// The end of a run whose role's agent exited before it took a prompt, naming where its reason can be read.
+    fn exited_unprompted(&self, role: &str) -> Stopped {
+        let (label, place) = (self.label(role), self.whereabouts(role));
+        Stopped::Failed(OrchestratorError(format!(
+            "the {label} exited before it took a prompt; see {place}, and resume to start it again"
+        )))
     }
 
     /// Whether the role's agent took the prompt just sent, within PROMPT_DELIVERY_SECONDS: its backend says so
@@ -362,10 +394,17 @@ impl Workflow<'_> {
             return Ok(true);
         }
         if self.agents.find(&self.state, role)?.is_none() {
-            let label = self.label(role);
-            return Err(Stopped::Failed(OrchestratorError(format!("the {label} exited without writing {path}"))));
+            return self.left_by_exited(role, path).map(|_| true);
         }
         Ok(false)
+    }
+
+    /// The text of path, the handoff file of role, whose agent was found exited after a look that found no file: the
+    /// agent may have written it between the two. Errors: it did not; the file cannot be read.
+    fn left_by_exited(&self, role: &str, path: &str) -> Outcome<String> {
+        let label = self.label(role);
+        let unwritten = || Stopped::Failed(OrchestratorError(format!("the {label} exited without writing {path}")));
+        self.host.read(path)?.ok_or_else(unwritten)
     }
 
     /// Move a malformed verdict file aside so its role writes it again; end the run if its retry is used.
@@ -456,7 +495,7 @@ impl Workflow<'_> {
                 return Ok(out);
             }
             let Some(seen) = self.agents.find(&self.state, role)? else {
-                return Err(Stopped::Failed(OrchestratorError(format!("the {label} exited without writing {path}"))));
+                return self.left_by_exited(role, path);
             };
             self.note_session(role, &seen)?;
             let now = self.clocks.monotonic();
@@ -660,7 +699,8 @@ impl Workflow<'_> {
         })
     }
 
-    /// Make sure the role's agent is running, and say how: as `alive` finds it, else started again.
+    /// Make sure the role's agent is running, and say how: as `alive` finds it, else started again. Errors: a fresh
+    /// one exits before it can be prompted, as when the human refuses its startup dialog; its backend fails.
     fn agent(&mut self, role: &str) -> Outcome<How> {
         let known = self.state.agents.get(role).cloned();
         if let Some(known) = &known {
@@ -694,7 +734,9 @@ impl Workflow<'_> {
         // A role whose last agent never took a prompt, nor got past its startup, lost no conversation with it.
         let lost = known.is_some_and(|k| k.unprompted != Some(AgentStart::New) || k.past_startup);
         let start = if lost { AgentStart::Restarted } else { AgentStart::New };
-        self.start(role, record, start)?;
+        if !self.start(role, record, start)? {
+            return Err(self.exited_unprompted(role));
+        }
         Ok(How::Started(start))
     }
 

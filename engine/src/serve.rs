@@ -751,6 +751,19 @@ fn missing(query: &HashMap<String, String>, params: &[&str]) -> Option<Answer> {
     (!missing.is_empty()).then(|| (400, error(&format!("missing parameter {}", missing.join(", ")))))
 }
 
+/// The project directory query names, its cwd, once query holds every one of params, cwd among them. Errors: the 400
+/// for those it lacks (missing), or for an empty cwd, which would name serve's own directory, a project nobody asked
+/// for.
+fn project_dir<'q>(query: &'q HashMap<String, String>, params: &[&str]) -> Result<&'q str, Answer> {
+    if let Some(answer) = missing(query, params) {
+        return Err(answer);
+    }
+    match query.get("cwd").map_or("", String::as_str) {
+        "" => Err((400, error("parameter cwd is empty"))),
+        cwd => Ok(cwd),
+    }
+}
+
 /// The answer to a read of a run that failed with e.
 fn read_failure(e: RunReadError) -> Answer {
     match e {
@@ -796,10 +809,9 @@ impl Endpoints {
                 Ok(project) => return Answered::Events(project),
                 Err(answer) => answer,
             },
-            Route::Setup => match query.get("cwd").map(String::as_str) {
-                None => (400, error("missing parameter cwd")),
-                Some("") => (400, error("parameter cwd is empty")),
-                Some(cwd) => (200, self.setup.checks(cwd, &self.stopping)),
+            Route::Setup => match project_dir(query, &["cwd"]) {
+                Ok(cwd) => (200, self.setup.checks(cwd, &self.stopping)),
+                Err(answer) => answer,
             },
             Route::SetupAdapters => (200, object([("adapters", self.setup.adapters())])),
             Route::SetupChecked => match self.setup.checked() {
@@ -933,10 +945,7 @@ impl Endpoints {
     /// The project query names, once query holds every one of params, cwd among them. Errors: 400 naming the missing
     /// parameters, 502 for a project that cannot be reached.
     fn project_of(&self, query: &HashMap<String, String>, params: &[&str]) -> Result<Arc<ProjectRuns>, Answer> {
-        if let Some(answer) = missing(query, params) {
-            return Err(answer);
-        }
-        self.project(query.get("cwd").map_or("", String::as_str)).map_err(|e| (502, error(&e.0)))
+        self.project(project_dir(query, params)?).map_err(|e| (502, error(&e.0)))
     }
 
     /// The answer read gives from the project query names, once query holds every one of params, cwd among them; a

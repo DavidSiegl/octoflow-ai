@@ -136,8 +136,14 @@ impl<H: Herdr + ?Sized> Agents for H {
         Ok(self.agent(agent_name(run, role))?.map(seen))
     }
 
-    fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<(), AgentError> {
-        Ok(Herdr::prompt(self, agent_name(run, role), text)?)
+    fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<bool, AgentError> {
+        match Herdr::prompt(self, agent_name(run, role), text) {
+            Ok(()) => Ok(true),
+            Err(e) if has_exited(&e) => Ok(false),
+            // Refused so too while an agent that has just quit is still on record, not only for one that is blocked.
+            Err(e) if e.code() == Some("agent_not_ready") && self.find(run, role)?.is_none() => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Taken once herdr reports the agent working or blocked; idle and done do not count, since an agent shows them
@@ -247,7 +253,7 @@ fn keeps_saved_workspace<H: Herdr + ?Sized>(
 }
 
 /// Wait at most seconds for herdr's agent name to show one of statuses: true once it does, false when the time runs out
-/// first, and exited when the agent has exited (herdr's wait on one fails with agent_not_found).
+/// first, and exited when the agent has exited (has_exited).
 fn wait_for<H: Herdr + ?Sized>(
     herdr: &H,
     name: &str,
@@ -257,10 +263,16 @@ fn wait_for<H: Herdr + ?Sized>(
 ) -> Result<bool, AgentError> {
     match herdr.wait(name, Some(seconds * 1000), statuses) {
         Ok(_) => Ok(true),
-        Err(e) if e.code() == Some("agent_not_found") => Ok(exited),
+        Err(e) if has_exited(&e) => Ok(exited),
         Err(e) if e.code() == Some("timeout") => Ok(false),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Whether e, a command's on an agent, says that the agent has exited: agent_not_found, or agent_not_running for one
+/// that has just quit, whose record herdr still has.
+fn has_exited(e: &HerdrError) -> bool {
+    matches!(e.code(), Some("agent_not_found" | "agent_not_running"))
 }
 
 /// The herdr name of the role's agent; "" before it has one.

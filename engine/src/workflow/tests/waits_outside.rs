@@ -6,6 +6,7 @@
 //! Not here: the note in the prompts of steps that can block, in tests.rs beside the BLOCKED note.
 
 use super::*;
+use crate::agents::Agents;
 use crate::constants::POLL_SECONDS;
 use crate::host::fake::HOST_EPOCH;
 use crate::workflow::Workflow;
@@ -195,6 +196,25 @@ fn a_wait_report_left_when_the_file_is_written_is_deleted_with_the_turn() {
     let outside = turn.outside_wait_seconds.expect("the turn's wait is recorded");
     assert!((120 - POLL_SECONDS as i64..=120 + POLL_SECONDS as i64).contains(&outside), "{outside}");
     assert_eq!(turn.waiting_on, None);
+}
+
+#[test]
+fn a_file_written_right_before_its_agent_exits_is_taken() {
+    // Written after the poll looked for it, and before the poll found the agent gone.
+    let f = Fixture::new(vec![
+        ("spec", vec![idle()]),
+        ("build", vec![build_turn(1)]),
+        ("review", vec![review_turn(1, APPROVE)]),
+    ]);
+    let (herdr, host, spec) = (Rc::clone(&f.herdr), Rc::clone(&f.host), f.state.spec_path());
+    f.agents.replace_find(move |run, role| {
+        if role == "spec" && run.prompted.is_some() {
+            host.write(&spec, "spec", false).unwrap();
+            return Ok(None);
+        }
+        Agents::find(&*herdr, run, role)
+    });
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
 }
 
 #[test]

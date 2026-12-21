@@ -353,15 +353,15 @@ pub fn fill_pr_states(world: &Connected, cwd: &str, records: &mut [RunRecord]) -
     Ok(())
 }
 
-/// Each run as `list` shows it: its id, phase, round, outcome and the first 100 characters of its task, from its
-/// record.
+/// Each run as `list` shows it: its id, phase, round, outcome and the first 100 characters of its task put on one
+/// line (one_line), from its record.
 pub fn run_rows(runs: &[SavedRun], machine: ThisMachine, target: &[String]) -> Vec<[String; 5]> {
     runs.iter().map(|run| run_row(&run_record(run, machine, target))).collect()
 }
 
 /// record's row, as run_rows gives it.
 fn run_row(record: &RunRecord) -> [String; 5] {
-    let task: String = record.task.chars().take(100).collect();
+    let task: String = one_line(Some(&record.task)).unwrap_or_default().chars().take(100).collect();
     [record.id.clone(), record.phase.clone(), run_round(record), run_outcome(record), task]
 }
 
@@ -369,8 +369,8 @@ fn run_row(record: &RunRecord) -> [String; 5] {
 /// (RunRecord::verdict_words) or, for a run something drives or drove, what driven_outcome says; then what it has
 /// besides, its closing, pull request and a workflow other than the default.
 pub fn run_outcome(record: &RunRecord) -> String {
-    let closed = one_line(&record.closed);
-    let mut outcome = if let Some(error) = one_line(&record.error) {
+    let closed = one_line(record.closed.as_deref());
+    let mut outcome = if let Some(error) = one_line(record.error.as_deref()) {
         format!("error: {error}")
     } else if let Some(health) = &record.health {
         // Stale by its heartbeat, but resume refuses it, so neither its staleness nor the command is worth showing.
@@ -395,10 +395,10 @@ pub fn run_outcome(record: &RunRecord) -> String {
     outcome
 }
 
-/// text as an outcome quotes it, on one line: its lines trimmed and joined by a space, the blank ones dropped. None for
+/// text as `list` quotes it, on one line: its lines trimmed and joined by a space, the blank ones dropped. None for
 /// None and "": a field saved as "" reads as absent.
-fn one_line(text: &Option<String>) -> Option<String> {
-    let text = text.as_deref().filter(|t| !t.is_empty())?;
+fn one_line(text: Option<&str>) -> Option<String> {
+    let text = text.filter(|t| !t.is_empty())?;
     let lines: Vec<&str> = text.split(['\n', '\r']).map(str::trim).filter(|line| !line.is_empty()).collect();
     Some(lines.join(" "))
 }
@@ -413,10 +413,10 @@ fn driven_outcome(record: &RunRecord, health: &Health) -> String {
     }
     if let Some(Waiting { reason: WaitReason::Blocked, detail }) = &record.waiting {
         let mut blocked = WaitReason::Blocked.name().to_string();
-        if let Some(question) = one_line(detail) {
+        if let Some(question) = one_line(detail.as_deref()) {
             blocked += &format!(": {question}");
         }
-        if let Some(pane) = one_line(&record.pane) {
+        if let Some(pane) = one_line(record.pane.as_deref()) {
             blocked += &format!(" (pane {pane})");
         }
         return blocked;

@@ -295,6 +295,21 @@ fn startup_dialog_waits_for_the_human() {
 }
 
 #[test]
+fn a_new_agent_that_exits_in_its_startup_dialog_fails_the_run_unprompted() {
+    // As when the human refuses Claude Code's folder-trust question.
+    let f = Fixture::new(approved());
+    f.herdr.state().blocked_at_start.insert("spec".into());
+    let herdr = Rc::clone(&f.herdr);
+    f.herdr.state().wait_with = Some(Box::new(move |name, _, _| {
+        herdr.state().statuses.remove(name);
+        Ok("idle".into())
+    }));
+    let e = failure(f.workflow(RunSettings::default()).run());
+    assert!(e.starts_with("the Spec Collector exited before it took a prompt; see pane "), "{e}");
+    assert!(f.herdr.state().prompts.is_empty());
+}
+
+#[test]
 fn spec_collector_exiting_aborts() {
     let f = Fixture::new(vec![("spec", vec![idle()])]);
     let herdr = Rc::clone(&f.herdr);

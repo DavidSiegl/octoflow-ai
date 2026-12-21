@@ -288,6 +288,7 @@ fn agent_record(name: &str, agent: &Value) -> Value {
     object([
         ("name", Value::from(name)),
         ("pane_id", crate::at(agent, "pane").clone()),
+        ("agent", crate::at(agent, "kind").clone()),
         ("agent_status", crate::at(agent, "status").clone()),
         ("agent_session", object([("value", crate::at(agent, "session").clone())])),
     ])

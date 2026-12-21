@@ -13,6 +13,8 @@ use crate::state::{AgentRecord, RunState};
 
 /// A replacement for Agents::start; it gets the call's arguments.
 type Start = dyn Fn(&RunState, &str, &AgentLaunch) -> Result<Started, AgentError>;
+/// A replacement for Agents::find.
+type Find = dyn Fn(&RunState, &str) -> Result<Option<Seen>, AgentError>;
 /// A replacement for Agents::await_human.
 type AwaitHuman = dyn Fn(&RunState, &str, Waiting);
 /// A replacement for Agents::end_human_wait.
@@ -31,6 +33,8 @@ pub(crate) struct FakeAgents {
     herdr: Rc<FakeHerdr>,
     /// What answers Agents::start; None: the herdr.
     start: RefCell<Option<Box<Start>>>,
+    /// What answers Agents::find; None: the herdr.
+    find: RefCell<Option<Box<Find>>>,
     /// What answers Agents::await_human; None: the herdr.
     await_human: RefCell<Option<Box<AwaitHuman>>>,
     /// What answers Agents::end_human_wait; None: the herdr.
@@ -49,6 +53,7 @@ impl FakeAgents {
         FakeAgents {
             herdr,
             start: RefCell::default(),
+            find: RefCell::default(),
             await_human: RefCell::default(),
             end_human_wait: RefCell::default(),
             settle: RefCell::default(),
@@ -60,6 +65,11 @@ impl FakeAgents {
     /// Answer Agents::start with f: to vary what a harness's session says of its model (Started::model_said).
     pub fn replace_start(&self, f: impl Fn(&RunState, &str, &AgentLaunch) -> Result<Started, AgentError> + 'static) {
         *self.start.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Answer Agents::find with f, in place of the herdr's: to have something happen between two of a turn's looks.
+    pub fn replace_find(&self, f: impl Fn(&RunState, &str) -> Result<Option<Seen>, AgentError> + 'static) {
+        *self.find.borrow_mut() = Some(Box::new(f));
     }
 
     /// Answer Agents::await_human with f, in place of the herdr's, which does nothing.
@@ -126,9 +136,12 @@ impl Agents for FakeAgents {
         self.herdr.wait_ready(run, role, seconds)
     }
     fn find(&self, run: &RunState, role: &str) -> Result<Option<Seen>, AgentError> {
-        self.herdr.find(run, role)
+        match &*self.find.borrow() {
+            Some(f) => f(run, role),
+            None => self.herdr.find(run, role),
+        }
     }
-    fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<(), AgentError> {
+    fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<bool, AgentError> {
         self.herdr.prompt(run, role, text)
     }
     fn wait_taken(&self, run: &RunState, role: &str, seconds: u64) -> Result<bool, AgentError> {
