@@ -46,7 +46,7 @@ pub const TICKET_WONTFIX: &str = "wontfix";
 /// Every status a ticket can have: those drain writes, to specs or tickets, and the tracker's others. Drain leaves a
 /// ticket alone whose status is one it does not act on, but cannot read one whose status is not among these
 /// (Queued::unread_status).
-const TICKET_STATUSES: [&str; 9] = [
+const KNOWN_STATUSES: [&str; 9] = [
     SPEC_READY,
     SPEC_IN_REVIEW,
     SPEC_DONE,
@@ -335,13 +335,18 @@ fn waits_for<'q>(item: &'q Queued, queue: &'q [Queued], by_slug: &HashMap<String
 }
 
 /// Each thing drain cannot read for item, worded for the human: what it could not at the start (Queued::unread), and
-/// for a Ticketed spec, the status of each of its tickets among queue, as drain last read it (Queued::unread_status),
-/// so that an edit made while drain runs counts. Empty when it can read all.
+/// for a spec, its own status and that of each of its tickets among queue, as drain last read it
+/// (Queued::unread_status), so that an edit made while drain runs counts. A ticket's own status is its spec's to name.
+/// Empty when it can read all.
 fn unread(item: &Queued, queue: &[Queued]) -> Vec<String> {
     let mut unread = item.unread.clone();
+    if !matches!(item.kind, Kind::Ticket(_)) {
+        unread.extend(item.unread_status().map(|why| format!("it has {why}")));
+    }
     if item.kind == Kind::Ticketed {
         let ticket = Kind::Ticket(item.slug.clone());
-        unread.extend(queue.iter().filter(|q| q.kind == ticket).filter_map(Queued::unread_status));
+        let of_tickets = queue.iter().filter(|q| q.kind == ticket);
+        unread.extend(of_tickets.filter_map(|q| Some(format!("its ticket {} has {}", q.slug, q.unread_status()?))));
     }
     unread
 }
@@ -612,17 +617,17 @@ fn print_changes(queue: &[Queued], world: &Connected) {
 
 /// Those of queue, by by_slug, that a drain which can start nothing more leaves to report: each it drains that was
 /// SPEC_READY as drain last read it, each Ticketed spec so that is held for the human (held), which may have no ticket
-/// to report it, and each Ticketed spec with a ticket drain cannot read (unread), whatever its status.
+/// to report it, and each spec drain cannot read, or a ticket of (unread), whatever its status.
 fn left<'q>(queue: &'q [Queued], by_slug: &HashMap<String, usize>) -> Vec<&'q Queued> {
     let ready = |s: &Queued| s.status_as_read().as_deref() == Some(SPEC_READY);
     let held_ticketed = |s: &Queued| s.kind == Kind::Ticketed && held(s, queue, by_slug).is_some();
-    let unread_ticket = |s: &Queued| s.kind == Kind::Ticketed && !unread(s, queue).is_empty();
-    queue.iter().filter(|s| (ready(s) && (drains(s, queue, by_slug) || held_ticketed(s))) || unread_ticket(s)).collect()
+    let unread_spec = |s: &Queued| !matches!(s.kind, Kind::Ticket(_)) && !unread(s, queue).is_empty();
+    queue.iter().filter(|s| (ready(s) && (drains(s, queue, by_slug) || held_ticketed(s))) || unread_spec(s)).collect()
 }
 
 /// Print, for a dry run, the specs and tickets of queue a drain would run, in order; with jobs, drain's --jobs, above
-/// 1, the first jobs of them, which it would start at once; then each it would hold for the human (held) with why.
-/// Return its exit status: EXIT_ERROR when one is held, else 0. by_slug indexes queue.
+/// 1, the first jobs of them, which it would start at once; then each of the others left, as say_left does.
+/// Return its exit status: EXIT_ERROR when one is held (held), else 0. by_slug indexes queue.
 fn dry_run_end(queue: &[Queued], by_slug: &HashMap<String, usize>, jobs: usize, world: &Connected) -> i32 {
     let order: Vec<&str> = queue.iter().filter(|s| startable(s, queue, by_slug)).map(|s| s.slug.as_str()).collect();
     world.say(&if order.is_empty() {
@@ -633,14 +638,13 @@ fn dry_run_end(queue: &[Queued], by_slug: &HashMap<String, usize>, jobs: usize, 
     if jobs > 1 && !order.is_empty() {
         world.say(&format!("would start at once: {}", order[..jobs.min(order.len())].join(", ")));
     }
-    let mut ended_with = 0;
-    for item in left(queue, by_slug) {
-        if let Some(why) = held(item, queue, by_slug) {
-            world.say(&needs_human_line(item, &why));
-            ended_with = EXIT_ERROR;
-        }
+    let mut others = left(queue, by_slug);
+    others.retain(|s| !startable(s, queue, by_slug));
+    if say_left(&others, queue, by_slug, world) {
+        EXIT_ERROR
+    } else {
+        0
     }
-    ended_with
 }
 
 /// Print what is left once drain can start nothing (left), and return its exit status: 0 when nothing is;
@@ -652,7 +656,18 @@ fn drain_end(queue: &[Queued], by_slug: &HashMap<String, usize>, world: &Connect
         world.say("all specs cleared");
         return 0;
     }
-    let mut exit_status = EXIT_WAITING;
+    if say_left(&left, queue, by_slug, world) {
+        EXIT_ERROR
+    } else {
+        EXIT_WAITING
+    }
+}
+
+/// Print why each of left, which are among queue, by by_slug, cannot start: it is gone, is held for the human (held),
+/// has a run for the next drain to read (unsettled_run), or waits for the blockers listed below it. Return whether one
+/// is held.
+fn say_left(left: &[&Queued], queue: &[Queued], by_slug: &HashMap<String, usize>, world: &Connected) -> bool {
+    let mut any_held = false;
     // A blocker's line: its status and pull request, or why it is gone.
     let say_blocker = |slug: &str| {
         let blocker = &queue[by_slug[slug]];
@@ -671,7 +686,7 @@ fn drain_end(queue: &[Queued], by_slug: &HashMap<String, usize>, world: &Connect
         }
         if let Some(why) = held(item, queue, by_slug) {
             world.say(&needs_human_line(item, &why));
-            exit_status = EXIT_ERROR;
+            any_held = true;
             continue;
         }
         if let Some(run) = unsettled_run(item) {
@@ -683,7 +698,7 @@ fn drain_end(queue: &[Queued], by_slug: &HashMap<String, usize>, world: &Connect
             say_blocker(b);
         }
     }
-    exit_status
+    any_held
 }
 
 /// What has become of the pull requests and runs that earlier drains left behind (Refreshed): the header lines to set,

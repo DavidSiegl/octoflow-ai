@@ -1474,10 +1474,10 @@ fn bad_blockers_stop_the_drain_before_any_run() {
 }
 
 #[test]
-fn specs_with_any_other_status_are_left_alone() {
+fn specs_with_any_other_known_status_are_left_alone() {
     let d = Drain::new();
     let texts = [
-        ("a", spec_text("A", None, &[])),
+        ("a", spec_text("A", Some("needs-info"), &[])),
         ("b", spec_text("B", Some("needs-triage"), &[])),
         ("c", spec_text("C", Some(SPEC_FOR_HUMAN), &[&format!("PR: {PR_A}")])),
         ("d", spec_text("D", Some("wontfix"), &["Run: 20261024-100000-dddddd"])),
@@ -1575,7 +1575,7 @@ fn dry_run_changes_nothing_and_says_what_it_would_do() {
     assert_eq!(texts(), before);
     assert_eq!(std::fs::read_dir(format!("{}/a", d.dir())).unwrap().count(), 1);
     let want =
-        format!("a: in-review -> done  {PR_A}\nc: ready-for-agent -> in-review  {PR_B}\nwould run, in order: b, d\n");
+        format!("a: in-review -> done  {PR_A}\nc: ready-for-agent -> in-review  {PR_B}\nwould run, in order: b, d\ne waits on:\n    d: ready-for-agent\n");
     assert_eq!(r.out, want);
     assert!(!d.swept());
 }
@@ -1738,11 +1738,13 @@ fn a_blocker_with_an_empty_status_waits_as_one_with_none() {
     d.spec("a", &spec_text("First", Some(""), &[&format!("PR: {PR_A}")]));
     d.spec("b", &spec_text("Second", Some(SPEC_READY), &["Blocked by: a"]));
     let r = d.drain(vec![], &[]);
-    assert_eq!(r.status, EXIT_WAITING);
-    assert!(r.out.ends_with(&format!("b waits on:\n    a: no status  {PR_A}\n")), "{}", r.out);
+    assert_eq!(r.status, EXIT_ERROR);
+    let held = "a needs the human: it has an empty Status: line";
+    assert!(r.out.ends_with(&format!("{held}\nb waits on:\n    a: no status  {PR_A}\n")), "{}", r.out);
 }
 
 mod backlog;
 mod issues;
 mod jobs;
 mod tickets;
+mod unread_specs;
