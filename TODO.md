@@ -57,6 +57,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   working, and tells the human that it "is idle without writing" its file only after a while (`await_handoff`,
   `engine/src/workflow/turn.rs`). `docs/usage.md` says to answer it beforehand. What would close it: herdr reporting
   Codex blocked there, or `doctor` checking that the hook is trusted.
+- **A role's older session can replace a newer one.** Review 579, round 2, by reading: "the `Restarted` mark also fits an
+  agent an earlier orchestrator restarted and this pass found alive. If a human's `/clear` moved it from s1 to s2
+  unwatched and it quits before its prompt is taken, `keep_session` puts s1 back over the s2 `alive` just saved."
+  What would close it: `keep_session` (`engine/src/workflow/turn.rs`) restoring only when this pass started the fresh
+  agent.
 - **Setting up the gate drops what `gate init` says on standard error when it succeeds.** Review 577 (F2): "set_up
   reads `done.stderr` only when init fails. Spec decision 3 (octoflow-gate/.scratch/gate-init/spec.md:33-36) says that
   when `.config/nextest.toml` already exists, 'a line on standard error name[s] the profile it needs'. Through
