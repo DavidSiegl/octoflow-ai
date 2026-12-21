@@ -645,6 +645,23 @@ fn agent_record() {
 }
 
 #[test]
+fn an_agent_that_quits_in_its_startup_dialog_is_none() {
+    // herdr 0.9.1's records of a claude whose folder-trust question was refused, and of one still starting: neither
+    // has its harness's process, and only the first has a status.
+    let quit = r#"{"agent": {"agent_status": "idle", "launch_pending": true}}"#;
+    let (herdr, _) = answering(None, 0, &result(quit), "");
+    assert_eq!(herdr.agent("build-x"), Ok(None));
+    for record in [
+        r#"{"agent": {"agent_status": "unknown", "launch_pending": true}}"#,
+        r#"{"agent": {"agent": "claude", "agent_status": "idle", "launch_pending": true}}"#,
+        r#"{"agent": {"agent": "claude", "agent_status": "idle"}}"#,
+    ] {
+        let (herdr, _) = answering(None, 0, &result(record), "");
+        assert!(herdr.agent("build-x").unwrap().is_some(), "{record}");
+    }
+}
+
+#[test]
 fn workspace_and_pane_exist() {
     let (herdr, ran) = answering(None, 0, &result("{}"), "");
     assert_eq!(herdr.workspace_exists("wA", None), Ok(true));

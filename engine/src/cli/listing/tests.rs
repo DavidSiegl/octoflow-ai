@@ -168,6 +168,14 @@ fn print_runs_lists_each_run_and_its_task() {
 }
 
 #[test]
+fn print_runs_puts_a_task_of_several_lines_on_one() {
+    let runs = [(40, with(mine(), &[("task", Value::from("add a limiter\n\n  keep the API\r\n"))]))];
+    let cli = alive();
+    cli.with(|world| print_runs(world, &saved_runs(&runs), &[]));
+    assert_eq!(cli.lines()[1..], ["    add a limiter keep the API"]);
+}
+
+#[test]
 fn print_closed_runs() {
     let closed = "workspace closed; worktree deleted";
     let runs = [

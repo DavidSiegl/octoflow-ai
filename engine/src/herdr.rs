@@ -228,7 +228,8 @@ pub trait Herdr: Workspaces {
     /// time runs out first.
     fn wait(&self, name: &str, timeout_ms: Option<u64>, until: &[&str]) -> Result<String, HerdrError>;
 
-    /// herdr's record of the agent; None once it has exited (herdr's agent_not_found).
+    /// herdr's record of the agent; None once it has exited, also from a startup dialog (start_agent), as when the
+    /// human refuses what it asks.
     fn agent(&self, name: &str) -> Result<Option<Agent>, HerdrError>;
 
     /// Whether the pane is still there (herdr's pane_not_found is false).
@@ -716,7 +717,15 @@ impl Herdr for ProcessHerdr {
     fn agent(&self, name: &str) -> Result<Option<Agent>, HerdrError> {
         let Some(r) = unless_code("agent_not_found", self.call(&["agent", "get", name]))? else { return Ok(None) };
         let status = field(&r, "agent get", &["agent", "agent_status"])?;
-        let session = r.get("agent").and_then(|a| a.get("agent_session")).and_then(|s| s.get("value"));
+        // For a moment after an agent quits in its startup dialog, herdr (0.9.1) keeps its record, still pending its
+        // launch and without the harness it found running, but idle, as one that answered the dialog is. An agent
+        // whose harness herdr has yet to find looks the same but for its status, unknown.
+        let of_agent = |key: &str| r.get("agent").and_then(|a| a.get(key));
+        let pending = of_agent("launch_pending").and_then(Value::as_bool) == Some(true);
+        if pending && of_agent("agent").is_none_or(Value::is_null) && status != "unknown" {
+            return Ok(None);
+        }
+        let session = of_agent("agent_session").and_then(|s| s.get("value"));
         let session = session.and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
         Ok(Some(Agent { status, session }))
     }

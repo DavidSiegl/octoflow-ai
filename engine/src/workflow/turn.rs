@@ -660,7 +660,8 @@ impl Workflow<'_> {
         })
     }
 
-    /// Make sure the role's agent is running, and say how: as `alive` finds it, else started again.
+    /// Make sure the role's agent is running, and say how: as `alive` finds it, else started again. Errors: a fresh
+    /// one exits before it can be prompted, as when the human refuses its startup dialog; its backend fails.
     fn agent(&mut self, role: &str) -> Outcome<How> {
         let known = self.state.agents.get(role).cloned();
         if let Some(known) = &known {
@@ -694,7 +695,12 @@ impl Workflow<'_> {
         // A role whose last agent never took a prompt, nor got past its startup, lost no conversation with it.
         let lost = known.is_some_and(|k| k.unprompted != Some(AgentStart::New) || k.past_startup);
         let start = if lost { AgentStart::Restarted } else { AgentStart::New };
-        self.start(role, record, start)?;
+        if !self.start(role, record, start)? {
+            let (label, place) = (self.label(role), self.whereabouts(role));
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "the {label} exited before it took a prompt; see {place}, and resume to start it again"
+            ))));
+        }
         Ok(How::Started(start))
     }
 

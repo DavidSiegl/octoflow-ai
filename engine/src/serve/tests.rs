@@ -649,6 +649,17 @@ fn missing_parameter() {
     assert_eq!(*answering.connects.lock().unwrap(), Vec::<String>::new());
 }
 
+#[test]
+fn an_empty_cwd_names_no_project() {
+    let answering = Answering::fake(&Arc::new(ServeHost::default()));
+    // It would read the sidecar's own directory, a project nobody named.
+    for path in ["/runs?cwd=", "/files?cwd=&run=x", "/events?cwd="] {
+        let reply = answering.get(path);
+        assert_eq!((reply.status, reply.error()), (Some(400), "parameter cwd is empty".to_string()), "{path}");
+    }
+    assert_eq!(*answering.connects.lock().unwrap(), Vec::<String>::new());
+}
+
 /// Each cwd a project's setup was checked for, in order.
 type Asked = Arc<Mutex<Vec<String>>>;
 

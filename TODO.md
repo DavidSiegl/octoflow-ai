@@ -51,6 +51,22 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **Runs started in two directories of one checkout do not see each other.** Found by sample runs, 2026-12-21: with
+  `run --no-pr --cwd <checkout>/pkg` live, `run --no-pr --cwd <checkout>` starts and prompts its Builder in the same
+  working tree. A run's project is its `--cwd` as given, so each directory has a `.octoflow-ai/` of its own, and the
+  check for another live run (`engine/src/workflow.rs`) reads only its own; `list` in one does not show the other's
+  runs either. What would close it, a choice still to make: taking the checkout's top level as the project, which moves
+  where a subdirectory's runs are kept and its agents start; refusing a `--cwd` below the top level; or checking the
+  live runs of the whole checkout.
+- **drain passes over a spec whose status it cannot read without a word.** Found by sample runs, 2026-12-21: a spec
+  without tickets whose header says `Status: Ready-For-Agent` or `**Status:** ready-for-agent` is not run, not named,
+  and `drain` and `drain --dry-run` exit 0; a ticket in that state is held for the human by name since
+  cli-explore-findings/03 (`unread_status`, `engine/src/cli/drain/queue.rs`). `--dry-run` also leaves out a ready spec
+  that waits for a blocker, which a real drain names, exiting 5. What would close it: holding such a spec as a ticket is
+  held, and `--dry-run` naming what waits as `drain_end` does.
+- **A workflow step's blank prompt is accepted.** Found by sample runs, 2026-12-21: `prompt = ""` loads
+  (`parse_step`, `engine/src/workflow_file.rs`, checks only that the key is there), so a run would start an agent with
+  nothing to do and wait for its file. What would close it: refusing a blank `prompt` where the file is read.
 - **Setting up the gate drops what `gate init` says on standard error when it succeeds.** Review 577 (F2): "set_up
   reads `done.stderr` only when init fails. Spec decision 3 (octoflow-gate/.scratch/gate-init/spec.md:33-36) says that
   when `.config/nextest.toml` already exists, 'a line on standard error name[s] the profile it needs'. Through
