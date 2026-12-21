@@ -16,6 +16,7 @@ use crate::cli::{prune, stop, Connected, Stop};
 use crate::constants::{EXIT_ERROR, EXIT_WAITING};
 use crate::error::OrchestratorError;
 use crate::host::ListedIssue;
+use crate::project_dir::checkout_runs;
 use crate::runs::Condition;
 use crate::state::SavedRun;
 
@@ -84,8 +85,8 @@ enum Standing {
 }
 
 impl IssueBacklog {
-    /// The open issues with label in the project at cwd, on world's host, and the project's runs. Errors: as
-    /// Host::labelled_issues, naming the label, and Host::run_states.
+    /// The open issues with label in the project at cwd, on world's host, and its checkout's runs. Errors: as
+    /// Host::labelled_issues, naming the label, and checkout_runs.
     fn read(world: &Connected, cwd: &str, label: &str) -> Result<IssueBacklog, OrchestratorError> {
         let mut issues = IssueBacklog {
             label: label.to_string(),
@@ -97,7 +98,7 @@ impl IssueBacklog {
         };
         let listed = world.with.host.labelled_issues(cwd, label).map_err(|e| issues.unlisted(e.into()))?;
         issues.take(listed);
-        issues.runs = world.with.host.run_states(cwd)?;
+        issues.runs = checkout_runs(world.with.host, cwd)?;
         Ok(issues)
     }
 
@@ -133,7 +134,7 @@ impl IssueBacklog {
             Ok(listed) => self.take(listed),
             Err(e) => world.with.human.log(&format!("{}; going on with the last list", self.unlisted(e.into()))),
         }
-        match host.run_states(&self.cwd) {
+        match checkout_runs(host, &self.cwd) {
             Ok(runs) => self.runs = runs,
             Err(e) => world.with.human.log(&format!("could not list the runs again: {e}; going on with the last list")),
         }

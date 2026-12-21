@@ -62,6 +62,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   unwatched and it quits before its prompt is taken, `keep_session` puts s1 back over the s2 `alive` just saved."
   What would close it: `keep_session` (`engine/src/workflow/turn.rs`) restoring only when this pass started the fresh
   agent.
+- **Two gaps around a directory kept apart below its checkout's top level.** Review 580, round 2, by reading: "when the
+  branch checked out is that of an apart directory's run, the error's `close` command carries this run's `--cwd`, where
+  that run is not found" (`base_to_take`, `engine/src/workflow.rs`); and "`project_dirs` does not list `.orchestrator`,
+  so an older engine's run live under the old name in a subdirectory is not seen from the top level"
+  (`engine/src/project_dir.rs`). What would close it: the advice naming the run's own directory; the second goes with
+  `old_project_dir`. Both end once no subdirectory holds runs from before a project was a whole checkout.
 - **Setting up the gate drops what `gate init` says on standard error when it succeeds.** Review 577 (F2): "set_up
   reads `done.stderr` only when init fails. Spec decision 3 (octoflow-gate/.scratch/gate-init/spec.md:33-36) says that
   when `.config/nextest.toml` already exists, 'a line on standard error name[s] the profile it needs'. Through

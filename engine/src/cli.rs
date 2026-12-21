@@ -29,7 +29,7 @@ use crate::human::Notify;
 use crate::interrupt::Interrupt;
 use crate::package_index::PackageIndexes;
 use crate::pipeline::Pipeline;
-use crate::project_dir::{find_project, Project};
+use crate::project_dir::{find_project, project_dirs, Project};
 use crate::run_commands::RunCommands;
 use crate::runs::{local_host, pid_alive, pid_started, ThisMachine};
 use crate::spec_file::{read_spec_file, SpecFile};
@@ -464,7 +464,13 @@ fn runs_command(runs: &RunsCommand, world: &Connected, cwd: &str, target: &[Stri
         RunsCommand::List { json: false, .. } => listing::print_runs(world, &host.run_states(cwd)?, target),
         RunsCommand::Show(run_ref) => listing::show_run(world, cwd, run_ref, target)?,
         RunsCommand::Metrics => {
-            for record in host.run_metrics(cwd)? {
+            // Of a directory kept apart too, also once its runs are forgotten and it is no longer.
+            let mut records = vec![];
+            for dir in project_dirs(host, cwd)? {
+                records.extend(host.run_metrics(&dir)?);
+            }
+            records.sort_by_key(|r| r.get("run_id").and_then(Value::as_str).map(String::from));
+            for record in records {
                 world.say(&record.to_string());
             }
         }

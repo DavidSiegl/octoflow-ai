@@ -3,8 +3,9 @@
 
 use crate::constants::PROJECT_DIR;
 use crate::error::OrchestratorError;
-use crate::host::{nul_separated, Host, DEFAULT_TIMEOUT};
+use crate::host::{nul_separated, run_states_in, Host, DEFAULT_TIMEOUT};
 use crate::old_project_dir::OLD_PROJECT_DIR;
+use crate::state::SavedRun;
 
 /// The project a directory is in (find_project).
 #[derive(Debug, PartialEq, Eq)]
@@ -26,8 +27,9 @@ pub struct Project {
 pub fn find_project(host: &dyn Host, path: &str) -> Result<Project, OrchestratorError> {
     let dir = host.resolve_dir(path)?;
     let Some(top) = top_above(host, &dir)? else { return Ok(Project { dir, apart: None }) };
-    let old_runs = host.exists(&format!("{dir}/{OLD_PROJECT_DIR}/runs"))?;
-    if host.run_states(&dir)?.is_empty() && !(old_runs && !host.exists(&format!("{dir}/{PROJECT_DIR}"))?) {
+    // Runs under the old name are move_project_dir's to move to PROJECT_DIR, once it is given dir.
+    let old_runs = || run_states_in(host, &dir, &format!("{OLD_PROJECT_DIR}/runs"));
+    if host.run_states(&dir)?.is_empty() && old_runs()?.is_empty() {
         return Ok(Project { dir: top, apart: None });
     }
     let apart = format!(
@@ -38,17 +40,21 @@ pub fn find_project(host: &dyn Host, path: &str) -> Result<Project, Orchestrator
 }
 
 /// Each directory of the checkout dir is in that holds runs or may: dir itself first, then every other one git lists a
-/// PROJECT_DIR in, whose runs share the checkout's working tree though find_project keeps them apart. Only dir outside
-/// a checkout. dir is absolute, as Host::resolve_dir gives it. Errors: git cannot be run on host.
+/// PROJECT_DIR in, whose runs share the checkout's working tree though find_project keeps them apart. A PROJECT_DIR
+/// inside a directory git ignores as a whole is not found. Only dir outside a checkout. dir is absolute, as
+/// Host::resolve_dir gives it. Errors: git cannot be run on host, or cannot list the checkout's files.
 pub fn project_dirs(host: &dyn Host, dir: &str) -> Result<Vec<String>, OrchestratorError> {
     let mut dirs = vec![dir.to_string()];
     let top = top_above(host, dir)?.unwrap_or_else(|| dir.to_string());
-    // The engine has git ignore everything in a PROJECT_DIR. A directory ignored as a whole is not looked into.
+    // The engine has git ignore everything in a PROJECT_DIR.
     let anywhere = format!(":(top,glob)**/{PROJECT_DIR}/**");
     let list = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--full-name", "--"];
     let listed = host.git_run_verbatim(&top, &[&list[..], &[&anywhere]].concat(), DEFAULT_TIMEOUT)?;
     if listed.status != 0 {
-        return Ok(dirs);
+        if host.git_run(dir, &["rev-parse", "--show-toplevel"], DEFAULT_TIMEOUT)?.status != 0 {
+            return Ok(dirs);
+        }
+        return Err(OrchestratorError(format!("cannot look for runs in the checkout {top}: {}", listed.stderr.trim())));
     }
     for path in nul_separated(&listed.stdout) {
         let below = format!("/{path}");
@@ -59,6 +65,16 @@ pub fn project_dirs(host: &dyn Host, dir: &str) -> Result<Vec<String>, Orchestra
         }
     }
     Ok(dirs)
+}
+
+/// The runs of every directory project_dirs gives for dir, each directory's as Host::run_states gives them, dir's first.
+/// Errors: as project_dirs' and Host::run_states'.
+pub fn checkout_runs(host: &dyn Host, dir: &str) -> Result<Vec<SavedRun>, OrchestratorError> {
+    let mut runs = vec![];
+    for dir in project_dirs(host, dir)? {
+        runs.extend(host.run_states(&dir)?);
+    }
+    Ok(runs)
 }
 
 /// The top level of the checkout the absolute directory dir is below, named as dir names it; None for the top level

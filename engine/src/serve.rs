@@ -195,9 +195,10 @@ fn serve(
     }
 }
 
-/// The project cwd, a directory on this machine which may start with ~, is in (find_project): the Host that reaches it and this machine's herdr as its
-/// herdr runs' console, each command stopped by stopping; its absolute directory; and, for each sweep, a Host and
-/// herdr places like them, stopped by the Interrupt the sweep gives instead (Reached::sweep). Reading a project
+/// The project cwd, a directory on this machine which may start with ~, is in (find_project): the Host that reaches it
+/// and this machine's herdr as its herdr runs' console, each command stopped by stopping; its absolute directory; and,
+/// for each sweep, a Host and herdr places like them, stopped by the Interrupt the sweep gives instead (Reached::sweep).
+/// Reading a project
 /// sends herdr no command, so a project without herdr is read too. An agent's commands go to the herdr server its run
 /// saved (RunState::herdr_server); an agent of a run saved before runs saved it is reached in the one serve's
 /// environment picks (HERDR_SOCKET_PATH, else HERDR_SESSION, else the default session). Errors: the project cannot be
@@ -702,7 +703,10 @@ fn respond(shared: &Shared, mut request: Request) {
     let body = if method == "POST" { read_body(&mut request, route.body_limit()) } else { Ok(vec![]) };
     match shared.endpoints.answer(route, &query, body) {
         Answered::Json((code, reply)) => send_json(request, code, &reply),
-        Answered::Events(project) => events(shared, request, &project),
+        Answered::Events(project) => {
+            let cwd = query.get("cwd").map_or("", String::as_str);
+            events(shared, request, &project, cwd)
+        }
     }
 }
 
@@ -1410,9 +1414,10 @@ fn agent_input(body: &[u8]) -> Result<AgentInput, Answer> {
     keys.map(AgentInput::Keys).ok_or_else(shape)
 }
 
-/// Stream project's events to request's client until it goes or the server stops: a poll's events, or a comment when
-/// nothing changed, so that a client that went away fails the write and ends the stream.
-fn events(shared: &Shared, request: Request, project: &ProjectRuns) {
+/// Stream project's events to request's client until it goes, the server stops, or cwd, the directory the client named
+/// the project by, is in another project (ProjectRuns::apart), which an EventSource then gets by connecting again: a
+/// poll's events, or a comment when nothing changed, so that a client that went away fails the write and ends the stream.
+fn events(shared: &Shared, request: Request, project: &ProjectRuns, cwd: &str) {
     let chunked = *request.http_version() >= (1, 1);
     let head = event_stream_head(&request, chunked);
     let mut out = request.into_writer();
@@ -1420,7 +1425,9 @@ fn events(shared: &Shared, request: Request, project: &ProjectRuns) {
         return;
     }
     let mut watch = RunWatch::new(project);
-    while !shared.endpoints.stopping.is_raised() {
+    // One that cannot be told is a problem poll tells of.
+    let moved = || project.apart() && shared.endpoints.project(cwd).is_ok_and(|now| now.cwd() != project.cwd());
+    while !shared.endpoints.stopping.is_raised() && !moved() {
         let events = watch.poll();
         // A poll the stop cut short reports the commands it stopped, which is no problem of the project's.
         if shared.endpoints.stopping.is_raised() {

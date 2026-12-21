@@ -831,3 +831,29 @@ fn a_directory_that_keeps_runs_of_its_own_lists_them_and_starts_none() {
         assert_eq!(cli.error(argv), why, "{argv:?}");
     }
 }
+
+#[test]
+fn metrics_keeps_the_record_of_a_forgotten_run_of_a_directory_that_was_kept_apart() {
+    let repo = crate::host::tests::Repo::new(&[("pkg/a.txt", "a\n")]);
+    let top = repo.host.resolve_dir(&repo.path).unwrap();
+    let pkg = format!("{top}/pkg");
+    let ids = ["20260101-120000-aaaaaa", "20260102-120000-bbbbbb"];
+    for (dir, id) in [(&pkg, ids[0]), (&top, ids[1])] {
+        crate::host::tests::put(&format!("{dir}/.octoflow-ai/.gitignore"), "*\n");
+        let run = format!("{dir}/.octoflow-ai/runs/{id}");
+        crate::host::tests::put(&format!("{run}/state.json"), &RunState::new(id, "a task", dir).to_text());
+        crate::host::tests::put(&format!("{run}/metrics.json"), &format!("{{\"run_id\":\"{id}\"}}\n"));
+    }
+    let cli = Cli::new();
+    let printed = || {
+        cli.with(|world| {
+            let with = Collaborators { host: &repo.host, ..world.with };
+            runs_command(&RunsCommand::Metrics, &Connected { with, ..*world }, &top, &[]).unwrap();
+        });
+        cli.take_out()
+    };
+    let both = format!("{{\"run_id\":\"{}\"}}\n{{\"run_id\":\"{}\"}}\n", ids[0], ids[1]);
+    assert_eq!(printed(), both);
+    repo.host.forget_run(&pkg, ids[0], crate::host::RunScope::Every).unwrap();
+    assert_eq!(printed(), both);
+}

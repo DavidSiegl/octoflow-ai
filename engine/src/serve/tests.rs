@@ -986,6 +986,21 @@ fn a_directory_kept_apart_is_its_checkout_s_project_once_its_runs_are_forgotten(
 }
 
 #[test]
+fn a_stream_of_a_directory_kept_apart_ends_once_its_runs_are_forgotten() {
+    let repo = Repo::new(&[("pkg/a.txt", "a\n")]);
+    let (pkg, id) = (format!("{}/pkg", repo.path), "20260101-120000-bbbbbb");
+    let run = format!("{pkg}/.octoflow-ai/runs/{id}");
+    crate::host::tests::put(&format!("{run}/state.json"), &RunState::new(id, "a task", &pkg).to_text());
+    let served = Served::start(Box::new(project_host), &[], Arc::default(), Options::default());
+    let stream = EventStream::open(&served, &format!("/events?{}", urlencode(&[("cwd", &pkg)])), "");
+    let (kind, payload, _) = stream.events.recv_timeout(Duration::from_secs(20)).expect("the run's record");
+    assert_eq!((kind.as_str(), payload["run"].as_str()), ("record", Some(id)));
+    assert!(stream.ended.try_recv().is_err(), "it goes on while the run is there");
+    std::fs::remove_dir_all(run).unwrap();
+    stream.ended.recv_timeout(Duration::from_secs(20)).expect("the stream ends");
+}
+
+#[test]
 fn a_project_that_is_no_directory_is_a_bad_gateway_worded_as_the_cli_words_it() {
     let answering = Answering::real();
     let said = |cwd: &str| {
