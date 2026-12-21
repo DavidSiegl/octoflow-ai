@@ -228,8 +228,8 @@ pub trait Herdr: Workspaces {
     /// time runs out first.
     fn wait(&self, name: &str, timeout_ms: Option<u64>, until: &[&str]) -> Result<String, HerdrError>;
 
-    /// herdr's record of the agent; None once it has exited, which waits up to a few seconds for herdr to free its name
-    /// for the agent started next.
+    /// herdr's record of the agent; None once it has exited. For one that has just quit, it first waits, up to
+    /// SHELL_READY's limit, for herdr to free its name for the agent started next; None too if herdr has not by then.
     fn agent(&self, name: &str) -> Result<Option<Agent>, HerdrError>;
 
     /// Whether the pane is still there (herdr's pane_not_found is false).

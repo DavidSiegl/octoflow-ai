@@ -433,6 +433,40 @@ fn an_agent_that_exits_in_the_startup_dialog_a_resume_waits_out_is_started_again
 }
 
 #[test]
+fn a_session_outlives_a_fresh_agent_that_exits_as_it_starts_too() {
+    // As a codex that cannot start, whether it is found gone at once or only by the prompt sent to it: its session
+    // may be fine, so the next resume must still find it.
+    for found_at_prompt in [false, true] {
+        let f = Fixture::resume(
+            Rc::new(FakeHost::default()),
+            saved_run("build", 1, FULL),
+            vec![("build", vec![build_turn(1)])],
+            &[],
+            &[("build", "s-build")],
+        );
+        f.herdr.state().lost_sessions.insert("s-build".into());
+        let herdr = Rc::clone(&f.herdr);
+        if found_at_prompt {
+            f.herdr.state().prompt_with = Some(Box::new(move |name, _| {
+                herdr.state().statuses.remove(name);
+                Err(crate::herdr::HerdrError::new("agent_not_running", "it quit".to_string()))
+            }));
+        } else {
+            f.herdr.state().blocked_at_start.insert("build".into());
+            f.herdr.state().wait_with = Some(Box::new(move |name, _, _| {
+                herdr.state().statuses.remove(name);
+                Ok("idle".into())
+            }));
+        }
+        let error = failure(f.workflow(f.as_saved()).run());
+        assert!(error.contains("exited before it took a prompt"), "{error}");
+        assert_eq!(starts(&f).len(), 2, "the session, then a fresh one");
+        let saved = RunState::from_saved(&f.saved()).unwrap();
+        assert_eq!(saved.agents["build"].session.as_deref(), Some("s-build"), "{found_at_prompt}");
+    }
+}
+
+#[test]
 fn a_marked_agent_found_working_took_its_prompt_and_is_only_waited_on() {
     // The orchestrator stopped after the Builder took its prompt to continue, before it saved that.
     let state = unprompted(prompted(saved_run("build", 2, FULL), "build-2.md"), "build", AgentStart::Resumed);

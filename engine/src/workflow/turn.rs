@@ -175,7 +175,8 @@ impl Workflow<'_> {
             self.end_turn(role, path)?;
             return Ok(out);
         }
-        let how = self.agent(role)?;
+        let last = self.state.agents.get(role).cloned();
+        let how = self.agent(role).map_err(|e| self.keep_session(role, last.as_ref(), e))?;
         // A wait is the session's that reported it (waiting_path): one that is not the session prompted for this turn
         // going on, as after its agent exited and was started again, knows nothing of it.
         let goes_on = matches!(how, How::Alive | How::Started(AgentStart::Resumed))
@@ -192,7 +193,7 @@ impl Workflow<'_> {
             // agent can write its file before its turn started (its mtime still can: end_turn counts that as the
             // start).
             let started = if self.state.turns.under_way(&file).is_some() { None } else { Some(self.host.now()?) };
-            self.deliver(role, path, &message)?;
+            self.deliver(role, path, &message).map_err(|e| self.keep_session(role, last.as_ref(), e))?;
             // Recorded only once the prompt is taken. Dying between sending and confirming costs one duplicate
             // prompt, which the role answers by writing the same file again.
             self.state.prompted = Some(file.clone());
@@ -211,6 +212,20 @@ impl Workflow<'_> {
         self.agents.end_human_wait(&self.state, role);
         self.end_turn(role, path)?;
         Ok(out)
+    }
+
+    /// e, which ended the start or first prompt of the role's agent, once the role's record holds the session of last,
+    /// its record before, again (unsaved) if a fresh agent that took last's place has exited unprompted. What made the
+    /// fresh one exit may have kept the session from being resumed too, so the next resume has to try it again.
+    fn keep_session(&mut self, role: &str, last: Option<&AgentRecord>, e: Stopped) -> Stopped {
+        let Some(last) = last.filter(|l| l.session.is_some()) else { return e };
+        let exited = matches!(self.agents.find(&self.state, role), Ok(None));
+        if let Some(agent) = self.state.agents.get_mut(role) {
+            if exited && agent.unprompted == Some(AgentStart::Restarted) {
+                *agent = AgentRecord { pane: agent.pane.clone(), ..last.clone() };
+            }
+        }
+        e
     }
 
     /// Take the role's agent as prompted (AgentRecord::unprompted), unsaved; a role with no agent is left as it is.
@@ -379,6 +394,10 @@ impl Workflow<'_> {
             return Ok(true);
         }
         if self.agents.find(&self.state, role)?.is_none() {
+            // Written, perhaps, between the look above and its exit.
+            if self.host.read(path)?.is_some() {
+                return Ok(true);
+            }
             let label = self.label(role);
             return Err(Stopped::Failed(OrchestratorError(format!("the {label} exited without writing {path}"))));
         }
@@ -473,6 +492,10 @@ impl Workflow<'_> {
                 return Ok(out);
             }
             let Some(seen) = self.agents.find(&self.state, role)? else {
+                // Written, perhaps, between the look above and its exit.
+                if let Some(out) = self.host.read(path)? {
+                    return Ok(out);
+                }
                 return Err(Stopped::Failed(OrchestratorError(format!("the {label} exited without writing {path}"))));
             };
             self.note_session(role, &seen)?;
