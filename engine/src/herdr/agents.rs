@@ -136,8 +136,13 @@ impl<H: Herdr + ?Sized> Agents for H {
         Ok(self.agent(agent_name(run, role))?.map(seen))
     }
 
-    fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<(), AgentError> {
-        Ok(Herdr::prompt(self, agent_name(run, role), text)?)
+    /// Exited is agent_not_found, or agent_not_running while herdr still has the record of one that has just quit.
+    fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<bool, AgentError> {
+        match Herdr::prompt(self, agent_name(run, role), text) {
+            Ok(()) => Ok(true),
+            Err(e) if matches!(e.code(), Some("agent_not_found" | "agent_not_running")) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Taken once herdr reports the agent working or blocked; idle and done do not count, since an agent shows them

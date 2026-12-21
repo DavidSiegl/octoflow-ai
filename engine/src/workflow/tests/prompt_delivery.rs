@@ -53,6 +53,20 @@ fn an_agent_that_turns_working_is_prompted_once() {
 }
 
 #[test]
+fn an_agent_that_quit_as_it_started_fails_the_run_naming_its_pane() {
+    // As a codex that cannot start: herdr still has its record, idle, but refuses the prompt.
+    for code in ["agent_not_running", "agent_not_found"] {
+        let f = default_run(build_turn(1));
+        f.herdr.state().prompt_with = Some(Box::new(move |name, _| match name {
+            BUILD => Err(HerdrError::new(code, "agent is no longer running in the target pane".to_string())),
+            _ => Ok(()),
+        }));
+        let error = failure(f.workflow(RunSettings::default()).run());
+        assert!(error.starts_with("the Builder exited before it took a prompt; see pane "), "{code}: {error}");
+    }
+}
+
+#[test]
 fn an_agent_that_writes_its_file_unseen_working_is_prompted_once() {
     let f = default_run(build_turn(1));
     // Every turn here writes its file during the prompt, before a wait could see the agent working.

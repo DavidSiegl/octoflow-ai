@@ -128,7 +128,7 @@ impl Agents for FakeAgents {
     fn find(&self, run: &RunState, role: &str) -> Result<Option<Seen>, AgentError> {
         self.herdr.find(run, role)
     }
-    fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<(), AgentError> {
+    fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<bool, AgentError> {
         self.herdr.prompt(run, role, text)
     }
     fn wait_taken(&self, run: &RunState, role: &str, seconds: u64) -> Result<bool, AgentError> {

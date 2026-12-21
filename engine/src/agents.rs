@@ -190,9 +190,9 @@ pub trait Agents: RunPlaces {
     /// The role's agent as it runs now; None when it has exited, or the role has none.
     fn find(&self, run: &RunState, role: &str) -> Result<Option<Seen>, AgentError>;
 
-    /// Send the role's agent text as a prompt, without waiting for it to be taken. Errors: Failed for text the backend
-    /// cannot send (herdr: one that starts like a long option).
-    fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<(), AgentError>;
+    /// Send the role's agent text as a prompt, without waiting for it to be taken; false when the backend finds that it
+    /// has exited. Errors: Failed for text the backend cannot send (herdr: one that starts like a long option).
+    fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<bool, AgentError>;
 
     /// Wait at most seconds for the role's agent to take the prompt just sent; false when the time runs out, or it
     /// has exited, first.

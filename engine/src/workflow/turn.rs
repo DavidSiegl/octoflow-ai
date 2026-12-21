@@ -329,13 +329,13 @@ impl Workflow<'_> {
     /// Errors: the agent takes neither prompt, naming what a resume does about it, or exits meanwhile; its backend
     /// fails.
     fn deliver(&mut self, role: &str, path: &str, message: &str) -> Outcome<()> {
-        self.agents.prompt(&self.state, role, message)?;
+        self.prompt(role, message)?;
         if self.taken(role, path)? {
             return Ok(());
         }
         self.human
             .log(&format!("[{role}] did not take its prompt within {PROMPT_DELIVERY_SECONDS}s; sending it again"));
-        self.agents.prompt(&self.state, role, message)?;
+        self.prompt(role, message)?;
         if !self.taken(role, path)? {
             let (label, place) = (self.label(role), self.whereabouts(role));
             return Err(Stopped::Failed(OrchestratorError(format!(
@@ -344,6 +344,23 @@ impl Workflow<'_> {
             ))));
         }
         Ok(())
+    }
+
+    /// Send the role's agent message as a prompt. Errors: the agent has exited (exited_unprompted); its backend fails.
+    fn prompt(&self, role: &str, message: &str) -> Outcome<()> {
+        if self.agents.prompt(&self.state, role, message)? {
+            Ok(())
+        } else {
+            Err(self.exited_unprompted(role))
+        }
+    }
+
+    /// The end of a run whose role's agent exited before it took a prompt, naming where its reason can be read.
+    fn exited_unprompted(&self, role: &str) -> Stopped {
+        let (label, place) = (self.label(role), self.whereabouts(role));
+        Stopped::Failed(OrchestratorError(format!(
+            "the {label} exited before it took a prompt; see {place}, and resume to start it again"
+        )))
     }
 
     /// Whether the role's agent took the prompt just sent, within PROMPT_DELIVERY_SECONDS: its backend says so
@@ -696,10 +713,7 @@ impl Workflow<'_> {
         let lost = known.is_some_and(|k| k.unprompted != Some(AgentStart::New) || k.past_startup);
         let start = if lost { AgentStart::Restarted } else { AgentStart::New };
         if !self.start(role, record, start)? {
-            let (label, place) = (self.label(role), self.whereabouts(role));
-            return Err(Stopped::Failed(OrchestratorError(format!(
-                "the {label} exited before it took a prompt; see {place}, and resume to start it again"
-            ))));
+            return Err(self.exited_unprompted(role));
         }
         Ok(How::Started(start))
     }
