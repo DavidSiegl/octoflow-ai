@@ -394,14 +394,17 @@ impl Workflow<'_> {
             return Ok(true);
         }
         if self.agents.find(&self.state, role)?.is_none() {
-            // Written, perhaps, between the look above and its exit.
-            if self.host.read(path)?.is_some() {
-                return Ok(true);
-            }
-            let label = self.label(role);
-            return Err(Stopped::Failed(OrchestratorError(format!("the {label} exited without writing {path}"))));
+            return self.left_by_exited(role, path).map(|_| true);
         }
         Ok(false)
+    }
+
+    /// The text of path, the handoff file of role, whose agent was found exited after a look that found no file: the
+    /// agent may have written it between the two. Errors: it did not; the file cannot be read.
+    fn left_by_exited(&self, role: &str, path: &str) -> Outcome<String> {
+        let label = self.label(role);
+        let unwritten = || Stopped::Failed(OrchestratorError(format!("the {label} exited without writing {path}")));
+        self.host.read(path)?.ok_or_else(unwritten)
     }
 
     /// Move a malformed verdict file aside so its role writes it again; end the run if its retry is used.
@@ -492,11 +495,7 @@ impl Workflow<'_> {
                 return Ok(out);
             }
             let Some(seen) = self.agents.find(&self.state, role)? else {
-                // Written, perhaps, between the look above and its exit.
-                if let Some(out) = self.host.read(path)? {
-                    return Ok(out);
-                }
-                return Err(Stopped::Failed(OrchestratorError(format!("the {label} exited without writing {path}"))));
+                return self.left_by_exited(role, path);
             };
             self.note_session(role, &seen)?;
             let now = self.clocks.monotonic();
