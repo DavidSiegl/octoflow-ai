@@ -535,3 +535,28 @@ export function fakeMediaQuery(matches: boolean) {
   };
 }
 
+/** Stub ResizeObserver, which jsdom lacks, until the test ends (setup.ts): the function returned calls what each
+ * observer now observing el was given, as el's size changing does. */
+export function stubResizeObserver(): (el: Element) => void {
+  const observers = new Set<{ resized: () => void; observed: Set<Element> }>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      private watch: { resized: () => void; observed: Set<Element> };
+      constructor(resized: () => void) {
+        this.watch = { resized, observed: new Set() };
+        observers.add(this.watch);
+      }
+      observe(el: Element) {
+        this.watch.observed.add(el);
+      }
+      unobserve(el: Element) {
+        this.watch.observed.delete(el);
+      }
+      disconnect() {
+        this.watch.observed.clear();
+      }
+    },
+  );
+  return (el) => [...observers].filter((o) => o.observed.has(el)).forEach((o) => o.resized());
+}
