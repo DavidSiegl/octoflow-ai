@@ -72,8 +72,11 @@ pub(crate) const fn largest(values: &[u64]) -> u64 {
     }
     most
 }
-/// What the preflight tells a user whose machine lacks gitleaks with its `git` subcommand (8.19 and later).
-pub const GITLEAKS_INSTALL: &str = "install gitleaks 8.19 or later where the agents run \
+/// A flag of `gitleaks git` by which its help tells a gitleaks new enough: 8.24 has it and 8.21 does not. An older one
+/// does not log how many bytes it read, which alone shows a text scanned in part (scan_text, host/scan.rs).
+pub const GITLEAKS_NEW_FLAG: &str = "--report-template";
+/// What the preflight tells a user whose machine lacks a gitleaks new enough (GITLEAKS_NEW_FLAG).
+pub const GITLEAKS_INSTALL: &str = "install gitleaks 8.24 or later where the agents run \
     (https://github.com/gitleaks/gitleaks#installing; on Arch, `pacman -S gitleaks`)";
 /// The comment that makes gitleaks skip its line. Spelled in two halves so that a change moving the line that holds
 /// it is not refused by the push's own check for added allow comments (Host._allow_comments).

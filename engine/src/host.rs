@@ -1059,12 +1059,15 @@ pub trait Host {
         Ok(())
     }
 
-    /// Why gitleaks with its `git` subcommand (8.19 and later), which scan_secrets and scan_text run, cannot run here;
-    /// None when it can. Its help, not its version, is asked: a distribution's build may print no version number.
+    /// Why a gitleaks that scan_secrets and scan_text can rely on, 8.24 or later, cannot run here; None when it can.
+    /// Its help, not its version, is asked (GITLEAKS_NEW_FLAG): a distribution's build may print no version number.
     fn gitleaks_problem(&self) -> Option<String> {
         match self.run(&["gitleaks", "git", "--help"], None, DEFAULT_TIMEOUT) {
             Err(e) => Some(format!("gitleaks cannot be started ({e})")),
             Ok(proc) if proc.status != 0 => Some("`gitleaks git` does not run".to_string()),
+            Ok(proc) if !proc.stdout.contains(crate::constants::GITLEAKS_NEW_FLAG) => {
+                Some("gitleaks is older than 8.24".to_string())
+            }
             Ok(_) => None,
         }
     }
@@ -1151,8 +1154,7 @@ pub trait Host {
     /// Errors, failing closed: base's rules cannot be taken whole from base, as for scan_secrets, the error saying so
     /// and nothing of what it leaves undone; or gitleaks is missing or too old (gitleaks_problem), git cannot commit
     /// text for it, or it does not read all of text, exits other than 0 or 1, writes no report or one that is not a
-    /// list of findings, or exits 1 with an empty one. That it did not read all of text goes unnoticed in one case, with
-    /// a gitleaks before 8.24: its git was killed inside text's last line.
+    /// list of findings, or exits 1 with an empty one.
     fn scan_text(&self, cwd: &str, text: &str, base: &str, report_path: &str) -> Result<Vec<Leak>, OrchestratorError> {
         scan::scan_text(self, cwd, text, base, report_path)
     }

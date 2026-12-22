@@ -36,7 +36,7 @@ that started its first quality round, so updating octoflow updates the gate for 
   [`gh`](https://cli.github.com) logged in. A run checks before its first turn that `gh` finds the repository at
   `origin`, and refuses to start otherwise; `doctor` warns of it. `--worktree` needs a branch checked out and an
   `origin` even with `--no-pr`. `--issue` needs `gh` logged in even with `--no-pr`.
-- For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.19+ and git 2.36+. Every push,
+- For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.24+ and git 2.36+. Every push,
   every pull request's title and description, and every reply `--answer-reviews` posts, is first scanned for secrets
   with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a finding. A description or reply is scanned as
   a file named `posted-text`, so an allowlist by `paths` for other files does not cover it: a fixture's key that the

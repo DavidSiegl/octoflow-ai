@@ -118,7 +118,9 @@ const TEXT_NAME: &str = "posted-text";
 /// Before COMMAND, gitleaks scans REPO by one rule that matches a whole file, and quotes what it matched, not
 /// redacted, in REPO/proof.json, for read_whole. That proof is needed because gitleaks takes a git that fails, or
 /// that prints a warning, for one that shows no change: it finds nothing and exits 0. It is a proof of its own run
-/// only; both_runs_read_commit tells whether COMMAND, a `gitleaks git` of REPO, read the commit too.
+/// only; both_runs_read_as_much tells whether COMMAND, a `gitleaks git` of REPO, read all of it too. COMMAND does not
+/// apply that rule itself, as a global allowlist among the project's rules that matches in the text would drop the
+/// proof.
 ///
 /// git reads no configuration but REPO/config and no variable of the user's but where its own programs are, so that
 /// nothing set for the project's repository changes or stops the diff. safe.directory is for a file system that
@@ -150,17 +152,15 @@ fn read_whole(proof: &str, text: &str) -> bool {
     found.iter().any(|f| f["Match"].as_str().map(|quoted| quoted.trim_matches('\n')) == whole)
 }
 
-/// Whether stderr, SCAN_COMMITTED's, says that both its gitleaks runs read the commit, and as much of it: neither
-/// logged an error, as each does when git printed a warning; each logged the commit as scanned, as neither does when
-/// git died before the text's last line; and both logged the same number of bytes, which are fewer when git died inside
-/// that line. In all three cases gitleaks may find nothing and exit 0. gitleaks before 8.24 logs no number of bytes, so
-/// a git that died inside the last line goes unnoticed there.
-fn both_runs_read_commit(stderr: &str) -> bool {
-    // As in "3:08PM INF 1 commits scanned." and "3:08PM INF scanned ~34 bytes (34 bytes) in 163ms".
+/// Whether stderr, SCAN_COMMITTED's, says that both its gitleaks runs read as much of the commit: both logged the same
+/// number of bytes, which is lower for a run whose git died early, and neither logged an error, as a run does whose git
+/// printed a warning. Either run may otherwise find nothing and exit 0.
+fn both_runs_read_as_much(stderr: &str) -> bool {
     let erred = stderr.lines().any(|line| line.split_whitespace().nth(1) == Some("ERR"));
-    let commits = stderr.lines().filter(|line| line.contains(" INF 1 commits scanned")).count();
-    let mut sizes = stderr.lines().filter_map(|line| line.split_once(" INF scanned ~")?.1.split(' ').next());
-    !erred && commits == 2 && sizes.next() == sizes.next()
+    // As in "3:08PM INF scanned ~34 bytes (34 bytes) in 163ms".
+    let sizes: Vec<_> =
+        stderr.lines().filter_map(|line| line.split_once(" INF scanned ~")?.1.split(' ').next()).collect();
+    !erred && matches!(sizes[..], [proof, command] if proof == command)
 }
 
 /// ignore, a .gitleaksignore, with TEXT_NAME put before each entry for a text, `:<rule>:<line>`, which makes it the
@@ -209,7 +209,7 @@ pub(super) fn scan_text<H: Host + ?Sized>(
     host.check(&["rm", "-rf", "--", &repo], None, DEFAULT_TIMEOUT)?;
     let proc = proc?;
     let mut leaks = reported(host, &proc, report_path, &failed)?;
-    if !both_runs_read_commit(&proc.stderr) || !read_whole(&proof?.unwrap_or_default(), text) {
+    if !both_runs_read_as_much(&proc.stderr) || !read_whole(&proof?.unwrap_or_default(), text) {
         return Err(OrchestratorError(format!(
             "{failed}: it did not read all of it, as when its git fails or prints a warning"
         )));

@@ -320,26 +320,15 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   shell's own crate, the one crate the UI stage's `cargo check` leaves it; but everything else they run (the gate's
   cargo-mutants, npm) still shares the 3 GB beside a locked rustc, as do other jobs' builds on the node. Decided
   against (2026-11-03): raising it; the 3 GB stays until a build is OOM-killed, which reopens it.
-- **`doctor` checks gitleaks's `git` subcommand, not its version.** README asks for gitleaks 8.19 or later; the
-  check reuses `Host.gitleaks_problem`, the run's pre-push check, which asks `gitleaks git --help` because a
-  distribution's build may print no version number. So `doctor` shows no gitleaks version. Kept by choice
-  (2026-10-24).
-- **gitleaks 8.19.0 passes `doctor` and a run's start, and then scans nothing.** Found in todo/202 (GitHub #1007),
-  2026-12-22: its `gitleaks git` exits 1 with "flag accessed but not defined: source", while `gitleaks git --help` runs,
-  which is all `Host::gitleaks_problem` asks. It fails closed: nothing is pushed or posted. 8.19.1 scans a commit. What
-  would close it: 8.19.1 as the minimum in the README and `GITLEAKS_INSTALL`, with a check that tells 8.19.0 apart.
+- **`doctor` shows no gitleaks version.** It says only whether gitleaks is 8.24 or later, the README's minimum: the check
+  reuses `Host::gitleaks_problem`, the run's own, which looks for a flag in `gitleaks git --help` because a
+  distribution's build may print no version number. Kept by choice (2026-10-24).
 - **The push's secret scan passes when git prints a warning.** Review 582 (F14), 2026-12-22, of `Host::scan_secrets`
   (`engine/src/host/scan.rs`): "`gitleaks git` loses its findings the same way (observed: a commit with the key,
   `GIT_TRACE=1`, exit 0)". gitleaks takes a git that writes to standard error for a failed one, logs "stderr is not
   empty", reports `[]` and exits 0, so the commits are pushed unscanned. It does the same for a git that is killed
-  without printing anything. What would close it: the scan's log checked as `scan_text` does in `both_runs_read_commit`,
-  against a second run or the scan's own `git log` (`allow_comments`), with the `GIT_TRACE` variables unset.
-- **With gitleaks before 8.24, a posted text passes when git is killed inside its last line.** Review 582 (F20),
-  2026-12-22, of `scan_text` (`engine/src/host/scan.rs`): gitleaks then scans the shortened line and logs the commit as
-  scanned; only the number of bytes it logs since 8.24 gives the cut away (`both_runs_read_commit`). It takes a git
-  killed within that one command, in the second of the scan's two runs. What would close it: 8.24 as the minimum. Tried
-  and dropped: a git of the scan's own on gitleaks' PATH, which broke scans in some setups (F21 to F24), and the proof and
-  the findings from one run, whose proof any global allowlist that matches in the text removes.
+  without printing anything. What would close it: the scan's log checked as `scan_text` does in
+  `both_runs_read_as_much`, against a second run or the scan's own `git log` (`allow_comments`), with the `GIT_TRACE` variables unset.
 - **Proofs run after the last round's review too.** No Builder turn follows to read them; only the draft pull
   request's review shows them, and each may take `PROOF_TIMEOUT`. Kept: a demonstrated defect is what the human
   most needs to see in a draft. Raised by the same review.

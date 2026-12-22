@@ -22,6 +22,7 @@ with open(os.path.join(here, "cwd"), "w") as f:
     f.write(os.getcwd())
 mode = open(os.path.join(here, "mode")).read().strip()
 if args[:2] == ["git", "--help"]:
+    print("" if mode == "8.21" else "--report-template string")
     sys.exit(1 if mode == "old" else 0)
 for flag, name in (("--config", "config-seen"), ("--gitleaks-ignore-path", "ignore-seen")):
     with open(args[args.index(flag) + 1]) as src, open(os.path.join(here, name), "w") as dst:
@@ -468,13 +469,17 @@ fn the_preflight_needs_gitleaks_git() {
     s.mode("old");
     let e = s.repo.host.check_gitleaks(Scanned::SinceBase).unwrap_err();
     let why = "the quality gate scans each snapshot for secrets before it judges it, but ";
-    assert!(e.0.starts_with(why) && e.0.contains("`gitleaks git` does not run: install gitleaks 8.19"), "{e}");
+    assert!(e.0.starts_with(why) && e.0.contains("`gitleaks git` does not run: install gitleaks 8.24"), "{e}");
+    // One that logs no number of bytes read.
+    s.mode("8.21");
+    let e = s.repo.host.check_gitleaks(Scanned::SinceBase).unwrap_err();
+    assert!(e.0.starts_with(why) && e.0.contains("gitleaks is older than 8.24: install gitleaks 8.24"), "{e}");
     // No gitleaks at all.
     let nowhere =
         ProcessHost::in_environment(environment(None, &[("PATH", &s.run_dir)]).into_iter(), &Interrupt::new());
     let e = nowhere.check_gitleaks(Scanned::Unpublished).unwrap_err();
     let why = "this run pushes, and every push is scanned for secrets first, but gitleaks cannot be started (";
-    assert!(e.0.starts_with(why) && e.0.contains("install gitleaks 8.19"), "{e}");
+    assert!(e.0.starts_with(why) && e.0.contains("install gitleaks 8.24"), "{e}");
 }
 
 #[test]
@@ -681,7 +686,7 @@ fn a_text_that_cannot_be_scanned_is_an_error() {
     };
     s.mode("old");
     let e = scan("a text\n");
-    let why = "gitleaks could not scan the text: `gitleaks git` does not run: install gitleaks 8.19";
+    let why = "gitleaks could not scan the text: `gitleaks git` does not run: install gitleaks 8.24";
     assert!(e.starts_with(why), "{e}");
 
     git_after(&s.bin, "case \" $* \" in *' commit '*) echo 'fatal: no commit' >&2; exit 128 ;; esac");
