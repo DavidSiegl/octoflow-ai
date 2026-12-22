@@ -18,14 +18,14 @@ const GONE: &str = "todo-tickets-1203";
 const BASED_ON_MAIN: &str =
     "todo-tickets-1203 is gone from origin (its pull request merged?); the run is based on main, origin's default branch";
 
-/// A FakeHost of /proj on GONE, clean, whose origin has main at m1 and not GONE; GONE's upstream is still origin's GONE
-/// when pushed, else it has none.
+/// A FakeHost of /proj on GONE, clean, whose origin has main at UPSTREAM_COMMIT and not GONE; GONE's upstream is still
+/// origin's GONE when pushed, else it has none.
 fn on_gone(pushed: bool) -> FakeHost {
-    let host = FakeHost::new(Some("abc123"), GONE);
+    let host = FakeHost::new(Some(BASE_COMMIT), GONE);
     {
         let mut s = host.state();
         s.remote.clear();
-        s.remote.insert("main".into(), "m1".into());
+        s.remote.insert("main".into(), UPSTREAM_COMMIT.into());
         if pushed {
             s.upstream_config.insert(GONE.into(), format!("origin refs/heads/{GONE}"));
         }
@@ -75,8 +75,8 @@ fn an_in_place_run_on_a_branch_origin_deleted_switches_to_origin_s_default_branc
     {
         let mut s = host.state();
         // GONE as a local branch of its own, so it is seen to outlive the switch; origin's main is ahead of the clone's.
-        s.branches.insert(GONE.into(), "abc123".into());
-        s.upstream = Some("m1".into());
+        s.branches.insert(GONE.into(), BASE_COMMIT.into());
+        s.upstream = Some(UPSTREAM_COMMIT.into());
     }
     let seen = Rc::new(RefCell::new(vec![]));
     let script = vec![
@@ -90,7 +90,7 @@ fn an_in_place_run_on_a_branch_origin_deleted_switches_to_origin_s_default_branc
     assert_eq!(wf.state().base_branch.as_deref(), Some("main"));
     assert!(f.told.lines().iter().any(|l| l.ends_with(BASED_ON_MAIN)), "{:?}", f.told.lines());
     let (branch, head, branches) = seen.borrow()[0].clone();
-    assert_eq!((branch.as_str(), head.as_deref()), ("main", Some("m1")));
+    assert_eq!((branch.as_str(), head.as_deref()), ("main", Some(UPSTREAM_COMMIT)));
     assert!(branches.contains(&GONE.to_string()), "{branches:?}");
     assert!(ran(&f, &["branch", "--quiet", "--track", "main", "origin/main"]));
     assert!(ran(&f, FAST_FORWARD));
@@ -103,9 +103,9 @@ fn an_in_place_run_with_a_local_default_branch_switches_to_it_and_fast_forwards_
     let host = on_gone(true);
     {
         let mut s = host.state();
-        s.branches.insert(GONE.into(), "abc123".into());
+        s.branches.insert(GONE.into(), BASE_COMMIT.into());
         s.branches.insert("main".into(), "m0".into());
-        s.upstream = Some("m1".into());
+        s.upstream = Some(UPSTREAM_COMMIT.into());
     }
     let seen = Rc::new(RefCell::new(vec![]));
     let script = vec![
@@ -116,7 +116,7 @@ fn an_in_place_run_with_a_local_default_branch_switches_to_it_and_fast_forwards_
     let f = Fixture::on(Rc::new(host), new_state(), script);
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let (branch, head, branches) = seen.borrow()[0].clone();
-    assert_eq!((branch.as_str(), head.as_deref()), ("main", Some("m1")));
+    assert_eq!((branch.as_str(), head.as_deref()), ("main", Some(UPSTREAM_COMMIT)));
     assert!(branches.contains(&GONE.to_string()), "{branches:?}");
     assert!(!ran(&f, &["branch", "--quiet", "--track"]));
     assert!(ran(&f, &["switch", "--quiet", "main"]) && ran(&f, FAST_FORWARD));

@@ -24,6 +24,14 @@ pub(crate) mod memory_runs;
 /// What a FakeHost's clock reads when the workflow's clock reads 0: far from it, so a time taken from the wrong clock
 /// shows.
 pub(crate) const HOST_EPOCH: i64 = 1_791_000_000;
+/// The commit FakeHost::default's checkout is at, so the base of a run started on it. A full commit id, as state.json's
+/// base must be (RunState::base).
+pub(crate) const BASE_COMMIT: &str = "abc1230000000000000000000000000000000000";
+/// What origin's base branch moved on to, for FakeState::upstream in a test whose run saves it as its base or merged
+/// base: a full commit id, as BASE_COMMIT is.
+pub(crate) const UPSTREAM_COMMIT: &str = "fed9870000000000000000000000000000000000";
+/// What `git merge-base HEAD <upstream>` answers, whatever the upstream; a full commit id, as BASE_COMMIT is.
+pub(crate) const MERGE_BASE_COMMIT: &str = "ba5eba5e00000000000000000000000000000000";
 /// FakeState::leaks' stand-in for the commit a scan is of.
 pub(crate) const SCANNED: &str = "scanned";
 
@@ -525,7 +533,7 @@ impl FakeHost {
 
 impl Default for FakeHost {
     fn default() -> FakeHost {
-        FakeHost::new(Some("abc123"), "main")
+        FakeHost::new(Some(BASE_COMMIT), "main")
     }
 }
 
@@ -646,7 +654,7 @@ impl FakeState {
                 return Completed::new(128, "", self.fetch_error.as_deref().unwrap_or_default());
             }
             ["merge-base", "--is-ancestor", commit, of] => return self.git_is_ancestor(commit, of),
-            ["merge-base", "HEAD", upstream] => return ok(&format!("merge-base-of-{upstream}\n")),
+            ["merge-base", "HEAD", _] => return ok(&format!("{MERGE_BASE_COMMIT}\n")),
             ["merge", ..] => return self.git_merge(cwd, args),
             ["-c", "core.quotePath=false", "diff", "--no-relative", "--name-only", "-z", "--diff-filter=U"] => {
                 if !self.merge_head {

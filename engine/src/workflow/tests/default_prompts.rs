@@ -58,7 +58,7 @@ const FRESH_REVIEW_2: &str = concat!(
     "You are the Reviewer, the last of three roles (Spec Collector -> Builder -> Reviewer). You did not ",
     "write this change. Judge it only against the spec in ",
     "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3/spec.md and the code itself.\n\nThe change: `git ",
-    "diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists\nThe Builder's ",
+    "diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists\nThe Builder's ",
     "report is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2.md. Treat its claims as ",
     "unverified: check them, and run the verification yourself. Do not modify any file other than your ",
     "review.\n\nAs your last step, write your review to ",
@@ -139,7 +139,7 @@ const REVIEW_1_PASSED: &str = concat!(
     "You are the Reviewer, the last of three roles (Spec Collector -> Builder -> Reviewer). You did ",
     "not write this change. Judge it only against the spec in ",
     "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3/spec.md and the code itself.\n\nThe change: `git ",
-    "diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists\nThe Builder's ",
+    "diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists\nThe Builder's ",
     "report is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-1-q1.md. Treat its claims as ",
     "unverified: check them, and run the verification yourself. Do not modify any file other than ",
     "your review.\n\nAs your last step, write your review to ",
@@ -194,7 +194,7 @@ const QUALITY_FIX_2_1: &str = concat!(
 const RECHECK_2_UNRESOLVED: &str = concat!(
     "The Builder has answered your review; the new report is in ",
     "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2-q1.md. Review the change again (`git ",
-    "diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists) against the ",
+    "diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists) against the ",
     "spec in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/spec.md and your previous findings, ",
     "checking the Builder's claims rather than trusting them. As your last step, write the review to ",
     "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3/review-2.md in a single write, with the same ",
@@ -211,7 +211,7 @@ const REVIEW_1_UNRESOLVED: &str = concat!(
     "You are the Reviewer, the last of three roles (Spec Collector -> Builder -> Reviewer). You did ",
     "not write this change. Judge it only against the spec in ",
     "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3/spec.md and the code itself.\n\nThe change: `git ",
-    "diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists\nThe Builder's ",
+    "diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists\nThe Builder's ",
     "report is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-1-q1.md. Treat its claims as ",
     "unverified: check them, and run the verification yourself. Do not modify any file other than ",
     "your review.\n\nAs your last step, write your review to ",
@@ -230,7 +230,7 @@ const REVIEW_1_UNRESOLVED: &str = concat!(
 const RECHECK_2_PASSED: &str = concat!(
     "The Builder has answered your review; the new report is in ",
     "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2.md. Review the change again (`git diff --no-relative ",
-    "abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists) against the spec in ",
+    "abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists) against the spec in ",
     "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3/spec.md and your previous findings, checking ",
     "the Builder's claims rather than trusting them. As your last step, write the review to ",
     "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3/review-2.md in a single write, with the same ",
@@ -311,7 +311,7 @@ const FRESH_REVIEW_2_PASSED: &str = concat!(
     "You are the Reviewer, the last of three roles (Spec Collector -> Builder -> Reviewer). You did ",
     "not write this change. Judge it only against the spec in ",
     "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3/spec.md and the code itself.\n\nThe change: `git ",
-    "diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists\nThe Builder's ",
+    "diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists\nThe Builder's ",
     "report is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2.md. Treat its claims as ",
     "unverified: check them, and run the verification yourself. Do not modify any file other than ",
     "your review.\n\nAs your last step, write your review to ",
@@ -604,7 +604,7 @@ fn fresh_reviewer_in_round_two_with_the_gate() {
 /// The prompts of pipeline's steps in a new run, past its base, as the golden file has them.
 fn rendered(pipeline: &Pipeline) -> String {
     let mut state = new_run(pipeline);
-    state.base = Some("abc123".into());
+    state.base = Some(BASE_COMMIT.into());
     let host = FakeHost::default();
     let steps = pipeline.steps();
     // The steps a later round runs: from the earliest loop target to the last verdict step.

@@ -580,6 +580,37 @@ fn a_roles_harness_is_its_agents_then_its_next_agents_then_the_default() {
     }
 }
 
+/// base and merged_base go to git as revisions, ahead of any `--`, where text such as `--output=<path>` is an option.
+#[test]
+fn a_base_or_merged_base_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_and_field() {
+    let upper = "A".repeat(40);
+    for field in ["base", "merged_base"] {
+        for text in ["--output=/p/written", "abc123", "main", "HEAD", "", upper.as_str()] {
+            let saved = saved_object(&[(field, Some(&Value::from(text).to_string()))]);
+            let run = read_saved(0, &saved);
+            let problem = format!("run state r1 is invalid: {field}: {text:?} is not a full commit id");
+            assert_eq!(run.problem(), Some(problem.as_str()));
+            assert_eq!(run.state().unwrap_err().0, problem);
+            assert_eq!((&run.shown().base, &run.shown().merged_base), (&None, &None), "{field} {text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_base_that_is_null_missing_or_a_full_commit_id_reads() {
+    let (sha1, sha256) = ("a1".repeat(20), "b2".repeat(32));
+    for field in ["base", "merged_base"] {
+        for id in [&sha1, &sha256] {
+            let state = RunState::from_text(&saved_with(&[(field, Some(&format!("{id:?}")))])).unwrap();
+            assert_eq!(state.base.or(state.merged_base).as_ref(), Some(id), "{field}");
+        }
+        for none in [Some("null"), None] {
+            let state = RunState::from_text(&saved_with(&[(field, none)])).unwrap();
+            assert_eq!((state.base, state.merged_base), (None, None), "{field} {none:?}");
+        }
+    }
+}
+
 #[test]
 fn a_state_with_a_field_missing_or_of_the_wrong_type_is_refused_naming_the_run() {
     for (field, value) in [
