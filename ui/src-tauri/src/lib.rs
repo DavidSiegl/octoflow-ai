@@ -1069,9 +1069,9 @@ const UPDATE_STALL: Duration = Duration::from_secs(30);
 /// download's signature must match), taking a release as newer when its version is above the engine's
 /// (`octoflow_engine::VERSION`): the release version this build carries, `0.0.0` in a dev build, which
 /// ci/stamp-version.sh replaces in a release's. Not the app's own version, which the updater would compare by
-/// default: tauri.conf.json takes that from ui/package.json, the same in every build. Its requests fail once they wait
-/// stall for a connection or a byte: UPDATE_STALL for the app's commands. Errors, as a line: the updater cannot be set
-/// up, as on a platform it does not support.
+/// default: tauri.conf.json takes that from ui/package.json, and only packaging/build-desktop.sh sets it to the
+/// release's. Its requests fail once they wait stall for a connection or a byte: UPDATE_STALL for the app's commands.
+/// Errors, as a line: the updater cannot be set up, as on a platform it does not support.
 fn updater<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     stall: Duration,
