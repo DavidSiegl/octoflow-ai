@@ -2772,6 +2772,21 @@ pub(crate) fn is_commit_id(text: &str) -> bool {
     (40..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Whether git lets a branch be made with the name text, as `git check-ref-format --branch` judges it (its manual lists
+/// the rules); git is not asked, so text that would be an option of its never reaches it. Such a name starts with no
+/// `-` and is never empty.
+pub(crate) fn is_branch_name(text: &str) -> bool {
+    let refused = |c: char| c.is_ascii_control() || " ~^:?*[\\".contains(c);
+    let component = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock");
+    text != "HEAD"
+        && !text.starts_with('-')
+        && !text.ends_with('.')
+        && !text.contains("..")
+        && !text.contains("@{")
+        && !text.contains(refused)
+        && text.split('/').all(component)
+}
+
 /// The seconds a command printed, out, as decimal_int reads them; what names what printed them. Errors: out is no
 /// whole number.
 fn seconds(out: &str, what: &str) -> Result<i64, OrchestratorError> {

@@ -10,7 +10,7 @@ use crate::constants::{
 };
 use crate::error::OrchestratorError;
 use crate::herdr::HerdrServer;
-use crate::host::is_commit_id;
+use crate::host::{is_branch_name, is_commit_id};
 use crate::json::Object;
 use crate::pipeline::{Pipeline, DONE, QUALITY};
 use crate::prompts::{saved_prompts, Prompts};
@@ -79,16 +79,21 @@ pub struct RunState {
     pub root_pane: String,
     /// The commit the change is judged against, fixed before the first editing step; None before it, and in a project
     /// that is not a git repository. A full commit id, never empty: a state.json with any other text here does not
-    /// read (saved_commit_id), so it can go to git as a revision as it is.
-    #[serde(default, deserialize_with = "saved_commit_id")]
+    /// read (optional_commit_id), so it can go to git as a revision as it is.
+    #[serde(default, deserialize_with = "optional_commit_id")]
     pub base: Option<String>,
+    /// The branch of origin's that the run starts from and its pull request targets, recorded before the first turn;
+    /// None before that, and for a run that opens no pull request and has no worktree. A name git takes for a branch,
+    /// never empty: a state.json with any other text here does not read (optional_branch_name), so it can go to git
+    /// as an argument as it is.
+    #[serde(default, deserialize_with = "optional_branch_name")]
     pub base_branch: Option<String>,
     /// The commit of origin's base branch that publish last merged into the run's branch, once that merge commit is
     /// made (Workflow::publish, Host::merge_upstream); None while publish has merged nothing in, as when the base had
     /// not moved, and for every run saved before this field. What the desktop app's Changes tab compares the run's
     /// change with, so that the base's own changes are not taken for the run's (crate::serve::changes). A full
     /// commit id, held to one as base is. Saved only when set.
-    #[serde(default, deserialize_with = "saved_commit_id", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub merged_base: Option<String>,
     /// The run's own branch, from round 0 on; None again once publish deleted it for a run with nothing to publish.
     pub branch: Option<String>,
@@ -300,7 +305,9 @@ impl WatchStage {
 /// these fields in this order, then the fields this engine does not know.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchFix {
-    /// The pull request's head commit, full id, whose failing checks, conflict or review threads the round answers.
+    /// The pull request's head commit, whose failing checks, conflict or review threads the round answers. A full
+    /// commit id, held to one as RunState::base is.
+    #[serde(deserialize_with = "fix_round_head")]
     pub head: String,
     /// The failing checks, the conflict or the review threads head showed.
     pub cause: FixCause,
@@ -618,13 +625,35 @@ fn optional_harness_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Optio
     Ok(Option::<Name>::deserialize(d)?.map(|Name(n)| n))
 }
 
-/// Reads a commit a run saved, or null for none, refusing text that is not a full commit id: the commit goes to git as
-/// a revision ahead of any `--`, where text such as `--output=<path>` would be an option.
-fn saved_commit_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let commit = Option::<String>::deserialize(d)?;
-    match commit.as_deref().filter(|c| !is_commit_id(c)) {
-        Some(text) => Err(serde::de::Error::custom(format!("{text:?} is not a full commit id"))),
-        None => Ok(commit),
+/// Reads a commit a run saved, refusing text that is not a full commit id: the commit goes to git as a revision ahead
+/// of any `--`, where text such as `--output=<path>` would be an option.
+fn commit_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let commit = String::deserialize(d)?;
+    if !is_commit_id(&commit) {
+        return Err(serde::de::Error::custom(format!("{commit:?} is not a full commit id")));
+    }
+    Ok(commit)
+}
+
+/// commit_id's, for a field that is null when there is no commit.
+fn optional_commit_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    struct Commit(#[serde(deserialize_with = "commit_id")] String);
+    Ok(Option::<Commit>::deserialize(d)?.map(|Commit(c)| c))
+}
+
+/// commit_id's, for WatchFix::head, which the error names: from_saved's names only the state's own field, watch_fixes.
+fn fix_round_head<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    commit_id(d).map_err(|e| serde::de::Error::custom(format!("head: {e}")))
+}
+
+/// Reads a branch a run saved, or null for none, refusing text git takes for no branch's name: the branch goes to git
+/// as an argument, where text such as `--upload-pack=<command>` would be an option.
+fn optional_branch_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let branch = Option::<String>::deserialize(d)?;
+    match branch.as_deref().filter(|b| !is_branch_name(b)) {
+        Some(text) => Err(serde::de::Error::custom(format!("{text:?} is not a git branch name"))),
+        None => Ok(branch),
     }
 }
 

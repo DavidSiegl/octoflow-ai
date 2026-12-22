@@ -64,6 +64,19 @@ fn ran_status(ran: Result<Ran, Stop>, command: &Command) -> i32 {
 }
 
 #[test]
+fn a_resume_of_a_run_whose_base_branch_is_no_branch_name_is_refused_before_git_gets_it() {
+    let mut state = saved_run("build", 1, &["spec", "build"]);
+    (state.pull_request, state.base_branch) = (true, Some("--upload-pack=x".into()));
+    let (f, _) = saved_on_host(state);
+    let Err(Stop::Failed(e)) = run_on(&f, &["resume", "a1b2c3", "--cwd", "/proj"]) else {
+        panic!("the resume did not fail")
+    };
+    assert!(e.0.contains("is invalid: base_branch: \"--upload-pack=x\" is not a git branch name"), "{e}");
+    let calls = &f.host.state().git_calls;
+    assert!(!calls.iter().flatten().any(|arg| arg.contains("--upload-pack")), "{calls:?}");
+}
+
+#[test]
 fn the_cli_refuses_with_exit_1_and_leaves_state_json_alone() {
     let cases = [
         (&["--quality-gate", LOCAL_GATE][..], "is a --no-pr run in /proj itself"),

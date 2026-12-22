@@ -935,7 +935,7 @@ impl<'a> Workflow<'a> {
     /// it was asked about. Errors, after those checks, as base_on_origin's.
     fn base_to_take(&self, branch: &str) -> Result<Option<String>, OrchestratorError> {
         let s = &self.state;
-        if s.base_branch.as_deref().is_some_and(|b| !b.is_empty()) {
+        if s.base_branch.is_some() {
             return Ok(None);
         }
         for run in self.other_runs()? {
@@ -945,8 +945,8 @@ impl<'a> Workflow<'a> {
             }
             let id = &other.run_id;
             let base = match other.base_branch.as_deref() {
-                Some(b) if !b.is_empty() => format!("its base branch, {b}"),
-                _ => "the branch it started from".to_string(),
+                Some(b) => format!("its base branch, {b}"),
+                None => "the branch it started from".to_string(),
             };
             let advice = if other.is_closed() {
                 let on_origin =

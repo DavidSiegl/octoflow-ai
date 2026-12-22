@@ -519,6 +519,62 @@ fn create_pr_runs_gh_in_the_project() {
 }
 
 #[test]
+fn a_branch_name_is_what_git_lets_a_branch_be_named() {
+    let taken = [
+        "main",
+        "release/1.2",
+        "feature-ä",
+        "a/-x",
+        "a./b",
+        "@",
+        "a@",
+        "a]b",
+        "a{b",
+        "a\"b",
+        "head",
+        "x.LOCK",
+        "a\u{85}b",
+        "refs/heads/main",
+    ];
+    let refused = [
+        "",
+        "HEAD",
+        "-x",
+        "--upload-pack=x",
+        "a..b",
+        ".a",
+        "a/.b",
+        "a.",
+        "a.lock",
+        "a.lock/b",
+        "/a",
+        "a/",
+        "a//b",
+        "@{-1}",
+        "a@{b",
+        "a b",
+        "a~b",
+        "a^b",
+        "a:b",
+        "a?b",
+        "a*b",
+        "a[b",
+        "a\\b",
+        "a\tb",
+        "a\nb",
+        "a\u{7f}b",
+    ];
+    let bin = TempDir::new();
+    let host = host_with_tools(&bin.path());
+    for (names, valid) in [(&taken[..], true), (&refused[..], false)] {
+        for name in names {
+            let git = host.run(&["git", "check-ref-format", "--branch", name], None, 60).unwrap();
+            assert_eq!((is_branch_name(name), git.status == 0), (valid, valid), "{name:?}");
+        }
+    }
+}
+
+#[test]
 fn git_head_outside_repo() {
     let d = TempDir::new();
     assert_eq!(ProcessHost::local(&Interrupt::new()).git_head(&d.path()).unwrap(), None);

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use super::*;
 use crate::cli::fixture::Cli;
 use crate::constants::{APPROVE, CHANGES_REQUESTED, EXIT_ERROR, STALE_SECONDS};
-use crate::host::fake::{FakeHost, FakePr, HOST_EPOCH};
+use crate::host::fake::{FakeHost, FakePr, BASE_COMMIT, HOST_EPOCH};
 use crate::host::{Completed, ProcessHost};
 use crate::interrupt::Interrupt;
 use crate::json::{Object, ValueExt};
@@ -321,7 +321,9 @@ fn a_watching_run_says_where_its_pull_request_is() {
         key(&record(&asking, 40, true, &[]), "watch_words"),
         Value::from("waiting on your answer in 2 review threads")
     );
-    let fix = json(r#"[{"head": "h", "cause": {"checks": ["build"]}, "quality_round_before": 0, "ended": null}]"#);
+    let fix = json(&format!(
+        r#"[{{"head": "{BASE_COMMIT}", "cause": {{"checks": ["build"]}}, "quality_round_before": 0, "ended": null}}]"#
+    ));
     let fixing = with(
         run("watch"),
         &[("owner", me()), ("watch_pr", Value::Bool(true)), ("watch", "fixing".into()), ("watch_fixes", fix)],
