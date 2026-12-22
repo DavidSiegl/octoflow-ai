@@ -1059,15 +1059,12 @@ pub trait Host {
         Ok(())
     }
 
-    /// Why a gitleaks that scan_secrets and scan_text can rely on, 8.27 or later, cannot run here; None when it can.
-    /// Its help, not its version, is asked (GITLEAKS_NEW_FLAG): a distribution's build may print no version number.
+    /// Why gitleaks with its `git` subcommand (8.19 and later), which scan_secrets and scan_text run, cannot run here;
+    /// None when it can. Its help, not its version, is asked: a distribution's build may print no version number.
     fn gitleaks_problem(&self) -> Option<String> {
         match self.run(&["gitleaks", "git", "--help"], None, DEFAULT_TIMEOUT) {
             Err(e) => Some(format!("gitleaks cannot be started ({e})")),
             Ok(proc) if proc.status != 0 => Some("`gitleaks git` does not run".to_string()),
-            Ok(proc) if !proc.stdout.contains(crate::constants::GITLEAKS_NEW_FLAG) => {
-                Some("gitleaks is older than 8.27".to_string())
-            }
             Ok(_) => None,
         }
     }
@@ -1145,12 +1142,13 @@ pub trait Host {
     /// request's title and description, a reply in a review thread): each Leak's file and commit empty, its line
     /// text's, from 1, and its fingerprint gitleaks' `:<rule>:<line>`, which a .gitleaksignore can list, and which
     /// names no text: such a line exempts that rule on that line of every text scanned with those rules, of every run.
+    /// The report, and a rule that goes by a file's path, see the text as a file named posted-text.
     /// The rules are base's, taken as scan_secrets takes them, so that a commit after base cannot allowlist the text; a
     /// `gitleaks:allow` in text hides nothing. gitleaks runs with --redact and writes its JSON report to report_path, a
     /// path in the run's directory, beside the rules it reads, which are the files scan_secrets writes there.
     ///
     /// Errors, failing closed: base's rules cannot be taken whole from base, as for scan_secrets, the error saying so
-    /// and nothing of what it leaves undone; or gitleaks is missing or too old (gitleaks_problem), exits other than 0
+    /// and nothing of what it leaves undone; or gitleaks is missing or too old (gitleaks_problem), git cannot stage the text for it, or it exits other than 0
     /// or 1, writes no report or one that is not a list of findings, or exits 1 with an empty one.
     fn scan_text(&self, cwd: &str, text: &str, base: &str, report_path: &str) -> Result<Vec<Leak>, OrchestratorError> {
         scan::scan_text(self, cwd, text, base, report_path)

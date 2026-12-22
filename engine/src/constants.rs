@@ -72,11 +72,8 @@ pub(crate) const fn largest(values: &[u64]) -> u64 {
     }
     most
 }
-/// A flag of `gitleaks git` that 8.27 added, by which its help tells a gitleaks new enough: before 8.24 `gitleaks stdin`
-/// missed a secret across a 10,000-byte boundary of a text, and before 8.27 it gave a finding's line wrongly.
-pub const GITLEAKS_NEW_FLAG: &str = "--max-archive-depth";
-/// What the preflight tells a user whose machine lacks a gitleaks new enough (GITLEAKS_NEW_FLAG).
-pub const GITLEAKS_INSTALL: &str = "install gitleaks 8.27 or later where the agents run \
+/// What the preflight tells a user whose machine lacks gitleaks with its `git` subcommand (8.19 and later).
+pub const GITLEAKS_INSTALL: &str = "install gitleaks 8.19 or later where the agents run \
     (https://github.com/gitleaks/gitleaks#installing; on Arch, `pacman -S gitleaks`)";
 /// The comment that makes gitleaks skip its line. Spelled in two halves so that a change moving the line that holds
 /// it is not refused by the push's own check for added allow comments (Host._allow_comments).

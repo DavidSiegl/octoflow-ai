@@ -405,7 +405,7 @@ commits is a separate question.
 
 The body also quotes the run's handoff files (the spec, the last report, the last quality file and the reviews), and an
 agent may have copied a token from a log into one. So the title and body are scanned for secrets before `gh` opens the
-pull request, by `gitleaks stdin` with the rules of the run's base; the sections are scanned whole, though the body cuts
+pull request, by gitleaks with the rules of the run's base; the sections are scanned whole, though the body cuts
 long ones, as no rule finds the part of a private key a cut leaves. With a finding, or a scan that cannot run, none is
 opened: the run stops in phase `publish` with its branch pushed, and a resume opens it once the scan passes. A finding's
 error names the files the text comes from, for the human to take the secret out there.
@@ -670,7 +670,7 @@ gate, the change is judged as in a checks round. Then the round commits ("Answer
 round, records the head it reached as `pushed`, and posts one reply per thread with the
 `addPullRequestReviewThreadReply` mutation, each ending with the run's id, the round and the answer word. It never
 resolves a thread; that stays the reviewer's. No verdict step runs in a fix round of any kind. Each reply is scanned
-for secrets before it is posted, by `gitleaks stdin` with the rules of the run's base, which no commit of the run can
+for secrets before it is posted, by gitleaks with the rules of the run's base, which no commit of the run can
 allowlist from, and with a `gitleaks:allow` in it hiding nothing. A reply with a finding is not posted: the run stops
 in phase `watch`, the round under way and the replies before it posted, naming the thread and the gitleaks report,
 redacted, for the human to take the secret out of that thread's answer in the round's report and resume.

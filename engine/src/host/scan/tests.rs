@@ -22,7 +22,6 @@ with open(os.path.join(here, "cwd"), "w") as f:
     f.write(os.getcwd())
 mode = open(os.path.join(here, "mode")).read().strip()
 if args[:2] == ["git", "--help"]:
-    print("" if mode == "8.26" else "--max-archive-depth int")
     sys.exit(1 if mode == "old" else 0)
 for flag, name in (("--config", "config-seen"), ("--gitleaks-ignore-path", "ignore-seen")):
     with open(args[args.index(flag) + 1]) as src, open(os.path.join(here, name), "w") as dst:
@@ -469,17 +468,13 @@ fn the_preflight_needs_gitleaks_git() {
     s.mode("old");
     let e = s.repo.host.check_gitleaks(Scanned::SinceBase).unwrap_err();
     let why = "the quality gate scans each snapshot for secrets before it judges it, but ";
-    assert!(e.0.starts_with(why) && e.0.contains("`gitleaks git` does not run: install gitleaks 8.27"), "{e}");
-    // One whose `gitleaks stdin` misreads a long text.
-    s.mode("8.26");
-    let e = s.repo.host.check_gitleaks(Scanned::SinceBase).unwrap_err();
-    assert!(e.0.starts_with(why) && e.0.contains("gitleaks is older than 8.27: install gitleaks 8.27"), "{e}");
+    assert!(e.0.starts_with(why) && e.0.contains("`gitleaks git` does not run: install gitleaks 8.19"), "{e}");
     // No gitleaks at all.
     let nowhere =
         ProcessHost::in_environment(environment(None, &[("PATH", &s.run_dir)]).into_iter(), &Interrupt::new());
     let e = nowhere.check_gitleaks(Scanned::Unpublished).unwrap_err();
     let why = "this run pushes, and every push is scanned for secrets first, but gitleaks cannot be started (";
-    assert!(e.0.starts_with(why) && e.0.contains("install gitleaks 8.27"), "{e}");
+    assert!(e.0.starts_with(why) && e.0.contains("install gitleaks 8.19"), "{e}");
 }
 
 #[test]
@@ -617,78 +612,88 @@ fn a_text_scan_by_real_gitleaks_finds_a_planted_key_by_the_bases_rules_and_ignor
 }
 
 #[test]
-fn a_text_that_starts_like_a_binary_file_is_scanned_by_real_gitleaks() {
+fn a_text_that_looks_like_a_binary_file_is_scanned_by_real_gitleaks() {
     let repo = Repo::new(&[("a.txt", "a\n")]);
-    let base = repo.base().to_string();
-    // What gitleaks' file type check looks for, at the start and at the deepest places it looks.
-    let (tar, iso) = ("a".repeat(257) + "ustar", "a".repeat(32769) + "CD001");
-    // Where a chunk after the first starts, when only blanks went before the text.
-    let chunk = "a".repeat(56744) + "SQLite";
-    let starts = ["SQLite reads", &tar, &iso, &chunk];
-    for start in starts {
-        let (leaks, _) = real_text_scan(&repo, &base, &format!("{start}\n\nkey = {PLANTED_KEY}\n"));
+    // What gitleaks and git each take for a binary file's start, and a user's git told to show no file as text.
+    let attributes = format!("{}/attributes", repo.outside);
+    let config = format!("{}/gitconfig", repo.outside);
+    put(&attributes, "* -diff\n");
+    put(&config, &format!("[core]\n\tattributesFile = {attributes}\n"));
+    let set = [("GIT_CONFIG_GLOBAL", config.as_str())];
+    let host = ProcessHost::in_environment(environment(None, &set).into_iter(), &Interrupt::new());
+    let repo = Repo { host, ..repo };
+    for start in ["SQLite reads", "a\0b"] {
+        let (leaks, _) = real_text_scan(&repo, repo.base(), &format!("{start}\n\nkey = {PLANTED_KEY}\n"));
         let found: Vec<(&str, u64)> = leaks.iter().map(|l| (l.rule.as_str(), l.line)).collect();
-        assert_eq!(found, [("aws-access-token", 3)], "{}", &start[..start.len().min(12)]);
+        assert_eq!(found, [("aws-access-token", 3)], "{start:?}");
     }
 }
 
 #[test]
-fn a_text_s_first_line_is_a_line_to_real_gitleaks_and_its_report() {
+fn a_text_s_first_line_is_found_by_real_gitleaks_and_can_be_ignored() {
     let mut repo = Repo::new(&[("a.txt", "a\n")]);
-    let config = "[[rules]]\nid = \"octo\"\nregex = '''(?m)^OCTO=[0-9]{6}'''\n";
-    repo.base = Some(repo.commit(&[(".gitleaks.toml", config)], "an anchored rule"));
-    let base = repo.base().to_string();
-    let (leaks, report) = real_text_scan(&repo, &base, "OCTO=123456\nOCTO=654321\n");
-    assert_eq!(leaks.iter().map(|l| l.fingerprint.as_str()).collect::<Vec<_>>(), [":octo:1", ":octo:2"]);
-    // The report the human is sent to says the same.
-    let report = serde_json::from_str::<Value>(&report).unwrap();
-    let said = |key: &str| report.as_array().unwrap().iter().map(|f| f[key].clone()).collect::<Vec<_>>();
-    assert_eq!((said("StartLine"), said("EndLine")), (vec![1.into(), 2.into()], vec![1.into(), 2.into()]));
-    assert_eq!(said("Fingerprint"), [":octo:1", ":octo:2"]);
+    // Three ways a rule reaches a line's start: the line's, blanks before it, and the text's own.
+    let rule = |id: &str, regex: &str| format!("[[rules]]\nid = \"{id}\"\nregex = '''{regex}'''\nentropy = 2.5\n");
+    let config = [
+        rule("line", "(?m)^OCTO=[0-9a-z]{12}"),
+        rule("blanks", "(?m)^\\s*OCTO=[0-9a-z]{12}"),
+        rule("text", "^\\s*OCTO=[0-9a-z]{12}"),
+    ];
+    repo.base = Some(repo.commit(&[(".gitleaks.toml", &config.concat())], "anchored rules"));
+    let text = "OCTO=a1b2c3d4e5f6\nOCTO=f6e5d4c3b2a1\n";
+    let fingerprints = |repo: &Repo| {
+        let mut found: Vec<String> =
+            real_text_scan(repo, repo.base(), text).0.into_iter().map(|l| l.fingerprint).collect();
+        found.sort_unstable();
+        found
+    };
+    assert_eq!(fingerprints(&repo), [":blanks:1", ":blanks:2", ":line:1", ":line:2", ":text:1"]);
 
-    // An entry of the base's .gitleaksignore names the text's line too, here with the blanks gitleaks allows.
-    repo.base = Some(repo.commit(&[(".gitleaksignore", "# known\n:octo:1 \n")], "ignored"));
-    let base = repo.base().to_string();
-    let (leaks, _) = real_text_scan(&repo, &base, "OCTO=123456\nOCTO=654321\n");
-    assert_eq!(leaks.iter().map(|l| l.line).collect::<Vec<_>>(), [2]);
+    // The base's .gitleaksignore lists them as the error shows them, here with the blanks gitleaks allows.
+    let ignored = "# known\n:line:1 \n  :blanks:1\n:text:1\n";
+    repo.base = Some(repo.commit(&[(".gitleaksignore", ignored)], "ignored"));
+    assert_eq!(fingerprints(&repo), [":blanks:2", ":line:2"]);
 }
 
 #[test]
-fn a_text_is_not_scanned_by_a_gitleaks_too_old() {
+fn a_text_that_cannot_be_scanned_is_an_error() {
     let s = Scan::new();
-    s.mode("8.26");
-    let report = format!("{}/leaks-refresh.json", s.run_dir);
-    let e = s.repo.host.scan_text(&s.repo.path, "a text\n", s.repo.base(), &report).unwrap_err();
-    let why = "gitleaks could not scan the text: gitleaks is older than 8.27: install gitleaks 8.27";
-    assert!(e.0.starts_with(why), "{e}");
+    let scan = |text: &str| {
+        let report = format!("{}/leaks-refresh.json", s.run_dir);
+        s.repo.host.scan_text(&s.repo.path, text, s.repo.base(), &report).unwrap_err().0
+    };
+    s.mode("old");
+    let e = scan("a text\n");
+    let why = "gitleaks could not scan the text: `gitleaks git` does not run: install gitleaks 8.19";
+    assert!(e.starts_with(why), "{e}");
+
+    // A git that shows no diff, which gitleaks would take for a text without a secret.
+    s.mode("report:[]");
+    let git = "#!/bin/sh\ncase \" $* \" in *' diff '*) echo 'fatal: no diff' >&2; exit 128 ;; esac\n\
+               for s in /usr/bin/git /bin/git; do [ -x \"$s\" ] && exec \"$s\" \"$@\"; done\nexit 127\n";
+    tool(&s.bin, "git", git);
+    let e = scan("a text\n");
+    assert_eq!(e, "gitleaks could not scan the text: it exited with status 128: fatal: no diff");
+    assert!(!std::path::Path::new(&format!("{}/gitleaks-text", s.run_dir)).exists(), "the text's repository is left");
 }
 
 #[test]
-fn a_rule_that_takes_blanks_first_finds_the_text_s_first_line_and_can_be_ignored_there() {
-    let mut repo = Repo::new(&[("a.txt", "a\n")]);
-    let config = "[[rules]]\nid = \"octo\"\nregex = '''(?m)^\\s*OCTO=[0-9a-z]{12}'''\nentropy = 2.5\n";
-    repo.base = Some(repo.commit(&[(".gitleaks.toml", config)], "a rule with blanks"));
-    let text = "OCTO=a1b2c3d4e5f6\n";
-    let (leaks, _) = real_text_scan(&repo, repo.base(), text);
-    assert_eq!(leaks.iter().map(|l| l.fingerprint.as_str()).collect::<Vec<_>>(), [":octo:1"]);
-    repo.base = Some(repo.commit(&[(".gitleaksignore", ":octo:1\n")], "ignored"));
-    assert_eq!(real_text_scan(&repo, repo.base(), text).0, []);
-}
-
-#[test]
-fn a_secret_where_a_scan_cuts_a_long_text_is_found_by_real_gitleaks() {
+fn a_secret_anywhere_in_a_long_text_is_found_by_real_gitleaks() {
     let repo = Repo::new(&[("a.txt", "a\n")]);
-    let base = repo.base().to_string();
-    // The first chunk of each scan: a pipe's 64 KiB and, no blank line following, 25,000 bytes more.
-    let cuts = TYPE_PADS.map(|blanks| 65_536 + 25_000 - padded("", blanks).len());
-    let mut text = format!("{}\n", "log ".repeat(24)).repeat(675);
-    for cut in cuts {
-        text.replace_range(cut - 10..cut + 12, &format!(" {PLANTED_KEY} "));
-    }
-    let planted: Vec<u64> = text.match_indices(PLANTED_KEY).map(|(at, _)| text[..at].lines().count() as u64).collect();
-    let (leaks, report) = real_text_scan(&repo, &base, &text);
-    let mut found: Vec<u64> = leaks.iter().map(|l| l.line).collect();
+    let log = |bytes: usize| "2026-12-22 12:00 a worker did its next step\n".repeat(bytes / 44);
+    let paragraphs = "Some words about the change.\nAnd a second line of them.\n\n".repeat(23_400 / 57);
+    // A key with a blank line inside, after a log that has none.
+    let (kind, body) = ("PGP PRIVATE KEY BLOCK", "Zq7Rk2".repeat(200));
+    let key = format!("-----BEGIN {kind}-----\nVersion: X\n\n{body}\n-----END {kind}-----\n");
+    let head = format!("{paragraphs}{}", log(12_000));
+    let (leaks, _) = real_text_scan(&repo, repo.base(), &format!("{head}{key}"));
+    let found: Vec<(&str, u64)> = leaks.iter().map(|l| (l.rule.as_str(), l.line)).collect();
+    assert_eq!(found, [("private-key", head.lines().count() as u64 + 1)]);
+
+    // A token on each line, so that a cut anywhere falls in one or beside it.
+    let text = format!("{paragraphs}{}", format!("k {PLANTED_KEY}\n").repeat(4_000));
+    let first = paragraphs.lines().count() as u64 + 1;
+    let mut found: Vec<u64> = real_text_scan(&repo, repo.base(), &text).0.iter().map(|l| l.line).collect();
     found.sort_unstable();
-    assert_eq!(found, planted);
-    assert_eq!(report.matches("\"RuleID\": \"aws-access-token\"").count(), 2, "{report}");
+    assert_eq!(found, (first..first + 4_000).collect::<Vec<_>>());
 }

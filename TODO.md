@@ -320,9 +320,15 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   shell's own crate, the one crate the UI stage's `cargo check` leaves it; but everything else they run (the gate's
   cargo-mutants, npm) still shares the 3 GB beside a locked rustc, as do other jobs' builds on the node. Decided
   against (2026-11-03): raising it; the 3 GB stays until a build is OOM-killed, which reopens it.
-- **`doctor` shows no gitleaks version.** It says only whether gitleaks is 8.27 or later, the README's minimum: the check
-  reuses `Host::gitleaks_problem`, the run's own, which looks for a flag in `gitleaks git --help` because a
-  distribution's build may print no version number. Kept by choice (2026-10-24).
+- **`doctor` checks gitleaks's `git` subcommand, not its version.** README asks for gitleaks 8.19 or later; the
+  check reuses `Host.gitleaks_problem`, the run's pre-push check, which asks `gitleaks git --help` because a
+  distribution's build may print no version number. So `doctor` shows no gitleaks version. Kept by choice
+  (2026-10-24).
+- **gitleaks 8.19.0 passes `doctor` and a run's start, and then scans nothing.** Found in todo/202 (GitHub #1007),
+  2026-12-22: its `gitleaks git` exits 1 with "flag accessed but not defined: source", while `gitleaks git --help` runs,
+  which is all `Host::gitleaks_problem` asks. It fails closed: nothing is pushed or posted. 8.21.2 and later scan; the
+  releases between were not tried. What would close it: the README's and `GITLEAKS_INSTALL`'s minimum raised to the first
+  release that scans, with a check that tells it apart.
 - **Proofs run after the last round's review too.** No Builder turn follows to read them; only the draft pull
   request's review shows them, and each may take `PROOF_TIMEOUT`. Kept: a demonstrated defect is what the human
   most needs to see in a draft. Raised by the same review.

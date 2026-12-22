@@ -212,7 +212,7 @@ fn a_run_that_pushes_or_is_gated_needs_gitleaks_before_the_interview_and_is_told
         let f = if gate { f.gated() } else { f };
         let settings = if pr { RunSettings::default() } else { no_pr() };
         let e = failure(f.workflow(settings).run());
-        assert!(e.starts_with(why) && e.contains("install gitleaks 8.27"), "gate {gate}, pr {pr}: {e}");
+        assert!(e.starts_with(why) && e.contains("install gitleaks 8.19"), "gate {gate}, pr {pr}: {e}");
         assert!(names(&f, "start").is_empty(), "gate {gate}, pr {pr}");
     }
 }
@@ -229,7 +229,7 @@ fn a_run_resumed_past_round_0_needs_gitleaks_again_before_its_next_turn() {
         let f = Fixture::resume(Rc::new(host), state, vec![("review", vec![review_turn(1, APPROVE)])], &[], &[]);
         let f = if gate { f.gated() } else { f };
         let e = failure(f.workflow(f.as_saved()).run());
-        assert!(e.starts_with(why) && e.contains("install gitleaks 8.27"), "gate {gate}, pr {pr}: {e}");
+        assert!(e.starts_with(why) && e.contains("install gitleaks 8.19"), "gate {gate}, pr {pr}: {e}");
         assert!(names(&f, "prompt").is_empty(), "gate {gate}, pr {pr}");
     }
 }

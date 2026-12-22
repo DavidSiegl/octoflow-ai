@@ -106,58 +106,42 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
     Ok(leaks)
 }
 
-/// How many blanks the second of the PAD_LINES holds that scan_text puts before its text, in each of its two scans.
-///
-/// Both are more than the 32774 bytes h2non/filetype reads of an input to tell its type. `gitleaks stdin` scans nothing
-/// of an input whose type is a program, an archive or a document, and exits 0, and text can look like one: it starts with
-/// "SQLite" or "%PDF", or has "ustar" at byte 257 or "CD001" at byte 32769.
-///
-/// There are two because gitleaks scans an input in chunks, each on its own: a read, and what follows it up to a blank
-/// line, but at most 25,000 bytes (maxPeekSize in its sources/common.go; 8.30.1 checked). A secret across a chunk's end
-/// is missed. The second scan's chunks end 20 KiB earlier in the text, further than a secret is long, so none is cut in
-/// both.
-const TYPE_PADS: [usize; 2] = [33 * 1024, 53 * 1024];
-/// The lines scan_text puts before its text, which gitleaks counts and nothing outside this file sees: in_text_lines
-/// takes them off the report, and in_padded_lines puts them on the lines a .gitleaksignore names.
-const PAD_LINES: u64 = 2;
+/// The file name scan_text scans its text under, which a project's rules may match by `path`, as they do any file's.
+/// Only gitleaks and its report see it: a text's Leak has no file, and a fingerprint without the name.
+const TEXT_NAME: &str = "posted-text";
 
-/// ignore, a .gitleaksignore, with PAD_LINES added to the line of each entry for a text scanned on its own,
-/// `:<rule>:<line>`; every other line as it is.
-fn in_padded_lines(ignore: &str) -> String {
-    let padded = |entry: &str| {
-        let (rule, line) = entry.trim().strip_prefix(':')?.rsplit_once(':')?;
-        Some(format!(":{rule}:{}", line.parse::<u64>().ok()? + PAD_LINES))
+/// Runs a gitleaks command on standard input staged as the file NAME in a new repository, REPO, and exits as it does:
+/// `sh -c SCAN_STAGED _ REPO NAME REPORT RULES COMMAND...`, with COMMAND run in the directory RULES. REPO and REPORT are
+/// deleted first, and REPO, which holds the text, afterwards. When a step before COMMAND fails, COMMAND does not run,
+/// there is no REPORT, and the exit status is that step's.
+///
+/// No configuration but REPO's own is read, and its attributes have git show a text with a NUL as text too. The diff is
+/// run once before COMMAND, because gitleaks takes a git that fails for one that shows no change, and exits 0.
+const SCAN_STAGED: &str = r#"repo=$1 name=$2 report=$3 rules=$4; shift 4
+unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+rm -rf -- "$repo" "$report" && git init -q --template= -- "$repo" && mkdir -p -- "$repo/.git/info" &&
+    echo '* diff' > "$repo/.git/info/attributes" && blob=$(git -C "$repo" hash-object -w --stdin) &&
+    git -C "$repo" update-index --add --cacheinfo "100644,$blob,$name" &&
+    git -C "$repo" diff -U0 --no-ext-diff --staged . > /dev/null && cd -- "$rules" && "$@" || status=$?
+rm -rf -- "$repo"
+exit "${status:-0}""#;
+
+/// ignore, a .gitleaksignore, with TEXT_NAME put before each entry for a text, `:<rule>:<line>`, which makes it the
+/// fingerprint gitleaks gives the finding; every other line as it is.
+fn naming_text(ignore: &str) -> String {
+    let named = |line: &str| match line.trim_start() {
+        entry if entry.starts_with(':') => format!("{TEXT_NAME}{entry}\n"),
+        _ => format!("{line}\n"),
     };
-    ignore.lines().map(|entry| padded(entry).unwrap_or_else(|| entry.to_string()) + "\n").collect()
-}
-
-/// text with PAD_LINES before it, the second of blanks blanks. The first is empty, as gitleaks looks at the file type of
-/// each chunk (TYPE_PADS) until it has read a line break. The second ends in a character that is no blank, so that a rule
-/// that takes blanks first does not take these: they would bring its match's entropy to nothing, and start it in them.
-fn padded(text: &str, blanks: usize) -> String {
-    format!("\n{}.\n{text}", " ".repeat(blanks))
-}
-
-/// One finding of gitleaks' JSON report, as it wrote it.
-type Finding = serde_json::Map<String, Value>;
-
-/// The findings of report, gitleaks' JSON report on a padded text, each with its lines and fingerprint those of the
-/// text; None when it is no such report.
-fn in_text_lines(report: &str) -> Option<Vec<Finding>> {
-    let mut found: Vec<Finding> = serde_json::from_str(report).ok()?;
-    for finding in &mut found {
-        for key in ["StartLine", "EndLine"] {
-            // A match may start at the line break before the text.
-            let line = finding.get(key)?.as_u64()?.saturating_sub(PAD_LINES).max(1);
-            finding.insert(key.to_string(), line.into());
-        }
-        let fingerprint = format!(":{}:{}", finding.get("RuleID")?.as_str()?, finding.get("StartLine")?);
-        finding.insert("Fingerprint".to_string(), fingerprint.into());
-    }
-    Some(found)
+    ignore.lines().map(named).collect()
 }
 
 /// Host::scan_text, which says what it does.
+///
+/// The text is scanned as a staged file, not by `gitleaks stdin`, which cuts a long text into chunks and misses a secret
+/// across a cut, and scans nothing of a text that starts like a binary file ("SQLite", "%PDF"). Of a diff gitleaks
+/// scans each run of added lines, here the whole text, in one piece.
 pub(super) fn scan_text<H: Host + ?Sized>(
     host: &H,
     cwd: &str,
@@ -173,31 +157,19 @@ pub(super) fn scan_text<H: Host + ?Sized>(
     }
     let BaseRules { directory, config, ignore } = write_base_rules(host, cwd, base, report_path, |e| e)?;
     let ignored = host.read(&ignore)?.unwrap_or_default();
-    host.write(&ignore, &in_padded_lines(&ignored), false)?;
-    let mut argv = vec!["sh", "-c", IN_DIR, "_", &directory];
+    host.write(&ignore, &naming_text(&ignored), false)?;
+    let repo = format!("{}/gitleaks-text", report_dir(report_path));
+    let mut argv = vec!["sh", "-c", SCAN_STAGED, "_", &repo, TEXT_NAME, report_path, &directory];
     // --ignore-gitleaks-allow: a `gitleaks:allow` in the text would hide the secret on its line, silently.
-    argv.extend(["gitleaks", "stdin", "--ignore-gitleaks-allow", "--redact", "--no-banner", "--no-color"]);
+    argv.extend(["gitleaks", "git", "--staged", "--ignore-gitleaks-allow", "--redact", "--no-banner", "--no-color"]);
     argv.extend(["--exit-code", "1", "--report-format", "json", "--report-path", report_path, "--config", &config]);
-    argv.extend(["--gitleaks-ignore-path", &ignore]);
-    let unreadable = |why: String| OrchestratorError(format!("{failed}: its report {report_path} {why}"));
-    let mut found: Vec<Finding> = vec![];
-    for blanks in TYPE_PADS {
-        // A report an earlier scan left would be read as this one's.
-        host.check(&["rm", "-f", "--", report_path], None, DEFAULT_TIMEOUT)?;
-        let proc = host.run(&argv, Some(&padded(text, blanks)), GITLEAKS_TIMEOUT)?;
-        reported(host, &proc, report_path, &failed)?;
-        let report = host.read(report_path)?.unwrap_or_default();
-        let again = in_text_lines(&report).ok_or_else(|| unreadable("gives a finding no line".into()))?;
-        let new = again.into_iter().filter(|f| !found.iter().any(|g| g["Fingerprint"] == f["Fingerprint"]));
-        let new: Vec<Finding> = new.collect();
-        found.extend(new);
+    argv.extend(["--gitleaks-ignore-path", &ignore, &repo]);
+    let mut leaks = reported(host, &host.run(&argv, Some(text), GITLEAKS_TIMEOUT)?, report_path, &failed)?;
+    for leak in &mut leaks {
+        leak.file.clear();
+        leak.fingerprint = format!(":{}:{}", leak.rule, leak.line);
     }
-    if found.is_empty() {
-        return Ok(vec![]);
-    }
-    let report = serde_json::to_string_pretty(&found).map_err(|e| unreadable(format!("cannot be written: {e}")))?;
-    host.write(report_path, &report, false)?;
-    Ok(findings(&report).map_err(|e| unreadable(format!("cannot be read: {e}")))?.unwrap_or_default())
+    Ok(leaks)
 }
 
 /// The findings of the gitleaks run that exited as proc says and wrote its JSON report to report_path, run with

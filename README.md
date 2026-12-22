@@ -68,7 +68,7 @@ orchestrator, so it also works as the CLI. [Desktop app](docs/desktop-app.md) de
 - For the CLI, [herdr](https://herdr.dev) 0.9+ with the integration of each harness
   (`herdr integration install claude`). The desktop app needs no herdr.
 - To open a pull request: a checkout whose `origin` is a GitHub repository you can push to,
-  [`gh`](https://cli.github.com) logged in, and [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.27+ with
+  [`gh`](https://cli.github.com) logged in, and [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.19+ with
   git 2.36+, which scan every push for secrets.
 - For `--quality-gate local`: a Linux x86_64 machine and the tools the project's `gate.toml` runs.
   `octoflow doctor --cwd <project> --setup-gate` writes a starter `gate.toml`.
