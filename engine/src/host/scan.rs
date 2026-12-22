@@ -5,7 +5,7 @@
 use std::fmt;
 
 use super::{checked, git_timed, Completed, Host, DEFAULT_TIMEOUT, IN_DIR};
-use crate::constants::{GITLEAKS_ALLOW, GITLEAKS_EXTEND_DEPTH, GITLEAKS_TIMEOUT, REMOTE};
+use crate::constants::{GITLEAKS_ALLOW, GITLEAKS_EXTEND_DEPTH, GITLEAKS_INSTALL, GITLEAKS_TIMEOUT, REMOTE};
 use crate::error::{shortened, OrchestratorError};
 use crate::quality::Leak;
 use serde_json::Value;
@@ -106,11 +106,44 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
     Ok(leaks)
 }
 
-/// The blanks scan_text puts before its text: more than the 32774 bytes h2non/filetype reads of an input to tell its
-/// type. `gitleaks stdin` scans nothing of an input whose type is a program, an archive or a document, and exits 0, and
-/// text can look like one: it starts with "SQLite" or "%PDF", or has "ustar" at byte 257 or "CD001" at byte 32769.
-/// Blanks rather than line breaks, so that a finding's line is the text's.
+/// The blanks on the second of the PAD_LINES scan_text puts before its text: more than the 32774 bytes h2non/filetype
+/// reads of an input to tell its type. `gitleaks stdin` scans nothing of an input whose type is a program, an archive or
+/// a document, and exits 0, and text can look like one: it starts with "SQLite" or "%PDF", or has "ustar" at byte 257 or
+/// "CD001" at byte 32769. gitleaks looks again at each chunk it reads until it has read a line break, so the first line
+/// is empty; and the text starts a line of its own, for a rule anchored to one.
 const TYPE_PAD: usize = 33 * 1024;
+/// The lines scan_text puts before its text, which gitleaks counts and nothing outside this file sees: in_text_lines
+/// takes them off the report, and in_padded_lines puts them on the lines a .gitleaksignore names.
+const PAD_LINES: u64 = 2;
+
+/// ignore, a .gitleaksignore, with PAD_LINES added to the line of each entry for a text scanned on its own,
+/// `:<rule>:<line>`; every other line as it is.
+fn in_padded_lines(ignore: &str) -> String {
+    let padded = |entry: &str| {
+        let (rule, line) = entry.trim().strip_prefix(':')?.rsplit_once(':')?;
+        Some(format!(":{rule}:{}", line.parse::<u64>().ok()? + PAD_LINES))
+    };
+    ignore.lines().map(|entry| padded(entry).unwrap_or_else(|| entry.to_string()) + "\n").collect()
+}
+
+/// report, gitleaks' JSON report on a padded text, with each finding's lines and fingerprint those of the text; None
+/// when it has no finding, or is no such report, which reported then refuses.
+fn in_text_lines(report: &str) -> Option<String> {
+    let mut found: Vec<serde_json::Map<String, Value>> = serde_json::from_str(report).ok()?;
+    if found.is_empty() {
+        return None;
+    }
+    for finding in &mut found {
+        for key in ["StartLine", "EndLine"] {
+            // A match may start at the line break before the text.
+            let line = finding.get(key)?.as_u64()?.saturating_sub(PAD_LINES).max(1);
+            finding.insert(key.to_string(), line.into());
+        }
+        let fingerprint = format!(":{}:{}", finding.get("RuleID")?.as_str()?, finding.get("StartLine")?);
+        finding.insert("Fingerprint".to_string(), fingerprint.into());
+    }
+    serde_json::to_string_pretty(&found).ok()
+}
 
 /// Host::scan_text, which says what it does.
 pub(super) fn scan_text<H: Host + ?Sized>(
@@ -120,18 +153,27 @@ pub(super) fn scan_text<H: Host + ?Sized>(
     base: &str,
     report_path: &str,
 ) -> Result<Vec<Leak>, OrchestratorError> {
-    let BaseRules { directory, config, ignore } = write_base_rules(host, cwd, base, report_path, |e| e)?;
-    // A report an earlier scan left would be read as this one's.
-    host.check(&["rm", "-f", "--", report_path], None, DEFAULT_TIMEOUT)?;
     let on = host.ssh_target().map(|t| format!(" on {t}")).unwrap_or_default();
     let failed = format!("gitleaks could not scan the text{on}");
+    // Not every caller is a run, whose start has checked it.
+    if let Some(problem) = host.gitleaks_problem() {
+        return Err(OrchestratorError(format!("{failed}: {problem}: {GITLEAKS_INSTALL}")));
+    }
+    let BaseRules { directory, config, ignore } = write_base_rules(host, cwd, base, report_path, |e| e)?;
+    let ignored = host.read(&ignore)?.unwrap_or_default();
+    host.write(&ignore, &in_padded_lines(&ignored), false)?;
+    // A report an earlier scan left would be read as this one's.
+    host.check(&["rm", "-f", "--", report_path], None, DEFAULT_TIMEOUT)?;
     let mut argv = vec!["sh", "-c", IN_DIR, "_", &directory];
     // --ignore-gitleaks-allow: a `gitleaks:allow` in the text would hide the secret on its line, silently.
     argv.extend(["gitleaks", "stdin", "--ignore-gitleaks-allow", "--redact", "--no-banner", "--no-color"]);
     argv.extend(["--exit-code", "1", "--report-format", "json", "--report-path", report_path, "--config", &config]);
     argv.extend(["--gitleaks-ignore-path", &ignore]);
-    let padded = " ".repeat(TYPE_PAD) + text;
+    let padded = format!("\n{}\n{text}", " ".repeat(TYPE_PAD));
     let proc = host.run(&argv, Some(&padded), GITLEAKS_TIMEOUT)?;
+    if let Some(report) = host.read(report_path)?.as_deref().and_then(in_text_lines) {
+        host.write(report_path, &report, false)?;
+    }
     reported(host, &proc, report_path, &failed)
 }
 

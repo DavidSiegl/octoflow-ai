@@ -622,9 +622,43 @@ fn a_text_that_starts_like_a_binary_file_is_scanned_by_real_gitleaks() {
     let base = repo.base().to_string();
     // What gitleaks' file type check looks for, at the start and at the deepest places it looks.
     let (tar, iso) = ("a".repeat(257) + "ustar", "a".repeat(32769) + "CD001");
-    for start in ["SQLite reads", "MZ headers", "%PDF export", "PK\u{3}\u{4}", tar.as_str(), iso.as_str()] {
+    // Where a chunk after the first starts, when only blanks went before the text.
+    let chunk = "a".repeat(56744) + "SQLite";
+    let starts = ["SQLite reads", "MZ headers", "%PDF export", "PK\u{3}\u{4}", &tar, &iso, &chunk];
+    for start in starts {
         let (leaks, _) = real_text_scan(&repo, &base, &format!("{start}\n\nkey = {PLANTED_KEY}\n"));
         let found: Vec<(&str, u64)> = leaks.iter().map(|l| (l.rule.as_str(), l.line)).collect();
         assert_eq!(found, [("aws-access-token", 3)], "{}", &start[..start.len().min(12)]);
     }
+}
+
+#[test]
+fn a_text_s_first_line_is_a_line_to_real_gitleaks_and_its_report() {
+    let mut repo = Repo::new(&[("a.txt", "a\n")]);
+    let config = "[[rules]]\nid = \"octo\"\nregex = '''(?m)^OCTO=[0-9]{6}'''\n";
+    repo.base = Some(repo.commit(&[(".gitleaks.toml", config)], "an anchored rule"));
+    let base = repo.base().to_string();
+    let (leaks, report) = real_text_scan(&repo, &base, "OCTO=123456\nOCTO=654321\n");
+    assert_eq!(leaks.iter().map(|l| l.fingerprint.as_str()).collect::<Vec<_>>(), [":octo:1", ":octo:2"]);
+    // The report the human is sent to says the same.
+    let report = serde_json::from_str::<Value>(&report).unwrap();
+    let said = |key: &str| report.as_array().unwrap().iter().map(|f| f[key].clone()).collect::<Vec<_>>();
+    assert_eq!((said("StartLine"), said("EndLine")), (vec![1.into(), 2.into()], vec![1.into(), 2.into()]));
+    assert_eq!(said("Fingerprint"), [":octo:1", ":octo:2"]);
+
+    // An entry of the base's .gitleaksignore names the text's line too, here with the blanks gitleaks allows.
+    repo.base = Some(repo.commit(&[(".gitleaksignore", "# known\n:octo:1 \n")], "ignored"));
+    let base = repo.base().to_string();
+    let (leaks, _) = real_text_scan(&repo, &base, "OCTO=123456\nOCTO=654321\n");
+    assert_eq!(leaks.iter().map(|l| l.line).collect::<Vec<_>>(), [2]);
+}
+
+#[test]
+fn a_text_is_not_scanned_by_a_gitleaks_too_old() {
+    let s = Scan::new();
+    s.mode("8.26");
+    let report = format!("{}/leaks-refresh.json", s.run_dir);
+    let e = s.repo.host.scan_text(&s.repo.path, "a text\n", s.repo.base(), &report).unwrap_err();
+    let why = "gitleaks could not scan the text: gitleaks is older than 8.27: install gitleaks 8.27";
+    assert!(e.0.starts_with(why), "{e}");
 }

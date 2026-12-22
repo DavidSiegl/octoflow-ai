@@ -1150,7 +1150,7 @@ pub trait Host {
     /// directory, beside the rules it reads, which are the files scan_secrets writes there.
     ///
     /// Errors, failing closed: base's rules cannot be taken whole from base, as for scan_secrets, the error saying so
-    /// and nothing of what it leaves undone; or gitleaks cannot be started, exits other than 0 or 1, writes no report
+    /// and nothing of what it leaves undone; or gitleaks is missing or too old (gitleaks_problem), exits other than 0 or 1, writes no report
     /// or one that is not a list of findings, or exits 1 with an empty one.
     fn scan_text(&self, cwd: &str, text: &str, base: &str, report_path: &str) -> Result<Vec<Leak>, OrchestratorError> {
         scan::scan_text(self, cwd, text, base, report_path)

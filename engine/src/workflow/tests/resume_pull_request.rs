@@ -143,7 +143,8 @@ fn a_pull_request_holding_a_secret_is_not_opened_until_the_handoff_file_drops_it
             "{BRANCH} is pushed, but its pull request was not opened: gitleaks found what it takes for a secret in it \
              (report: {leaks_path}):\n- line {line} of its title and description: fake-secret (fingerprint \
              `:fake-secret:{line}`)\nLine 1 is the title, which the pushed commit's message has too: revoke a \
-             secret found there. The text comes from {}, {}. Take the secret out of it there and resume the run: it stays in phase publish and opens the pull request.",
+             secret found there. The text comes from {}, {}. Take the secret out of it there and resume \
+             the run: it stays in phase publish and opens the pull request.",
             f.state.spec_path(),
             f.state.build_path(1),
         )

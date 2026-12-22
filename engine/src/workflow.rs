@@ -1457,8 +1457,8 @@ impl<'a> Workflow<'a> {
         }
         let remedy = format!(
             "Line 1 is the title, which the pushed commit's message has too: revoke a secret found there. The text \
-             comes from {}. Take the secret out of it there and resume the run: it stays \
-             in phase {PUBLISH} and opens the pull request.",
+             comes from {}. Take the secret out of it there and resume the run: it stays in phase {PUBLISH} and opens \
+             the pull request.",
             written.join(", ")
         );
         let text = format!("{title}\n\n{body}");
