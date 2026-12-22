@@ -68,6 +68,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   so an older engine's run live under the old name in a subdirectory is not seen from the top level"
   (`engine/src/project_dir.rs`). What would close it: the advice naming the run's own directory; the second goes with
   `old_project_dir`. Both end once no subdirectory holds runs from before a project was a whole checkout.
+- **Other items of an agent's conversation are styled twice too.** Found in todo/208, in headless Chromium: Conversation
+  (`ui/src/components/Conversation.tsx`) gives each list item its kind as a class, which `ItemView` also gives the
+  element in it, so `.conversation .permission` (`ui/src/styles.css`) draws a permission in two boxes, and the rule that
+  makes `.session` and `.thought` 0.85em makes their text 0.72em. What would close it: the list item without its kind,
+  which no rule needs (`Conversation.test.tsx` reads it), and then `.conversation .item > .prompt` as plain
+  `.conversation .prompt`.
 - **A message typed to an agent is not guarded when the app closes.** Decided against (the user's ruling,
   2026-12-02, GitHub #807, `.scratch/gui-review-2/issues/19`): registering it with `useUnsaved` (`ui/src/unsaved.ts`)
   as RunForm's task and WorkflowEditor's changes are, so that CloseGuard asks before dropping it. Neither
