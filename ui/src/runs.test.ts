@@ -293,6 +293,16 @@ describe("nextRead", () => {
       expect([running, stale, finished].map((r) => nextRead(r, failure))).toEqual(["poll", "poll", "offer"]);
     }
   });
+
+  it("takes a closed run as one nothing drives, whatever its health", () => {
+    const closed = [running, stale, finished].map((r) => ({ ...r, closed: "workspace closed" }));
+    const reads = (failure: Error | null) => closed.map((r) => nextRead(r, failure));
+    expect(reads(null)).toEqual(["stop", "stop", "stop"]);
+    expect(reads(new HttpError(404, "no"))).toEqual(["stop", "stop", "stop"]);
+    for (const failure of [new HttpError(503, "down"), new TypeError("Failed to fetch")]) {
+      expect(reads(failure)).toEqual(["offer", "offer", "offer"]);
+    }
+  });
 });
 
 describe("wording", () => {
