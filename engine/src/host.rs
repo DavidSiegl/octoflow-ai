@@ -1150,8 +1150,8 @@ pub trait Host {
     ///
     /// Errors, failing closed: base's rules cannot be taken whole from base, as for scan_secrets, the error saying so
     /// and nothing of what it leaves undone; or gitleaks is missing or too old (gitleaks_problem), git cannot commit
-    /// text for it, or it does not read all of text, logs an error, exits other than 0 or 1, writes no report or one
-    /// that is not a list of findings, or exits 1 with an empty one.
+    /// text for it, or it does not read all of text, exits other than 0 or 1, writes no report or one that is not a
+    /// list of findings, or exits 1 with an empty one.
     fn scan_text(&self, cwd: &str, text: &str, base: &str, report_path: &str) -> Result<Vec<Leak>, OrchestratorError> {
         scan::scan_text(self, cwd, text, base, report_path)
     }

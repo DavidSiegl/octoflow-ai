@@ -118,7 +118,7 @@ const TEXT_NAME: &str = "posted-text";
 /// Before COMMAND, gitleaks scans REPO by one rule that matches a whole file, and quotes what it matched, not
 /// redacted, in REPO/proof.json, for read_whole. That proof is needed because gitleaks takes a git that fails, or
 /// that prints a warning, for one that shows no change: it finds nothing and exits 0. It is a proof of its own run
-/// only; what COMMAND's git did, gitleaks_erred tells.
+/// only; both_runs_read_commit tells whether COMMAND, a `gitleaks git` of REPO, read the commit too.
 ///
 /// git reads no configuration but REPO/config and no variable of the user's but where its own programs are, so that
 /// nothing set for the project's repository changes or stops the diff. safe.directory is for a file system that
@@ -150,10 +150,13 @@ fn read_whole(proof: &str, text: &str) -> bool {
     found.iter().any(|f| f["Match"].as_str().map(|quoted| quoted.trim_matches('\n')) == whole)
 }
 
-/// Whether stderr, what gitleaks runs with --no-color wrote there, has a line logged as an error, `3:08PM ERR ...`. That
-/// is all that shows a git that failed or printed a warning when gitleaks reports no finding and exits 0.
-fn gitleaks_erred(stderr: &str) -> bool {
-    stderr.lines().any(|line| line.split_whitespace().nth(1) == Some("ERR"))
+/// Whether stderr, SCAN_COMMITTED's, says that both its gitleaks runs read the commit: each logged the commit as
+/// scanned, and neither logged an error. gitleaks counts no commit whose diff git did not finish, but does count one
+/// when git printed a warning, which it logs as an error; in both cases it may find nothing and exit 0.
+fn both_runs_read_commit(stderr: &str) -> bool {
+    // As in "3:08PM INF 1 commits scanned."
+    let erred = stderr.lines().any(|line| line.split_whitespace().nth(1) == Some("ERR"));
+    !erred && stderr.lines().filter(|line| line.contains(" INF 1 commits scanned")).count() == 2
 }
 
 /// ignore, a .gitleaksignore, with TEXT_NAME put before each entry for a text, `:<rule>:<line>`, which makes it the
@@ -202,9 +205,9 @@ pub(super) fn scan_text<H: Host + ?Sized>(
     host.check(&["rm", "-rf", "--", &repo], None, DEFAULT_TIMEOUT)?;
     let proc = proc?;
     let mut leaks = reported(host, &proc, report_path, &failed)?;
-    if gitleaks_erred(&proc.stderr) || !read_whole(&proof?.unwrap_or_default(), text) {
+    if !both_runs_read_commit(&proc.stderr) || !read_whole(&proof?.unwrap_or_default(), text) {
         return Err(OrchestratorError(format!(
-            "{failed}: it did not read all of it, as when its git prints a warning"
+            "{failed}: it did not read all of it, as when its git fails or prints a warning"
         )));
     }
     for leak in &mut leaks {

@@ -716,10 +716,12 @@ fn a_text_of_any_shape_is_read_whole_by_real_gitleaks() {
 fn a_text_real_gitleaks_reads_nothing_of_is_an_error_not_clean() {
     let repo = Repo::new(&[("a.txt", "a\n")]);
     let (bin, run_dir) = (format!("{}/bin", repo.outside), format!("{}/run", repo.outside));
-    // gitleaks takes a git that prints a warning for one that shows no change, and exits 0.
+    // gitleaks takes a git that prints a warning, or is killed, for one that shows no change, and exits 0.
     let warns = "echo 'warning: a warning' >&2";
-    let warns_after_the_proof = format!("[ -s '{run_dir}/gitleaks-text/proof.json' ] && {warns}");
-    for first in [warns, &warns_after_the_proof] {
+    let after_the_proof = format!("[ -s '{run_dir}/gitleaks-text/proof.json' ] &&");
+    let killed_midway = "{ /usr/bin/git \"$@\" | head -n 5; kill -9 $$; }";
+    let later = [warns, "kill -9 $$", killed_midway].map(|fault| format!("{after_the_proof} {fault}"));
+    for first in [warns].into_iter().chain(later.iter().map(String::as_str)) {
         git_after(&bin, first);
         let host = ProcessHost::in_environment(environment(Some(&bin), &[]).into_iter(), &Interrupt::new());
         let report = format!("{run_dir}/leaks-refresh.json");
