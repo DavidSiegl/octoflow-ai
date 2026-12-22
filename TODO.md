@@ -332,8 +332,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   (`engine/src/host/scan.rs`): "`gitleaks git` loses its findings the same way (observed: a commit with the key,
   `GIT_TRACE=1`, exit 0)". gitleaks takes a git that writes to standard error for a failed one, logs "stderr is not
   empty", reports `[]` and exits 0, so the commits are pushed unscanned. It does the same for a git that is killed
-  without printing anything. What would close it: gitleaks' own `git log` watched, as `scan_text` has it done by
-  `SCAN_COMMITTED`'s REPO/bin/git, with the `GIT_TRACE` variables unset.
+  without printing anything. What would close it: the scan's log checked as `scan_text` does in `both_runs_read_commit`,
+  against a second run or the scan's own `git log` (`allow_comments`), with the `GIT_TRACE` variables unset.
+- **With gitleaks before 8.24, a posted text passes when git is killed inside its last line.** Review 582 (F20),
+  2026-12-22, of `scan_text` (`engine/src/host/scan.rs`): gitleaks then scans the shortened line and logs the commit as
+  scanned; only the number of bytes it logs since 8.24 gives the cut away (`both_runs_read_commit`). It takes a git
+  killed within that one command, in the second of the scan's two runs. What would close it: 8.24 as the minimum. Tried
+  and dropped: a git of the scan's own on gitleaks' PATH, which broke scans in some setups (F21 to F24), and the proof and
+  the findings from one run, whose proof any global allowlist that matches in the text removes.
 - **Proofs run after the last round's review too.** No Builder turn follows to read them; only the draft pull
   request's review shows them, and each may take `PROOF_TIMEOUT`. Kept: a demonstrated defect is what the human
   most needs to see in a draft. Raised by the same review.

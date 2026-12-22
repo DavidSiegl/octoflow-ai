@@ -116,11 +116,9 @@ const TEXT_NAME: &str = "posted-text";
 /// fails, COMMAND does not run, there is no REPORT, and the exit status is that step's.
 ///
 /// Before COMMAND, gitleaks scans REPO by one rule that matches a whole file, and quotes what it matched, not
-/// redacted, in REPO/proof.json, for read_whole. That proof is needed because gitleaks does not notice a git that
-/// fails or prints a warning: it takes the diff for empty, or for what git wrote before it died, and exits 0. The proof
-/// is of its own run only. For COMMAND, a `gitleaks git` of REPO, there is REPO/shown: it exists when the `git log`
-/// that COMMAND ran exited 0 with nothing on standard error, so that COMMAND was given the same diff. The git first on
-/// gitleaks' PATH, REPO/bin/git, runs the real one and sees to that.
+/// redacted, in REPO/proof.json, for read_whole. That proof is needed because gitleaks takes a git that fails, or
+/// that prints a warning, for one that shows no change: it finds nothing and exits 0. It is a proof of its own run
+/// only; both_runs_read_commit tells whether COMMAND, a `gitleaks git` of REPO, read the commit too.
 ///
 /// git reads no configuration but REPO/config and no variable of the user's but where its own programs are, so that
 /// nothing set for the project's repository changes or stops the diff. safe.directory is for a file system that
@@ -135,22 +133,10 @@ rm -rf -- "$repo" "$report" && mkdir -p -- "$repo/.git/info" &&
     echo '* diff' > "$repo/.git/info/attributes" && git init -q --template= -- "$repo" &&
     blob=$(git -C "$repo" hash-object -w --stdin) &&
     git -C "$repo" update-index --add --cacheinfo "100644,$blob,$name" &&
-    git -C "$repo" commit -q -m "$name" && OCTOFLOW_GIT=$(command -v git) && mkdir -- "$repo/bin" &&
-    cat > "$repo/bin/git" <<'WATCHED' && chmod +x "$repo/bin/git" && cd -- "$rules" &&
-#!/bin/sh
-# One file per process: gitleaks runs other git commands beside its git log.
-err=$OCTOFLOW_REPO/stderr.$$
-"$OCTOFLOW_GIT" "$@" 2> "$err"; status=$?
-cat "$err" >&2
-for arg; do
-    if [ "$arg" = log ] && [ "$status" = 0 ] && [ ! -s "$err" ]; then : > "$OCTOFLOW_REPO/shown"; fi
-done
-exit "$status"
-WATCHED
-    export OCTOFLOW_GIT OCTOFLOW_REPO="$repo" PATH="$repo/bin:$PATH" &&
+    git -C "$repo" commit -q -m "$name" && cd -- "$rules" &&
     gitleaks git --ignore-gitleaks-allow --no-banner --no-color --exit-code 0 --report-format json \
         --report-path "$repo/proof.json" --config "$repo/proof.toml" --gitleaks-ignore-path "$repo" "$repo" &&
-    rm -f -- "$repo/shown" && "$@""#;
+    "$@""#;
 
 /// Whether proof, the report SCAN_COMMITTED leaves in REPO/proof.json, says that gitleaks read all of text in one
 /// piece.
@@ -162,6 +148,19 @@ fn read_whole(proof: &str, text: &str) -> bool {
     // where a match starts or ends in a line break.
     let whole = Some(text.trim_matches('\n'));
     found.iter().any(|f| f["Match"].as_str().map(|quoted| quoted.trim_matches('\n')) == whole)
+}
+
+/// Whether stderr, SCAN_COMMITTED's, says that both its gitleaks runs read the commit, and as much of it: neither
+/// logged an error, as each does when git printed a warning; each logged the commit as scanned, as neither does when
+/// git died before the text's last line; and both logged the same number of bytes, which are fewer when git died inside
+/// that line. In all three cases gitleaks may find nothing and exit 0. gitleaks before 8.24 logs no number of bytes, so
+/// a git that died inside the last line goes unnoticed there.
+fn both_runs_read_commit(stderr: &str) -> bool {
+    // As in "3:08PM INF 1 commits scanned." and "3:08PM INF scanned ~34 bytes (34 bytes) in 163ms".
+    let erred = stderr.lines().any(|line| line.split_whitespace().nth(1) == Some("ERR"));
+    let commits = stderr.lines().filter(|line| line.contains(" INF 1 commits scanned")).count();
+    let mut sizes = stderr.lines().filter_map(|line| line.split_once(" INF scanned ~")?.1.split(' ').next());
+    !erred && commits == 2 && sizes.next() == sizes.next()
 }
 
 /// ignore, a .gitleaksignore, with TEXT_NAME put before each entry for a text, `:<rule>:<line>`, which makes it the
@@ -207,10 +206,10 @@ pub(super) fn scan_text<H: Host + ?Sized>(
     argv.extend(["--gitleaks-ignore-path", &ignore, &repo]);
     let proc = host.run(&argv, Some(text), GITLEAKS_TIMEOUT);
     let proof = host.read(&format!("{repo}/proof.json"));
-    let shown = host.read(&format!("{repo}/shown"));
     host.check(&["rm", "-rf", "--", &repo], None, DEFAULT_TIMEOUT)?;
-    let mut leaks = reported(host, &proc?, report_path, &failed)?;
-    if shown?.is_none() || !read_whole(&proof?.unwrap_or_default(), text) {
+    let proc = proc?;
+    let mut leaks = reported(host, &proc, report_path, &failed)?;
+    if !both_runs_read_commit(&proc.stderr) || !read_whole(&proof?.unwrap_or_default(), text) {
         return Err(OrchestratorError(format!(
             "{failed}: it did not read all of it, as when its git fails or prints a warning"
         )));
