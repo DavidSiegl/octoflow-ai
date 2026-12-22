@@ -23,7 +23,7 @@ use crate::constants::{
     QUALITY_GATE_FAILED, STALE_SECONDS, WORKTREES_DIR,
 };
 use crate::env::ConfigDir;
-use crate::host::fake::{FakePr, PrEdit};
+use crate::host::fake::{FakePr, PrEdit, BASE_COMMIT};
 use crate::host::Completed;
 use crate::json::object;
 use crate::json::{Object, ValueExt};
@@ -74,6 +74,7 @@ fn approved(pr: &str, conflicts: &[&str]) -> Outcome {
     let (pr, conflicts): (String, Vec<String>) = (pr.into(), conflicts.iter().map(|c| c.to_string()).collect());
     Box::new(move |state| {
         (state.pr_url, state.base_branch, state.conflicts) = (Some(pr), Some("main".into()), conflicts);
+        state.base = Some(BASE_COMMIT.into());
         state.phase = DONE.into();
         Ok(Some(APPROVE.into()))
     })
@@ -1005,6 +1006,7 @@ fn conflicted_spec(d: &Drain, status: &str, verdict: &str, pr: &[(&str, Value)])
         ("phase", Value::from(DONE)),
         ("verdict", Value::from(verdict)),
         ("pr_url", Value::from(PR_A)),
+        ("base", Value::from(BASE_COMMIT)),
         ("base_branch", Value::from("main")),
         ("conflicts", Value::Array(vec![Value::from("x.py")])),
     ];
@@ -1052,6 +1054,21 @@ fn a_spec_for_the_human_stays_when_its_run_did_not_succeed_or_still_conflicts() 
         assert_eq!(made.len(), edits, "{made:?}");
         assert!(made.iter().all(|e| matches!(e, PrEdit::Body { .. })));
     }
+}
+
+#[test]
+fn a_run_whose_description_is_refused_leaves_its_spec_and_the_drain_goes_on() {
+    let d = Drain::new();
+    let run_id = conflicted_spec(&d, SPEC_FOR_HUMAN, APPROVE, &[]);
+    d.cli.f.host.state().secret_texts = vec!["Opened by".into()];
+    d.spec("b", &spec_text("Second", Some(SPEC_READY), &[]));
+    let r = d.drain(vec![approved(PR_B, &[])], &[]);
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert!(r.err.contains(&format!("{run_id}: the description of {PR_A} was not edited: ")), "{}", r.err);
+    assert_eq!(d.header("a"), (some(SPEC_FOR_HUMAN), Some(run_id.clone()), some(PR_A)));
+    assert_eq!(d.run_conflicts(&run_id), serde_json::json!(["x.py"]));
+    assert_eq!(d.header("b").0, some(SPEC_IN_REVIEW));
+    assert_eq!(d.cli.f.host.state().pr_edits, []);
 }
 
 #[test]

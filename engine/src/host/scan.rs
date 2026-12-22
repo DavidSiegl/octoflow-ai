@@ -5,7 +5,7 @@
 use std::fmt;
 
 use super::{checked, git_timed, Completed, Host, DEFAULT_TIMEOUT, IN_DIR};
-use crate::constants::{GITLEAKS_ALLOW, GITLEAKS_EXTEND_DEPTH, GITLEAKS_TIMEOUT, REMOTE};
+use crate::constants::{GITLEAKS_ALLOW, GITLEAKS_EXTEND_DEPTH, GITLEAKS_INSTALL, GITLEAKS_TIMEOUT, REMOTE};
 use crate::error::{shortened, OrchestratorError};
 use crate::quality::Leak;
 use serde_json::Value;
@@ -106,7 +106,78 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
     Ok(leaks)
 }
 
+/// The file name scan_text scans its text under, which a project's rules may match by `path`, as they do any file's.
+/// Only gitleaks and its report see it: a text's Leak has no file, and a fingerprint without the name.
+const TEXT_NAME: &str = "posted-text";
+
+/// Runs a gitleaks command on standard input committed as the file NAME in a new repository, REPO, and exits as it
+/// does: `sh -c SCAN_COMMITTED _ REPO NAME REPORT RULES COMMAND...`, with COMMAND run in the directory RULES. REPO
+/// and REPORT are deleted first; REPO, which holds the text, is the caller's to delete. When a step before COMMAND
+/// fails, COMMAND does not run, there is no REPORT, and the exit status is that step's.
+///
+/// Before COMMAND, gitleaks scans REPO by one rule that matches a whole file, and quotes what it matched, not
+/// redacted, in REPO/proof.json, for read_whole. That proof is needed because gitleaks takes a git that fails, or
+/// that prints a warning, for one that shows no change: it finds nothing and exits 0. It is a proof of its own run
+/// only; both_runs_read_as_much tells whether COMMAND, a `gitleaks git` of REPO, read all of it too. COMMAND does not
+/// apply that rule itself, as a global allowlist among the project's rules that matches in the text would drop the
+/// proof.
+///
+/// git reads no configuration but REPO/config and no variable of the user's but where its own programs are, so that
+/// nothing set for the project's repository changes or stops the diff. safe.directory is for a file system that
+/// gives REPO another owner; the attribute has git show a text with a NUL as text too.
+const SCAN_COMMITTED: &str = r#"repo=$1 name=$2 report=$3 rules=$4; shift 4
+unset $(env | LC_ALL=C sed -n '/^GIT_EXEC_PATH=/d; s/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$repo/config"
+rm -rf -- "$repo" "$report" && mkdir -p -- "$repo/.git/info" &&
+    printf '%s\n' '[safe]' 'directory = *' '[core]' 'attributesFile = /dev/null' \
+        '[user]' 'name = octoflow' 'email = octoflow' > "$repo/config" &&
+    printf '%s\n' '[[rules]]' 'id = "whole"' "regex = '(?s)^.*$'" > "$repo/proof.toml" &&
+    echo '* diff' > "$repo/.git/info/attributes" && git init -q --template= -- "$repo" &&
+    blob=$(git -C "$repo" hash-object -w --stdin) &&
+    git -C "$repo" update-index --add --cacheinfo "100644,$blob,$name" &&
+    git -C "$repo" commit -q -m "$name" && cd -- "$rules" &&
+    gitleaks git --ignore-gitleaks-allow --no-banner --no-color --exit-code 0 --report-format json \
+        --report-path "$repo/proof.json" --config "$repo/proof.toml" --gitleaks-ignore-path "$repo" "$repo" &&
+    "$@""#;
+
+/// Whether proof, the report SCAN_COMMITTED leaves in REPO/proof.json, says that gitleaks read all of text in one
+/// piece.
+fn read_whole(proof: &str, text: &str) -> bool {
+    let Ok(Value::Array(found)) = serde_json::from_str::<Value>(proof) else {
+        return false;
+    };
+    // gitleaks leaves out the line breaks at both ends of what it quotes. A finding's lines would not do: they are off
+    // where a match starts or ends in a line break.
+    let whole = Some(text.trim_matches('\n'));
+    found.iter().any(|f| f["Match"].as_str().map(|quoted| quoted.trim_matches('\n')) == whole)
+}
+
+/// Whether stderr, SCAN_COMMITTED's, says that both its gitleaks runs read as much of the commit: both logged the same
+/// number of bytes, which is lower for a run whose git died early, and neither logged an error, as a run does whose git
+/// printed a warning. Either run may otherwise find nothing and exit 0.
+fn both_runs_read_as_much(stderr: &str) -> bool {
+    let erred = stderr.lines().any(|line| line.split_whitespace().nth(1) == Some("ERR"));
+    // As in "3:08PM INF scanned ~34 bytes (34 bytes) in 163ms".
+    let sizes: Vec<_> =
+        stderr.lines().filter_map(|line| line.split_once(" INF scanned ~")?.1.split(' ').next()).collect();
+    !erred && matches!(sizes[..], [proof, command] if proof == command)
+}
+
+/// ignore, a .gitleaksignore, with TEXT_NAME put before each entry for a text, `:<rule>:<line>`, which makes it the
+/// fingerprint gitleaks gives the finding; every other line as it is.
+fn naming_text(ignore: &str) -> String {
+    let named = |line: &str| match line.trim_start() {
+        entry if entry.starts_with(':') => format!("{TEXT_NAME}{entry}\n"),
+        _ => format!("{line}\n"),
+    };
+    ignore.lines().map(named).collect()
+}
+
 /// Host::scan_text, which says what it does.
+///
+/// The text is scanned as a commit, not by `gitleaks stdin`, which cuts a long text into chunks and misses a secret
+/// across a cut, and scans nothing of a text that starts like a binary file ("SQLite", "%PDF"). Of a diff gitleaks
+/// scans each run of added lines, here the whole text, in one piece.
 pub(super) fn scan_text<H: Host + ?Sized>(
     host: &H,
     cwd: &str,
@@ -114,18 +185,41 @@ pub(super) fn scan_text<H: Host + ?Sized>(
     base: &str,
     report_path: &str,
 ) -> Result<Vec<Leak>, OrchestratorError> {
-    let BaseRules { directory, config, ignore } = write_base_rules(host, cwd, base, report_path, |e| e)?;
-    // A report an earlier scan left would be read as this one's.
-    host.check(&["rm", "-f", "--", report_path], None, DEFAULT_TIMEOUT)?;
+    // git shows no diff of an empty file, so there would be no proof that gitleaks read it.
+    if text.is_empty() {
+        return Ok(vec![]);
+    }
     let on = host.ssh_target().map(|t| format!(" on {t}")).unwrap_or_default();
     let failed = format!("gitleaks could not scan the text{on}");
-    let mut argv = vec!["sh", "-c", IN_DIR, "_", &directory];
+    // Not every caller is a run, whose start has checked it.
+    if let Some(problem) = host.gitleaks_problem() {
+        return Err(OrchestratorError(format!("{failed}: {problem}: {GITLEAKS_INSTALL}")));
+    }
+    let BaseRules { directory, config, ignore } = write_base_rules(host, cwd, base, report_path, |e| e)?;
+    let ignored = host.read(&ignore)?.unwrap_or_default();
+    host.write(&ignore, &naming_text(&ignored), false)?;
+    let repo = format!("{}/gitleaks-text", report_dir(report_path));
+    let mut argv = vec!["sh", "-c", SCAN_COMMITTED, "_", &repo, TEXT_NAME, report_path, &directory];
     // --ignore-gitleaks-allow: a `gitleaks:allow` in the text would hide the secret on its line, silently.
-    argv.extend(["gitleaks", "stdin", "--ignore-gitleaks-allow", "--redact", "--no-banner", "--no-color"]);
+    argv.extend(["gitleaks", "git", "--ignore-gitleaks-allow", "--redact", "--no-banner", "--no-color"]);
     argv.extend(["--exit-code", "1", "--report-format", "json", "--report-path", report_path, "--config", &config]);
-    argv.extend(["--gitleaks-ignore-path", &ignore]);
-    let proc = host.run(&argv, Some(text), GITLEAKS_TIMEOUT)?;
-    reported(host, &proc, report_path, &failed)
+    argv.extend(["--gitleaks-ignore-path", &ignore, &repo]);
+    let proc = host.run(&argv, Some(text), GITLEAKS_TIMEOUT);
+    let proof = host.read(&format!("{repo}/proof.json"));
+    host.check(&["rm", "-rf", "--", &repo], None, DEFAULT_TIMEOUT)?;
+    let proc = proc?;
+    let mut leaks = reported(host, &proc, report_path, &failed)?;
+    if !both_runs_read_as_much(&proc.stderr) || !read_whole(&proof?.unwrap_or_default(), text) {
+        return Err(OrchestratorError(format!(
+            "{failed}: it did not read all of it, as when its git fails or prints a warning"
+        )));
+    }
+    for leak in &mut leaks {
+        leak.file.clear();
+        leak.commit.clear();
+        leak.fingerprint = format!(":{}:{}", leak.rule, leak.line);
+    }
+    Ok(leaks)
 }
 
 /// The findings of the gitleaks run that exited as proc says and wrote its JSON report to report_path, run with

@@ -2520,6 +2520,7 @@
   "runs/<run:1>/build-1.md": "Added subtract and its test (round 1). `pytest` passes.\n",
   "runs/<run:1>/gitleaksignore": "",
   "runs/<run:1>/leaks-publish.json": "[]\n",
+  "runs/<run:1>/leaks-pull-request.json": "[]\n",
   "runs/<run:1>/metrics.json": "{\"version\":1,\"run_id\":\"<run:1>\",\"workflow\":\"default\",\"outcome\":\"APPROVE\",\"rounds\":1,\"max_rounds\":3,\"quality_gate\":false,\"max_quality_rounds\":null,\"pull_request\":\"https://github.com/parity/project/pull/1\",\"started_at\":\"<time>\",\"ended_at\":\"<time>\",\"seconds\":\"<seconds>\",\"roles\":{\"spec\":{\"harness\":\"claude\",\"model\":null},\"build\":{\"harness\":\"claude\",\"model\":null},\"review\":{\"harness\":\"claude\",\"model\":null}},\"turns\":[{\"step\":\"spec\",\"role\":\"spec\",\"harness\":\"claude\",\"model\":null,\"round\":0,\"quality_round\":0,\"human_paced\":true,\"started_at\":\"<time>\",\"ended_at\":\"<time>\",\"seconds\":\"<seconds>\",\"tokens\":\"unknown\"},{\"step\":\"build\",\"role\":\"build\",\"harness\":\"claude\",\"model\":null,\"round\":1,\"quality_round\":0,\"human_paced\":false,\"started_at\":\"<time>\",\"ended_at\":\"<time>\",\"seconds\":\"<seconds>\",\"tokens\":\"unknown\"},{\"step\":\"review\",\"role\":\"review\",\"harness\":\"claude\",\"model\":null,\"round\":1,\"quality_round\":0,\"human_paced\":false,\"started_at\":\"<time>\",\"ended_at\":\"<time>\",\"seconds\":\"<seconds>\",\"tokens\":\"unknown\"}],\"quality_rounds\":[],\"restored_locked_files\":0}\n",
   "runs/<run:1>/review-1.md": "VERDICT: APPROVE\n\nNone.\n",
   "runs/<run:1>/spec.md": "# Add a subtract function\n\nAdd `subtract(a, b)` to `src/calc.py`, returning a - b, with a test.\n",
@@ -2743,6 +2744,11 @@
       },
       {
        "name": "leaks-publish.json",
+       "mtime": "<seconds>",
+       "size": "<bytes>"
+      },
+      {
+       "name": "leaks-pull-request.json",
        "mtime": "<seconds>",
        "size": "<bytes>"
       },
@@ -3333,6 +3339,11 @@
        },
        {
         "name": "leaks-publish.json",
+        "mtime": "<seconds>",
+        "size": "<bytes>"
+       },
+       {
+        "name": "leaks-pull-request.json",
         "mtime": "<seconds>",
         "size": "<bytes>"
        },

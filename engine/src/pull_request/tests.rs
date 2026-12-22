@@ -368,3 +368,17 @@ fn a_run_of_an_issue_says_it_closes_it_after_how_it_ended() {
     let plain = pr_body(&state(|_| {}), "spec", "r", &one("VERDICT: APPROVE"), &GateEvidence::default());
     assert!(!plain.contains("Closes"), "{plain}");
 }
+
+#[test]
+fn the_uncut_body_holds_what_the_body_cuts() {
+    let s = state(|_| {});
+    let long = |end: &str| "x".repeat(PR_SECTION_LIMIT) + end;
+    let texts = (long("SPEC-END"), long("REPORT-END"), long("REVIEW-END"));
+    let quality = evidence(1, 1, &long("QUALITY-END"), false);
+    let reviews = one(&texts.2);
+    let cut = pr_body(&s, &texts.0, &texts.1, &reviews, &quality);
+    let uncut = uncut_pr_body(&s, &texts.0, &texts.1, &reviews, &quality);
+    for end in ["SPEC-END", "REPORT-END", "REVIEW-END", "QUALITY-END"] {
+        assert!(!cut.contains(end) && uncut.contains(end), "{end}");
+    }
+}

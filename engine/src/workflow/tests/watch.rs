@@ -1026,7 +1026,8 @@ fn a_writers_thread_is_answered_in_a_review_round_its_reply_posted_after_the_pus
     assert_eq!(replies[0].body, format!("Renamed it.\n\n---\n*octoflow run `{RUN_ID}`, watch fix round 1: fixed.*"));
     assert_eq!(replies[0].pushes, 2, "the reply is posted after the round's push");
     let scans = f.host.state().text_scans.clone();
-    assert_eq!(scans.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [replies[0].body.as_str()]);
+    // The first is of the pull request's title and body, before it was opened.
+    assert_eq!(scans[1..].iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [replies[0].body.as_str()]);
 
     let saved = f.saved();
     let fix = &saved["watch_fixes"][0];

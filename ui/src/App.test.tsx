@@ -1051,7 +1051,7 @@ describe("the run detail", () => {
           { name: "spec.md", mtime: at(1), size: 7 },
           { name: "build-1.md", mtime: at(2), size: 10 },
           { name: "run.log", mtime: at(3), size: 15 },
-          { name: "leaks-1.json", mtime: at(3), size: 2 },
+          { name: "leaks-publish.json", mtime: at(3), size: 2 },
           { name: "build.events.jsonl", mtime: at(4), size: 20 },
           { name: "build.acp.group", mtime: at(4), size: 4 },
         ],
@@ -1063,7 +1063,7 @@ describe("the run detail", () => {
     const names = (label: string) => within(within(detail).getByRole("list", { name: label })).getAllByRole("button").map((b) => b.firstChild?.textContent);
     // A handoff file a workflow names other than *.md is the human's too.
     expect(names("handoff files")).toEqual(["design.txt", "spec.md", "build-1.md"]);
-    expect(names("the orchestrator's files")).toEqual(["run.log", "leaks-1.json", "build.events.jsonl", "build.acp.group"]);
+    expect(names("the orchestrator's files")).toEqual(["run.log", "leaks-publish.json", "build.events.jsonl", "build.acp.group"]);
 
     fireEvent.click(within(detail).getByText("The orchestrator's files (4)"));
     fireEvent.click(within(detail).getByRole("button", { name: /run\.log/ }));

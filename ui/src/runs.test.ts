@@ -266,7 +266,7 @@ describe("shownAgent", () => {
 
 describe("isOrchestratorFile", () => {
   it("tells the orchestrator's own files from those for the human", () => {
-    const own = ["state.json", "run.log", "metrics.json", "acp-usage.jsonl", "socket", "leaks-2.json", "build.events.jsonl", "build.acp.log", "build.acp.group"];
+    const own = ["state.json", "run.log", "metrics.json", "acp-usage.jsonl", "socket", "leaks-publish.json", "leaks-pull-request.json", "leaks-watch-fix-1-reply.json", "build.events.jsonl", "build.acp.log", "build.acp.group"];
     const human = ["spec.md", "build-1.md", "summary.md", "design.txt", "build.waiting", "locked-build-1.md.diff", "leaks.md"];
     expect(own.filter((name) => !isOrchestratorFile(name))).toEqual([]);
     expect(human.filter(isOrchestratorFile)).toEqual([]);

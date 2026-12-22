@@ -22,6 +22,7 @@ with open(os.path.join(here, "cwd"), "w") as f:
     f.write(os.getcwd())
 mode = open(os.path.join(here, "mode")).read().strip()
 if args[:2] == ["git", "--help"]:
+    print("--report-template string" if mode == "8.21.3" else "--platform string")
     sys.exit(1 if mode == "old" else 0)
 for flag, name in (("--config", "config-seen"), ("--gitleaks-ignore-path", "ignore-seen")):
     with open(args[args.index(flag) + 1]) as src, open(os.path.join(here, name), "w") as dst:
@@ -468,13 +469,17 @@ fn the_preflight_needs_gitleaks_git() {
     s.mode("old");
     let e = s.repo.host.check_gitleaks(Scanned::SinceBase).unwrap_err();
     let why = "the quality gate scans each snapshot for secrets before it judges it, but ";
-    assert!(e.0.starts_with(why) && e.0.contains("`gitleaks git` does not run: install gitleaks 8.19"), "{e}");
+    assert!(e.0.starts_with(why) && e.0.contains("`gitleaks git` does not run: install gitleaks 8.24"), "{e}");
+    // The last release that logs no number of bytes read.
+    s.mode("8.21.3");
+    let e = s.repo.host.check_gitleaks(Scanned::SinceBase).unwrap_err();
+    assert!(e.0.starts_with(why) && e.0.contains("gitleaks is older than 8.24: install gitleaks 8.24"), "{e}");
     // No gitleaks at all.
     let nowhere =
         ProcessHost::in_environment(environment(None, &[("PATH", &s.run_dir)]).into_iter(), &Interrupt::new());
     let e = nowhere.check_gitleaks(Scanned::Unpublished).unwrap_err();
     let why = "this run pushes, and every push is scanned for secrets first, but gitleaks cannot be started (";
-    assert!(e.0.starts_with(why) && e.0.contains("install gitleaks 8.19"), "{e}");
+    assert!(e.0.starts_with(why) && e.0.contains("install gitleaks 8.24"), "{e}");
 }
 
 #[test]
@@ -609,4 +614,158 @@ fn a_text_scan_by_real_gitleaks_finds_a_planted_key_by_the_bases_rules_and_ignor
     assert_eq!(real_text_scan(&repo, &base, &body).0, [found]);
     let (leaks, _) = real_text_scan(&repo, &ruled, "Its value is octo-secret-123456.\n");
     assert_eq!(leaks.iter().map(|l| (l.rule.as_str(), l.line)).collect::<Vec<_>>(), [("octo-secret", 1)]);
+}
+
+/// A program called git that runs the shell line first, given git's arguments, then the system's git.
+fn git_after(bin: &str, first: &str) {
+    let real = "for s in /usr/bin/git /bin/git; do [ -x \"$s\" ] && exec \"$s\" \"$@\"; done\nexit 127\n";
+    tool(bin, "git", &format!("#!/bin/sh\n{first}\n{real}"));
+}
+
+#[test]
+fn a_text_that_looks_like_a_binary_file_is_scanned_by_real_gitleaks() {
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    // What gitleaks and git each take for a binary file's start.
+    for start in ["SQLite reads", "a\0b"] {
+        let (leaks, _) = real_text_scan(&repo, repo.base(), &format!("{start}\n\nkey = {PLANTED_KEY}\n"));
+        let found: Vec<(&str, u64)> = leaks.iter().map(|l| (l.rule.as_str(), l.line)).collect();
+        assert_eq!(found, [("aws-access-token", 3)], "{start:?}");
+    }
+}
+
+#[test]
+fn a_user_s_git_settings_do_not_keep_real_gitleaks_from_a_text() {
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    let (config, attributes) = (format!("{}/gitconfig", repo.outside), format!("{}/attributes", repo.outside));
+    put(&attributes, "* -diff\n");
+    put(&config, &format!("[core]\n\tattributesFile = {attributes}\n[safe]\n\tdirectory = *\n[commit]\n\tgpgSign\n"));
+    // A file system on which every file is another user's, as git has it for its own tests.
+    let bin = format!("{}/bin", repo.outside);
+    git_after(&bin, "export GIT_TEST_ASSUME_DIFFERENT_OWNER=1");
+    let set = [("GIT_CONFIG_GLOBAL", config.as_str()), ("GIT_TRACE", "1"), ("GIT_ATTR_SOURCE", "HEAD")];
+    let host = ProcessHost::in_environment(environment(Some(&bin), &set).into_iter(), &Interrupt::new());
+    let repo = Repo { host, ..repo };
+    // Without a line break at its end, too.
+    let (leaks, _) = real_text_scan(&repo, repo.base(), &format!("Set it.\nkey = {PLANTED_KEY}"));
+    let found: Vec<&str> = leaks.iter().map(|l| l.fingerprint.as_str()).collect();
+    assert_eq!(found, [":aws-access-token:2"]);
+}
+
+#[test]
+fn a_text_s_first_line_is_found_by_real_gitleaks_and_can_be_ignored() {
+    let mut repo = Repo::new(&[("a.txt", "a\n")]);
+    // Three ways a rule reaches a line's start: the line's, blanks before it, and the text's own.
+    let rule = |id: &str, regex: &str| format!("[[rules]]\nid = \"{id}\"\nregex = '''{regex}'''\nentropy = 2.5\n");
+    let config = [
+        rule("line", "(?m)^OCTO=[0-9a-z]{12}"),
+        rule("blanks", "(?m)^\\s*OCTO=[0-9a-z]{12}"),
+        rule("text", "^\\s*OCTO=[0-9a-z]{12}"),
+    ];
+    repo.base = Some(repo.commit(&[(".gitleaks.toml", &config.concat())], "anchored rules"));
+    let text = "OCTO=a1b2c3d4e5f6\nOCTO=f6e5d4c3b2a1\n";
+    let fingerprints = |repo: &Repo| {
+        let mut found: Vec<String> =
+            real_text_scan(repo, repo.base(), text).0.into_iter().map(|l| l.fingerprint).collect();
+        found.sort_unstable();
+        found
+    };
+    assert_eq!(fingerprints(&repo), [":blanks:1", ":blanks:2", ":line:1", ":line:2", ":text:1"]);
+
+    // The base's .gitleaksignore lists them as the error shows them, here with the blanks gitleaks allows.
+    let ignored = "# known\n:line:1 \n  :blanks:1\n:text:1\n";
+    repo.base = Some(repo.commit(&[(".gitleaksignore", ignored)], "ignored"));
+    assert_eq!(fingerprints(&repo), [":blanks:2", ":line:2"]);
+}
+
+#[test]
+fn a_text_that_cannot_be_scanned_is_an_error() {
+    let s = Scan::new();
+    let scan = |text: &str| {
+        let report = format!("{}/leaks-refresh.json", s.run_dir);
+        s.repo.host.scan_text(&s.repo.path, text, s.repo.base(), &report).unwrap_err().0
+    };
+    s.mode("old");
+    let e = scan("a text\n");
+    let why = "gitleaks could not scan the text: `gitleaks git` does not run: install gitleaks 8.24";
+    assert!(e.starts_with(why), "{e}");
+
+    git_after(&s.bin, "case \" $* \" in *' commit '*) echo 'fatal: no commit' >&2; exit 128 ;; esac");
+    s.mode("clean");
+    let e = scan("a text\n");
+    assert_eq!(e, "gitleaks could not scan the text: it exited with status 128: fatal: no commit");
+    assert!(!std::path::Path::new(&format!("{}/gitleaks-text", s.run_dir)).exists(), "the text's repository is left");
+}
+
+#[test]
+fn a_text_of_any_shape_is_read_whole_by_real_gitleaks() {
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    let clean = [
+        "a",
+        "\n",
+        " \n \n",
+        "\n\n\na\n\n\n",
+        "a\r\nb\r",
+        "\u{c}\u{b}\n\u{1b}[0m\u{2028}é\u{85}\n😀",
+        "\0\n\0",
+        "<a & b>",
+    ];
+    let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n";
+    let allowed = format!("a # {GITLEAKS_ALLOW}\n");
+    for text in clean.into_iter().chain([patch, &allowed]) {
+        // real_text_scan fails on a text not read whole.
+        assert_eq!(real_text_scan(&repo, repo.base(), text).0, [], "{text:?}");
+    }
+}
+
+#[test]
+fn a_text_real_gitleaks_reads_nothing_of_is_an_error_not_clean() {
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    let (bin, run_dir) = (format!("{}/bin", repo.outside), format!("{}/run", repo.outside));
+    // gitleaks takes a git that prints a warning, or is killed, for one that shows no change, and exits 0.
+    let warns = "echo 'warning: a warning' >&2";
+    let after_the_proof = format!("[ -s '{run_dir}/gitleaks-text/proof.json' ] &&");
+    let killed_midway = "{ /usr/bin/git \"$@\" | head -n 5; kill -9 $$; }";
+    // Inside the key, on the last line: gitleaks takes the diff for a whole one, and what is left for no key.
+    let killed_at_the_end =
+        "{ n=$(/usr/bin/git \"$@\" | wc -c); /usr/bin/git \"$@\" | head -c $((n - 15)); kill -9 $$; }";
+    let later =
+        [warns, "kill -9 $$", killed_midway, killed_at_the_end].map(|fault| format!("{after_the_proof} {fault}"));
+    for first in [warns].into_iter().chain(later.iter().map(String::as_str)) {
+        git_after(&bin, first);
+        let host = ProcessHost::in_environment(environment(Some(&bin), &[]).into_iter(), &Interrupt::new());
+        let report = format!("{run_dir}/leaks-refresh.json");
+        let scanned = host.scan_text(&repo.path, &format!("key = {PLANTED_KEY}\n"), repo.base(), &report);
+        assert_eq!(read(&report).trim(), "[]", "gitleaks itself found nothing: {first}");
+        let e = scanned.expect_err(first).0;
+        assert!(e.starts_with("gitleaks could not scan the text: it did not read all of it"), "{e}");
+    }
+}
+
+#[test]
+fn an_empty_text_is_clean() {
+    // A description that was the conflict warning alone, once refresh has taken the warning out.
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    let report = format!("{}/run/leaks-refresh.json", repo.outside);
+    assert_eq!(repo.host.scan_text(&repo.path, "", repo.base(), &report).unwrap(), []);
+}
+
+#[test]
+fn a_secret_anywhere_in_a_long_text_is_found_by_real_gitleaks() {
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    let log = |bytes: usize| "2026-12-22 12:00 a worker did its next step\n".repeat(bytes / 44);
+    let paragraphs = "Some words about the change.\nAnd a second line of them.\n\n".repeat(23_400 / 57);
+    // A key with a blank line inside, after a log that has none.
+    let (kind, body) = ("PGP PRIVATE KEY BLOCK", "Zq7Rk2".repeat(200));
+    let key = format!("-----BEGIN {kind}-----\nVersion: X\n\n{body}\n-----END {kind}-----\n");
+    let head = format!("{paragraphs}{}", log(12_000));
+    let (leaks, _) = real_text_scan(&repo, repo.base(), &format!("{head}{key}"));
+    let found: Vec<(&str, u64)> = leaks.iter().map(|l| (l.rule.as_str(), l.line)).collect();
+    assert_eq!(found, [("private-key", head.lines().count() as u64 + 1)]);
+
+    // A token on each line, so that a cut anywhere falls in one or beside it.
+    let text = format!("{paragraphs}{}", format!("k {PLANTED_KEY}\n").repeat(4_000));
+    let first = paragraphs.lines().count() as u64 + 1;
+    let mut found: Vec<u64> = real_text_scan(&repo, repo.base(), &text).0.iter().map(|l| l.line).collect();
+    found.sort_unstable();
+    assert_eq!(found, (first..first + 4_000).collect::<Vec<_>>());
 }

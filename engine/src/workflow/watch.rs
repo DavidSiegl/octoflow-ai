@@ -416,11 +416,11 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
-    /// Ok when gitleaks, with the rules of the run's base at base (Host::scan_text), finds no secret in body, the
-    /// reply to review thread i (counted from 1) of fix round k, whose answers are in report_path, before it is posted
-    /// to the pull request at url. Its report is written to the round's leaks file. Errors: the scan cannot run; or it
-    /// finds a secret, which fails the run naming each finding's line, rule and fingerprint and telling the human to
-    /// take it out of thread i's answer in report_path and resume.
+    /// Ok when gitleaks, with the rules of the run's base at base (Host::refuse_secret_in_text), finds no secret in
+    /// body, the reply to review thread i (counted from 1) of fix round k, whose answers are in report_path, before it
+    /// is posted to the pull request at url. Its report is written to the round's leaks file. Errors: the scan cannot
+    /// run; or it finds a secret, which fails the run naming each finding's line, rule and fingerprint and telling the
+    /// human to take it out of thread i's answer in report_path and resume.
     fn refuse_secret_in_reply(
         &self,
         body: &str,
@@ -431,23 +431,15 @@ impl<'a> Workflow<'a> {
         report_path: &str,
     ) -> Outcome<()> {
         let leaks_path = self.state.leaks_path(&format!("watch-fix-{k}-reply"));
-        let not_posted = format!("the reply to review thread {i} of fix round {k} was not posted to {url}");
-        let leaks = self.host.scan_text(&self.state.cwd, body, base, &leaks_path);
-        let leaks = leaks.map_err(|e| OrchestratorError(format!("{not_posted}: {e}")))?;
-        if leaks.is_empty() {
-            return Ok(());
-        }
-        let found: String = leaks
-            .iter()
-            .map(|leak| {
-                format!("\n- line {} of the reply: {} (fingerprint `{}`)", leak.line, leak.rule, leak.fingerprint)
-            })
-            .collect();
-        Err(Stopped::Failed(OrchestratorError(format!(
-            "{not_posted}: gitleaks found what it takes for a secret in it (report: {leaks_path}):{found}\n\
-             The reply is thread {i}'s answer in {report_path}. Take the secret out of it there and resume the run: \
+        let remedy = format!(
+            "The reply is thread {i}'s answer in {report_path}. Take the secret out of it there and resume the run: \
              it stays in phase {WATCH} and posts the replies not posted yet."
-        ))))
+        );
+        self.host.refuse_secret_in_text(&self.state.cwd, body, base, &leaks_path, "the reply", &remedy).map_err(|e| {
+            Stopped::Failed(OrchestratorError(format!(
+                "the reply to review thread {i} of fix round {k} was not posted to {url}: {e}"
+            )))
+        })
     }
 
     /// Post the replies of review round k, the last of RunState::watch_fixes, which pushed already, to the pull request

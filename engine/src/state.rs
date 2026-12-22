@@ -1287,9 +1287,10 @@ impl RunState {
         format!("{}/review-{n}.md", self.dir())
     }
 
-    /// Where gitleaks' report on the push named push ("snapshot" or "publish") goes; each scan replaces it.
-    pub fn leaks_path(&self, push: &str) -> String {
-        format!("{}/leaks-{push}.json", self.dir())
+    /// Where gitleaks' report on the scan named scan goes, of what a push would publish ("publish"), a snapshot
+    /// ("snapshot") or a text to post ("pull-request"); each scan of that name replaces it.
+    pub fn leaks_path(&self, scan: &str) -> String {
+        format!("{}/leaks-{scan}.json", self.dir())
     }
 
     pub fn quality_path(&self, n: u32, q: u32) -> String {
