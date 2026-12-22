@@ -403,6 +403,12 @@ Commits made before 0.84.0 carry the same trailers under the keys `Orchestrator-
 The commit is made once: a resume in `publish` whose commit already exists does not amend it. Signing agents'
 commits is a separate question.
 
+The body also quotes the run's handoff files (the spec, the last report, the last quality file and the reviews), and an
+agent may have copied a token from a log into one. So the title and body are scanned for secrets before `gh` opens the
+pull request, by `gitleaks stdin` with the rules of the run's base. With a finding, or a scan that cannot run, none is
+opened: the run stops in phase `publish` with its branch pushed, naming the files the text comes from, and a resume,
+once the secret is out of them, opens it.
+
 ## Deleting run branches
 
 A run that opens a pull request leaves its branch `orchestrator/<slug>-<key>` locally and on `origin`. `prune`
@@ -502,7 +508,9 @@ and asks `gh` whether it merges cleanly now. If it does, `refresh`:
 
 A pull request merged or closed meanwhile has its conflict forgotten and the clearing recorded the same way, so
 that the next `drain` settles the run's spec by it: `done` for a merged one, `ready-for-human` for a closed one.
-`refresh` does not touch it otherwise. One that still conflicts, or whose
+`refresh` does not touch it otherwise. The description is scanned for secrets before it is posted again, as when the
+run opened it; with a finding, the pull request and the recorded conflict stay as they are, and `refresh` fails naming
+the run. One that still conflicts, or whose
 mergeability GitHub is still computing, is left as it is, and `refresh` exits `5`; run it again later. It prints
 a line per run.
 

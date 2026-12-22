@@ -62,11 +62,13 @@ pub fn has_conflict(s: &RunState) -> bool {
 /// closed, only record no conflicts. In every case that clears (a clean open one, a merged one, a closed one),
 /// for_later_drain also records the pull request as conflict_cleared (RunState::conflict_cleared). One that still
 /// conflicts, or whose mergeability GitHub has not computed yet, is left as it is. Returns what gh said, and so what
-/// was done.
+/// was done. The body is scanned for secrets, with the rules of the run's base, before it is posted again.
 ///
 /// for_later_drain is true for refresh run by hand, whose clearing a later drain is to take up, and false for drain's
 /// own refresh, which takes it up in the same pass. cwd is the project, where gh runs and the run's state is, on
-/// world's host. Errors, naming the run: gh fails, or its state.json changed since state was read (record_in_state).
+/// world's host. Errors, naming the run: gh fails; the body to post cannot be scanned or holds a secret, the
+/// pull request then left as it is and its conflicts recorded still; or its state.json changed since state was read
+/// (record_in_state).
 pub fn refresh_conflict(
     world: &Connected,
     cwd: &str,
@@ -97,6 +99,7 @@ pub fn refresh_conflict(
             return Ok(check);
         }
         if let Some(body) = &check.body {
+            refuse_secret_in_body(world, cwd, state, &url, body)?;
             host.edit_pr_body(cwd, &url, body)?;
         }
         if check.ready {
@@ -113,6 +116,29 @@ pub fn refresh_conflict(
         Ok(check)
     };
     refreshed().map_err(|e| OrchestratorError(format!("run {run_id}: {e}")))
+}
+
+/// Ok when gitleaks, with the rules of the base of state's run (Host::refuse_secret_in_text), finds no secret in body,
+/// the description about to be posted to the pull request at url. Errors, saying that the description was not edited:
+/// the run records no base; the scan cannot run; or it finds a secret, which GitHub shows already.
+fn refuse_secret_in_body(
+    world: &Connected,
+    cwd: &str,
+    state: &RunState,
+    url: &str,
+    body: &str,
+) -> Result<(), OrchestratorError> {
+    let remedy = "GitHub shows it already: revoke the secret, take it out of the description there, and refresh again.";
+    let scanned = match &state.base {
+        None => {
+            Err(OrchestratorError("the run records no base, whose rules it is scanned for secrets with".to_string()))
+        }
+        Some(base) => {
+            let leaks_path = state.leaks_path("refresh");
+            world.with.host.refuse_secret_in_text(cwd, body, base, &leaks_path, "the description", remedy)
+        }
+    };
+    scanned.map_err(|e| OrchestratorError(format!("the description of {url} was not edited: {e}")))
 }
 
 /// Refresh the run run_ref names (find_run), or without one every run in cwd that has_conflict, in run id order,

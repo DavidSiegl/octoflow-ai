@@ -74,6 +74,7 @@ fn approved(pr: &str, conflicts: &[&str]) -> Outcome {
     let (pr, conflicts): (String, Vec<String>) = (pr.into(), conflicts.iter().map(|c| c.to_string()).collect());
     Box::new(move |state| {
         (state.pr_url, state.base_branch, state.conflicts) = (Some(pr), Some("main".into()), conflicts);
+        state.base = Some("abc123".into());
         state.phase = DONE.into();
         Ok(Some(APPROVE.into()))
     })
@@ -1005,6 +1006,7 @@ fn conflicted_spec(d: &Drain, status: &str, verdict: &str, pr: &[(&str, Value)])
         ("phase", Value::from(DONE)),
         ("verdict", Value::from(verdict)),
         ("pr_url", Value::from(PR_A)),
+        ("base", Value::from("abc123")),
         ("base_branch", Value::from("main")),
         ("conflicts", Value::Array(vec![Value::from("x.py")])),
     ];

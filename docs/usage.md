@@ -37,9 +37,9 @@ that started its first quality round, so updating octoflow updates the gate for 
   `origin`, and refuses to start otherwise; `doctor` warns of it. `--worktree` needs a branch checked out and an
   `origin` even with `--no-pr`. `--issue` needs `gh` logged in even with `--no-pr`.
 - For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.19+ and git 2.36+. Every
-  push, and every reply `--answer-reviews` posts, is first scanned for secrets with the base's `.gitleaks.toml` and
-  `.gitleaksignore`, and refused on a finding. A reply's finding has the fingerprint `:<rule>:<line>`, which names no
-  reply: listed in `.gitleaksignore`, it lets that rule through on that line of every reply. A change git treats as
+  push, every pull request's title and description, and every reply `--answer-reviews` posts, is first scanned for secrets with the base's `.gitleaks.toml` and
+  `.gitleaksignore`, and refused on a finding. A finding in such a text has the fingerprint `:<rule>:<line>`, which names
+  no text: listed in `.gitleaksignore`, it lets that rule through on that line of every description and reply. A change git treats as
   binary ("Binary files ... differ") is not scanned, so a secret in it, such as a `.p12` keystore, is pushed
   unreported. git treats a file as binary when either side has a NUL in its first 8000
   bytes or is larger than `core.bigFileThreshold` (512 MiB unless set), or when your git configuration,

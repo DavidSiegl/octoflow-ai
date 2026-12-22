@@ -26,6 +26,7 @@ fn done_run(run_id: &str, url: &str, conflicts: &[&str], verdict: &str) -> RunSt
     let mut state = RunState::new(run_id, "a task", "/proj");
     state.phase = "done".into();
     state.round = 1;
+    state.base = Some("abc123".into());
     state.base_branch = Some("main".into());
     state.branch = Some("orchestrator/x".into());
     state.pr_url = Some(url.into());
@@ -215,6 +216,59 @@ fn a_run_recording_conflicts_without_a_base_branch_is_cleared_with_its_body_left
     assert_eq!(out, format!("{REFRESH_ID}: conflict cleared, ready for review  {REFRESH_URL}\n"));
     assert_eq!(t.pr_edits(), [ready(REFRESH_URL)]);
     assert_eq!(t.saved().get("conflicts"), Some(&Value::Array(vec![])));
+}
+
+/// A run to refresh whose pull request's description, below the warning, holds what the fake scan takes for a secret.
+fn described_with_a_secret() -> (Refresh, Value) {
+    let t = Refresh::new();
+    let warning = conflict_warning("main", &["a.py".to_string()]);
+    let body = format!("{warning}\n\nOpened by run x.\nkey = AKIA-PLANTED\n");
+    let saved = t.add(REFRESH_ID, REFRESH_URL, &["a.py"], APPROVE, Some(&body), &[]);
+    t.cli.f.host.state().secret_texts = vec!["AKIA-PLANTED".into()];
+    (t, saved)
+}
+
+#[test]
+fn a_description_holding_a_secret_is_not_posted_again() {
+    let (t, saved) = described_with_a_secret();
+    let leaks_path = format!("/proj/.octoflow-ai/runs/{REFRESH_ID}/leaks-refresh.json");
+    assert_eq!(
+        t.error(&[REFRESH_ID]),
+        format!(
+            "run {REFRESH_ID}: the description of {REFRESH_URL} was not edited: gitleaks found what it takes for a \
+             secret in it (report: {leaks_path}):\n- line 2 of the description: fake-secret (fingerprint \
+             `:fake-secret:2`)\nGitHub shows it already: revoke the secret, take it out of the description there, \
+             and refresh again."
+        )
+    );
+    let scans = t.cli.f.host.state().text_scans.clone();
+    assert_eq!(scans.len(), 1);
+    assert_eq!((scans[0].text.as_str(), scans[0].base.as_str()), ("Opened by run x.\nkey = AKIA-PLANTED\n", "abc123"));
+    // Neither edited nor marked ready, its conflicts still recorded.
+    assert_eq!(t.pr_edits(), []);
+    assert_eq!(t.saved(), saved);
+}
+
+#[test]
+fn a_description_that_cannot_be_scanned_is_not_posted_again() {
+    let (t, saved) = described_with_a_secret();
+    t.cli.f.host.state().text_scan_error = Some("gitleaks could not scan the text: FTL".into());
+    assert_eq!(
+        t.error(&[REFRESH_ID]),
+        format!(
+            "run {REFRESH_ID}: the description of {REFRESH_URL} was not edited: gitleaks could not scan the text: FTL"
+        )
+    );
+    // Nor without a base to take the rules from, which only a hand-edited state.json lacks.
+    t.resave(REFRESH_ID, &saved, &[("base", Value::Null)]);
+    assert_eq!(
+        t.error(&[REFRESH_ID]),
+        format!(
+            "run {REFRESH_ID}: the description of {REFRESH_URL} was not edited: the run records no base, whose rules \
+             it is scanned for secrets with"
+        )
+    );
+    assert_eq!(t.pr_edits(), []);
 }
 
 #[test]

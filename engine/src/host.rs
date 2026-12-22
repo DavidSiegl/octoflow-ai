@@ -1138,10 +1138,10 @@ pub trait Host {
         scan::scan_secrets(self, cwd, commit, base, scanned, report_path)
     }
 
-    /// The secrets gitleaks finds in text, which the run is about to post where the repository's readers see it, as a
-    /// reply in a review thread: each Leak's file and commit empty, its line text's, from 1, and its fingerprint
+    /// The secrets gitleaks finds in text, which the run is about to post where the repository's readers see it (a pull
+    /// request's title and description, a reply in a review thread): each Leak's file and commit empty, its line text's, from 1, and its fingerprint
     /// gitleaks' `:<rule>:<line>`, which a .gitleaksignore can list, and which names no text: such a line exempts that
-    /// rule on that line of every text scanned with those rules, every reply of every run. The rules are base's, taken
+    /// rule on that line of every text scanned with those rules, of every run. The rules are base's, taken
     /// as scan_secrets takes them, so that a commit after base cannot allowlist the text; a `gitleaks:allow` in text
     /// hides nothing. gitleaks runs with --redact and writes its JSON report to report_path, a path in the run's
     /// directory, beside the rules it reads, which are the files scan_secrets writes there.
@@ -1151,6 +1151,34 @@ pub trait Host {
     /// or one that is not a list of findings, or exits 1 with an empty one.
     fn scan_text(&self, cwd: &str, text: &str, base: &str, report_path: &str) -> Result<Vec<Leak>, OrchestratorError> {
         scan::scan_text(self, cwd, text, base, report_path)
+    }
+
+    /// Ok when scan_text, given the same cwd, text, base and report_path, finds no secret in text, which may then be
+    /// posted. Errors, for the caller to open with what was not posted: the scan cannot run, as scan_text says; or it
+    /// finds a secret, the error listing each finding's line, rule and fingerprint, never the secret, and ending with
+    /// remedy, what the human is to do about it. text_name is what the findings call text: "the reply".
+    fn refuse_secret_in_text(
+        &self,
+        cwd: &str,
+        text: &str,
+        base: &str,
+        report_path: &str,
+        text_name: &str,
+        remedy: &str,
+    ) -> Result<(), OrchestratorError> {
+        let leaks = self.scan_text(cwd, text, base, report_path)?;
+        if leaks.is_empty() {
+            return Ok(());
+        }
+        let found: String = leaks
+            .iter()
+            .map(|leak| {
+                format!("\n- line {} of {text_name}: {} (fingerprint `{}`)", leak.line, leak.rule, leak.fingerprint)
+            })
+            .collect();
+        Err(OrchestratorError(format!(
+            "gitleaks found what it takes for a secret in it (report: {report_path}):{found}\n{remedy}"
+        )))
     }
 
     /// The commit origin's branch is at; None when origin has no such branch.
