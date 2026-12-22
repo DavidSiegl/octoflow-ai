@@ -331,9 +331,9 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 - **The push's secret scan passes when git prints a warning.** Review 582 (F14), 2026-12-22, of `Host::scan_secrets`
   (`engine/src/host/scan.rs`): "`gitleaks git` loses its findings the same way (observed: a commit with the key,
   `GIT_TRACE=1`, exit 0)". gitleaks takes a git that writes to standard error for a failed one, logs "stderr is not
-  empty", reports `[]` and exits 0, so the commits are pushed unscanned. What would close it: a proof that gitleaks read
-  the commits, as `scan_text` has in `read_whole` and `both_runs_read_commit`, or any output on the standard error of
-  the scan's own `git log` (`allow_comments`) refused, with the `GIT_TRACE` variables unset for both.
+  empty", reports `[]` and exits 0, so the commits are pushed unscanned. It does the same for a git that is killed
+  without printing anything. What would close it: gitleaks' own `git log` watched, as `scan_text` has it done by
+  `SCAN_COMMITTED`'s REPO/bin/git, with the `GIT_TRACE` variables unset.
 - **Proofs run after the last round's review too.** No Builder turn follows to read them; only the draft pull
   request's review shows them, and each may take `PROOF_TIMEOUT`. Kept: a demonstrated defect is what the human
   most needs to see in a draft. Raised by the same review.

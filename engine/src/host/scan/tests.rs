@@ -720,7 +720,11 @@ fn a_text_real_gitleaks_reads_nothing_of_is_an_error_not_clean() {
     let warns = "echo 'warning: a warning' >&2";
     let after_the_proof = format!("[ -s '{run_dir}/gitleaks-text/proof.json' ] &&");
     let killed_midway = "{ /usr/bin/git \"$@\" | head -n 5; kill -9 $$; }";
-    let later = [warns, "kill -9 $$", killed_midway].map(|fault| format!("{after_the_proof} {fault}"));
+    // Inside the key, on the last line: gitleaks takes the diff for a whole one, and what is left for no key.
+    let killed_at_the_end =
+        "{ n=$(/usr/bin/git \"$@\" | wc -c); /usr/bin/git \"$@\" | head -c $((n - 15)); kill -9 $$; }";
+    let later =
+        [warns, "kill -9 $$", killed_midway, killed_at_the_end].map(|fault| format!("{after_the_proof} {fault}"));
     for first in [warns].into_iter().chain(later.iter().map(String::as_str)) {
         git_after(&bin, first);
         let host = ProcessHost::in_environment(environment(Some(&bin), &[]).into_iter(), &Interrupt::new());
