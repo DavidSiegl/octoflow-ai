@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AdapterInstall, Api, GateFile, Project, SetupCheck, SetupReport } from "../api";
+import type { AdapterInstall, Api, GateSetupReport, Project, SetupCheck, SetupReport } from "../api";
 import { Dialog } from "./Dialog";
 import { Failure } from "./Failure";
 
@@ -18,8 +18,8 @@ const LEVELS: { level: SetupCheck["level"]; heading: string }[] = [
 /** What a round of checks gave: the report, the error that kept the server from giving one, or null while it runs. */
 type Outcome = { report: SetupReport } | { error: string } | null;
 
-/** What setting up the quality gate gave: the files it looked after, the error it failed with, or null while it runs. */
-type GateOutcome = { files: GateFile[] } | { error: string } | null;
+/** What setting up the quality gate gave: its report, the error it failed with, or null while it runs. */
+type GateOutcome = { report: GateSetupReport } | { error: string } | null;
 
 /** How often the dialog asks how an install of an ACP adapter goes, while one runs, in milliseconds. */
 export const INSTALL_POLL_MS = 500;
@@ -29,13 +29,13 @@ const LOOK_TRIES = 5;
 
 /** What the project needs for a run, checked where its agents run, grouped by how much each check matters, a failed
  * one with its fix; a button that sets the project up for the local quality gate, showing which files it wrote
- * and which it kept; and, for each ACP adapter the report offers and has not installed, a button that starts an
- * install of it on the server. An install the server runs, started here or before the dialog opened, shows as
- * installing, followed every INSTALL_POLL_MS until it ends; then the checks run again if it installed the adapter,
- * and the error it failed with, or what it left in the installs' directory, shows. Setting up the gate waits for a
- * round to finish. Closing it records that setup was checked when every required check of the last round to finish
- * passed, which keeps the app from opening it by itself as Api.setupChecked says; a failure to record that is shown,
- * and closing once more closes without it. */
+ * and which it kept, and what the gate's init noted; and, for each ACP adapter the report offers and has not
+ * installed, a button that starts an install of it on the server. An install the server runs, started here or before
+ * the dialog opened, shows as installing, followed every INSTALL_POLL_MS until it ends; then the checks run again if it
+ * installed the adapter, and the error it failed with, or what it left in the installs' directory, shows. Setting up
+ * the gate waits for a round to finish. Closing it records that setup was checked when every required check of the last
+ * round to finish passed, which keeps the app from opening it by itself as Api.setupChecked says; a failure to record
+ * that is shown, and closing once more closes without it. */
 export function SetupDialog({ api, project, onClose }: Props) {
   // Which round of checks is shown: "Check again" starts the next.
   const [round, setRound] = useState(0);
@@ -140,7 +140,7 @@ export function SetupDialog({ api, project, onClose }: Props) {
   const setUpGate = () => {
     setGate(null);
     api.setUpGate(project).then(
-      (files) => setGate({ files }),
+      (report) => setGate({ report }),
       (error: Error) => setGate({ error: error.message }),
     );
   };
@@ -224,17 +224,18 @@ function CheckGroup({ heading, checks }: { heading: string; checks: SetupCheck[]
 }
 
 /** What setting up the local quality gate gave: a line for each file, wrote or kept as `octoflow doctor
- * --setup-gate` words them, and that they count once committed; the error it failed with; or that it runs. */
+ * --setup-gate` words them, under them each note of the gate's init, and that the files count once committed; the
+ * error it failed with; or that it runs. */
 function GateSetup({ outcome }: { outcome: GateOutcome }) {
   return (
     <section aria-label="Quality gate">
       <h3>Quality gate</h3>
       {outcome === null && <p className="loading">Setting up…</p>}
       {outcome && "error" in outcome && <Failure>{outcome.error}</Failure>}
-      {outcome && "files" in outcome && (
+      {outcome && "report" in outcome && (
         <>
           <ul className="checks">
-            {outcome.files.map((f) => (
+            {outcome.report.files.map((f) => (
               <li key={f.path} data-state={f.written ? "ok" : "warn"}>
                 <span className="word">{f.written ? "wrote" : "kept"}</span>{" "}
                 <span>
@@ -244,6 +245,9 @@ function GateSetup({ outcome }: { outcome: GateOutcome }) {
               </li>
             ))}
           </ul>
+          {outcome.report.notes.map((note, i) => (
+            <p key={i}>{note}</p>
+          ))}
           <p>
             <code>--quality-gate local</code> reads these from a run's base commit: commit them for a run to be judged
             by them.

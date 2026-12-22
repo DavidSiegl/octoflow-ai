@@ -385,6 +385,18 @@ pub struct SetUpFile {
     pub written: bool,
 }
 
+/// What set_up did to a project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetUpReport {
+    /// The files it looked after: the pin first when a pin was asked for, then those init said it wrote or kept, in
+    /// init's order.
+    pub files: Vec<SetUpFile>,
+    /// What init said besides, for the user to act on, such as what a `.config/nextest.toml` it kept must hold: each
+    /// line it printed on standard error that is not blank, as it printed it. Only init's words: nothing the look, the
+    /// download or an SSH connection prints there is among them. Empty when init said nothing.
+    pub notes: Vec<String>,
+}
+
 /// The first octoflow-gate release, as (major, minor), that ships `gate init`, which set_up runs.
 const FIRST_WITH_INIT: (u64, u64) = (0, 28);
 
@@ -398,9 +410,8 @@ const FIRST_WITH_INIT: (u64, u64) = (0, 28);
 /// Nothing is committed: a run's gate reads the files from the run's base commit, so they count once committed. cwd
 /// may start with ~, host's home.
 ///
-/// Returns the pin's SetUpFile first when pin is given, then one for each file init said it wrote or kept, in its
-/// order. The release is fetched into the host's gate cache and checked against its sha256 as a run's job does (the
-/// module's comment). Two commands on host, so two round trips over SSH, and a third, a curl of the release's
+/// The release is fetched into the host's gate cache and checked against its sha256 as a run's job does (the module's
+/// comment). Two commands on host, so two round trips over SSH, and a third, a curl of the release's
 /// `.sha256` asset, for a pin other than the built-in release, whose sha256 this engine knows, unless a ci/gate.pin is
 /// there already.
 ///
@@ -411,7 +422,7 @@ const FIRST_WITH_INIT: (u64, u64) = (0, 28);
 /// does not match its sha256. Then, the pin being written already: the pin cannot be written, as in a read-only
 /// checkout; init exits other than 0 (it wrote gate.toml) or 1 (one was there), or prints a line other than `written
 /// <path>` or `kept <path>`, said with what it said on standard error.
-pub fn set_up(host: &dyn Host, cwd: &str, pin: Option<&str>) -> Result<Vec<SetUpFile>, OrchestratorError> {
+pub fn set_up(host: &dyn Host, cwd: &str, pin: Option<&str>) -> Result<SetUpReport, OrchestratorError> {
     if let Some(version) = pin {
         if !is_version(version) {
             return Err(OrchestratorError(format!("'{version}' is not an octoflow-gate version")));
@@ -459,27 +470,28 @@ pub fn set_up(host: &dyn Host, cwd: &str, pin: Option<&str>) -> Result<Vec<SetUp
     let done = host.run(&argv, None, NETWORK_TIMEOUT)?;
     let failed =
         |what: String| OrchestratorError(format!("setting up the gate in {top} with octoflow-gate {release}: {what}"));
-    let mut lines: Vec<&str> = done.stdout.lines().collect();
-    let Some(init_exit) = lines.pop().and_then(|last| last.strip_prefix("ran ")) else {
+    let ran = done.stdout.split_once('\0').and_then(|(out, notes)| Some((out.rsplit_once("ran ")?, notes)));
+    let Some(((printed, init_exit), notes)) = ran else {
         return Err(failed(done.stderr.trim().to_string()));
     };
-    let init_said = |what: String| failed(format!("its gate init {what}: {}", done.stderr.trim()));
+    let init_said = |what: String| failed(format!("its gate init {what}: {}", notes.trim()));
     if !["0", "1"].contains(&init_exit) {
         return Err(init_said(format!("exited {init_exit}")));
     }
-    let mut set = Vec::new();
+    let mut files = Vec::new();
     if pin.is_some() && pin_to_write.is_none() {
-        set.push(SetUpFile { path: PIN_PATH.to_string(), written: false });
+        files.push(SetUpFile { path: PIN_PATH.to_string(), written: false });
     }
-    for line in &lines {
+    for line in printed.lines() {
         let file = match line.split_once(' ') {
             Some(("written", path)) if !path.is_empty() => SetUpFile { path: path.to_string(), written: true },
             Some(("kept", path)) if !path.is_empty() => SetUpFile { path: path.to_string(), written: false },
-            _ => return Err(init_said(format!("printed {:?}", lines.join("\n")))),
+            _ => return Err(init_said(format!("printed {:?}", printed.trim_end()))),
         };
-        set.push(file);
+        files.push(file);
     }
-    Ok(set)
+    let notes = notes.lines().filter(|line| !line.trim().is_empty()).map(str::to_string).collect();
+    Ok(SetUpReport { files, notes })
 }
 
 /// The ci/gate.pin set_up writes to hold a project at octoflow-gate version, whose tarball has sha256: a comment on
@@ -570,8 +582,9 @@ if [ -e "$p" ] || [ -L "$p" ]; then printf 'pin\0'; cat -- "$p" || exit 1; fi"#;
 /// URL as $1..$4, and, when a pin is to be written, its path from the top level and its text as $5 and $6. It unpacks
 /// the release into a directory of its own, removed after; writes the pin where nothing is at its path, printing
 /// `written <path>`, or `kept <path>` for what is there; runs the release's `gate init` at the top level, which prints
-/// such a line for each file it looks after; and last prints `ran <init's exit status>`. A step before init that fails
-/// says why on standard error and exits 1, without that line.
+/// such a line for each file it looks after; and last prints `ran <init's exit status>`, a NUL and what init said on
+/// standard error, which so stays apart from what the other steps, or an SSH connection, say there. A step before init
+/// that fails says why on standard error and exits 1, without printing a NUL.
 ///
 /// The pin's path is claimed by a create that fails on anything there (sh's noclobber) and then filled, so it never
 /// replaces a file made meanwhile; a reader may meet the pin empty for that moment.
@@ -590,8 +603,9 @@ if [ $# -ge 6 ]; then
     else fail "cannot write $top/$5"
     fi
 fi
-"$d/release/gate" init
-echo "ran $?""#;
+# init's standard error goes into said; its standard output goes on to the script's, by descriptor 3.
+{ said=$("$d/release/gate" init 2>&1 >&3 3>&-); ran=$?; } 3>&1
+printf 'ran %s\0%s' "$ran" "$said""#;
 
 /// The release version and sha256 a pin names, read as ci/fetch-gate.sh reads one: the first line not starting with
 /// #, `<version> <sha256>`, the version only letters, digits and `.+-`, as it goes into a URL, and the sha256 64
