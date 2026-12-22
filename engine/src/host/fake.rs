@@ -35,6 +35,15 @@ pub(crate) const MERGE_BASE_COMMIT: &str = "ba5eba5e0000000000000000000000000000
 /// FakeState::leaks' stand-in for the commit a scan is of.
 pub(crate) const SCANNED: &str = "scanned";
 
+/// The id of a commit made on parent: parent's, padded with zeros to 40 characters, its last four hex digits one
+/// higher. So a commit on a full commit id has one too, and a run started on it can save it as its base.
+pub(crate) fn commit_on(parent: &str) -> String {
+    let padded = format!("{parent:0<40}");
+    let (kept, last) = padded.split_at(padded.len() - 4);
+    let n = u16::from_str_radix(last, 16).expect("a commit's id ends in hex digits");
+    format!("{kept}{:04x}", n.wrapping_add(1))
+}
+
 /// One call of FakeHost::scan_secrets: its arguments but cwd.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Scan {
@@ -623,7 +632,7 @@ impl FakeState {
     /// HEAD moved on by a commit.
     fn commit_head(&mut self) {
         if let Some(head) = &mut self.head {
-            head.push_str("+commit");
+            *head = commit_on(head);
         }
     }
 

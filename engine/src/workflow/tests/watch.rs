@@ -9,7 +9,7 @@ use super::pull_request::rounds;
 use super::pull_request::{git_calls, BRANCH};
 use super::*;
 use crate::constants::WORKTREES_DIR;
-use crate::host::fake::{MERGE_BASE_COMMIT, SCANNED};
+use crate::host::fake::{commit_on, MERGE_BASE_COMMIT, SCANNED};
 use crate::host::{Check, CheckOutcome, FailedCheck, GhError, ReviewComment, ReviewThread, WatchedPr};
 use crate::pipeline::WATCH;
 use crate::quality::Leak;
@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const URL: &str = "https://github.com/o/r/pull/7";
 const MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
 /// The pull request's head as publish pushed it: the fake's HEAD after the run's one commit.
-const PUBLISHED: &str = "abc1230000000000000000000000000000000000+commit";
+const PUBLISHED: &str = "abc1230000000000000000000000000000000001";
 
 fn check(name: &str, outcome: CheckOutcome) -> Check {
     Check { name: name.into(), outcome, url: Some(format!("https://ci/{name}")) }
@@ -272,7 +272,7 @@ fn without_the_flag_nothing_is_watched_and_state_json_has_no_watch() {
 // -- fix rounds --------------------------------------------------------------------------------------------------
 
 /// The pull request's head once fix round 1 pushed its commit on PUBLISHED.
-const FIXED: &str = "abc1230000000000000000000000000000000000+commit+commit";
+const FIXED: &str = "abc1230000000000000000000000000000000002";
 
 /// The worktree a fix round of the fixture's run works in.
 fn fix_tree(f: &Fixture) -> String {
@@ -659,7 +659,7 @@ fn a_committed_merge_that_still_holds_conflict_markers_is_not_pushed() {
 #[test]
 fn a_committed_merges_markers_resolved_in_the_tree_are_committed_on_top_and_pushed() {
     use CheckOutcome::Passed;
-    let fixed = "merged+commit";
+    let fixed = &commit_on("merged");
     let answers = vec![Ok(conflicting(&["a.rs"])), Ok(open_at(fixed, Passed)), Ok(merged(0, Some(Passed)))];
     let f = mid_fix(FixCause::Conflict(vec!["a.rs".into()]), answers, true);
     f.host.state().head = Some("merged".into());

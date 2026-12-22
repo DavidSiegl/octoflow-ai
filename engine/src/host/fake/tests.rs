@@ -22,7 +22,7 @@ fn files_written_outside_the_run_directory_are_changes() {
     assert_eq!(git_status(&host, &proj("")).unwrap().lines().count(), 2);
     host.git("/proj", &["commit", "--quiet", "-m", "x", "-m", "note"]).unwrap();
     assert!(host.state().changed.is_empty());
-    assert_eq!(host.git_head("/proj").unwrap(), Some(format!("{BASE_COMMIT}+commit")));
+    assert_eq!(host.git_head("/proj").unwrap(), Some(commit_on(BASE_COMMIT)));
 }
 
 #[test]

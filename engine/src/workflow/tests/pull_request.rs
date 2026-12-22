@@ -5,6 +5,7 @@ use std::cell::RefCell;
 
 use super::*;
 use crate::error::OrchestratorError;
+use crate::host::fake::commit_on;
 use crate::host::{GhError, ORIGIN_LOOKUP_FAILED};
 
 /// The default run with one review round per verdict, each Builder turn changing /proj/limiter.py.
@@ -467,7 +468,7 @@ fn conflict_is_aborted_and_opens_a_draft_that_says_so() {
     assert!(position(&calls, &["merge", "--abort"]) < push);
     let host = f.host.state();
     // Pushed without the merge.
-    assert_eq!(host.head.as_deref(), Some("abc1230000000000000000000000000000000000+commit"));
+    assert_eq!(host.head.as_deref(), Some(commit_on(BASE_COMMIT).as_str()));
     assert!(!host.merge_head);
     let pr = &host.prs[0];
     assert!(pr.draft);
