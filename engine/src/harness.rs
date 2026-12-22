@@ -186,6 +186,22 @@ enum Config {
     OpencodeEnv,
 }
 
+impl Config {
+    /// The arguments that grant an agent started under permission_mode the directory dir; None when no argument does:
+    /// the harness has no flag for it, or takes the grant from its environment (OpencodeEnv).
+    fn grant_args(&self, dir: &str, permission_mode: Option<&str>) -> Option<[String; 2]> {
+        match self {
+            Config::Flags { add_dir } => add_dir.map(|flag| [flag.to_string(), dir.to_string()]),
+            Config::CodexOverride if permission_mode.is_some_and(|mode| CODEX_WRITING_MODES.contains(&mode)) => {
+                Some(["--add-dir".to_string(), dir.to_string()])
+            }
+            // A JSON string is a TOML one.
+            Config::CodexOverride => Some(["-c".to_string(), format!("{CODEX_WRITABLE_ROOTS}=[{}]", Value::from(dir))]),
+            Config::OpencodeEnv => None,
+        }
+    }
+}
+
 /// How a role's agent starts in a harness.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Launch {
@@ -411,25 +427,12 @@ impl Harness {
         }
         let mut env = vec![];
         match self.config {
-            Config::Flags { add_dir } => {
-                if let Some(model) = model {
-                    args.extend(["--model".to_string(), model.to_string()]);
-                }
-                if let (Some(dir), Some(flag)) = (extra_dir, add_dir) {
-                    args.extend([flag.to_string(), dir.to_string()]);
-                }
-            }
-            Config::CodexOverride => {
+            Config::Flags { .. } | Config::CodexOverride => {
                 if let Some(model) = model {
                     args.extend(["--model".to_string(), model.to_string()]);
                 }
                 if let Some(dir) = extra_dir {
-                    args.extend(if permission_mode.is_some_and(|mode| CODEX_WRITING_MODES.contains(&mode)) {
-                        ["--add-dir".to_string(), dir.to_string()]
-                    } else {
-                        // A JSON string is a TOML one.
-                        ["-c".to_string(), format!("{CODEX_WRITABLE_ROOTS}=[{}]", Value::from(dir))]
-                    });
+                    args.extend(self.config.grant_args(dir, permission_mode).into_iter().flatten());
                 }
             }
             Config::OpencodeEnv => {
