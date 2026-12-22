@@ -90,6 +90,8 @@ pub struct ProjectRuns {
     sweep: Arc<SweepConnect>,
     /// The project's absolute directory, where a run serve starts starts.
     cwd: String,
+    /// Whether cwd is kept apart from its checkout's project (Reached::apart).
+    apart: bool,
     /// The --cwd flag as the client gave it (target_args), for the records' resume commands.
     target: Vec<String>,
     /// Whether a process of an id runs on this machine, as RunState::health asks it: crate::runs::pid_alive, but in
@@ -144,13 +146,14 @@ struct Told {
 impl ProjectRuns {
     /// The project reached; target is as the field says.
     pub fn new(reached: Reached, target: Vec<String>) -> ProjectRuns {
-        let Reached { host, dir, console, sweep } = reached;
+        let Reached { host, dir, apart, console, sweep } = reached;
         let pid_alive = Arc::new(pid_alive);
         ProjectRuns {
             host,
             console,
             sweep,
             cwd: dir,
+            apart,
             target,
             pid_alive,
             forgetting: Mutex::new(()),
@@ -241,7 +244,12 @@ impl ProjectRuns {
         self.sweeping(stopping, |sweeper, _| forget_all(sweeper, &self.cwd, sweep))
     }
 
-    /// The project's absolute directory, as Host::resolve_dir gives it.
+    /// Whether the project is kept apart from its checkout's, as Reached::apart says.
+    pub fn apart(&self) -> bool {
+        self.apart
+    }
+
+    /// The project's absolute directory, as find_project gives it.
     pub fn cwd(&self) -> &str {
         &self.cwd
     }

@@ -138,7 +138,10 @@ fn a_dry_run_shows_the_ticket_runs_it_would_start() {
     d.ticket("s", "03-third", &ready_ticket("Third"));
     let r = d.drain(vec![], &["--dry-run"]);
     assert_eq!(r.status, 0, "{}", r.err);
-    assert_eq!(r.out, "would run, in order: p, s/01-first, s/03-third\n");
+    assert_eq!(
+        r.out,
+        "would run, in order: p, s/01-first, s/03-third\ns/02-second waits on:\n    s/01-first: ready-for-agent\n"
+    );
     assert_eq!(d.ticket_text("s", "01-first"), ready_ticket("First"));
 }
 
@@ -300,16 +303,16 @@ fn tickets_that_block_each_other_are_held_for_the_human_with_their_cycle_and_the
         "s/07-g needs the human: its blockers form a cycle: s/07-g -> s/07-g\n",
     ]
     .concat();
+    let waiting = "s/08-h waits on:\n    s/04-d: ready-for-agent\n";
     let held_t = "t/01-a needs the human: its blockers form a cycle: t/01-a -> s/06-f -> t/01-a\n";
 
     let r = d.drain(vec![], &["--dry-run"]);
     assert_eq!(r.status, EXIT_ERROR, "{}", r.err);
-    assert_eq!(r.out, format!("would run, in order: s/01-free\n{held}{held_t}"));
+    assert_eq!(r.out, format!("would run, in order: s/01-free\n{held}{waiting}{held_t}"));
 
     let r = d.drain(vec![approved(PR_A, &[])], &[]);
     assert_eq!(r.status, EXIT_ERROR, "{}", r.err);
     assert_eq!(d.tasks(), ["Free"]);
-    let waiting = "s/08-h waits on:\n    s/04-d: ready-for-agent\n";
     assert!(r.out.ends_with(&format!("{held}{waiting}{held_t}")), "{}", r.out);
     assert_eq!(d.ticket_text("s", "04-d"), blocked("05"));
 }

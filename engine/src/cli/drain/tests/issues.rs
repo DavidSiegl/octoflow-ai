@@ -357,6 +357,23 @@ fn an_issue_whose_run_cannot_be_read_is_skipped_unless_that_run_was_closed() {
     assert!(r.out.contains("#1: skipped: its run 20261201-000000-111111 is unreadable, not closed\n"), "{}", r.out);
 }
 
+#[test]
+fn an_issue_with_an_open_run_in_a_directory_kept_apart_below_the_top_level_is_skipped() {
+    let d = Drain::new();
+    let id = "20261201-000000-111111";
+    d.issue_run(1, id, 10_000, &[]);
+    {
+        let mut host = d.cli.f.host.state();
+        let saved = host.files.shift_remove(&format!("/proj/.octoflow-ai/runs/{id}/state.json")).unwrap();
+        host.files.insert(format!("/proj/pkg/.octoflow-ai/runs/{id}/state.json"), saved);
+        host.nested = vec!["pkg".to_string()];
+    }
+    d.issues(vec![listed(1, 0, &[], &[])]);
+    let r = d.drain_issues(vec![], &[]);
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert!(r.out.contains(&format!("#1: skipped: its run {id} is ")), "{}", r.out);
+}
+
 /// Review 525 F2: an issue a run would refuse, no writer having written any of it, is skipped and named, rather than
 /// started as a run that saves no state and so stops every later drain at it.
 #[test]

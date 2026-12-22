@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex};
 
 use super::fake::{resumed_session, Call, FakeHerdr, Turn};
 use super::*;
+use crate::agents::AgentLaunch;
 use crate::harness::harness;
 use crate::host::fake::FakeHost;
 use crate::host::tests::{assert_scrubbed, environment, tool, with_pathspec_switches};
 use crate::host::Host;
-use crate::state::RunState;
+use crate::state::{AgentRecord, RunState};
 use crate::test_support::{ended, hearing_sigint, raise_once_written, recorded_state, recordings, until_told, TempDir};
 
 /// Each command a ProcessHerdr ran, with the limit on its process.
@@ -1014,4 +1015,24 @@ fn herdr_does_not_open_a_run_whose_agents_run_over_acp() {
     let refusal = "run 20261120-000000-abcd runs its agents over ACP, not in herdr; the desktop app drives it";
     assert!(matches!(&opened, Err(crate::agents::AgentError::Failed(e)) if e.0 == refusal), "{opened:?}");
     assert!(ran.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_agent_that_does_not_come_up_in_time_is_reported_with_its_pane() {
+    let herdr = ProcessHerdr::with_runner(None, |argv, _| {
+        let late = error("timeout", "timed out waiting for agent startup").into_bytes();
+        Ok(if argv[1..3] == ["agent", "start"] { (1, vec![], late) } else { (0, result("{}").into_bytes(), vec![]) })
+    });
+    let mut run = RunState::new("20260929-120000-a1b2c3", "a task", "/proj");
+    run.agents.insert("build".into(), AgentRecord::new("build-a1b2c3", "w1:p2", "codex"));
+    let launch = AgentLaunch {
+        label: "Builder",
+        harness: "codex",
+        permission_mode: None,
+        model: None,
+        session: None,
+        extra_dir: None,
+    };
+    let refused = crate::agents::Agents::start(&herdr, &run, "build", &launch).unwrap_err();
+    assert_eq!(refused.to_string(), "herdr timeout: timed out waiting for agent startup; see pane w1:p2");
 }

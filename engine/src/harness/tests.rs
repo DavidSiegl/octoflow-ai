@@ -67,7 +67,10 @@ fn every_harness_s_tables_are_harness_json_s() {
     };
     assert_eq!(table_of("PERMISSION_ARGS"), Value::Object(permissions));
     assert_eq!(table_of("RESUME_ARGS"), Value::Object(resume));
-    assert_eq!(table_of("ADD_DIR_ARGS"), Value::Object(add_dir));
+    // Codex takes a directory as config now (codex_is_granted_a_directory_by_its_config_unless_its_sandbox_writes).
+    let mut recorded_add_dir = table_of("ADD_DIR_ARGS");
+    assert_eq!(recorded_add_dir.as_object_mut().unwrap().remove("codex"), Some(Value::from("--add-dir")));
+    assert_eq!(recorded_add_dir, Value::Object(add_dir));
     assert_eq!(table_of("SESSION_LOGS"), Value::Object(logs));
     // Only codex resumes by a subcommand, and its arguments start with it (launch below).
     assert!(HARNESSES.iter().all(|h| matches!(h.resume, Resume::Subcommand(_)) == (h.kind == "codex")));
@@ -88,14 +91,35 @@ fn each_mode_s_arguments_in_each_harness_are_harness_json_s() {
 #[test]
 fn the_launch_of_every_combination_is_harness_json_s() {
     // opencode's is left out (opencode_takes_its_model_and_grant_as_config): harness.json passes it --model, which
-    // opencode 2.0.24's TUI does not take.
+    // opencode 2.0.24's TUI does not take. So is codex's with a directory granted
+    // (codex_is_granted_a_directory_by_its_config_unless_its_sandbox_writes).
     let cases = cases("launch_args");
     assert_eq!(cases.len(), 5 * 9 * 3 * 3 * 3);
     for case in cases.iter().filter(|case| case[0] != "opencode" && case[0] != DROPPED) {
         let [kind, mode, model, session, extra, expected] = &case[..] else { panic!("{case:?}") };
+        if kind == "codex" && text(extra).is_some_and(|dir| !dir.is_empty()) {
+            continue;
+        }
         let h = harness(kind.as_str().unwrap()).unwrap();
         let launch = h.launch(text(mode), text(model), text(session), text(extra));
         assert_eq!(launch, Launch { args: strings(expected), env: vec![] }, "{case:?}");
+    }
+}
+
+#[test]
+fn codex_is_granted_a_directory_by_its_config_unless_its_sandbox_writes() {
+    let h = harness("codex").unwrap();
+    let config = |json: &str| ["-c".to_string(), format!("sandbox_workspace_write.writable_roots=[{json}]")];
+    for mode in [None, Some("default"), Some("acceptEdits"), Some("plan"), Some("bypassPermissions")] {
+        for (dir, json) in [("/proj/r", r#""/proj/r""#), ("/a b/\"ü\"", r#""/a b/\"ü\"""#)] {
+            let mut args = h.launch(mode, Some("m"), Some("s-1"), None).args;
+            // Where the sandbox writes, the flag, which adds to the human's own writable roots.
+            args.extend(match mode {
+                Some("acceptEdits" | "bypassPermissions") => ["--add-dir".to_string(), dir.to_string()],
+                _ => config(json),
+            });
+            assert_eq!(h.launch(mode, Some("m"), Some("s-1"), Some(dir)).args, args, "{mode:?}");
+        }
     }
 }
 
@@ -160,11 +184,10 @@ fn the_launch_is_the_same_each_time() {
 #[test]
 fn the_run_directory_is_granted_where_the_harness_can() {
     // The launch half, for the harnesses that take a flag; the Workflow half is in workflow/tests/harnesses.rs, and
-    // opencode's grant in
+    // codex's and opencode's grants in codex_is_granted_a_directory_by_its_config_unless_its_sandbox_writes and
     // opencode_takes_its_model_and_grant_as_config.
     let d = "/proj/.octoflow-ai/runs/r";
-    let grants: [(&str, &[&str]); 4] =
-        [("agy", &["--add-dir", d]), ("claude", &["--add-dir", d]), ("codex", &["--add-dir", d]), ("pi", &[])];
+    let grants: [(&str, &[&str]); 3] = [("agy", &["--add-dir", d]), ("claude", &["--add-dir", d]), ("pi", &[])];
     for (kind, grant) in grants {
         let h = harness(kind).unwrap();
         for (mode, model, session) in [(None, None, None), (Some("acceptEdits"), Some("m"), Some("s1"))] {

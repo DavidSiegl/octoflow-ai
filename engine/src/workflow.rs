@@ -28,6 +28,7 @@ use crate::local_gate;
 use crate::package_index::PackageIndexes;
 use crate::paths::file_name;
 use crate::pipeline::{past_the_steps, Pipeline, Step, DONE, PUBLISH, QUALITY, WATCH};
+use crate::project_dir::checkout_runs;
 use crate::prompts::Prompts;
 use crate::proofs::PROOF_TIMEOUT;
 use crate::pull_request::{
@@ -621,9 +622,10 @@ impl<'a> Workflow<'a> {
         )))
     }
 
-    /// The project's runs other than this one, as Host::run_states gives them. Errors: as run_states'.
+    /// The runs in this run's checkout other than this one, those of a directory kept apart included, as
+    /// checkout_runs gives them. Errors: as checkout_runs'.
     fn other_runs(&self) -> Result<Vec<SavedRun>, OrchestratorError> {
-        let mut runs = self.host.run_states(&self.state.cwd)?;
+        let mut runs = checkout_runs(self.host, &self.state.cwd)?;
         runs.retain(|run| run.shown().run_id != self.state.run_id);
         Ok(runs)
     }
@@ -649,7 +651,7 @@ impl<'a> Workflow<'a> {
                 return Err(OrchestratorError(format!(
                     "run {} is running in {} ({why}); one run at a time per checkout: wait for it, stop it, or \
                      use another clone",
-                    other.run_id, s.cwd
+                    other.run_id, other.cwd
                 )));
             }
         }

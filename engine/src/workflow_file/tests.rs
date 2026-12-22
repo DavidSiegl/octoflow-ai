@@ -323,6 +323,8 @@ fn invalid_files_name_the_problem() {
         ("step 1 (build): unknown key edit; did you mean edits?", format!("[[steps]]\n{step}edit = true\n")),
         ("the file: unknown key step; did you mean steps?", format!("[[step]]\n{step}")),
         ("it has no [[steps]]", "description = \"x\"\n".into()),
+        ("step 1 (build): prompt is blank", "[[steps]]\nid = \"build\"\nfile = \"b.md\"\nprompt = \"\"\n".into()),
+        ("step 1 (build): prompt is blank", "[[steps]]\nid = \"build\"\nfile = \"b.md\"\nprompt = \" \\n\"\n".into()),
         ("step 1 (build): file is missing", "[[steps]]\nid = \"build\"\nprompt = \"x\"\n".into()),
         ("step 1 (build): use names no step of the default workflow; it has spec, build, review", format!("[[steps]]\nuse = \"test\"\n{step}")),
         ("step 1 (build): edits must be true or false", format!("[[steps]]\n{}", step.replace("true", "\"yes\""))),

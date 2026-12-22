@@ -161,17 +161,45 @@ pub(crate) enum Resume {
     Subcommand(&'static str),
 }
 
+/// The permission modes whose codex arguments select a sandbox that writes.
+const CODEX_WRITING_MODES: [&str; 2] = ["acceptEdits", "bypassPermissions"];
+
+/// The key of codex's config that lists the directories its workspace-write sandbox may write to beside the workspace.
+const CODEX_WRITABLE_ROOTS: &str = "sandbox_workspace_write.writable_roots";
+
 /// How a harness takes the model its agent starts on and a directory it is granted.
 #[derive(Debug, PartialEq, Eq)]
 enum Config {
     /// By flags: `--model` before the model, and add_dir before the directory; add_dir None when the harness has no
     /// such flag.
     Flags { add_dir: Option<&'static str> },
+    /// The model by `--model`, and the directory by `--add-dir` under a permission mode of CODEX_WRITING_MODES. codex
+    /// 0.179.0 exits on that flag when its sandbox is read-only, as under plan, and without a mode in a directory it
+    /// has not been told to trust; so under any other mode the directory is codex's config of its workspace-write
+    /// sandbox's writable roots, in place of any the human's own config names, which a read-only sandbox ignores, codex
+    /// asking before it writes.
+    CodexOverride,
     /// By opencode's JSON config in OPENCODE_CONFIG_CONTENT: opencode 2.0.24's TUI has no `--model` and no flag that
     /// grants a directory, and asks before writing outside its working directory. Only a `--standalone` opencode
     /// reads the variable; without that flag the TUI joins opencode's background service, whose config was read when
     /// the service started.
     OpencodeEnv,
+}
+
+impl Config {
+    /// The arguments that grant an agent started under permission_mode the directory dir; None when no argument does:
+    /// the harness has no flag for it, or takes the grant from its environment (OpencodeEnv).
+    fn grant_args(&self, dir: &str, permission_mode: Option<&str>) -> Option<[String; 2]> {
+        match self {
+            Config::Flags { add_dir } => add_dir.map(|flag| [flag.to_string(), dir.to_string()]),
+            Config::CodexOverride if permission_mode.is_some_and(|mode| CODEX_WRITING_MODES.contains(&mode)) => {
+                Some(["--add-dir".to_string(), dir.to_string()])
+            }
+            // A JSON string is a TOML one.
+            Config::CodexOverride => Some(["-c".to_string(), format!("{CODEX_WRITABLE_ROOTS}=[{}]", Value::from(dir))]),
+            Config::OpencodeEnv => None,
+        }
+    }
 }
 
 /// How a role's agent starts in a harness.
@@ -275,7 +303,7 @@ pub const HARNESSES: [Harness; 5] = [
             ("plan", &["--sandbox", "read-only"]),
         ]),
         resume: Resume::Subcommand("resume"),
-        config: Config::Flags { add_dir: Some("--add-dir") },
+        config: Config::CodexOverride,
         session_log: None,
         // Through its adapter, 2.5.0 (crate::acp_adapter), whose session modes herdr-gui-decoupling ticket 08 found:
         // read-only (asks before an edit or the network), workspace-write (edits the workspace, asks outside it),
@@ -399,12 +427,12 @@ impl Harness {
         }
         let mut env = vec![];
         match self.config {
-            Config::Flags { add_dir } => {
+            Config::Flags { .. } | Config::CodexOverride => {
                 if let Some(model) = model {
                     args.extend(["--model".to_string(), model.to_string()]);
                 }
-                if let (Some(dir), Some(flag)) = (extra_dir, add_dir) {
-                    args.extend([flag.to_string(), dir.to_string()]);
+                if let Some(dir) = extra_dir {
+                    args.extend(self.config.grant_args(dir, permission_mode).into_iter().flatten());
                 }
             }
             Config::OpencodeEnv => {
