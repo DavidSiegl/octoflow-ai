@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentEvent, type Api, HttpError, type RunRecord, type Conversation as Session } from "../api";
@@ -685,6 +687,32 @@ describe("the conversation of an agent over ACP", () => {
     await readAgain();
     expect(list.children.length).toBeGreaterThan(4);
     expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
+  });
+
+  // jsdom drops a border shorthand that holds a var(), so of the rule down the left this sees only the colour set by
+  // itself, the human's; the indent stands for the rest, being set beside it.
+  it("indents a prompt once, on the element that has its sender's colour", async () => {
+    const prompted = [...session("interview"), event(12, { kind: "prompt", text: "per client", from: "human" })];
+    const list = show(fakeApi([{ session_start: 1, events: prompted, answerable: true }]).api);
+    await within(list).findByText("per client");
+    // The app's own stylesheet, which main.tsx loads and a test does not.
+    const style = document.createElement("style");
+    style.textContent = readFileSync(resolve(import.meta.dirname, "../styles.css"), "utf8");
+    document.head.append(style);
+    try {
+      /** The class, indent and rule's colour of each indented element of the item holding text. */
+      const indented = (text: string) => {
+        const item = within(list).getByText(text).closest("li") as HTMLElement;
+        return [item, ...item.querySelectorAll("*")]
+          .map((el) => ({ of: el.className, css: getComputedStyle(el) }))
+          .filter(({ css }) => parseFloat(css.paddingLeft) > 0)
+          .map(({ of, css }) => [of, css.paddingLeft, css.borderLeftColor]);
+      };
+      expect(indented("Write the spec")).toEqual([["prompt from-orchestrator", "8px", expect.not.stringContaining("--accent")]]);
+      expect(indented("per client")).toEqual([["prompt from-human", "8px", "var(--accent)"]]);
+    } finally {
+      style.remove();
+    }
   });
 });
 
