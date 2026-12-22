@@ -32,7 +32,7 @@ use crate::project_dir::checkout_runs;
 use crate::prompts::Prompts;
 use crate::proofs::PROOF_TIMEOUT;
 use crate::pull_request::{
-    branch_name, commit_note, commit_title, pr_body, provenance, spec_title, GateEvidence, QualityFile,
+    branch_name, commit_note, commit_title, pr_body, provenance, spec_title, uncut_pr_body, GateEvidence, QualityFile,
 };
 use crate::quality::parse_gate;
 use crate::run_commands::RunCommands;
@@ -1373,7 +1373,7 @@ impl<'a> Workflow<'a> {
                 let base_branch = self.base_branch()?;
                 self.merge_moved_base(&wd, &branch, &base_branch)?;
                 self.rewrite_on_leak(&base, push)?;
-                self.open_pull_request(&wd, &branch, &base_branch, &title, &spec, &quality)?;
+                self.open_pull_request(&branch, &base, &base_branch, &title, &spec, &quality)?;
             } else {
                 self.rewrite_on_leak(&base, push)?;
                 self.state.push_only = Some(PushOnly::Pushed);
@@ -1384,14 +1384,16 @@ impl<'a> Workflow<'a> {
         Ok(self.leave_work_dir()?)
     }
 
-    /// Open the pull request of branch, pushed from wd, into base_branch, titled title, a draft for a run that did not
+    /// Open the pull request of branch, pushed already, into base_branch, titled title, a draft for a run that did not
     /// succeed or conflicts with its base, and save its URL; its body is pr_body's, of the contract spec, the last
-    /// round's report and reviews, and quality. Tells the human of it, and of a conflict. Errors: a handoff file
-    /// cannot be read; gh does not open it; saving fails.
+    /// round's report and reviews, and quality. Title and body are first scanned for secrets with the rules of base,
+    /// the run's base commit. Tells the human of the pull request, and of a conflict. Errors: a handoff file cannot be
+    /// read; the title and body cannot be scanned, or hold a secret (refuse_secret_in_pull_request); gh does not open
+    /// it; saving fails.
     fn open_pull_request(
         &mut self,
-        wd: &str,
         branch: &str,
+        base: &str,
         base_branch: &str,
         title: &str,
         spec: &str,
@@ -1403,6 +1405,8 @@ impl<'a> Workflow<'a> {
             self.round_reviews(n)?.into_iter().map(|(step, text)| (step.name(n, 0), text)).collect();
         let s = &self.state;
         let body = pr_body(s, spec, &report, &reviews, quality);
+        let uncut = uncut_pr_body(s, spec, &report, &reviews, quality);
+        self.refuse_secret_in_pull_request(branch, base, title, &uncut, spec, quality)?;
         if let Some(issue) = s.issue.as_ref().filter(|issue| issue.default_branch != base_branch) {
             self.human.log(&format!(
                 "the pull request goes into {base_branch}, not {}, its repository's default branch, so merging it \
@@ -1411,7 +1415,7 @@ impl<'a> Workflow<'a> {
             ));
         }
         let draft = !s.succeeded() || !s.conflicts.is_empty();
-        let url = self.host.create_pr(wd, base_branch, branch, title, &body, draft)?;
+        let url = self.host.create_pr(s.work_dir(), base_branch, branch, title, &body, draft)?;
         self.state.pr_url = Some(url.clone());
         self.save()?;
         self.human.log(&format!("opened {url}"));
@@ -1419,6 +1423,57 @@ impl<'a> Workflow<'a> {
             self.human.notify(&format!("Pull request conflicts with {base_branch}"), &url);
         }
         Ok(())
+    }
+
+    /// Ok when gitleaks, with the rules of the run's base commit base (Host::refuse_secret_in_text), finds no secret in
+    /// title and body, those of the pull request about to be opened for branch from the contract spec, quality and the
+    /// last round's other handoff files; body is uncut (uncut_pr_body). Both are scanned as one text, title its first
+    /// line. Errors: the scan cannot run; or it finds a secret, the error naming the files the text comes from, for the
+    /// human to take it out there and resume, which opens the pull request of the branch already pushed.
+    fn refuse_secret_in_pull_request(
+        &self,
+        branch: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+        spec: &str,
+        quality: &GateEvidence,
+    ) -> Outcome<()> {
+        let (s, dir, n) = (&self.state, self.state.dir(), self.state.round);
+        let steps = [(self.pipeline.contract(), 0), (self.pipeline.last_edit(), n)];
+        let mut sources: Vec<String> =
+            steps.iter().filter_map(|(step, n)| Some((*step)?.last_path(&dir, *n, s.quality_round))).collect();
+        sources.extend(self.pipeline.verdict_files(&dir, n).into_iter().map(|(_, path)| path));
+        sources.extend(quality.last.as_ref().map(|last| s.quality_path(last.round, last.quality_round)));
+        let mut written = vec![];
+        for path in sources {
+            if self.host.read(&path)?.is_some() {
+                written.push(path);
+            }
+        }
+        // As change_title takes the title.
+        if spec_title(spec).is_none_or(|t| t.is_empty()) {
+            written.push(format!("the task in {dir}/state.json"));
+        }
+        let remedy = format!(
+            "Line 1 is the title, which the pushed commit's message has too: revoke a secret found there. The text \
+             comes from {}. Take the secret out of it there and resume the run: it stays in phase {PUBLISH} and opens \
+             the pull request.",
+            written.join(", ")
+        );
+        let text = format!("{title}\n\n{body}");
+        let leaks_path = s.leaks_path("pull-request");
+        let refused = self.host.refuse_secret_in_text(
+            s.work_dir(),
+            &text,
+            base,
+            &leaks_path,
+            "its title and description",
+            &remedy,
+        );
+        refused.map_err(|e| {
+            Stopped::Failed(OrchestratorError(format!("{branch} is pushed, but its pull request was not opened: {e}")))
+        })
     }
 
     /// Merge origin's base_branch, as it is now, into the run's branch in wd, since the base may have moved on while the

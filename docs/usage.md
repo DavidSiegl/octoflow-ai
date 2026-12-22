@@ -36,15 +36,17 @@ that started its first quality round, so updating octoflow updates the gate for 
   [`gh`](https://cli.github.com) logged in. A run checks before its first turn that `gh` finds the repository at
   `origin`, and refuses to start otherwise; `doctor` warns of it. `--worktree` needs a branch checked out and an
   `origin` even with `--no-pr`. `--issue` needs `gh` logged in even with `--no-pr`.
-- For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.19+ and git 2.36+. Every
-  push, and every reply `--answer-reviews` posts, is first scanned for secrets with the base's `.gitleaks.toml` and
-  `.gitleaksignore`, and refused on a finding. A reply's finding has the fingerprint `:<rule>:<line>`, which names no
-  reply: listed in `.gitleaksignore`, it lets that rule through on that line of every reply. A change git treats as
-  binary ("Binary files ... differ") is not scanned, so a secret in it, such as a `.p12` keystore, is pushed
-  unreported. git treats a file as binary when either side has a NUL in its first 8000
-  bytes or is larger than `core.bigFileThreshold` (512 MiB unless set), or when your git configuration,
-  `.git/info/attributes` or `core.attributesFile` marks it binary, e.g. with `-diff` (the repository's own
-  `.gitattributes` does not count). A text file that replaces a binary one is not scanned either.
+- For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.24+ and git 2.36+. Every push,
+  every pull request's title and description, and every reply `--answer-reviews` posts, is first scanned for secrets
+  with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a finding. A description or reply is scanned as
+  a file named `posted-text`, so an allowlist by `paths` for other files does not cover it: a fixture's key that the
+  push may hold is a finding where an agent quotes it. A finding in such a text has the fingerprint `:<rule>:<line>`,
+  which names no text: listed in `.gitleaksignore`, it lets that rule through on that line of every description and
+  reply. A change git treats as binary ("Binary files ... differ") is not scanned, so a secret in it, such as a `.p12`
+  keystore, is pushed unreported. git treats a file as binary when either side has a NUL in its first 8000 bytes or is
+  larger than `core.bigFileThreshold` (512 MiB unless set), or when your git configuration, `.git/info/attributes` or
+  `core.attributesFile` marks it binary, e.g. with `-diff` (the repository's own `.gitattributes` does not count). A
+  text file that replaces a binary one is not scanned either.
 - For `--quality-gate local`: a project on a Linux x86_64 machine, with git 2.34+, curl, tar, setsid, ps, sha256sum
   (or shasum), gitleaks, and the test commands and linters the project's `gate.toml` runs, all on `PATH`
   ([the local gate](quality-gate.md#the-local-gate)).
@@ -212,7 +214,7 @@ directly.
 | `0` | Approved, or `FINISHED` for a workflow without a verdict step. |
 | `3` | Changes still requested after the last round, or `QUALITY_GATE_FAILED` for a workflow without a verdict step. The pull request is a draft. |
 | `4` | Approved or finished, but the pull request conflicts with its base branch, so it is a draft. |
-| `5` | `drain`: the specs and tickets left wait on blockers that are not `done` or `resolved`, were deleted or emptied while it ran, or became ready while it ran with an earlier run on their `Run:` line, which the next drain reads. `refresh`: a pull request still conflicts, or GitHub has not yet computed whether it does. |
+| `5` | `drain`: the specs and tickets left wait on blockers that are not `done` or `resolved`, were deleted or emptied while it ran, or became ready while it ran with an earlier run on their `Run:` line, which the next drain reads. `refresh`: a pull request still conflicts, GitHub has not yet computed whether it does, or its description was not edited because it holds a secret or could not be scanned for one. |
 | `1` | Error. |
 | `130` | Interrupted. |
 

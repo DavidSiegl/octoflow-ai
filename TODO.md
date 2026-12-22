@@ -253,10 +253,16 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   shell's own crate, the one crate the UI stage's `cargo check` leaves it; but everything else they run (the gate's
   cargo-mutants, npm) still shares the 3 GB beside a locked rustc, as do other jobs' builds on the node. Decided
   against (2026-11-03): raising it; the 3 GB stays until a build is OOM-killed, which reopens it.
-- **`doctor` checks gitleaks's `git` subcommand, not its version.** README asks for gitleaks 8.19 or later; the
-  check reuses `Host.gitleaks_problem`, the run's pre-push check, which asks `gitleaks git --help` because a
-  distribution's build may print no version number. So `doctor` shows no gitleaks version. Kept by choice
-  (2026-10-24).
+- **`doctor` shows no gitleaks version.** It says only whether gitleaks is new enough for the secret scans: the check
+  reuses `Host::gitleaks_problem`, the run's own, which looks for a flag in `gitleaks git --help` because a
+  distribution's build may print no version number. Kept by choice (2026-10-24).
+- **The push's secret scan passes when git prints a warning.** Review 582 (F14), 2026-12-22, of `Host::scan_secrets`
+  (`engine/src/host/scan.rs`): "`gitleaks git` loses its findings the same way (observed: a commit with the key,
+  `GIT_TRACE=1`, exit 0)". gitleaks takes a git that writes to standard error for a failed one, logs "stderr is not
+  empty", reports `[]` and exits 0, so the commits are pushed unscanned. It does the same for a git that is killed
+  without printing anything. What would close it: the scan's log checked as `scan_text` does in
+  `both_runs_read_as_much`, against a second run or the scan's own `git log` (`allow_comments`), with the `GIT_TRACE`
+  variables unset.
 - **Proofs run after the last round's review too.** No Builder turn follows to read them; only the draft pull
   request's review shows them, and each may take `PROOF_TIMEOUT`. Kept: a demonstrated defect is what the human
   most needs to see in a draft. Raised by the same review.
@@ -288,6 +294,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   and unchecked", "In (b) that run still races GitHub's immediate merge. A conflict cleared by a change to the base
   rather than the head raises no pull-request event at all." Decided against (the user's ruling, 2026-11-11): a
   ruleset that requires the check on every branch, or one that restricts merges outside `main`.
+- **A commit's message is pushed without a secret scan.** Found in todo/202 (GitHub #1007), 2026-12-22, by reading:
+  `gitleaks git` (`Host::scan_secrets`, `engine/src/host/scan.rs`) reads the commits' diffs, not their messages, and the
+  run's commit takes its title from the spec or the task (`change_title`, `engine/src/workflow.rs`). A secret there is
+  on origin before the pull request's title is scanned and refused, and taking it out of the spec does not amend the
+  commit. What would close it: the message scanned with `Host::refuse_secret_in_text` before `commit_change` commits.
 - **The secret scan does not look inside a change git diffs as binary.** Neither gitleaks nor `allow_comments`
   (`engine/src/host/scan.rs`) reads a change `git log -p` shows as "Binary files ... differ"; which changes those are
   is in `Host::scan_secrets`'s doc. gitleaks skips one before any rule runs, path rules and its own `pkcs12-file`

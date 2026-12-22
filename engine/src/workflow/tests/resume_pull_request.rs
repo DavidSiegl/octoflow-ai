@@ -6,6 +6,7 @@
 
 use super::pull_request::{git_calls, BRANCH, FAST_FORWARD, FETCH, MERGE};
 use super::*;
+use crate::constants::PR_SECTION_LIMIT;
 use crate::host::GIT_STATUS_ARGS;
 use crate::state::{PushOnly, BRANCH_PUSHED_ONLY};
 use crate::test_support::herdr_server;
@@ -111,6 +112,103 @@ fn publish_resumed_after_the_commit_does_not_commit_again() {
     assert!(!f.herdr.state().calls.iter().any(|c| matches!(c, Call::Workspace { .. })));
     // Whether HEAD is the Builder's commit or the merge commit after it, origin's base is in it.
     assert_eq!(count(&calls, MERGE), 0);
+}
+
+/// approved_publish of a run at the pull request's step: its spec is titled title, and its Builder's report is report.
+fn pull_request_to_open(title: &str, report: &str) -> Fixture {
+    let mut state = approved_publish();
+    state.base = Some("abc123".into());
+    let f = Fixture::resume(host_on("def456", BRANCH), state, vec![], &[], &[]);
+    f.put(&f.state.spec_path(), &format!("# {title}\n"));
+    f.put(&f.state.build_path(1), report);
+    f.host.state().secret_texts = vec!["AKIA-PLANTED".into()];
+    f
+}
+
+#[test]
+fn a_pull_request_holding_a_secret_is_not_opened_until_the_handoff_file_drops_it() {
+    let mut f = pull_request_to_open("Add a limiter", "STATUS: DONE\nThe log says key = AKIA-PLANTED\n");
+    let message = failure(f.workflow(f.as_saved()).run());
+
+    // The title and the body were scanned as one text, with the rules of the run's base.
+    let scans = f.host.state().text_scans.clone();
+    assert_eq!(scans.len(), 1);
+    let leaks_path = f.state.leaks_path("pull-request");
+    assert_eq!((scans[0].base.as_str(), &scans[0].report_path), ("abc123", &leaks_path));
+    assert!(scans[0].text.starts_with("Add a limiter\n\nOpened by Octoflow AI run"), "{}", scans[0].text);
+    let line = scans[0].text.lines().position(|l| l.contains("AKIA-PLANTED")).unwrap() + 1;
+    assert_eq!(
+        message,
+        format!(
+            "{BRANCH} is pushed, but its pull request was not opened: gitleaks found what it takes for a secret in it \
+             (report: {leaks_path}):\n- line {line} of its title and description: fake-secret (fingerprint \
+             `:fake-secret:{line}`)\nLine 1 is the title, which the pushed commit's message has too: revoke a \
+             secret found there. The text comes from {}, {}. Take the secret out of it there and resume \
+             the run: it stays in phase publish and opens the pull request.",
+            f.state.spec_path(),
+            f.state.build_path(1),
+        )
+    );
+    assert!(f.host.state().prs.is_empty());
+    let saved = f.saved();
+    assert_eq!((text(&saved, "phase"), text(&saved, "error")), (Some("publish".into()), Some(message)));
+    assert_eq!(saved["pr_url"], Value::Null);
+
+    // The branch is on origin already; the resume opens the pull request all the same.
+    f.put(&f.state.build_path(1), "STATUS: DONE\nThe log names a key.\n");
+    f.state = RunState::from_saved(&f.saved()).unwrap();
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    let prs = f.host.state().prs.clone();
+    assert_eq!(prs.len(), 1);
+    assert!(prs[0].body.contains("The log names a key."), "{}", prs[0].body);
+}
+
+#[test]
+fn every_handoff_file_a_pull_request_quotes_is_scanned_and_named() {
+    // Past where the description cuts a section, so that only the uncut text holds it.
+    let far = "x".repeat(PR_SECTION_LIMIT) + "\nAKIA-PLANTED\n";
+    let mut f = pull_request_to_open("Add a limiter", "STATUS: DONE\n");
+    f.state.quality_round = 1;
+    let (review, quality) = (f.state.review_path(1), f.state.quality_path(1, 1));
+    f.put(&review, &format!("VERDICT: APPROVE\n{far}"));
+    f.put(&quality, &format!("GATE: OK\n{far}"));
+    let message = failure(f.workflow(f.as_saved()).run());
+    assert_eq!(message.matches("fake-secret (fingerprint").count(), 2, "{message}");
+    assert!(message.contains(&format!("{}, {review}, {quality}. Take", f.state.build_path(1))), "{message}");
+    assert!(f.host.state().prs.is_empty());
+}
+
+#[test]
+fn a_pull_request_whose_title_holds_a_secret_is_not_opened() {
+    let f = pull_request_to_open("Rotate AKIA-PLANTED", "STATUS: DONE\n");
+    let message = failure(f.workflow(f.as_saved()).run());
+    assert!(message.contains("- line 1 of its title and description: fake-secret"), "{message}");
+    assert!(!message.contains("AKIA-PLANTED"), "{message}");
+    assert!(f.host.state().prs.is_empty());
+}
+
+#[test]
+fn a_secret_in_a_title_taken_from_the_task_is_looked_for_in_state_json() {
+    let mut f = pull_request_to_open("Unused", "STATUS: DONE\n");
+    f.state.task = "Rotate AKIA-PLANTED".into();
+    f.put(&f.state.spec_path(), "No title here.\n");
+    let message = failure(f.workflow(f.as_saved()).run());
+    assert!(message.contains(&format!("the task in {}/state.json", f.state.dir())), "{message}");
+    assert!(f.host.state().prs.is_empty());
+}
+
+#[test]
+fn a_pull_request_gitleaks_cannot_scan_is_not_opened() {
+    let f = pull_request_to_open("Add a limiter", "STATUS: DONE\n");
+    f.host.state().text_scan_error = Some("gitleaks could not scan the text: it exited with status 2: FTL".into());
+    assert_eq!(
+        failure(f.workflow(f.as_saved()).run()),
+        format!(
+            "{BRANCH} is pushed, but its pull request was not opened: gitleaks could not scan the text: it exited \
+             with status 2: FTL"
+        )
+    );
+    assert!(f.host.state().prs.is_empty());
 }
 
 #[test]

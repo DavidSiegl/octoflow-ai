@@ -310,7 +310,7 @@ pub(crate) struct FakeState {
     /// Each scan, in order.
     pub scans: Vec<Scan>,
     /// What scan_text finds a secret: a text holding one of these has a Leak of rule "fake-secret" on each line that
-    /// holds one, as gitleaks stdin reports it, with no file or commit.
+    /// holds one, with no file or commit.
     pub secret_texts: Vec<String>,
     /// Each scan_text call, in order.
     pub text_scans: Vec<TextScan>,
