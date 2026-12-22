@@ -1059,12 +1059,15 @@ pub trait Host {
         Ok(())
     }
 
-    /// Why gitleaks with its `git` subcommand (8.19 and later), which scan_secrets runs, cannot run here; None
-    /// when it can. Its help, not its version, is asked: a distribution's build may print no version number.
+    /// Why a gitleaks that scan_secrets and scan_text can rely on, 8.27 or later, cannot run here; None when it can.
+    /// Its help, not its version, is asked (GITLEAKS_NEW_FLAG): a distribution's build may print no version number.
     fn gitleaks_problem(&self) -> Option<String> {
         match self.run(&["gitleaks", "git", "--help"], None, DEFAULT_TIMEOUT) {
             Err(e) => Some(format!("gitleaks cannot be started ({e})")),
             Ok(proc) if proc.status != 0 => Some("`gitleaks git` does not run".to_string()),
+            Ok(proc) if !proc.stdout.contains(crate::constants::GITLEAKS_NEW_FLAG) => {
+                Some("gitleaks is older than 8.27".to_string())
+            }
             Ok(_) => None,
         }
     }

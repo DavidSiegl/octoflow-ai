@@ -106,6 +106,12 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
     Ok(leaks)
 }
 
+/// The blanks scan_text puts before its text: more than the 32774 bytes h2non/filetype reads of an input to tell its
+/// type. `gitleaks stdin` scans nothing of an input whose type is a program, an archive or a document, and exits 0, and
+/// text can look like one: it starts with "SQLite" or "%PDF", or has "ustar" at byte 257 or "CD001" at byte 32769.
+/// Blanks rather than line breaks, so that a finding's line is the text's.
+const TYPE_PAD: usize = 33 * 1024;
+
 /// Host::scan_text, which says what it does.
 pub(super) fn scan_text<H: Host + ?Sized>(
     host: &H,
@@ -124,7 +130,8 @@ pub(super) fn scan_text<H: Host + ?Sized>(
     argv.extend(["gitleaks", "stdin", "--ignore-gitleaks-allow", "--redact", "--no-banner", "--no-color"]);
     argv.extend(["--exit-code", "1", "--report-format", "json", "--report-path", report_path, "--config", &config]);
     argv.extend(["--gitleaks-ignore-path", &ignore]);
-    let proc = host.run(&argv, Some(text), GITLEAKS_TIMEOUT)?;
+    let padded = " ".repeat(TYPE_PAD) + text;
+    let proc = host.run(&argv, Some(&padded), GITLEAKS_TIMEOUT)?;
     reported(host, &proc, report_path, &failed)
 }
 

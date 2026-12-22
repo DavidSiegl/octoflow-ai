@@ -26,17 +26,24 @@ pub struct ConflictCheck {
     /// Whether clearing the conflict takes the pull request out of draft: it is OPEN, MERGEABLE and a draft, and the
     /// run succeeded (RunState::succeeded).
     pub ready: bool,
+    /// Why nothing was done though the conflict cleared: body, about to be posted, holds a secret or could not be
+    /// scanned for one (refuse_secret_in_body). None in a dry run, which scans nothing.
+    pub refused: Option<String>,
 }
 
 impl ConflictCheck {
-    /// Whether the run's conflicts are forgotten: its pull request merges cleanly, or is merged or closed.
+    /// Whether the run's conflicts are forgotten: its pull request merges cleanly, or is merged or closed, and its
+    /// description was not refused.
     pub fn clears(&self) -> bool {
-        self.pr_state != "OPEN" || self.mergeable == "MERGEABLE"
+        self.refused.is_none() && (self.pr_state != "OPEN" || self.mergeable == "MERGEABLE")
     }
 
     /// What refresh prints for the run.
     pub fn line(&self) -> String {
         let (run_id, url) = (&self.run_id, &self.url);
+        if let Some(why) = &self.refused {
+            return format!("{run_id}: {why}");
+        }
         if self.pr_state != "OPEN" {
             return format!("{run_id}: {}, conflict forgotten", self.pr_state.to_lowercase());
         }
@@ -62,13 +69,13 @@ pub fn has_conflict(s: &RunState) -> bool {
 /// closed, only record no conflicts. In every case that clears (a clean open one, a merged one, a closed one),
 /// for_later_drain also records the pull request as conflict_cleared (RunState::conflict_cleared). One that still
 /// conflicts, or whose mergeability GitHub has not computed yet, is left as it is. Returns what gh said, and so what
-/// was done. The body is scanned for secrets, with the rules of the run's base, before it is posted again.
+/// was done. The body is scanned for secrets, with the rules of the run's base, before it is posted again; one that
+/// holds a secret, or cannot be scanned, leaves the pull request and the run's state as they are
+/// (ConflictCheck::refused), which is no error, so that one run's description stops no other run's refresh.
 ///
 /// for_later_drain is true for refresh run by hand, whose clearing a later drain is to take up, and false for drain's
 /// own refresh, which takes it up in the same pass. cwd is the project, where gh runs and the run's state is, on
-/// world's host. Errors, naming the run: gh fails; the body to post cannot be scanned or holds a secret, the
-/// pull request then left as it is and its conflicts recorded still; or its state.json changed since state was read
-/// (record_in_state).
+/// world's host. Errors, naming the run: gh fails, or its state.json changed since state was read (record_in_state).
 pub fn refresh_conflict(
     world: &Connected,
     cwd: &str,
@@ -87,19 +94,23 @@ pub fn refresh_conflict(
         let base = state.base_branch.as_deref().filter(|_| clean);
         let body = base.map(|base| without_conflict_warning(&pr.body, base, &state.conflicts));
         let succeeded = state.succeeded();
-        let check = ConflictCheck {
+        let mut check = ConflictCheck {
             run_id: run_id.clone(),
             url: url.clone(),
             body: body.filter(|b| *b != pr.body),
             ready: clean && pr.is_draft && succeeded,
             pr_state: pr.state,
             mergeable: pr.mergeable,
+            refused: None,
         };
         if dry_run || !check.clears() {
             return Ok(check);
         }
         if let Some(body) = &check.body {
-            refuse_secret_in_body(world, cwd, state, &url, body)?;
+            if let Err(why) = refuse_secret_in_body(world, cwd, state, &url, body) {
+                check.refused = Some(why.0);
+                return Ok(check);
+            }
             host.edit_pr_body(cwd, &url, body)?;
         }
         if check.ready {
@@ -143,11 +154,12 @@ fn refuse_secret_in_body(
 
 /// Refresh the run run_ref names (find_run), or without one every run in cwd that has_conflict, in run id order,
 /// printing a line each (ConflictCheck::line); there, a run that has_conflict as far as its state reads, but whose
-/// state cannot be read, gets a line saying why it is skipped (SavedRun::problem). Returns the exit status: 0 when each
-/// conflict was forgotten, or there was none to refresh, and EXIT_WAITING when any pull request still conflicts or is
-/// not known to merge yet, a skipped run's among them. A desktop app's run is skipped with a line saying so unless
-/// world has --acp (refuse_app_run), and does not make the status EXIT_WAITING. Errors: run_ref names no run, one
-/// whose state cannot be read, one that is not done, or one refuse_app_run refuses; and as refresh_conflict.
+/// state cannot be read, gets a line saying why it is skipped (SavedRun::problem). Returns the exit status: 0 when
+/// each conflict was forgotten, or there was none to refresh, and EXIT_WAITING when any pull request still
+/// conflicts, is not known to merge yet or has a description refused (ConflictCheck::refused), a skipped run's among
+/// them. A desktop app's run is skipped with a line saying so unless world has --acp (refuse_app_run), and does not
+/// make the status EXIT_WAITING. Errors: run_ref names no run, one whose state cannot be read, one that is not done,
+/// or one refuse_app_run refuses; and as refresh_conflict.
 pub fn refresh_command(world: &Connected, cwd: &str, run_ref: Option<&str>) -> Result<i32, OrchestratorError> {
     let all = world.with.host.run_states(cwd)?;
     let runs: Vec<&SavedRun> = match run_ref {

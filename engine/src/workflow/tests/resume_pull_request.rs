@@ -6,6 +6,7 @@
 
 use super::pull_request::{git_calls, BRANCH, FAST_FORWARD, FETCH, MERGE};
 use super::*;
+use crate::constants::PR_SECTION_LIMIT;
 use crate::host::GIT_STATUS_ARGS;
 use crate::state::{PushOnly, BRANCH_PUSHED_ONLY};
 use crate::test_support::herdr_server;
@@ -141,8 +142,8 @@ fn a_pull_request_holding_a_secret_is_not_opened_until_the_handoff_file_drops_it
         format!(
             "{BRANCH} is pushed, but its pull request was not opened: gitleaks found what it takes for a secret in it \
              (report: {leaks_path}):\n- line {line} of its title and description: fake-secret (fingerprint \
-             `:fake-secret:{line}`)\nLine 1 is the title. The text comes from {}, {}. Take the secret out of it there \
-             and resume the run: it stays in phase publish and opens the pull request.",
+             `:fake-secret:{line}`)\nLine 1 is the title, which the pushed commit's message has too: revoke a \
+             secret found there. The text comes from {}, {}. Take the secret out of it there and resume the run: it stays in phase publish and opens the pull request.",
             f.state.spec_path(),
             f.state.build_path(1),
         )
@@ -159,6 +160,21 @@ fn a_pull_request_holding_a_secret_is_not_opened_until_the_handoff_file_drops_it
     let prs = f.host.state().prs.clone();
     assert_eq!(prs.len(), 1);
     assert!(prs[0].body.contains("The log names a key."), "{}", prs[0].body);
+}
+
+#[test]
+fn every_handoff_file_a_pull_request_quotes_is_scanned_and_named() {
+    // Past where the description cuts a section, so that only the uncut text holds it.
+    let far = "x".repeat(PR_SECTION_LIMIT) + "\nAKIA-PLANTED\n";
+    let mut f = pull_request_to_open("Add a limiter", "STATUS: DONE\n");
+    f.state.quality_round = 1;
+    let (review, quality) = (f.state.review_path(1), f.state.quality_path(1, 1));
+    f.put(&review, &format!("VERDICT: APPROVE\n{far}"));
+    f.put(&quality, &format!("GATE: OK\n{far}"));
+    let message = failure(f.workflow(f.as_saved()).run());
+    assert_eq!(message.matches("fake-secret (fingerprint").count(), 2, "{message}");
+    assert!(message.contains(&format!("{}, {review}, {quality}. Take", f.state.build_path(1))), "{message}");
+    assert!(f.host.state().prs.is_empty());
 }
 
 #[test]

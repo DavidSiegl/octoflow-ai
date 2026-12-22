@@ -405,9 +405,10 @@ commits is a separate question.
 
 The body also quotes the run's handoff files (the spec, the last report, the last quality file and the reviews), and an
 agent may have copied a token from a log into one. So the title and body are scanned for secrets before `gh` opens the
-pull request, by `gitleaks stdin` with the rules of the run's base. With a finding, or a scan that cannot run, none is
-opened: the run stops in phase `publish` with its branch pushed, naming the files the text comes from, and a resume,
-once the secret is out of them, opens it.
+pull request, by `gitleaks stdin` with the rules of the run's base; the sections are scanned whole, though the body cuts
+long ones, as no rule finds the part of a private key a cut leaves. With a finding, or a scan that cannot run, none is
+opened: the run stops in phase `publish` with its branch pushed, and a resume opens it once the scan passes. A finding's
+error names the files the text comes from, for the human to take the secret out there.
 
 ## Deleting run branches
 
@@ -509,10 +510,10 @@ and asks `gh` whether it merges cleanly now. If it does, `refresh`:
 A pull request merged or closed meanwhile has its conflict forgotten and the clearing recorded the same way, so
 that the next `drain` settles the run's spec by it: `done` for a merged one, `ready-for-human` for a closed one.
 `refresh` does not touch it otherwise. The description is scanned for secrets before it is posted again, as when the
-run opened it; with a finding, the pull request and the recorded conflict stay as they are, and `refresh` fails naming
-the run. One that still conflicts, or whose
-mergeability GitHub is still computing, is left as it is, and `refresh` exits `5`; run it again later. It prints
-a line per run.
+run opened it; with a finding, or a scan that cannot run, the pull request and the recorded conflict stay as they
+are, `refresh` says why, goes on with the other runs and exits `5`, and a `drain` goes on too. One that still
+conflicts, or whose mergeability GitHub is still computing, is left as it is, and `refresh` exits `5`; run it again
+later. It prints a line per run.
 
 ## A run from a GitHub issue
 

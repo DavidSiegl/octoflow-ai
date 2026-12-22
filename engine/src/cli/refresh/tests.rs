@@ -228,18 +228,23 @@ fn described_with_a_secret() -> (Refresh, Value) {
     (t, saved)
 }
 
+/// refresh's exit status and output for a run whose description was refused, which line says.
+fn refused(line: &str) -> (i32, String) {
+    (EXIT_WAITING, format!("{line}\n"))
+}
+
 #[test]
 fn a_description_holding_a_secret_is_not_posted_again() {
     let (t, saved) = described_with_a_secret();
     let leaks_path = format!("/proj/.octoflow-ai/runs/{REFRESH_ID}/leaks-refresh.json");
     assert_eq!(
-        t.error(&[REFRESH_ID]),
-        format!(
-            "run {REFRESH_ID}: the description of {REFRESH_URL} was not edited: gitleaks found what it takes for a \
+        t.refresh(&[REFRESH_ID]),
+        refused(&format!(
+            "{REFRESH_ID}: the description of {REFRESH_URL} was not edited: gitleaks found what it takes for a \
              secret in it (report: {leaks_path}):\n- line 2 of the description: fake-secret (fingerprint \
              `:fake-secret:2`)\nGitHub shows it already: revoke the secret, take it out of the description there, \
              and refresh again."
-        )
+        ))
     );
     let scans = t.cli.f.host.state().text_scans.clone();
     assert_eq!(scans.len(), 1);
@@ -254,21 +259,35 @@ fn a_description_that_cannot_be_scanned_is_not_posted_again() {
     let (t, saved) = described_with_a_secret();
     t.cli.f.host.state().text_scan_error = Some("gitleaks could not scan the text: FTL".into());
     assert_eq!(
-        t.error(&[REFRESH_ID]),
-        format!(
-            "run {REFRESH_ID}: the description of {REFRESH_URL} was not edited: gitleaks could not scan the text: FTL"
-        )
+        t.refresh(&[REFRESH_ID]),
+        refused(&format!(
+            "{REFRESH_ID}: the description of {REFRESH_URL} was not edited: gitleaks could not scan the text: FTL"
+        ))
     );
     // Nor without a base to take the rules from, which only a hand-edited state.json lacks.
     t.resave(REFRESH_ID, &saved, &[("base", Value::Null)]);
     assert_eq!(
-        t.error(&[REFRESH_ID]),
-        format!(
-            "run {REFRESH_ID}: the description of {REFRESH_URL} was not edited: the run records no base, whose rules \
+        t.refresh(&[REFRESH_ID]),
+        refused(&format!(
+            "{REFRESH_ID}: the description of {REFRESH_URL} was not edited: the run records no base, whose rules \
              it is scanned for secrets with"
-        )
+        ))
     );
     assert_eq!(t.pr_edits(), []);
+}
+
+#[test]
+fn a_refused_description_stops_no_other_run_s_refresh() {
+    let (t, saved) = described_with_a_secret();
+    // After REFRESH_ID in run id order.
+    let (later, url) = ("20261002-120000-d4e5f6", "https://github.com/o/r/pull/8");
+    t.add(later, url, &["b.py"], APPROVE, None, &[]);
+    let (status, out) = t.refresh(&[]);
+    assert_eq!(status, EXIT_WAITING);
+    assert!(out.starts_with(&format!("{REFRESH_ID}: the description of {REFRESH_URL} was not edited: ")), "{out}");
+    assert!(out.ends_with(&format!("\n{later}: conflict cleared, ready for review  {url}\n")), "{out}");
+    assert_eq!(t.saved(), saved);
+    assert_eq!(t.cli.saved(later).get("conflicts"), Some(&Value::Array(vec![])));
 }
 
 #[test]

@@ -234,12 +234,11 @@ pub fn without_conflict_warning(body: &str, base: &str, conflicts: &[String]) ->
         .unwrap_or_else(|| body.to_string())
 }
 
-/// text as a collapsible section of the pull request, open or closed, cut at PR_SECTION_LIMIT characters with a
-/// note that it was.
-fn details(summary: &str, text: &str, open: bool) -> String {
+/// text as a collapsible section of the pull request, open or closed, cut at limit characters with a note that it was.
+fn details(summary: &str, text: &str, open: bool, limit: usize) -> String {
     let cut;
-    let text = if text.chars().count() > PR_SECTION_LIMIT {
-        let kept: String = text.chars().take(PR_SECTION_LIMIT).collect();
+    let text = if text.chars().count() > limit {
+        let kept: String = text.chars().take(limit).collect();
         cut = format!("{kept}\n\n*(truncated; the full file is in the run directory)*");
         cut.as_str()
     } else {
@@ -255,26 +254,50 @@ fn details(summary: &str, text: &str, open: bool) -> String {
 /// The pull request body's section per review of state's last round, in reviews's order, each open unless it
 /// approves. reviews are verdict files, each as (its name, its text), in step order. Each section is named by its
 /// file when several verdict steps judge the run (judged_by_several), as verdict_line names them by step, else by
-/// the round.
-fn review_details(state: &RunState, reviews: &[(String, String)]) -> Vec<String> {
+/// the round, and cut at limit characters (details).
+fn review_details(state: &RunState, reviews: &[(String, String)], limit: usize) -> Vec<String> {
     let several = judged_by_several(&state.verdicts);
     reviews
         .iter()
         .map(|(name, review)| {
             let summary = if several { format!("Review ({name})") } else { format!("Review (round {})", state.round) };
-            details(&summary, review, parse_verdict(review) != Some(APPROVE))
+            details(&summary, review, parse_verdict(review) != Some(APPROVE), limit)
         })
         .collect()
 }
 
-/// The pull request's body: the conflict warning and the note on a gate turned off where they apply, how the run
-/// ended, `Closes #N` for a run of an issue (RunState::issue), which GitHub honours only for a pull request into its
+/// The pull request's body: the conflict warning and the note on a gate turned off where they apply, how the run ended,
+/// `Closes #N` for a run of an issue (RunState::issue), which GitHub honours only for a pull request into its
 /// repository's default branch, its provenance as a table, the spec, the last report, the last quality file, the
-/// reviews and the run's timings. The spec's section is left out when spec is blank, as it is for a run with no contract step, or one whose
-/// spec file is missing or empty. reviews are the verdict files of the last round, as review_details takes them.
-/// quality is what the gate said of the change, as provenance takes it. state must have a verdict, as every run that
-/// publishes has.
+/// reviews and the run's timings. The spec's section is left out when spec is blank, as it is for a run with no
+/// contract step, or one whose spec file is missing or empty. A section longer than PR_SECTION_LIMIT characters is cut
+/// there. reviews are the verdict files of the last round, as review_details takes them. quality is what the gate said
+/// of the change, as provenance takes it. state must have a verdict, as every run that publishes has.
 pub fn pr_body(
+    state: &RunState,
+    spec: &str,
+    report: &str,
+    reviews: &[(String, String)],
+    quality: &GateEvidence,
+) -> String {
+    body_cut_at(PR_SECTION_LIMIT, state, spec, report, reviews, quality)
+}
+
+/// pr_body with no section cut, for the secret scan: a private key that pr_body cuts short of its END line would be
+/// posted in part, and no rule finds that part.
+pub fn uncut_pr_body(
+    state: &RunState,
+    spec: &str,
+    report: &str,
+    reviews: &[(String, String)],
+    quality: &GateEvidence,
+) -> String {
+    body_cut_at(usize::MAX, state, spec, report, reviews, quality)
+}
+
+/// pr_body, each section cut at limit characters.
+fn body_cut_at(
+    limit: usize,
     state: &RunState,
     spec: &str,
     report: &str,
@@ -304,22 +327,22 @@ pub fn pr_body(
     }
     parts.push(table.join("\n"));
     if !spec.trim().is_empty() {
-        parts.push(details("Spec", spec, true));
+        parts.push(details("Spec", spec, true, limit));
     }
-    parts.push(details(&format!("Builder report (round {})", s.round), report, false));
+    parts.push(details(&format!("Builder report (round {})", s.round), report, false, limit));
     if let Some(last) = &quality.last {
         let label = if quality.unjudged {
             format!("round {}, before the last change", last.round)
         } else {
             format!("round {}", last.round)
         };
-        parts.push(details(&format!("Quality gate ({label})"), &last.text, false));
+        parts.push(details(&format!("Quality gate ({label})"), &last.text, false, limit));
     }
     if !matches!(s.verdict.as_deref(), Some(FINISHED | QUALITY_GATE_FAILED)) {
-        parts.extend(review_details(s, reviews));
+        parts.extend(review_details(s, reviews, limit));
     }
     if !s.turns.is_empty() {
-        parts.push(details("Run timings", &turns_table(&s.turns), false));
+        parts.push(details("Run timings", &turns_table(&s.turns), false, limit));
     }
     parts.join("\n\n") + "\n"
 }

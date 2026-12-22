@@ -13,7 +13,7 @@
   "STALE_SECONDS": 600,
   "NETWORK_TIMEOUT": 300,
   "GITLEAKS_TIMEOUT": 300,
-  "GITLEAKS_INSTALL": "install gitleaks 8.19 or later where the agents run (https://github.com/gitleaks/gitleaks#installing; on Arch, `pacman -S gitleaks`)",
+  "GITLEAKS_INSTALL": "install gitleaks 8.27 or later where the agents run (https://github.com/gitleaks/gitleaks#installing; on Arch, `pacman -S gitleaks`)",
   "GITLEAKS_ALLOW": "gitleaks:allow",
   "GITLEAKS_EXTEND_DEPTH": 2,
   "BRANCH_PREFIX": "orchestrator/",

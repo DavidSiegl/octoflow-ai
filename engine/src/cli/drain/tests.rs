@@ -1057,6 +1057,21 @@ fn a_spec_for_the_human_stays_when_its_run_did_not_succeed_or_still_conflicts() 
 }
 
 #[test]
+fn a_run_whose_description_is_refused_leaves_its_spec_and_the_drain_goes_on() {
+    let d = Drain::new();
+    let run_id = conflicted_spec(&d, SPEC_FOR_HUMAN, APPROVE, &[]);
+    d.cli.f.host.state().secret_texts = vec!["Opened by".into()];
+    d.spec("b", &spec_text("Second", Some(SPEC_READY), &[]));
+    let r = d.drain(vec![approved(PR_B, &[])], &[]);
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert!(r.err.contains(&format!("{run_id}: the description of {PR_A} was not edited: ")), "{}", r.err);
+    assert_eq!(d.header("a"), (some(SPEC_FOR_HUMAN), Some(run_id.clone()), some(PR_A)));
+    assert_eq!(d.run_conflicts(&run_id), serde_json::json!(["x.py"]));
+    assert_eq!(d.header("b").0, some(SPEC_IN_REVIEW));
+    assert_eq!(d.cli.f.host.state().pr_edits, []);
+}
+
+#[test]
 fn an_in_review_specs_run_is_refreshed_too() {
     let d = Drain::new();
     let run_id = conflicted_spec(&d, SPEC_IN_REVIEW, APPROVE, &[]);

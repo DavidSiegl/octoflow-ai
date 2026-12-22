@@ -22,6 +22,7 @@ with open(os.path.join(here, "cwd"), "w") as f:
     f.write(os.getcwd())
 mode = open(os.path.join(here, "mode")).read().strip()
 if args[:2] == ["git", "--help"]:
+    print("" if mode == "8.26" else "--max-archive-depth int")
     sys.exit(1 if mode == "old" else 0)
 for flag, name in (("--config", "config-seen"), ("--gitleaks-ignore-path", "ignore-seen")):
     with open(args[args.index(flag) + 1]) as src, open(os.path.join(here, name), "w") as dst:
@@ -468,13 +469,17 @@ fn the_preflight_needs_gitleaks_git() {
     s.mode("old");
     let e = s.repo.host.check_gitleaks(Scanned::SinceBase).unwrap_err();
     let why = "the quality gate scans each snapshot for secrets before it judges it, but ";
-    assert!(e.0.starts_with(why) && e.0.contains("`gitleaks git` does not run: install gitleaks 8.19"), "{e}");
+    assert!(e.0.starts_with(why) && e.0.contains("`gitleaks git` does not run: install gitleaks 8.27"), "{e}");
+    // One whose `gitleaks stdin` misreads a long text.
+    s.mode("8.26");
+    let e = s.repo.host.check_gitleaks(Scanned::SinceBase).unwrap_err();
+    assert!(e.0.starts_with(why) && e.0.contains("gitleaks is older than 8.27: install gitleaks 8.27"), "{e}");
     // No gitleaks at all.
     let nowhere =
         ProcessHost::in_environment(environment(None, &[("PATH", &s.run_dir)]).into_iter(), &Interrupt::new());
     let e = nowhere.check_gitleaks(Scanned::Unpublished).unwrap_err();
     let why = "this run pushes, and every push is scanned for secrets first, but gitleaks cannot be started (";
-    assert!(e.0.starts_with(why) && e.0.contains("install gitleaks 8.19"), "{e}");
+    assert!(e.0.starts_with(why) && e.0.contains("install gitleaks 8.27"), "{e}");
 }
 
 #[test]
@@ -609,4 +614,17 @@ fn a_text_scan_by_real_gitleaks_finds_a_planted_key_by_the_bases_rules_and_ignor
     assert_eq!(real_text_scan(&repo, &base, &body).0, [found]);
     let (leaks, _) = real_text_scan(&repo, &ruled, "Its value is octo-secret-123456.\n");
     assert_eq!(leaks.iter().map(|l| (l.rule.as_str(), l.line)).collect::<Vec<_>>(), [("octo-secret", 1)]);
+}
+
+#[test]
+fn a_text_that_starts_like_a_binary_file_is_scanned_by_real_gitleaks() {
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    let base = repo.base().to_string();
+    // What gitleaks' file type check looks for, at the start and at the deepest places it looks.
+    let (tar, iso) = ("a".repeat(257) + "ustar", "a".repeat(32769) + "CD001");
+    for start in ["SQLite reads", "MZ headers", "%PDF export", "PK\u{3}\u{4}", tar.as_str(), iso.as_str()] {
+        let (leaks, _) = real_text_scan(&repo, &base, &format!("{start}\n\nkey = {PLANTED_KEY}\n"));
+        let found: Vec<(&str, u64)> = leaks.iter().map(|l| (l.rule.as_str(), l.line)).collect();
+        assert_eq!(found, [("aws-access-token", 3)], "{}", &start[..start.len().min(12)]);
+    }
 }

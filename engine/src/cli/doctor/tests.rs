@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::acp_adapter::Installs;
 use crate::cli::{exit_code, herdrless_command, parse_args, Local};
-use crate::constants::HARNESS_NAMES;
+use crate::constants::{GITLEAKS_NEW_FLAG, HARNESS_NAMES};
 use crate::env::ConfigDir;
 use crate::harness::Adapter;
 use crate::host::ProcessError;
@@ -154,7 +154,7 @@ impl FakeTools {
             ("herdr integration status", completed(&integrations_current())),
             ("git --version", completed("git version 2.47.3\n")),
             ("gh auth status", completed("github.com\n  ✓ Logged in to github.com\n")),
-            ("gitleaks git --help", completed("Usage: gitleaks git [flags]\n")),
+            ("gitleaks git --help", completed(&format!("Usage: gitleaks git [flags]\n  {GITLEAKS_NEW_FLAG} int\n"))),
             ("sh -c", completed("")),
             ("gh repo view", completed(r#"{"url": "https://github.com/me/proj"}"#)),
             ("git -C /proj rev-parse --show-toplevel", completed("/proj\n")),
@@ -874,6 +874,8 @@ fn gitleaks() {
     );
     assert!(checks["gitleaks"].fix.contains("https://github.com/gitleaks/gitleaks#installing"));
     assert_eq!(reported(&checks, &order).1, EXIT_ERROR);
+    tools.answer("gitleaks git --help", completed("Usage: gitleaks git [flags]\n"));
+    assert_eq!(setup(&tools, None, None)["gitleaks"].detail, "gitleaks is older than 8.27");
     tools.answer("gitleaks git --help", Answer::NotFound);
     let detail = setup(&tools, None, None)["gitleaks"].detail.clone();
     assert!(detail.starts_with("gitleaks cannot be started ("), "{detail}");

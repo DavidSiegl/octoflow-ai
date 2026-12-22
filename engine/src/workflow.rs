@@ -32,7 +32,7 @@ use crate::project_dir::checkout_runs;
 use crate::prompts::Prompts;
 use crate::proofs::PROOF_TIMEOUT;
 use crate::pull_request::{
-    branch_name, commit_note, commit_title, pr_body, provenance, spec_title, GateEvidence, QualityFile,
+    branch_name, commit_note, commit_title, pr_body, provenance, spec_title, uncut_pr_body, GateEvidence, QualityFile,
 };
 use crate::quality::parse_gate;
 use crate::run_commands::RunCommands;
@@ -1405,7 +1405,8 @@ impl<'a> Workflow<'a> {
             self.round_reviews(n)?.into_iter().map(|(step, text)| (step.name(n, 0), text)).collect();
         let s = &self.state;
         let body = pr_body(s, spec, &report, &reviews, quality);
-        self.refuse_secret_in_pull_request(branch, base, title, &body, spec, quality)?;
+        let uncut = uncut_pr_body(s, spec, &report, &reviews, quality);
+        self.refuse_secret_in_pull_request(branch, base, title, &uncut, spec, quality)?;
         if let Some(issue) = s.issue.as_ref().filter(|issue| issue.default_branch != base_branch) {
             self.human.log(&format!(
                 "the pull request goes into {base_branch}, not {}, its repository's default branch, so merging it \
@@ -1426,9 +1427,9 @@ impl<'a> Workflow<'a> {
 
     /// Ok when gitleaks, with the rules of the run's base commit base (Host::refuse_secret_in_text), finds no secret in
     /// title and body, those of the pull request about to be opened for branch from the contract spec, quality and the
-    /// last round's other handoff files. Both are scanned as one text, title its first line. Errors: the scan cannot
-    /// run; or it finds a secret, the error naming the files the text comes from, for the human to take it out there
-    /// and resume, which opens the pull request of the branch already pushed.
+    /// last round's other handoff files; body is uncut (uncut_pr_body). Both are scanned as one text, title its first
+    /// line. Errors: the scan cannot run; or it finds a secret, the error naming the files the text comes from, for the
+    /// human to take it out there and resume, which opens the pull request of the branch already pushed.
     fn refuse_secret_in_pull_request(
         &self,
         branch: &str,
@@ -1455,7 +1456,8 @@ impl<'a> Workflow<'a> {
             written.push(format!("the task in {dir}/state.json"));
         }
         let remedy = format!(
-            "Line 1 is the title. The text comes from {}. Take the secret out of it there and resume the run: it stays \
+            "Line 1 is the title, which the pushed commit's message has too: revoke a secret found there. The text \
+             comes from {}. Take the secret out of it there and resume the run: it stays \
              in phase {PUBLISH} and opens the pull request.",
             written.join(", ")
         );
