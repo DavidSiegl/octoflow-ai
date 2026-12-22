@@ -319,9 +319,10 @@ describe("an orchestrator's file past the lines read, growing while on show", ()
 
   /** RunFileView on run.log, its first read answered with tail(5), its text's box laid out as jsdom does not: each line
    * 20px high, in a box 60px high, so five lines overflow it. grow(n) brings the version of the log n lines long and
-   * answers its read, with tail(n) unless given another text, the bound between reads passed. layOut(false) takes the box out of the layout, as the hidden
-   * project tab around it does (display: none): its sizes read 0 and checkVisibility false; layOut(true) puts it
-   * back, and calls what a ResizeObserver of the box was given, as its size going from 0 to laid out does. */
+   * answers its read, with tail(n) unless given another text, the bound between reads passed. layOut(false) takes the
+   * box out of the layout, as the hidden project tab around it does (display: none): its sizes read 0 and
+   * checkVisibility false; layOut(true) puts it back. Each calls what a ResizeObserver of the box was given, as its
+   * size going to 0 and back does. */
   async function growingLog() {
     vi.useFakeTimers();
     const resized = stubResizeObserver();

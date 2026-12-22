@@ -181,19 +181,31 @@ function atEnd(el: HTMLElement, height = el.scrollHeight): boolean {
 }
 
 /** Whether el is laid out, so that its scroll position and sizes mean something: false while it or an ancestor is
- * display: none, as the panel of a project tab not chosen is (Tabs), where they all read 0 and so read as at the end.
- * True where the web view cannot tell (no checkVisibility, as in jsdom). */
+ * display: none, as the panel of a project tab not chosen is (Tabs), where they all read 0 and so read as at the
+ * end. */
 function laidOut(el: HTMLElement): boolean {
-  return el.checkVisibility?.() ?? true;
+  return el.checkVisibility?.() ?? !inDisplayNone(el);
+}
+
+/** Whether el or an ancestor is display: none: for a web view without checkVisibility, as an older WebKit's is, and
+ * jsdom. */
+function inDisplayNone(el: HTMLElement): boolean {
+  for (let at: Element | null = el; at; at = at.parentElement) {
+    if (getComputedStyle(at).display === "none") {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** For a scrollable element that follows its end, as a terminal does, while the reader is there: each time content
  * changes, the element is scrolled to its end if it was at its end before the change, and left where the reader put it
- * otherwise. Only the element scrolls, never the page around it. It starts at its end, and again whenever origin
- * changes: content that starts over, such as a new session's, owes nothing to where the reader was in the old. A
- * reader at its end stays there as another output size is picked (outputSize.ts) or the element's box is resized.
- * While the element is not laid out (display: none), the reader counts as where they were when it last was, whatever
- * changes meanwhile, and one at its end is there again once it is laid out again.
+ * otherwise; opening an item (<details>) in it, which leaves more below, counts as leaving the end. Only the element
+ * scrolls, never the page around it. It starts at its end, and again whenever origin changes: content that starts over,
+ * such as a new session's, owes nothing to where the reader was in the old. A reader at its end stays there as another
+ * output size is picked (outputSize.ts) or the element's box is resized. While the element is not laid out (display:
+ * none), the reader counts as where they were when it last was, whatever changes meanwhile, and one at its end is there
+ * again once it is laid out again.
  *
  * ref goes on the element, which must be mounted from the hook's first render to its last: the listeners are attached
  * to it once. readerAtEnd says whether the reader is at the element's end now. toEnd scrolls it there, as the reader's
@@ -211,11 +223,13 @@ export function useFollowEnd<T extends HTMLElement>(
   const endHeight = useRef<number | null>(null);
   const lastOrigin = useRef(origin);
 
-  // Read the reader's place into following, for content height pixels high (atEnd), unless it cannot be read now.
-  const readPlace = useCallback((height?: number) => {
+  // Read the reader's place among the content now shown, and measure its end, unless endHeight is null or the
+  // element is not laid out: neither can be read then.
+  const readPlace = useCallback(() => {
     const el = ref.current;
     if (el && laidOut(el) && endHeight.current !== null) {
-      following.current = atEnd(el, height);
+      following.current = atEnd(el);
+      endHeight.current = el.scrollHeight;
     }
   }, []);
   // After the content or the layout changed: put a reader who was at the end back there, and measure the new end.
@@ -237,14 +251,16 @@ export function useFollowEnd<T extends HTMLElement>(
   // Before paint, so the new content never shows at the old position first. The reader's position is read here, at
   // the change, rather than kept from scroll events alone, which arrive a frame late.
   useLayoutEffect(() => {
+    const el = ref.current;
     if (lastOrigin.current !== origin) {
       lastOrigin.current = origin;
       following.current = true;
-    } else {
-      readPlace(endHeight.current ?? undefined);
+    } else if (el && laidOut(el) && endHeight.current !== null) {
+      // Shorter content has pulled scrollTop back within itself: a reader now at its end was at, or past, that point.
+      following.current = atEnd(el, Math.min(endHeight.current, el.scrollHeight));
     }
     settle();
-  }, [content, origin, readPlace, settle]);
+  }, [content, origin, settle]);
   // A new output size moves the end with no scroll event or content change to say so: the text grows under a scrollTop
   // that stays, or shrinks and the browser pulls scrollTop back, leaving it short of the height last measured.
   useEffect(
@@ -260,15 +276,18 @@ export function useFollowEnd<T extends HTMLElement>(
     if (!el) {
       return;
     }
-    // The last place read before the element is hidden, when it can no longer be.
-    const onScroll = () => readPlace();
     // Its box goes to 0 as the element is hidden, and back as it is laid out again. The reader's place is not read
     // then: the web view may have dropped or clamped it, and what changed meanwhile has moved the end.
     const resized = new ResizeObserver(settle);
-    el.addEventListener("scroll", onScroll);
+    // What moves the reader from the end, or back to it, while the content stays: read as it happens, since the place
+    // cannot be read once the element is hidden. A <details> within el opened or closed moves the end with no scroll
+    // event; its toggle does not bubble, so it is captured.
+    el.addEventListener("scroll", readPlace);
+    el.addEventListener("toggle", readPlace, true);
     resized.observe(el);
     return () => {
-      el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("scroll", readPlace);
+      el.removeEventListener("toggle", readPlace, true);
       resized.disconnect();
     };
   }, [readPlace, settle]);
