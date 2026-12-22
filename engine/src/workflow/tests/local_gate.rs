@@ -53,7 +53,7 @@ fn the_local_gate_fails_then_passes_with_nothing_pushed() {
     let url = format!(
         "https://github.com/DavidSiegl/octoflow-gate/releases/download/v{version}/octoflow-gate-{version}.tar.gz"
     );
-    assert_eq!(calls.jobs[1], strings(&[&job, &version, &sha256, &url, "abc123"]));
+    assert_eq!(calls.jobs[1], strings(&[&job, &version, &sha256, &url, BASE_COMMIT]));
     let tree = format!("{job}/tree");
     let host = f.host.state();
     assert!(

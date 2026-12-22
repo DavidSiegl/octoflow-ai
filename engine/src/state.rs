@@ -10,6 +10,7 @@ use crate::constants::{
 };
 use crate::error::OrchestratorError;
 use crate::herdr::HerdrServer;
+use crate::host::is_commit_id;
 use crate::json::Object;
 use crate::pipeline::{Pipeline, DONE, QUALITY};
 use crate::prompts::{saved_prompts, Prompts};
@@ -76,15 +77,18 @@ pub struct RunState {
     pub workspace_id: String,
     /// The first role's pane, which the second role's pane is split from.
     pub root_pane: String,
-    /// The commit the change is judged against, fixed before the first editing step.
+    /// The commit the change is judged against, fixed before the first editing step; None before it, and in a project
+    /// that is not a git repository. A full commit id, never empty: a state.json with any other text here does not
+    /// read (saved_commit_id), so it can go to git as a revision as it is.
+    #[serde(default, deserialize_with = "saved_commit_id")]
     pub base: Option<String>,
     pub base_branch: Option<String>,
     /// The commit of origin's base branch that publish last merged into the run's branch, once that merge commit is
     /// made (Workflow::publish, Host::merge_upstream); None while publish has merged nothing in, as when the base had
     /// not moved, and for every run saved before this field. What the desktop app's Changes tab compares the run's
-    /// change with, so that the base's own changes are not taken for the run's (crate::serve::changes). Saved only
-    /// when set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// change with, so that the base's own changes are not taken for the run's (crate::serve::changes). A full
+    /// commit id, held to one as base is. Saved only when set.
+    #[serde(default, deserialize_with = "saved_commit_id", skip_serializing_if = "Option::is_none")]
     pub merged_base: Option<String>,
     /// The run's own branch, from round 0 on; None again once publish deleted it for a run with nothing to publish.
     pub branch: Option<String>,
@@ -612,6 +616,16 @@ fn optional_harness_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Optio
     #[derive(Deserialize)]
     struct Name(#[serde(deserialize_with = "harness_name")] String);
     Ok(Option::<Name>::deserialize(d)?.map(|Name(n)| n))
+}
+
+/// Reads a commit a run saved, or null for none, refusing text that is not a full commit id: the commit goes to git as
+/// a revision ahead of any `--`, where text such as `--output=<path>` would be an option.
+fn saved_commit_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let commit = Option::<String>::deserialize(d)?;
+    match commit.as_deref().filter(|c| !is_commit_id(c)) {
+        Some(text) => Err(serde::de::Error::custom(format!("{text:?} is not a full commit id"))),
+        None => Ok(commit),
+    }
 }
 
 /// A turn's wait on something outside the run while it stands (TurnRecord::waiting_on).
@@ -1235,7 +1249,7 @@ impl RunState {
     /// `--untracked-files=all` against `status.showUntrackedFiles = no` (with `all`, the files in a new directory are
     /// listed one by one).
     pub fn change_description(&self) -> String {
-        match self.base.as_deref().filter(|b| !b.is_empty()) {
+        match self.base.as_deref() {
             Some(base) => format!(
                 "`git diff --no-relative {base}` in {}, plus the untracked files `git status --porcelain --untracked-files=all` lists",
                 self.work_dir()

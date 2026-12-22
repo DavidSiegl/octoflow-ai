@@ -9,7 +9,7 @@ use super::pull_request::rounds;
 use super::pull_request::{git_calls, BRANCH};
 use super::*;
 use crate::constants::WORKTREES_DIR;
-use crate::host::fake::SCANNED;
+use crate::host::fake::{MERGE_BASE_COMMIT, SCANNED};
 use crate::host::{Check, CheckOutcome, FailedCheck, GhError, ReviewComment, ReviewThread, WatchedPr};
 use crate::pipeline::WATCH;
 use crate::quality::Leak;
@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const URL: &str = "https://github.com/o/r/pull/7";
 const MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
 /// The pull request's head as publish pushed it: the fake's HEAD after the run's one commit.
-const PUBLISHED: &str = "abc123+commit";
+const PUBLISHED: &str = "abc1230000000000000000000000000000000000+commit";
 
 fn check(name: &str, outcome: CheckOutcome) -> Check {
     Check { name: name.into(), outcome, url: Some(format!("https://ci/{name}")) }
@@ -245,7 +245,7 @@ fn a_resumed_watch_looks_again_without_publishing() {
     state.pr_url = Some(URL.into());
     state.error = Some("interrupted".into());
     // The human has moved on to another branch since; the watch leaves the checkout be.
-    let host = Rc::new(FakeHost::new(Some("abc123"), "elsewhere"));
+    let host = Rc::new(FakeHost::new(Some(BASE_COMMIT), "elsewhere"));
     let f = Fixture::resume(host, state, vec![], &[], &[]);
     f.host.state().watched.insert(URL.into(), VecDeque::from([Ok(merged(0, Some(CheckOutcome::Passed)))]));
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
@@ -272,7 +272,7 @@ fn without_the_flag_nothing_is_watched_and_state_json_has_no_watch() {
 // -- fix rounds --------------------------------------------------------------------------------------------------
 
 /// The pull request's head once fix round 1 pushed its commit on PUBLISHED.
-const FIXED: &str = "abc123+commit+commit";
+const FIXED: &str = "abc1230000000000000000000000000000000000+commit+commit";
 
 /// The worktree a fix round of the fixture's run works in.
 fn fix_tree(f: &Fixture) -> String {
@@ -369,7 +369,7 @@ fn a_conflict_is_merged_resolved_and_pushed() {
     f.host.state().before_git = Some(Box::new(move |_, args| {
         if args.starts_with(&["worktree", "add", "--quiet"]) {
             let mut h = host.state();
-            h.upstream = Some("moved".into());
+            h.upstream = Some(UPSTREAM_COMMIT.into());
             h.conflicts = vec!["a.rs".into()];
         }
     }));
@@ -455,7 +455,7 @@ fn with_the_gate_a_checks_round_judges_the_change_from_the_merge_base_with_origi
     f.play("build", vec![fix_turn(&f, 1)]);
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     assert!(git_calls(&f).contains(&strings(&["merge-base", "HEAD", "origin/main"])), "{:?}", git_calls(&f));
-    assert_eq!(text(&f.saved(), "base"), Some("merge-base-of-origin/main".into()));
+    assert_eq!(text(&f.saved(), "base"), Some(MERGE_BASE_COMMIT.into()));
     let tree = fix_tree(&f);
     let log = f.host.state().git_log.clone();
     assert!(!log.iter().any(|(cwd, args)| *cwd == tree && args[0] == "fetch"), "{log:?}");
@@ -737,7 +737,7 @@ fn a_conflict_rounds_markers_are_caught_after_its_merge_was_reset_away() {
     f.host.state().before_git = Some(Box::new(move |_, args| {
         if args.starts_with(&["worktree", "add", "--quiet"]) {
             let mut h = before.state();
-            h.upstream = Some("moved".into());
+            h.upstream = Some(UPSTREAM_COMMIT.into());
             h.conflicts = vec!["a.rs".into()];
         }
     }));
@@ -1218,7 +1218,7 @@ fn a_reply_holding_a_secret_is_not_posted_and_the_run_fails_until_the_report_dro
     // Each body was scanned with the rules of the run's base, the commit no commit of the run can allowlist from.
     let scans = f.host.state().text_scans.clone();
     assert_eq!(scans.len(), 2);
-    assert_eq!((scans[0].text.as_str(), scans[0].base.as_str()), (replies[0].body.as_str(), "abc123"));
+    assert_eq!((scans[0].text.as_str(), scans[0].base.as_str()), (replies[0].body.as_str(), BASE_COMMIT));
     assert!(scans[1].text.starts_with("Set it.\nkey = AKIA-PLANTED\n"), "{}", scans[1].text);
     assert_eq!(scans[1].report_path, leaks_path);
     // Failed in phase watch, the round under way with the reply it posted.

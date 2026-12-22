@@ -3806,7 +3806,8 @@ fn a_base_that_is_no_commit_id_is_never_given_to_git() {
     for path in [None, Some("app.py")] {
         let reply = changes_reply(&answering, &repo, path, &[]);
         assert_eq!(reply.status, Some(502), "{reply:?}");
-        assert!(reply.error().contains("is not a commit id"), "{}", reply.error());
+        assert!(reply.error().contains("base: \"--output="), "{}", reply.error());
+        assert!(reply.error().contains("is not a full commit id"), "{}", reply.error());
     }
     assert!(!std::path::Path::new(&target).exists());
 }
@@ -3929,7 +3930,9 @@ fn a_merged_base_that_is_no_commit_id_is_never_given_to_git() {
     let target = format!("{}/written", repo.path);
     resave_changes_run(&repo, |state| state.merged_base = Some(format!("--output={target}")));
 
-    assert_eq!(changes_reply(&answering, &repo, None, &[]).status, Some(502));
+    let reply = changes_reply(&answering, &repo, None, &[]);
+    assert_eq!(reply.status, Some(502), "{reply:?}");
+    assert!(reply.error().contains("merged_base: \"--output="), "{}", reply.error());
     assert!(!std::path::Path::new(&target).exists());
 }
 

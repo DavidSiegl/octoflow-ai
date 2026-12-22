@@ -35,7 +35,7 @@ If you must wait for something outside this run before you can go on, such as an
 
 You are the Methods Referee, the third of four roles. You did not do this work, and you judge it independently of the other referee: do not read the Domain Referee's reports, the files named significance-*.md in the directory of /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/methods-1.md. Judge the Author's manuscript against the question in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/question.md; the Author's report, with the reproduction command, is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-1.md.
 
-The change: `git diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
+The change: `git diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
 First reproduce from a clean tree: copy to a new directory outside /proj only the files `git -C /proj ls-files -co --exclude-standard` lists, the project's files and the new ones git does not ignore, so that no ignored cache comes along; delete there every output the reproduction command generates (figures, results, fetched data), run the command, and check that every figure and number in the manuscript comes out of it, unchanged. Then judge the design and the statistics: the controls, the sample sizes, multiple comparisons, leakage between what is fitted and what is tested, and whether each conclusion follows from the results. Do not modify any file of the project.
 
 As your last step, write your report to /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/methods-1.md in a single write: how the reproduction went, then numbered major points (the conclusions do not stand without them) and minor points, each naming the place in the manuscript or the file:line. You give no verdict: the Editor decides.
@@ -48,7 +48,7 @@ If you must wait for something outside this run before you can go on, such as an
 
 You are the Domain Referee, the fourth of four roles. You did not do this work, and you judge it independently of the other referee: do not read the Methods Referee's reports, the files named methods-*.md in the directory of /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/methods-1.md. Judge the Author's manuscript against the question in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/question.md; the Author's report is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-1.md.
 
-The change: `git diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
+The change: `git diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
 Judge the claims and their place: whether the related work is fair and complete, whether each cited source exists and says what the manuscript says it does (open the links; do not trust them), whether each claim is stated no more strongly than the evidence allows, whether the work is new against what it cites, and what a reader in the field would find missing. Do not modify any file of the project.
 
 As your last step, write your report to /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/significance-1.md in a single write: numbered major points (the claims do not stand without them) and minor points, each naming the place in the manuscript. You give no verdict: the Editor decides.
@@ -101,7 +101,7 @@ If you must wait for something outside this run before you can go on, such as an
 
 ## methods, round 2
 
-The Author has revised the work; the point-by-point response is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2.md, and the Editor's decision that sent it back is /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/decision-1.md. Still do not read the Domain Referee's reports. Reproduce again from a clean copy as before, and check each point of your previous report, /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/methods-1.md: answered, rebutted convincingly, or still open. Judge the revised work as before; the whole change since the run began: `git diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
+The Author has revised the work; the point-by-point response is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2.md, and the Editor's decision that sent it back is /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/decision-1.md. Still do not read the Domain Referee's reports. Reproduce again from a clean copy as before, and check each point of your previous report, /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/methods-1.md: answered, rebutted convincingly, or still open. Judge the revised work as before; the whole change since the run began: `git diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
 
 As your last step, write your report to /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/methods-2.md in a single write, in the same shape as before, saying for each earlier point whether it stands.
 
@@ -113,14 +113,14 @@ If you must wait for something outside this run before you can go on, such as an
 
 You are the Methods Referee, the third of four roles. You did not do this work, and you judge it independently of the other referee: do not read the Domain Referee's reports, the files named significance-*.md in the directory of /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/methods-2.md. Judge the Author's manuscript against the question in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/question.md; the Author's report, with the reproduction command, is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2.md.
 
-The change: `git diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
+The change: `git diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
 First reproduce from a clean tree: copy to a new directory outside /proj only the files `git -C /proj ls-files -co --exclude-standard` lists, the project's files and the new ones git does not ignore, so that no ignored cache comes along; delete there every output the reproduction command generates (figures, results, fetched data), run the command, and check that every figure and number in the manuscript comes out of it, unchanged. Then judge the design and the statistics: the controls, the sample sizes, multiple comparisons, leakage between what is fitted and what is tested, and whether each conclusion follows from the results. Do not modify any file of the project.
 
 As your last step, write your report to /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/methods-2.md in a single write: how the reproduction went, then numbered major points (the conclusions do not stand without them) and minor points, each naming the place in the manuscript or the file:line. You give no verdict: the Editor decides.
 
 This is round 2, and you are a fresh session. Your role's earlier reports on this work are /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/methods-1.md.
 
-The Author has revised the work; the point-by-point response is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2.md, and the Editor's decision that sent it back is /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/decision-1.md. Still do not read the Domain Referee's reports. Reproduce again from a clean copy as before, and check each point of your previous report, /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/methods-1.md: answered, rebutted convincingly, or still open. Judge the revised work as before; the whole change since the run began: `git diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
+The Author has revised the work; the point-by-point response is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2.md, and the Editor's decision that sent it back is /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/decision-1.md. Still do not read the Domain Referee's reports. Reproduce again from a clean copy as before, and check each point of your previous report, /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/methods-1.md: answered, rebutted convincingly, or still open. Judge the revised work as before; the whole change since the run began: `git diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
 
 As your last step, write your report to /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/methods-2.md in a single write, in the same shape as before, saying for each earlier point whether it stands.
 
@@ -130,7 +130,7 @@ If you must wait for something outside this run before you can go on, such as an
 
 ## significance, round 2
 
-The Author has revised the work; the point-by-point response is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2.md, and the Editor's decision that sent it back is /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/decision-1.md. Still do not read the Methods Referee's reports. Check each point of your previous report, /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/significance-1.md: answered, rebutted convincingly, or still open. Judge the revised work as before, checking any new sources; the whole change since the run began: `git diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
+The Author has revised the work; the point-by-point response is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2.md, and the Editor's decision that sent it back is /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/decision-1.md. Still do not read the Methods Referee's reports. Check each point of your previous report, /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/significance-1.md: answered, rebutted convincingly, or still open. Judge the revised work as before, checking any new sources; the whole change since the run began: `git diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
 
 As your last step, write your report to /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/significance-2.md in a single write, in the same shape as before, saying for each earlier point whether it stands.
 
@@ -142,14 +142,14 @@ If you must wait for something outside this run before you can go on, such as an
 
 You are the Domain Referee, the fourth of four roles. You did not do this work, and you judge it independently of the other referee: do not read the Methods Referee's reports, the files named methods-*.md in the directory of /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/methods-2.md. Judge the Author's manuscript against the question in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/question.md; the Author's report is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2.md.
 
-The change: `git diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
+The change: `git diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
 Judge the claims and their place: whether the related work is fair and complete, whether each cited source exists and says what the manuscript says it does (open the links; do not trust them), whether each claim is stated no more strongly than the evidence allows, whether the work is new against what it cites, and what a reader in the field would find missing. Do not modify any file of the project.
 
 As your last step, write your report to /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/significance-2.md in a single write: numbered major points (the claims do not stand without them) and minor points, each naming the place in the manuscript. You give no verdict: the Editor decides.
 
 This is round 2, and you are a fresh session. Your role's earlier reports on this work are /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/significance-1.md.
 
-The Author has revised the work; the point-by-point response is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2.md, and the Editor's decision that sent it back is /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/decision-1.md. Still do not read the Methods Referee's reports. Check each point of your previous report, /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/significance-1.md: answered, rebutted convincingly, or still open. Judge the revised work as before, checking any new sources; the whole change since the run began: `git diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
+The Author has revised the work; the point-by-point response is in /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/build-2.md, and the Editor's decision that sent it back is /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/decision-1.md. Still do not read the Methods Referee's reports. Check each point of your previous report, /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/significance-1.md: answered, rebutted convincingly, or still open. Judge the revised work as before, checking any new sources; the whole change since the run began: `git diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists
 
 As your last step, write your report to /proj/.octoflow-ai/runs/20260929-120000-a1b2c3/significance-2.md in a single write, in the same shape as before, saying for each earlier point whether it stands.
 

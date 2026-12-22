@@ -67,7 +67,7 @@ fn a_run_without_a_pull_request_opens_none() {
 
 #[test]
 fn resumed_review_ends_in_a_pull_request() {
-    let host = host_on("abc123", BRANCH);
+    let host = host_on(BASE_COMMIT, BRANCH);
     host.state().changed.insert("/proj/limiter.py".into());
     let f = Fixture::resume(host, pr_run("review"), vec![("review", vec![review_turn(1, APPROVE)])], &[], &[]);
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
@@ -84,7 +84,7 @@ fn spec_resumed_after_switching_keeps_the_base_branch() {
     state.pull_request = true;
     state.base_branch = Some("main".into());
     let f = Fixture::resume(
-        host_on("abc123", BRANCH),
+        host_on(BASE_COMMIT, BRANCH),
         state,
         vec![("build", vec![build_turn(1)]), ("review", vec![review_turn(1, APPROVE)])],
         &[],
@@ -118,7 +118,7 @@ fn publish_resumed_mid_merge_aborts_it_before_committing() {
     let host = host_on("def456", BRANCH);
     {
         let mut h = host.state();
-        (h.upstream, h.conflicts, h.merge_head) = (Some("u3".into()), vec!["limiter.py".into()], true);
+        (h.upstream, h.conflicts, h.merge_head) = (Some(UPSTREAM_COMMIT.into()), vec!["limiter.py".into()], true);
         // The conflict markers.
         h.changed = ["/proj/limiter.py".to_string()].into();
     }
@@ -148,7 +148,7 @@ fn publish_resumed_mid_merge_aborts_it_before_committing() {
 fn publish_resumed_after_the_pull_request_only_switches_back() {
     let mut state = approved_publish();
     state.pr_url = Some("https://github.com/o/r/pull/7".into());
-    let f = Fixture::resume(host_on("abc123", BRANCH), state, vec![], &[], &[]);
+    let f = Fixture::resume(host_on(BASE_COMMIT, BRANCH), state, vec![], &[], &[]);
     let mut wf = f.workflow(f.as_saved());
     assert_eq!(wf.run(), verdict(APPROVE));
     assert!(f.host.state().prs.is_empty());
@@ -166,7 +166,7 @@ fn push_only(mut state: RunState) -> RunState {
 fn publish_resumed_with_no_pr_pushes_the_branch_and_opens_no_pull_request() {
     // Stuck at gh: the change committed, and the base moved on since.
     let host = host_on("def456", BRANCH);
-    host.state().upstream = Some("u3".into());
+    host.state().upstream = Some(UPSTREAM_COMMIT.into());
     let f = Fixture::resume(host, push_only(approved_publish()), vec![], &[], &[]);
     let mut wf = f.workflow(f.as_saved());
     assert_eq!(wf.run(), verdict(APPROVE));
@@ -187,7 +187,7 @@ fn publish_resumed_with_no_pr_pushes_the_branch_and_opens_no_pull_request() {
 
 #[test]
 fn review_resumed_with_no_pr_commits_and_pushes_once_approved() {
-    let host = host_on("abc123", BRANCH);
+    let host = host_on(BASE_COMMIT, BRANCH);
     host.state().changed.insert("/proj/limiter.py".into());
     let script = vec![("review", vec![review_turn(1, APPROVE)])];
     let f = Fixture::resume(host, push_only(pr_run("review")), script, &[], &[]);
@@ -202,7 +202,7 @@ fn review_resumed_with_no_pr_commits_and_pushes_once_approved() {
 fn a_run_stopped_after_pushing_its_branch_alone_finishes_without_its_worktree() {
     let mut state = approved_publish();
     (state.push_only, state.worktree) = (Some(PushOnly::Pushed), Some("/proj/.octoflow-ai/worktrees/a1b2c3".into()));
-    let f = Fixture::resume(host_on("abc123", "main"), state, vec![], &[], &[]);
+    let f = Fixture::resume(host_on(BASE_COMMIT, "main"), state, vec![], &[], &[]);
     let mut wf = f.workflow(f.as_saved());
     assert_eq!(wf.run(), verdict(APPROVE));
     assert_eq!(wf.state().phase, "done");
@@ -214,7 +214,7 @@ fn resume_on_another_branch_fails_before_any_turn() {
     // HEAD: detached.
     for current in ["main", "HEAD"] {
         for phase in ["build", "review", "quality"] {
-            let host = host_on("abc123", current);
+            let host = host_on(BASE_COMMIT, current);
             host.state().changed.insert("/proj/limiter.py".into());
             let f = if phase == "quality" {
                 let mut state = quality_state(1);
@@ -308,7 +308,7 @@ fn runs_without_a_branch_to_guard_are_not_checked() {
         ("pr_url set", published, vec![]),
     ];
     for (name, state, script) in cases {
-        let f = Fixture::resume(host_on("abc123", "feature"), state, script, &[], &[]);
+        let f = Fixture::resume(host_on(BASE_COMMIT, "feature"), state, script, &[], &[]);
         assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE), "{name}");
         assert_eq!(count(&git_calls(&f), ON_BRANCH), 0, "{name}");
     }

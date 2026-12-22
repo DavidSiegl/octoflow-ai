@@ -450,8 +450,7 @@ impl ProjectRuns {
 
     /// The change of the run source names, as its Changes tab shows it (RunChange::of), now, as /changes answers it
     /// (RunChange::to_json), with the run's saved rounds. Writes git objects and nothing else. Errors: as agent's for
-    /// the run; Missing for a round the run has no snapshot of, naming it; Failed when git fails, or for a base that is
-    /// not a commit id.
+    /// the run; Missing for a round the run has no snapshot of, naming it; Failed when git fails.
     pub fn changes(&self, run_id: &str, source: Source) -> Result<Value, RunReadError> {
         let (change, rounds) = self.read_change(run_id, source)?;
         Ok(change.to_json(&rounds))

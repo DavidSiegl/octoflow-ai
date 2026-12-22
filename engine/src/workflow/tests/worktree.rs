@@ -63,7 +63,7 @@ fn ran(host: &FakeHost, start: &[&str]) -> bool {
 
 #[test]
 fn dirty_checkout_on_another_branch_is_left_alone() {
-    let host = FakeHost::new(Some("abc123"), "feature");
+    let host = FakeHost::new(Some(BASE_COMMIT), "feature");
     host.state().changed.insert("/proj/wip.py".into());
     // So the base is merged into the run's branch before the push.
     host.state().upstream = Some("u1".into());
@@ -175,7 +175,7 @@ fn agents_work_in_the_worktree() {
         ["workspace", "split", "split"].iter().map(|kind| (kind.to_string(), WORKTREE.to_string())).collect();
     assert_eq!(f.herdr.state().cwds, cwds);
     assert!(seen.borrow()[0].contains(&format!("Read the code in {WORKTREE} first")));
-    assert!(seen.borrow()[1].contains(&format!("`git diff --no-relative abc123` in {WORKTREE},")));
+    assert!(seen.borrow()[1].contains(&format!("`git diff --no-relative {BASE_COMMIT}` in {WORKTREE},")));
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn needs_a_repository_a_branch_and_an_origin() {
     type Case = (fn() -> FakeHost, &'static str);
     let cases: [Case; 3] = [
         (|| FakeHost::new(None, "main"), "/proj is not a git repository with a commit, which --worktree needs"),
-        (|| FakeHost::new(Some("abc123"), "HEAD"), "/proj is on a detached HEAD"),
+        (|| FakeHost::new(Some(BASE_COMMIT), "HEAD"), "/proj is on a detached HEAD"),
         (
             || {
                 let host = FakeHost::default();
@@ -407,7 +407,7 @@ fn resume_with_nothing_to_publish_finishes_without_the_worktree() {
     // Its directory deleted, but git still has the branch checked out there until a prune.
     host.state().worktrees.insert(WORKTREE.into(), RUN_BRANCH.into());
     host.state().vanished_worktrees.insert(WORKTREE.into());
-    host.state().branches.insert(RUN_BRANCH.into(), "abc123".into());
+    host.state().branches.insert(RUN_BRANCH.into(), BASE_COMMIT.into());
     let f = Fixture::resume(Rc::new(host), state, vec![], &[], &[]);
     let mut wf = f.workflow(f.as_saved());
     assert_eq!(wf.run(), verdict(APPROVE));
@@ -427,7 +427,7 @@ fn a_state_saved_without_worktree_resumes_in_place() {
     saved.remove("worktree");
     let state = RunState::from_saved(&saved).unwrap();
     assert_eq!((state.worktree.as_deref(), state.work_dir()), (None, "/proj"));
-    let host = FakeHost::new(Some("abc123"), RUN_BRANCH);
+    let host = FakeHost::new(Some(BASE_COMMIT), RUN_BRANCH);
     host.state().changed.insert("/proj/limiter.py".into());
     let f = Fixture::resume(Rc::new(host), state, vec![("review", vec![review_turn(1, APPROVE)])], &[], &[]);
     f.put(&f.state.build_path(1), "report 1");

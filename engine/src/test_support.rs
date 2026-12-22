@@ -446,10 +446,16 @@ pub fn helper_cases() -> Vec<HelperCase> {
 
 /// text, a recording's state.json, with each "<time>" string in it a time as
 /// crate::timestamp::iso_utc writes it, the first at epoch (Unix seconds) and each a minute after the one before, and
-/// each "<seconds>" string a count, 5 and then 7 more each time, and each pid placeholder (octoflow-e2e's normalize.rs),
-/// "<pid:N>", the number N, "<pid:?>" 0, as an owner's pid must be a number.
+/// each "<seconds>" string a count, 5 and then 7 more each time, and each placeholder of
+/// octoflow-e2e's normalize.rs a value the field reads as: "<pid:N>" the number N and "<pid:?>" 0, as an owner's pid
+/// must be a number, and "<sha:N>" the full commit id that ends in N, as a run's base must be one.
 pub fn denormalized(text: &str, epoch: i64) -> String {
     use serde_json::Value;
+    // The N of the placeholder of kind rest starts with, and what follows it.
+    fn placeholder<'t>(rest: &'t str, kind: &str) -> Option<(&'t str, &'t str)> {
+        let (n, after) = rest.strip_prefix(&format!("\"<{kind}:"))?.split_once(">\"")?;
+        (n == "?" || !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some((n, after))
+    }
     let mut out = String::new();
     let (mut times, mut counts) = (0, 5);
     let mut rest = text;
@@ -464,12 +470,11 @@ pub fn denormalized(text: &str, epoch: i64) -> String {
             out.push_str(&counts.to_string());
             counts += 7;
             rest = after;
-        } else if let Some((pid, after)) = rest
-            .strip_prefix("\"<pid:")
-            .and_then(|r| r.split_once(">\""))
-            .filter(|(pid, _)| *pid == "?" || !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
-        {
+        } else if let Some((pid, after)) = placeholder(rest, "pid") {
             out.push_str(if pid == "?" { "0" } else { pid });
+            rest = after;
+        } else if let Some((sha, after)) = placeholder(rest, "sha").filter(|(sha, _)| *sha != "?") {
+            out.push_str(&format!("\"{sha:0>40}\""));
             rest = after;
         } else {
             out.push('"');

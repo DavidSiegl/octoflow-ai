@@ -6,7 +6,7 @@
 use serde_json::Value;
 
 use crate::error::OrchestratorError;
-use crate::host::{git_diff, is_commit_id, Host, DEFAULT_TIMEOUT, TAIL_MAX_BYTES};
+use crate::host::{git_diff, Host, DEFAULT_TIMEOUT, TAIL_MAX_BYTES};
 use crate::json::object;
 use crate::state::{rounds_prefix, RunState};
 
@@ -111,8 +111,7 @@ impl Status {
 impl RunChange {
     /// The change of run, a run of the project at project (its absolute directory), that source names, as the
     /// Changes tab shows it. Writes git objects, a tree of the work dir and its untracked files' blobs, and nothing
-    /// else. Errors: run's base or merged base is not a full commit id, as no engine saves (it is never given to git
-    /// then); a round with no snapshot (saved_rounds), or whose snapshot has no parent; git or the host fails, as
+    /// else. Errors: a round with no snapshot (saved_rounds), or whose snapshot has no parent; git or the host fails, as
     /// Host::tree_snapshot does on a nested repository without a commit.
     pub fn of<H: Host + ?Sized>(
         host: &H,
@@ -120,13 +119,7 @@ impl RunChange {
         run: &RunState,
         source: Source,
     ) -> Result<RunChange, OrchestratorError> {
-        let Some(base) = run.base.as_deref().filter(|b| !b.is_empty()) else {
-            return Ok(RunChange::NoBase);
-        };
-        // Held to a commit id, as it goes to git as a revision, where text such as `--output=<path>` is an option.
-        if !is_commit_id(base) {
-            return Err(OrchestratorError(format!("run {}'s base {base:?} is not a commit id", run.run_id)));
-        }
+        let Some(base) = run.base.as_deref() else { return Ok(RunChange::NoBase) };
         if let Source::Round(k) = source {
             return round_change(host, project, run, k);
         }
@@ -254,7 +247,7 @@ impl Changed {
 /// repository (Workflow::save_round). None for a run with no base, whose project may be no git repository. Errors:
 /// git fails.
 pub fn saved_rounds<H: Host + ?Sized>(host: &H, project: &str, run: &RunState) -> Result<Vec<u32>, OrchestratorError> {
-    if run.base.as_deref().is_none_or(str::is_empty) {
+    if run.base.is_none() {
         return Ok(vec![]);
     }
     let prefix = rounds_prefix(&run.run_id);
@@ -303,8 +296,7 @@ fn work_dir_tree<H: Host + ?Sized>(host: &H, run: &RunState) -> Result<Option<St
 /// The commit run's change is compared with: the base publish last merged into the run (RunState::merged_base), so
 /// the base's own changes are not taken for the run's; but base when base descends from it, as a watch conflict round
 /// moves base forward before its merge, whose tree then holds the newer base already (Workflow::conflict_prompt); and
-/// base for a run with none saved. Errors: the saved merged base is not a commit id, as no engine saves (it is never
-/// given to git then); git fails.
+/// base for a run with none saved. Errors: git fails.
 fn comparison_point<H: Host + ?Sized>(
     host: &H,
     project: &str,
@@ -312,10 +304,6 @@ fn comparison_point<H: Host + ?Sized>(
     base: &str,
 ) -> Result<String, OrchestratorError> {
     let Some(merged) = run.merged_base.as_deref() else { return Ok(base.to_string()) };
-    // Held to a commit id, as base is (RunChange::of).
-    if !is_commit_id(merged) {
-        return Err(OrchestratorError(format!("run {}'s merged base {merged:?} is not a commit id", run.run_id)));
-    }
     if host.is_ancestor(project, merged, base)? {
         return Ok(base.to_string());
     }

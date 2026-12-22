@@ -65,7 +65,7 @@ fn spec_written_while_orchestrator_was_gone() {
     assert_eq!(prompts_to(&f, "spec-a1b2c3"), 0);
     assert!(!f.herdr.state().calls.iter().any(|c| matches!(c, Call::Workspace { .. } | Call::Focus { .. })));
     assert!(called(&f, &Call::Split { pane: "w1:p1".into(), direction: Direction::Right }));
-    assert_eq!(wf.state().base.as_deref(), Some("abc123"));
+    assert_eq!(wf.state().base.as_deref(), Some(BASE_COMMIT));
 }
 
 #[test]
@@ -680,7 +680,7 @@ fn base_comes_from_the_saved_state() {
         &[],
     );
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
-    assert!(seen.borrow()[0].contains("git diff --no-relative abc123"));
+    assert!(seen.borrow()[0].contains(&format!("git diff --no-relative {BASE_COMMIT}")));
     // A crash before the Builder was recorded: it is started in a split of the root pane.
     assert!(called(&f, &Call::Split { pane: "w1:p1".into(), direction: Direction::Right }));
 }
