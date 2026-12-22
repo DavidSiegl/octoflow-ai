@@ -196,6 +196,35 @@ fn a_branch_never_pushed_is_refused_before_the_interview() {
     }
 }
 
+/// A remote may hold a branch whose name git lets no user give one, and a clone checks it out: git fetch would take such
+/// a name as an option, and a state.json that holds it does not read.
+#[test]
+fn a_base_whose_name_is_no_branch_name_is_refused_before_it_is_fetched_or_recorded() {
+    let checked_out = || FakeHost::new(Some(BASE_COMMIT), "--prune");
+    let default_branch = || {
+        let host = on_gone(true);
+        host.state().origin_head = Some("--prune".into());
+        host
+    };
+    for worktree in [false, true] {
+        for host in [checked_out(), default_branch()] {
+            let host = Rc::new(host);
+            let f = if worktree { worktree_run(host, None) } else { Fixture::on(host, new_state(), approved()) };
+            let mut wf = f.workflow(RunSettings::default());
+            assert_eq!(
+                failure(wf.run()),
+                "origin's branch \"--prune\" cannot be the pull request's base, as git lets no branch be made with \
+                 that name; check out the branch the pull request should target",
+                "worktree: {worktree}"
+            );
+            assert_eq!(wf.state().base_branch, None, "worktree: {worktree}");
+            assert_eq!(text(&f.saved(), "base_branch"), None, "worktree: {worktree}");
+            assert!(!ran(&f, &["switch"]) && !ran(&f, &["fetch"]), "worktree: {worktree}");
+            assert!(f.herdr.state().calls.is_empty(), "worktree: {worktree}");
+        }
+    }
+}
+
 #[test]
 fn origin_s_default_branch_not_found_fails_naming_the_branch_and_why() {
     let host = on_gone(true);

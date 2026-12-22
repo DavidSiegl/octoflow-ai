@@ -564,11 +564,12 @@ fn a_branch_name_is_what_git_lets_a_branch_be_named() {
         "a\nb",
         "a\u{7f}b",
     ];
-    let bin = TempDir::new();
-    let host = host_with_tools(&bin.path());
+    // In a repository git reads "@{-1}" as the branch checked out before, so it is asked outside one.
+    let outside = TempDir::new();
+    let host = ProcessHost::local(&Interrupt::new());
     for (names, valid) in [(&taken[..], true), (&refused[..], false)] {
         for name in names {
-            let git = host.run(&["git", "check-ref-format", "--branch", name], None, 60).unwrap();
+            let git = host.git_run(&outside.path(), &["check-ref-format", "--branch", name], 60).unwrap();
             assert_eq!((is_branch_name(name), git.status == 0), (valid, valid), "{name:?}");
         }
     }

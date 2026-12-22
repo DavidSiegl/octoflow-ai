@@ -20,7 +20,7 @@ use crate::constants::{
 use crate::error::OrchestratorError;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
-use crate::host::{git_status, holds_nothing, without_credentials, Host, PushError, Scanned};
+use crate::host::{git_status, holds_nothing, is_branch_name, without_credentials, Host, PushError, Scanned};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
 use crate::json::ValueExt;
@@ -984,17 +984,27 @@ impl<'a> Workflow<'a> {
     /// request merged, most often), origin's default branch, logged as the run's base.
     ///
     /// Errors: origin cannot be asked whether it has branch; branch is not on origin and was never pushed (its local
-    /// commits may be what the human means to build on, so no other base is taken for it); or origin's default branch
-    /// cannot be found. Each names branch and says what to do.
+    /// commits may be what the human means to build on, so no other base is taken for it); origin's default branch
+    /// cannot be found; or the base would have a name git lets no user give a branch (is_branch_name), which a remote
+    /// may hold all the same: RunState::base_branch does not read with one. Each names the branch and says what to do.
     fn base_on_origin(&self, branch: &str) -> Result<String, OrchestratorError> {
         let cwd = &self.state.cwd;
+        let target = "check out the branch the pull request should target";
+        let named_as_branch = |base: String| {
+            if is_branch_name(&base) {
+                return Ok(base);
+            }
+            Err(OrchestratorError(format!(
+                "{REMOTE}'s branch {base:?} cannot be the pull request's base, as git lets no branch be made with that \
+                 name; {target}"
+            )))
+        };
         let on_origin = self
             .reaching_origin(|| self.host.remote_branch_commit(cwd, branch))
             .map_err(|e| OrchestratorError(format!("could not ask {REMOTE} whether it has {branch}: {e}")))?;
         if on_origin.is_some() {
-            return Ok(branch.to_string());
+            return named_as_branch(branch.to_string());
         }
-        let target = "check out the branch the pull request should target";
         if self.host.origin_upstream(cwd, branch)?.as_deref() != Some(branch) {
             return Err(OrchestratorError(format!(
                 "{branch} is not on {REMOTE}, so it cannot be the pull request's base; push it, or {target}"
@@ -1006,6 +1016,7 @@ impl<'a> Workflow<'a> {
                  on instead: {e}; {target}"
             ))
         })?;
+        let default = named_as_branch(default)?;
         self.human.log(&format!(
             "{branch} is gone from {REMOTE} (its pull request merged?); the run is based on {default}, {REMOTE}'s \
              default branch"
