@@ -1059,8 +1059,8 @@ pub trait Host {
         Ok(())
     }
 
-    /// Why a gitleaks that scan_secrets and scan_text can rely on, 8.24 or later, cannot run here; None when it can.
-    /// Its help, not its version, is asked (GITLEAKS_NEW_FLAG): a distribution's build may print no version number.
+    /// Why no gitleaks that scan_secrets and scan_text can rely on runs here; None when one does. Its help, not its
+    /// version, is asked (GITLEAKS_NEW_FLAG): a distribution's build may print no version number.
     fn gitleaks_problem(&self) -> Option<String> {
         match self.run(&["gitleaks", "git", "--help"], None, DEFAULT_TIMEOUT) {
             Err(e) => Some(format!("gitleaks cannot be started ({e})")),

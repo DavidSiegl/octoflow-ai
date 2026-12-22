@@ -72,9 +72,10 @@ pub(crate) const fn largest(values: &[u64]) -> u64 {
     }
     most
 }
-/// A flag of `gitleaks git` by which its help tells a gitleaks new enough: 8.24 has it and 8.21 does not. An older one
-/// does not log how many bytes it read, which alone shows a text scanned in part (scan_text, host/scan.rs).
-pub const GITLEAKS_NEW_FLAG: &str = "--report-template";
+/// A flag of `gitleaks git` by which its help tells a gitleaks that logs how many bytes it read, which alone shows a
+/// text scanned in part (scan_text, host/scan.rs). gitleaks logs that from 8.21.4 and has the flag from 8.23.2, so the
+/// flag proves the log, not the minimum GITLEAKS_INSTALL names: 8.23.2 and 8.23.3, which log it too, are let through.
+pub const GITLEAKS_NEW_FLAG: &str = "--platform";
 /// What the preflight tells a user whose machine lacks a gitleaks new enough (GITLEAKS_NEW_FLAG).
 pub const GITLEAKS_INSTALL: &str = "install gitleaks 8.24 or later where the agents run \
     (https://github.com/gitleaks/gitleaks#installing; on Arch, `pacman -S gitleaks`)";

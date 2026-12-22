@@ -320,7 +320,7 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   shell's own crate, the one crate the UI stage's `cargo check` leaves it; but everything else they run (the gate's
   cargo-mutants, npm) still shares the 3 GB beside a locked rustc, as do other jobs' builds on the node. Decided
   against (2026-11-03): raising it; the 3 GB stays until a build is OOM-killed, which reopens it.
-- **`doctor` shows no gitleaks version.** It says only whether gitleaks is 8.24 or later, the README's minimum: the check
+- **`doctor` shows no gitleaks version.** It says only whether gitleaks is new enough for the secret scans: the check
   reuses `Host::gitleaks_problem`, the run's own, which looks for a flag in `gitleaks git --help` because a
   distribution's build may print no version number. Kept by choice (2026-10-24).
 - **The push's secret scan passes when git prints a warning.** Review 582 (F14), 2026-12-22, of `Host::scan_secrets`
@@ -328,7 +328,8 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `GIT_TRACE=1`, exit 0)". gitleaks takes a git that writes to standard error for a failed one, logs "stderr is not
   empty", reports `[]` and exits 0, so the commits are pushed unscanned. It does the same for a git that is killed
   without printing anything. What would close it: the scan's log checked as `scan_text` does in
-  `both_runs_read_as_much`, against a second run or the scan's own `git log` (`allow_comments`), with the `GIT_TRACE` variables unset.
+  `both_runs_read_as_much`, against a second run or the scan's own `git log` (`allow_comments`), with the `GIT_TRACE`
+  variables unset.
 - **Proofs run after the last round's review too.** No Builder turn follows to read them; only the draft pull
   request's review shows them, and each may take `PROOF_TIMEOUT`. Kept: a demonstrated defect is what the human
   most needs to see in a draft. Raised by the same review.
