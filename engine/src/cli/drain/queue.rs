@@ -11,7 +11,7 @@ use crate::human::Human;
 use crate::paths::{file_name, replace_local_file};
 use crate::spec_file::{read_spec_file, SpecFile};
 
-use super::{SPEC_DONE, TICKET_RESOLVED, TICKET_STATUSES};
+use super::{KNOWN_STATUSES, SPEC_DONE, TICKET_RESOLVED};
 
 /// The keys of the header lines that drain reads. It writes all but BLOCKED_BY_KEY. Blocked by: is a comma-separated
 /// list of what must be finished first (Queued::finished), each explanation in parentheses dropped first
@@ -253,7 +253,7 @@ pub struct Queued {
     /// Why drain holds it for the human, for what it could not read at the start: for a ticket, each entry of its
     /// Blocked by: line that names no single ticket drain found (ticket_blockers); for a spec, each of its tickets
     /// whose file cannot be read (read_spec_dir). Empty for none. A spec's bad blockers stop the drain instead
-    /// (read_queue); a ticket's unknown status, which can change while drain runs, is unread_status's.
+    /// (read_queue); an unknown status, which can change while drain runs, is unread_status's.
     pub unread: Vec<String>,
     /// Its status as drain first read it (Queued::status).
     pub was: Option<String>,
@@ -283,20 +283,19 @@ impl Queued {
         self.field(STATUS_KEY).map(|line| status_word(&line).to_string())
     }
 
-    /// Why drain cannot read the ticket's status, worded for its spec's line: its header, as drain last read it, has no
-    /// Status: line, an empty one, or one whose first word is none of TICKET_STATUSES. None when it can, and for a gone
-    /// ticket, which has no status to read.
+    /// Why drain cannot read its status, worded to follow "it has": its header, as drain last read it, has no Status:
+    /// line, an empty one, or one whose first word is none of KNOWN_STATUSES. None when it can, and for a gone one,
+    /// which has no status to read.
     pub fn unread_status(&self) -> Option<String> {
         if self.gone.is_some() {
             return None;
         }
-        let why = match self.status().as_deref() {
-            None => format!("no {STATUS_KEY}: line in its header"),
-            Some("") => format!("an empty {STATUS_KEY}: line"),
-            Some(status) if TICKET_STATUSES.contains(&status) => return None,
-            Some(status) => format!("an unknown status, `{status}`"),
-        };
-        Some(format!("its ticket {} has {why}", self.slug))
+        match self.status().as_deref() {
+            None => Some(format!("no {STATUS_KEY}: line in its header")),
+            Some("") => Some(format!("an empty {STATUS_KEY}: line")),
+            Some(status) if KNOWN_STATUSES.contains(&status) => None,
+            Some(status) => Some(format!("an unknown status, `{status}`")),
+        }
     }
 
     /// What it is, for a message: spec or ticket.

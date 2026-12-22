@@ -121,7 +121,14 @@ impl<H: Herdr + ?Sized> Agents for H {
         if !args.env.is_empty() {
             self.export(pane, &args.env)?;
         }
-        let asking = !self.start_agent(name, pane, h.kind, &args.args)?;
+        // What the harness said before it gave up is only in the pane.
+        let started = self.start_agent(name, pane, h.kind, &args.args).map_err(|e| match e {
+            HerdrError::Herdr { code, message } if code == "timeout" => {
+                HerdrError::Herdr { code, message: format!("{message}; see pane {pane}") }
+            }
+            e => e,
+        });
+        let asking = !started?;
         let mode = launch.permission_mode.filter(|m| !m.is_empty());
         let unpassed = mode.filter(|mode| h.permission_args(mode).is_none()).map(|mode| h.without_mode(mode));
         // herdr reports nothing of the model a harness took from its flag, so the launch's is taken as given.

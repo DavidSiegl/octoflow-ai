@@ -51,22 +51,23 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
-- **Runs started in two directories of one checkout do not see each other.** Found by sample runs, 2026-12-21: with
-  `run --no-pr --cwd <checkout>/pkg` live, `run --no-pr --cwd <checkout>` starts and prompts its Builder in the same
-  working tree. A run's project is its `--cwd` as given, so each directory has a `.octoflow-ai/` of its own, and the
-  check for another live run (`engine/src/workflow.rs`) reads only its own; `list` in one does not show the other's
-  runs either. What would close it, a choice still to make: taking the checkout's top level as the project, which moves
-  where a subdirectory's runs are kept and its agents start; refusing a `--cwd` below the top level; or checking the
-  live runs of the whole checkout.
-- **drain passes over a spec whose status it cannot read without a word.** Found by sample runs, 2026-12-21: a spec
-  without tickets whose header says `Status: Ready-For-Agent` or `**Status:** ready-for-agent` is not run, not named,
-  and `drain` and `drain --dry-run` exit 0; a ticket in that state is held for the human by name since
-  cli-explore-findings/03 (`unread_status`, `engine/src/cli/drain/queue.rs`). `--dry-run` also leaves out a ready spec
-  that waits for a blocker, which a real drain names, exiting 5. What would close it: holding such a spec as a ticket is
-  held, and `--dry-run` naming what waits as `drain_end` does.
-- **A workflow step's blank prompt is accepted.** Found by sample runs, 2026-12-21: `prompt = ""` loads
-  (`parse_step`, `engine/src/workflow_file.rs`, checks only that the key is there), so a run would start an agent with
-  nothing to do and wait for its file. What would close it: refusing a blank `prompt` where the file is read.
+- **Codex's question about a new hook swallows the role's prompt.** Found by a sample run, 2026-12-21, codex 0.179.0 and
+  herdr 0.9.1: after its folder question is answered, Codex asks whether to trust the `SessionStart` hook that herdr's
+  integration adds, herdr reports it idle meanwhile, and the prompt goes to the dialog. The run says the role is
+  working, and tells the human that it "is idle without writing" its file only after a while (`await_handoff`,
+  `engine/src/workflow/turn.rs`). `docs/usage.md` says to answer it beforehand. What would close it: herdr reporting
+  Codex blocked there, or `doctor` checking that the hook is trusted.
+- **A role's older session can replace a newer one.** Review 579, round 2, by reading: "the `Restarted` mark also fits an
+  agent an earlier orchestrator restarted and this pass found alive. If a human's `/clear` moved it from s1 to s2
+  unwatched and it quits before its prompt is taken, `keep_session` puts s1 back over the s2 `alive` just saved."
+  What would close it: `keep_session` (`engine/src/workflow/turn.rs`) restoring only when this pass started the fresh
+  agent.
+- **Two gaps around a directory kept apart below its checkout's top level.** Review 580, round 2, by reading: "when the
+  branch checked out is that of an apart directory's run, the error's `close` command carries this run's `--cwd`, where
+  that run is not found" (`base_to_take`, `engine/src/workflow.rs`); and "`project_dirs` does not list `.orchestrator`,
+  so an older engine's run live under the old name in a subdirectory is not seen from the top level"
+  (`engine/src/project_dir.rs`). What would close it: the advice naming the run's own directory; the second goes with
+  `old_project_dir`. Both end once no subdirectory holds runs from before a project was a whole checkout.
 - **A message typed to an agent is not guarded when the app closes.** Decided against (the user's ruling,
   2026-12-02, GitHub #807, `.scratch/gui-review-2/issues/19`): registering it with `useUnsaved` (`ui/src/unsaved.ts`)
   as RunForm's task and WorkflowEditor's changes are, so that CloseGuard asks before dropping it. Neither

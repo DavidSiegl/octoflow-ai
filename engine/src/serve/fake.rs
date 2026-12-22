@@ -173,7 +173,13 @@ pub struct Consoled {
 /// The project /proj on host, its agents in console.
 pub fn reached(host: &Arc<ServeHost>, console: &Arc<FakeConsole>) -> Reached {
     let dir = "/proj".to_string();
-    Reached { host: host.clone(), dir, console: console.clone(), sweep: sweep_by(host.clone(), console.clone()) }
+    Reached {
+        host: host.clone(),
+        dir,
+        apart: false,
+        console: console.clone(),
+        sweep: sweep_by(host.clone(), console.clone()),
+    }
 }
 
 /// A SweepConnect that reaches host and places, whatever Interrupt it is given: neither runs a command.

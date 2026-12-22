@@ -28,6 +28,7 @@ pub mod package_index;
 pub mod patch;
 pub mod paths;
 pub mod pipeline;
+pub mod project_dir;
 pub mod prompts;
 pub mod proofs;
 pub mod pull_request;

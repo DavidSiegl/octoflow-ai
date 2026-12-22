@@ -965,6 +965,42 @@ fn an_unreadable_project_is_a_bad_gateway() {
 }
 
 #[test]
+fn a_directory_kept_apart_is_its_checkout_s_project_once_its_runs_are_forgotten() {
+    let repo = Repo::new(&[("pkg/a.txt", "a\n")]);
+    let pkg = format!("{}/pkg", repo.path);
+    let save = |dir: &str, id: &str| {
+        let text = RunState::new(id, "a task", dir).to_text();
+        crate::host::tests::put(&format!("{dir}/.octoflow-ai/runs/{id}/state.json"), &text);
+    };
+    save(&repo.path, "20260101-120000-aaaaaa");
+    save(&pkg, "20260101-120000-bbbbbb");
+    let answering = Answering::real();
+    let listed = || {
+        let reply = answering.get(&format!("/runs?{}", urlencode(&[("cwd", &pkg)])));
+        let runs = reply.json()["runs"].as_array().unwrap().clone();
+        runs.iter().map(|r| r["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(), ["20260101-120000-bbbbbb"]);
+    std::fs::remove_dir_all(format!("{pkg}/.octoflow-ai/runs/20260101-120000-bbbbbb")).unwrap();
+    assert_eq!(listed(), ["20260101-120000-aaaaaa"]);
+}
+
+#[test]
+fn a_stream_of_a_directory_kept_apart_ends_once_its_runs_are_forgotten() {
+    let repo = Repo::new(&[("pkg/a.txt", "a\n")]);
+    let (pkg, id) = (format!("{}/pkg", repo.path), "20260101-120000-bbbbbb");
+    let run = format!("{pkg}/.octoflow-ai/runs/{id}");
+    crate::host::tests::put(&format!("{run}/state.json"), &RunState::new(id, "a task", &pkg).to_text());
+    let served = Served::start(Box::new(project_host), &[], Arc::default(), Options::default());
+    let stream = EventStream::open(&served, &format!("/events?{}", urlencode(&[("cwd", &pkg)])), "");
+    let (kind, payload, _) = stream.events.recv_timeout(Duration::from_secs(20)).expect("the run's record");
+    assert_eq!((kind.as_str(), payload["run"].as_str()), ("record", Some(id)));
+    assert!(stream.ended.try_recv().is_err(), "it goes on while the run is there");
+    std::fs::remove_dir_all(run).unwrap();
+    stream.ended.recv_timeout(Duration::from_secs(20)).expect("the stream ends");
+}
+
+#[test]
 fn a_project_that_is_no_directory_is_a_bad_gateway_worded_as_the_cli_words_it() {
     let answering = Answering::real();
     let said = |cwd: &str| {
@@ -1554,7 +1590,7 @@ fn answering_in(repo: &Repo) -> Answering {
     let (herdr, dir) = (Arc::clone(&console), repo.path.clone());
     let connect = move |_: &str, stopping: &Interrupt| {
         let host = Arc::new(ProcessHost::local(stopping));
-        Ok(Reached { host, dir: dir.clone(), console: herdr.clone(), sweep: sweep_here(herdr.clone()) })
+        Ok(Reached { host, dir: dir.clone(), apart: false, console: herdr.clone(), sweep: sweep_here(herdr.clone()) })
     };
     let mut answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
     answering.console = console;
@@ -2953,6 +2989,7 @@ fn detached_project(dir: &str, stopping: &Interrupt) -> ProjectRuns {
     let reached = Reached {
         host: Arc::new(ProcessHost::local(stopping)),
         dir: dir.to_string(),
+        apart: false,
         console: console.clone(),
         sweep: sweep_here(console),
     };
@@ -3147,6 +3184,7 @@ fn a_resume_finds_a_run_taken_up_by_a_still_starting_resume_just_after_it_read_t
     let reached = Reached {
         host: host.clone(),
         dir: tmp.path(),
+        apart: false,
         console: console.clone(),
         sweep: sweep_by(host.clone(), console),
     };
@@ -3231,7 +3269,7 @@ fn a_resume_starts_by_the_program_serve_was_given() {
     let connect = move |_: &str, stopping: &Interrupt| {
         let host = Arc::new(ProcessHost::local(stopping));
         let console = Arc::new(FakeConsole::default());
-        Ok(Reached { host, dir: project.clone(), console: console.clone(), sweep: sweep_here(console) })
+        Ok(Reached { host, dir: project.clone(), apart: false, console: console.clone(), sweep: sweep_here(console) })
     };
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_secs(5) };
     let options = Options { wait, run_program: Some(program.clone()), ..Options::default() };
@@ -3251,7 +3289,7 @@ fn post_resume_names_the_run_and_answers_404_for_no_such_run() {
     let connect = move |_: &str, stopping: &Interrupt| {
         let host = Arc::new(ProcessHost::local(stopping));
         let console = Arc::new(FakeConsole::default());
-        Ok(Reached { host, dir: dir.clone(), console: console.clone(), sweep: sweep_here(console) })
+        Ok(Reached { host, dir: dir.clone(), apart: false, console: console.clone(), sweep: sweep_here(console) })
     };
     let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
 

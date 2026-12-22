@@ -751,7 +751,8 @@ the cycle, for the human: the rest of the drain goes on, and drain ends with exi
 and why, rather than waiting on it forever. A spec blocked by a `wontfix` spec is held the same way, and so is a spec
 with a ticket drain cannot read, with all its tickets, and the spec is not made `done` while it is held. A ticket
 whose `Status:` is missing or none of the tracker's counts as one drain cannot read: passed over like a `needs-info`
-one, it would keep its spec from ever turning `done` with nothing saying why. A spec's bad `Blocked by:` still stops
+one, it would keep its spec from ever turning `done` with nothing saying why. So does a spec's own, as a mistyped
+`ready-for-agent` would otherwise never run with nothing saying why. A spec's bad `Blocked by:` still stops
 drain before it runs anything, and so does a cycle with a spec in it, whether of specs alone or through their tickets.
 
 **What one drain does, in order.** It first asks `gh` about each `in-review` spec's pull request: merged makes it

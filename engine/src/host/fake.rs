@@ -181,15 +181,19 @@ pub(crate) struct FakeState {
     pub head: Option<String>,
     /// Every path written, in order.
     pub writes: Vec<String>,
+    /// The top level of the checkout every directory is below; None: each directory is its checkout's top level.
+    pub above: Option<String>,
+    /// The paths, relative to the top level, of the project directories git lists in the checkout below it.
+    pub nested: Vec<String>,
     /// The checked-out branch of /proj; "HEAD" for a detached one.
     pub branch: String,
     /// The paths of the uncommitted changes.
     pub changed: BTreeSet<String>,
     /// The paths of files git ignores, which only `git status --ignored` (GIT_STATUS_ARGS and `--ignored`) lists.
     pub ignored: BTreeSet<String>,
-    /// The arguments of each git command, in order.
+    /// The arguments of each git command but those that find projects (git_run), in order.
     pub git_calls: Vec<Vec<String>>,
-    /// The directory and arguments of each git command, in order.
+    /// The directory and arguments of each command of git_calls, in order.
     pub git_log: Vec<(String, Vec<String>)>,
     /// The pull requests create_pr opened.
     pub prs: Vec<OpenedPr>,
@@ -394,6 +398,8 @@ impl FakeHost {
                 files: IndexMap::new(),
                 head: head.map(String::from),
                 writes: vec![],
+                above: None,
+                nested: vec![],
                 branch: branch.to_string(),
                 changed: BTreeSet::new(),
                 ignored: BTreeSet::new(),
@@ -622,6 +628,9 @@ impl FakeState {
         }
         match args {
             ["rev-parse", ..] => return self.git_rev_parse(args),
+            ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", ..] => {
+                return ok(&self.nested.iter().map(|p| format!("{p}/.octoflow-ai/\0")).collect::<String>());
+            }
             ["symbolic-ref", "--quiet", "HEAD"] if self.branch == "HEAD" => return status(1),
             ["symbolic-ref", "--quiet", "HEAD"] => return ok(&format!("refs/heads/{}\n", self.branch)),
             args if args == GIT_STATUS_ARGS => return ok(&porcelain(&self.changed_in(cwd))),
@@ -722,6 +731,10 @@ impl FakeState {
     fn git_rev_parse(&self, args: &[&str]) -> Completed {
         match args {
             ["rev-parse", "--abbrev-ref", "HEAD"] => ok(&format!("{}\n", self.branch)),
+            ["rev-parse", "--show-cdup", "--show-toplevel"] => ok(&match &self.above {
+                Some(top) => format!("../\n{top}\n"),
+                None => "\n/proj\n".to_string(),
+            }),
             ["rev-parse", "-q", "--verify", "MERGE_HEAD"] => status(if self.merge_head { 0 } else { 1 }),
             ["rev-parse", "-q", "--verify", git_ref] if git_ref.starts_with("refs/heads/") => {
                 match self.branch_commit(&git_ref["refs/heads/".len()..]) {
@@ -1063,8 +1076,11 @@ impl Host for FakeHost {
         if let (Some(error), ["worktree", "remove", ..]) = (&s.remove_unrun, args) {
             return Err(OrchestratorError::new(error));
         }
-        s.git_calls.push(owned.clone());
-        s.git_log.push((cwd.to_string(), owned));
+        // Finding which project a directory is in (crate::project_dir) is no step of a run.
+        if !matches!(args, ["rev-parse", "--show-cdup", ..] | ["ls-files", "-z", "--others", "--ignored", ..]) {
+            s.git_calls.push(owned.clone());
+            s.git_log.push((cwd.to_string(), owned));
+        }
         Ok(s.git(cwd, args))
     }
 
