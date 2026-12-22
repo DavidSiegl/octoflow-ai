@@ -363,13 +363,14 @@ started, as the human would start one from a terminal.
   run and role, which `ProjectRuns` looks up in the run's `state.json`, so a client can read or type into no other
   herdr agent; a POST body is read to at most 64 KiB (`MAX_BODY_BYTES`), an attachment's to 10 MiB. An attachment is
   written only in its run's `attachments/`, a directory itself and not a link, under a name of safe characters and a
-  number it does not take from another (`create_new`), and a message names only plain files directly in that
+  number it does not take from another (`O_EXCL`), and a message names only plain files directly in that
   directory under names `save` writes, spelt from the project's real path and the run's constant place below it, so
   no client writes elsewhere and the list names no
-  other file and carries no text but those paths. The run's own agent,
-  which can write in the run directory, is not held to that: `attachments/` is checked and then opened by its path,
-  so an agent that swaps it for a link in between gets an upload created where the link leads (GitHub #1015). `POST /run` runs a command a client chose
-  only within `run`'s flags: the program is serve's own, each flag's value is joined to its flag and the task comes
+  other file and carries no text but those paths. The run's own agent, which can write in the run directory, cannot
+  lead an upload out by putting a link at `attachments/`: `save` opens the directory once, refusing a link, and lists
+  it, creates the file and removes a cut one through that descriptor. A link at a directory above it (`.octoflow-ai`,
+  `runs`, the run's own) is still followed (`TODO.md`, "An upload follows a link above `attachments/`").
+  `POST /run` runs a command a client chose only within `run`'s flags: the program is serve's own, each flag's value is joined to its flag and the task comes
   after `--`, so no value is taken for another flag, and the words are the process's arguments, never passed through
   a shell.
 - **Streams.** An event stream to an HTTP/1.1 client is chunked, so that it ends with its last chunk at a stop; to

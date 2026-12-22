@@ -51,6 +51,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **An upload follows a link above `attachments/`.** Found by reading, 2026-12-22 (`.scratch/todo/issues/210`): `save`
+  (`engine/src/serve/attachments.rs`) opens `<run>/attachments` with `O_NOFOLLOW`, which holds for the last component
+  only, so a link at `.octoflow-ai`, `runs` or the run's directory is followed. An agent that can write there can make
+  serve, unconfined, create a new `<n>-<safe name>` file with the human's bytes, in an `attachments/` it makes if missing,
+  where the link leads. serve's look at the run beforehand (`Host::run_state_inside`) refuses only a run directory that
+  leads out of `runs/`, by path, so not a linked `.octoflow-ai` or `runs`, nor a swap after it; `message_text` refuses
+  such a file only once a message names it. What would close it: `save` given the project and the run id, and each
+  directory below the project's real path opened from the one before with `O_DIRECTORY | O_NOFOLLOW`.
 - **Codex's question about a new hook swallows the role's prompt.** Found by a sample run, 2026-12-21, codex 0.179.0 and
   herdr 0.9.1: after its folder question is answered, Codex asks whether to trust the `SessionStart` hook that herdr's
   integration adds, herdr reports it idle meanwhile, and the prompt goes to the dialog. The run says the role is
