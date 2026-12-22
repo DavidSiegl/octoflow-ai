@@ -117,7 +117,8 @@ const TEXT_NAME: &str = "posted-text";
 ///
 /// Before COMMAND, gitleaks scans REPO by one rule that matches a whole file, and quotes what it matched, not
 /// redacted, in REPO/proof.json, for read_whole. That proof is needed because gitleaks takes a git that fails, or
-/// that prints a warning, for one that shows no change: it finds nothing and exits 0.
+/// that prints a warning, for one that shows no change: it finds nothing and exits 0. It is a proof of its own run
+/// only; what COMMAND's git did, gitleaks_erred tells.
 ///
 /// git reads no configuration but REPO/config and no variable of the user's but where its own programs are, so that
 /// nothing set for the project's repository changes or stops the diff. safe.directory is for a file system that
@@ -149,6 +150,12 @@ fn read_whole(proof: &str, text: &str) -> bool {
     found.iter().any(|f| f["Match"].as_str().map(|quoted| quoted.trim_matches('\n')) == whole)
 }
 
+/// Whether stderr, what gitleaks runs with --no-color wrote there, has a line logged as an error, `3:08PM ERR ...`. That
+/// is all that shows a git that failed or printed a warning when gitleaks reports no finding and exits 0.
+fn gitleaks_erred(stderr: &str) -> bool {
+    stderr.lines().any(|line| line.split_whitespace().nth(1) == Some("ERR"))
+}
+
 /// ignore, a .gitleaksignore, with TEXT_NAME put before each entry for a text, `:<rule>:<line>`, which makes it the
 /// fingerprint gitleaks gives the finding; every other line as it is.
 fn naming_text(ignore: &str) -> String {
@@ -171,6 +178,10 @@ pub(super) fn scan_text<H: Host + ?Sized>(
     base: &str,
     report_path: &str,
 ) -> Result<Vec<Leak>, OrchestratorError> {
+    // git shows no diff of an empty file, so there would be no proof that gitleaks read it.
+    if text.is_empty() {
+        return Ok(vec![]);
+    }
     let on = host.ssh_target().map(|t| format!(" on {t}")).unwrap_or_default();
     let failed = format!("gitleaks could not scan the text{on}");
     // Not every caller is a run, whose start has checked it.
@@ -189,8 +200,9 @@ pub(super) fn scan_text<H: Host + ?Sized>(
     let proc = host.run(&argv, Some(text), GITLEAKS_TIMEOUT);
     let proof = host.read(&format!("{repo}/proof.json"));
     host.check(&["rm", "-rf", "--", &repo], None, DEFAULT_TIMEOUT)?;
-    let mut leaks = reported(host, &proc?, report_path, &failed)?;
-    if !read_whole(&proof?.unwrap_or_default(), text) {
+    let proc = proc?;
+    let mut leaks = reported(host, &proc, report_path, &failed)?;
+    if gitleaks_erred(&proc.stderr) || !read_whole(&proof?.unwrap_or_default(), text) {
         return Err(OrchestratorError(format!(
             "{failed}: it did not read all of it, as when its git prints a warning"
         )));

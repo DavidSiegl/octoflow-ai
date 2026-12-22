@@ -715,14 +715,27 @@ fn a_text_of_any_shape_is_read_whole_by_real_gitleaks() {
 #[test]
 fn a_text_real_gitleaks_reads_nothing_of_is_an_error_not_clean() {
     let repo = Repo::new(&[("a.txt", "a\n")]);
+    let (bin, run_dir) = (format!("{}/bin", repo.outside), format!("{}/run", repo.outside));
     // gitleaks takes a git that prints a warning for one that shows no change, and exits 0.
-    let bin = format!("{}/bin", repo.outside);
-    git_after(&bin, "echo 'warning: a warning' >&2");
-    let host = ProcessHost::in_environment(environment(Some(&bin), &[]).into_iter(), &Interrupt::new());
+    let warns = "echo 'warning: a warning' >&2";
+    let warns_after_the_proof = format!("[ -s '{run_dir}/gitleaks-text/proof.json' ] && {warns}");
+    for first in [warns, &warns_after_the_proof] {
+        git_after(&bin, first);
+        let host = ProcessHost::in_environment(environment(Some(&bin), &[]).into_iter(), &Interrupt::new());
+        let report = format!("{run_dir}/leaks-refresh.json");
+        let scanned = host.scan_text(&repo.path, &format!("key = {PLANTED_KEY}\n"), repo.base(), &report);
+        assert_eq!(read(&report).trim(), "[]", "gitleaks itself found nothing: {first}");
+        let e = scanned.expect_err(first).0;
+        assert!(e.starts_with("gitleaks could not scan the text: it did not read all of it"), "{e}");
+    }
+}
+
+#[test]
+fn an_empty_text_is_clean() {
+    // A description that was the conflict warning alone, once refresh has taken the warning out.
+    let repo = Repo::new(&[("a.txt", "a\n")]);
     let report = format!("{}/run/leaks-refresh.json", repo.outside);
-    let e = host.scan_text(&repo.path, &format!("key = {PLANTED_KEY}\n"), repo.base(), &report).unwrap_err();
-    assert!(e.0.starts_with("gitleaks could not scan the text: it did not read all of it"), "{e}");
-    assert_eq!(read(&report).trim(), "[]", "gitleaks itself found nothing");
+    assert_eq!(repo.host.scan_text(&repo.path, "", repo.base(), &report).unwrap(), []);
 }
 
 #[test]
