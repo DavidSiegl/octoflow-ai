@@ -919,7 +919,8 @@ app back. The page checks through the shell's `check_update` when it starts and 
 time of the last check and what it found in its local storage, so a restart neither checks again within the day nor
 loses the offer; a dev build, whose version is the tree's `0.0.0`, never checks, and a failed check shows nothing, so
 the app stays quiet offline. A release counts as newer by the engine's version, the one a release build stamps
-(`ci/stamp-version.sh`), not the app's own package version, which is the same in every build. A newer one shows a banner
+(`ci/stamp-version.sh`), not the app's own package version, which only a bundle's build
+sets to the release's (`packaging/build-desktop.sh`). A newer one shows a banner
 with **Update and restart** and Dismiss, which hides it until a still newer release. The click goes the way closing the
 window goes: `CloseGuard`'s leave asks about unsaved work and the runs running, with the same choices and the saved one,
 and only once the window could close does the shell's `install_update` download, verify, install and restart, the window

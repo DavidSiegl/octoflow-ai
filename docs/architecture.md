@@ -368,7 +368,7 @@ started, as the human would start one from a terminal.
   no client writes elsewhere and the list names no
   other file and carries no text but those paths. The run's own agent,
   which can write in the run directory, is not held to that: `attachments/` is checked and then opened by its path,
-  so an agent that swaps it for a link in between gets an upload created where the link leads (TODO.md). `POST /run` runs a command a client chose
+  so an agent that swaps it for a link in between gets an upload created where the link leads (GitHub #1015). `POST /run` runs a command a client chose
   only within `run`'s flags: the program is serve's own, each flag's value is joined to its flag and the task comes
   after `--`, so no value is taken for another flag, and the words are the process's arguments, never passed through
   a shell.

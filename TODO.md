@@ -68,75 +68,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   so an older engine's run live under the old name in a subdirectory is not seen from the top level"
   (`engine/src/project_dir.rs`). What would close it: the advice naming the run's own directory; the second goes with
   `old_project_dir`. Both end once no subdirectory holds runs from before a project was a whole checkout.
-- **Setting up the gate drops what `gate init` says on standard error when it succeeds.** Review 577 (F2): "set_up
-  reads `done.stderr` only when init fails. Spec decision 3 (octoflow-gate/.scratch/gate-init/spec.md:33-36) says that
-  when `.config/nextest.toml` already exists, 'a line on standard error name[s] the profile it needs'. Through
-  octoflow, the user's only way to run init (doctor --setup-gate, the desktop app), that line is dropped." The user
-  sees `kept .config/nextest.toml: already there`, and init's comment over the Rust command in gate.toml names the
-  profile. What would close it: set_up (`engine/src/local_gate.rs`) also returns init's notes, `doctor --setup-gate`
-  prints them, and `POST /setup/gate` answers them for the desktop app's setup dialog (`ui/src/api.ts`) to show.
-- **A workflow file's `review_bots` takes a blank login.** `review_bots = [""]` parses (`parse_workflow`,
-  `engine/src/workflow_file.rs`) and is saved with the run, though it names no bot and so matches none; `--review-bot`
-  refuses a blank login since cli-explore-findings/06 (`bot_login_arg`, `engine/src/cli/args.rs`). What would close it:
-  the same refusal where the key is read.
-- **A run's `base` from state.json reaches git as a bare revision.** Review 553 (S1): "`run.base` from state.json
-  goes to `git diff` and `git merge-base` as a bare argument, ahead of any `--`, with nothing checking it is a commit
-  id", so a state.json whose `base` is `--output=<path>` makes a git call write that path. serve's /changes refuses
-  such a base (`RunChange::of`, `engine/src/serve/changes.rs`). The engine's own callers do not: `changed_line_counts`,
-  the step prompt's diff and the gate pass it as saved. What would close it: `base` held to a commit id where
-  state.json is read (`SavedRun::problem`), or `--end-of-options` ahead of the revisions in `git_diff` and the
-  merge-base calls.
-
-- **An upload can be steered out of the run directory by the run's own agent.** Review 552 (S1): "`save` can be
-  steered by the run's agent to create the upload outside the run directory. `real_dir(&dir)` checks `attachments/`
-  once, then `create_new` opens `{dir}/{n}-{name}` by path, following whatever `attachments/` is at that moment." The
-  agent, confined by its harness to its granted directories, can swap `attachments/` for a link between the check and
-  the open while the human uploads; serve, unconfined, then creates a new `<n>-<safe name>` holding the human's bytes
-  (never the agent's, and overwriting nothing) where the link leads (`engine/src/serve/attachments.rs`, `save`). A
-  check by path after the create cannot catch a link swapped back. What would close it: opening `attachments/` once
-  with `O_DIRECTORY | O_NOFOLLOW` and creating the file with `openat` on that descriptor (`O_CREAT | O_EXCL |
-  O_NOFOLLOW`), which needs nix's `fs` feature.
-- **A prompt in an agent's conversation has two rules down its left.** Found in todo/194: Conversation renders a prompt
-  as `<li class="item prompt">` holding `<div class="prompt from-…">`, and `.conversation .prompt` (`ui/src/styles.css`)
-  draws its padding and left border on both, so the prompt is indented twice behind two rules, the inner one the
-  sender's colour. What would close it: a class of its own on one of the two (or the rule scoped to the inner div).
-- **A view that follows its end may stop following after a smaller output size was picked while it was hidden.**
-  Review 543 (raised, round 2, todo/194): `useFollowEnd` (`ui/src/hooks.ts`) puts a reader at the end back there when
-  another output size is picked, and takes the new height as the end's, but skips an element not laid out
-  (`!laidOut(el)`), so a view hidden then (display: none: its tab, or its project tab, not chosen) keeps the old
-  size's `last.height`. Shown again, a Conversation whose scrollTop the web view kept and clamped reads as not at its
-  end at the next change and stops following; a FileTail is put back at its end by `useHeldWhileScrolledUp`'s
-  ResizeObserver, but the stale height leaves it short at the next grow, and the one after holds. Depends on the web
-  view keeping scrollTop across display: none. What would close it: `last.height` taken again when the element is
-  laid out again, as `useHeldWhileScrolledUp` does with its ResizeObserver.
-
-- **The desktop bundles carry version 0.1.0 whatever the release.** Found in desktop-auto-update/03:
-  `ui/src-tauri/tauri.conf.json` takes its `version` from `ui/package.json`, `0.1.0`, which `ci/stamp-version.sh`
-  does not stamp, so the `.deb`'s package version, the macOS bundle's `Info.plist` and Tauri's `package_info()` say
-  0.1.0 in every release. The updater compares against the engine's version instead (`updater`,
-  `ui/src-tauri/src/lib.rs`), so updates are unaffected. What would close it: stamping the release's version into the
-  Tauri config at build time too (packaging/build-desktop.sh already merges a release config over it).
-
-- **The pull request's title and body reach GitHub without a secret scan.** Review 534 (F1): "`publish` builds the
-  body with `pr_body(s, &spec, &report, &reviews, &quality)`, the Builder's last report and every reviewer's review
-  included, and posts it with `create_pr` under the human's gh account; `cli/refresh.rs` re-posts a body with
-  `edit_pr_body`. Neither passes `Host::scan_text` or gitleaks: `rewrite_on_leak` scans the commits only. A Builder
-  that quotes a token from a log in its report, the exact case review 514 S2 names for replies, has it published as
-  the PR description." A review round's replies are scanned since todo/182. What would close it: the title and body
-  scanned with `Host::scan_text` and the base's rules before `create_pr` (`engine/src/workflow.rs`, `publish`) and
-  `edit_pr_body` (`engine/src/cli/refresh.rs`), a finding leaving the pull request unopened or unedited and the run
-  stopped for the human, as a held reply stops a review round.
 - **A message typed to an agent is not guarded when the app closes.** Decided against (the user's ruling,
   2026-12-02, GitHub #807, `.scratch/gui-review-2/issues/19`): registering it with `useUnsaved` (`ui/src/unsaved.ts`)
   as RunForm's task and WorkflowEditor's changes are, so that CloseGuard asks before dropping it. Neither
   NeedsYouDialog's `drafts` (`ui/src/components/NeedsYouDialog.tsx`), kept across Later while the ask stands, nor a
   run's Conversation message box (`message` in `ui/src/components/Conversation.tsx`) is guarded: closing the window
   drops the text without asking, on purpose.
-- **The app reads a closed run's agents as driven by its health.** `nextRead` (`ui/src/runs.ts`) polls an agent's
-  pane or conversation while `record.health` is not null, so a run closed a moment ago (Running) or closed while stale
-  (Stale for good) is polled on; the engine's readers ask `RunRecord::driven_health` instead (todo/184). What would
-  close it: `nextRead` asking whether the run is closed too, or the record carrying the driven health in place of the
-  beat's, with a test of a closed run that stops after an answer.
 - **The desktop app as the terminal client too: what was decided against.** The app, started with arguments, is the CLI
   (`cli` in `ui/src-tauri/src/lib.rs`), and the plain CLI binaries stay released: 13 MB against the AppImage's 120 MB of
   WebKit, and they start without FUSE on headless machines and in CI. Decided against
@@ -302,10 +239,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   two checkpoints differs from run to run. Decided against (the user's ruling, 2026-11-11): a serve whose poll the
   harness can step, a hook in the engine; the folded stream is the contract, as the desktop app reads it.
 
-- **The app's run map calls a branch pushed alone a pull request.** Found in cli-explore-findings/01: the publish
-  stage of a run ended by `resume --no-pr` reads "pull request" (`ui/src/components/RunMap.tsx`), since a run's record
-  (`RunRecord`) does not carry `RunState::push_only`; `show` and summary.md say what became of it. Closed by a key in
-  the record and a label of its own.
 - **unexpected-paths reads only the contract step's file.** `unexpected_paths` judges each path the change touches
   against `RunChange.spec`, the contract step's file, so a workflow whose contract is in business terms, such as
   the built-in `product-team`, whose requirements name no file and whose `design.md` lists the
