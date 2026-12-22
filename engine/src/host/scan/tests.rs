@@ -611,22 +611,39 @@ fn a_text_scan_by_real_gitleaks_finds_a_planted_key_by_the_bases_rules_and_ignor
     assert_eq!(leaks.iter().map(|l| (l.rule.as_str(), l.line)).collect::<Vec<_>>(), [("octo-secret", 1)]);
 }
 
+/// A program called git that runs the shell line first, given git's arguments, then the system's git.
+fn git_after(bin: &str, first: &str) {
+    let real = "for s in /usr/bin/git /bin/git; do [ -x \"$s\" ] && exec \"$s\" \"$@\"; done\nexit 127\n";
+    tool(bin, "git", &format!("#!/bin/sh\n{first}\n{real}"));
+}
+
 #[test]
 fn a_text_that_looks_like_a_binary_file_is_scanned_by_real_gitleaks() {
     let repo = Repo::new(&[("a.txt", "a\n")]);
-    // What gitleaks and git each take for a binary file's start, and a user's git told to show no file as text.
-    let attributes = format!("{}/attributes", repo.outside);
-    let config = format!("{}/gitconfig", repo.outside);
-    put(&attributes, "* -diff\n");
-    put(&config, &format!("[core]\n\tattributesFile = {attributes}\n"));
-    let set = [("GIT_CONFIG_GLOBAL", config.as_str())];
-    let host = ProcessHost::in_environment(environment(None, &set).into_iter(), &Interrupt::new());
-    let repo = Repo { host, ..repo };
+    // What gitleaks and git each take for a binary file's start.
     for start in ["SQLite reads", "a\0b"] {
         let (leaks, _) = real_text_scan(&repo, repo.base(), &format!("{start}\n\nkey = {PLANTED_KEY}\n"));
         let found: Vec<(&str, u64)> = leaks.iter().map(|l| (l.rule.as_str(), l.line)).collect();
         assert_eq!(found, [("aws-access-token", 3)], "{start:?}");
     }
+}
+
+#[test]
+fn a_user_s_git_settings_do_not_keep_real_gitleaks_from_a_text() {
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    let (config, attributes) = (format!("{}/gitconfig", repo.outside), format!("{}/attributes", repo.outside));
+    put(&attributes, "* -diff\n");
+    put(&config, &format!("[core]\n\tattributesFile = {attributes}\n[safe]\n\tdirectory = *\n[commit]\n\tgpgSign\n"));
+    // A file system on which every file is another user's, as git has it for its own tests.
+    let bin = format!("{}/bin", repo.outside);
+    git_after(&bin, "export GIT_TEST_ASSUME_DIFFERENT_OWNER=1");
+    let set = [("GIT_CONFIG_GLOBAL", config.as_str()), ("GIT_TRACE", "1"), ("GIT_ATTR_SOURCE", "HEAD")];
+    let host = ProcessHost::in_environment(environment(Some(&bin), &set).into_iter(), &Interrupt::new());
+    let repo = Repo { host, ..repo };
+    // Without a line break at its end, too.
+    let (leaks, _) = real_text_scan(&repo, repo.base(), &format!("Set it.\nkey = {PLANTED_KEY}"));
+    let found: Vec<&str> = leaks.iter().map(|l| l.fingerprint.as_str()).collect();
+    assert_eq!(found, [":aws-access-token:2"]);
 }
 
 #[test]
@@ -667,14 +684,45 @@ fn a_text_that_cannot_be_scanned_is_an_error() {
     let why = "gitleaks could not scan the text: `gitleaks git` does not run: install gitleaks 8.19";
     assert!(e.starts_with(why), "{e}");
 
-    // A git that shows no diff, which gitleaks would take for a text without a secret.
-    s.mode("report:[]");
-    let git = "#!/bin/sh\ncase \" $* \" in *' diff '*) echo 'fatal: no diff' >&2; exit 128 ;; esac\n\
-               for s in /usr/bin/git /bin/git; do [ -x \"$s\" ] && exec \"$s\" \"$@\"; done\nexit 127\n";
-    tool(&s.bin, "git", git);
+    git_after(&s.bin, "case \" $* \" in *' commit '*) echo 'fatal: no commit' >&2; exit 128 ;; esac");
+    s.mode("clean");
     let e = scan("a text\n");
-    assert_eq!(e, "gitleaks could not scan the text: it exited with status 128: fatal: no diff");
+    assert_eq!(e, "gitleaks could not scan the text: it exited with status 128: fatal: no commit");
     assert!(!std::path::Path::new(&format!("{}/gitleaks-text", s.run_dir)).exists(), "the text's repository is left");
+}
+
+#[test]
+fn a_text_of_any_shape_is_read_whole_by_real_gitleaks() {
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    let clean = [
+        "a",
+        "\n",
+        " \n \n",
+        "\n\n\na\n\n\n",
+        "a\r\nb\r",
+        "\u{c}\u{b}\n\u{1b}[0m\u{2028}é\u{85}\n😀",
+        "\0\n\0",
+        "<a & b>",
+    ];
+    let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n";
+    let allowed = format!("a # {GITLEAKS_ALLOW}\n");
+    for text in clean.into_iter().chain([patch, &allowed]) {
+        // real_text_scan fails on a text not read whole.
+        assert_eq!(real_text_scan(&repo, repo.base(), text).0, [], "{text:?}");
+    }
+}
+
+#[test]
+fn a_text_real_gitleaks_reads_nothing_of_is_an_error_not_clean() {
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    // gitleaks takes a git that prints a warning for one that shows no change, and exits 0.
+    let bin = format!("{}/bin", repo.outside);
+    git_after(&bin, "echo 'warning: a warning' >&2");
+    let host = ProcessHost::in_environment(environment(Some(&bin), &[]).into_iter(), &Interrupt::new());
+    let report = format!("{}/run/leaks-refresh.json", repo.outside);
+    let e = host.scan_text(&repo.path, &format!("key = {PLANTED_KEY}\n"), repo.base(), &report).unwrap_err();
+    assert!(e.0.starts_with("gitleaks could not scan the text: it did not read all of it"), "{e}");
+    assert_eq!(read(&report).trim(), "[]", "gitleaks itself found nothing");
 }
 
 #[test]

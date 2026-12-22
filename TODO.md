@@ -326,9 +326,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   (2026-10-24).
 - **gitleaks 8.19.0 passes `doctor` and a run's start, and then scans nothing.** Found in todo/202 (GitHub #1007),
   2026-12-22: its `gitleaks git` exits 1 with "flag accessed but not defined: source", while `gitleaks git --help` runs,
-  which is all `Host::gitleaks_problem` asks. It fails closed: nothing is pushed or posted. 8.21.2 and later scan; the
-  releases between were not tried. What would close it: the README's and `GITLEAKS_INSTALL`'s minimum raised to the first
-  release that scans, with a check that tells it apart.
+  which is all `Host::gitleaks_problem` asks. It fails closed: nothing is pushed or posted. 8.19.1 scans a commit. What
+  would close it: 8.19.1 as the minimum in the README and `GITLEAKS_INSTALL`, with a check that tells 8.19.0 apart.
+- **The push's secret scan passes when git prints a warning.** Review 582 (F14), 2026-12-22, of `Host::scan_secrets`
+  (`engine/src/host/scan.rs`): "`gitleaks git` loses its findings the same way (observed: a commit with the key,
+  `GIT_TRACE=1`, exit 0)". gitleaks takes a git that writes to standard error for a failed one, logs "stderr is not
+  empty", reports `[]` and exits 0, so the commits are pushed unscanned. What would close it: a proof that gitleaks read
+  the commits, as `scan_text` has in `read_whole`, or any output on the standard error of the scan's own `git log`
+  (`allow_comments`) refused, with the `GIT_TRACE` variables unset for both.
 - **Proofs run after the last round's review too.** No Builder turn follows to read them; only the draft pull
   request's review shows them, and each may take `PROOF_TIMEOUT`. Kept: a demonstrated defect is what the human
   most needs to see in a draft. Raised by the same review.

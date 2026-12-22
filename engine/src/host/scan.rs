@@ -110,22 +110,44 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
 /// Only gitleaks and its report see it: a text's Leak has no file, and a fingerprint without the name.
 const TEXT_NAME: &str = "posted-text";
 
-/// Runs a gitleaks command on standard input staged as the file NAME in a new repository, REPO, and exits as it does:
-/// `sh -c SCAN_STAGED _ REPO NAME REPORT RULES COMMAND...`, with COMMAND run in the directory RULES. REPO and REPORT are
-/// deleted first, and REPO, which holds the text, afterwards. When a step before COMMAND fails, COMMAND does not run,
-/// there is no REPORT, and the exit status is that step's.
+/// Runs a gitleaks command on standard input committed as the file NAME in a new repository, REPO, and exits as it
+/// does: `sh -c SCAN_COMMITTED _ REPO NAME REPORT RULES COMMAND...`, with COMMAND run in the directory RULES. REPO
+/// and REPORT are deleted first; REPO, which holds the text, is the caller's to delete. When a step before COMMAND
+/// fails, COMMAND does not run, there is no REPORT, and the exit status is that step's.
 ///
-/// No configuration but REPO's own is read, and its attributes have git show a text with a NUL as text too. The diff is
-/// run once before COMMAND, because gitleaks takes a git that fails for one that shows no change, and exits 0.
-const SCAN_STAGED: &str = r#"repo=$1 name=$2 report=$3 rules=$4; shift 4
-unset $(git rev-parse --local-env-vars)
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-rm -rf -- "$repo" "$report" && git init -q --template= -- "$repo" && mkdir -p -- "$repo/.git/info" &&
-    echo '* diff' > "$repo/.git/info/attributes" && blob=$(git -C "$repo" hash-object -w --stdin) &&
+/// Before COMMAND, gitleaks scans REPO by one rule that matches a whole file, and quotes what it matched, not
+/// redacted, in REPO/proof.json, for read_whole. That proof is needed because gitleaks takes a git that fails, or
+/// that prints a warning, for one that shows no change: it finds nothing and exits 0.
+///
+/// git reads no configuration but REPO/config and no variable of the user's but where its own programs are, so that
+/// nothing set for the project's repository changes or stops the diff. safe.directory is for a file system that
+/// gives REPO another owner; the attribute has git show a text with a NUL as text too.
+const SCAN_COMMITTED: &str = r#"repo=$1 name=$2 report=$3 rules=$4; shift 4
+unset $(env | LC_ALL=C sed -n '/^GIT_EXEC_PATH=/d; s/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$repo/config"
+rm -rf -- "$repo" "$report" && mkdir -p -- "$repo/.git/info" &&
+    printf '%s\n' '[safe]' 'directory = *' '[core]' 'attributesFile = /dev/null' \
+        '[user]' 'name = octoflow' 'email = octoflow' > "$repo/config" &&
+    printf '%s\n' '[[rules]]' 'id = "whole"' "regex = '(?s)^.*$'" > "$repo/proof.toml" &&
+    echo '* diff' > "$repo/.git/info/attributes" && git init -q --template= -- "$repo" &&
+    blob=$(git -C "$repo" hash-object -w --stdin) &&
     git -C "$repo" update-index --add --cacheinfo "100644,$blob,$name" &&
-    git -C "$repo" diff -U0 --no-ext-diff --staged . > /dev/null && cd -- "$rules" && "$@" || status=$?
-rm -rf -- "$repo"
-exit "${status:-0}""#;
+    git -C "$repo" commit -q -m "$name" && cd -- "$rules" &&
+    gitleaks git --ignore-gitleaks-allow --no-banner --no-color --exit-code 0 --report-format json \
+        --report-path "$repo/proof.json" --config "$repo/proof.toml" --gitleaks-ignore-path "$repo" "$repo" &&
+    "$@""#;
+
+/// Whether proof, the report SCAN_COMMITTED leaves in REPO/proof.json, says that gitleaks read all of text in one
+/// piece.
+fn read_whole(proof: &str, text: &str) -> bool {
+    let Ok(Value::Array(found)) = serde_json::from_str::<Value>(proof) else {
+        return false;
+    };
+    // gitleaks leaves out the line breaks at both ends of what it quotes. A finding's lines would not do: they are off
+    // where a match starts or ends in a line break.
+    let whole = Some(text.trim_matches('\n'));
+    found.iter().any(|f| f["Match"].as_str().map(|quoted| quoted.trim_matches('\n')) == whole)
+}
 
 /// ignore, a .gitleaksignore, with TEXT_NAME put before each entry for a text, `:<rule>:<line>`, which makes it the
 /// fingerprint gitleaks gives the finding; every other line as it is.
@@ -139,7 +161,7 @@ fn naming_text(ignore: &str) -> String {
 
 /// Host::scan_text, which says what it does.
 ///
-/// The text is scanned as a staged file, not by `gitleaks stdin`, which cuts a long text into chunks and misses a secret
+/// The text is scanned as a commit, not by `gitleaks stdin`, which cuts a long text into chunks and misses a secret
 /// across a cut, and scans nothing of a text that starts like a binary file ("SQLite", "%PDF"). Of a diff gitleaks
 /// scans each run of added lines, here the whole text, in one piece.
 pub(super) fn scan_text<H: Host + ?Sized>(
@@ -159,14 +181,23 @@ pub(super) fn scan_text<H: Host + ?Sized>(
     let ignored = host.read(&ignore)?.unwrap_or_default();
     host.write(&ignore, &naming_text(&ignored), false)?;
     let repo = format!("{}/gitleaks-text", report_dir(report_path));
-    let mut argv = vec!["sh", "-c", SCAN_STAGED, "_", &repo, TEXT_NAME, report_path, &directory];
+    let mut argv = vec!["sh", "-c", SCAN_COMMITTED, "_", &repo, TEXT_NAME, report_path, &directory];
     // --ignore-gitleaks-allow: a `gitleaks:allow` in the text would hide the secret on its line, silently.
-    argv.extend(["gitleaks", "git", "--staged", "--ignore-gitleaks-allow", "--redact", "--no-banner", "--no-color"]);
+    argv.extend(["gitleaks", "git", "--ignore-gitleaks-allow", "--redact", "--no-banner", "--no-color"]);
     argv.extend(["--exit-code", "1", "--report-format", "json", "--report-path", report_path, "--config", &config]);
     argv.extend(["--gitleaks-ignore-path", &ignore, &repo]);
-    let mut leaks = reported(host, &host.run(&argv, Some(text), GITLEAKS_TIMEOUT)?, report_path, &failed)?;
+    let proc = host.run(&argv, Some(text), GITLEAKS_TIMEOUT);
+    let proof = host.read(&format!("{repo}/proof.json"));
+    host.check(&["rm", "-rf", "--", &repo], None, DEFAULT_TIMEOUT)?;
+    let mut leaks = reported(host, &proc?, report_path, &failed)?;
+    if !read_whole(&proof?.unwrap_or_default(), text) {
+        return Err(OrchestratorError(format!(
+            "{failed}: it did not read all of it, as when its git prints a warning"
+        )));
+    }
     for leak in &mut leaks {
         leak.file.clear();
+        leak.commit.clear();
         leak.fingerprint = format!(":{}:{}", leak.rule, leak.line);
     }
     Ok(leaks)
