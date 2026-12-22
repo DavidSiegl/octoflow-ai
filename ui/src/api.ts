@@ -204,6 +204,9 @@ export interface RunRecord {
   pr: { url: string; state: string | null; error: string | null } | null;
   /** Whether the run succeeded with nothing tracked changed since its base, and so opened no pull request. */
   nothing_to_publish: boolean;
+  /** How far a run is that `resume --no-pr` has end with its branch pushed and no pull request: "asked" until publish
+   * pushes the branch, and for good when nothing_to_publish, then "pushed"; null for every other run. */
+  push_only: "asked" | "pushed" | null;
   /** Where the watch of a --watch-pr run last found its pull request on its way to merged and built: null outside the
    * watch, and before its first look; a failed watch keeps the stage it last saw. "fixing" while a fix round answers
    * a failing check, a conflict or review threads. */

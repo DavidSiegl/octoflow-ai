@@ -28,7 +28,7 @@ const SHOW_DIR: &str = "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3";
 const JOB: &str = "Octoflow-AI/octoflow-ai-quality";
 
 /// The keys of a run record, in the order run_record gives them.
-const RUN_RECORD_KEYS: [&str; 32] = [
+const RUN_RECORD_KEYS: [&str; 33] = [
     "id",
     "key",
     "task",
@@ -56,6 +56,7 @@ const RUN_RECORD_KEYS: [&str; 32] = [
     "worktree",
     "pr",
     "nothing_to_publish",
+    "push_only",
     "watch",
     "watch_words",
     "turns",
@@ -297,6 +298,15 @@ fn nothing_to_publish_says_whether_the_run_found_nothing_to_publish() {
     assert_eq!(key(&record(&run("done"), 40, true, &[]), "nothing_to_publish"), Value::from(false));
     let state = with(run("done"), &[("nothing_to_publish", Value::from(true))]);
     assert_eq!(key(&record(&state, 40, true, &[]), "nothing_to_publish"), Value::from(true));
+}
+
+#[test]
+fn push_only_says_how_far_a_run_is_that_ends_with_its_branch_pushed_alone() {
+    assert_eq!(key(&record(&run("done"), 40, true, &[]), "push_only"), Value::Null);
+    for (phase, saved) in [("publish", "asked"), ("done", "pushed")] {
+        let state = with(run(phase), &[("push_only", saved.into())]);
+        assert_eq!(key(&record(&state, 40, true, &[]), "push_only"), Value::from(saved));
+    }
 }
 
 #[test]
