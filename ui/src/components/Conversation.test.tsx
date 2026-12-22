@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentEvent, type Api, HttpError, type RunRecord, type Conversation as Session } from "../api";
 import type { Attachments } from "../attachments";
 import { chooseOutputSize } from "../outputSize";
+import { stubResizeObserver } from "../test/fakes";
 import { AGENT_POLL_MS } from "./AgentPanes";
 import tauriConf from "../../src-tauri/tauri.conf.json";
 import { Conversation, MessageBox } from "./Conversation";
@@ -685,6 +686,71 @@ describe("the conversation of an agent over ACP", () => {
     await readAgain();
     expect(list.children.length).toBeGreaterThan(4);
     expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
+  });
+
+  describe("hidden, as by its project's tab, while a smaller output size is picked", () => {
+    /** The conversation at Largest, scrolled to top, then hidden while Small is picked, and shown again; its list, its
+     * end's scrollTop, and readAgain, whose reads each bring more items. jsdom lays nothing out: each item is 100px
+     * high at Small, in a list 200px high, both times the step's factor. While it is hidden its sizes read 0; its
+     * scrollTop is kept, and pulled back within its end, as a browser does. */
+    async function shownSmaller(top: number) {
+      vi.useFakeTimers();
+      const resized = stubResizeObserver();
+      chooseOutputSize("largest");
+      const all = session(null);
+      const { api } = fakeApi([7, 9, 10].map((n) => ({ session_start: 1, events: all.slice(0, n), answerable: true })));
+      const list = show(api);
+      let laidOut = true;
+      const factor = () => (document.documentElement.dataset.outputSize === "largest" ? 1.5 : 1);
+      Object.defineProperty(list, "scrollHeight", { get: () => (laidOut ? 100 * factor() * list.children.length : 0) });
+      Object.defineProperty(list, "clientHeight", { get: () => (laidOut ? 200 * factor() : 0) });
+      list.checkVisibility = () => laidOut;
+      const end = () => list.scrollHeight - list.clientHeight;
+      let kept = 0;
+      Object.defineProperty(list, "scrollTop", {
+        get: () => (laidOut ? (kept = Math.max(0, Math.min(kept, end()))) : 0),
+        set: (to: number) => {
+          kept = to;
+        },
+      });
+      const layOut = (on: boolean) =>
+        act(async () => {
+          laidOut = on;
+          resized(list);
+        });
+      const readAgain = () =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(2000);
+        });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      list.scrollTop = top;
+      fireEvent.scroll(list);
+      await layOut(false);
+      act(() => chooseOutputSize("small"));
+      await layOut(true);
+      return { list, end, readAgain };
+    }
+
+    it("is at its end once shown again, and goes on following it", async () => {
+      const { list, end, readAgain } = await shownSmaller(10_000);
+      expect(end()).toBeGreaterThan(0);
+      expect(list.scrollTop).toBe(end());
+      const items = list.children.length;
+      await readAgain();
+      expect(list.children.length).toBeGreaterThan(items);
+      expect(list.scrollTop).toBe(end());
+    });
+
+    it("leaves a reader scrolled up where they were", async () => {
+      const { list, readAgain } = await shownSmaller(20);
+      expect(list.scrollTop).toBe(20);
+      const items = list.children.length;
+      await readAgain();
+      expect(list.children.length).toBeGreaterThan(items);
+      expect(list.scrollTop).toBe(20);
+    });
   });
 });
 

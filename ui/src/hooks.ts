@@ -187,118 +187,142 @@ function laidOut(el: HTMLElement): boolean {
   return el.checkVisibility?.() ?? true;
 }
 
-/** A ref for a scrollable element that follows its end, as a terminal does, while the reader is there: each time
- * content changes, the element is scrolled to its end if it was at its end before the change, and left where the
- * reader put it otherwise. Only the element scrolls, never the page around it. It starts at its end, and again
- * whenever origin changes: content that starts over, such as a new session's, owes nothing to where the reader was in
- * the old. A reader at its end when another output size is picked (outputSize.ts) stays there, as the text and the box
- * grow or shrink. */
-export function useFollowEnd<T extends HTMLElement>(content: unknown, origin?: unknown): RefObject<T | null> {
+/** For a scrollable element that follows its end, as a terminal does, while the reader is there: each time content
+ * changes, the element is scrolled to its end if it was at its end before the change, and left where the reader put it
+ * otherwise. Only the element scrolls, never the page around it. It starts at its end, and again whenever origin
+ * changes: content that starts over, such as a new session's, owes nothing to where the reader was in the old. A
+ * reader at its end stays there as another output size is picked (outputSize.ts) or the element's box is resized.
+ * While the element is not laid out (display: none), the reader counts as where they were when it last was, whatever
+ * changes meanwhile, and one at its end is there again once it is laid out again.
+ *
+ * ref goes on the element, which must be mounted from the hook's first render to its last: the listeners are attached
+ * to it once. readerAtEnd says whether the reader is at the element's end now. toEnd scrolls it there, as the reader's
+ * own scroll would. Both keep their identity from one render to the next. */
+export function useFollowEnd<T extends HTMLElement>(
+  content: unknown,
+  origin?: unknown,
+): { ref: RefObject<T | null>; readerAtEnd: () => boolean; toEnd: () => void } {
   const ref = useRef<T>(null);
-  // The origin at the last change, and the element's scrollHeight then: where its end was before the content now
-  // shown. null before the first change.
-  const last = useRef<{ origin: unknown; height: number } | null>(null);
-  // Before paint, so the new content never shows at the old position first. The reader's position is read here, at
-  // the change, rather than kept from scroll events, which arrive a frame late.
-  useLayoutEffect(() => {
+  // Whether the reader was at the element's end when their place was last read.
+  const following = useRef(true);
+  // The element's scrollHeight when last measured: where its end was before the content next shown. null when that
+  // says nothing of where the reader is, so that following stands for it: before the first change, and from when the
+  // element is found not laid out until it is measured laid out again.
+  const endHeight = useRef<number | null>(null);
+  const lastOrigin = useRef(origin);
+
+  // Read the reader's place into following, for content height pixels high (atEnd), unless it cannot be read now.
+  const readPlace = useCallback((height?: number) => {
+    const el = ref.current;
+    if (el && laidOut(el) && endHeight.current !== null) {
+      following.current = atEnd(el, height);
+    }
+  }, []);
+  // After the content or the layout changed: put a reader who was at the end back there, and measure the new end.
+  const settle = useCallback(() => {
     const el = ref.current;
     if (!el) {
       return;
     }
-    const before = last.current;
-    if (!before || before.origin !== origin || atEnd(el, before.height)) {
+    if (!laidOut(el)) {
+      endHeight.current = null;
+      return;
+    }
+    if (following.current) {
       el.scrollTop = el.scrollHeight;
     }
-    last.current = { origin, height: el.scrollHeight };
-  }, [content, origin]);
+    endHeight.current = el.scrollHeight;
+  }, []);
+
+  // Before paint, so the new content never shows at the old position first. The reader's position is read here, at
+  // the change, rather than kept from scroll events alone, which arrive a frame late.
+  useLayoutEffect(() => {
+    if (lastOrigin.current !== origin) {
+      lastOrigin.current = origin;
+      following.current = true;
+    } else {
+      readPlace(endHeight.current ?? undefined);
+    }
+    settle();
+  }, [content, origin, readPlace, settle]);
   // A new output size moves the end with no scroll event or content change to say so: the text grows under a scrollTop
-  // that stays, or shrinks and the browser pulls scrollTop back, leaving it short of the height the next change
-  // measures from. A reader who was at the end is put back there, and that height becomes the new end's.
+  // that stays, or shrinks and the browser pulls scrollTop back, leaving it short of the height last measured.
   useEffect(
     () =>
       aroundOutputResize(() => {
-        const el = ref.current;
-        if (!el || !laidOut(el) || !atEnd(el)) {
-          return () => {};
-        }
-        return () => {
-          el.scrollTop = el.scrollHeight;
-          if (last.current) {
-            last.current = { ...last.current, height: el.scrollHeight };
-          }
-        };
+        readPlace();
+        return settle;
       }),
-    [],
+    [readPlace, settle],
   );
-  return ref;
-}
-
-/** For a scrollable element whose content each change replaces whole, such as the last lines of a terminal, so that new
- * content would slide what the reader is on out from under them: the content to show, which holds while the reader is
- * scrolled up from the element's end. shown is latest while the element is at its end, and the element follows its end
- * as useFollowEnd does; once the reader scrolls up, shown stays what it was, through every change of latest, until they
- * scroll back to the end, which shows latest. While the element is not laid out (display: none), where its position
- * cannot be read, it goes on as the reader was when it was last laid out: holding, or following latest, to be shown at
- * the end once it is laid out again. held is true while shown is not latest. toEnd scrolls the element to its end and
- * shows latest, as the reader's own scroll there would. ref goes on the element, which must be mounted from the hook's
- * first render to its last: the listeners are attached to it once. latest must keep its identity from one render to the
- * next until the content changes, as a string or a state value does: a value made anew each render counts as new
- * content each time, and at the end shows it, rendering again without end. */
-export function useHeldWhileScrolledUp<T extends HTMLElement, C>(
-  latest: C,
-): { ref: RefObject<T | null>; shown: C; held: boolean; toEnd: () => void } {
-  const [shown, setShown] = useState(latest);
-  const ref = useFollowEnd<T>(shown);
-  // latest as of the last render, for the listeners, which outlive renders.
-  const latestNow = useRef(latest);
-  // Whether the reader was at the element's end when it was last looked at laid out: while it is not (display: none),
-  // its position reads as at the end wherever the reader left it, so this stands for it until it is laid out again.
-  const wasAtEnd = useRef(true);
-  // Before paint, as useFollowEnd's: whether the reader is at the end is read from the element when latest changes,
-  // not kept from scroll events, which arrive a frame late.
-  useLayoutEffect(() => {
-    latestNow.current = latest;
-    const el = ref.current;
-    if (el && laidOut(el)) {
-      wasAtEnd.current = atEnd(el);
-    }
-    if (!el || wasAtEnd.current) {
-      setShown(latest);
-    }
-  }, [latest, ref]);
   useEffect(() => {
     const el = ref.current;
     if (!el) {
       return;
     }
-    const onScroll = () => {
-      wasAtEnd.current = atEnd(el);
-      if (wasAtEnd.current) {
-        setShown(latestNow.current);
-      }
-    };
-    // Laid out again, as when the project tab around it is shown, the element's size changes from 0; a reader who was
-    // at the end is put back there, as content that came meanwhile, followed unseen, has not scrolled it. Its position
-    // then is not read: the engine may have dropped it, and new content stands below it.
-    const resized = new ResizeObserver(() => {
-      if (laidOut(el) && wasAtEnd.current) {
-        el.scrollTop = el.scrollHeight;
-        setShown(latestNow.current);
-      }
-    });
+    // The last place read before the element is hidden, when it can no longer be.
+    const onScroll = () => readPlace();
+    // Its box goes to 0 as the element is hidden, and back as it is laid out again. The reader's place is not read
+    // then: the web view may have dropped or clamped it, and what changed meanwhile has moved the end.
+    const resized = new ResizeObserver(settle);
     el.addEventListener("scroll", onScroll);
     resized.observe(el);
     return () => {
       el.removeEventListener("scroll", onScroll);
       resized.disconnect();
     };
-  }, [ref]);
-  const toEnd = () => {
-    const el = ref.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
+  }, [readPlace, settle]);
+
+  const readerAtEnd = useCallback(() => {
+    readPlace();
+    return following.current;
+  }, [readPlace]);
+  const toEnd = useCallback(() => {
+    following.current = true;
+    settle();
+  }, [settle]);
+  return { ref, readerAtEnd, toEnd };
+}
+
+/** For a scrollable element whose content each change replaces whole, such as the last lines of a terminal, so that new
+ * content would slide what the reader is on out from under them: the content to show, which holds while the reader is
+ * scrolled up from the element's end. shown is latest while the element is at its end, and the element follows its end
+ * as useFollowEnd does; once the reader scrolls up, shown stays what it was, through every change of latest, until they
+ * scroll back to the end, which shows latest. While the element is not laid out, it goes on holding, or following
+ * latest, by where useFollowEnd counts the reader. held is true while shown is not latest. toEnd scrolls the element to
+ * its end and shows latest, as the reader's own scroll there would. ref goes on the element, as useFollowEnd's does.
+ * latest must keep its identity from one render to the next until the content changes, as a string or a state value
+ * does: a value made anew each render counts as new content each time, and at the end shows it, rendering again without
+ * end. */
+export function useHeldWhileScrolledUp<T extends HTMLElement, C>(
+  latest: C,
+): { ref: RefObject<T | null>; shown: C; held: boolean; toEnd: () => void } {
+  const [shown, setShown] = useState(latest);
+  const { ref, readerAtEnd, toEnd: scrollToEnd } = useFollowEnd<T>(shown);
+  // latest as of the last render, for the listener, which outlives renders.
+  const latestNow = useRef(latest);
+  // Before paint, as useFollowEnd's.
+  useLayoutEffect(() => {
+    latestNow.current = latest;
+    if (ref.current && readerAtEnd()) {
+      setShown(latest);
     }
-    wasAtEnd.current = true;
+  }, [latest, ref, readerAtEnd]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) {
+      return;
+    }
+    const onScroll = () => {
+      if (readerAtEnd()) {
+        setShown(latestNow.current);
+      }
+    };
+    el.addEventListener("scroll", onScroll);
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [ref, readerAtEnd]);
+  const toEnd = () => {
+    scrollToEnd();
     setShown(latestNow.current);
   };
   return { ref, shown, held: shown !== latest, toEnd };

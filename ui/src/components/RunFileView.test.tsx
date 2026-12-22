@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../api";
 import { chooseOutputSize } from "../outputSize";
+import { stubResizeObserver } from "../test/fakes";
 import { ORCHESTRATOR_FILE_LINES, ORCHESTRATOR_FILE_REFETCH_MS, RunFileView } from "./RunFileView";
 
 const invoke = vi.hoisted(() => vi.fn(() => Promise.resolve()));
@@ -318,29 +319,12 @@ describe("an orchestrator's file past the lines read, growing while on show", ()
 
   /** RunFileView on run.log, its first read answered with tail(5), its text's box laid out as jsdom does not: each line
    * 20px high, in a box 60px high, so five lines overflow it. grow(n) brings the version of the log n lines long and
-   * answers its read, the bound between reads passed. layOut(false) takes the box out of the layout, as the hidden
+   * answers its read, with tail(n) unless given another text, the bound between reads passed. layOut(false) takes the box out of the layout, as the hidden
    * project tab around it does (display: none): its sizes read 0 and checkVisibility false; layOut(true) puts it
    * back, and calls what a ResizeObserver of the box was given, as its size going from 0 to laid out does. */
   async function growingLog() {
     vi.useFakeTimers();
-    // What each ResizeObserver made is to call, with the elements it observes.
-    const observers: { resized: () => void; observed: Element[] }[] = [];
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        private watch: { resized: () => void; observed: Element[] };
-        constructor(resized: () => void) {
-          this.watch = { resized, observed: [] };
-          observers.push(this.watch);
-        }
-        observe(el: Element) {
-          this.watch.observed.push(el);
-        }
-        disconnect() {
-          this.watch.observed = [];
-        }
-      },
-    );
+    const resized = stubResizeObserver();
     const { api, reads, settle } = pendingReads();
     const { rerender } = render(<RunFileView api={api} project={PROJECT} run={RUN} file={log(5)} visible />);
     await settle(0, tail(5));
@@ -354,16 +338,14 @@ describe("an orchestrator's file past the lines read, growing while on show", ()
     const layOut = (on: boolean) =>
       act(async () => {
         laidOut = on;
-        for (const watch of observers.filter((w) => w.observed.includes(box))) {
-          watch.resized();
-        }
+        resized(box);
       });
-    const grow = async (n: number) => {
+    const grow = async (n: number, text = tail(n)) => {
       rerender(<RunFileView api={api} project={PROJECT} run={RUN} file={log(n)} visible />);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(ORCHESTRATOR_FILE_REFETCH_MS);
       });
-      await settle(reads.length - 1, tail(n));
+      await settle(reads.length - 1, text);
     };
     return { box, grow, layOut };
   }
@@ -448,5 +430,59 @@ describe("an orchestrator's file past the lines read, growing while on show", ()
       delete document.documentElement.dataset.outputSize;
       localStorage.clear();
     }
+  });
+
+  describe("hidden while a smaller output size is picked", () => {
+    afterEach(() => {
+      delete document.documentElement.dataset.outputSize;
+    });
+
+    /** growingLog's box at Largest, scrolled to top, then hidden while Small is picked, and shown again. Its scrollTop
+     * is kept while it is hidden and pulled back within its end, as a browser does. */
+    async function shownSmaller(top: number) {
+      chooseOutputSize("largest");
+      const log = await growingLog();
+      const { box, grow, layOut } = log;
+      let kept = 0;
+      const end = () => box.scrollHeight - box.clientHeight;
+      Object.defineProperty(box, "scrollTop", {
+        get: () => (box.checkVisibility() ? (kept = Math.max(0, Math.min(kept, end()))) : 0),
+        set: (to: number) => {
+          kept = to;
+        },
+      });
+      // A read at this size, so that the view has measured its end there.
+      box.scrollTop = end();
+      await grow(6);
+      box.scrollTop = top;
+      await act(async () => {
+        fireEvent.scroll(box);
+      });
+      await layOut(false);
+      act(() => chooseOutputSize("small"));
+      await layOut(true);
+      return { ...log, end };
+    }
+
+    // The tail grows by lines here, not only slides, as it does where TAIL_MAX_BYTES bounds it.
+    const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join("\n");
+
+    it("is at its end once shown again, and goes on following it", async () => {
+      const { box, grow, end } = await shownSmaller(1000);
+      expect(box.scrollTop).toBe(end());
+      for (const n of [7, 9]) {
+        await grow(n, lines(n));
+        expect(box.textContent).toBe(lines(n));
+        expect(box.scrollTop).toBe(end());
+      }
+    });
+
+    it("leaves a reader scrolled up where they were", async () => {
+      const { box, grow } = await shownSmaller(20);
+      expect(box.scrollTop).toBe(20);
+      await grow(7, lines(7));
+      expect(box.textContent).toBe(tail(6));
+      expect(box.scrollTop).toBe(20);
+    });
   });
 });
