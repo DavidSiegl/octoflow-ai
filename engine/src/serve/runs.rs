@@ -28,7 +28,7 @@ use crate::host::{spawn_detached, Detached};
 use crate::host::{Host, RunFile, RunFileText, RunScope};
 use crate::interrupt::Interrupt;
 use crate::json::{object, Object};
-use crate::local_gate::SetUpFile;
+use crate::local_gate::SetUpReport;
 use crate::paths::file_name;
 use crate::runs::{local_host, pid_alive, pid_started, Condition, Health, ThisMachine};
 use crate::serve::FINISHED_RUN_WRITES;
@@ -171,7 +171,7 @@ impl ProjectRuns {
     }
 
     /// Set the project up for the local quality gate, as crate::local_gate::set_up does without a pin.
-    pub fn set_up_gate(&self) -> Result<Vec<SetUpFile>, OrchestratorError> {
+    pub fn set_up_gate(&self) -> Result<SetUpReport, OrchestratorError> {
         crate::local_gate::set_up(&*self.host, &self.cwd, None)
     }
 

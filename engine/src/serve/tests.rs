@@ -919,22 +919,41 @@ fn the_setup_marker_needs_the_token() {
     assert_eq!(exchange(port, raw.as_bytes()).status, Some(401));
 }
 
-#[test]
-fn setup_gate_names_each_file_init_wrote_or_kept_and_pins_no_release() {
-    // A project pinned at the stub release, which the bench's host serves and whose init writes gate.toml.
-    let bench = crate::local_gate::tests::Bench::pinned();
+/// Endpoints that reach each project by bench's host, which serves the stub gate release.
+fn answering_on(bench: &crate::local_gate::tests::Bench) -> Answering {
     let host = bench.repo.host.clone();
     let connect = move |cwd: &str, stopping: &Interrupt| {
         project_host(cwd, stopping).map(|reached| Reached { host: Arc::new(host.clone()), ..reached })
     };
-    let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
+    Answering::start(Box::new(connect), Arc::default(), Options::default())
+}
+
+#[test]
+fn setup_gate_names_each_file_init_wrote_or_kept_and_pins_no_release() {
+    // A project pinned at the stub release, which the bench's host serves and whose init writes gate.toml.
+    let bench = crate::local_gate::tests::Bench::pinned();
+    let answering = answering_on(&bench);
     let path = format!("/setup/gate?{}", urlencode(&[("cwd", &bench.repo.path)]));
     let reply = answering.post(&path, "");
     assert_eq!(reply.status, Some(200), "{reply:?}");
-    assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": true}]}));
+    assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": true}], "notes": []}));
     assert_eq!(bench.repo.git(&["status", "--porcelain"]), "?? gate.toml\n", "the pin is left as it was");
     let reply = answering.post(&path, "");
-    assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": false}]}));
+    assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": false}], "notes": []}));
+}
+
+#[test]
+fn setup_gate_answers_what_init_said_on_standard_error_as_notes() {
+    let bench = crate::local_gate::tests::Bench::pinned();
+    std::fs::write(bench.dir.join("init-said"), "kept .config/nextest.toml\n").unwrap();
+    std::fs::write(bench.dir.join("init-err"), "gate: needs its `gate` profile\n").unwrap();
+    let answering = answering_on(&bench);
+    let reply = answering.post(&format!("/setup/gate?{}", urlencode(&[("cwd", &bench.repo.path)])), "");
+    let want = json!({
+        "files": [{"path": ".config/nextest.toml", "written": false}],
+        "notes": ["gate: needs its `gate` profile"],
+    });
+    assert_eq!(reply.json(), want);
 }
 
 #[test]

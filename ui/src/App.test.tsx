@@ -1986,6 +1986,25 @@ describe("the setup dialog", () => {
     expect(within(gate).queryByText("ci/gate.pin")).not.toBeInTheDocument();
     expect(within(gate).getByText(/reads these from a run's base commit/)).toBeInTheDocument();
     expect(setup.gateCwds).toEqual(["/home/me/proj"]);
+    // Without notes: the files, and that they count once committed, alone.
+    expect(gate.querySelectorAll("p")).toHaveLength(1);
+  });
+
+  it("shows what the gate's init noted under the files", async () => {
+    const notes = ["gate: .config/nextest.toml needs a `gate` profile", "gate: and more"];
+    const files = [{ path: "gate.toml", written: true }, { path: ".config/nextest.toml", written: false }];
+    const setup: FakeSetup = { checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] }, gateFiles: files, gateNotes: notes };
+    await openWith(setup);
+    const dialog = await screen.findByRole("dialog", { name: "Setup" });
+    await within(dialog).findByText("herdr 0.9.1", { exact: false });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set up the quality gate" }));
+    const gate = await within(dialog).findByRole("region", { name: "Quality gate" });
+    const first = await within(gate).findByText(notes[0]!);
+    expect(within(gate).getByRole("list").compareDocumentPosition(first)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(Array.from(gate.querySelectorAll("p"), (p) => p.textContent)).toEqual([
+      ...notes,
+      expect.stringContaining("reads these from a run's base commit"),
+    ]);
   });
 
   it("shows why the quality gate could not be set up", async () => {

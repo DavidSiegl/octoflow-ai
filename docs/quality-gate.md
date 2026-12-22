@@ -125,17 +125,18 @@ project, the one its `ci/gate.pin` names or else octoflow's built-in one, fetche
 against its sha256 as a gated run does, so the starter has only keys that release reads. init writes a `gate.toml` where
 none is, with a `[[test]]` for each kind of project it finds there, and for Rust a `.config/nextest.toml`;
 octoflow-gate's docs/quality-gate.md, "The gate's settings", says what it guesses. Check the guessed commands. doctor
-prints each file init wrote or kept. With `--pin-gate <version>`, doctor first writes `ci/gate.pin`, holding the project
-at that release whatever octoflow runs it: the built-in release's sha256 is known, another's is fetched from its
-release's `.sha256` asset. A pin, given or already there, must name 0.28.0 or later, the first release with `gate init`:
-setup refuses an older one before writing anything. Without a pin the project follows octoflow's built-in release, and
-doctor's local quality gate check says which release judges it: a pin older than the built-in one is reported with how
-to follow again (delete `ci/gate.pin` and commit that, as a run reads the pin from its base commit), as for a project
-set up before 0.91.0, when setup-gate always pinned; a pin newer than it is a warning, since this octoflow may not read
-that release's report, and so is one every gated run refuses, without a `<version> <sha256>` line or before 0.7.0. A
-file already there is kept, and of a pin already there and one asked for, the one there runs init. Nothing is committed,
-and nothing makes the project's runs gated: commit the files for the gate to read them, and pass `--quality-gate local`
-to a run.
+prints each file init wrote or kept, then, as a `note`, each line init says on standard error, such as the nextest
+profile a `.config/nextest.toml` it kept needs; the dialog shows the same under the files. With `--pin-gate <version>`,
+doctor first writes `ci/gate.pin`, holding the project at that release whatever octoflow runs it: the built-in release's
+sha256 is known, another's is fetched from its release's `.sha256` asset. A pin, given or already there, must name
+0.28.0 or later, the first release with `gate init`: setup refuses an older one before writing anything. Without a pin
+the project follows octoflow's built-in release, and doctor's local quality gate check says which release judges it: a
+pin older than the built-in one is reported with how to follow again (delete `ci/gate.pin` and commit that, as a run
+reads the pin from its base commit), as for a project set up before 0.91.0, when setup-gate always pinned; a pin newer
+than it is a warning, since this octoflow may not read that release's report, and so is one every gated run refuses,
+without a `<version> <sha256>` line or before 0.7.0. A file already there is kept, and of a pin already there and one
+asked for, the one there runs init. Nothing is committed, and nothing makes the project's runs gated: commit the files
+for the gate to read them, and pass `--quality-gate local` to a run.
 
 The gate runs the project's tests as you, with no sandbox: the same trust as running them by hand. A round keeps
 nothing in `state.json`'s `ci`: a resume in the middle of one stops the job the interrupted round left, if its

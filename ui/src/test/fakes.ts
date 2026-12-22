@@ -108,8 +108,9 @@ export interface FakeSetup {
   reportText?: string;
   markError?: string;
   marked?: number;
-  /** What POST /setup/gate answers: these files (none unless given), or a 502 with gateError when given. */
+  /** What POST /setup/gate answers: these files and notes (none unless given), or a 502 with gateError when given. */
   gateFiles?: GateFile[];
+  gateNotes?: string[];
   gateError?: string;
   /** The query's cwd of each POST /setup/gate, in order. */
   gateCwds?: (string | null)[];
@@ -377,7 +378,8 @@ export function stubServer(
     }
     if (pathname === "/setup/gate" && init?.method === "POST") {
       setup.gateCwds = [...(setup.gateCwds ?? []), searchParams.get("cwd")];
-      return setup.gateError === undefined ? answer(200, { files: setup.gateFiles ?? [] }) : answer(502, { error: setup.gateError });
+      const report = { files: setup.gateFiles ?? [], notes: setup.gateNotes ?? [] };
+      return setup.gateError === undefined ? answer(200, report) : answer(502, { error: setup.gateError });
     }
     if (pathname === "/setup/adapter" && init?.method === "POST") {
       setup.installed = [...(setup.installed ?? []), searchParams.get("agent")];

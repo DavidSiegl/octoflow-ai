@@ -343,3 +343,7 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   stale condition (`Condition::Stale`, `engine/src/runs.rs`) and `resume_command` together. Decided against (the
   user's ruling, 2026-12-09): dropping `WaitReason::Stale` changes what `list --json`'s `waiting` key means, and
   breaks its record, to save one redundant key.
+- **`--pin-gate`'s help names too old a release.** Found by reading, 2026-12-22 (todo/204): it says "octoflow-gate
+  VERSION, 0.7.0 or later" (`engine/src/cli/args.rs`, doctor's `pin-gate`), but `set_up` refuses a release before
+  0.28.0, the first with `gate init` (`FIRST_WITH_INIT`, `engine/src/local_gate.rs`). What would close it: the help
+  saying 0.28.0, taken from that constant.

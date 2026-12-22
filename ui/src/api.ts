@@ -292,6 +292,13 @@ export interface GateFile {
   written: boolean;
 }
 
+/** What setting up the quality gate gave: the files it looked after, and notes, what the gate's init said besides for
+ * the user to act on, such as what a file it kept must hold, a line each; empty when it said nothing. */
+export interface GateSetupReport {
+  files: GateFile[];
+  notes: string[];
+}
+
 /** The workflow a run takes unless another is chosen, as `run` takes it without --workflow, and the one a new
  * workflow starts as a copy of. */
 export const DEFAULT_WORKFLOW = "default";
@@ -670,15 +677,17 @@ export class Api {
   /** Write, at the top level of the project's checkout where its agents run, what `--quality-gate local` reads,
    * where it is missing: a starter gate.toml, which `gate init` of the gate release that judges the project writes,
    * guessing its test commands from the project's kind, and no ci/gate.pin, so the project follows the gate release built into octoflow. Nothing is committed, and a run's gate
-   * reads it from its base commit. Resolves to each file; rejects with the server's error message, status 502 for
-   * a project it cannot reach or a setup that fails,
-   * as for a directory in no git checkout. */
-  async setUpGate(project: Project): Promise<GateFile[]> {
-    const body = (await this.json(this.url("/setup/gate", project, {}), { method: "POST" })) as { files?: unknown };
+   * reads it from its base commit. Rejects with the server's error message, status 502 for a project it cannot reach
+   * or a setup that fails, as for a directory in no git checkout. */
+  async setUpGate(project: Project): Promise<GateSetupReport> {
+    const body = (await this.json(this.url("/setup/gate", project, {}), { method: "POST" })) as Partial<GateSetupReport>;
     if (!Array.isArray(body.files)) {
       throw new HttpError(200, "the answer has no files");
     }
-    return body.files as GateFile[];
+    if (!Array.isArray(body.notes)) {
+      throw new HttpError(200, "the answer has no notes");
+    }
+    return { files: body.files, notes: body.notes };
   }
 
   /** Start installing, on this computer, the Node and the ACP adapter that agent's runs over ACP start, agent being
