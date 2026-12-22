@@ -106,12 +106,17 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
     Ok(leaks)
 }
 
-/// The blanks on the second of the PAD_LINES scan_text puts before its text: more than the 32774 bytes h2non/filetype
-/// reads of an input to tell its type. `gitleaks stdin` scans nothing of an input whose type is a program, an archive or
-/// a document, and exits 0, and text can look like one: it starts with "SQLite" or "%PDF", or has "ustar" at byte 257 or
-/// "CD001" at byte 32769. gitleaks looks again at each chunk it reads until it has read a line break, so the first line
-/// is empty; and the text starts a line of its own, for a rule anchored to one.
-const TYPE_PAD: usize = 33 * 1024;
+/// How many blanks the second of the PAD_LINES holds that scan_text puts before its text, in each of its two scans.
+///
+/// Both are more than the 32774 bytes h2non/filetype reads of an input to tell its type. `gitleaks stdin` scans nothing
+/// of an input whose type is a program, an archive or a document, and exits 0, and text can look like one: it starts with
+/// "SQLite" or "%PDF", or has "ustar" at byte 257 or "CD001" at byte 32769.
+///
+/// There are two because gitleaks scans an input in chunks, each on its own: a read, and what follows it up to a blank
+/// line, but at most 25,000 bytes (maxPeekSize in its sources/common.go; 8.30.1 checked). A secret across a chunk's end
+/// is missed. The second scan's chunks end 20 KiB earlier in the text, further than a secret is long, so none is cut in
+/// both.
+const TYPE_PADS: [usize; 2] = [33 * 1024, 53 * 1024];
 /// The lines scan_text puts before its text, which gitleaks counts and nothing outside this file sees: in_text_lines
 /// takes them off the report, and in_padded_lines puts them on the lines a .gitleaksignore names.
 const PAD_LINES: u64 = 2;
@@ -126,13 +131,20 @@ fn in_padded_lines(ignore: &str) -> String {
     ignore.lines().map(|entry| padded(entry).unwrap_or_else(|| entry.to_string()) + "\n").collect()
 }
 
-/// report, gitleaks' JSON report on a padded text, with each finding's lines and fingerprint those of the text; None
-/// when it has no finding, or is no such report, which reported then refuses.
-fn in_text_lines(report: &str) -> Option<String> {
-    let mut found: Vec<serde_json::Map<String, Value>> = serde_json::from_str(report).ok()?;
-    if found.is_empty() {
-        return None;
-    }
+/// text with PAD_LINES before it, the second of blanks blanks. The first is empty, as gitleaks looks at the file type of
+/// each chunk (TYPE_PADS) until it has read a line break. The second ends in a character that is no blank, so that a rule
+/// that takes blanks first does not take these: they would bring its match's entropy to nothing, and start it in them.
+fn padded(text: &str, blanks: usize) -> String {
+    format!("\n{}.\n{text}", " ".repeat(blanks))
+}
+
+/// One finding of gitleaks' JSON report, as it wrote it.
+type Finding = serde_json::Map<String, Value>;
+
+/// The findings of report, gitleaks' JSON report on a padded text, each with its lines and fingerprint those of the
+/// text; None when it is no such report.
+fn in_text_lines(report: &str) -> Option<Vec<Finding>> {
+    let mut found: Vec<Finding> = serde_json::from_str(report).ok()?;
     for finding in &mut found {
         for key in ["StartLine", "EndLine"] {
             // A match may start at the line break before the text.
@@ -142,7 +154,7 @@ fn in_text_lines(report: &str) -> Option<String> {
         let fingerprint = format!(":{}:{}", finding.get("RuleID")?.as_str()?, finding.get("StartLine")?);
         finding.insert("Fingerprint".to_string(), fingerprint.into());
     }
-    serde_json::to_string_pretty(&found).ok()
+    Some(found)
 }
 
 /// Host::scan_text, which says what it does.
@@ -162,19 +174,30 @@ pub(super) fn scan_text<H: Host + ?Sized>(
     let BaseRules { directory, config, ignore } = write_base_rules(host, cwd, base, report_path, |e| e)?;
     let ignored = host.read(&ignore)?.unwrap_or_default();
     host.write(&ignore, &in_padded_lines(&ignored), false)?;
-    // A report an earlier scan left would be read as this one's.
-    host.check(&["rm", "-f", "--", report_path], None, DEFAULT_TIMEOUT)?;
     let mut argv = vec!["sh", "-c", IN_DIR, "_", &directory];
     // --ignore-gitleaks-allow: a `gitleaks:allow` in the text would hide the secret on its line, silently.
     argv.extend(["gitleaks", "stdin", "--ignore-gitleaks-allow", "--redact", "--no-banner", "--no-color"]);
     argv.extend(["--exit-code", "1", "--report-format", "json", "--report-path", report_path, "--config", &config]);
     argv.extend(["--gitleaks-ignore-path", &ignore]);
-    let padded = format!("\n{}\n{text}", " ".repeat(TYPE_PAD));
-    let proc = host.run(&argv, Some(&padded), GITLEAKS_TIMEOUT)?;
-    if let Some(report) = host.read(report_path)?.as_deref().and_then(in_text_lines) {
-        host.write(report_path, &report, false)?;
+    let unreadable = |why: String| OrchestratorError(format!("{failed}: its report {report_path} {why}"));
+    let mut found: Vec<Finding> = vec![];
+    for blanks in TYPE_PADS {
+        // A report an earlier scan left would be read as this one's.
+        host.check(&["rm", "-f", "--", report_path], None, DEFAULT_TIMEOUT)?;
+        let proc = host.run(&argv, Some(&padded(text, blanks)), GITLEAKS_TIMEOUT)?;
+        reported(host, &proc, report_path, &failed)?;
+        let report = host.read(report_path)?.unwrap_or_default();
+        let again = in_text_lines(&report).ok_or_else(|| unreadable("gives a finding no line".into()))?;
+        let new = again.into_iter().filter(|f| !found.iter().any(|g| g["Fingerprint"] == f["Fingerprint"]));
+        let new: Vec<Finding> = new.collect();
+        found.extend(new);
     }
-    reported(host, &proc, report_path, &failed)
+    if found.is_empty() {
+        return Ok(vec![]);
+    }
+    let report = serde_json::to_string_pretty(&found).map_err(|e| unreadable(format!("cannot be written: {e}")))?;
+    host.write(report_path, &report, false)?;
+    Ok(findings(&report).map_err(|e| unreadable(format!("cannot be read: {e}")))?.unwrap_or_default())
 }
 
 /// The findings of the gitleaks run that exited as proc says and wrote its JSON report to report_path, run with

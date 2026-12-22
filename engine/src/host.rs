@@ -1142,16 +1142,16 @@ pub trait Host {
     }
 
     /// The secrets gitleaks finds in text, which the run is about to post where the repository's readers see it (a pull
-    /// request's title and description, a reply in a review thread): each Leak's file and commit empty, its line text's, from 1, and its fingerprint
-    /// gitleaks' `:<rule>:<line>`, which a .gitleaksignore can list, and which names no text: such a line exempts that
-    /// rule on that line of every text scanned with those rules, of every run. The rules are base's, taken
-    /// as scan_secrets takes them, so that a commit after base cannot allowlist the text; a `gitleaks:allow` in text
-    /// hides nothing. gitleaks runs with --redact and writes its JSON report to report_path, a path in the run's
-    /// directory, beside the rules it reads, which are the files scan_secrets writes there.
+    /// request's title and description, a reply in a review thread): each Leak's file and commit empty, its line
+    /// text's, from 1, and its fingerprint gitleaks' `:<rule>:<line>`, which a .gitleaksignore can list, and which
+    /// names no text: such a line exempts that rule on that line of every text scanned with those rules, of every run.
+    /// The rules are base's, taken as scan_secrets takes them, so that a commit after base cannot allowlist the text; a
+    /// `gitleaks:allow` in text hides nothing. gitleaks runs with --redact and writes its JSON report to report_path, a
+    /// path in the run's directory, beside the rules it reads, which are the files scan_secrets writes there.
     ///
     /// Errors, failing closed: base's rules cannot be taken whole from base, as for scan_secrets, the error saying so
-    /// and nothing of what it leaves undone; or gitleaks is missing or too old (gitleaks_problem), exits other than 0 or 1, writes no report
-    /// or one that is not a list of findings, or exits 1 with an empty one.
+    /// and nothing of what it leaves undone; or gitleaks is missing or too old (gitleaks_problem), exits other than 0
+    /// or 1, writes no report or one that is not a list of findings, or exits 1 with an empty one.
     fn scan_text(&self, cwd: &str, text: &str, base: &str, report_path: &str) -> Result<Vec<Leak>, OrchestratorError> {
         scan::scan_text(self, cwd, text, base, report_path)
     }

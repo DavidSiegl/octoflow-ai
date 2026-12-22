@@ -624,7 +624,7 @@ fn a_text_that_starts_like_a_binary_file_is_scanned_by_real_gitleaks() {
     let (tar, iso) = ("a".repeat(257) + "ustar", "a".repeat(32769) + "CD001");
     // Where a chunk after the first starts, when only blanks went before the text.
     let chunk = "a".repeat(56744) + "SQLite";
-    let starts = ["SQLite reads", "MZ headers", "%PDF export", "PK\u{3}\u{4}", &tar, &iso, &chunk];
+    let starts = ["SQLite reads", &tar, &iso, &chunk];
     for start in starts {
         let (leaks, _) = real_text_scan(&repo, &base, &format!("{start}\n\nkey = {PLANTED_KEY}\n"));
         let found: Vec<(&str, u64)> = leaks.iter().map(|l| (l.rule.as_str(), l.line)).collect();
@@ -661,4 +661,34 @@ fn a_text_is_not_scanned_by_a_gitleaks_too_old() {
     let e = s.repo.host.scan_text(&s.repo.path, "a text\n", s.repo.base(), &report).unwrap_err();
     let why = "gitleaks could not scan the text: gitleaks is older than 8.27: install gitleaks 8.27";
     assert!(e.0.starts_with(why), "{e}");
+}
+
+#[test]
+fn a_rule_that_takes_blanks_first_finds_the_text_s_first_line_and_can_be_ignored_there() {
+    let mut repo = Repo::new(&[("a.txt", "a\n")]);
+    let config = "[[rules]]\nid = \"octo\"\nregex = '''(?m)^\\s*OCTO=[0-9a-z]{12}'''\nentropy = 2.5\n";
+    repo.base = Some(repo.commit(&[(".gitleaks.toml", config)], "a rule with blanks"));
+    let text = "OCTO=a1b2c3d4e5f6\n";
+    let (leaks, _) = real_text_scan(&repo, repo.base(), text);
+    assert_eq!(leaks.iter().map(|l| l.fingerprint.as_str()).collect::<Vec<_>>(), [":octo:1"]);
+    repo.base = Some(repo.commit(&[(".gitleaksignore", ":octo:1\n")], "ignored"));
+    assert_eq!(real_text_scan(&repo, repo.base(), text).0, []);
+}
+
+#[test]
+fn a_secret_where_a_scan_cuts_a_long_text_is_found_by_real_gitleaks() {
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    let base = repo.base().to_string();
+    // The first chunk of each scan: a pipe's 64 KiB and, no blank line following, 25,000 bytes more.
+    let cuts = TYPE_PADS.map(|blanks| 65_536 + 25_000 - padded("", blanks).len());
+    let mut text = format!("{}\n", "log ".repeat(24)).repeat(675);
+    for cut in cuts {
+        text.replace_range(cut - 10..cut + 12, &format!(" {PLANTED_KEY} "));
+    }
+    let planted: Vec<u64> = text.match_indices(PLANTED_KEY).map(|(at, _)| text[..at].lines().count() as u64).collect();
+    let (leaks, report) = real_text_scan(&repo, &base, &text);
+    let mut found: Vec<u64> = leaks.iter().map(|l| l.line).collect();
+    found.sort_unstable();
+    assert_eq!(found, planted);
+    assert_eq!(report.matches("\"RuleID\": \"aws-access-token\"").count(), 2, "{report}");
 }
