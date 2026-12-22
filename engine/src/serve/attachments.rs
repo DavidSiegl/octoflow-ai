@@ -6,9 +6,15 @@
 //!
 //! Nothing deletes an attachment: they go with the run directory, as `forget` deletes it.
 
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
+
+use nix::dir::Dir;
+use nix::errno::Errno;
+use nix::fcntl::{openat, OFlag};
+use nix::sys::stat::Mode;
+use nix::unistd::{unlinkat, UnlinkatFlags};
 
 use super::{error, Answer};
 use crate::constants::RUNS_DIR;
@@ -38,37 +44,86 @@ const MAX_NAME_BYTES: usize = 100;
 /// Save bytes as an attachment of the run whose directory is run_dir, an absolute path, named after name, and give
 /// the absolute path it was saved at: `<run_dir>/attachments/<n>-<safe name>`, n the number after the highest one the
 /// directory's files start with (1 for the first), and the safe name name reduced as safe_name says. Creates the
-/// directory when it is missing. Two saves at once get two numbers. Errors: the directory cannot be made or listed,
-/// or is not a directory itself (real_dir), or the file cannot be created or written; a file that was created but not
+/// directory when it is missing. Two saves at once get two numbers. Errors: the directory cannot be made, opened or
+/// listed, or is a link or no directory, or the file cannot be created or written; a file that was created but not
 /// written whole is removed.
 pub fn save(run_dir: &str, name: &str, bytes: &[u8]) -> Result<String, OrchestratorError> {
-    let dir = format!("{run_dir}/{ATTACHMENTS_DIR}");
-    // create_dir refuses a link as it refuses any entry already there; real_dir then tells a link from a directory.
-    match fs::create_dir(&dir) {
-        Err(e) if e.kind() != ErrorKind::AlreadyExists => {
-            return Err(OrchestratorError(format!("cannot make {dir}: {}", os_error(&e, None))));
-        }
-        _ => real_dir(&dir).map_err(OrchestratorError)?,
-    };
-    let name = safe_name(name);
-    let mut n = highest_number(&dir)? + 1;
-    loop {
-        let path = format!("{dir}/{n}-{name}");
-        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => file,
-            // Another save took the number since the directory was listed.
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                n += 1;
-                continue;
+    OpenAttachments::of_run(run_dir)?.save(name, bytes)
+}
+
+/// A run's attachments directory, held open: what is saved goes into the directory that was opened, whatever the run's
+/// agent, which can write in the run directory, puts at its path meanwhile, such as a link out of the run (review 552,
+/// S1).
+struct OpenAttachments {
+    dir: Dir,
+    /// The path dir was opened at, for messages and the paths save gives; nothing is opened by it again.
+    path: String,
+}
+
+impl OpenAttachments {
+    /// The attachments directory of the run whose directory is run_dir, made when it is missing. A link at a directory
+    /// above it is followed. Errors: it cannot be made or opened, or is a link or no directory.
+    fn of_run(run_dir: &str) -> Result<Self, OrchestratorError> {
+        let path = format!("{run_dir}/{ATTACHMENTS_DIR}");
+        match fs::create_dir(&path) {
+            Err(e) if e.kind() != ErrorKind::AlreadyExists => {
+                return Err(OrchestratorError(format!("cannot make {path}: {}", os_error(&e, None))));
             }
-            Err(e) => return Err(OrchestratorError(format!("cannot create {path}: {}", os_error(&e, None)))),
-        };
-        if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-            // The cut file is no attachment; the write's error is the one to tell.
-            let _ = fs::remove_file(&path);
-            return Err(OrchestratorError(format!("cannot write {path}: {}", os_error(&e, None))));
+            _ => {}
         }
-        return Ok(path);
+        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        match Dir::open(path.as_str(), flags, Mode::empty()) {
+            Ok(dir) => Ok(OpenAttachments { dir, path }),
+            // Which of the two a link gives depends on the system: Linux says ENOTDIR.
+            Err(Errno::ENOTDIR | Errno::ELOOP) => Err(OrchestratorError(not_the_runs(&path))),
+            Err(e) => Err(OrchestratorError(format!("cannot open {path}: {}", os_error(&e.into(), None)))),
+        }
+    }
+
+    /// Save what bytes reads as an attachment named after name, as the function save says, and give its path. Errors:
+    /// as that save's, once the directory is open, and bytes' own.
+    fn save(&mut self, name: &str, mut bytes: impl Read) -> Result<String, OrchestratorError> {
+        let name = safe_name(name);
+        let mut n = self.highest_number()? + 1;
+        loop {
+            let file_name = format!("{n}-{name}");
+            let path = format!("{}/{file_name}", self.path);
+            let flags = OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+            // Readable and writable by all but for the umask, as std creates a file.
+            let mode = Mode::S_IRUSR | Mode::S_IWUSR | Mode::S_IRGRP | Mode::S_IWGRP | Mode::S_IROTH | Mode::S_IWOTH;
+            let mut file = match openat(&self.dir, file_name.as_str(), flags, mode) {
+                Ok(fd) => File::from(fd),
+                // Another save took the number since the directory was listed.
+                Err(Errno::EEXIST) => {
+                    n += 1;
+                    continue;
+                }
+                Err(e) => {
+                    return Err(OrchestratorError(format!("cannot create {path}: {}", os_error(&e.into(), None))));
+                }
+            };
+            if let Err(e) = io::copy(&mut bytes, &mut file).and_then(|_| file.sync_all()) {
+                // The cut file is no attachment; the write's error is the one to tell.
+                let _ = unlinkat(&self.dir, file_name.as_str(), UnlinkatFlags::NoRemoveDir);
+                return Err(OrchestratorError(format!("cannot write {path}: {}", os_error(&e, None))));
+            }
+            return Ok(path);
+        }
+    }
+
+    /// The highest number a file of the directory starts with before a `-`, 0 when none does; a number past u32::MAX
+    /// counts as none, so that the next one cannot overflow whatever names the run's agent leaves there. Errors: the
+    /// directory cannot be listed.
+    fn highest_number(&mut self) -> Result<u64, OrchestratorError> {
+        let mut highest = 0;
+        for entry in self.dir.iter() {
+            let entry = entry
+                .map_err(|e| OrchestratorError(format!("cannot list {}: {}", self.path, os_error(&e.into(), None))))?;
+            let name = entry.file_name().to_str().ok();
+            let number = name.and_then(|name| name.split_once('-')).and_then(|(n, _)| n.parse::<u32>().ok());
+            highest = highest.max(u64::from(number.unwrap_or(0)));
+        }
+        Ok(highest)
     }
 }
 
@@ -154,29 +209,21 @@ fn saved_name(name: &str) -> bool {
 }
 
 /// The real path of dir, when it is a directory itself, not a link to one, as a run's attachments directory must be
-/// so that no attachment is written or read outside the run directory. Errors: saying why it is not, or cannot be
+/// so that no message names an attachment outside the run directory. Errors: saying why it is not, or cannot be
 /// looked at.
 fn real_dir(dir: &str) -> Result<PathBuf, String> {
     match fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() => {
             fs::canonicalize(dir).map_err(|e| format!("cannot resolve {dir}: {}", os_error(&e, None)))
         }
-        Ok(_) => Err(format!("{dir} is not a directory of the run")),
+        Ok(_) => Err(not_the_runs(dir)),
         Err(e) => Err(format!("cannot look at {dir}: {}", os_error(&e, None))),
     }
 }
 
-/// The highest number a file of dir starts with before a `-`, 0 when none does; a number past u32::MAX counts as none,
-/// so that the next one cannot overflow whatever names the run's agent leaves there. Errors: dir cannot be listed.
-fn highest_number(dir: &str) -> Result<u64, OrchestratorError> {
-    let listed = |e: std::io::Error| OrchestratorError(format!("cannot list {dir}: {}", os_error(&e, None)));
-    let mut highest = 0;
-    for entry in fs::read_dir(dir).map_err(listed)? {
-        let name = entry.map_err(listed)?.file_name();
-        let number = name.to_str().and_then(|name| name.split_once('-')).and_then(|(n, _)| n.parse::<u32>().ok());
-        highest = highest.max(u64::from(number.unwrap_or(0)));
-    }
-    Ok(highest)
+/// Why an attachments directory at path that is a link, or no directory, is refused.
+fn not_the_runs(path: &str) -> String {
+    format!("{path} is not a directory of the run")
 }
 
 /// name as an attachment's file is named after it: its last path component, each character but an ASCII letter, a
@@ -224,6 +271,49 @@ mod tests {
         assert!(saved.unwrap_err().0.ends_with("is not a directory of the run"));
         assert_eq!(sent.unwrap_err().0, 403);
         assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 1, "nothing was written through the link");
+    }
+
+    /// Bytes that end in an error after the first few, as an upload cut short.
+    fn cut_short() -> impl Read {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("cut short"))
+            }
+        }
+        b"first bytes".chain(Broken)
+    }
+
+    #[test]
+    fn a_link_put_at_attachments_once_they_are_open_leads_no_save_out() {
+        let ((_project, run), elsewhere) = (project_with_run(), TempDir::new());
+        let (dir, moved) = (format!("{run}/{ATTACHMENTS_DIR}"), format!("{run}/moved"));
+        // Named as the cut save below names its file, so that a removal through the link would delete it.
+        fs::write(elsewhere.join("2-cut.txt"), "theirs").unwrap();
+        let mut open = OpenAttachments::of_run(&run).unwrap();
+        fs::rename(&dir, &moved).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), &dir).unwrap();
+
+        open.save("a.txt", &b"a"[..]).unwrap();
+        let cut = open.save("cut.txt", cut_short());
+
+        assert!(cut.is_err());
+        let names = |dir: &str| -> Vec<_> { fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).collect() };
+        assert_eq!(names(&elsewhere.path()), ["2-cut.txt"], "nothing was written or removed through the link");
+        assert_eq!(names(&moved), ["1-a.txt"], "the directory that was opened got the file");
+    }
+
+    #[test]
+    fn a_save_cut_short_leaves_no_file_and_its_number_free() {
+        let (_project, run) = project_with_run();
+        let dir = format!("{run}/{ATTACHMENTS_DIR}");
+        save(&run, "a.txt", b"a").unwrap();
+
+        let cut = OpenAttachments::of_run(&run).unwrap().save("b.txt", cut_short());
+
+        assert_eq!(cut.unwrap_err().0, format!("cannot write {dir}/2-b.txt: cut short"));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(save(&run, "c.txt", b"c").unwrap(), format!("{dir}/2-c.txt"));
     }
 
     #[test]

@@ -4143,6 +4143,18 @@ fn an_attachment_is_saved_numbered_in_the_run_s_attachments_under_a_safe_name() 
 }
 
 #[test]
+fn an_upload_to_a_run_whose_attachments_are_a_link_is_refused_and_writes_nothing() {
+    let ((d, answering), elsewhere) = (running_run(), TempDir::new());
+    let dir = d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}/attachments"));
+    std::os::unix::fs::symlink(elsewhere.path(), &dir).unwrap();
+
+    let reply = answering.post_bytes(&to_build(&d, "/agent/attachment", &[("name", "a.txt")]), b"a");
+
+    assert_eq!((reply.status, reply.error()), (Some(502), format!("{dir} is not a directory of the run")));
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn an_attachment_of_10_mib_is_saved_one_byte_more_refused_and_other_routes_keep_64_kib() {
     let (d, _) = running_run();
     let served = Served::real();
