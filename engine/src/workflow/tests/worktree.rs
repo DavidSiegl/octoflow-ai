@@ -66,7 +66,7 @@ fn dirty_checkout_on_another_branch_is_left_alone() {
     let host = FakeHost::new(Some(BASE_COMMIT), "feature");
     host.state().changed.insert("/proj/wip.py".into());
     // So the base is merged into the run's branch before the push.
-    host.state().upstream = Some("u1".into());
+    host.state().upstream = Some(UPSTREAM_COMMIT.into());
     let f = worktree_run(Rc::new(host), None);
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let in_checkout = git_in(&f.host, "/proj");

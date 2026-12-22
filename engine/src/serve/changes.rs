@@ -111,8 +111,8 @@ impl Status {
 impl RunChange {
     /// The change of run, a run of the project at project (its absolute directory), that source names, as the
     /// Changes tab shows it. Writes git objects, a tree of the work dir and its untracked files' blobs, and nothing
-    /// else. Errors: a round with no snapshot (saved_rounds), or whose snapshot has no parent; git or the host fails, as
-    /// Host::tree_snapshot does on a nested repository without a commit.
+    /// else. Errors: a round with no snapshot (saved_rounds), or whose snapshot has no parent; git or the host fails,
+    /// as Host::tree_snapshot does on a nested repository without a commit.
     pub fn of<H: Host + ?Sized>(
         host: &H,
         project: &str,

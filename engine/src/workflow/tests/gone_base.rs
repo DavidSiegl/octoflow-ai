@@ -18,8 +18,8 @@ const GONE: &str = "todo-tickets-1203";
 const BASED_ON_MAIN: &str =
     "todo-tickets-1203 is gone from origin (its pull request merged?); the run is based on main, origin's default branch";
 
-/// A FakeHost of /proj on GONE, clean, whose origin has main at UPSTREAM_COMMIT and not GONE; GONE's upstream is still origin's GONE
-/// when pushed, else it has none.
+/// A FakeHost of /proj on GONE, clean, whose origin has main at UPSTREAM_COMMIT and not GONE; GONE's upstream is still
+/// origin's GONE when pushed, else it has none.
 fn on_gone(pushed: bool) -> FakeHost {
     let host = FakeHost::new(Some(BASE_COMMIT), GONE);
     {
