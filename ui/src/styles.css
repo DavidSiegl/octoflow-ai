@@ -1713,6 +1713,21 @@ button.link:hover:not(:disabled) {
   color: var(--text-muted);
 }
 
+/* The rule above would show a label that is hidden. */
+.run-form label[hidden] {
+  display: none;
+}
+
+.run-form fieldset.task-source {
+  flex-flow: row wrap;
+  gap: 4px 16px;
+}
+
+.run-form legend {
+  padding: 0;
+  color: var(--text-muted);
+}
+
 /* The Agent and Model row, then a row per role: its label, agent and model, in the columns of Agent and Model. With
  * no role rows (the workflows still being read, or a workflow without roles) there is no label column, whose gap
  * would push Agent off the left edge the other fields start at. */

@@ -2219,7 +2219,7 @@ describe("the run form", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(start.requests).toEqual([
-      { cwd: "/home/me/proj", body: { task: "Add a rate limiter", workflow: "default", permission_mode: "default", no_pr: false, worktree: true } },
+      { cwd: "/home/me/proj", body: { task: "Add a rate limiter", workflow: "default", permission_mode: "default", no_pr: false, worktree: true, quality_gate: false } },
     ]);
     act(() => source.replay("a run started its interview"));
     expect(screen.getByRole("region", { name: "run c0ffee" })).toBeInTheDocument();
@@ -2246,6 +2246,7 @@ describe("the run form", () => {
       permission_mode: "default",
       no_pr: true,
       worktree: false,
+      quality_gate: false,
     });
   });
 
@@ -2274,6 +2275,100 @@ describe("the run form", () => {
     expect(start.requests?.[0]?.body).toMatchObject({ workflow: "tdd", no_pr: false, watch_pr: false });
   });
 
+  it("ticks Answer as the workflow says, only while the run watches, and sends what the user ticks", async () => {
+    const start: FakeStart = {};
+    const { form } = await openForm(start);
+    const watch = within(form).getByLabelText("Watch the pull request until merged and built");
+    const answer = within(form).getByLabelText("Answer review comments");
+    const pick = (value: string) => fireEvent.change(within(form).getByLabelText("Workflow"), { target: { value } });
+    expect(answer).toBeDisabled();
+    expect(answer).not.toBeChecked();
+    fireEvent.click(watch);
+    expect(answer).toBeEnabled();
+    expect(answer).not.toBeChecked();
+    pick("tdd");
+    expect(answer).toBeEnabled();
+    expect(answer).toBeChecked();
+    fireEvent.click(answer);
+    expect(answer).not.toBeChecked();
+    // Picking a workflow again gives the box back to it.
+    pick("default");
+    pick("tdd");
+    expect(answer).toBeChecked();
+    fireEvent.click(within(form).getByLabelText("No pull request"));
+    expect(answer).toBeDisabled();
+    expect(answer).not.toBeChecked();
+    fireEvent.click(within(form).getByLabelText("No pull request"));
+    fireEvent.click(answer);
+    typeTask(form, "Add a rate limiter");
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(start.requests).toHaveLength(1));
+    expect(start.requests?.[0]?.body).toMatchObject({ workflow: "tdd", no_pr: false, answer_reviews: false });
+    expect(start.requests?.[0]?.body).not.toHaveProperty("watch_pr");
+  });
+
+  it("sends no answer to reviews left to the workflow, or set and then not watched", async () => {
+    const start: FakeStart = { runStatus: 422, runBody: { error: "no", run: RUN } };
+    const { form } = await openForm(start);
+    const startRun = () => fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    fireEvent.change(within(form).getByLabelText("Workflow"), { target: { value: "tdd" } });
+    typeTask(form, "Add a rate limiter");
+    startRun();
+    await waitFor(() => expect(start.requests).toHaveLength(1));
+    expect(start.requests?.[0]?.body).not.toHaveProperty("answer_reviews");
+    await within(form).findByText("no");
+    // Off and on again, so that true is the user's own; then the run is not watched.
+    fireEvent.click(within(form).getByLabelText("Answer review comments"));
+    fireEvent.click(within(form).getByLabelText("Answer review comments"));
+    fireEvent.click(within(form).getByLabelText("Watch the pull request until merged and built"));
+    startRun();
+    await waitFor(() => expect(start.requests).toHaveLength(2));
+    expect(start.requests?.[1]?.body).toMatchObject({ watch_pr: false });
+    expect(start.requests?.[1]?.body).not.toHaveProperty("answer_reviews");
+  });
+
+  it("offers the quality gate unticked, and sends it once ticked", async () => {
+    const start: FakeStart = {};
+    const { form } = await openForm(start);
+    const gate = within(form).getByLabelText("Quality gate");
+    expect(gate).not.toBeChecked();
+    expect(gate).toBeEnabled();
+    fireEvent.click(gate);
+    typeTask(form, "Add a rate limiter");
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(start.requests).toHaveLength(1));
+    expect(start.requests?.[0]?.body).toMatchObject({ quality_gate: true });
+  });
+
+  it("disables the quality gate, and says why, where the project's machine cannot run it, though ticked before", async () => {
+    let answerGate = () => {};
+    const gateHeld = new Promise<void>((resolve) => (answerGate = resolve));
+    const gateProblem = "the local quality gate runs on the project's machine: curl is not on PATH";
+    const start: FakeStart = { gateProblem, gateHeld };
+    const { form } = await openForm(start);
+    const gate = within(form).getByLabelText("Quality gate");
+    fireEvent.click(gate);
+    expect(gate).toBeChecked();
+    answerGate();
+    expect(await within(form).findByText(gateProblem)).toBeInTheDocument();
+    expect(gate).toBeDisabled();
+    expect(gate).not.toBeChecked();
+    typeTask(form, "Add a rate limiter");
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(start.requests).toHaveLength(1));
+    expect(start.requests?.[0]?.body).toMatchObject({ quality_gate: false });
+  });
+
+  it("leaves the quality gate to the run's own check when the server cannot tell whether it runs", async () => {
+    const start: FakeStart = { gateUnknown: "ssh: connection refused" };
+    const { form } = await openForm(start);
+    const asked = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+    expect(asked.some((url) => url.includes("/gate?cwd="))).toBe(true);
+    await act(async () => {});
+    expect(within(form).getByLabelText("Quality gate")).toBeEnabled();
+    expect(within(form).queryByText(/connection refused/)).not.toBeInTheDocument();
+  });
+
   it("disables Start without a task", async () => {
     const { form } = await openForm();
     const startButton = within(form).getByRole("button", { name: "Start" });
@@ -2282,6 +2377,74 @@ describe("the run form", () => {
     expect(startButton).toBeDisabled();
     typeTask(form, "Add a rate limiter");
     expect(startButton).toBeEnabled();
+  });
+
+  const pickSource = (form: HTMLElement, name: "A task" | "A GitHub issue") => fireEvent.click(within(form).getByRole("radio", { name }));
+  const typeIssue = (form: HTMLElement, number: string) =>
+    fireEvent.change(within(form).getByLabelText("Issue number"), { target: { value: number } });
+
+  it("starts a run from an issue's number in place of a task, whose text stays for when it is chosen again", async () => {
+    const start: FakeStart = {};
+    const { form } = await openForm(start);
+    typeTask(form, "Add a rate limiter");
+    pickSource(form, "A GitHub issue");
+    expect(within(form).getByLabelText("Task")).not.toBeVisible();
+    pickSource(form, "A task");
+    expect(within(form).getByLabelText("Task")).toBeVisible();
+    expect(within(form).getByLabelText("Task")).toHaveValue("Add a rate limiter");
+    pickSource(form, "A GitHub issue");
+    typeIssue(form, " 7 ");
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(start.requests?.map((r) => r.body)).toEqual([
+      { issue: 7, workflow: "default", permission_mode: "default", no_pr: false, worktree: true, quality_gate: false },
+    ]);
+    // The run did not use the task typed, so it is still there.
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    expect(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task")).toHaveValue("Add a rate limiter");
+  });
+
+  it("disables Start until the issue number is a whole number from 1", async () => {
+    const { form } = await openForm();
+    typeTask(form, "Add a rate limiter");
+    pickSource(form, "A GitHub issue");
+    const startButton = within(form).getByRole("button", { name: "Start" });
+    const why = "An issue number is a whole number from 1.";
+    expect(startButton).toBeDisabled();
+    expect(within(form).queryByText(why)).not.toBeInTheDocument();
+    for (const wrong of ["0", "-7", "7.5", "seven", "1e3", "9007199254740993"]) {
+      typeIssue(form, wrong);
+      expect(startButton, wrong).toBeDisabled();
+      expect(within(form).getByText(why)).toBeInTheDocument();
+    }
+    typeIssue(form, "7");
+    expect(startButton).toBeEnabled();
+    expect(within(form).queryByText(why)).not.toBeInTheDocument();
+  });
+
+  it("shows why run refused an issue, and keeps its number", async () => {
+    const error = `run ${RUN} exited before it saved its state; its log ends:\nerror: issue #7 (https://github.com/o/r/issues/7) is closed; reopen it to run it`;
+    const { form } = await openForm({ runStatus: 422, runBody: { error, run: RUN } });
+    pickSource(form, "A GitHub issue");
+    typeIssue(form, "7");
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    expect(await within(form).findByText(/issue #7 .* is closed; reopen it to run it/)).toBeInTheDocument();
+    expect(within(form).getByLabelText("Issue number")).toHaveValue("7");
+    expect(within(form).getByRole("button", { name: "Start" })).toBeEnabled();
+  });
+
+  it("asks before discarding an issue number, naming a typed task too", async () => {
+    const { form } = await openForm();
+    pickSource(form, "A GitHub issue");
+    typeIssue(form, "7");
+    fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Discard the issue number?" })).getByRole("button", { name: "Keep editing" }));
+    expect(within(form).getByLabelText("Issue number")).toHaveValue("7");
+    typeTask(form, "Add a rate limiter");
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Discard the task and the issue number?" })).getByRole("button", { name: "Discard" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(localStorage.getItem('orchestrator.draft.task "/home/me/proj"')).toBeNull();
   });
 
   it("shows that the run is starting until the server answers", async () => {
@@ -2412,12 +2575,14 @@ describe("the run form", () => {
     typeTask(form, "Add a rate limiter");
     fireEvent.change(within(form).getByLabelText("Model"), { target: { value: "o3" } });
     fireEvent.click(within(form).getByLabelText("No pull request"));
+    fireEvent.click(within(form).getByLabelText("Quality gate"));
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
     const shown = await within(form).findByText(/exited before it saved its state/);
     expect(shown.textContent).toBe(error);
     expect(within(form).getByLabelText("Task")).toHaveValue("Add a rate limiter");
     expect(within(form).getByLabelText("Model")).toHaveValue("o3");
     expect(within(form).getByLabelText("No pull request")).toBeChecked();
+    expect(within(form).getByLabelText("Quality gate")).toBeChecked();
     expect(within(form).getByRole("button", { name: "Start" })).toBeEnabled();
   });
 
@@ -2485,6 +2650,29 @@ describe("the run form", () => {
       expect(warn).toHaveBeenCalled();
     } finally {
       getItem.mockRestore();
+      setItem.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("still has the task typed after a run from an issue where storage cannot be written", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    try {
+      const { form } = await openForm();
+      typeTask(form, "Add a rate limiter");
+      pickSource(form, "A GitHub issue");
+      typeIssue(form, "7");
+      fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+      fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+      const again = await screen.findByRole("dialog", { name: "New run" });
+      expect(within(again).getByLabelText("Task")).toHaveValue("Add a rate limiter");
+      typeTask(again, "");
+    } finally {
       setItem.mockRestore();
       warn.mockRestore();
     }
@@ -2559,12 +2747,12 @@ describe("the run form", () => {
 
   it("starts a workflow with a role keyed like a member every object has", async () => {
     const roles = [{ role: "constructor", label: "Builder", agent: "claude", model: null }];
-    const start: FakeStart = { options: { ...OPTIONS, workflows: [{ name: "default", description: "", watch_pr: false, roles }] } };
+    const start: FakeStart = { options: { ...OPTIONS, workflows: [{ name: "default", description: "", watch_pr: false, answer_reviews: false, roles }] } };
     const { form } = await openForm(start);
     typeTask(form, "Add a rate limiter");
     fireEvent.click(within(form).getByRole("button", { name: "Start" }));
     await waitFor(() => expect(start.requests).toHaveLength(1));
-    expect(start.requests?.[0]?.body).toEqual({ task: "Add a rate limiter", workflow: "default", permission_mode: "default", no_pr: false, worktree: true });
+    expect(start.requests?.[0]?.body).toEqual({ task: "Add a rate limiter", workflow: "default", permission_mode: "default", no_pr: false, worktree: true, quality_gate: false });
   });
 
   it("sends the roles' agents and models that are set, and no others", async () => {
@@ -2584,6 +2772,7 @@ describe("the run form", () => {
       permission_mode: "default",
       no_pr: false,
       worktree: true,
+      quality_gate: false,
     });
   });
 });
@@ -3141,7 +3330,7 @@ describe("the keys", () => {
       press("Enter");
       await waitFor(() => expect(newRun()).toBeNull());
       expect(start.requests).toEqual([
-        { cwd: "/home/me/proj", body: { task: "Add a rate limiter", workflow: "default", permission_mode: "default", no_pr: false, worktree: true } },
+        { cwd: "/home/me/proj", body: { task: "Add a rate limiter", workflow: "default", permission_mode: "default", no_pr: false, worktree: true, quality_gate: false } },
       ]);
     });
 

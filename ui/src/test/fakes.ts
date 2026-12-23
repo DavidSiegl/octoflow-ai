@@ -135,6 +135,7 @@ export const OPTIONS: RunOptions = {
       name: "default",
       description: "Spec, build and review.",
       watch_pr: false,
+      answer_reviews: false,
       roles: [
         { role: "build", label: "Builder", agent: "claude", model: null },
         { role: "review", label: "Reviewer", agent: "codex", model: "o3" },
@@ -144,6 +145,7 @@ export const OPTIONS: RunOptions = {
       name: "tdd",
       description: "Tests first, then the code.",
       watch_pr: true,
+      answer_reviews: true,
       roles: [
         { role: "test", label: "Test Writer", agent: "claude", model: null },
         { role: "build", label: "Builder", agent: "claude", model: "sonnet" },
@@ -155,12 +157,16 @@ export const OPTIONS: RunOptions = {
   permission_modes: ["default", "acceptEdits", "plan", "bypassPermissions"],
 };
 
-/** What a stubbed server's /workflows and POST /run answer: `options` (OPTIONS unless given), or a 500 with
- * `optionsError`; and the status and body of POST /run (201 {"run": "20261024-140000-c0ffee"} unless given), sent
+/** What a stubbed server's /workflows, /gate and POST /run answer: `options` (OPTIONS unless given), or a 500 with
+ * `optionsError`; `gateProblem` (null, a machine that can run the gate, unless given) once `gateHeld`, if given,
+ * resolves, or a 502 with `gateUnknown`; and the status and body of POST /run (201 {"run": "20261024-140000-c0ffee"} unless given), sent
  * once `held`, if given, resolves. `requests` gets the query's cwd and the body of each POST /run, in order. */
 export interface FakeStart {
   options?: RunOptions;
   optionsError?: string;
+  gateProblem?: string;
+  gateHeld?: Promise<void>;
+  gateUnknown?: string;
   runStatus?: number;
   runBody?: unknown;
   held?: Promise<void>;
@@ -340,7 +346,7 @@ export interface FakeEdit {
  * text of `files` by name, else 404; whose /agent answers the screen of `agents` by role, else 404 as for an agent
  * that has exited; whose POST /agent/input takes any input; whose /setup endpoints answer as `setup` says, a POST of
  * /setup/checked setting its `checked`, and a POST of /setup/gate recording its cwd and one of /setup/adapter its
- * agent; and whose /workflows and POST /run answer as `start` says, POST /close as `close` says, the workflow
+ * agent; and whose /workflows, /gate and POST /run answer as `start` says, POST /close as `close` says, the workflow
  * endpoints as `edit` says, POST /forget as `forget` says, POST /resume as `resume` says, and POST /stop and
  * /close-choice as `stop` says. */
 export function stubServer(
@@ -405,6 +411,12 @@ export function stubServer(
     }
     if (pathname === "/workflows") {
       return start.optionsError === undefined ? answer(200, start.options ?? OPTIONS) : answer(500, { error: start.optionsError });
+    }
+    if (pathname === "/gate") {
+      await start.gateHeld;
+      return start.gateUnknown === undefined
+        ? answer(200, { problem: start.gateProblem ?? null })
+        : answer(502, { error: start.gateUnknown });
     }
     if (pathname === "/workflow") {
       const name = searchParams.get("name") ?? "";
