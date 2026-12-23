@@ -18,7 +18,7 @@ use crate::workflow::fixture::Outcome;
 /// committed files.
 fn pyproject_files(host: &FakeHost, requirements: &[&str]) {
     let mut h = host.state();
-    h.committed.insert(("abc123".into(), "pyproject.toml".into()), pyproject_with(&[]));
+    h.committed.insert((BASE_COMMIT.into(), "pyproject.toml".into()), pyproject_with(&[]));
     h.committed.insert(("snap1".into(), "pyproject.toml".into()), pyproject_with(requirements));
 }
 

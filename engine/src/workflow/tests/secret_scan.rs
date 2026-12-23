@@ -172,7 +172,7 @@ fn removing_one_of_two_secrets_of_a_kind_keeps_the_loop_going() {
 #[test]
 fn a_secret_on_the_branch_stops_publish_until_it_is_rewritten() {
     let host = host_with(vec![leak()]);
-    host.state().upstream = Some("u3".into());
+    host.state().upstream = Some(UPSTREAM_COMMIT.into());
     let f = Fixture::on(Rc::clone(&host), new_state(), approved());
     let mut wf = f.workflow(RunSettings::default());
     let e = failure(wf.run());
@@ -195,7 +195,7 @@ fn a_secret_on_the_branch_stops_publish_until_it_is_rewritten() {
     host.state().leaks.clear();
     let g = Fixture::on(Rc::clone(&host), s.clone(), vec![]);
     assert_eq!(g.workflow(RunSettings::default()).run(), verdict(APPROVE));
-    let push = strings(&["push", "--quiet", "--set-upstream", "origin", s.branch.as_deref().unwrap()]);
+    let push = strings(&["push", "--quiet", "--set-upstream", "origin", &refspec(s.branch.as_deref().unwrap())]);
     assert!(host.state().git_calls.contains(&push));
     assert_eq!(host.state().prs.len(), 1);
 }

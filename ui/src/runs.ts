@@ -439,11 +439,12 @@ export function blockedLine(detail: string | null): string {
 
 /** What follows a read of record's run by an agent's pane or conversation (components/AgentPanes.tsx,
  * Conversation.tsx) that answered, failure null, or failed with failure:
- * - "poll": read again AGENT_POLL_MS later. After an answer, or a failure that can pass, while something drives the run
- *   (health not null: a stale run's agents can still be at work). A failure can pass when it is a 5xx, a 408, a 429, or
- *   a network failure (failure not an HttpError).
+ * - "poll": read again AGENT_POLL_MS later. After an answer, or a failure that can pass, while something drives the
+ *   run: its health is not null (a stale run's agents can still be at work) and it is not closed (a closed run's
+ *   health is still judged from its last beat; RunRecord::driven_health in the engine's cli/listing.rs). A failure
+ *   can pass when it is a 5xx, a 408, a 429, or a network failure (failure not an HttpError).
  * - "offer": offer the user to read again, reading nothing on its own. After a failure that can pass, of a run nothing
- *   drives: nothing changes what a finished or cut-short run's agents show, so only the failure could change.
+ *   drives: nothing changes what a finished, cut-short or closed run's agents show, so only the failure could change.
  * - "stop": nothing. After an answer of a run nothing drives, and after any other HttpError, which reading again will
  *   not change while the record stays as it is: a 404 for an agent that has exited, a 409 for a journal of another
  *   version, a 400 or 403, a 2xx whose answer api.ts could not take (no events, no text, not JSON).
@@ -453,5 +454,6 @@ export function blockedLine(detail: string | null): string {
  * old name, sends only such a record (useSettledRecord in hooks.ts). */
 export function nextRead(record: RunRecord, failure: Error | null): "poll" | "offer" | "stop" {
   const passes = !(failure instanceof HttpError) || failure.status >= 500 || failure.status === 408 || failure.status === 429;
-  return !passes ? "stop" : record.health !== null ? "poll" : failure ? "offer" : "stop";
+  const driven = record.health !== null && !record.closed;
+  return !passes ? "stop" : driven ? "poll" : failure ? "offer" : "stop";
 }

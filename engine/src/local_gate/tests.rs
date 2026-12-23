@@ -618,7 +618,7 @@ fn set_up_runs_the_pinned_release_s_init_at_the_top_level_and_reports_what_it_wr
     let mut bench = Bench::pinned();
     bench.repo.base = Some(bench.repo.commit(&[("Cargo.toml", "[package]\n"), ("sub/README", "x\n")], "rust"));
     let sub = format!("{}/sub", bench.repo.path);
-    let files = set_up(&bench.repo.host, &sub, None).unwrap();
+    let files = set_up(&bench.repo.host, &sub, None).unwrap().files;
     assert_eq!(files, [set("gate.toml", true), set(".config/nextest.toml", true)]);
     let top = std::fs::canonicalize(&bench.repo.path).unwrap();
     assert_eq!(bench.gate_args(), [top.to_str().unwrap(), "init"]);
@@ -628,7 +628,7 @@ fn set_up_runs_the_pinned_release_s_init_at_the_top_level_and_reports_what_it_wr
     // The release was unpacked aside and removed; the cache keeps the tarball for the next run.
     assert_eq!(bench.cached(), [format!("octoflow-gate-1.2.3-{}.tar.gz", bench.sha256)]);
 
-    let files = set_up(&bench.repo.host, &sub, None).unwrap();
+    let files = set_up(&bench.repo.host, &sub, None).unwrap().files;
     assert_eq!(files, [set("gate.toml", false)]);
     assert_eq!(bench.downloads().len(), 1, "the second run unpacks the cached tarball");
 }
@@ -636,7 +636,7 @@ fn set_up_runs_the_pinned_release_s_init_at_the_top_level_and_reports_what_it_wr
 #[test]
 fn set_up_writes_the_pin_asked_for_first_and_runs_that_release_s_init() {
     let bench = Bench::new(&[("README", "base\n")]);
-    let files = set_up(&bench.repo.host, &bench.repo.path, Some("1.2.3")).unwrap();
+    let files = set_up(&bench.repo.host, &bench.repo.path, Some("1.2.3")).unwrap().files;
     assert_eq!(files, [set("ci/gate.pin", true), set("gate.toml", true)]);
     let pin = read(&format!("{}/ci/gate.pin", bench.repo.path));
     assert_eq!(pin, pin_text("1.2.3", &bench.sha256));
@@ -647,7 +647,7 @@ fn set_up_writes_the_pin_asked_for_first_and_runs_that_release_s_init() {
 #[test]
 fn set_up_keeps_a_pin_already_there_and_runs_its_release_not_the_one_asked_for() {
     let bench = Bench::pinned();
-    let files = set_up(&bench.repo.host, &bench.repo.path, Some("9.9.9")).unwrap();
+    let files = set_up(&bench.repo.host, &bench.repo.path, Some("9.9.9")).unwrap().files;
     assert_eq!(files, [set("ci/gate.pin", false), set("gate.toml", true)]);
     assert_eq!(bench.downloads(), [STUB_URL], "nothing was fetched for the pin it keeps");
     assert_eq!(bench.repo.git(&["status", "--porcelain"]), "?? gate.toml\n");
@@ -666,7 +666,7 @@ fn set_up_keeps_a_pin_made_after_it_looked() {
              for s in /usr/bin/mktemp /bin/mktemp; do [ -x \"$s\" ] && exec \"$s\" \"$@\"; done\nexit 127\n",
         ),
     );
-    let files = set_up(&bench.repo.host, &bench.repo.path, Some("1.2.3")).unwrap();
+    let files = set_up(&bench.repo.host, &bench.repo.path, Some("1.2.3")).unwrap().files;
     assert_eq!(files, [set("ci/gate.pin", false), set("gate.toml", true)]);
     assert_eq!(read(&pin), "# mine\n");
 }
@@ -790,6 +790,33 @@ fn set_up_names_the_release_and_init_s_standard_error_when_init_fails_or_says_wh
 }
 
 #[test]
+fn set_up_gives_what_init_said_on_standard_error_as_notes_and_nothing_of_the_download() {
+    let bench = Bench::pinned();
+    // Each step of the download says something on standard error, as tar does of a file dated ahead of the clock.
+    let bin = bench.dir.join("bin");
+    for name in ["curl", "tar", "sha256sum"] {
+        let find = format!("PATH='{bin}':$PATH; command -v {name}");
+        let real = std::process::Command::new("sh").args(["-c", &find]).output().expect("sh");
+        let aside = bench.dir.join(&format!("real-{name}"));
+        std::fs::copy(String::from_utf8(real.stdout).unwrap().trim(), &aside).unwrap();
+        tool(&bin, name, &format!("#!/bin/sh\necho '{name}: noise' >&2\nexec '{aside}' \"$@\"\n"));
+    }
+    put(&bench.dir.join("init-said"), "written gate.toml\nkept .config/nextest.toml\n");
+    put(&bench.dir.join("init-err"), "gate: needs its `gate` profile\n\ngate: 100% \\n \"quoted\"\n");
+    let report = set_up(&bench.repo.host, &bench.repo.path, None).unwrap();
+    assert_eq!(report.files, [set("gate.toml", true), set(".config/nextest.toml", false)]);
+    assert_eq!(report.notes, ["gate: needs its `gate` profile", "gate: 100% \\n \"quoted\""]);
+    assert_eq!(bench.downloads(), [STUB_URL], "the release was downloaded, not cached");
+
+    // init exits 1 when gate.toml was there.
+    put(&bench.dir.join("init-exit"), "1");
+    assert_eq!(set_up(&bench.repo.host, &bench.repo.path, None).unwrap().notes, report.notes);
+
+    std::fs::remove_file(bench.dir.join("init-err")).unwrap();
+    assert_eq!(set_up(&bench.repo.host, &bench.repo.path, None).unwrap().notes, Vec::<String>::new());
+}
+
+#[test]
 fn set_up_is_two_commands_over_ssh_from_a_directory_under_home() {
     let bench = Bench::pinned();
     let home = TempDir::new();
@@ -797,7 +824,7 @@ fn set_up_is_two_commands_over_ssh_from_a_directory_under_home() {
     let ssh = FakeSsh::new(&[("HOME", &home.path()), ("XDG_CACHE_HOME", &cache)]);
     std::fs::copy(bench.dir.join("bin/curl"), ssh.dir.join("bin/curl")).unwrap();
     std::os::unix::fs::symlink(&bench.repo.path, home.join("proj")).unwrap();
-    let files = set_up(&ssh.host, "~/proj", None).unwrap();
+    let files = set_up(&ssh.host, "~/proj", None).unwrap().files;
     assert_eq!(ssh.calls().len(), 2);
     assert_eq!(files, [set("gate.toml", true)]);
     assert_eq!(read(&format!("{}/gate.toml", bench.repo.path)), "# from gate init\n");

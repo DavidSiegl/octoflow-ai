@@ -138,7 +138,7 @@ pub fn prune_branches(
 fn built_on_by_runs_not_closed(runs: &[SavedRun]) -> IndexMap<String, String> {
     let mut built_on = IndexMap::new();
     for s in runs.iter().map(SavedRun::shown).filter(|s| !s.is_closed()) {
-        if let Some(base) = s.base_branch.as_deref().filter(|b| !b.is_empty()) {
+        if let Some(base) = s.base_branch.as_deref() {
             built_on.entry(base.to_string()).or_insert_with(|| format!("run {}", s.run_id));
         }
     }

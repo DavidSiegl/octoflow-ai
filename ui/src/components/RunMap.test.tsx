@@ -31,7 +31,7 @@ function record(overrides: Partial<RunRecord> = {}): RunRecord {
     phase: "build", round: 2, quality_round: null, role: "build", pane: null, agents: [], backend: "herdr",
     health: "running", health_reason: null, condition: "running", heartbeat_age: 3, waiting: null, asks: [], verdict: null,
     verdict_words: null, error: null,
-    closed: null, branch: null, worktree: null, pr: null, nothing_to_publish: false, watch: null, watch_words: null,
+    closed: null, branch: null, worktree: null, pr: null, nothing_to_publish: false, push_only: null, watch: null, watch_words: null,
     resumable: false, verdicts: [{ round: 1, step: "review", verdict: "CHANGES_REQUESTED" }],
     turns: [
       turn("spec", 0, "spec.md", 3900, 3480, { human_paced: true }),
@@ -144,6 +144,17 @@ describe("RunMap", () => {
 
   it("says at publish that a run with nothing to publish had nothing to publish", () => {
     render(<RunMap record={record({ phase: "done", health: null, condition: "finished", verdict: "APPROVE", pr: null, nothing_to_publish: true })} />);
+    expect(stations().at(-1)).toHaveAccessibleName("publish, nothing to publish, done");
+  });
+
+  it("says at publish that a run pushes its branch alone, and once it has", () => {
+    const { rerender } = render(<RunMap record={record({ push_only: "asked" })} />);
+    expect(stations().at(-1)).toHaveAccessibleName("publish, push branch only, to do");
+    const done: Partial<RunRecord> = { phase: "done", health: null, condition: "finished", verdict: "APPROVE" };
+    rerender(<RunMap record={record({ ...done, push_only: "pushed" })} />);
+    expect(stations().at(-1)).toHaveAccessibleName("publish, branch pushed, done");
+    // A run asked to push its branch alone that found nothing to push never pushes it.
+    rerender(<RunMap record={record({ ...done, push_only: "asked", nothing_to_publish: true })} />);
     expect(stations().at(-1)).toHaveAccessibleName("publish, nothing to publish, done");
   });
 

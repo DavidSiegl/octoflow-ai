@@ -9,6 +9,7 @@ use crate::constants::{
     LOCAL_REFS_PREFIX, RUNS_DIR, SUCCEEDED,
 };
 use crate::error::OrchestratorError;
+use crate::git_names::{is_branch_name, is_commit_id};
 use crate::herdr::HerdrServer;
 use crate::json::Object;
 use crate::pipeline::{Pipeline, DONE, QUALITY};
@@ -76,17 +77,27 @@ pub struct RunState {
     pub workspace_id: String,
     /// The first role's pane, which the second role's pane is split from.
     pub root_pane: String,
-    /// The commit the change is judged against, fixed before the first editing step.
+    /// The commit the change is judged against, fixed before the first editing step; None before it, and in a project
+    /// that is not a git repository. A full commit id, never empty: a state.json with any other text here does not
+    /// read (optional_commit_id), so it can go to git as a revision as it is.
+    #[serde(default, deserialize_with = "optional_commit_id")]
     pub base: Option<String>,
+    /// The branch of origin's that the run starts from and its pull request targets, recorded before the first turn;
+    /// None before that, and for a run that opens no pull request and has no worktree. A name git takes for a branch,
+    /// never empty: a state.json with any other text here does not read (optional_branch_name), so it can go to git
+    /// as an argument as it is.
+    #[serde(default, deserialize_with = "optional_branch_name")]
     pub base_branch: Option<String>,
     /// The commit of origin's base branch that publish last merged into the run's branch, once that merge commit is
     /// made (Workflow::publish, Host::merge_upstream); None while publish has merged nothing in, as when the base had
     /// not moved, and for every run saved before this field. What the desktop app's Changes tab compares the run's
-    /// change with, so that the base's own changes are not taken for the run's (crate::serve::changes). Saved only
-    /// when set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// change with, so that the base's own changes are not taken for the run's (crate::serve::changes). A full
+    /// commit id, held to one as base is. Saved only when set.
+    #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub merged_base: Option<String>,
-    /// The run's own branch, from round 0 on; None again once publish deleted it for a run with nothing to publish.
+    /// The run's own branch, from round 0 on; None again once publish deleted it for a run with nothing to publish. A
+    /// name git takes for a branch, held to one as base_branch is.
+    #[serde(default, deserialize_with = "optional_branch_name")]
     pub branch: Option<String>,
     pub pr_url: Option<String>,
     /// True once publish found that the run changed nothing git tracks, its working tree and HEAD as they were at
@@ -221,15 +232,18 @@ pub struct RunState {
     /// prune_branches, never by the run itself.
     pub branch_cleanup: Option<String>,
     /// A run --worktree run's own git worktree, by its absolute path, from the run's start on: round 0 creates it
-    /// there. None for a run in the project's checkout, cwd. cwd stays the project, where the run directory is.
+    /// there. None for a run in the project's checkout, cwd. cwd stays the project, where the run directory is. Never
+    /// empty: a state.json with text here that is no absolute path does not read (optional_absolute_path), so it can go
+    /// to git as an argument as it is.
+    #[serde(default, deserialize_with = "optional_absolute_path")]
     pub worktree: Option<String>,
     /// The base commit whose .worktreeinclude and octoflow.toml say what setup (crate::worktree_include,
     /// crate::project_file) has yet to finish in worktree, if only the look at what an earlier base's setup left
     /// there: from before the engine makes a tree there, or moves it to that commit, until all of it succeeded, so
     /// that a resume runs it again. One left by a fix round's tree that is gone says nothing: the next tree's replaces
-    /// it. None for a tree that is set up or needs no setup, and in a state saved before there were setups. Saved only
-    /// when set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// it. None for a tree that is set up or needs no setup, and in a state saved before there were setups. A full
+    /// commit id, held to one as base is. Saved only when set.
+    #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub setup_owed: Option<String>,
     /// What close did, one line such as "workspace closed; worktree deleted; branch deleted". Written by close_run,
     /// never by the run itself; a closed run is not resumed.
@@ -304,7 +318,9 @@ impl WatchStage {
 /// these fields in this order, then the fields this engine does not know.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchFix {
-    /// The pull request's head commit, full id, whose failing checks, conflict or review threads the round answers.
+    /// The pull request's head commit, whose failing checks, conflict or review threads the round answers. A full
+    /// commit id, held to one as RunState::base is.
+    #[serde(deserialize_with = "fix_round_head")]
     pub head: String,
     /// The failing checks, the conflict or the review threads head showed.
     pub cause: FixCause,
@@ -620,6 +636,53 @@ fn optional_harness_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Optio
     #[derive(Deserialize)]
     struct Name(#[serde(deserialize_with = "harness_name")] String);
     Ok(Option::<Name>::deserialize(d)?.map(|Name(n)| n))
+}
+
+/// text, a value a run saved, when valid takes it. Errors: otherwise, saying that text is not kind, such as "a full
+/// commit id".
+fn held_to<E: serde::de::Error>(text: String, valid: fn(&str) -> bool, kind: &str) -> Result<String, E> {
+    if !valid(&text) {
+        return Err(E::custom(format!("{text:?} is not {kind}")));
+    }
+    Ok(text)
+}
+
+/// Reads a text field held_to valid, or null for none.
+fn optional_held_to<'de, D>(d: D, valid: fn(&str) -> bool, kind: &str) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(d)?.map(|text| held_to(text, valid, kind)).transpose()
+}
+
+/// The kind of text a saved commit is held_to.
+const COMMIT_ID: &str = "a full commit id";
+
+/// Reads a commit a run saved, or null for none, refusing text that is not a full commit id: the commit goes to git as
+/// a revision ahead of any `--`, where text such as `--output=<path>` would be an option.
+fn optional_commit_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    optional_held_to(d, is_commit_id, COMMIT_ID)
+}
+
+/// Reads WatchFix::head, refused as optional_commit_id refuses a commit. The error names the field: from_saved's names
+/// only the state's own, watch_fixes.
+fn fix_round_head<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d)
+        .and_then(|commit| held_to(commit, is_commit_id, COMMIT_ID))
+        .map_err(|e| serde::de::Error::custom(format!("head: {e}")))
+}
+
+/// Reads a branch a run saved, or null for none, refusing text git takes for no branch's name: the branch goes to git
+/// as an argument, where text such as `--upload-pack=<command>` would be an option.
+fn optional_branch_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    optional_held_to(d, is_branch_name, "a git branch name")
+}
+
+/// Reads a directory a run saved, or null for none, refusing text that is not an absolute path: the directory goes to
+/// git as an argument, where text that starts with `-` would be an option. Absolute as on the project's machine, a Unix
+/// one, wherever this engine runs.
+fn optional_absolute_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    optional_held_to(d, |path| path.starts_with('/'), "an absolute path")
 }
 
 /// A turn's wait on something outside the run while it stands (TurnRecord::waiting_on).
@@ -1244,7 +1307,7 @@ impl RunState {
     /// `--untracked-files=all` against `status.showUntrackedFiles = no` (with `all`, the files in a new directory are
     /// listed one by one).
     pub fn change_description(&self) -> String {
-        match self.base.as_deref().filter(|b| !b.is_empty()) {
+        match self.base.as_deref() {
             Some(base) => format!(
                 "`git diff --no-relative {base}` in {}, plus the untracked files `git status --porcelain --untracked-files=all` lists",
                 self.work_dir()

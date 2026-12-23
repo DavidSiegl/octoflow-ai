@@ -24,8 +24,25 @@ pub(crate) mod memory_runs;
 /// What a FakeHost's clock reads when the workflow's clock reads 0: far from it, so a time taken from the wrong clock
 /// shows.
 pub(crate) const HOST_EPOCH: i64 = 1_791_000_000;
+/// The commit FakeHost::default's checkout is at, so the base of a run started on it, and the one origin's branches are
+/// fetched at while FakeState::upstream is None. A full commit id, as state.json's base must be (RunState::base).
+pub(crate) const BASE_COMMIT: &str = "abc1230000000000000000000000000000000000";
+/// What origin's base branch moved on to, for FakeState::upstream in a test whose run saves it as its base or merged
+/// base: a full commit id, as BASE_COMMIT is.
+pub(crate) const UPSTREAM_COMMIT: &str = "fed9870000000000000000000000000000000000";
+/// What `git merge-base HEAD <upstream>` answers, whatever the upstream; a full commit id, as BASE_COMMIT is.
+pub(crate) const MERGE_BASE_COMMIT: &str = "ba5eba5e00000000000000000000000000000000";
 /// FakeState::leaks' stand-in for the commit a scan is of.
 pub(crate) const SCANNED: &str = "scanned";
+
+/// The id of a commit made on parent: parent's, padded with zeros to 40 characters, its last four hex digits one
+/// higher. So a commit on a full commit id has one too, and a run started on it can save it as its base.
+pub(crate) fn commit_on(parent: &str) -> String {
+    let padded = format!("{parent:0<40}");
+    let (kept, last) = padded.split_at(padded.len() - 4);
+    let n = u16::from_str_radix(last, 16).expect("a commit's id ends in hex digits");
+    format!("{kept}{:04x}", n.wrapping_add(1))
+}
 
 /// One call of FakeHost::scan_secrets: its arguments but cwd.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -525,7 +542,7 @@ impl FakeHost {
 
 impl Default for FakeHost {
     fn default() -> FakeHost {
-        FakeHost::new(Some("abc123"), "main")
+        FakeHost::new(Some(BASE_COMMIT), "main")
     }
 }
 
@@ -615,7 +632,7 @@ impl FakeState {
     /// HEAD moved on by a commit.
     fn commit_head(&mut self) {
         if let Some(head) = &mut self.head {
-            head.push_str("+commit");
+            *head = commit_on(head);
         }
     }
 
@@ -648,7 +665,7 @@ impl FakeState {
                 return Completed::new(128, "", self.fetch_error.as_deref().unwrap_or_default());
             }
             ["merge-base", "--is-ancestor", commit, of] => return self.git_is_ancestor(commit, of),
-            ["merge-base", _, upstream] => return ok(&format!("merge-base-of-{upstream}\n")),
+            ["merge-base", _, _] => return ok(&format!("{MERGE_BASE_COMMIT}\n")),
             ["merge", ..] => return self.git_merge(cwd, args),
             // They word the message by their input, which is not modelled.
             ["fmt-merge-msg"] | ["stripspace", "--strip-comments"] => return ok("Merge of origin's branch\n"),
@@ -731,7 +748,8 @@ impl FakeState {
 
     /// `git rev-parse` in the checkout: the branch checked out, whether a merge is in progress, a local branch's
     /// commit, quietly or failing as git does for no such branch, whether this clone has a commit, or the commit
-    /// another ref names: upstream for a ref of origin's while there is one, else played as the ref's own name.
+    /// another ref names: for a ref of origin's upstream, or BASE_COMMIT while there is none, else played as the ref's
+    /// own name.
     fn git_rev_parse(&self, args: &[&str]) -> Completed {
         match args {
             ["rev-parse", "--abbrev-ref", "HEAD"] => ok(&format!("{}\n", self.branch)),
@@ -758,9 +776,9 @@ impl FakeState {
             }
             ["rev-parse", "--verify", object] if object.ends_with("^{commit}") => {
                 let named = &object[..object.len() - "^{commit}".len()];
-                let named = named.strip_prefix("refs/remotes/").unwrap_or(named);
-                let fetched = self.upstream.as_deref().filter(|_| named.starts_with("origin/"));
-                ok(&format!("{}\n", fetched.unwrap_or(named)))
+                let of_origin = named.strip_prefix("refs/remotes/").unwrap_or(named).starts_with("origin/");
+                let commit = if of_origin { self.upstream.as_deref().unwrap_or(BASE_COMMIT) } else { named };
+                ok(&format!("{commit}\n"))
             }
             _ => unplayed(args),
         }
@@ -861,12 +879,16 @@ impl FakeState {
         ok("")
     }
 
-    /// `git push` to origin: a local branch pushed with `--set-upstream`, which remote then holds at the branch's
-    /// commit, with a tracking branch; or the delete of a branch from remote with a lease, which fails unless remote
-    /// has it at the commit the lease names ("None" for no branch), and drops its tracking branch too.
+    /// `git push` to origin: a local branch pushed under its own name with `--set-upstream`, both sides in full, which
+    /// remote then holds at the branch's commit, with a tracking branch; or the delete of a branch from remote with a
+    /// lease, which fails unless remote has it at the commit the lease names ("None" for no branch), and drops its
+    /// tracking branch too.
     fn git_push(&mut self, args: &[&str]) -> Completed {
         match args {
-            ["push", "--quiet", "--set-upstream", "origin", b] => {
+            ["push", "--quiet", "--set-upstream", "origin", refspec] => {
+                let sides = refspec.split_once(':').filter(|(local, remote)| local == remote);
+                let b = sides.and_then(|(local, _)| local.strip_prefix("refs/heads/"));
+                let b = b.unwrap_or_else(|| panic!("FakeHost plays no push of {refspec}"));
                 let commit = self.branch_commit(b).unwrap_or_else(|| panic!("FakeHost has no branch {b} to push"));
                 let commit = commit.to_string();
                 self.remote.insert(b.to_string(), commit);

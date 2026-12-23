@@ -33,7 +33,7 @@ fn each_round_s_last_editing_turn_saves_its_snapshot_on_the_round_before_s() {
 
     // Round 1 on the base, round 2 on round 1's; both kept after done.
     let (snapshots, refs) = stored(&f);
-    assert_eq!(snapshots, [pair(ROUND_1, "abc123"), pair(ROUND_2, ROUND_1)]);
+    assert_eq!(snapshots, [pair(ROUND_1, BASE_COMMIT), pair(ROUND_2, ROUND_1)]);
     assert_eq!(refs, [pair(ROUND_1, "stored1"), pair(ROUND_2, "stored2")]);
 }
 
@@ -79,7 +79,7 @@ fn a_round_whose_round_before_has_no_snapshot_is_saved_on_the_base() {
     let script = vec![("build", vec![build_turn(2)]), ("review", vec![review_turn(2, APPROVE)])];
     let f = Fixture::resume(Rc::new(FakeHost::default()), state, script, &[], &[]);
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
-    assert_eq!(stored(&f).0, [pair(ROUND_2, "abc123")]);
+    assert_eq!(stored(&f).0, [pair(ROUND_2, BASE_COMMIT)]);
 }
 
 #[test]

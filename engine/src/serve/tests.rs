@@ -919,22 +919,41 @@ fn the_setup_marker_needs_the_token() {
     assert_eq!(exchange(port, raw.as_bytes()).status, Some(401));
 }
 
-#[test]
-fn setup_gate_names_each_file_init_wrote_or_kept_and_pins_no_release() {
-    // A project pinned at the stub release, which the bench's host serves and whose init writes gate.toml.
-    let bench = crate::local_gate::tests::Bench::pinned();
+/// Endpoints that reach each project by bench's host, which serves the stub gate release.
+fn answering_on(bench: &crate::local_gate::tests::Bench) -> Answering {
     let host = bench.repo.host.clone();
     let connect = move |cwd: &str, stopping: &Interrupt| {
         project_host(cwd, stopping).map(|reached| Reached { host: Arc::new(host.clone()), ..reached })
     };
-    let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
+    Answering::start(Box::new(connect), Arc::default(), Options::default())
+}
+
+#[test]
+fn setup_gate_names_each_file_init_wrote_or_kept_and_pins_no_release() {
+    // A project pinned at the stub release, which the bench's host serves and whose init writes gate.toml.
+    let bench = crate::local_gate::tests::Bench::pinned();
+    let answering = answering_on(&bench);
     let path = format!("/setup/gate?{}", urlencode(&[("cwd", &bench.repo.path)]));
     let reply = answering.post(&path, "");
     assert_eq!(reply.status, Some(200), "{reply:?}");
-    assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": true}]}));
+    assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": true}], "notes": []}));
     assert_eq!(bench.repo.git(&["status", "--porcelain"]), "?? gate.toml\n", "the pin is left as it was");
     let reply = answering.post(&path, "");
-    assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": false}]}));
+    assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": false}], "notes": []}));
+}
+
+#[test]
+fn setup_gate_answers_what_init_said_on_standard_error_as_notes() {
+    let bench = crate::local_gate::tests::Bench::pinned();
+    std::fs::write(bench.dir.join("init-said"), "kept .config/nextest.toml\n").unwrap();
+    std::fs::write(bench.dir.join("init-err"), "gate: needs its `gate` profile\n").unwrap();
+    let answering = answering_on(&bench);
+    let reply = answering.post(&format!("/setup/gate?{}", urlencode(&[("cwd", &bench.repo.path)])), "");
+    let want = json!({
+        "files": [{"path": ".config/nextest.toml", "written": false}],
+        "notes": ["gate: needs its `gate` profile"],
+    });
+    assert_eq!(reply.json(), want);
 }
 
 #[test]
@@ -945,6 +964,44 @@ fn setup_gate_needs_a_checkout_and_a_cwd() {
     assert_eq!(reply.status, Some(502), "{reply:?}");
     assert!(reply.error().contains("not a git repository"), "{reply:?}");
     let reply = answering.post("/setup/gate", "");
+    assert_eq!((reply.status, reply.error()), (Some(400), "missing parameter cwd".to_string()));
+}
+
+#[test]
+fn gate_says_why_the_project_s_machine_cannot_run_the_gate_in_the_words_of_the_run_s_check() {
+    let bench = crate::local_gate::tests::Bench::pinned();
+    // The answer for the bench's project on host.
+    let asked = |host: &ProcessHost| {
+        let host = host.clone();
+        let connect = move |cwd: &str, stopping: &Interrupt| {
+            project_host(cwd, stopping).map(|reached| Reached { host: Arc::new(host.clone()), ..reached })
+        };
+        let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
+        answering.get(&format!("/gate?{}", urlencode(&[("cwd", &bench.repo.path)])))
+    };
+    let able = asked(&bench.repo.host);
+    assert_eq!((able.status, able.json()), (Some(200), serde_json::json!({"problem": null})));
+
+    // A machine whose PATH has sh alone, so not even uname.
+    let sh = std::process::Command::new("sh").args(["-c", "command -v sh"]).output().expect("sh");
+    let only = bench.dir.join("only-sh");
+    std::fs::create_dir_all(&only).unwrap();
+    std::os::unix::fs::symlink(String::from_utf8(sh.stdout).unwrap().trim(), format!("{only}/sh")).unwrap();
+    let on_path =
+        |path: String| ProcessHost::in_environment([("PATH".into(), path.into())].into_iter(), &Interrupt::new());
+    let bare = on_path(only);
+    let unable = asked(&bare);
+    let why = crate::local_gate::preflight(&bare).unwrap_err().0;
+    assert_eq!((unable.status, unable.json()), (Some(200), serde_json::json!({"problem": why})));
+
+    // One that cannot be asked, without even sh: not known, which is no problem found.
+    let unknown = asked(&on_path(bench.dir.join("nothing")));
+    assert_eq!(unknown.status, Some(502), "{unknown:?}");
+}
+
+#[test]
+fn gate_needs_a_cwd() {
+    let reply = Answering::fake(&Arc::new(ServeHost::default())).get("/gate");
     assert_eq!((reply.status, reply.error()), (Some(400), "missing parameter cwd".to_string()));
 }
 
@@ -2398,7 +2455,7 @@ fn workflows_are_the_configuration_s_with_their_roles_and_the_harnesses() {
     let d = TempDir::new();
     std::fs::create_dir_all(d.join("workflows")).unwrap();
     let solo =
-        "description = \"one builder\"\nwatch_pr = true\n[roles]\nbuild = { label = \"Solo\", agent = \"codex\", model = \"o3\" }\n\
+        "description = \"one builder\"\nwatch_pr = true\nanswer_reviews = true\n[roles]\nbuild = { label = \"Solo\", agent = \"codex\", model = \"o3\" }\n\
                 [[steps]]\nid = \"build\"\nfile = \"build.md\"\nprompt = \"Build {task} in {cwd}; report to {path}.\"\n\
                 edits = true\n";
     std::fs::write(d.join("workflows/solo.toml"), solo).unwrap();
@@ -2426,10 +2483,11 @@ fn workflows_are_the_configuration_s_with_their_roles_and_the_harnesses() {
     assert_eq!(named("default")["roles"], roles);
     let solo = named("solo");
     assert_eq!(
-        (solo["description"].clone(), solo["watch_pr"].clone()),
-        (Value::from("one builder"), Value::from(true))
+        (solo["description"].clone(), solo["watch_pr"].clone(), solo["answer_reviews"].clone()),
+        (Value::from("one builder"), Value::from(true), Value::from(true))
     );
-    assert_eq!(named("default")["watch_pr"], false);
+    let default = named("default");
+    assert_eq!((&default["watch_pr"], &default["answer_reviews"]), (&Value::from(false), &Value::from(false)));
     assert_eq!(solo["roles"], serde_json::json!([{"role": "build", "label": "Solo", "agent": "codex", "model": "o3"}]));
     let broken = named("broken");
     let broken_file = d.join("workflows/broken.toml");
@@ -3029,7 +3087,7 @@ fn a_detached_run_that_saves_its_state_is_listed_and_got_its_cwd_and_acp_with_it
     // Saves its state where its --run-id and --cwd say, after it says where it is.
     let script = r#"id=${2#--run-id=}; echo "$@"; mkdir -p "$4/.octoflow-ai/runs/$id" && echo '{}' > "$4/.octoflow-ai/runs/$id/state.json"; exec sleep 5"#;
     let program = run_program(&tmp.path(), script);
-    let request = RunRequest { task: "a task".into(), ..RunRequest::default() };
+    let request = RunRequest::parse(br#"{"task": "a task"}"#).expect("a request");
     let id = "20261120-000000-abcdef";
 
     let ended = project.start(&request, &program, id, QUICK_WAIT, &stopping).expect("started");
@@ -3045,7 +3103,7 @@ fn a_detached_run_that_exits_before_it_saves_its_state_is_reported_with_its_log_
     let stopping = Interrupt::new();
     let project = detached_project(&tmp.path(), &stopping);
     let program = run_program(&tmp.path(), "i=0; while [ $i -lt 25 ]; do i=$((i+1)); echo line $i; done; exit 1");
-    let request = RunRequest { task: "a task".into(), ..RunRequest::default() };
+    let request = RunRequest::parse(br#"{"task": "a task"}"#).expect("a request");
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_secs(10) };
 
     let ended = project.start(&request, &program, "20261120-000000-abcdef", wait, &stopping).expect("started");
@@ -3806,7 +3864,8 @@ fn a_base_that_is_no_commit_id_is_never_given_to_git() {
     for path in [None, Some("app.py")] {
         let reply = changes_reply(&answering, &repo, path, &[]);
         assert_eq!(reply.status, Some(502), "{reply:?}");
-        assert!(reply.error().contains("is not a commit id"), "{}", reply.error());
+        assert!(reply.error().contains("base: \"--output="), "{}", reply.error());
+        assert!(reply.error().contains("is not a full commit id"), "{}", reply.error());
     }
     assert!(!std::path::Path::new(&target).exists());
 }
@@ -3929,7 +3988,9 @@ fn a_merged_base_that_is_no_commit_id_is_never_given_to_git() {
     let target = format!("{}/written", repo.path);
     resave_changes_run(&repo, |state| state.merged_base = Some(format!("--output={target}")));
 
-    assert_eq!(changes_reply(&answering, &repo, None, &[]).status, Some(502));
+    let reply = changes_reply(&answering, &repo, None, &[]);
+    assert_eq!(reply.status, Some(502), "{reply:?}");
+    assert!(reply.error().contains("merged_base: \"--output="), "{}", reply.error());
     assert!(!std::path::Path::new(&target).exists());
 }
 
@@ -4137,6 +4198,18 @@ fn an_attachment_is_saved_numbered_in_the_run_s_attachments_under_a_safe_name() 
     assert_eq!(second.json(), json!({"path": format!("{dir}/2-env"), "bytes": 4}));
     assert_eq!(std::fs::read(format!("{dir}/1-screen_shot.png")).unwrap(), b"\x89PNG");
     assert_eq!(std::fs::read(format!("{dir}/2-env")).unwrap(), b"A=1\n");
+}
+
+#[test]
+fn an_upload_to_a_run_whose_attachments_are_a_link_is_refused_and_writes_nothing() {
+    let ((d, answering), elsewhere) = (running_run(), TempDir::new());
+    let dir = d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}/attachments"));
+    std::os::unix::fs::symlink(elsewhere.path(), &dir).unwrap();
+
+    let reply = answering.post_bytes(&to_build(&d, "/agent/attachment", &[("name", "a.txt")]), b"a");
+
+    assert_eq!((reply.status, reply.error()), (Some(502), format!("{dir} is not a directory of the run")));
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
 }
 
 #[test]

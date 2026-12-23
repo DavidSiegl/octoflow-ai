@@ -1296,12 +1296,14 @@ ul.files time {
   font-size: 0.85em;
 }
 
-.conversation .prompt {
+/* A prompt, its sender told by the colour of the rule down its left. Only the element in the list item: the item has the
+ * class too, for its kind. */
+.conversation .item > .prompt {
   padding-left: 8px;
   border-left: 2px solid var(--edge);
 }
 
-.conversation .prompt.from-human {
+.conversation .item > .prompt.from-human {
   border-left-color: var(--accent);
 }
 
@@ -1708,6 +1710,21 @@ button.link:hover:not(:disabled) {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  color: var(--text-muted);
+}
+
+/* The rule above would show a label that is hidden. */
+.run-form label[hidden] {
+  display: none;
+}
+
+.run-form fieldset.task-source {
+  flex-flow: row wrap;
+  gap: 4px 16px;
+}
+
+.run-form legend {
+  padding: 0;
   color: var(--text-muted);
 }
 

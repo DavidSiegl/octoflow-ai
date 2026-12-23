@@ -57,3 +57,23 @@ describe("attachments over the server's API", () => {
     ]);
   });
 });
+
+describe("setting up the quality gate over the server's API", () => {
+  const files = [{ path: ".config/nextest.toml", written: false }];
+
+  it("resolves to the files and the notes, with notes and without", async () => {
+    for (const notes of [["gate: needs its `gate` profile"], []]) {
+      const asked = serving(200, { files, notes });
+      expect(await new Api(CONNECTION).setUpGate(PROJECT)).toEqual({ files, notes });
+      const [{ url, init }] = asked as [{ url: URL; init: RequestInit }];
+      expect([init.method, url.pathname, url.searchParams.get("cwd")]).toEqual(["POST", "/setup/gate", PROJECT.cwd]);
+    }
+  });
+
+  it("rejects an answer without files or without notes", async () => {
+    serving(200, { notes: [] });
+    await expect(new Api(CONNECTION).setUpGate(PROJECT)).rejects.toThrow("the answer has no files");
+    serving(200, { files });
+    await expect(new Api(CONNECTION).setUpGate(PROJECT)).rejects.toThrow("the answer has no notes");
+  });
+});

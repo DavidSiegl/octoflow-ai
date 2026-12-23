@@ -204,6 +204,9 @@ export interface RunRecord {
   pr: { url: string; state: string | null; error: string | null } | null;
   /** Whether the run succeeded with nothing tracked changed since its base, and so opened no pull request. */
   nothing_to_publish: boolean;
+  /** How far a run is that `resume --no-pr` has end with its branch pushed and no pull request: "asked" until publish
+   * pushes the branch, and for good when nothing_to_publish, then "pushed"; null for every other run. */
+  push_only: "asked" | "pushed" | null;
   /** Where the watch of a --watch-pr run last found its pull request on its way to merged and built: null outside the
    * watch, and before its first look; a failed watch keeps the stage it last saw. "fixing" while a fix round answers
    * a failing check, a conflict or review threads. */
@@ -289,6 +292,13 @@ export interface GateFile {
   written: boolean;
 }
 
+/** What setting up the quality gate gave: the files it looked after, and notes, what the gate's init said besides for
+ * the user to act on, such as what a file it kept must hold, a line each; empty when it said nothing. */
+export interface GateSetupReport {
+  files: GateFile[];
+  notes: string[];
+}
+
 /** The workflow a run takes unless another is chosen, as `run` takes it without --workflow, and the one a new
  * workflow starts as a copy of. */
 export const DEFAULT_WORKFLOW = "default";
@@ -304,9 +314,10 @@ export interface OfferedRole {
 
 /** A workflow a run can be started with, by the name `run --workflow` takes; one whose file does not load has the
  * error `run --workflow` would give in place of its description and roles. description is empty when the workflow
- * has none. watch_pr: whether its runs watch their pull request unless the run says otherwise. */
+ * has none. watch_pr: whether its runs watch their pull request unless the run says otherwise; answer_reviews: whether
+ * those that watch also answer its review threads unless the run says otherwise. */
 export type OfferedWorkflow =
-  | { name: string; description: string; watch_pr: boolean; roles: OfferedRole[] }
+  | { name: string; description: string; watch_pr: boolean; answer_reviews: boolean; roles: OfferedRole[] }
   | { name: string; error: string };
 
 /** What a run can be started with: the workflows, in the order `octoflow workflows` lists them, the
@@ -320,11 +331,14 @@ export interface RunOptions {
 /** The permission mode the run form picks until the user picks another: every harness asks before it runs a command. */
 export const DEFAULT_PERMISSION_MODE = "default";
 
+/** Where a run to start takes its task from: the task itself, or a GitHub issue of the project's repository, by its
+ * number, from 1, which `run` reads the task from. */
+export type TaskSource = { task: string; issue?: undefined } | { issue: number; task?: undefined };
+
 /** A run to start, as POST /run takes it, each field the `run` flag or argument of its name. A field left out is
  * left to `run`, as a flag not given is: workflow `default`, and the workflow's agents and models. role_agents and
  * role_models map a role of the workflow, by its key, to what its --role-agent and --role-model give it. */
-export interface RunRequest {
-  task: string;
+export type RunRequest = TaskSource & {
   workflow?: string;
   agent?: string;
   model?: string;
@@ -334,10 +348,15 @@ export interface RunRequest {
   permission_mode?: string;
   no_pr: boolean;
   worktree: boolean;
+  /** --quality-gate local for true. */
+  quality_gate: boolean;
   /** --watch-pr for true, --no-watch-pr for false; null or left out, the workflow's watch_pr decides. Never true with
    * no_pr. */
   watch_pr?: boolean | null;
-}
+  /** --answer-reviews for true, --no-answer-reviews for false; null or left out, the workflow's answer_reviews
+   * decides. Never true for a run that does not watch its pull request. */
+  answer_reviews?: boolean | null;
+};
 
 /** One run a sweep of POST /close looked at, as `close --all` would: its outcome "closed" (for a dry run: would be
  * closed), "already closed" (closed before; it stays so), "skipped" (it must not be closed now, such as one still
@@ -667,15 +686,27 @@ export class Api {
   /** Write, at the top level of the project's checkout where its agents run, what `--quality-gate local` reads,
    * where it is missing: a starter gate.toml, which `gate init` of the gate release that judges the project writes,
    * guessing its test commands from the project's kind, and no ci/gate.pin, so the project follows the gate release built into octoflow. Nothing is committed, and a run's gate
-   * reads it from its base commit. Resolves to each file; rejects with the server's error message, status 502 for
-   * a project it cannot reach or a setup that fails,
-   * as for a directory in no git checkout. */
-  async setUpGate(project: Project): Promise<GateFile[]> {
-    const body = (await this.json(this.url("/setup/gate", project, {}), { method: "POST" })) as { files?: unknown };
+   * reads it from its base commit. Rejects with the server's error message, status 502 for a project it cannot reach
+   * or a setup that fails, as for a directory in no git checkout. */
+  async setUpGate(project: Project): Promise<GateSetupReport> {
+    const body = (await this.json(this.url("/setup/gate", project, {}), { method: "POST" })) as Partial<GateSetupReport>;
     if (!Array.isArray(body.files)) {
       throw new HttpError(200, "the answer has no files");
     }
-    return body.files as GateFile[];
+    if (!Array.isArray(body.notes)) {
+      throw new HttpError(200, "the answer has no notes");
+    }
+    return { files: body.files, notes: body.notes };
+  }
+
+  /** Why the machine the project is on cannot run the local quality gate, in the words a run with quality_gate fails
+   * with there; null when it can. Rejects when that cannot be found out, as for a project the server cannot reach. */
+  async gateProblem(project: Project): Promise<string | null> {
+    const { problem } = (await this.json(this.url("/gate", project, {}))) as { problem?: unknown };
+    if (typeof problem !== "string" && problem !== null) {
+      throw new HttpError(200, "the answer does not say whether the gate can run");
+    }
+    return problem;
   }
 
   /** Start installing, on this computer, the Node and the ACP adapter that agent's runs over ACP start, agent being

@@ -23,7 +23,7 @@ use crate::constants::{
     QUALITY_GATE_FAILED, STALE_SECONDS, WORKTREES_DIR,
 };
 use crate::env::ConfigDir;
-use crate::host::fake::{FakePr, PrEdit};
+use crate::host::fake::{FakePr, PrEdit, BASE_COMMIT};
 use crate::host::Completed;
 use crate::json::object;
 use crate::json::{Object, ValueExt};
@@ -74,7 +74,7 @@ fn approved(pr: &str, conflicts: &[&str]) -> Outcome {
     let (pr, conflicts): (String, Vec<String>) = (pr.into(), conflicts.iter().map(|c| c.to_string()).collect());
     Box::new(move |state| {
         (state.pr_url, state.base_branch, state.conflicts) = (Some(pr), Some("main".into()), conflicts);
-        state.base = Some("abc123".into());
+        state.base = Some(BASE_COMMIT.into());
         state.phase = DONE.into();
         Ok(Some(APPROVE.into()))
     })
@@ -1006,7 +1006,7 @@ fn conflicted_spec(d: &Drain, status: &str, verdict: &str, pr: &[(&str, Value)])
         ("phase", Value::from(DONE)),
         ("verdict", Value::from(verdict)),
         ("pr_url", Value::from(PR_A)),
-        ("base", Value::from("abc123")),
+        ("base", Value::from(BASE_COMMIT)),
         ("base_branch", Value::from("main")),
         ("conflicts", Value::Array(vec![Value::from("x.py")])),
     ];

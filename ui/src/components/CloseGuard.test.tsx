@@ -203,6 +203,20 @@ describe("closing the app", () => {
     expect(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task")).toHaveValue("a task");
   });
 
+  it("says an issue number typed into New run is dropped", async () => {
+    const win = await openApp({});
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    const form = await screen.findByRole("dialog", { name: "New run" });
+    fireEvent.click(within(form).getByRole("radio", { name: "A GitHub issue" }));
+    fireEvent.change(within(form).getByLabelText("Issue number"), { target: { value: "7" } });
+
+    await close(win);
+
+    const ask = screen.getByRole("dialog", { name: "Close the app?" });
+    expect(ask).toHaveTextContent("Closing the app drops what is not saved:the issue number typed into New run");
+    expect(within(ask).getByRole("button", { name: "Discard and close" })).toHaveClass("danger");
+  });
+
   it("lists a workflow's changes as dropped and a task as kept when it holds both, with Discard and close", async () => {
     const win = await openApp({});
     fireEvent.click(screen.getByRole("button", { name: "New run…" }));

@@ -1,8 +1,17 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Api, type Project } from "./api";
-import { PR_STATES_EVERY_MS, type SweepCalls, usePreviewedSweep, usePrStates, useRunStream } from "./hooks";
-import { CONNECTION, FakeEventSource } from "./test/fakes";
+import {
+  PR_STATES_EVERY_MS,
+  type SweepCalls,
+  useFollowEnd,
+  useHeldWhileScrolledUp,
+  usePreviewedSweep,
+  usePrStates,
+  useRunStream,
+} from "./hooks";
+import { chooseOutputSize } from "./outputSize";
+import { CONNECTION, FakeEventSource, stubResizeObserver } from "./test/fakes";
 
 const API = new Api(CONNECTION);
 const PROJECT: Project = { cwd: "/home/me/proj" };
@@ -262,5 +271,112 @@ describe("the pull requests' states", () => {
     failing = true;
     await pass(PR_STATES_EVERY_MS);
     expect(result.current).toEqual(STATES);
+  });
+});
+
+/** A box that follows its end, holding text, in a panel that hidden hides. */
+function Followed({ text, hidden }: { text: string; hidden: boolean }) {
+  const { ref } = useFollowEnd<HTMLDivElement>(text);
+  return (
+    <div hidden={hidden}>
+      <div ref={ref} data-testid="box">
+        {text}
+      </div>
+    </div>
+  );
+}
+
+/** A box that holds its text while the reader is scrolled up, in a panel that hidden hides. */
+function Held({ text, hidden }: { text: string; hidden: boolean }) {
+  const { ref, shown } = useHeldWhileScrolledUp<HTMLDivElement, string>(text);
+  return (
+    <div hidden={hidden}>
+      <div ref={ref} data-testid="box">
+        {shown}
+      </div>
+    </div>
+  );
+}
+
+describe.each([
+  ["useFollowEnd", Followed],
+  ["useHeldWhileScrolledUp", Held],
+])("the reader's place by %s", (_hook, View) => {
+  afterEach(() => {
+    delete document.documentElement.dataset.outputSize;
+  });
+
+  /** View laid out as jsdom does not: a box 200px high, unless box.high says another, whose text is as many pixels high
+   * as it says, plus box.opened. Its sizes read 0 while its panel is hidden; its scrollTop is kept then, and pulled
+   * back within its end, as a browser does, with no scroll event unless the test fires one. show(text, hidden) renders
+   * it, and resize tells its observer. */
+  function laidOutView() {
+    const resized = stubResizeObserver();
+    const { rerender } = render(<View text="500" hidden={false} />);
+    const el = screen.getByTestId("box");
+    const box = { high: 200, opened: 0 };
+    const hidden = () => el.closest("[hidden]") !== null;
+    Object.defineProperty(el, "scrollHeight", { get: () => (hidden() ? 0 : parseInt(el.textContent ?? "") + box.opened) });
+    Object.defineProperty(el, "clientHeight", { get: () => (hidden() ? 0 : box.high) });
+    // At its end, where the first render's scroll would have put it.
+    let kept = 300;
+    Object.defineProperty(el, "scrollTop", {
+      get: () => (hidden() ? 0 : (kept = Math.max(0, Math.min(kept, el.scrollHeight - el.clientHeight)))),
+      set: (to: number) => {
+        kept = to;
+      },
+    });
+    const resize = () => act(() => resized(el));
+    const show = (text: string, hide = false) => {
+      const was = hidden();
+      rerender(<View text={text} hidden={hide} />);
+      if (hidden() !== was) {
+        resize();
+      }
+    };
+    show("1100");
+    expect(el.scrollTop).toBe(900);
+    return { el, box, show, resize };
+  }
+
+  it("is still the end after shorter content came, before the browser's scroll event", () => {
+    const { el, box, show, resize } = laidOutView();
+    show("600");
+    box.high = 100;
+    resize();
+    expect(el.scrollTop).toBe(500);
+    show("600", true);
+    show("700", true);
+    show("700");
+    expect(el).toHaveTextContent("700");
+    expect(el.scrollTop).toBe(600);
+  });
+
+  it("stays where they scrolled up to while an output size is picked with the view hidden, in a web view without checkVisibility", () => {
+    const { el, show } = laidOutView();
+    el.scrollTop = 100;
+    fireEvent.scroll(el);
+    show("1100", true);
+    expect(el.checkVisibility).toBeUndefined();
+    act(() => chooseOutputSize("small"));
+    show("1100");
+    expect(el.scrollTop).toBe(100);
+  });
+
+  it("stays where it is once an item they opened there grows the content below it, as the view is resized or hidden", () => {
+    const { el, box, show, resize } = laidOutView();
+    const item = document.createElement("details");
+    el.append(item);
+    box.opened = 500;
+    // As a browser tells of an item opened: on the item alone, without bubbling.
+    fireEvent(item, new Event("toggle"));
+    box.high = 150;
+    resize();
+    expect(el.scrollTop).toBe(900);
+    show("1100", true);
+    show("1100");
+    expect(el.scrollTop).toBe(900);
+    show("1200");
+    expect(el.scrollTop).toBe(900);
   });
 });

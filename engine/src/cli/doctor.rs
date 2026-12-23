@@ -112,9 +112,10 @@ pub fn report_checks(checks: &[Check], say: &dyn Fn(&str)) -> i32 {
 /// Print check_setup's checks where the agents run, this machine or the herdr machine target names, and of the
 /// project at its cwd when it has one, as report_checks does; then, with setup_gate, set the project up for the local
 /// quality gate there (local_gate::set_up), pinned at pin_gate's version when given, the current directory standing
-/// for a cwd not given, printing a line for each file written or kept and that a run's gate reads them once
-/// committed. Returns report_checks' exit status. Errors: the setup fails, as for a cwd in no git checkout, after the
-/// checks are printed; the interrupt, once local's is raised, for which nothing more is printed.
+/// for a cwd not given, printing a line for each file written or kept, one for each of init's notes
+/// (SetUpReport::notes) and that a run's gate reads the files once committed. Returns report_checks' exit status.
+/// Errors: the setup fails, as for a cwd in no git checkout, after the checks are printed; the interrupt, once local's
+/// is raised, for which nothing more is printed.
 pub(super) fn doctor_command(
     local: &Local,
     target: &Target,
@@ -131,7 +132,7 @@ pub(super) fn doctor_command(
     if !setup_gate {
         return Ok(status);
     }
-    let files = (|| {
+    let set_up = (|| {
         // The agents' host, as check_setup reaches it.
         let agents = match herdr.machine() {
             Some(_) => local.host.over_ssh(&herdr.ssh_target()?),
@@ -144,11 +145,14 @@ pub(super) fn doctor_command(
         local_gate::set_up(&agents, &cwd, pin_gate)
     })()
     .map_err(|e| OrchestratorError(format!("setting up the local quality gate: {e}")))?;
-    for file in &files {
+    for file in &set_up.files {
         match file.written {
             true => say(&format!("{:<8}{}", "wrote", file.path)),
             false => say(&format!("{:<8}{}: already there", "kept", file.path)),
         }
+    }
+    for note in &set_up.notes {
+        say(&format!("{:<8}{note}", "note"));
     }
     say("--quality-gate local reads these from a run's base commit: commit them for a run to be judged by them.");
     Ok(status)

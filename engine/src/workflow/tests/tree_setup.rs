@@ -14,12 +14,16 @@ use super::proofs::{proving_on, Unscanned};
 use super::worktree::{worktree_run, WORKTREE};
 use super::*;
 use crate::constants::{SETUP_POLL_SECONDS, SETUP_TIMEOUT, STALE_SECONDS, WORKTREES_DIR};
+use crate::host::fake::MERGE_BASE_COMMIT;
 use crate::host::tests::{FakeSsh, Repo};
 use crate::host::{CheckOutcome, Exec, FailedCheck, ProcessHost, WatchedPr};
 use crate::host_job::tests::InterruptedLaunch;
 use crate::interrupt::Interrupt;
 use crate::pipeline::WATCH;
 use crate::state::{FixCause, WatchFix, WatchStage};
+
+/// The pull request's head commit in fixing's run.
+const PUSHED: &str = "f00d000000000000000000000000000000000000";
 
 /// What the setups a fixture's host plays did, in order.
 #[derive(Default)]
@@ -75,10 +79,10 @@ fn commit_file(f: &Fixture, commit: &str, text: &str) {
     f.host.state().committed.insert((commit.to_string(), "octoflow.toml".to_string()), text.to_string());
 }
 
-/// A new worktree run approved in round 1, whose base origin/main names the setup command npm ci.
+/// A new worktree run approved in round 1, whose base, origin's main, names the setup command npm ci.
 fn run_with_setup(ends: &[Option<&'static str>]) -> (Fixture, Rc<RefCell<Setups>>) {
     let f = worktree_run(Rc::new(FakeHost::default()), None);
-    let setups = set_up_by(&f, "origin/main", "npm ci", ends);
+    let setups = set_up_by(&f, BASE_COMMIT, "npm ci", ends);
     (f, setups)
 }
 
@@ -187,7 +191,7 @@ fn a_ctrl_c_stops_the_setup_and_the_resume_runs_it_again() {
     });
     assert_eq!(f.workflow(RunSettings::default()).run(), Err(Stopped::Interrupted));
     assert_eq!(setups.borrow().stops, 1);
-    assert_eq!(text(&f.saved(), "setup_owed").as_deref(), Some("origin/main"));
+    assert_eq!(text(&f.saved(), "setup_owed").as_deref(), Some(BASE_COMMIT));
 
     let f = resumed(f);
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
@@ -199,7 +203,7 @@ fn a_ctrl_c_stops_the_setup_and_the_resume_runs_it_again() {
 fn a_resume_stops_the_setup_a_killed_engine_left_before_it_runs_it_again() {
     let (mut f, setups) = run_with_setup(&[]);
     let mut state = saved_run("spec", 0, &[]);
-    (state.worktree, state.pull_request, state.setup_owed) = (Some(WORKTREE.into()), true, Some("origin/main".into()));
+    (state.worktree, state.pull_request, state.setup_owed) = (Some(WORKTREE.into()), true, Some(BASE_COMMIT.into()));
     f.state = state;
     f.host.state().worktrees.insert(WORKTREE.into(), "HEAD".into());
     f.put(&format!("{}/job-1/group", f.state.setup_dir()), "4242");
@@ -222,9 +226,9 @@ fn a_tree_whose_setup_finished_or_an_earlier_version_made_is_not_set_up_by_a_res
 #[test]
 fn an_invalid_file_fails_the_run_before_its_worktree_is_made() {
     let f = worktree_run(Rc::new(FakeHost::default()), None);
-    commit_file(&f, "origin/main", "[worktree]\nsetup = 1\n");
+    commit_file(&f, BASE_COMMIT, "[worktree]\nsetup = 1\n");
     let e = failure(f.workflow(RunSettings::default()).run());
-    assert_eq!(e, "octoflow.toml at origin/main, the run's base: [worktree]: setup must be a string");
+    assert_eq!(e, "octoflow.toml at abc123000000, the run's base: [worktree]: setup must be a string");
     assert!(f.host.state().worktrees.is_empty() && f.herdr.state().calls.is_empty());
 }
 
@@ -232,7 +236,7 @@ fn an_invalid_file_fails_the_run_before_its_worktree_is_made() {
 fn a_run_in_the_checkout_and_the_gates_checkout_are_not_set_up() {
     // The gate judges a snapshot in a checkout of its own; a setup's job is none its fake plays, so one would fail.
     let f = gated_building(approved(), vec![]);
-    for commit in ["origin/main", "main", "abc123", "snap1"] {
+    for commit in ["main", BASE_COMMIT, "snap1"] {
         commit_file(&f, commit, "[worktree]\nsetup = \"npm ci\"\n");
     }
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
@@ -241,10 +245,10 @@ fn a_run_in_the_checkout_and_the_gates_checkout_are_not_set_up() {
     assert!(!f.host.state().file_reads.iter().any(|(_, path)| asked(path)));
 }
 
-/// A run in the checkout, on base abc123, resumed in fix round 1 of its watch, for a failed check, before or, with
+/// A run in the checkout, on base BASE_COMMIT, resumed in fix round 1 of its watch, for a failed check, before or, with
 /// tree, after the round's worktree was made.
 fn fixing(tree: bool) -> Fixture {
-    let (url, head, branch) = ("https://github.com/o/r/pull/7", "f00d", "orchestrator/rate-a1b2c3");
+    let (url, head, branch) = ("https://github.com/o/r/pull/7", PUSHED, "orchestrator/rate-a1b2c3");
     let mut state = saved_run(WATCH, 1, FULL);
     (state.pull_request, state.watch_pr, state.watch) = (true, true, Some(WatchStage::Fixing));
     (state.verdict, state.pr_url) = (Some(APPROVE.into()), Some(url.into()));
@@ -283,10 +287,10 @@ fn fixing(tree: bool) -> Fixture {
 #[test]
 fn a_fix_rounds_new_worktree_is_set_up_as_a_merged_commit_asks_before_its_agent_opens() {
     let f = fixing(false);
-    let setups = set_up_by(&f, "merge-base-of-origin/main", "npm ci", &[]);
+    let setups = set_up_by(&f, MERGE_BASE_COMMIT, "npm ci", &[]);
     // The run's own branch asks for another, as does its recorded base, which origin's base may not hold.
-    commit_file(&f, "f00d", "[worktree]\nsetup = \"the run's\"\n");
-    commit_file(&f, "abc123", "[worktree]\nsetup = \"never merged\"\n");
+    commit_file(&f, PUSHED, "[worktree]\nsetup = \"the run's\"\n");
+    commit_file(&f, BASE_COMMIT, "[worktree]\nsetup = \"never merged\"\n");
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     let tree = format!("/proj/{WORKTREES_DIR}/{}", f.state.key());
     assert_eq!(setups.borrow().started, [(tree, "npm ci".to_string())]);
@@ -295,12 +299,12 @@ fn a_fix_rounds_new_worktree_is_set_up_as_a_merged_commit_asks_before_its_agent_
 
 #[test]
 fn a_fix_rounds_worktree_still_there_is_set_up_only_if_its_setup_was_left_unfinished() {
-    for owed in [None, Some("abc123".to_string())] {
+    for owed in [None, Some(BASE_COMMIT.to_string())] {
         let mut f = fixing(true);
         f.state.setup_owed = owed.clone();
         // The setup left unfinished could not succeed; the pull request's branch has its correction since.
-        let setups = set_up_by(&f, "merge-base-of-origin/main", "npm ci", &[]);
-        commit_file(&f, "abc123", "[worktree]\nsetpu = \"npm ci\"\n");
+        let setups = set_up_by(&f, MERGE_BASE_COMMIT, "npm ci", &[]);
+        commit_file(&f, BASE_COMMIT, "[worktree]\nsetpu = \"npm ci\"\n");
         assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
         let ran: Vec<String> = setups.borrow().started.iter().map(|(_, command)| command.clone()).collect();
         assert_eq!(ran, if owed.is_some() { vec!["npm ci"] } else { vec![] }, "{owed:?}");
@@ -310,8 +314,8 @@ fn a_fix_rounds_worktree_still_there_is_set_up_only_if_its_setup_was_left_unfini
 #[test]
 fn a_dropped_fix_rounds_setup_is_stopped_before_its_worktree_is_removed() {
     let mut f = fixing(true);
-    f.state.setup_owed = Some("abc123".into());
-    let setups = set_up_by(&f, "abc123", "npm ci", &[]);
+    f.state.setup_owed = Some(BASE_COMMIT.into());
+    let setups = set_up_by(&f, BASE_COMMIT, "npm ci", &[]);
     f.put(&format!("{}/job-1/group", f.state.setup_dir()), "4242");
     // Merged while no orchestrator ran, so the round answers nothing any more.
     f.host.state().watched.values_mut().for_each(|looks| drop(looks.pop_front()));
@@ -320,18 +324,18 @@ fn a_dropped_fix_rounds_setup_is_stopped_before_its_worktree_is_removed() {
     assert!(f.host.state().worktrees.is_empty());
 }
 
-/// run_with_setup, origin's main moving on to the commit later during the interview, which names the setup command
+/// run_with_setup, origin's main moving on to the commit UPSTREAM_COMMIT during the interview, which names the setup command
 /// npm ci --later.
 fn run_whose_base_moves(ends: &[Option<&'static str>]) -> (Fixture, Rc<RefCell<Setups>>) {
     let mut spec = spec_turn();
     let moving: Turn = Box::new(move |prompt, state, host| {
-        host.state().upstream = Some("later".into());
+        host.state().upstream = Some(UPSTREAM_COMMIT.into());
         spec(prompt, state, host)
     });
     let script = vec![("spec", vec![moving]), ("review", vec![review_turn(1, APPROVE)])];
     let f = worktree_run(Rc::new(FakeHost::default()), Some(script));
-    let setups = set_up_by(&f, "origin/main", "npm ci", ends);
-    commit_file(&f, "later", "[worktree]\nsetup = \"npm ci --later\"\n");
+    let setups = set_up_by(&f, BASE_COMMIT, "npm ci", ends);
+    commit_file(&f, UPSTREAM_COMMIT, "[worktree]\nsetup = \"npm ci --later\"\n");
     (f, setups)
 }
 
@@ -350,7 +354,7 @@ fn a_resume_finishes_the_setup_that_failed_on_a_later_base() {
     let (f, setups) = run_whose_base_moves(&[Some("0"), Some("1")]);
     let e = failure(f.workflow(RunSettings::default()).run());
     assert!(e.contains("`npm ci --later` exited with status 1"), "{e}");
-    assert_eq!(text(&f.saved(), "setup_owed").as_deref(), Some("later"));
+    assert_eq!(text(&f.saved(), "setup_owed").as_deref(), Some(UPSTREAM_COMMIT));
 
     let f = resumed(f);
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
