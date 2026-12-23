@@ -612,26 +612,55 @@ fn a_base_that_is_null_missing_or_a_full_commit_id_reads() {
     }
 }
 
-/// base_branch goes to git as an argument, as to `git fetch`, where `--upload-pack=<command>` runs the command.
+/// Both go to git as arguments, as to `git fetch`, where `--upload-pack=<command>` runs the command.
 #[test]
-fn a_base_branch_that_is_no_branch_name_makes_the_run_unreadable_naming_run_and_field() {
-    for text in ["--upload-pack=touch /p/written", "--upload-pack=/p/run", "a..b", "HEAD", ""] {
-        let run = read_saved(0, &saved_object(&[("base_branch", Some(&Value::from(text).to_string()))]));
-        let problem = format!("run state r1 is invalid: base_branch: {text:?} is not a git branch name");
-        assert_eq!(run.problem(), Some(problem.as_str()));
-        assert_eq!(run.state().unwrap_err().0, problem);
-        assert_eq!(run.shown().base_branch, None, "{text:?}");
+fn a_branch_or_base_branch_that_is_no_branch_name_makes_the_run_unreadable_naming_run_and_field() {
+    for field in ["base_branch", "branch"] {
+        for text in ["--upload-pack=touch /p/written", "--upload-pack=/p/run", "-x", "a..b", "HEAD", ""] {
+            let run = read_saved(0, &saved_object(&[(field, Some(&Value::from(text).to_string()))]));
+            let problem = format!("run state r1 is invalid: {field}: {text:?} is not a git branch name");
+            assert_eq!(run.problem(), Some(problem.as_str()));
+            assert_eq!(run.state().unwrap_err().0, problem);
+            assert_eq!(run.shown().to_json().get(field), Some(&Value::Null), "{text:?}");
+        }
     }
 }
 
 #[test]
-fn a_base_branch_that_is_null_missing_or_a_branch_name_reads() {
-    for name in ["main", "release/1.2", "feature-ä"] {
-        let state = RunState::from_text(&saved_with(&[("base_branch", Some(&format!("{name:?}")))])).unwrap();
-        assert_eq!(state.base_branch.as_deref(), Some(name));
+fn a_branch_or_base_branch_that_is_null_missing_or_a_branch_name_reads() {
+    for field in ["base_branch", "branch"] {
+        let read = |saved: Option<&str>| {
+            RunState::from_text(&saved_with(&[(field, saved)])).unwrap().to_json().get(field).cloned()
+        };
+        for name in ["main", "orchestrator/a-b", "release/1.2", "feature-ä"] {
+            assert_eq!(read(Some(&format!("{name:?}"))), Some(name.into()));
+        }
+        for none in [Some("null"), None] {
+            assert_eq!(read(none), Some(Value::Null));
+        }
+    }
+}
+
+/// It goes to `git worktree add` as an argument.
+#[test]
+fn a_worktree_that_is_no_absolute_path_makes_the_run_unreadable_naming_run_and_field() {
+    for text in ["-x", "--force", "relative/dir", "./dir", ""] {
+        let run = read_saved(0, &saved_object(&[("worktree", Some(&Value::from(text).to_string()))]));
+        let problem = format!("run state r1 is invalid: worktree: {text:?} is not an absolute path");
+        assert_eq!(run.problem(), Some(problem.as_str()));
+        assert_eq!(run.state().unwrap_err().0, problem);
+        assert_eq!(run.shown().worktree, None, "{text:?}");
+    }
+}
+
+#[test]
+fn a_worktree_that_is_null_missing_or_an_absolute_path_reads() {
+    let read = |saved: Option<&str>| RunState::from_text(&saved_with(&[("worktree", saved)])).unwrap().worktree;
+    for path in ["/p/.octoflow-ai/worktrees/a1b2c3", "/p/.orchestrator/worktrees/a1b2c3", "/my projekt/ä"] {
+        assert_eq!(read(Some(&format!("{path:?}"))).as_deref(), Some(path));
     }
     for none in [Some("null"), None] {
-        assert_eq!(RunState::from_text(&saved_with(&[("base_branch", none)])).unwrap().base_branch, None);
+        assert_eq!(read(none), None);
     }
 }
 

@@ -95,7 +95,9 @@ pub struct RunState {
     /// commit id, held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub merged_base: Option<String>,
-    /// The run's own branch, from round 0 on; None again once publish deleted it for a run with nothing to publish.
+    /// The run's own branch, from round 0 on; None again once publish deleted it for a run with nothing to publish. A
+    /// name git takes for a branch, held to one as base_branch is.
+    #[serde(default, deserialize_with = "optional_branch_name")]
     pub branch: Option<String>,
     pub pr_url: Option<String>,
     /// True once publish found that the run changed nothing git tracks, its working tree and HEAD as they were at
@@ -230,7 +232,10 @@ pub struct RunState {
     /// prune_branches, never by the run itself.
     pub branch_cleanup: Option<String>,
     /// A run --worktree run's own git worktree, by its absolute path, from the run's start on: round 0 creates it
-    /// there. None for a run in the project's checkout, cwd. cwd stays the project, where the run directory is.
+    /// there. None for a run in the project's checkout, cwd. cwd stays the project, where the run directory is. Never
+    /// empty: a state.json with text here that is no absolute path does not read (optional_absolute_path), so it can go
+    /// to git as an argument as it is.
+    #[serde(default, deserialize_with = "optional_absolute_path")]
     pub worktree: Option<String>,
     /// What close did, one line such as "workspace closed; worktree deleted; branch deleted". Written by close_run,
     /// never by the run itself; a closed run is not resumed.
@@ -654,6 +659,17 @@ fn optional_branch_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option
     match branch.as_deref().filter(|b| !is_branch_name(b)) {
         Some(text) => Err(serde::de::Error::custom(format!("{text:?} is not a git branch name"))),
         None => Ok(branch),
+    }
+}
+
+/// Reads a directory a run saved, or null for none, refusing text that is not an absolute path: the directory goes to
+/// git as an argument, where text that starts with `-` would be an option. Absolute as on the project's machine, a Unix
+/// one, wherever this engine runs.
+fn optional_absolute_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let path = Option::<String>::deserialize(d)?;
+    match path.as_deref().filter(|p| !p.starts_with('/')) {
+        Some(text) => Err(serde::de::Error::custom(format!("{text:?} is not an absolute path"))),
+        None => Ok(path),
     }
 }
 

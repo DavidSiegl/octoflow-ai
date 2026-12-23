@@ -2776,6 +2776,33 @@ fn a_conflicting_pull_request_names_the_files_its_branches_conflict_in() {
     assert!(e.0.ends_with("\"baseRefName\" is missing"), "{e}");
 }
 
+/// GitHub's names go to `git fetch` as arguments, where `--upload-pack=<command>` runs the command.
+#[test]
+fn a_conflicting_pull_request_with_a_branch_git_could_take_for_an_option_fails_before_git_gets_it() {
+    let c = Clones::new();
+    c.feature_branch();
+    c.sh(&["git", "-C", &c.a, "push", "--quiet", "origin", "feature"]);
+    let bin = TempDir::new();
+    fake_gh(&bin.path());
+    let written = bin.join("written");
+    let host = host_with_tools(&bin.path());
+    for text in [format!("--upload-pack=touch {written};"), "--prune".into(), "a..b".into(), String::new()] {
+        for (base, head, named) in [(text.as_str(), "feature", "baseRefName"), ("main", text.as_str(), "headRefName")] {
+            put(
+                &bin.join("prints"),
+                &open_pr(&format!(
+                    "\"mergeable\": \"CONFLICTING\", \"statusCheckRollup\": [], \"baseRefName\": \"{base}\", \
+                     \"headRefName\": \"{head}\""
+                )),
+            );
+            let Err(GhError::Failed(e)) = host.watched_pr(&c.a, URL) else { panic!("{named} {text:?} was taken") };
+            assert!(e.0.starts_with(&format!("gh pr view {URL} printed ")), "{e}");
+            assert!(e.0.ends_with(&format!("\"{named}\" is no branch name")), "{e}");
+            assert!(!std::path::Path::new(&written).exists(), "{named} {text:?} ran");
+        }
+    }
+}
+
 #[test]
 fn conflicting_merge_is_aborted_and_reported() {
     let c = Clones::new();

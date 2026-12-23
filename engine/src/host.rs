@@ -2753,9 +2753,10 @@ fn pr_fields<T>(url: &str, out: &str, parsed: Result<Option<T>, String>) -> Resu
     }
 }
 
-/// The branch name at key of pr, a JSON object. Errors: as subscript's, and a value that is no name.
+/// The branch name at key of pr, a JSON object, one git can be given as an argument (is_branch_name). Errors: as
+/// subscript's, and a value that is no such name, naming key.
 fn branch_name<'a>(pr: &'a Value, key: &str) -> Result<&'a str, String> {
-    subscript(pr, key)?.as_str().filter(|name| !name.is_empty()).ok_or_else(|| format!("{key:?} is no branch name"))
+    subscript(pr, key)?.as_str().filter(|name| is_branch_name(name)).ok_or_else(|| format!("{key:?} is no branch name"))
 }
 
 /// The entry key of value, a JSON object. Errors: an object without key, naming it, or a value that is no object,

@@ -644,7 +644,7 @@ impl<'a> Workflow<'a> {
         for run in self.other_runs()? {
             // As far as it reads: a run another release drives shares the checkout too.
             let other = run.shown();
-            if other.worktree.as_deref().is_some_and(|w| !w.is_empty()) || other.phase == WATCH {
+            if other.worktree.is_some() || other.phase == WATCH {
                 continue;
             }
             if let Some(why) = run.condition(self.machine).running_why() {
@@ -1057,7 +1057,7 @@ impl<'a> Workflow<'a> {
     fn check_branch(&self) -> Result<(), OrchestratorError> {
         let s = &self.state;
         let branch = match &s.branch {
-            Some(b) if self.will_push() && !b.is_empty() => b,
+            Some(b) if self.will_push() => b,
             _ => return Ok(()),
         };
         let current = self.host.git(s.work_dir(), &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
