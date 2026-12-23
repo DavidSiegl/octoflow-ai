@@ -161,7 +161,7 @@ harness records, as of November 2026:
 
 | Harness | Token record the orchestrator reads | |
 | --- | --- | --- |
-| `claude` | `~/.claude/projects/<project>/<session>.jsonl`: each answer's `message.usage`, on every line of the answer, counted once by `message.id` | read |
+| `claude` | `~/.claude/projects/<project>/<session>.jsonl`, under `CLAUDE_CONFIG_DIR` instead of `~/.claude` where that is set: each answer's `message.usage`, on every line of the answer, counted once by `message.id` | read |
 | `pi` | `~/.pi/agent/sessions/<project>/<time>_<session>.jsonl`: `message.usage` of each assistant message | read |
 | `agy` | `~/.gemini/antigravity-cli/conversations/<session>.db`: SQLite rows of protobuf with no published schema | `unknown` |
 | `codex` | `~/.codex/sessions/`, `token_count` events in each rollout file; not installed where this was checked | `unknown` |
@@ -181,8 +181,9 @@ the wait short. A run interrupted by a Ctrl-C or the app's stop, or one that fai
 (publishing, say), cancels what its agents have pending at once and gives them `KILL_SETTLE_MS` (2 seconds) to answer
 before it is released and they are killed; a second Ctrl-C does not cut that short. A run another orchestrator took over
 records nothing more: its agents are killed with their prompts pending. A session no response gave a `usage` for has
-`"unknown"` tokens. ACP's `usage_update` notification is not read: it carries the context window and a cost, not the
-four kinds.
+`"unknown"` tokens, and so has a turn whose agent stopped at a [usage limit](#usage-limits) in it, since the error it
+answers then does not say what the prompt used. ACP's `usage_update` notification is not read: it carries the context
+window and a cost, not the four kinds.
 
 An ACP run also keeps, in its run directory, each role's journal `<role>.events.jsonl`: every session the role ran, each
 prompt, ACP's session updates verbatim, each permission asked (numbered by the journal) and its answer, each turn's end
@@ -896,7 +897,8 @@ other stop does.
 - **How a limit is told.** By fields of the error the agent answers its prompt with, never by its message: claude's
   adapter names a `rate_limit`, codex's `usageLimitExceeded`. claude's is any refusal for too many requests, so its
   session log decides: a line there that names another limit than the subscription's ends the turn, as any other
-  error does.
+  error does. The log is looked for where [Token usage](#token-usage) says; when it is not there, cannot be read or has
+  no line of the limit within 5 seconds, the refusal is taken for the usage limit, with no reset known.
 - **How long it waits.** Until the reset that claude's session log names. codex names none, and claude's log may hold
   none or one already past: the run then tries again after 5, 10 and 20 minutes, and every 30 minutes from then on.
 - **The cap** is 6 hours a wait. A limit that resets later fails the run at once, and one still standing after 6 hours
@@ -904,6 +906,8 @@ other stop does.
   session, and one with `--role-agent ROLE=HARNESS` in another agent.
 - **One wait or two.** An agent limited again before it got to work, that is, before a tool call, a thought or an
   answered prompt, goes on with the same wait, of which you are told once. One that worked in between starts a new wait.
+  The wait, its tries included, lasts until the agent gets to work. An agent that neither works nor stops for 2 minutes
+  after a try (`LIMIT_TRY_SECONDS`) is no longer waited for, so that one that hangs still times out.
 - **Meanwhile** the turn's `--timeout` stands still, no idle notice is sent, and the agent takes no message, which the
   limit would refuse. `list`, `show` and the app say "waiting on claude's usage limit, resets 17:50", or "codex's usage
   limit, trying again at 17:50", in the local time of the machine the orchestrator runs on.

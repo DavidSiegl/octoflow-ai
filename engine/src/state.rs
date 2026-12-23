@@ -562,13 +562,13 @@ pub struct TurnRecord {
     pub waited_seconds: Option<i64>,
     /// Of seconds, how many the turn waited on something outside the run, its waits closed so far summed: what its
     /// role reported waiting on (its waiting file, crate::workflow::turn's waiting_path), and its agent's usage limit,
-    /// from the poll that finds the agent stopped at it to its next prompt (Workflow::poll_limit). A reported wait
-    /// counts from the second poll in a
-    /// row that finds it, as the human is told of it (Workflow::poll_wait says why), to the one that finds it gone,
-    /// the turn's end, or the pass that finds its session not going on, so a wait withdrawn while no orchestrator
-    /// watched counts until the next one looks. None, and so absent from state.json and metrics.json, for a turn
-    /// that had none, and in a record saved by an engine that did not keep it. Measured apart from
-    /// waited_seconds, so a permission asked while such a wait stood counts in both.
+    /// from the poll that finds the agent stopped at it to the one that finds it at work again, the tries between
+    /// included (Workflow::poll_limit). A reported wait counts from the second poll in a row that finds it, as the
+    /// human is told of it (Workflow::poll_wait says why), to the one that finds it gone, the turn's end, or the pass
+    /// that finds its session not going on, so a wait withdrawn while no orchestrator watched counts until the next
+    /// one looks. None, and so absent from state.json and metrics.json, for a turn that had none, and in a record
+    /// saved by an engine that did not keep it. Measured apart from waited_seconds, so a permission asked while such a
+    /// wait stood counts in both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside_wait_seconds: Option<i64>,
     /// The wait on something outside the run that stands on the turn now, not yet in outside_wait_seconds; None, and

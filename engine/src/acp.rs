@@ -29,7 +29,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::acp_adapter::Installs;
-use crate::agents::{AgentError, AgentLaunch, Agents, LaunchedModel, RunPlaces, Seen, Started, UsageLimit, Waiting};
+use crate::agents::{
+    AgentError, AgentLaunch, Agents, LaunchedModel, LimitStanding, RunPlaces, Seen, Started, UsageLimit, Waiting,
+};
 use crate::env::without_withheld;
 use crate::error::OrchestratorError;
 use crate::harness::{harness, AcpLaunch, AcpProgram, Harness, ModeSetting, Tokens, Usage};
@@ -365,27 +367,35 @@ impl Agents for AcpAgents<'_> {
     }
 
     /// The agent's error says that it is limited, and its harness's session log, where it keeps one, by what and until
-    /// when. Without a line of it there, the error alone counts, once the log has had LIMIT_LOG_MS to be written.
-    fn usage_limit(&self, _run: &RunState, host: &dyn Host, role: &str) -> Result<Option<UsageLimit>, AgentError> {
+    /// when. Without a line of it there, or a log that can be read, the error alone counts, once the log has had
+    /// LIMIT_LOG_MS to be written.
+    fn usage_limit(&self, _run: &RunState, host: &dyn Host, role: &str) -> Result<LimitStanding, AgentError> {
         // Copied out of the lock, which the socket's threads need while the log is read.
         let Some((connection, session, kind)) =
             self.lock().get(role).map(|a| (a.connection.clone(), a.session.clone(), a.harness))
         else {
-            return Ok(None);
+            return Ok(LimitStanding::Clear);
         };
-        let Some(limited) = connection.limited() else { return Ok(None) };
+        let Some(limited) = connection.limited() else {
+            return Ok(if connection.held() { LimitStanding::Unsettled } else { LimitStanding::Clear });
+        };
         let h = harness(kind)?;
-        let log = host.session_log(kind, &session)?;
+        let log = host.session_log(kind, &session).unwrap_or_else(|e| {
+            self.human.log(&format!("[{role}] cannot read {kind}'s session log for its limit's reset: {e}"));
+            None
+        });
         match log.and_then(|log| h.rate_limit(&log, limited.sent)) {
             Some(limit) if !limit.of_subscription => {
                 connection.fail_limited();
-                Ok(None)
+                Ok(LimitStanding::Clear)
             }
-            Some(limit) => Ok(Some(UsageLimit { resets_at: limit.resets_at, worked: limited.worked })),
+            Some(limit) => {
+                Ok(LimitStanding::Reached(UsageLimit { resets_at: limit.resets_at, worked: limited.worked }))
+            }
             None if h.session_log.is_some() && limited.answered.elapsed() < Duration::from_millis(LIMIT_LOG_MS) => {
-                Ok(None)
+                Ok(LimitStanding::Unsettled)
             }
-            None => Ok(Some(UsageLimit { resets_at: None, worked: limited.worked })),
+            None => Ok(LimitStanding::Reached(UsageLimit { resets_at: None, worked: limited.worked })),
         }
     }
 
@@ -594,7 +604,8 @@ fn group_record(dir: &str, role: &str) -> String {
 }
 
 /// The token usage the run recorded for session, oldest first (Usage::when being when the prompt was sent), from log,
-/// the run's USAGE_FILE as it is on disk. A line that does not read is passed over.
+/// the run's USAGE_FILE as it is on disk. A line that does not read is passed over; one whose tokens are null is a
+/// prompt whose tokens are not known.
 pub fn session_usage(log: &str, session: &str) -> Vec<Usage> {
     let mut out = vec![];
     for line in log.lines() {
@@ -605,13 +616,17 @@ pub fn session_usage(log: &str, session: &str) -> Vec<Usage> {
         let (Some(when), Some(tokens)) = (record.get("when").and_then(Value::as_f64), record.get("tokens")) else {
             continue;
         };
+        if tokens.is_null() {
+            out.push(Usage { when, tokens: None });
+            continue;
+        }
         let count = |key: &str| tokens.get(key).and_then(Value::as_i64);
         let (Some(input), Some(output), Some(cache_read), Some(cache_write)) =
             (count("input"), count("output"), count("cache_read"), count("cache_write"))
         else {
             continue;
         };
-        out.push(Usage { when, tokens: Tokens { input, output, cache_read, cache_write } });
+        out.push(Usage { when, tokens: Some(Tokens { input, output, cache_read, cache_write }) });
     }
     out
 }

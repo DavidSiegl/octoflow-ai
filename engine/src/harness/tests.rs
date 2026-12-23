@@ -56,7 +56,7 @@ fn every_harness_s_tables_are_harness_json_s() {
             add_dir.insert(h.kind.into(), Value::from(flag));
         }
         if let Some(log) = h.session_log {
-            logs.insert(h.kind.into(), Value::from(log.glob));
+            logs.insert(h.kind.into(), Value::from(format!("{}/{}", log.dir, log.glob)));
         }
     }
     // harness.json's table of the name, without its DROPPED row.
@@ -289,8 +289,10 @@ fn every_session_log_reads_as_harness_json_records() {
             continue;
         }
         let usage = harness(kind.as_str().unwrap()).unwrap().session_usage(&unhex(log.as_str().unwrap()));
-        let usage: Vec<Value> =
-            usage.into_iter().map(|u| Value::Array(vec![Value::from(u.when), u.tokens.to_json()])).collect();
+        let usage: Vec<Value> = usage
+            .into_iter()
+            .map(|u| Value::Array(vec![Value::from(u.when), u.tokens.expect("its tokens").to_json()]))
+            .collect();
         assert_eq!(&Value::Array(usage), expected, "{} {}", kind, name);
     }
 }
@@ -314,7 +316,7 @@ fn a_time_is_read_only_with_its_offset() {
     ];
     let log: Vec<String> = times.iter().zip(1..).map(|(at, n)| line(n, at)).collect();
     let usage = harness("claude").unwrap().session_usage((log.join("\n") + "\n").as_bytes());
-    let read: Vec<(f64, i64)> = usage.iter().map(|u| (u.when, u.tokens.input)).collect();
+    let read: Vec<(f64, i64)> = usage.iter().map(|u| (u.when, u.tokens.expect("its tokens").input)).collect();
     // Hour 24 and a time without an offset are not read; the line is skipped.
     let want = [(1_791_000_001.0, 1), (1_791_000_002.0, 2), (1_790_992_803.0, 3), (1_791_000_007.123456, 4)];
     assert_eq!(read[..4], want);

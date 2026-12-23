@@ -4,7 +4,7 @@
 
 use super::{workspace_label, Agent, Direction, Herdr, HerdrError, Workspaces};
 use crate::agents::{
-    Activity, AgentError, AgentLaunch, Agents, LaunchedModel, RunPlaces, Seen, Started, UsageLimit, Waiting,
+    Activity, AgentError, AgentLaunch, Agents, LaunchedModel, LimitStanding, RunPlaces, Seen, Started, Waiting,
 };
 use crate::error::OrchestratorError;
 use crate::harness::{harness, Usage};
@@ -145,8 +145,8 @@ impl<H: Herdr + ?Sized> Agents for H {
         Ok(self.agent(agent_name(run, role))?.map(seen))
     }
 
-    fn usage_limit(&self, _run: &RunState, _host: &dyn Host, _role: &str) -> Result<Option<UsageLimit>, AgentError> {
-        Ok(None)
+    fn usage_limit(&self, _run: &RunState, _host: &dyn Host, _role: &str) -> Result<LimitStanding, AgentError> {
+        Ok(LimitStanding::Clear)
     }
 
     fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<bool, AgentError> {

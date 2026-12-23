@@ -8,8 +8,8 @@
 use std::cell::RefCell;
 
 use super::*;
-use crate::agents::{UsageLimit, Waiting};
-use crate::constants::POLL_SECONDS;
+use crate::agents::{Activity, LimitStanding, Seen, UsageLimit, Waiting};
+use crate::constants::{LIMIT_TRY_SECONDS, POLL_SECONDS};
 use crate::host::fake::HOST_EPOCH;
 use crate::state::StandingWait;
 
@@ -29,6 +29,11 @@ fn resets(seconds: i64) -> Option<UsageLimit> {
 /// A limit that names no reset, found at an agent that had not worked.
 fn no_reset() -> Option<UsageLimit> {
     Some(UsageLimit { resets_at: None, worked: false })
+}
+
+/// How an agent stopped at limit stands, or one that works for None.
+fn standing(limit: Option<UsageLimit>) -> LimitStanding {
+    limit.map_or(LimitStanding::Clear, LimitStanding::Reached)
 }
 
 /// limit, found at an agent that had worked since the limit before.
@@ -62,8 +67,8 @@ fn script_builder(f: &Fixture, limits: Vec<Option<UsageLimit>>) -> Prompts {
     f.play("build", turns);
     let answered = Rc::clone(&prompts);
     f.agents.replace_usage_limit(move |_, role| {
-        let nth = answered.borrow().len().checked_sub(1).filter(|_| role == "build")?;
-        limits.get(nth).copied().flatten()
+        let nth = answered.borrow().len().checked_sub(1).filter(|_| role == "build");
+        standing(nth.and_then(|nth| limits.get(nth).copied().flatten()))
     });
     prompts
 }
@@ -102,7 +107,7 @@ fn a_limited_turn_waits_for_the_reset_and_the_same_session_continues_and_ends_it
     // The one agent, never started again.
     assert_eq!(starts(&f).iter().filter(|(name, ..)| name == "build-a1b2c3").count(), 1);
     assert_eq!(waits_told(&f), ["Builder is waiting on claude's usage limit, resets 06:00"]);
-    assert!(f.told.lines().contains(&"[build] its wait for the usage limit is over; prompting it to continue".into()));
+    assert!(f.told.lines().contains(&"[build] trying its usage limit again: prompting it to continue".into()));
 }
 
 #[test]
@@ -164,22 +169,87 @@ fn an_agent_limited_again_after_it_worked_starts_a_new_wait() {
     assert_eq!(waits_told(&f).len(), 2);
 }
 
-#[test]
-fn the_time_a_try_takes_to_find_the_limit_standing_is_no_part_of_the_timeout() {
-    // Each prompt finds the limit after 20s: the first and two tries would run out the turn's 60s.
-    let f = Fixture::new(vec![("spec", vec![spec_turn()]), ("review", vec![review_turn(1, APPROVE)])]);
-    let prompts = script_builder(&f, vec![no_reset(); 4]);
-    let limit = Rc::clone(&prompts);
-    let clock = Rc::clone(&f.clock);
+/// A run whose turns may take 60s, and whose Builder is limited 57s into its first prompt; each of the two tries after
+/// it stands as trying says, given the seconds since its prompt, and the prompt after them writes the report. Returns
+/// it with the prompts the Builder will have got.
+fn limited_at_the_last_second(trying: impl Fn(i64) -> LimitStanding + 'static) -> (Fixture, Prompts) {
+    let (f, prompts) = limited(vec![no_reset(); 3]);
+    let (asked, clock) = (Rc::clone(&prompts), Rc::clone(&f.clock));
     f.agents.replace_usage_limit(move |_, role| {
-        let limit = limit.borrow();
-        let last = limit.last().filter(|_| role == "build")?;
-        no_reset().filter(|_| limit.len() <= 4 && clock.now() as i64 - last.0 >= 20)
+        let asked = asked.borrow();
+        let Some(last) = asked.last().filter(|_| role == "build") else { return LimitStanding::Clear };
+        let since = clock.now() as i64 - last.0;
+        match asked.len() {
+            1 => standing(no_reset().filter(|_| since >= 57)),
+            2 | 3 => trying(since),
+            _ => LimitStanding::Clear,
+        }
+    });
+    (f, prompts)
+}
+
+#[test]
+fn a_try_that_finds_the_limit_standing_takes_none_of_the_turn_s_time() {
+    let (f, prompts) = limited_at_the_last_second(|since| match since {
+        0..12 => LimitStanding::Unsettled,
+        _ => standing(no_reset()),
     });
 
     assert_eq!(f.workflow(RunSettings { turn_timeout: 60, ..no_pr() }).run(), verdict(APPROVE));
 
-    assert_eq!(prompts.borrow().len(), 5);
+    assert_eq!(prompts.borrow().len(), 4);
+}
+
+#[test]
+fn an_agent_that_hangs_on_its_try_still_times_out() {
+    let (f, prompts) = limited_at_the_last_second(|_| LimitStanding::Unsettled);
+    let herdr = Rc::clone(&f.herdr);
+    let asked = Rc::clone(&prompts);
+    f.agents.replace_find(move |run, role| {
+        let trying = role == "build" && asked.borrow().len() == 2;
+        let seen = crate::agents::Agents::find(&*herdr, run, role)?;
+        Ok(seen.map(|s| if trying { Seen { activity: Activity::Working, ..s } } else { s }))
+    });
+
+    let message = failure(f.workflow(RunSettings { turn_timeout: 60, ..no_pr() }).run());
+
+    assert!(message.starts_with("the Builder did not write "), "{message}");
+    let prompts = prompts.borrow();
+    assert_eq!(prompts.len(), 2);
+    let hung = f.clock.now() as i64 - prompts[1].0;
+    let most = LIMIT_TRY_SECONDS as i64 + 60;
+    assert!((LIMIT_TRY_SECONDS as i64..=most).contains(&hung), "{hung}");
+}
+
+#[test]
+fn a_wait_s_record_goes_on_through_its_tries() {
+    let (f, prompts) = limited(vec![no_reset(); 3]);
+    let interrupt = f.interrupt.clone();
+    let asked = Rc::clone(&prompts);
+    f.clock.hook(move |_| {
+        if asked.borrow().len() == 3 {
+            interrupt.raise();
+        }
+    });
+
+    assert_eq!(f.workflow(no_pr()).run(), Err(Stopped::Interrupted));
+
+    let turn = build_1_turn(&RunState::from_saved(&f.saved()).expect("a saved run"));
+    let since = turn.waiting_on.expect("a standing wait").since;
+    let since = crate::timestamp::epoch_seconds(&since).expect("a time") - HOST_EPOCH;
+    assert!(since < MINUTE, "{since}");
+    assert_eq!(turn.outside_wait_seconds, None);
+}
+
+#[test]
+fn a_codex_agent_s_wait_names_codex_and_when_it_is_tried_again() {
+    let (f, _) = limited(vec![no_reset()]);
+    let harnesses = [("build".to_string(), "codex".to_string())].into_iter().collect();
+    let agents = AgentSettings { harnesses, ..no_pr().agents };
+
+    assert_eq!(f.workflow(RunSettings { agents, ..no_pr() }).run(), verdict(APPROVE));
+
+    assert_eq!(waits_told(&f), ["Builder is waiting on codex's usage limit, trying again at 04:05"]);
 }
 
 #[test]
@@ -229,6 +299,30 @@ fn a_limited_agent_is_neither_stalled_nor_open_to_the_human_s_message() {
 }
 
 #[test]
+fn a_limit_still_being_recorded_opens_no_interview_to_the_human_s_message() {
+    let f = Fixture::new(vec![
+        ("spec", vec![idle(), spec_turn()]),
+        ("build", vec![build_turn(1)]),
+        ("review", vec![review_turn(1, APPROVE)]),
+    ]);
+    let clock = Rc::clone(&f.clock);
+    f.agents.replace_usage_limit(move |_, role| match clock.now() as i64 {
+        _ if role != "spec" => LimitStanding::Clear,
+        0..5 => LimitStanding::Unsettled,
+        5..HOUR => standing(resets(HOUR)),
+        _ => LimitStanding::Clear,
+    });
+    let opened: Rc<RefCell<Vec<String>>> = Rc::default();
+    let noted = Rc::clone(&opened);
+    f.agents.replace_await_human(move |_, role, _| noted.borrow_mut().push(role.to_string()));
+
+    assert_eq!(f.workflow(no_pr()).run(), verdict(APPROVE));
+
+    assert_eq!(prompts_to(&f, "spec-a1b2c3"), 2);
+    assert!(!opened.borrow().contains(&"spec".to_string()), "{opened:?}");
+}
+
+#[test]
 fn a_limited_interview_waits_as_any_other_turn() {
     let f = Fixture::new(vec![
         ("spec", vec![idle(), spec_turn()]),
@@ -239,7 +333,7 @@ fn a_limited_interview_waits_as_any_other_turn() {
     f.agents.replace_usage_limit(move |_, role| {
         let prompted = |c: &&Call| matches!(c, Call::Prompt { name, .. } if name == "spec-a1b2c3");
         let prompts = herdr.state().calls.iter().filter(prompted).count();
-        resets(HOUR).filter(|_| role == "spec" && prompts == 1)
+        standing(resets(HOUR).filter(|_| role == "spec" && prompts == 1))
     });
 
     assert_eq!(f.workflow(no_pr()).run(), verdict(APPROVE));

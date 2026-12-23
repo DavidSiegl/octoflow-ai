@@ -1,8 +1,9 @@
 //! The agent harnesses a role can run in (HARNESS_NAMES, herdr's `--kind`): how each harness's agent starts, resumes a
 //! saved session and is granted a directory ([`Harness::launch`]), and where and how it records the tokens a session
-//! used, and the usage limit it stopped at ([`SessionLog`], [`Harness::session_usage`], [`Harness::rate_limit`]). opencode takes its model and granted directory from its config
-//! instead of its arguments (Config::OpencodeEnv). A harness that speaks the Agent Client Protocol also has an ACP
-//! launch ([`Harness::acp_launch`]), for the ACP backend (crate::acp).
+//! used, and the usage limit it stopped at ([`SessionLog`], [`Harness::session_usage`], [`Harness::rate_limit`]).
+//! opencode takes its model and granted directory from its config instead of its arguments (Config::OpencodeEnv). A
+//! harness that speaks the Agent Client Protocol also has an ACP launch ([`Harness::acp_launch`]), for the ACP backend
+//! (crate::acp).
 //!
 //! Everything a harness differs in, its permission, resume and directory arguments and its session logs, is one row
 //! per harness, in [`HARNESSES`], so that adding a harness is adding a row.
@@ -214,8 +215,13 @@ pub struct Launch {
 /// Where a harness keeps the record of a session's tokens, and how it writes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionLog {
-    /// A glob relative to the home directory of the machine the agents run on, `{session}` standing for the session
-    /// id herdr reports (crate::host::Host::session_log finds it).
+    /// The harness's own directory, relative to the home directory of the machine the agents run on.
+    pub dir: &'static str,
+    /// The environment variable that names another directory in dir's place when set and not empty; None for a harness
+    /// the engine knows none of.
+    pub dir_variable: Option<&'static str>,
+    /// A glob relative to that directory, `{session}` standing for the session id herdr reports
+    /// (crate::host::Host::session_log finds it).
     pub glob: &'static str,
     /// How it records the tokens of each answer of the model.
     pub format: LogFormat,
@@ -275,7 +281,12 @@ pub const HARNESSES: [Harness; 5] = [
         permissions: Permissions::AsNamed,
         resume: Resume::Flag("--resume"),
         config: Config::Flags { add_dir: Some("--add-dir") },
-        session_log: Some(SessionLog { glob: ".claude/projects/*/{session}.jsonl", format: LogFormat::ClaudeCode }),
+        session_log: Some(SessionLog {
+            dir: ".claude",
+            dir_variable: Some("CLAUDE_CONFIG_DIR"),
+            glob: "projects/*/{session}.jsonl",
+            format: LogFormat::ClaudeCode,
+        }),
         // Through its adapter, 0.101.0 (crate::acp_adapter), whose session modes are Claude Code's own: `default`
         // (which it names Manual), acceptEdits, plan, bypassPermissions, and auto. It takes no flags; its session's
         // model is a config option, and a directory it is granted is a session root (`additionalDirectories`).
@@ -353,7 +364,12 @@ pub const HARNESSES: [Harness; 5] = [
         resume: Resume::Flag("--session"),
         // pi asks before no tool call, inside its working directory or outside it, so it needs no grant.
         config: Config::Flags { add_dir: None },
-        session_log: Some(SessionLog { glob: ".pi/agent/sessions/*/*_{session}.jsonl", format: LogFormat::Pi }),
+        session_log: Some(SessionLog {
+            dir: ".pi/agent",
+            dir_variable: None,
+            glob: "sessions/*/*_{session}.jsonl",
+            format: LogFormat::Pi,
+        }),
         // pi speaks no ACP.
         acp: None,
     },
@@ -579,13 +595,14 @@ fn opencode_config(model: Option<&str>, extra_dir: Option<&str>) -> Option<Strin
     (!config.is_empty()).then(|| Value::Object(config).to_string())
 }
 
-/// The tokens of one answer of the model, as a session log records them.
+/// The tokens of one answer of the model, as a session log records them, or of one prompt of an ACP agent
+/// (crate::acp::session_usage).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Usage {
     /// When it was written, in seconds since the epoch, with the fraction of a second the log gives.
     pub when: f64,
-    /// Its tokens, by kind.
-    pub tokens: Tokens,
+    /// Its tokens, by kind; None when the agent did not say how many it used.
+    pub tokens: Option<Tokens>,
 }
 
 /// Token counts, by kind, as metrics.json writes them. A count is whatever integer the log holds; sums saturate.
@@ -693,7 +710,7 @@ fn answer_usage(format: LogFormat, line: &str, seen: &mut HashSet<MessageId>) ->
         cache_read: cache(keys[2])?,
         cache_write: cache(keys[3])?,
     };
-    Some(Usage { when, tokens })
+    Some(Usage { when, tokens: Some(tokens) })
 }
 
 /// JSON text with each lone surrogate escape in its strings (\\ud800 to \\udfff, not half of a high-low pair) made

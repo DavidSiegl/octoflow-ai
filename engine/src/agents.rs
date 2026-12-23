@@ -105,9 +105,21 @@ pub struct UsageLimit {
     /// When it resets, in seconds since the epoch, as the agent's harness said, which may be past; None when it did
     /// not say.
     pub resets_at: Option<i64>,
-    /// Whether the agent got to work between the limit it stopped at before, if any, and this one, so that this one is
-    /// another limit, not that one still standing.
+    /// False when the agent had not got to work since the limit it stopped at before, which is then still standing;
+    /// true for another limit, and for its first.
     pub worked: bool,
+}
+
+/// How a role's agent stands to a usage limit (Agents::usage_limit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitStanding {
+    /// No limit holds it: it stopped at none, or has worked since the last one.
+    Clear,
+    /// Not known yet: its harness may still be recording the limit it just stopped at, or it was prompted after one and
+    /// has not got to work since. The first lasts seconds; the second as long as the agent neither works nor stops.
+    Unsettled,
+    /// It stopped at this limit answering its last prompt.
+    Reached(UsageLimit),
 }
 
 /// How a role's agent is to start (Agents::start).
@@ -201,12 +213,11 @@ pub trait Agents: RunPlaces {
     /// The role's agent as it runs now; None when it has exited, or the role has none.
     fn find(&self, run: &RunState, role: &str) -> Result<Option<Seen>, AgentError>;
 
-    /// The usage limit at which the role's agent, idle now, stopped answering its last prompt, until its next prompt;
-    /// None when it stopped at none, and for the moment its harness may take to record one. host is where the harness
-    /// keeps its session log. ACP: Claude's and Codex's; an agent whose error proves to be no usage limit after all is
-    /// found exited from then on, as after any other error (find). herdr: always None, as it tells a limited agent
-    /// from no other idle one. Errors: the harness's session log cannot be read.
-    fn usage_limit(&self, run: &RunState, host: &dyn Host, role: &str) -> Result<Option<UsageLimit>, AgentError>;
+    /// How the role's agent stands to its usage limit now. host is where the harness keeps its session log; one that
+    /// cannot be read is logged, and leaves the limit's reset unknown. ACP: Claude's and Codex's limits; an agent whose
+    /// error proves to be no usage limit after all is found exited from then on, as after any other error (find).
+    /// herdr: always Clear, as it tells a limited agent from no other idle one. Errors: the backend fails.
+    fn usage_limit(&self, run: &RunState, host: &dyn Host, role: &str) -> Result<LimitStanding, AgentError>;
 
     /// Send the role's agent text as a prompt, without waiting for it to be taken; false when the backend finds that it
     /// has exited. Errors: Failed for text the backend cannot send (herdr: one that starts like a long option).

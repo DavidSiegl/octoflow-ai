@@ -134,12 +134,12 @@ export interface Turn {
   /** From started_at to ended_at; null while either is. */
   seconds: number | null;
   /** Of seconds, how many the agent waited for the human's answer to a permission (an ACP run), and how many it
-   * reported waiting on something outside the run or waited for its usage limit to reset; absent when not recorded (the engine's TurnRecord says when). */
+   * reported waiting on something outside the run or waited for its usage limit to reset; absent when not recorded
+   * (the engine's TurnRecord says when). */
   waited_seconds?: number;
   outside_wait_seconds?: number;
   /** What the turn waits on outside the run, as its role reports it or as its agent's usage limit with its reset in
-   * local time, and since when (an ISO time), while that wait stands;
-   * absent while none does. */
+   * local time, and since when (an ISO time), while that wait stands; absent while none does. */
   waiting_on?: { on: string; since: string };
 }
 

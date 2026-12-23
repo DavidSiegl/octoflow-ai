@@ -1728,17 +1728,20 @@ pub trait Host {
     }
 
     /// The log in which the harness named name keeps a session's token usage (crate::harness::SessionLog), found in
-    /// the home directory here, as it is on disk; None for a harness without one, a session id that is not a plain
+    /// the harness's directory here, as it is on disk; None for a harness without one, a session id that is not a plain
     /// name, or no such file.
     fn session_log(&self, name: &str, session: &str) -> Result<Option<Vec<u8>>, OrchestratorError> {
-        let Some(SessionLog { glob: pattern, .. }) = harness(name).ok().and_then(|h| h.session_log) else {
+        let Some(SessionLog { dir, dir_variable, glob: pattern, .. }) = harness(name).ok().and_then(|h| h.session_log)
+        else {
             return Ok(None);
         };
         if session.is_empty() || !session.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
             return Ok(None);
         }
+        let dir = dir_variable.map_or(dir.to_string(), |variable| format!("${{{variable}:-{dir}}}"));
         let script = format!(
-            "cd -- \"$HOME\" || exit 1; for f in $1; do [ -f \"$f\" ] || continue; {}; exit 0; done; \
+            "cd -- \"$HOME\" || exit 1; [ -d \"{dir}\" ] || exit {MISSING_FILE_STATUS}; cd -- \"{dir}\" || exit 1; \
+             for f in $1; do [ -f \"$f\" ] || continue; {}; exit 0; done; \
              exit {MISSING_FILE_STATUS}",
             print_unless_gone("$f", None)
         );

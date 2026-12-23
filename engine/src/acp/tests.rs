@@ -21,8 +21,8 @@ use crate::timestamp::iso_utc;
 /// `session/load` and `session/resume` with an error where `refuse` is beside it. A prompt's text decides its answer:
 /// ASK asks a permission (request 900, offering allow and deny) and answers end_turn once it is given, UPDATE sends a
 /// session update (an agent_message_chunk) and answers end_turn, LIMITED sends that update and answers with the error
-/// in `limit.json` beside it, and WORKED does so after a tool_call update too, READ asks to read a file (request 901) and answers
-/// end_turn once refused, FAIL answers with an error, EXIT exits, HANG answers only a `session/cancel`, with stop
+/// in `limit.json` beside it, and WORKED and THOUGHT do so after a tool_call and an agent_thought_chunk update too, READ
+/// asks to read a file (request 901) and answers end_turn once refused, FAIL answers with an error, EXIT exits, HANG answers only a `session/cancel`, with stop
 /// reason cancelled and the usage below, DEAF never answers, SLOW answers end_turn with HANG's usage after the seconds
 /// in `slow` beside it (at once without one), FORK starts a `sleep` that holds its output, its pid in `forked` beside
 /// it, and answers end_turn; CANCELLED, MAXTOKENS and REFUSAL answer with that stop reason, PARTIAL with a usage of no
@@ -82,8 +82,11 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":901,"method":"fs/read_text_file","params":{"path":"/etc/hosts"}}\n'
       await 901
       reply "$id" '{"stopReason":"end_turn"}' ;;
-    *LIMITED*|*WORKED*)
-      case "$line" in *WORKED*)
+    *LIMITED*|*WORKED*|*THOUGHT*)
+      case "$line" in
+      *THOUGHT*)
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hm"}}}}\n' ;;
+      *WORKED*)
         printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"tool_call","toolCallId":"t1"}}}\n' ;;
       esac
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"limit"}}}}\n'
@@ -261,7 +264,7 @@ fn a_prompt_is_taken_as_sent_works_until_answered_and_its_usage_is_recorded_as_o
 
     let usage = session_usage(&read(&usage_file(&f.run)), "s-1");
     assert_eq!(usage.len(), 1, "{usage:?}");
-    assert_eq!(usage[0].tokens, Tokens { input: 10, output: 20, cache_read: 30, cache_write: 40 });
+    assert_eq!(usage[0].tokens, Some(Tokens { input: 10, output: 20, cache_read: 30, cache_write: 40 }));
     assert!(usage[0].when >= before && usage[0].when <= after, "{usage:?} not in {before}..{after}");
     assert!(session_usage(&read(&usage_file(&f.run)), "s-2").is_empty());
     // The prompt that hangs still keeps it working.
@@ -841,13 +844,15 @@ fn session_usage_passes_over_lines_that_do_not_read() {
         r#"{"session":"s","when":1.5,"tokens":{"input":1,"output":2,"cache_read":3,"cache_write":4}}"#,
         "not json",
         r#"{"session":"s","when":2.0,"tokens":{"input":1}}"#,
+        r#"{"session":"s","when":2.5,"tokens":null}"#,
         r#"{"session":"t","when":3.0,"tokens":{"input":1,"output":2,"cache_read":3,"cache_write":4}}"#,
     ]
     .join("\n");
 
     let usage = session_usage(&log, "s");
 
-    assert_eq!(usage, [Usage { when: 1.5, tokens: Tokens { input: 1, output: 2, cache_read: 3, cache_write: 4 } }]);
+    let tokens = Some(Tokens { input: 1, output: 2, cache_read: 3, cache_write: 4 });
+    assert_eq!(usage, [Usage { when: 1.5, tokens }, Usage { when: 2.5, tokens: None }]);
 }
 
 #[test]
@@ -923,8 +928,8 @@ fn a_usage_without_input_or_output_tokens_is_not_recorded_and_one_without_cache_
 
     assert!(eventually(|| f.usage_written() && activity(&agents, &f.run) == Some(Activity::Idle)));
     let usage = session_usage(&read(&usage_file(&f.run)), "s-1");
-    let tokens: Vec<Tokens> = usage.into_iter().map(|u| u.tokens).collect();
-    assert_eq!(tokens, [Tokens { input: 1, output: 2, cache_read: 0, cache_write: 0 }]);
+    let tokens: Vec<Option<Tokens>> = usage.into_iter().map(|u| u.tokens).collect();
+    assert_eq!(tokens, [Some(Tokens { input: 1, output: 2, cache_read: 0, cache_write: 0 })]);
 }
 
 /// probe of harness kind's fake agent, in the fixture's environment, given timeout and stopping.
@@ -1374,48 +1379,84 @@ fn logged_limit(api_error: &str, resets_at: i64) -> FakeHost {
     host
 }
 
+/// The builder's limit, which resets at 1_791_003_600 by its claude's log; worked as UsageLimit::worked says.
+fn reached(worked: bool) -> LimitStanding {
+    LimitStanding::Reached(UsageLimit { resets_at: Some(1_791_003_600), worked })
+}
+
 #[test]
 fn a_claude_agent_s_limit_is_told_with_its_log_s_reset_and_the_session_goes_on() {
     let (f, human) = (Fixture::new(), Heard::default());
     let agents = limited_agents(&f, &human, Adapter::Claude, CLAUDE_LIMIT);
+    let standing = |text: &str| {
+        answered(&agents, &f, text);
+        let host = logged_limit("usage_limit_reached", 1_791_003_600);
+        agents.usage_limit(&f.run, &host, "builder").expect("usage_limit")
+    };
 
-    answered(&agents, &f, "LIMITED");
-    let host = logged_limit("usage_limit_reached", 1_791_003_600);
-    let limit = agents.usage_limit(&f.run, &host, "builder").expect("usage_limit");
-    assert_eq!(limit, Some(UsageLimit { resets_at: Some(1_791_003_600), worked: false }));
-    answered(&agents, &f, "WORKED");
-    let host = logged_limit("usage_limit_reached", 1_791_003_600);
-    let worked = agents.usage_limit(&f.run, &host, "builder").expect("usage_limit");
-    assert_eq!(worked, Some(UsageLimit { resets_at: Some(1_791_003_600), worked: true }));
-
-    answered(&agents, &f, "go on");
-    assert_eq!(agents.usage_limit(&f.run, &host, "builder"), Ok(None), "the last prompt ran into no limit");
+    assert_eq!(standing("LIMITED"), reached(true), "its first");
+    assert_eq!(standing("LIMITED"), reached(false), "still standing");
+    assert_eq!(standing("WORKED"), reached(true), "after a tool call");
+    assert_eq!(standing("THOUGHT"), reached(true), "after a thought");
+    assert_eq!(standing("go on"), LimitStanding::Clear, "the last prompt ran into no limit");
     // Not worked on this prompt, but on the one before it, since the last limit.
-    answered(&agents, &f, "LIMITED");
-    let host = logged_limit("usage_limit_reached", 1_791_003_600);
-    let anew = agents.usage_limit(&f.run, &host, "builder").expect("usage_limit");
-    assert_eq!(anew, Some(UsageLimit { resets_at: Some(1_791_003_600), worked: true }));
+    assert_eq!(standing("LIMITED"), reached(true));
 
     assert_eq!(f.asked("session/new"), 1);
     assert_eq!(human.lines(), [""; 0]);
     let journal = journal(&f);
     let ends: Vec<&Value> = journal.iter().filter(|e| e["kind"] == "turn_end").map(|e| &e["stopReason"]).collect();
-    assert_eq!(ends, ["usage_limit", "usage_limit", "end_turn", "usage_limit"]);
+    assert_eq!(ends, ["usage_limit", "usage_limit", "usage_limit", "usage_limit", "end_turn", "usage_limit"]);
     assert!(!journal.iter().any(|e| e["kind"] == "exited"), "{journal:?}");
 }
 
 #[test]
-fn a_claude_agent_s_limit_without_a_line_in_its_log_is_told_once_the_log_had_its_time() {
+fn a_limited_agent_prompted_again_is_unsettled_until_it_works_or_stops() {
     let (f, human) = (Fixture::new(), Heard::default());
     let agents = limited_agents(&f, &human, Adapter::Claude, CLAUDE_LIMIT);
     let host = FakeHost::default();
+    let standing = || agents.usage_limit(&f.run, &host, "builder").expect("usage_limit");
+    assert_eq!(standing(), LimitStanding::Clear, "never limited");
 
-    agents.prompt(&f.run, "builder", "LIMITED").expect("prompt");
-    let asked = Instant::now();
+    answered(&agents, &f, "LIMITED");
+    agents.prompt(&f.run, "builder", "DEAF").expect("prompt");
 
-    let told = Some(UsageLimit { resets_at: None, worked: false });
-    assert!(eventually(|| agents.usage_limit(&f.run, &host, "builder") == Ok(told)));
-    assert!(asked.elapsed() >= Duration::from_millis(LIMIT_LOG_MS), "{:?}", asked.elapsed());
+    assert_eq!(standing(), LimitStanding::Unsettled);
+}
+
+#[test]
+fn a_limited_prompt_s_tokens_are_recorded_as_unknown() {
+    let (f, human) = (Fixture::new(), Heard::default());
+    let agents = limited_agents(&f, &human, Adapter::Codex, CODEX_LIMIT);
+
+    answered(&agents, &f, "WORKED");
+    answered(&agents, &f, "go on");
+
+    let usage = session_usage(&read(&usage_file(&f.run)), "s-1");
+    assert_eq!(usage.iter().map(|u| u.tokens.is_some()).collect::<Vec<_>>(), [false, true]);
+}
+
+#[test]
+fn a_claude_agent_s_limit_without_a_line_in_a_log_that_can_be_read_is_told_once_the_log_had_its_time() {
+    for unreadable in [false, true] {
+        let (f, human) = (Fixture::new(), Heard::default());
+        let agents = limited_agents(&f, &human, Adapter::Claude, CLAUDE_LIMIT);
+        let host = FakeHost::default();
+        host.state().session_logs_error = unreadable.then(|| "cat: Permission denied".to_string());
+        let standing = || agents.usage_limit(&f.run, &host, "builder").expect("usage_limit");
+
+        let asked = Instant::now();
+        answered(&agents, &f, "LIMITED");
+
+        let told = LimitStanding::Reached(UsageLimit { resets_at: None, worked: true });
+        assert!(eventually(|| match standing() {
+            LimitStanding::Unsettled => false,
+            other => other == told,
+        }));
+        assert!(asked.elapsed() >= Duration::from_millis(LIMIT_LOG_MS), "{:?}", asked.elapsed());
+        let why = "[builder] cannot read claude's session log for its limit's reset: cat: Permission denied";
+        assert_eq!(human.lines().contains(&why.to_string()), unreadable);
+    }
 }
 
 #[test]
@@ -1426,7 +1467,7 @@ fn a_claude_agent_refused_for_another_rate_limit_fails_as_with_any_error() {
     answered(&agents, &f, "LIMITED");
     let host = logged_limit("rate_limited", 0);
 
-    assert_eq!(agents.usage_limit(&f.run, &host, "builder"), Ok(None));
+    assert_eq!(agents.usage_limit(&f.run, &host, "builder"), Ok(LimitStanding::Clear));
     assert_eq!(activity(&agents, &f.run), None);
     assert_eq!(human.lines(), ["[builder] claude failed: You've hit your 5-hour limit"]);
     assert_eq!(journal(&f).last().map(|e| e["kind"].clone()), Some("exited".into()));
@@ -1440,7 +1481,7 @@ fn a_codex_agent_s_usage_limit_is_told_at_once_without_a_reset_and_its_other_err
 
     answered(&agents, &f, "LIMITED");
     let limit = agents.usage_limit(&f.run, &host, "builder").expect("usage_limit");
-    assert_eq!(limit, Some(UsageLimit { resets_at: None, worked: false }));
+    assert_eq!(limit, LimitStanding::Reached(UsageLimit { resets_at: None, worked: true }));
 
     f.put("limit.json", &CODEX_LIMIT.replace("usageLimitExceeded", "serverOverloaded"));
     agents.prompt(&f.run, "builder", "LIMITED").expect("prompt");
