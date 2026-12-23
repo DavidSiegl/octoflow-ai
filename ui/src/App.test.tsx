@@ -2359,6 +2359,74 @@ describe("the run form", () => {
     expect(startButton).toBeEnabled();
   });
 
+  const pickSource = (form: HTMLElement, name: "A task" | "A GitHub issue") => fireEvent.click(within(form).getByRole("radio", { name }));
+  const typeIssue = (form: HTMLElement, number: string) =>
+    fireEvent.change(within(form).getByLabelText("Issue number"), { target: { value: number } });
+
+  it("starts a run from an issue's number in place of a task, whose text stays for when it is chosen again", async () => {
+    const start: FakeStart = {};
+    const { form } = await openForm(start);
+    typeTask(form, "Add a rate limiter");
+    pickSource(form, "A GitHub issue");
+    expect(within(form).getByLabelText("Task")).not.toBeVisible();
+    pickSource(form, "A task");
+    expect(within(form).getByLabelText("Task")).toBeVisible();
+    expect(within(form).getByLabelText("Task")).toHaveValue("Add a rate limiter");
+    pickSource(form, "A GitHub issue");
+    typeIssue(form, " 7 ");
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(start.requests?.map((r) => r.body)).toEqual([
+      { issue: 7, workflow: "default", permission_mode: "default", no_pr: false, worktree: true, quality_gate: false },
+    ]);
+    // The run did not use the task typed, so it is still there.
+    fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+    expect(within(await screen.findByRole("dialog", { name: "New run" })).getByLabelText("Task")).toHaveValue("Add a rate limiter");
+  });
+
+  it("disables Start until the issue number is a whole number from 1", async () => {
+    const { form } = await openForm();
+    typeTask(form, "Add a rate limiter");
+    pickSource(form, "A GitHub issue");
+    const startButton = within(form).getByRole("button", { name: "Start" });
+    const why = "An issue number is a whole number from 1.";
+    expect(startButton).toBeDisabled();
+    expect(within(form).queryByText(why)).not.toBeInTheDocument();
+    for (const wrong of ["0", "-7", "7.5", "seven", "1e3", "9007199254740993"]) {
+      typeIssue(form, wrong);
+      expect(startButton, wrong).toBeDisabled();
+      expect(within(form).getByText(why)).toBeInTheDocument();
+    }
+    typeIssue(form, "7");
+    expect(startButton).toBeEnabled();
+    expect(within(form).queryByText(why)).not.toBeInTheDocument();
+  });
+
+  it("shows why run refused an issue, and keeps its number", async () => {
+    const error = `run ${RUN} exited before it saved its state; its log ends:\nerror: issue #7 (https://github.com/o/r/issues/7) is closed; reopen it to run it`;
+    const { form } = await openForm({ runStatus: 422, runBody: { error, run: RUN } });
+    pickSource(form, "A GitHub issue");
+    typeIssue(form, "7");
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    expect(await within(form).findByText(/issue #7 .* is closed; reopen it to run it/)).toBeInTheDocument();
+    expect(within(form).getByLabelText("Issue number")).toHaveValue("7");
+    expect(within(form).getByRole("button", { name: "Start" })).toBeEnabled();
+  });
+
+  it("asks before discarding an issue number, naming a typed task too", async () => {
+    const { form } = await openForm();
+    pickSource(form, "A GitHub issue");
+    typeIssue(form, "7");
+    fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Discard the issue number?" })).getByRole("button", { name: "Keep editing" }));
+    expect(within(form).getByLabelText("Issue number")).toHaveValue("7");
+    typeTask(form, "Add a rate limiter");
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Discard the task and the issue number?" })).getByRole("button", { name: "Discard" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(localStorage.getItem('orchestrator.draft.task "/home/me/proj"')).toBeNull();
+  });
+
   it("shows that the run is starting until the server answers", async () => {
     let release = () => {};
     const start: FakeStart = { held: new Promise<void>((resolve) => (release = resolve)) };

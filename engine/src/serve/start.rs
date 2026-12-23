@@ -61,12 +61,21 @@ pub enum Started {
     Unlisted,
 }
 
+/// Where a run POST /run is asked to start takes its task from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskSource {
+    /// The task itself: run's argument. Never blank.
+    Text(String),
+    /// --issue, the number of a GitHub issue, from 1: `run` reads the task from it, and refuses one it cannot take.
+    Issue(u64),
+}
+
 /// A run POST /run is asked to start: its body, as RunRequest::parse reads it, each field `run`'s flag or argument
 /// of the same meaning. An unset one is left to `run`'s default.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunRequest {
-    /// What to build: run's task. Never blank.
-    pub task: String,
+    /// What to build.
+    pub task: TaskSource,
     /// --workflow; None for run's default.
     pub workflow: Option<String>,
     /// --agent, a harness kind (crate::harness::harness).
@@ -95,8 +104,9 @@ pub struct RunRequest {
 }
 
 /// The body's fields, as the doc comment of RunRequest::parse gives them.
-const FIELDS: [&str; 12] = [
+const FIELDS: [&str; 13] = [
     "task",
+    "issue",
     "workflow",
     "agent",
     "model",
@@ -111,16 +121,16 @@ const FIELDS: [&str; 12] = [
 ];
 
 impl RunRequest {
-    /// The run body asks for: a JSON object with "task", a string that is not blank (task_arg), and any of "workflow",
-    /// "agent" and "model", each a string that is not empty, "agent" a harness kind; "role_agents" and "role_models",
-    /// each an object of role to harness kind or to model, each role and model not empty and a role without `=`;
-    /// "permission_mode", one of PERMISSION_MODES; "no_pr", "worktree", "quality_gate", "watch_pr" and
-    /// "answer_reviews", each a boolean, watch_pr not true with no_pr true, as a run without a pull request has none to
-    /// watch, and answer_reviews not true with no_pr true or watch_pr false, as only a run that watches its pull request
-    /// answers its reviews (one whose workflow does not watch is `run`'s to refuse); null for any of them but "task" is
-    /// leaving it out. Errors: why the body is not so, in words a client can show, naming the first field that is wrong
-    /// in FIELDS' order; for a kind that is not a harness, the refusal of crate::harness::harness, as the CLI's --agent
-    /// gives it, after the field and the role for one of role_agents
+    /// The run body asks for: a JSON object with either "task", a string that is not blank (task_arg), or "issue", a
+    /// whole number from 1, and any of "workflow", "agent" and "model", each a string that is not empty, "agent" a
+    /// harness kind; "role_agents" and "role_models", each an object of role to harness kind or to model, each role and
+    /// model not empty and a role without `=`; "permission_mode", one of PERMISSION_MODES; "no_pr", "worktree",
+    /// "quality_gate", "watch_pr" and "answer_reviews", each a boolean, watch_pr not true with no_pr true, as a run
+    /// without a pull request has none to watch, and answer_reviews not true with no_pr true or watch_pr false, as only
+    /// a run that watches its pull request answers its reviews (one whose workflow does not watch is `run`'s to
+    /// refuse); null for any of them is leaving it out. Errors: why the body is not so, in words a client can show,
+    /// naming the first field that is wrong in FIELDS' order; for a kind that is not a harness, the refusal of
+    /// crate::harness::harness, as the CLI's --agent gives it, after the field and the role for one of role_agents
     /// (`role_agents build: agent vim is not a harness …`).
     pub fn parse(body: &[u8]) -> Result<RunRequest, String> {
         let Some(fields) = super::json_object(body) else { return Err("the body must be a JSON object".to_string()) };
@@ -144,8 +154,15 @@ impl RunRequest {
             Some(_) => Err(format!("{name} must be true or false")),
         };
         let flag = |name: &str| choice(name).map(|given| given.unwrap_or(false));
-        let task = text("task")?.ok_or_else(|| "task must be a string that is not empty".to_string())?;
-        let task = task_arg(&task).map_err(|why| format!("task: {why}"))?;
+        let task = match (text("task")?, given("issue")) {
+            (Some(task), None) => TaskSource::Text(task_arg(&task).map_err(|why| format!("task: {why}"))?),
+            (None, Some(issue)) => {
+                let number = issue.as_u64().filter(|&n| n > 0);
+                TaskSource::Issue(number.ok_or("issue must be a whole number from 1")?)
+            }
+            (None, None) => return Err("task or issue must be given: what to build".into()),
+            (Some(_), Some(_)) => return Err("task cannot be given with issue: the issue is the task".into()),
+        };
         let workflow = text("workflow")?;
         let agent = text("agent")?;
         if let Some(kind) = &agent {
@@ -198,7 +215,8 @@ impl RunRequest {
 
     /// The command that starts the run in the project target names, as program, the orchestrator's binary, takes it:
     /// `program run --run-id=RUN_ID`, then target (`--machine` and `--cwd`, as target_args gives them), the request's
-    /// flags, each as one `--flag=value` word so that a value starting with `-` stays a value, and `--` and the task.
+    /// flags, each as one `--flag=value` word so that a value starting with `-` stays a value, and last `--` and the
+    /// task, or `--issue=N`.
     pub fn argv(&self, program: &str, run_id: &str, target: &[String]) -> Vec<String> {
         let mut argv = vec![program.to_string(), "run".to_string(), format!("--run-id={run_id}")];
         argv.extend(target.iter().cloned());
@@ -228,7 +246,10 @@ impl RunRequest {
                 argv.push(flag.to_string());
             }
         }
-        argv.extend(["--".to_string(), self.task.clone()]);
+        match &self.task {
+            TaskSource::Text(task) => argv.extend(["--".to_string(), task.clone()]),
+            TaskSource::Issue(number) => argv.push(format!("--issue={number}")),
+        }
         argv
     }
 }

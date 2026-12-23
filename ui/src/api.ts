@@ -321,11 +321,14 @@ export interface RunOptions {
 /** The permission mode the run form picks until the user picks another: every harness asks before it runs a command. */
 export const DEFAULT_PERMISSION_MODE = "default";
 
+/** Where a run to start takes its task from: the task itself, or a GitHub issue of the project's repository, by its
+ * number, from 1, which `run` reads the task from. */
+export type TaskSource = { task: string; issue?: undefined } | { issue: number; task?: undefined };
+
 /** A run to start, as POST /run takes it, each field the `run` flag or argument of its name. A field left out is
  * left to `run`, as a flag not given is: workflow `default`, and the workflow's agents and models. role_agents and
  * role_models map a role of the workflow, by its key, to what its --role-agent and --role-model give it. */
-export interface RunRequest {
-  task: string;
+export type RunRequest = TaskSource & {
   workflow?: string;
   agent?: string;
   model?: string;
@@ -343,7 +346,7 @@ export interface RunRequest {
   /** --answer-reviews for true, --no-answer-reviews for false; null or left out, the workflow's answer_reviews
    * decides. Never true for a run that does not watch its pull request. */
   answer_reviews?: boolean | null;
-}
+};
 
 /** One run a sweep of POST /close looked at, as `close --all` would: its outcome "closed" (for a dry run: would be
  * closed), "already closed" (closed before; it stays so), "skipped" (it must not be closed now, such as one still

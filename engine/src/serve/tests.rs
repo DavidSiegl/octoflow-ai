@@ -3068,7 +3068,7 @@ fn a_detached_run_that_saves_its_state_is_listed_and_got_its_cwd_and_acp_with_it
     // Saves its state where its --run-id and --cwd say, after it says where it is.
     let script = r#"id=${2#--run-id=}; echo "$@"; mkdir -p "$4/.octoflow-ai/runs/$id" && echo '{}' > "$4/.octoflow-ai/runs/$id/state.json"; exec sleep 5"#;
     let program = run_program(&tmp.path(), script);
-    let request = RunRequest { task: "a task".into(), ..RunRequest::default() };
+    let request = RunRequest::parse(br#"{"task": "a task"}"#).expect("a request");
     let id = "20261120-000000-abcdef";
 
     let ended = project.start(&request, &program, id, QUICK_WAIT, &stopping).expect("started");
@@ -3084,7 +3084,7 @@ fn a_detached_run_that_exits_before_it_saves_its_state_is_reported_with_its_log_
     let stopping = Interrupt::new();
     let project = detached_project(&tmp.path(), &stopping);
     let program = run_program(&tmp.path(), "i=0; while [ $i -lt 25 ]; do i=$((i+1)); echo line $i; done; exit 1");
-    let request = RunRequest { task: "a task".into(), ..RunRequest::default() };
+    let request = RunRequest::parse(br#"{"task": "a task"}"#).expect("a request");
     let wait = StartWait { every: Duration::from_millis(10), limit: Duration::from_secs(10) };
 
     let ended = project.start(&request, &program, "20261120-000000-abcdef", wait, &stopping).expect("started");
