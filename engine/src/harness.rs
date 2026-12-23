@@ -651,7 +651,7 @@ fn of_subagent(entry: &Value) -> bool {
 /// Claude Code 2.1.332 to 2.1.352 write one as an assistant line of their own, with `error` `rate_limit`, `apiError`
 /// naming which limit, and the reset in `quotaLimits`.
 fn claude_refusal(entry: &Value) -> Option<RateLimit> {
-    let is = |key: &str, value: &str| entry.get(key).and_then(Value::as_str) == Some(value);
+    let is = |key: &str, text: &str| entry.get(key).and_then(Value::as_str) == Some(text);
     if !is("type", "assistant") || !is("error", "rate_limit") {
         return None;
     }

@@ -581,12 +581,12 @@ fn an_idle_claude_agent_without_a_log_that_can_be_read_is_told_as_idle_and_times
 
 #[test]
 fn a_limited_agent_the_human_gets_going_in_its_pane_is_waited_for_no_longer_and_not_prompted() {
-    for status in ["working", "blocked"] {
+    for activity in ["working", "blocked"] {
         let (f, prompts) = logging(vec![(limit_logged(HOUR), idle())]);
         let (herdr, host) = (Rc::clone(&f.herdr), Rc::clone(&f.host));
         f.clock.hook(move |now| {
             if now > 600.0 {
-                herdr.state().statuses.insert("build-a1b2c3".to_string(), status.to_string());
+                herdr.state().statuses.insert("build-a1b2c3".to_string(), activity.to_string());
             }
             // Past the limit's reset.
             if now > HOUR as f64 + 60.0 && host.read(&build_1()).expect("a read").is_none() {
@@ -597,10 +597,10 @@ fn a_limited_agent_the_human_gets_going_in_its_pane_is_waited_for_no_longer_and_
 
         assert_eq!(wf.run(), verdict(APPROVE));
 
-        assert_eq!(prompts.borrow().len(), 1, "{status}");
-        assert_eq!(tries_and_ends(&f), ["over"], "{status}");
+        assert_eq!(prompts.borrow().len(), 1, "{activity}");
+        assert_eq!(tries_and_ends(&f), ["over"], "{activity}");
         let outside = build_1_turn(wf.state()).outside_wait_seconds.expect("the wait is recorded");
-        assert!(about(outside, 600), "{status}: {outside}");
+        assert!(about(outside, 600), "{activity}: {outside}");
     }
 }
 
@@ -614,8 +614,8 @@ fn a_dialog_in_a_limited_agent_s_pane_leaves_its_wait_as_it_was() {
         let (herdr, asked) = (Rc::clone(&f.herdr), Rc::clone(&prompts));
         f.clock.hook(move |now| {
             if asked.borrow().len() == 1 {
-                let status = if (100.0..130.0).contains(&now) { "blocked" } else { "idle" };
-                herdr.state().statuses.insert("build-a1b2c3".to_string(), status.to_string());
+                let activity = if (100.0..130.0).contains(&now) { "blocked" } else { "idle" };
+                herdr.state().statuses.insert("build-a1b2c3".to_string(), activity.to_string());
             }
         });
 
