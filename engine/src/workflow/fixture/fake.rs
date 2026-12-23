@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::agents::{AgentError, AgentLaunch, Agents, LimitStanding, RunPlaces, Seen, Started, Waiting};
+use crate::agents::{Activity, AgentError, AgentLaunch, Agents, LimitStanding, RunPlaces, Seen, Started, Waiting};
 use crate::error::OrchestratorError;
 use crate::harness::Usage;
 use crate::herdr::fake::FakeHerdr;
@@ -77,7 +77,7 @@ impl FakeAgents {
         *self.find.borrow_mut() = Some(Box::new(f));
     }
 
-    /// Answer Agents::usage_limit with f, in place of the herdr's Clear: an agent stopped at its usage limit.
+    /// Answer Agents::usage_limit with f, in place of the herdr's, which reads the host's session log: an agent stopped at its usage limit.
     pub fn replace_usage_limit(&self, f: impl Fn(&RunState, &str) -> LimitStanding + 'static) {
         *self.usage_limit.borrow_mut() = Some(Box::new(f));
     }
@@ -151,10 +151,16 @@ impl Agents for FakeAgents {
             None => self.herdr.find(run, role),
         }
     }
-    fn usage_limit(&self, run: &RunState, host: &dyn Host, role: &str) -> Result<LimitStanding, AgentError> {
+    fn usage_limit(
+        &self,
+        run: &RunState,
+        host: &dyn Host,
+        role: &str,
+        activity: Activity,
+    ) -> Result<LimitStanding, AgentError> {
         match &*self.usage_limit.borrow() {
             Some(f) => Ok(f(run, role)),
-            None => self.herdr.usage_limit(run, host, role),
+            None => self.herdr.usage_limit(run, host, role, activity),
         }
     }
     fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<bool, AgentError> {

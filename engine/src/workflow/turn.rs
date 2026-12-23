@@ -537,7 +537,8 @@ impl Workflow<'_> {
     /// role's agent stopped at to reset: until the time the limit names, or, without one still to come, until each of
     /// LIMIT_RETRY_SECONDS is over. Then the agent is prompted to continue in its session. The wait, last being the
     /// turn's last one, stands until the agent gets to work, or has gone LIMIT_TRY_SECONDS without it; one limited
-    /// again before it worked goes on with the same wait. A limit its harness is still recording is waited on already,
+    /// again before it worked goes on with the same wait. An agent the human gets going before then, in its herdr pane,
+    /// ends the wait too, and is not prompted. A limit its harness is still recording is waited on already,
     /// with nothing to tell yet. The human is told of a wait once, at its start, the turn's record holds it while it
     /// stands (record_wait; poll_wait closes it), and the log says when it ends (end_limit_wait).
     ///
@@ -552,7 +553,11 @@ impl Workflow<'_> {
         now: f64,
     ) -> Outcome<bool> {
         let file = file_name(path);
-        if let Some(wait) = last.as_mut().filter(|w| w.tried.is_none()) {
+        if let Some(wait) = last.as_mut().filter(|w| w.tried.is_none() && !w.over) {
+            if matches!(activity, Activity::Working | Activity::Blocked) {
+                self.end_limit_wait(role, last);
+                return Ok(false);
+            }
             if self.host.now()? < wait.until {
                 return Ok(true);
             }
@@ -562,14 +567,14 @@ impl Workflow<'_> {
             wait.tried = Some(self.clocks.monotonic());
             return Ok(true);
         }
-        let limit = match self.agents.usage_limit(&self.state, self.host, role)? {
+        let limit = match self.agents.usage_limit(&self.state, self.host, role, activity)? {
             LimitStanding::Clear => {
                 self.end_limit_wait(role, last);
                 return Ok(false);
             }
             LimitStanding::Unsettled => {
                 // An idle agent's limit is still being recorded, however long its try took. One at work without a try
-                // in this turn stopped at its limit in the turn before, and has this one's whole time.
+                // in this turn stopped at its limit in the turn before, or at none, and has this one's whole time.
                 let tried = last.as_ref().and_then(|w| w.tried);
                 let waits = activity == Activity::Idle || tried.is_some_and(|at| now - at < LIMIT_TRY_SECONDS as f64);
                 if !waits {
@@ -1056,8 +1061,9 @@ struct LimitWait {
     chosen: usize,
     /// When the agent was prompted at until, by Clocks::monotonic; None before.
     tried: Option<f64>,
-    /// True once the turn no longer waits: its file is written, or its agent, tried, got to work or went
-    /// LIMIT_TRY_SECONDS without it. A limit then found still standing takes the wait up again.
+    /// True once the turn no longer waits: its file is written, or its agent got to work, on a try or on the human's
+    /// word, or went LIMIT_TRY_SECONDS after a try without it. A limit then found still standing takes the wait up
+    /// again.
     over: bool,
 }
 

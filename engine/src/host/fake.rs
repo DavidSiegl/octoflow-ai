@@ -346,6 +346,8 @@ pub(crate) struct FakeState {
     pub tree_snapshots: Vec<BTreeMap<String, String>>,
     /// What session_log reads, by (harness, session).
     pub session_logs: HashMap<(String, String), String>,
+    /// The (harness, session) of each session_log call, in order.
+    pub session_logs_read: Vec<(String, String)>,
     /// What each session_log fails with, when set.
     pub session_logs_error: Option<String>,
     /// Run before each write, given its path and text, when set: an error fails the write.
@@ -477,6 +479,7 @@ impl FakeHost {
                 restores: vec![],
                 tree_snapshots: vec![],
                 session_logs: HashMap::new(),
+                session_logs_read: vec![],
                 session_logs_error: None,
                 before_write: None,
                 after_write: None,
@@ -1468,12 +1471,18 @@ impl Host for FakeHost {
         Ok(memory_runs::run_files(&s.files, |path| s.mtimes.get(path).copied().unwrap_or(0), run_dir))
     }
 
-    fn session_log(&self, name: &str, session: &str) -> Result<Option<Vec<u8>>, OrchestratorError> {
-        let s = self.state();
+    fn session_log(&self, name: &str, session: &str, lines: Option<u32>) -> Result<Option<Vec<u8>>, OrchestratorError> {
+        let mut s = self.state();
+        s.session_logs_read.push((name.to_string(), session.to_string()));
         if let Some(error) = &s.session_logs_error {
             return Err(OrchestratorError(error.clone()));
         }
-        Ok(s.session_logs.get(&(name.to_string(), session.to_string())).map(|log| log.clone().into_bytes()))
+        let log = s.session_logs.get(&(name.to_string(), session.to_string()));
+        Ok(log.map(|log| {
+            let kept: Vec<&str> = log.split_inclusive('\n').collect();
+            let first = lines.map_or(0, |n| kept.len().saturating_sub(n as usize));
+            kept[first..].concat().into_bytes()
+        }))
     }
 }
 

@@ -12,6 +12,11 @@ use crate::host::Host;
 use crate::human::Human;
 use crate::state::{AgentRecord, Backend, RunState};
 
+/// How many of a session log's last lines are read for the limit it ends with (Agents::usage_limit), since a long
+/// session's log is megabytes and an idle agent's is read at each poll: well above the few lines of bookkeeping that
+/// follow a limit, and enough to find the limit before it, where the agent has not worked since.
+const LIMIT_LOG_LINES: u32 = 100;
+
 impl From<HerdrError> for AgentError {
     /// herdr's own errors, with a code, are refusals; the rest are failures.
     fn from(e: HerdrError) -> AgentError {
@@ -145,8 +150,28 @@ impl<H: Herdr + ?Sized> Agents for H {
         Ok(self.agent(agent_name(run, role))?.map(seen))
     }
 
-    fn usage_limit(&self, _run: &RunState, _host: &dyn Host, _role: &str) -> Result<LimitStanding, AgentError> {
-        Ok(LimitStanding::Clear)
+    fn usage_limit(
+        &self,
+        run: &RunState,
+        host: &dyn Host,
+        role: &str,
+        activity: Activity,
+    ) -> Result<LimitStanding, AgentError> {
+        let kind = run.harness(role);
+        let h = harness(kind)?;
+        let Some(session) = run.agents.get(role).and_then(|a| a.session.as_deref()).filter(|_| h.logs_limits()) else {
+            return Ok(LimitStanding::Clear);
+        };
+        Ok(match activity {
+            Activity::Working | Activity::Unknown => LimitStanding::Unsettled,
+            // It asks the human something, which a refused prompt does not get to.
+            Activity::Blocked => LimitStanding::Clear,
+            Activity::Idle => {
+                // Asked again at the next poll, so an error told here would be told at each.
+                let log = host.session_log(kind, session, Some(LIMIT_LOG_LINES)).ok().flatten();
+                log.and_then(|log| h.standing_limit(&log)).map_or(LimitStanding::Clear, LimitStanding::Reached)
+            }
+        })
     }
 
     fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<bool, AgentError> {
@@ -189,7 +214,7 @@ impl<H: Herdr + ?Sized> Agents for H {
         kind: &str,
         session: &str,
     ) -> Result<Option<Vec<Usage>>, OrchestratorError> {
-        let Some(log) = host.session_log(kind, session)? else { return Ok(None) };
+        let Some(log) = host.session_log(kind, session, None)? else { return Ok(None) };
         Ok(Some(harness(kind)?.session_usage(&log)))
     }
 

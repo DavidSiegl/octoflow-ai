@@ -374,6 +374,70 @@ fn a_claude_log_s_last_limit_since_a_time_is_read_with_its_reset() {
     assert_eq!(harness("pi").unwrap().rate_limit(log.as_bytes(), 0.0), None);
 }
 
+/// A line of a Claude Code session log of kind type, `user` or `assistant`, but for the fields given, as limit_line's.
+fn said(kind: &str, fields: Value) -> String {
+    let mut line = serde_json::json!({
+        "type": kind, "timestamp": "2026-10-03T04:00:00.000Z", "isSidechain": false,
+        "message": {"id": "m1", "model": "claude-opus-5-6", "role": kind,
+            "usage": {"input_tokens": 1, "output_tokens": 2}},
+    });
+    line.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+    line.to_string()
+}
+
+#[test]
+fn a_claude_session_stands_at_a_usage_limit_only_while_its_log_ends_with_one() {
+    let none = || serde_json::json!({});
+    let limit = |fields: Value| limit_line("2026-10-03T04:00:01.500Z", fields);
+    let (prompt, answer) = (said("user", none()), said("assistant", none()));
+    let standing = |lines: &[&String]| {
+        let log: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        harness("claude").unwrap().standing_limit(log.as_bytes())
+    };
+    let found = |resets_at: Option<i64>, worked: bool| Some(UsageLimit { resets_at, worked });
+    let reset = Some(1_791_003_600);
+
+    // Claude Code's bookkeeping goes on after the limit, and a line may be only half written.
+    let (kept, cut) = (r#"{"type":"last-prompt"}"#.to_string(), "{\"type".to_string());
+    assert_eq!(standing(&[&prompt, &answer, &prompt, &limit(none()), &kept, &cut]), found(reset, true));
+    assert_eq!(standing(&[&limit(none())]), found(reset, true), "the first prompt's");
+    let unnamed = limit(serde_json::json!({"quotaLimits": null}));
+    assert_eq!(standing(&[&prompt, &unnamed]), found(None, true));
+
+    // Tried again: an error of another kind on the way is no work.
+    let error = said("assistant", serde_json::json!({"error": "server_error", "message": {"model": "<synthetic>"}}));
+    assert_eq!(standing(&[&answer, &limit(none()), &prompt, &limit(none())]), found(reset, false));
+    assert_eq!(standing(&[&limit(none()), &prompt, &error, &prompt, &limit(none())]), found(reset, false));
+    assert_eq!(standing(&[&limit(none()), &prompt, &answer, &limit(none())]), found(reset, true));
+
+    assert_eq!(standing(&[&limit(none()), &prompt]), None, "before the latest prompt");
+    assert_eq!(standing(&[&limit(none()), &answer]), None, "worked on since");
+    let of_subagent = limit(serde_json::json!({"isSidechain": true}));
+    assert_eq!(standing(&[&prompt, &answer, &of_subagent]), None, "a subagent's");
+    assert_eq!(standing(&[&prompt, &limit(none()), &of_subagent]), found(reset, true), "a subagent's after its own");
+    let other = limit(serde_json::json!({"apiError": "overloaded"}));
+    assert_eq!(standing(&[&prompt, &other]), None, "a 429 that is no usage limit");
+    assert_eq!(standing(&[&limit(none()), &prompt, &other]), None, "nor one after a usage limit");
+    assert_eq!(standing(&[]), None);
+
+    for other in ["codex", "pi", "agy", "opencode"] {
+        assert!(!harness(other).unwrap().logs_limits(), "{other}");
+        assert_eq!(harness(other).unwrap().standing_limit(limit(none()).as_bytes()), None, "{other}");
+    }
+}
+
+#[test]
+fn a_limit_s_line_is_no_answer_of_the_model() {
+    let usage = serde_json::json!({"message": {"id": "synthetic", "model": "<synthetic>", "role": "assistant",
+        "usage": {"input_tokens": 0, "output_tokens": 0}}});
+    let log = [said("assistant", serde_json::json!({})), limit_line("2026-10-03T04:00:01.500Z", usage)].join("\n");
+
+    let counted = harness("claude").unwrap().session_usage(log.as_bytes());
+
+    let tokens: Vec<Tokens> = counted.iter().map(|u| u.tokens.expect("its tokens")).collect();
+    assert_eq!(tokens, [Tokens { input: 1, output: 2, cache_read: 0, cache_write: 0 }]);
+}
+
 #[test]
 fn a_harness_without_a_session_log_reads_none() {
     let log = concat!(

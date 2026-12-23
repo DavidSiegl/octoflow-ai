@@ -30,7 +30,8 @@ use serde_json::{json, Value};
 
 use crate::acp_adapter::Installs;
 use crate::agents::{
-    AgentError, AgentLaunch, Agents, LaunchedModel, LimitStanding, RunPlaces, Seen, Started, UsageLimit, Waiting,
+    Activity, AgentError, AgentLaunch, Agents, LaunchedModel, LimitStanding, RunPlaces, Seen, Started, UsageLimit,
+    Waiting,
 };
 use crate::env::without_withheld;
 use crate::error::OrchestratorError;
@@ -369,7 +370,13 @@ impl Agents for AcpAgents<'_> {
     /// The agent's error says that it is limited, and its harness's session log, where it keeps one, by what and until
     /// when. Without a line of it there, or a log that can be read, the error alone counts, once the log has had
     /// LIMIT_LOG_MS to be written.
-    fn usage_limit(&self, _run: &RunState, host: &dyn Host, role: &str) -> Result<LimitStanding, AgentError> {
+    fn usage_limit(
+        &self,
+        _run: &RunState,
+        host: &dyn Host,
+        role: &str,
+        _activity: Activity,
+    ) -> Result<LimitStanding, AgentError> {
         // Copied out of the lock, which the socket's threads need while the log is read.
         let Some((connection, session, kind)) =
             self.lock().get(role).map(|a| (a.connection.clone(), a.session.clone(), a.harness))
@@ -380,7 +387,7 @@ impl Agents for AcpAgents<'_> {
             return Ok(if connection.held() { LimitStanding::Unsettled } else { LimitStanding::Clear });
         };
         let h = harness(kind)?;
-        let log = host.session_log(kind, &session).unwrap_or_else(|e| {
+        let log = host.session_log(kind, &session, None).unwrap_or_else(|e| {
             self.human.log(&format!("[{role}] cannot read {kind}'s session log for its limit's reset: {e}"));
             None
         });
@@ -392,7 +399,7 @@ impl Agents for AcpAgents<'_> {
             Some(limit) => {
                 Ok(LimitStanding::Reached(UsageLimit { resets_at: limit.resets_at, worked: limited.worked }))
             }
-            None if h.session_log.is_some() && limited.answered.elapsed() < Duration::from_millis(LIMIT_LOG_MS) => {
+            None if h.logs_limits() && limited.answered.elapsed() < Duration::from_millis(LIMIT_LOG_MS) => {
                 Ok(LimitStanding::Unsettled)
             }
             None => Ok(LimitStanding::Reached(UsageLimit { resets_at: None, worked: limited.worked })),

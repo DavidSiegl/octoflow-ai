@@ -1399,12 +1399,24 @@ fn session_log_finds_the_file_under_home() {
         environment(None, &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", "")]).into_iter(),
         &Interrupt::new(),
     );
-    assert_eq!(host.session_log("claude", "abc-123").unwrap().as_deref(), Some(&b"log\n"[..]));
-    assert_eq!(host.session_log("pi", "s-1").unwrap().as_deref(), Some(&b"pi\n"[..]));
-    assert_eq!(host.session_log("claude", "other").unwrap(), None);
-    assert_eq!(host.session_log("claude", "*").unwrap(), None);
-    assert_eq!(host.session_log("claude", "").unwrap(), None);
-    assert_eq!(host.session_log("codex", "abc-123").unwrap(), None);
+    assert_eq!(host.session_log("claude", "abc-123", None).unwrap().as_deref(), Some(&b"log\n"[..]));
+    assert_eq!(host.session_log("pi", "s-1", None).unwrap().as_deref(), Some(&b"pi\n"[..]));
+    assert_eq!(host.session_log("claude", "other", None).unwrap(), None);
+    assert_eq!(host.session_log("claude", "*", None).unwrap(), None);
+    assert_eq!(host.session_log("claude", "", None).unwrap(), None);
+    assert_eq!(host.session_log("codex", "abc-123", None).unwrap(), None);
+}
+
+#[test]
+fn session_log_given_lines_reads_only_the_file_s_last_ones() {
+    let home = TempDir::new();
+    put(&home.join(".claude/projects/-proj/abc-123.jsonl"), "one\ntwo\nthree\n");
+    let env = environment(None, &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", "")]);
+    let host = ProcessHost::in_environment(env.into_iter(), &Interrupt::new());
+
+    assert_eq!(host.session_log("claude", "abc-123", Some(2)).unwrap().as_deref(), Some(&b"two\nthree\n"[..]));
+    assert_eq!(host.session_log("claude", "abc-123", Some(9)).unwrap().as_deref(), Some(&b"one\ntwo\nthree\n"[..]));
+    assert_eq!(host.session_log("claude", "other", Some(2)).unwrap(), None);
 }
 
 #[test]
@@ -1415,7 +1427,7 @@ fn session_log_finds_claude_s_file_under_its_config_dir_else_under_home() {
     put(&format!("{config}/projects/-proj/abc-123.jsonl"), "config\n");
     let log = |dir: &str| {
         let env = environment(None, &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", dir)]);
-        ProcessHost::in_environment(env.into_iter(), &Interrupt::new()).session_log("claude", "abc-123").unwrap()
+        ProcessHost::in_environment(env.into_iter(), &Interrupt::new()).session_log("claude", "abc-123", None).unwrap()
     };
     assert_eq!(log(&config).as_deref(), Some(&b"config\n"[..]));
     assert_eq!(log("").as_deref(), Some(&b"home\n"[..]));
@@ -1434,7 +1446,7 @@ fn a_session_log_removed_between_its_test_and_its_read_is_missing() {
         environment(Some(&bin.path()), &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", "")]).into_iter(),
         &Interrupt::new(),
     );
-    assert_eq!(host.session_log("claude", "abc-123").unwrap(), None);
+    assert_eq!(host.session_log("claude", "abc-123", None).unwrap(), None);
 }
 
 #[test]

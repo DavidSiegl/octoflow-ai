@@ -169,7 +169,8 @@ harness records, as of November 2026:
 
 A turn's session is the agent's when its prompt went out; a turn whose agent ended in another session, after a
 restart, has `"unknown"` tokens, since part of its work is in a log that is not its session's. The answer that an
-agent gives after writing its handoff file, if any, counts for no turn.
+agent gives after writing its handoff file, if any, counts for no turn. The line claude logs when it stops at a [usage
+limit](#usage-limits), or is refused for too many requests otherwise, is no answer of the model and is not counted.
 
 An ACP run (one the app starts over the [Agent Client Protocol](https://agentclientprotocol.com)) reads no session log:
 its tokens are the `usage` each `session/prompt` response carries (`inputTokens`, `outputTokens`, `cachedReadTokens`,
@@ -888,17 +889,22 @@ also gives apart.
 
 ### Usage limits
 
-In a run over ACP, which the desktop app starts, a claude or codex agent that stops because its subscription's usage
-limit is reached does not end its turn: the run waits, and then prompts the same session to continue
-(`CONTINUE_PROMPT`). Every agent turn waits so, the interview, a blocked turn and a fix round of the watch included.
-An agy or opencode agent, and any agent of a run in herdr, does not: there, a limit ends or stalls the turn as any
-other stop does.
+An agent that stops because its subscription's usage limit is reached does not end its turn: the run waits, and then
+prompts the same session to continue (`CONTINUE_PROMPT`). That holds for claude in every run, and for codex in a run
+over ACP, which the desktop app starts. Every agent turn waits so, the interview, a blocked turn and a fix round of the
+watch included. A codex agent in herdr, which the CLI's runs use, and an agy, opencode or pi agent in any run, do not:
+there, a limit ends or stalls the turn as any other stop does.
 
-- **How a limit is told.** By fields of the error the agent answers its prompt with, never by its message: claude's
-  adapter names a `rate_limit`, codex's `usageLimitExceeded`. claude's is any refusal for too many requests, so its
-  session log decides: a line there that names another limit than the subscription's ends the turn, as any other
-  error does. The log is looked for where [Token usage](#token-usage) says; when it is not there, cannot be read or has
+- **How a limit is told over ACP.** By fields of the error the agent answers its prompt with, never by its message:
+  claude's adapter names a `rate_limit`, codex's `usageLimitExceeded`. claude's is any refusal for too many requests,
+  so its session log decides: a line there that names another limit than the subscription's ends the turn, as any
+  other error does. The log is looked for where [Token usage](#token-usage) says; when it is not there, cannot be read or has
   no line of the limit within 5 seconds, the refusal is taken for the usage limit, with no reset known.
+- **How a limit is told in herdr.** herdr shows a limited agent as idle, like any other that stopped. So while a claude
+  agent is idle without its handoff file, the run looks at the end of its session log, on the machine the agents run on: a log
+  that ends with the subscription's limit, with no prompt or answer of the session's own agent after it
+  (`Harness::standing_limit`), starts the wait. A log that is not there or cannot be read starts none, and the turn goes
+  on as for any idle agent. A working agent's log is not read.
 - **How long it waits.** Until the reset that claude's session log names. codex names none, and claude's log may hold
   none or one already past: the run then tries again after 5, 10 and 20 minutes, and every 30 minutes from then on.
 - **The cap** is 6 hours a wait. A limit that resets later fails the run at once, and one still standing after 6 hours
@@ -907,8 +913,10 @@ other stop does.
 - **One wait or two.** An agent limited again before it got to work, that is, before a tool call, a thought or an
   answered prompt, goes on with the same wait, of which you are told once. One that worked in between starts a new wait.
   The wait, its tries included, lasts until the agent gets to work. An agent that neither works nor stops for 2 minutes
-  after a try (`LIMIT_TRY_SECONDS`) is no longer waited for, so that one that hangs still times out. The log says when
-  the wait ends.
+  after a try (`LIMIT_TRY_SECONDS`) is no longer waited for, so that one that hangs still times out. In herdr, the wait
+  goes on for those 2 minutes while the agent works on a try, as its log would have to be read to tell that it does. An
+  agent you get going yourself in its herdr pane ends the wait, and is not prompted at the reset. The log says when the
+  wait ends.
 - **Meanwhile** the turn's `--timeout` stands still, no idle notice is sent, and the agent takes no message, which the
   limit would refuse. `list`, `show` and the app say "waiting on claude's usage limit, resets 17:50", or "codex's usage
   limit, trying again at 17:50", in the local time of the machine the orchestrator runs on.

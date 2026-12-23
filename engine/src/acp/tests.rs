@@ -1391,7 +1391,7 @@ fn a_claude_agent_s_limit_is_told_with_its_log_s_reset_and_the_session_goes_on()
     let standing = |text: &str| {
         answered(&agents, &f, text);
         let host = logged_limit("usage_limit_reached", 1_791_003_600);
-        agents.usage_limit(&f.run, &host, "builder").expect("usage_limit")
+        agents.usage_limit(&f.run, &host, "builder", Activity::Idle).expect("usage_limit")
     };
 
     assert_eq!(standing("LIMITED"), reached(true), "its first");
@@ -1415,7 +1415,7 @@ fn a_limited_agent_prompted_again_is_unsettled_until_it_works_or_stops() {
     let (f, human) = (Fixture::new(), Heard::default());
     let agents = limited_agents(&f, &human, Adapter::Claude, CLAUDE_LIMIT);
     let host = FakeHost::default();
-    let standing = || agents.usage_limit(&f.run, &host, "builder").expect("usage_limit");
+    let standing = || agents.usage_limit(&f.run, &host, "builder", Activity::Idle).expect("usage_limit");
     assert_eq!(standing(), LimitStanding::Clear, "never limited");
 
     answered(&agents, &f, "LIMITED");
@@ -1461,7 +1461,7 @@ fn a_claude_agent_s_limit_without_a_line_in_a_log_that_can_be_read_is_told_once_
         let agents = limited_agents(&f, &human, Adapter::Claude, CLAUDE_LIMIT);
         let host = FakeHost::default();
         host.state().session_logs_error = unreadable.then(|| "cat: Permission denied".to_string());
-        let standing = || agents.usage_limit(&f.run, &host, "builder").expect("usage_limit");
+        let standing = || agents.usage_limit(&f.run, &host, "builder", Activity::Idle).expect("usage_limit");
 
         let asked = Instant::now();
         answered(&agents, &f, "LIMITED");
@@ -1485,7 +1485,7 @@ fn a_claude_agent_refused_for_another_rate_limit_fails_as_with_any_error() {
     answered(&agents, &f, "LIMITED");
     let host = logged_limit("rate_limited", 0);
 
-    assert_eq!(agents.usage_limit(&f.run, &host, "builder"), Ok(LimitStanding::Clear));
+    assert_eq!(agents.usage_limit(&f.run, &host, "builder", Activity::Idle), Ok(LimitStanding::Clear));
     assert_eq!(activity(&agents, &f.run), None);
     assert_eq!(human.lines(), ["[builder] claude failed: You've hit your 5-hour limit"]);
     assert_eq!(journal(&f).last().map(|e| e["kind"].clone()), Some("exited".into()));
@@ -1498,7 +1498,7 @@ fn a_codex_agent_s_usage_limit_is_told_at_once_without_a_reset_and_its_other_err
     let host = FakeHost::default();
 
     answered(&agents, &f, "LIMITED");
-    let limit = agents.usage_limit(&f.run, &host, "builder").expect("usage_limit");
+    let limit = agents.usage_limit(&f.run, &host, "builder", Activity::Idle).expect("usage_limit");
     assert_eq!(limit, LimitStanding::Reached(UsageLimit { resets_at: None, worked: true }));
 
     f.put("limit.json", &CODEX_LIMIT.replace("usageLimitExceeded", "serverOverloaded"));

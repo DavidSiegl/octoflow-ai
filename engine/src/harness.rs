@@ -1,9 +1,9 @@
 //! The agent harnesses a role can run in (HARNESS_NAMES, herdr's `--kind`): how each harness's agent starts, resumes a
 //! saved session and is granted a directory ([`Harness::launch`]), and where and how it records the tokens a session
-//! used, and the usage limit it stopped at ([`SessionLog`], [`Harness::session_usage`], [`Harness::rate_limit`]).
-//! opencode takes its model and granted directory from its config instead of its arguments (Config::OpencodeEnv). A
-//! harness that speaks the Agent Client Protocol also has an ACP launch ([`Harness::acp_launch`]), for the ACP backend
-//! (crate::acp).
+//! used, and the usage limit it stopped at ([`SessionLog`], [`Harness::session_usage`], [`Harness::rate_limit`],
+//! [`Harness::standing_limit`]). opencode takes its model and granted directory from its config instead of its
+//! arguments (Config::OpencodeEnv). A harness that speaks the Agent Client Protocol also has an ACP launch
+//! ([`Harness::acp_launch`]), for the ACP backend (crate::acp).
 //!
 //! Everything a harness differs in, its permission, resume and directory arguments and its session logs, is one row
 //! per harness, in [`HARNESSES`], so that adding a harness is adding a row.
@@ -12,6 +12,7 @@ use std::collections::HashSet;
 
 use indexmap::IndexMap;
 
+use crate::agents::UsageLimit;
 use crate::constants::HARNESS_NAMES;
 use crate::error::OrchestratorError;
 use serde_json::Value;
@@ -517,9 +518,10 @@ impl Harness {
     /// The token usage this harness's session log, as its SessionLog finds it, records for each answer of the model,
     /// oldest first; none for a harness without a session log. log is the file as it is on disk, each line read as
     /// read as JSON with each lone surrogate as U+FFFD (without_lone_surrogates), as each byte that is not UTF-8
-    /// is too. A line that is not a record of an answer, or whose counts are not all integers, is skipped. Claude
-    /// Code writes one line per content block of an answer, each with the answer's usage, so each answer counts once,
-    /// at its first line that names its usage and time.
+    /// is too. A line that is not a record of an answer, or whose counts are not all integers, is skipped; so is a rate
+    /// limit's, which Claude Code writes as an answer that used no tokens. Claude Code writes one line per content block
+    /// of an answer, each with the answer's usage, so each answer counts once, at its first line that names its usage
+    /// and time.
     pub fn session_usage(&self, log: &[u8]) -> Vec<Usage> {
         let Some(SessionLog { format, .. }) = self.session_log else { return vec![] };
         // The ids of the Claude Code answers counted so far.
@@ -532,9 +534,35 @@ impl Harness {
         out
     }
 
+    /// Whether the engine reads limits from this harness's session log; rate_limit and standing_limit find none in
+    /// another's.
+    pub fn logs_limits(&self) -> bool {
+        matches!(self.session_log, Some(SessionLog { format: LogFormat::ClaudeCode, .. }))
+    }
+
+    /// The usage limit of the human's subscription that ends this harness's session log, log as session_usage takes
+    /// it: the session's last prompt ran into it, and neither a prompt nor an answer to the session's own agent came
+    /// after it, a subagent's lines not counting. By the order of the log's lines, not their times. None for a log that
+    /// ends otherwise, in another refusal for too many requests among them.
+    pub fn standing_limit(&self, log: &[u8]) -> Option<UsageLimit> {
+        if !self.logs_limits() {
+            return None;
+        }
+        let mut backwards =
+            log.rsplit(|b| *b == b'\n').filter_map(|line| ClaudeLine::read(&String::from_utf8_lossy(line)));
+        let Some(ClaudeLine::Notice(Some(limit))) = backwards.next() else { return None };
+        let worked = backwards.find_map(|line| match line {
+            ClaudeLine::Answer => Some(true),
+            ClaudeLine::Notice(Some(earlier)) if earlier.of_subscription => Some(false),
+            ClaudeLine::Prompt | ClaudeLine::Notice(_) => None,
+        });
+        limit.of_subscription.then(|| UsageLimit { resets_at: limit.resets_at, worked: worked.unwrap_or(true) })
+    }
+
     /// The last rate limit that this harness's session log, log as session_usage takes it, records as ending an answer
-    /// to the session's own agent at since (seconds since the epoch), to the millisecond, or later; None where it records none, a harness
-    /// whose log the engine reads no limits from among them. A subagent's limit is passed over: its agent goes on.
+    /// to the session's own agent at since (seconds since the epoch), to the millisecond, or later; None where it
+    /// records none, a harness whose log the engine reads no limits from (logs_limits) among them. A subagent's limit
+    /// is passed over: its agent goes on.
     pub fn rate_limit(&self, log: &[u8], since: f64) -> Option<RateLimit> {
         match self.session_log?.format {
             LogFormat::ClaudeCode => {
@@ -554,27 +582,66 @@ pub struct RateLimit {
     pub resets_at: Option<i64>,
 }
 
+/// A line of a Claude Code session log that belongs to the conversation of the session's own agent.
+enum ClaudeLine {
+    /// Something said to the model: a prompt, or a tool's result.
+    Prompt,
+    /// The model's answer, or a part of it.
+    Answer,
+    /// What Claude Code itself wrote in the model's place, with the rate limit it tells of; None for any other notice,
+    /// such as another error.
+    Notice(Option<RateLimit>),
+}
+
+impl ClaudeLine {
+    /// line as such; None for a line of a subagent, of Claude Code's own bookkeeping, or that is not JSON.
+    fn read(line: &str) -> Option<ClaudeLine> {
+        let entry: Value = serde_json::from_str(&without_lone_surrogates(line)).ok()?;
+        if of_subagent(&entry) {
+            return None;
+        }
+        match entry.get("type")?.as_str()? {
+            "user" => Some(ClaudeLine::Prompt),
+            "assistant" => Some(match claude_refusal(&entry) {
+                None if entry.pointer("/message/model").and_then(Value::as_str) != Some("<synthetic>") => {
+                    ClaudeLine::Answer
+                }
+                refusal => ClaudeLine::Notice(refusal),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Whether entry, a line of a Claude Code session log, is a subagent's.
+fn of_subagent(entry: &Value) -> bool {
+    entry.get("isSidechain").and_then(Value::as_bool) == Some(true)
+}
+
+/// The rate limit that entry, a line of a Claude Code session log, records, a subagent's too; None for any other line.
+/// Claude Code 2.1.332 to 2.1.352 write one as an assistant line of their own, with `error` `rate_limit`, `apiError`
+/// naming which limit, and the reset in `quotaLimits`.
+fn claude_refusal(entry: &Value) -> Option<RateLimit> {
+    let is = |key: &str, value: &str| entry.get(key).and_then(Value::as_str) == Some(value);
+    (is("type", "assistant") && is("error", "rate_limit")).then(|| RateLimit {
+        of_subscription: is("apiError", "usage_limit_reached"),
+        resets_at: entry.pointer("/quotaLimits/resetsAt").and_then(Value::as_i64),
+    })
+}
+
 /// The rate limit that line of a Claude Code session log records at since or later, as Harness::rate_limit gives it;
-/// None for any other line. Claude Code 2.1.332 to 2.1.352 write one as an assistant line of their own, with `error`
-/// `rate_limit`, `apiError` naming which limit, and the reset in `quotaLimits`.
+/// None for any other line.
 fn claude_rate_limit(line: &str, since: f64) -> Option<RateLimit> {
     // Most lines are none, and a long session has many.
     if !line.contains("rate_limit") {
         return None;
     }
     let entry: Value = serde_json::from_str(&without_lone_surrogates(line)).ok()?;
-    let is = |key: &str, value: &str| entry.get(key).and_then(Value::as_str) == Some(value);
-    let of_subagent = entry.get("isSidechain").and_then(Value::as_bool) == Some(true);
-    if !is("type", "assistant") || !is("error", "rate_limit") || of_subagent {
-        return None;
-    }
+    let limit = claude_refusal(&entry).filter(|_| !of_subagent(&entry))?;
     let when = crate::timestamp::epoch_time(entry.get("timestamp")?.as_str()?).ok()?;
     // The log's times are cut to the millisecond, so a refusal in the one its prompt was sent in reads as before it.
     let millisecond = (since * 1000.0).floor() as i64;
-    ((when * 1000.0).round() as i64 >= millisecond).then(|| RateLimit {
-        of_subscription: is("apiError", "usage_limit_reached"),
-        resets_at: entry.pointer("/quotaLimits/resetsAt").and_then(Value::as_i64),
-    })
+    ((when * 1000.0).round() as i64 >= millisecond).then_some(limit)
 }
 
 /// The variable opencode reads a JSON config from, over its config files.
@@ -676,14 +743,14 @@ impl MessageId {
 fn answer_usage(format: LogFormat, line: &str, seen: &mut HashSet<MessageId>) -> Option<Usage> {
     // Each step in this order: a step that fails skips the line, and the steps before it have had their effect on
     // seen.
-    let entry: Value = serde_json::from_str(&without_lone_surrogates(line)).ok()?;
-    let entry = entry.as_object()?;
+    let record: Value = serde_json::from_str(&without_lone_surrogates(line)).ok()?;
+    let entry = record.as_object()?;
     let message = entry.get("message")?.as_object()?;
     let usage = message.get("usage")?;
     let when = crate::timestamp::epoch_time(entry.get("timestamp")?.as_str()?).ok()?;
     let keys = match format {
         LogFormat::ClaudeCode => {
-            if entry.get("type").and_then(Value::as_str) != Some("assistant") {
+            if entry.get("type").and_then(Value::as_str) != Some("assistant") || claude_refusal(&record).is_some() {
                 return None;
             }
             if !seen.insert(MessageId::of(message.get("id"))?) {

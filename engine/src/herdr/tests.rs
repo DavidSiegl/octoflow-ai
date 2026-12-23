@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use super::fake::{resumed_session, Call, FakeHerdr, Turn};
 use super::*;
-use crate::agents::AgentLaunch;
+use crate::agents::{Activity, AgentLaunch, LimitStanding, UsageLimit};
 use crate::harness::harness;
 use crate::host::fake::FakeHost;
 use crate::host::tests::{assert_scrubbed, environment, tool, with_pathspec_switches};
@@ -918,6 +918,57 @@ fn fakeherdr_plays_each_role_s_scripted_turns() {
     assert_eq!(s.panes, 2);
     assert!(s.script.values().all(|turns| turns.is_empty()));
     assert_eq!(s.run.run_id, run.run_id);
+}
+
+/// The line Claude Code logs for a usage limit that resets at 1_791_003_600, trimmed.
+const LIMIT_LINE: &str = r#"{"type": "assistant", "error": "rate_limit", "apiError": "usage_limit_reached", "quotaLimits": {"resetsAt": 1791003600}}"#;
+
+/// How a builder of harness kind in session s-1 stands to its usage limit, showing activity, on host.
+fn builder_s_limit(host: &FakeHost, kind: &str, activity: Activity) -> LimitStanding {
+    let mut run = RunState::new("20260929-120000-a1b2c3", "add a rate limiter", "/proj");
+    let mut agent = AgentRecord::new("build-a1b2c3", "w1:p2", kind);
+    agent.session = Some("s-1".to_string());
+    run.agents.insert("build".to_string(), agent);
+    let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), run.clone(), vec![]);
+    crate::agents::Agents::usage_limit(&herdr, &run, host, "build", activity).expect("usage_limit")
+}
+
+/// A host whose claude and pi sessions s-1 each logged LIMIT_LINE last.
+fn limited_host() -> FakeHost {
+    let host = FakeHost::default();
+    for kind in ["claude", "pi"] {
+        let log = format!("{LIMIT_LINE}\n");
+        host.state().session_logs.insert((kind.to_string(), "s-1".to_string()), log);
+    }
+    host
+}
+
+#[test]
+fn only_an_idle_claude_agent_s_log_is_read_for_its_usage_limit() {
+    let host = limited_host();
+    let reached = LimitStanding::Reached(UsageLimit { resets_at: Some(1_791_003_600), worked: true });
+
+    assert_eq!(builder_s_limit(&host, "claude", Activity::Working), LimitStanding::Unsettled);
+    assert_eq!(builder_s_limit(&host, "claude", Activity::Unknown), LimitStanding::Unsettled);
+    assert_eq!(builder_s_limit(&host, "claude", Activity::Blocked), LimitStanding::Clear);
+    for other in ["codex", "pi", "agy", "opencode"] {
+        for activity in [Activity::Idle, Activity::Working] {
+            assert_eq!(builder_s_limit(&host, other, activity), LimitStanding::Clear, "{other}");
+        }
+    }
+    assert_eq!(host.state().session_logs_read, []);
+
+    assert_eq!(builder_s_limit(&host, "claude", Activity::Idle), reached);
+    assert_eq!(host.state().session_logs_read, [("claude".to_string(), "s-1".to_string())]);
+}
+
+#[test]
+fn a_claude_agent_whose_log_is_missing_or_cannot_be_read_stands_at_no_limit() {
+    assert_eq!(builder_s_limit(&FakeHost::default(), "claude", Activity::Idle), LimitStanding::Clear);
+
+    let host = limited_host();
+    host.state().session_logs_error = Some("cat: Permission denied".to_string());
+    assert_eq!(builder_s_limit(&host, "claude", Activity::Idle), LimitStanding::Clear);
 }
 
 #[test]
