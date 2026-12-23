@@ -223,11 +223,12 @@ pub struct RunState {
     /// A run --worktree run's own git worktree, by its absolute path, from the run's start on: round 0 creates it
     /// there. None for a run in the project's checkout, cwd. cwd stays the project, where the run directory is.
     pub worktree: Option<String>,
-    /// The base commit whose octoflow.toml says what setup (crate::project_file) has yet to finish in worktree, if
-    /// only the look at what an earlier base's setup left there: from before the engine makes a tree there, or moves
-    /// it to that commit, until the command succeeded, so that a resume runs it again. One left by a fix round's tree
-    /// that is gone says nothing: the next tree's replaces it. None for a tree that is set up or needs no setup, and
-    /// in a state saved before there were setups. Saved only when set.
+    /// The base commit whose .worktreeinclude and octoflow.toml say what setup (crate::worktree_include,
+    /// crate::project_file) has yet to finish in worktree, if only the look at what an earlier base's setup left
+    /// there: from before the engine makes a tree there, or moves it to that commit, until all of it succeeded, so
+    /// that a resume runs it again. One left by a fix round's tree that is gone says nothing: the next tree's replaces
+    /// it. None for a tree that is set up or needs no setup, and in a state saved before there were setups. Saved only
+    /// when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_owed: Option<String>,
     /// What close did, one line such as "workspace closed; worktree deleted; branch deleted". Written by close_run,
@@ -1303,8 +1304,9 @@ impl RunState {
         format!("{}/gate-{n}-{q}", self.dir())
     }
 
-    /// The directory the setup command of the run's worktrees keeps its jobs in (crate::host_job), one `job-<k>` for
-    /// each time it started, with what it printed in job.log.
+    /// The directory the setup of the run's worktrees keeps its jobs in (crate::host_job), one `job-<k>` for each copy
+    /// of files and each setup command started, with what it printed in job.log and, for a copy, the files' paths, each
+    /// ended by a NUL, in `files`.
     pub fn setup_dir(&self) -> String {
         format!("{}/setup", self.dir())
     }

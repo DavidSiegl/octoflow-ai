@@ -281,8 +281,8 @@ this machine ([Stale runs](design.md#stale-runs)).
 
 A `--worktree` run works in `.octoflow-ai/worktrees/<key>`, checked out from `origin`'s version of the project's
 branch, so your checkout need not be clean and stays yours to use. The worktree holds only what git tracks:
-untracked and ignored files, such as a `.venv`, are not in it unless the project's setup command makes them
-([Preparing a worktree](#preparing-a-worktree)), though Claude Code still reads the project's `CLAUDE.md` from the
+untracked and ignored files, such as a `.venv`, are not in it unless the project has them copied or its setup command
+makes them ([Preparing a worktree](#preparing-a-worktree)), though Claude Code still reads the project's `CLAUDE.md` from the
 parent directory. The handoff files stay in the project's run directory. agy and claude
 get access to it through a flag, codex through one or its config of writable folders (`plan`, and a folder you have not told
 Codex to trust, are read-only, so there it asks before it writes one), opencode through a `permission.external_directory` rule in its
@@ -317,7 +317,7 @@ interview of a run that opens a pull request, the engine moves the worktree to i
 command there, before the Builder starts; a `--worktree --no-pr` run stays at the commit it started from. A run in your
 checkout is otherwise not set up, nor is the quality gate's checkout, whose commands `gate.toml` names. The run's log
 says which command runs and how long it took. What it prints goes to `setup/job-<k>/job.log` in the run's directory,
-`<k>` counting the run's setups.
+`<k>` counting the run's setups, a copy of files (below) as one of its own.
 
 - **Who decides what runs.** The command runs as you, with no sandbox and without asking you, as the test commands in
   `gate.toml` do. It is read from a commit of the base branch on `origin`, so whoever can merge to that branch decides
@@ -342,8 +342,40 @@ says which command runs and how long it took. What it prints goes to `setup/job-
   ignores what the earlier one made, the run fails and names those files. Remove them, then `resume`.
 - **Stopping it.** Ctrl-C stops the command and its children, and `resume` runs it again. `close` and `prune` stop one
   that a killed engine left running. A worktree whose setup has finished is not set up again by `resume`.
-- **Mistakes in the file.** An `octoflow.toml` that is not valid TOML, has a key other than these or a value of the
+- **Mistakes in `octoflow.toml`.** One that is not valid TOML, has a key other than these or a value of the
   wrong type fails a run before it makes or moves a worktree by it. The error names the file and the key.
+
+#### Copying ignored files
+
+A project whose agents or setup command need files git ignores, such as `.env`, lists them in `.worktreeinclude`,
+tracked at the repository's top level, by patterns in [`.gitignore` syntax](https://git-scm.com/docs/gitignore):
+
+```gitignore
+.env*
+!.env.example
+config/secrets/
+```
+
+Wherever the engine would run the setup command, with one or without, it first copies each file of your checkout that
+these patterns match and git ignores there to the same path in the worktree, with its mode. For a project on another
+machine that is the checkout there. The run's log names the first ten and says how many there are, never what is in
+them; `setup/job-<k>/files` in the run's directory lists them all.
+
+- **The agents can read what is copied**, and so can everything they run and the setup command. List only what you would
+  give them. For a fix `--watch-pr` makes, that includes the pull request branch's unreviewed code, as above.
+- **Who decides.** The patterns are read from the same commit of the base branch as the setup command, so an edit in your
+  checkout, or by the run's own change, does not count. The files are your checkout's, as they are when they are copied.
+- **What is never copied**: a file git tracks or does not ignore, a symbolic link, a file of another repository inside
+  the checkout, and anything under `.git` or `.octoflow-ai`. Left out too, and named in the log, is a file that git would
+  commit in the worktree, whose commit may track it or not ignore it, and one that a symbolic link there would lead
+  elsewhere.
+- **They stay out of the pull request as long as git ignores them.** A change that stops ignoring one would commit it;
+  the [secret scan](#requirements-in-detail) before a push is then all that can stop it.
+- **When a file cannot be copied**, as one you may not read, the run fails as when the setup command does, and `resume`
+  copies again. Each copy replaces what is at the file's path in the worktree. A pattern that matches nothing is no
+  error.
+- **They go with the worktree**, when the run or `close` or `prune` removes it. A run with nothing to publish keeps a
+  worktree that holds ignored files, these included.
 
 ## Draining specs
 

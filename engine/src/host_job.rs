@@ -1,6 +1,6 @@
 //! Jobs: commands that may take many minutes, run on a run's host detached from the engine, so that the engine keeps
-//! its heartbeat meanwhile and a job outlives an SSH connection that drops. The local gate (crate::local_gate) and a
-//! worktree's setup command (crate::workflow) run as jobs.
+//! its heartbeat meanwhile and a job outlives an SSH connection that drops. The local gate (crate::local_gate), the
+//! copy of the files a worktree is given and its setup command (crate::workflow) run as jobs.
 //!
 //! A job is known by its directory (next_dir), which outlasts the engine that started it: from there a later engine
 //! stops what one that died left running (stop_left). The directory holds job.log, what the job printed; `exit`, how

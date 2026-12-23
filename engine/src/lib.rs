@@ -45,6 +45,7 @@ pub mod summary;
 pub mod timestamp;
 pub mod workflow;
 pub mod workflow_file;
+pub mod worktree_include;
 
 #[cfg(test)]
 mod prompt_parity;

@@ -1,11 +1,14 @@
 //! The setup command of a project's octoflow.toml, run in each worktree the engine makes: on the fixture's fakes, the
-//! job played by FakeState::run_command, and, for what it does to a real tree, on real git and processes.
+//! job played by FakeState::run_command, and, for what it does to a real tree, on real git and processes. The files
+//! .worktreeinclude lists, copied there before it: on real git and processes.
 //!
-//! Not here: octoflow.toml read (crate::project_file's tests) and a job started, stopped and found again
-//! (crate::host_job's).
+//! Not here: octoflow.toml read (crate::project_file's tests), which files .worktreeinclude lists
+//! (crate::worktree_include's) and a job started, stopped and found again (crate::host_job's).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 
 use super::proofs::{proving_on, Unscanned};
 use super::worktree::{worktree_run, WORKTREE};
@@ -233,7 +236,8 @@ fn a_run_in_the_checkout_and_the_gates_checkout_are_not_set_up() {
     }
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     assert_eq!(f.gate.borrow().jobs.len(), 1);
-    assert!(f.host.state().file_reads.iter().all(|(_, path)| path != "octoflow.toml"));
+    let asked = |path: &str| path == "octoflow.toml" || path == ".worktreeinclude";
+    assert!(!f.host.state().file_reads.iter().any(|(_, path)| asked(path)));
 }
 
 /// A run in the checkout, on base abc123, resumed in fix round 1 of its watch, for a failed check, before or, with
@@ -605,7 +609,7 @@ fn a_ctrl_c_during_the_failing_stop_of_a_failed_setup_leaves_its_group_in_the_lo
     with_a_real_tree(&repo, &Failing { host: &repo.host, fails: &fails }, &interrupt, |wf, _, told| {
         wf.set_up_tree().unwrap_err();
         assert!(interrupt.is_raised());
-        let said = "could not stop what the setup command left running in process group ";
+        let said = "could not stop what the setup left running in process group ";
         let group = told.lines().iter().find_map(|l| Some(l.split_once(said)?.1.split_once(':')?.0.to_string()));
         assert!(group.is_some_and(|g| g.parse::<u32>().is_ok()), "{:?}", told.lines());
     });
@@ -635,4 +639,153 @@ fn a_run_on_another_machine_is_set_up_there() {
         call[call.len() - 2] == "remote-host" && call[call.len() - 1].contains("echo over-ssh > made")
     };
     assert!(ssh.calls().iter().any(launched));
+}
+
+/// The permission bits of the file or directory at path.
+fn mode(path: &str) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// The lines told since the start that name a copy.
+fn copies(told: &Told) -> Vec<String> {
+    told.lines().into_iter().filter(|line| line.contains("cop")).collect()
+}
+
+#[test]
+fn listed_files_are_copied_with_their_modes_before_the_command_and_again_by_a_resume() {
+    let interrupt = Interrupt::new();
+    // The command fails on its first run, after the copy, as one interrupted then does.
+    let file = "[worktree]\nsetup = \"cat .env secrets/key > seen; mkdir tried\"\n";
+    let base = [
+        ("octoflow.toml", file),
+        (".gitignore", ".env\nsecrets/\nseen\ntried/\n"),
+        (".worktreeinclude", ".env\nsecrets/\nmissing\n"),
+    ];
+    let repo = Repo::with_host(&base, ProcessHost::local(&interrupt));
+    repo.put(".env", "TOKEN=first\n");
+    repo.put("secrets/key", "sesame\n");
+    // Read-only, so that a copy over an earlier one cannot write into it.
+    for (name, bits) in [(".env", 0o640), ("secrets/key", 0o444)] {
+        std::fs::set_permissions(format!("{}/{name}", repo.path), Permissions::from_mode(bits)).unwrap();
+    }
+    with_a_real_tree(&repo, &repo.host, &interrupt, |wf, tree, told| {
+        std::fs::create_dir(format!("{tree}/tried")).unwrap();
+        let e = wf.set_up_tree().unwrap_err().to_string();
+        assert!(e.contains("mkdir tried` exited with status 1"), "{e}");
+        let read = |name: &str| std::fs::read_to_string(format!("{tree}/{name}")).unwrap();
+        assert_eq!(read("seen"), "TOKEN=first\nsesame\n");
+        assert_eq!(
+            [".env", "secrets/key", "secrets"].map(|name| mode(&format!("{tree}/{name}"))),
+            [0o640, 0o444, 0o700]
+        );
+        assert_eq!(wf.state().setup_owed, repo.base);
+
+        repo.put(".env", "TOKEN=second\n");
+        std::fs::remove_dir(format!("{tree}/tried")).unwrap();
+        wf.set_up_tree().unwrap();
+        assert_eq!(read("seen"), "TOKEN=second\nsesame\n");
+        assert_eq!(wf.state().setup_owed, None);
+
+        let lines = copies(told);
+        let list = format!("{}/job-1/files", wf.state().setup_dir());
+        assert!(
+            lines.iter().any(|l| l.ends_with(&format!(": 2, all listed in {list}: .env, secrets/key"))),
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read_to_string(list).unwrap(), ".env\0secrets/key\0");
+        let all = told.lines().join("\n");
+        assert!(!all.contains("TOKEN") && !all.contains("sesame"), "{all}");
+
+        // Nothing of them is in what the run would commit, and they go with the worktree.
+        assert_eq!(crate::host::git_status(&repo.host, tree).unwrap(), "");
+        repo.host.remove_worktree(&repo.path, tree, false).unwrap();
+        assert!(!std::path::Path::new(tree).exists());
+        assert_eq!(std::fs::read_to_string(format!("{}/secrets/key", repo.path)).unwrap(), "sesame\n");
+    });
+}
+
+#[test]
+fn a_listed_file_that_cannot_be_copied_fails_the_setup_before_its_command() {
+    let interrupt = Interrupt::new();
+    let base = [
+        ("octoflow.toml", "[worktree]\nsetup = \"touch ran\"\n"),
+        (".gitignore", "*.env\nran\n"),
+        (".worktreeinclude", "*.env\n"),
+    ];
+    let repo = Repo::with_host(&base, ProcessHost::local(&interrupt));
+    repo.put("a.env", "TOKEN\n");
+    repo.put("b.env", "TOKEN\n");
+    with_a_real_tree(&repo, &repo.host, &interrupt, |wf, tree, told| {
+        // Not by its mode, since the tests may run as root, who reads any file.
+        std::fs::create_dir_all(format!("{tree}/a.env/taken")).unwrap();
+        let e = wf.set_up_tree().unwrap_err().to_string();
+        assert!(e.contains("the copy of the files .worktreeinclude lists exited with status 1. It took "), "{e}");
+        assert!(e.contains("a.env") && !e.contains("TOKEN"), "{e}");
+        assert!(!std::path::Path::new(&format!("{tree}/ran")).exists());
+        assert_eq!(wf.state().setup_owed, repo.base);
+        assert!(!copies(told).iter().any(|line| line.starts_with("files copied")));
+    });
+}
+
+#[test]
+fn a_file_an_earlier_base_had_copied_and_a_later_one_no_longer_ignores_fails_the_run() {
+    let interrupt = Interrupt::new();
+    // Neither base names a command.
+    let base = [(".gitignore", ".env\n"), (".worktreeinclude", ".env\n")];
+    let repo = Repo::with_host(&base, ProcessHost::local(&interrupt));
+    repo.put(".env", "TOKEN\n");
+    with_a_real_tree(&repo, &repo.host, &interrupt, |wf, tree, told| {
+        wf.set_up_tree().unwrap();
+        assert!(std::path::Path::new(&format!("{tree}/.env")).exists());
+        repo.put(".gitignore", "");
+        repo.git(&["commit", "--quiet", "-m", "ignores nothing", "--", ".gitignore"]);
+        repo.git(&["push", "--quiet", "origin", "main"]);
+        // The checkout still ignores it, by a rule of its own.
+        repo.put(".gitignore", ".env\n");
+
+        let e = wf.switch_to_branch().unwrap_err().to_string();
+        assert!(e.contains("holds changes git would commit into the run's change, in .env, which"), "{e}");
+        let left_out = "git would commit them or a link is in the way: .env";
+        assert!(copies(told).iter().any(|line| line.ends_with(left_out)), "{:?}", told.lines());
+    });
+}
+
+#[test]
+fn a_fix_rounds_tree_gets_the_files_but_none_through_a_link_its_branch_holds() {
+    let interrupt = Interrupt::new();
+    let base = [(".gitignore", ".env\n"), (".worktreeinclude", ".env\n")];
+    let repo = Repo::with_host(&base, ProcessHost::local(&interrupt));
+    let branch = "orchestrator/rate-a1b2c3";
+    give_origin(&repo);
+    repo.git(&["switch", "--quiet", "-c", branch]);
+    std::os::unix::fs::symlink(&repo.outside, format!("{}/config", repo.path)).unwrap();
+    let head = repo.commit(&[(".worktreeinclude", "")], "a link, and no patterns");
+    repo.git(&["push", "--quiet", "origin", branch]);
+    repo.git(&["switch", "--quiet", "main"]);
+    repo.put(".env", "a\n");
+    repo.put("config/.env", "b\n");
+
+    let mut state = RunState::new(RUN_ID, TASK, &repo.path);
+    (state.base, state.base_branch, state.branch) = (repo.base.clone(), Some("main".into()), Some(branch.into()));
+    proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, told| {
+        wf.claim().unwrap();
+        wf.open_fix_tree(&head).unwrap();
+        let tree = wf.state().work_dir().to_string();
+        assert_eq!(std::fs::read_to_string(format!("{tree}/.env")).unwrap(), "a\n");
+        assert!(!std::path::Path::new(&format!("{}/.env", repo.outside)).exists());
+        assert!(copies(told).iter().any(|line| line.ends_with("in the way: config/.env")), "{:?}", told.lines());
+    });
+}
+
+#[test]
+fn a_run_on_another_machine_gets_the_files_of_the_checkout_there() {
+    let ssh = FakeSsh::new(&[]);
+    let repo = Repo::new(&[(".gitignore", ".env\n"), (".worktreeinclude", ".env\n")]);
+    repo.put(".env", "there\n");
+    with_a_real_tree(&repo, &ssh.host, &Interrupt::new(), |wf, tree, _| {
+        wf.set_up_tree().unwrap();
+        assert_eq!(std::fs::read_to_string(format!("{tree}/.env")).unwrap(), "there\n");
+    });
+    let copied = |call: &Vec<String>| call[call.len() - 2] == "remote-host" && call[call.len() - 1].contains("cp -pP");
+    assert!(ssh.calls().iter().any(copied));
 }

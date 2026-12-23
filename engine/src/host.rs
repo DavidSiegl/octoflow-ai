@@ -975,8 +975,7 @@ pub trait Host {
         let listing = self.git_verbatim(cwd, &["ls-tree", "-r", "--name-only", "-z", "--full-tree", git_ref])?;
         let held: HashSet<String> = utf8_paths(&listing)?.into_iter().collect();
         let (kept, gone): (Vec<&String>, Vec<&String>) = paths.iter().partition(|p| held.contains(*p));
-        let top = utf8_path(&self.git_verbatim(cwd, &["rev-parse", "--show-toplevel"])?)?;
-        let top = top.strip_suffix('\n').unwrap_or(&top);
+        let top = &top_level(self, cwd)?;
         // Deleted first: where ref has a directory and the tree a file in its place, the checkout below makes the
         // directory again, and the file's path then names it.
         if !gone.is_empty() {
@@ -2003,8 +2002,7 @@ fn put_back<H: Host + ?Sized>(
     // Over the whole trees, and filtered in PutBack::new, since an argv has a limit.
     let args = ["--name-only", "-z", "--no-renames", "--no-ext-diff", "--diff-filter=D", tree, found];
     let deleted: HashSet<String> = utf8_paths(&git_diff(host, cwd, &args)?)?.into_iter().collect();
-    let top = utf8_path(&host.git_verbatim(cwd, &["rev-parse", "--show-toplevel"])?)?;
-    done.push(PutBack::new(top.strip_suffix('\n').unwrap_or(&top), found, paths, &deleted));
+    done.push(PutBack::new(&top_level(host, cwd)?, found, paths, &deleted));
     host.restore(cwd, tree, paths)
 }
 
@@ -2028,9 +2026,16 @@ fn working_tree<H: Host + ?Sized>(host: &H, cwd: &str) -> Result<String, Orchest
     Ok(host.check(&["sh", "-c", script, "_", cwd], None, DEFAULT_TIMEOUT)?.trim().to_string())
 }
 
+/// The top level of the working tree cwd is in, an absolute path, every symbolic link in it resolved. Errors: cwd is in
+/// no working tree, or the path is not UTF-8.
+pub(crate) fn top_level<H: Host + ?Sized>(host: &H, cwd: &str) -> Result<String, OrchestratorError> {
+    let top = utf8_path(&host.git_verbatim(cwd, &["rev-parse", "--show-toplevel"])?)?;
+    Ok(top.strip_suffix('\n').unwrap_or(&top).to_string())
+}
+
 /// Run script with `sh -c`, its `$1` top, and paths on its stdin, each ended by a NUL; what it printed. Errors: `sh`
 /// cannot be started, the script exits non-zero, or it outlasts DEFAULT_TIMEOUT.
-fn sh_over_paths<H: Host + ?Sized, S: AsRef<str>>(
+pub(crate) fn sh_over_paths<H: Host + ?Sized, S: AsRef<str>>(
     host: &H,
     top: &str,
     script: &str,
@@ -2168,7 +2173,7 @@ pub(crate) fn nul_separated(out: &[u8]) -> Vec<String> {
 }
 
 /// The NUL-separated paths git printed in out, verbatim, the empty ones left out. Errors: one that is not UTF-8.
-fn utf8_paths(out: &[u8]) -> Result<Vec<String>, OrchestratorError> {
+pub(crate) fn utf8_paths(out: &[u8]) -> Result<Vec<String>, OrchestratorError> {
     out.split(|&b| b == 0).filter(|p| !p.is_empty()).map(utf8_path).collect()
 }
 
