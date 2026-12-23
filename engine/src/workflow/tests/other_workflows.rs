@@ -18,8 +18,8 @@ use crate::workflow::fixture::Outcome;
 use crate::workflow_file::{find_workflow, load_workflow_file, workflow_definition, workflow_toml};
 
 const D: &str = "/proj/.octoflow-ai/runs/20260929-120000-a1b2c3";
-/// What a step's {change} is in a run in /proj based on abc123.
-const CHANGE: &str = "`git diff --no-relative abc123` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists";
+/// What a step's {change} is in a run in /proj based on BASE_COMMIT.
+const CHANGE: &str = "`git diff --no-relative abc1230000000000000000000000000000000000` in /proj, plus the untracked files `git status --porcelain --untracked-files=all` lists";
 
 fn with_pipeline(p: &Pipeline) -> RunSettings {
     RunSettings { pipeline: Some(p.clone()), ..RunSettings::default() }
@@ -46,7 +46,7 @@ fn workflow_without_a_spec_step() {
     );
     assert_eq!(f.workflow(with_pipeline(&quick)).run(), verdict(APPROVE));
     let branch = "orchestrator/add-a-rate-limiter-a1b2c3";
-    assert_eq!(*at_first_build.borrow(), [(Some("abc123".to_string()), branch.to_string(), 1)]);
+    assert_eq!(*at_first_build.borrow(), [(Some(BASE_COMMIT.to_string()), branch.to_string(), 1)]);
     assert_eq!(
         *seen.borrow(),
         [

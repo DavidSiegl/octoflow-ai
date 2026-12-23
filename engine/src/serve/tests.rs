@@ -919,22 +919,41 @@ fn the_setup_marker_needs_the_token() {
     assert_eq!(exchange(port, raw.as_bytes()).status, Some(401));
 }
 
-#[test]
-fn setup_gate_names_each_file_init_wrote_or_kept_and_pins_no_release() {
-    // A project pinned at the stub release, which the bench's host serves and whose init writes gate.toml.
-    let bench = crate::local_gate::tests::Bench::pinned();
+/// Endpoints that reach each project by bench's host, which serves the stub gate release.
+fn answering_on(bench: &crate::local_gate::tests::Bench) -> Answering {
     let host = bench.repo.host.clone();
     let connect = move |cwd: &str, stopping: &Interrupt| {
         project_host(cwd, stopping).map(|reached| Reached { host: Arc::new(host.clone()), ..reached })
     };
-    let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
+    Answering::start(Box::new(connect), Arc::default(), Options::default())
+}
+
+#[test]
+fn setup_gate_names_each_file_init_wrote_or_kept_and_pins_no_release() {
+    // A project pinned at the stub release, which the bench's host serves and whose init writes gate.toml.
+    let bench = crate::local_gate::tests::Bench::pinned();
+    let answering = answering_on(&bench);
     let path = format!("/setup/gate?{}", urlencode(&[("cwd", &bench.repo.path)]));
     let reply = answering.post(&path, "");
     assert_eq!(reply.status, Some(200), "{reply:?}");
-    assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": true}]}));
+    assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": true}], "notes": []}));
     assert_eq!(bench.repo.git(&["status", "--porcelain"]), "?? gate.toml\n", "the pin is left as it was");
     let reply = answering.post(&path, "");
-    assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": false}]}));
+    assert_eq!(reply.json(), serde_json::json!({"files": [{"path": "gate.toml", "written": false}], "notes": []}));
+}
+
+#[test]
+fn setup_gate_answers_what_init_said_on_standard_error_as_notes() {
+    let bench = crate::local_gate::tests::Bench::pinned();
+    std::fs::write(bench.dir.join("init-said"), "kept .config/nextest.toml\n").unwrap();
+    std::fs::write(bench.dir.join("init-err"), "gate: needs its `gate` profile\n").unwrap();
+    let answering = answering_on(&bench);
+    let reply = answering.post(&format!("/setup/gate?{}", urlencode(&[("cwd", &bench.repo.path)])), "");
+    let want = json!({
+        "files": [{"path": ".config/nextest.toml", "written": false}],
+        "notes": ["gate: needs its `gate` profile"],
+    });
+    assert_eq!(reply.json(), want);
 }
 
 #[test]
@@ -3845,7 +3864,8 @@ fn a_base_that_is_no_commit_id_is_never_given_to_git() {
     for path in [None, Some("app.py")] {
         let reply = changes_reply(&answering, &repo, path, &[]);
         assert_eq!(reply.status, Some(502), "{reply:?}");
-        assert!(reply.error().contains("is not a commit id"), "{}", reply.error());
+        assert!(reply.error().contains("base: \"--output="), "{}", reply.error());
+        assert!(reply.error().contains("is not a full commit id"), "{}", reply.error());
     }
     assert!(!std::path::Path::new(&target).exists());
 }
@@ -3968,7 +3988,9 @@ fn a_merged_base_that_is_no_commit_id_is_never_given_to_git() {
     let target = format!("{}/written", repo.path);
     resave_changes_run(&repo, |state| state.merged_base = Some(format!("--output={target}")));
 
-    assert_eq!(changes_reply(&answering, &repo, None, &[]).status, Some(502));
+    let reply = changes_reply(&answering, &repo, None, &[]);
+    assert_eq!(reply.status, Some(502), "{reply:?}");
+    assert!(reply.error().contains("merged_base: \"--output="), "{}", reply.error());
     assert!(!std::path::Path::new(&target).exists());
 }
 
@@ -4176,6 +4198,18 @@ fn an_attachment_is_saved_numbered_in_the_run_s_attachments_under_a_safe_name() 
     assert_eq!(second.json(), json!({"path": format!("{dir}/2-env"), "bytes": 4}));
     assert_eq!(std::fs::read(format!("{dir}/1-screen_shot.png")).unwrap(), b"\x89PNG");
     assert_eq!(std::fs::read(format!("{dir}/2-env")).unwrap(), b"A=1\n");
+}
+
+#[test]
+fn an_upload_to_a_run_whose_attachments_are_a_link_is_refused_and_writes_nothing() {
+    let ((d, answering), elsewhere) = (running_run(), TempDir::new());
+    let dir = d.0.join(&format!("{RUNS_DIR}/{SERVE_ID}/attachments"));
+    std::os::unix::fs::symlink(elsewhere.path(), &dir).unwrap();
+
+    let reply = answering.post_bytes(&to_build(&d, "/agent/attachment", &[("name", "a.txt")]), b"a");
+
+    assert_eq!((reply.status, reply.error()), (Some(502), format!("{dir} is not a directory of the run")));
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
 }
 
 #[test]

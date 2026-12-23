@@ -5,6 +5,7 @@ use std::cell::RefCell;
 
 use super::*;
 use crate::error::OrchestratorError;
+use crate::host::fake::commit_on;
 use crate::host::{GhError, ORIGIN_LOOKUP_FAILED};
 
 /// The default run with one review round per verdict, each Builder turn changing /proj/limiter.py.
@@ -33,7 +34,7 @@ fn approved_change_becomes_a_pull_request() {
     let commit = calls.iter().find(|c| c[0] == "commit").unwrap();
     let m = commit.iter().position(|a| a == "-m").unwrap();
     assert_eq!(commit[m + 1], "Add a token-bucket rate limiter");
-    assert!(calls.contains(&strings(&["push", "--quiet", "--set-upstream", "origin", BRANCH])));
+    assert!(calls.contains(&strings(&["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)])));
     let host = f.host.state();
     let pr = &host.prs[0];
     assert_eq!((pr.base.as_str(), pr.head.as_str(), pr.draft), ("main", BRANCH, false));
@@ -102,7 +103,7 @@ fn tree_touched_during_interview_fails_before_branching() {
 
 #[test]
 fn detached_head_is_refused() {
-    let f = Fixture::on(Rc::new(FakeHost::new(Some("abc123"), "HEAD")), new_state(), vec![("spec", vec![])]);
+    let f = Fixture::on(Rc::new(FakeHost::new(Some(BASE_COMMIT), "HEAD")), new_state(), vec![("spec", vec![])]);
     assert!(failure(f.workflow(RunSettings::default()).run()).contains("detached HEAD"));
 }
 
@@ -251,12 +252,12 @@ fn no_pr_leaves_changes_and_workspace() {
 #[test]
 fn no_pr_neither_fetches_nor_merges_even_when_origin_moved() {
     let host = FakeHost::default();
-    host.state().upstream = Some("u1".into());
+    host.state().upstream = Some(UPSTREAM_COMMIT.into());
     let f = Fixture::on(Rc::new(host), new_state(), rounds(&[APPROVE]));
     let mut wf = f.workflow(no_pr());
     assert_eq!(wf.run(), verdict(APPROVE));
     assert!(f.host.state().git_calls.is_empty());
-    assert_eq!(wf.state().base.as_deref(), Some("abc123"));
+    assert_eq!(wf.state().base.as_deref(), Some(BASE_COMMIT));
 }
 
 // -- The base branch is brought up to origin's before the interview and the branch, and merged in
@@ -286,7 +287,7 @@ fn after(change: impl Fn(&mut crate::host::fake::FakeState) + 'static, mut turn:
 #[test]
 fn base_is_fast_forwarded_before_the_interview() {
     let host = FakeHost::default();
-    host.state().upstream = Some("u1".into());
+    host.state().upstream = Some(UPSTREAM_COMMIT.into());
     let at_interview = Rc::new(RefCell::new(vec![]));
     let seen = Rc::clone(&at_interview);
     let mut spec = spec_turn();
@@ -300,7 +301,7 @@ fn base_is_fast_forwarded_before_the_interview() {
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let (calls, head) = at_interview.borrow()[0].clone();
     assert_eq!(calls[position(&calls, FETCH) + 1], strings(FAST_FORWARD));
-    assert_eq!(head.as_deref(), Some("u1"));
+    assert_eq!(head.as_deref(), Some(UPSTREAM_COMMIT));
 }
 
 #[test]
@@ -378,15 +379,15 @@ fn diverged_base_stops_before_the_interview() {
 #[test]
 fn base_is_fast_forwarded_again_before_branching() {
     let seen = seen();
-    let spec = after(|h| h.upstream = Some("u2".into()), spec_turn());
+    let spec = after(|h| h.upstream = Some(UPSTREAM_COMMIT.into()), spec_turn());
     let f = Fixture::new(script(Some(spec), None, Some(recording(review_turn(1, APPROVE), &seen)), APPROVE));
     let mut wf = f.workflow(RunSettings::default());
     assert_eq!(wf.run(), verdict(APPROVE));
     let calls = git_calls(&f);
     let switch = position(&calls, &["switch", "-c", BRANCH]);
     assert_eq!(calls[switch - 2..switch], [strings(FETCH), strings(FAST_FORWARD)]);
-    assert_eq!(wf.state().base.as_deref(), Some("u2"));
-    assert!(seen.borrow()[0].contains("git diff --no-relative u2"));
+    assert_eq!(wf.state().base.as_deref(), Some(UPSTREAM_COMMIT));
+    assert!(seen.borrow()[0].contains(&format!("git diff --no-relative {UPSTREAM_COMMIT}")));
 }
 
 #[test]
@@ -399,21 +400,21 @@ fn switching_away_from_the_base_during_the_interview_is_refused() {
 
 #[test]
 fn moved_base_is_merged_before_the_push() {
-    let build = after(|h| h.upstream = Some("u3".into()), build_turn(1));
+    let build = after(|h| h.upstream = Some(UPSTREAM_COMMIT.into()), build_turn(1));
     let f = Fixture::new(script(None, Some(build), None, APPROVE));
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
     let commit = calls.iter().position(|c| c[0] == "commit").unwrap();
-    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", BRANCH]);
+    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
     assert!(commit < position(&calls, MERGE));
     assert!(position(&calls, MERGE) < push);
     let host = f.host.state();
-    assert_eq!(host.head.as_deref(), Some("merge-u3"));
+    assert_eq!(host.head.as_deref(), Some(format!("merge-{UPSTREAM_COMMIT}").as_str()));
     assert!(!host.prs[0].draft);
     assert!(!host.prs[0].body.starts_with("> [!WARNING]"));
     drop(host);
     assert_eq!(f.saved().get("conflicts"), Some(&Value::Array(vec![])));
-    assert_eq!(f.saved().get("merged_base"), Some(&Value::from("u3")));
+    assert_eq!(f.saved().get("merged_base"), Some(&Value::from(UPSTREAM_COMMIT)));
     assert!(!f.told.titles().iter().any(|t| t.contains("conflicts")));
 }
 
@@ -422,7 +423,7 @@ fn base_already_merged_is_not_merged_again() {
     let f = Fixture::new(script(None, None, None, APPROVE));
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
-    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", BRANCH]);
+    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
     // Publish finds the base in HEAD, so it has no merged base to save (Host::merge_upstream); the merge asks whether
     // one is already in progress, as a fix round's resume needs (Host::start_merge), then finds the base in HEAD too;
     // then the branch's commit is read, for the secret scan before the push.
@@ -444,7 +445,7 @@ fn base_already_merged_is_not_merged_again() {
 fn conflicting(verdict_word: &str) -> (Fixture, RunState) {
     let build = after(
         |h| {
-            h.upstream = Some("u3".into());
+            h.upstream = Some(UPSTREAM_COMMIT.into());
             h.conflicts = vec!["limiter.py".into(), "docs/api.md".into()];
         },
         build_turn(1),
@@ -462,12 +463,12 @@ fn conflicting(verdict_word: &str) -> (Fixture, RunState) {
 fn conflict_is_aborted_and_opens_a_draft_that_says_so() {
     let (f, _) = conflicting(APPROVE);
     let calls = git_calls(&f);
-    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", BRANCH]);
+    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
     assert!(position(&calls, MERGE) < position(&calls, &["merge", "--abort"]));
     assert!(position(&calls, &["merge", "--abort"]) < push);
     let host = f.host.state();
     // Pushed without the merge.
-    assert_eq!(host.head.as_deref(), Some("abc123+commit"));
+    assert_eq!(host.head.as_deref(), Some(commit_on(BASE_COMMIT).as_str()));
     assert!(!host.merge_head);
     let pr = &host.prs[0];
     assert!(pr.draft);

@@ -161,7 +161,7 @@ fn on_in_the_reviewers_step_judges_the_builders_report_before_the_review() {
     f.put(&f.state.build_path(1), "report 1");
     assert_eq!(f.workflow(f.as_saved_gated()).run(), verdict(APPROVE));
     assert_eq!(judged(&f), [job(&f, 1, 1)]);
-    assert_eq!(f.host.state().snapshots[0].0, "abc123");
+    assert_eq!(f.host.state().snapshots[0].0, BASE_COMMIT);
     let reviews = reviews.borrow();
     assert_eq!(reviews.len(), 1);
     assert!(reviews[0].contains(&format!("The Builder's report is in {}", f.state.build_path(1))), "{}", reviews[0]);
@@ -485,7 +485,7 @@ fn the_note_follows_a_conflict_warning() {
     let mut state = gated_pr_run("quality", 1);
     let host = pr_host();
     turn_off(&mut state, &DEFAULT_WORKFLOW, &host).expect("the gate turns off");
-    (host.state().upstream, host.state().conflicts) = (Some("u3".into()), vec!["limiter.py".into()]);
+    (host.state().upstream, host.state().conflicts) = (Some(UPSTREAM_COMMIT.into()), vec!["limiter.py".into()]);
     let f = Fixture::resume(host, state, vec![("review", vec![review_turn(1, APPROVE)])], &[], &[]);
     f.put(&f.state.build_path(1), "report 1");
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));

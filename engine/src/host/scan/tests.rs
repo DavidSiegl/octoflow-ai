@@ -500,6 +500,27 @@ fn push_branch_scans_the_branch_s_commit_and_tracks_it() {
     assert!(OrchestratorError::from(PushError::Leaks(found)).0.starts_with("gitleaks found 1 secret in"));
 }
 
+/// git takes `+main` for a branch's name, and in a push's argument for main, forced.
+#[test]
+fn push_branch_pushes_a_branch_whose_name_starts_with_a_plus_under_that_name() {
+    let s = Scan::new();
+    s.repo.git(&["push", "--quiet", "--force", "origin", "main"]);
+    let commit_of = |name: &str| s.repo.git(&["ls-remote", "origin", &format!("refs/heads/{name}")]);
+    let main = commit_of("main");
+    s.repo.git(&["switch", "--quiet", "-c", "+main"]);
+    let commit = s.repo.commit(&[("b.txt", "b\n")], "clean");
+    // A local main that origin's could only be forced to.
+    s.repo.git(&["branch", "--force", "main", &format!("{commit}~1")]);
+    s.repo.git(&["switch", "--quiet", "main"]);
+    s.repo.git(&["commit", "--quiet", "--amend", "--allow-empty", "-m", "rewritten"]);
+    s.repo.git(&["switch", "--quiet", "+main"]);
+    let report = format!("{}/leaks.json", s.run_dir);
+    s.repo.host.push_branch(&s.repo.path, &s.repo.path, "+main", s.repo.base(), &report).unwrap();
+    assert_eq!(commit_of("main"), main);
+    assert!(commit_of("+main").starts_with(&commit), "{}", commit_of("+main"));
+    assert_eq!(s.repo.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]).trim(), "origin/+main");
+}
+
 // -- The scan's helpers against host.json -----------------------------------------------------------------------------
 
 fn recorded(kind: &str) -> Value {

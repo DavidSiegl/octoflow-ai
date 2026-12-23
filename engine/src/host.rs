@@ -10,6 +10,7 @@ use indexmap::IndexMap;
 
 use crate::constants::{CONSOLE_TAIL_LINES, NETWORK_TIMEOUT, PROJECT_DIR, PROOF_COPIES_DIR, REMOTE, RUNS_DIR};
 use crate::error::{path_text, OrchestratorError};
+use crate::git_names::{is_branch_name, is_commit_id};
 use crate::harness::{harness, SessionLog};
 use crate::json::ValueExt;
 use crate::paths::file_name;
@@ -1053,8 +1054,10 @@ pub trait Host {
         // the tracking ref and can set the upstream. git pushes to every push URL set, so one the user set relative is
         // still tried as they wrote it, and fails in a worktree.
         let push_url = resolved.map(|url| format!("remote.{REMOTE}.pushurl={url}"));
+        // Both sides in full: in a bare name git reads a leading `+` as a forced push of the branch named by the rest.
+        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
         let mut args: Vec<&str> = push_url.iter().flat_map(|setting| ["-c", setting.as_str()]).collect();
-        args.extend(["push", "--quiet", "--set-upstream", REMOTE, branch]);
+        args.extend(["push", "--quiet", "--set-upstream", REMOTE, &refspec]);
         git_timed(self, cwd, &args, NETWORK_TIMEOUT)?;
         Ok(())
     }
@@ -2753,9 +2756,10 @@ fn pr_fields<T>(url: &str, out: &str, parsed: Result<Option<T>, String>) -> Resu
     }
 }
 
-/// The branch name at key of pr, a JSON object. Errors: as subscript's, and a value that is no name.
+/// The branch name at key of pr, a JSON object, one git can be given as an argument (is_branch_name). Errors: as
+/// subscript's, and a value that is no such name, naming key.
 fn branch_name<'a>(pr: &'a Value, key: &str) -> Result<&'a str, String> {
-    subscript(pr, key)?.as_str().filter(|name| !name.is_empty()).ok_or_else(|| format!("{key:?} is no branch name"))
+    subscript(pr, key)?.as_str().filter(|name| is_branch_name(name)).ok_or_else(|| format!("{key:?} is no branch name"))
 }
 
 /// The entry key of value, a JSON object. Errors: an object without key, naming it, or a value that is no object,
@@ -2765,11 +2769,6 @@ fn subscript<'a>(value: &'a Value, key: &str) -> Result<&'a Value, String> {
         Value::Object(map) => map.get(key).ok_or_else(|| format!("{key:?} is missing")),
         other => Err(format!("{} where an object with {key:?} belongs", other.kind())),
     }
-}
-
-/// Whether text is a full commit id: 40 to 64 lowercase hex digits, as SHA-1 and SHA-256 repositories write them.
-pub(crate) fn is_commit_id(text: &str) -> bool {
-    (40..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The seconds a command printed, out, as decimal_int reads them; what names what printed them. Errors: out is no

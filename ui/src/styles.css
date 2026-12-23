@@ -1296,12 +1296,14 @@ ul.files time {
   font-size: 0.85em;
 }
 
-.conversation .prompt {
+/* A prompt, its sender told by the colour of the rule down its left. Only the element in the list item: the item has the
+ * class too, for its kind. */
+.conversation .item > .prompt {
   padding-left: 8px;
   border-left: 2px solid var(--edge);
 }
 
-.conversation .prompt.from-human {
+.conversation .item > .prompt.from-human {
   border-left-color: var(--accent);
 }
 

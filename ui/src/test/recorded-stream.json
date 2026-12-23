@@ -82,6 +82,7 @@
       "error": null
      },
      "nothing_to_publish": false,
+     "push_only": null,
      "watch": null,
      "watch_words": null,
      "turns": [
@@ -255,6 +256,7 @@
      "worktree": null,
      "pr": null,
      "nothing_to_publish": false,
+     "push_only": null,
      "watch": null,
      "watch_words": null,
      "turns": [
@@ -354,6 +356,7 @@
      "worktree": null,
      "pr": null,
      "nothing_to_publish": false,
+     "push_only": null,
      "watch": null,
      "watch_words": null,
      "turns": [
@@ -478,6 +481,7 @@
      "worktree": null,
      "pr": null,
      "nothing_to_publish": false,
+     "push_only": null,
      "watch": null,
      "watch_words": null,
      "turns": [
@@ -625,6 +629,7 @@
      "worktree": null,
      "pr": null,
      "nothing_to_publish": false,
+     "push_only": null,
      "watch": null,
      "watch_words": null,
      "turns": [

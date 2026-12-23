@@ -40,6 +40,7 @@ function record(ended: (string | null)[], extra: Partial<RunRecord> = {}): RunRe
     worktree: "/home/me/proj/.octoflow-ai/worktrees/c4a9e1",
     pr: null,
     nothing_to_publish: false,
+    push_only: null,
     watch: null,
     watch_words: null,
     turns: ended.map((ended_at, i) => ({

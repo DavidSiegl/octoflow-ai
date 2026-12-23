@@ -817,6 +817,7 @@ impl RunFolder {
         let state = saved.state().map_err(|e| e.0)?;
         let folder = Path::new(state.work_dir());
         // A relative folder would be taken from the app's own directory, and one starting with `-` as the opener's flag.
+        // The engine's read refuses such a worktree, but not such a checkout (`RunState::cwd`).
         if !folder.is_absolute() {
             return Err(format!("run {run} saves its folder as {}, not an absolute path", folder.display()));
         }

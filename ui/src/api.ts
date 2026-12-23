@@ -204,6 +204,9 @@ export interface RunRecord {
   pr: { url: string; state: string | null; error: string | null } | null;
   /** Whether the run succeeded with nothing tracked changed since its base, and so opened no pull request. */
   nothing_to_publish: boolean;
+  /** How far a run is that `resume --no-pr` has end with its branch pushed and no pull request: "asked" until publish
+   * pushes the branch, and for good when nothing_to_publish, then "pushed"; null for every other run. */
+  push_only: "asked" | "pushed" | null;
   /** Where the watch of a --watch-pr run last found its pull request on its way to merged and built: null outside the
    * watch, and before its first look; a failed watch keeps the stage it last saw. "fixing" while a fix round answers
    * a failing check, a conflict or review threads. */
@@ -287,6 +290,13 @@ export interface SetupReport {
 export interface GateFile {
   path: string;
   written: boolean;
+}
+
+/** What setting up the quality gate gave: the files it looked after, and notes, what the gate's init said besides for
+ * the user to act on, such as what a file it kept must hold, a line each; empty when it said nothing. */
+export interface GateSetupReport {
+  files: GateFile[];
+  notes: string[];
 }
 
 /** The workflow a run takes unless another is chosen, as `run` takes it without --workflow, and the one a new
@@ -676,15 +686,17 @@ export class Api {
   /** Write, at the top level of the project's checkout where its agents run, what `--quality-gate local` reads,
    * where it is missing: a starter gate.toml, which `gate init` of the gate release that judges the project writes,
    * guessing its test commands from the project's kind, and no ci/gate.pin, so the project follows the gate release built into octoflow. Nothing is committed, and a run's gate
-   * reads it from its base commit. Resolves to each file; rejects with the server's error message, status 502 for
-   * a project it cannot reach or a setup that fails,
-   * as for a directory in no git checkout. */
-  async setUpGate(project: Project): Promise<GateFile[]> {
-    const body = (await this.json(this.url("/setup/gate", project, {}), { method: "POST" })) as { files?: unknown };
+   * reads it from its base commit. Rejects with the server's error message, status 502 for a project it cannot reach
+   * or a setup that fails, as for a directory in no git checkout. */
+  async setUpGate(project: Project): Promise<GateSetupReport> {
+    const body = (await this.json(this.url("/setup/gate", project, {}), { method: "POST" })) as Partial<GateSetupReport>;
     if (!Array.isArray(body.files)) {
       throw new HttpError(200, "the answer has no files");
     }
-    return body.files as GateFile[];
+    if (!Array.isArray(body.notes)) {
+      throw new HttpError(200, "the answer has no notes");
+    }
+    return { files: body.files, notes: body.notes };
   }
 
   /** Why the machine the project is on cannot run the local quality gate, in the words a run with quality_gate fails

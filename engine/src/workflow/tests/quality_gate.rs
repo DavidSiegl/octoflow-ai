@@ -102,7 +102,7 @@ fn gate_passes_first_time() {
     assert_eq!(wf.run(), verdict(APPROVE));
 
     assert_eq!(f.gate.borrow().jobs.len(), 1);
-    assert_eq!(f.host.state().snapshots[0].0, "abc123");
+    assert_eq!(f.host.state().snapshots[0].0, BASE_COMMIT);
     let state = &f.state;
     assert_eq!(
         f.quality_file(1, 1),

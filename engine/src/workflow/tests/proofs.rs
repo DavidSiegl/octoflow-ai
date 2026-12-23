@@ -326,7 +326,7 @@ fn a_workflow_without_proof_command_runs_none() {
 fn resumed_in_review(proj: &TempDir, review: &str, proofs: Vec<ProofRun>) -> (Fixture, RunState, Vec<String>) {
     let mut state = RunState::new(RUN_ID, TASK, &proj.path());
     (state.phase, state.round, state.workflow, state.base) =
-        ("review".into(), 1, "quick".into(), Some("abc123".into()));
+        ("review".into(), 1, "quick".into(), Some(BASE_COMMIT.into()));
     state.proofs = proofs;
     let seen = seen();
     let f = on_real_processes(
@@ -450,7 +450,8 @@ fn a_round_with_no_proof_to_carry_prompts_the_reviewer_as_before() {
 /// report before n written: the fixture, on a FakeHost whose processes are real.
 fn saved_with_proofs(proj: &TempDir, phase: &str, n: u32, runs: Vec<ProofRun>, script: Script) -> Fixture {
     let mut state = RunState::new(RUN_ID, TASK, &proj.path());
-    (state.phase, state.round, state.workflow, state.base) = (phase.into(), n, "quick".into(), Some("abc123".into()));
+    (state.phase, state.round, state.workflow, state.base) =
+        (phase.into(), n, "quick".into(), Some(BASE_COMMIT.into()));
     state.proofs = runs;
     let f = on_real_processes(state.clone(), script);
     for i in 1..n {

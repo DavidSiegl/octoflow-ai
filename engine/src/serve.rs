@@ -24,6 +24,7 @@ use crate::harness::Adapter;
 use crate::herdr::{AgentConsole, ProcessHerdr};
 use crate::host::{Host, ProcessHost};
 use crate::interrupt::Interrupt;
+use crate::local_gate::SetUpReport;
 use crate::project_dir::{find_project, Project};
 use changes::{Diff, Source};
 use close_choice::CloseChoice;
@@ -292,8 +293,9 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 ///   which takes minutes, unless one runs, and answers 202 {"installing": true} at once; /setup/adapters tells how
 ///   it goes. 400 for a NAME that has no adapter (crate::harness::Adapter), 500 for an install that cannot start.
 /// - POST /setup/gate?cwd=DIR: sets the project up for `--quality-gate local` (ProjectRuns::set_up_gate) and answers
-///   {"files": [{"path", "written"}, ...]}, written false for a file it kept; 400 for a cwd missing, 502 for a project
-///   that cannot be reached or a setup that fails, as for a cwd in no git checkout.
+///   {"files": [{"path", "written"}, ...], "notes": [TEXT, ...]}, written false for a file it kept, and notes what
+///   `gate init` said besides, a line each (SetUpReport::notes), [] when it said nothing; 400 for a cwd missing, 502
+///   for a project that cannot be reached or a setup that fails, as for a cwd in no git checkout.
 /// - /gate: {"problem"}, why the project's machine cannot run the local quality gate, null when it can
 ///   (ProjectRuns::gate_problem); 502 when that cannot be found out, as for a project that cannot be reached.
 /// - /workflows: what a run can be started with, as start::offered_workflows gives it from the configuration
@@ -1078,11 +1080,11 @@ impl Endpoints {
         let set_up =
             self.project_of(query, &["cwd"]).and_then(|project| project.set_up_gate().map_err(|e| (502, error(&e.0))));
         match set_up {
-            Ok(files) => {
+            Ok(SetUpReport { files, notes }) => {
                 let files = files
                     .into_iter()
                     .map(|f| object([("path", Value::from(f.path)), ("written", Value::from(f.written))]));
-                (200, object([("files", Value::Array(files.collect()))]))
+                (200, object([("files", Value::Array(files.collect())), ("notes", Value::from(notes))]))
             }
             Err(answer) => answer,
         }

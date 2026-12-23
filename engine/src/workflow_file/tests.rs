@@ -633,6 +633,36 @@ fn review_bots_in_a_file() {
     }
 }
 
+#[test]
+fn a_blank_login_in_review_bots_is_refused() {
+    let Value::Object(mut definition) = workflow_definition(&quick()) else { panic!("an object") };
+    for bad in [serde_json::json!([""]), serde_json::json!(["  "]), serde_json::json!(["cursor[bot]", "\t\n"])] {
+        definition.insert("review_bots".into(), bad.clone());
+        assert_eq!(
+            parse_workflow("bad", &Value::Object(definition.clone()), &built_in()).unwrap_err(),
+            "review_bots: it is blank; name a bot's login",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_run_saved_with_a_blank_login_in_review_bots_has_its_workflow_without_it() {
+    let mut saved = workflow_definition(&quick());
+    for (logins, kept) in
+        [(serde_json::json!([""]), vec![]), (serde_json::json!(["  ", "cursor[bot]"]), vec!["cursor[bot]"])]
+    {
+        saved["review_bots"] = logins;
+        assert_eq!(run_pipeline("quick", Some(&saved), &built_in()).unwrap().review_bots(), kept);
+    }
+    saved["review_bots"] = serde_json::json!(["", 1]);
+    assert_eq!(
+        run_pipeline("quick", Some(&saved), &built_in()).unwrap_err().0,
+        "the definition of workflow quick saved with the run is invalid: \
+         review_bots must be a list of bot logins, each a string"
+    );
+}
+
 // -- Editing a workflow: read_workflow, check_workflow, save_workflow, delete_workflow -------------------------------
 
 /// A workflow file of default's steps by use, with a comment: a workflow not in canonical form.

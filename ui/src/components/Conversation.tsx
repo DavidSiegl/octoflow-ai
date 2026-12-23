@@ -93,7 +93,7 @@ export function Conversation({ api, project, record, role, visible }: Props) {
   const attachments = useAttachments((file) => api.attach(project, run, role, file), start);
   // True while a message is being sent: it can be neither sent again nor changed until the send settles.
   const [sending, setSending] = useState(false);
-  const list = useFollowEnd<HTMLOListElement>(events, start);
+  const { ref: list } = useFollowEnd<HTMLOListElement>(events, start);
 
   // Derived once per change of events, which grows by a chunk per token the agent says: a long session holds tens of
   // thousands, too many to walk again at each keystroke in the message box.

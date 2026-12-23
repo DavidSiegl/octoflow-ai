@@ -51,6 +51,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **An upload follows a link above `attachments/`.** Found by reading, 2026-12-22 (`.scratch/todo/issues/210`): `save`
+  (`engine/src/serve/attachments.rs`) opens `<run>/attachments` with `O_NOFOLLOW`, which holds for the last component
+  only, so a link at `.octoflow-ai`, `runs` or the run's directory is followed. An agent that can write there can make
+  serve, unconfined, create a new `<n>-<safe name>` file with the human's bytes, in an `attachments/` it makes if missing,
+  where the link leads. serve's look at the run beforehand (`Host::run_state_inside`) refuses only a run directory that
+  leads out of `runs/`, by path, so not a linked `.octoflow-ai` or `runs`, nor a swap after it; `message_text` refuses
+  such a file only once a message names it. What would close it: `save` given the project and the run id, and each
+  directory below the project's real path opened from the one before with `O_DIRECTORY | O_NOFOLLOW`.
 - **Codex's question about a new hook swallows the role's prompt.** Found by a sample run, 2026-12-21, codex 0.179.0 and
   herdr 0.9.1: after its folder question is answered, Codex asks whether to trust the `SessionStart` hook that herdr's
   integration adds, herdr reports it idle meanwhile, and the prompt goes to the dialog. The run says the role is
@@ -68,6 +76,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   so an older engine's run live under the old name in a subdirectory is not seen from the top level"
   (`engine/src/project_dir.rs`). What would close it: the advice naming the run's own directory; the second goes with
   `old_project_dir`. Both end once no subdirectory holds runs from before a project was a whole checkout.
+- **Other items of an agent's conversation are styled twice too.** Found in todo/208, in headless Chromium: Conversation
+  (`ui/src/components/Conversation.tsx`) gives each list item its kind as a class, which `ItemView` also gives the
+  element in it, so `.conversation .permission` (`ui/src/styles.css`) draws a permission in two boxes, and the rule that
+  makes `.session` and `.thought` 0.85em makes their text 0.72em. What would close it: the list item without its kind,
+  which no rule needs (`Conversation.test.tsx` reads it), and then `.conversation .item > .prompt` as plain
+  `.conversation .prompt`.
 - **A message typed to an agent is not guarded when the app closes.** Decided against (the user's ruling,
   2026-12-02, GitHub #807, `.scratch/gui-review-2/issues/19`): registering it with `useUnsaved` (`ui/src/unsaved.ts`)
   as RunForm's task and WorkflowEditor's changes are, so that CloseGuard asks before dropping it. Neither
@@ -346,3 +360,7 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   stale condition (`Condition::Stale`, `engine/src/runs.rs`) and `resume_command` together. Decided against (the
   user's ruling, 2026-12-09): dropping `WaitReason::Stale` changes what `list --json`'s `waiting` key means, and
   breaks its record, to save one redundant key.
+- **`--pin-gate`'s help names too old a release.** Found by reading, 2026-12-22 (todo/204): it says "octoflow-gate
+  VERSION, 0.7.0 or later" (`engine/src/cli/args.rs`, doctor's `pin-gate`), but `set_up` refuses a release before
+  0.28.0, the first with `gate init` (`FIRST_WITH_INIT`, `engine/src/local_gate.rs`). What would close it: the help
+  saying 0.28.0, taken from that constant.

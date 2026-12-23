@@ -108,8 +108,9 @@ export interface FakeSetup {
   reportText?: string;
   markError?: string;
   marked?: number;
-  /** What POST /setup/gate answers: these files (none unless given), or a 502 with gateError when given. */
+  /** What POST /setup/gate answers: these files and notes (none unless given), or a 502 with gateError when given. */
   gateFiles?: GateFile[];
+  gateNotes?: string[];
   gateError?: string;
   /** The query's cwd of each POST /setup/gate, in order. */
   gateCwds?: (string | null)[];
@@ -383,7 +384,8 @@ export function stubServer(
     }
     if (pathname === "/setup/gate" && init?.method === "POST") {
       setup.gateCwds = [...(setup.gateCwds ?? []), searchParams.get("cwd")];
-      return setup.gateError === undefined ? answer(200, { files: setup.gateFiles ?? [] }) : answer(502, { error: setup.gateError });
+      const report = { files: setup.gateFiles ?? [], notes: setup.gateNotes ?? [] };
+      return setup.gateError === undefined ? answer(200, report) : answer(502, { error: setup.gateError });
     }
     if (pathname === "/setup/adapter" && init?.method === "POST") {
       setup.installed = [...(setup.installed ?? []), searchParams.get("agent")];
@@ -545,3 +547,28 @@ export function fakeMediaQuery(matches: boolean) {
   };
 }
 
+/** Stub ResizeObserver, which jsdom lacks, until the test ends (setup.ts): the function returned calls what each
+ * observer now observing el was given, as el's size changing does. */
+export function stubResizeObserver(): (el: Element) => void {
+  const observers = new Set<{ resized: () => void; observed: Set<Element> }>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      private watch: { resized: () => void; observed: Set<Element> };
+      constructor(resized: () => void) {
+        this.watch = { resized, observed: new Set() };
+        observers.add(this.watch);
+      }
+      observe(el: Element) {
+        this.watch.observed.add(el);
+      }
+      unobserve(el: Element) {
+        this.watch.observed.delete(el);
+      }
+      disconnect() {
+        this.watch.observed.clear();
+      }
+    },
+  );
+  return (el) => [...observers].filter((o) => o.observed.has(el)).forEach((o) => o.resized());
+}

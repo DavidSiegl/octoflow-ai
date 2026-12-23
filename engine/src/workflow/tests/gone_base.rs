@@ -18,14 +18,14 @@ const GONE: &str = "todo-tickets-1203";
 const BASED_ON_MAIN: &str =
     "todo-tickets-1203 is gone from origin (its pull request merged?); the run is based on main, origin's default branch";
 
-/// A FakeHost of /proj on GONE, clean, whose origin has main at m1 and not GONE; GONE's upstream is still origin's GONE
-/// when pushed, else it has none.
+/// A FakeHost of /proj on GONE, clean, whose origin has main at UPSTREAM_COMMIT and not GONE; GONE's upstream is still
+/// origin's GONE when pushed, else it has none.
 fn on_gone(pushed: bool) -> FakeHost {
-    let host = FakeHost::new(Some("abc123"), GONE);
+    let host = FakeHost::new(Some(BASE_COMMIT), GONE);
     {
         let mut s = host.state();
         s.remote.clear();
-        s.remote.insert("main".into(), "m1".into());
+        s.remote.insert("main".into(), UPSTREAM_COMMIT.into());
         if pushed {
             s.upstream_config.insert(GONE.into(), format!("origin refs/heads/{GONE}"));
         }
@@ -75,8 +75,8 @@ fn an_in_place_run_on_a_branch_origin_deleted_switches_to_origin_s_default_branc
     {
         let mut s = host.state();
         // GONE as a local branch of its own, so it is seen to outlive the switch; origin's main is ahead of the clone's.
-        s.branches.insert(GONE.into(), "abc123".into());
-        s.upstream = Some("m1".into());
+        s.branches.insert(GONE.into(), BASE_COMMIT.into());
+        s.upstream = Some(UPSTREAM_COMMIT.into());
     }
     let seen = Rc::new(RefCell::new(vec![]));
     let script = vec![
@@ -90,7 +90,7 @@ fn an_in_place_run_on_a_branch_origin_deleted_switches_to_origin_s_default_branc
     assert_eq!(wf.state().base_branch.as_deref(), Some("main"));
     assert!(f.told.lines().iter().any(|l| l.ends_with(BASED_ON_MAIN)), "{:?}", f.told.lines());
     let (branch, head, branches) = seen.borrow()[0].clone();
-    assert_eq!((branch.as_str(), head.as_deref()), ("main", Some("m1")));
+    assert_eq!((branch.as_str(), head.as_deref()), ("main", Some(UPSTREAM_COMMIT)));
     assert!(branches.contains(&GONE.to_string()), "{branches:?}");
     assert!(ran(&f, &["branch", "--quiet", "--track", "main", "origin/main"]));
     assert!(ran(&f, FAST_FORWARD));
@@ -103,9 +103,9 @@ fn an_in_place_run_with_a_local_default_branch_switches_to_it_and_fast_forwards_
     let host = on_gone(true);
     {
         let mut s = host.state();
-        s.branches.insert(GONE.into(), "abc123".into());
+        s.branches.insert(GONE.into(), BASE_COMMIT.into());
         s.branches.insert("main".into(), "m0".into());
-        s.upstream = Some("m1".into());
+        s.upstream = Some(UPSTREAM_COMMIT.into());
     }
     let seen = Rc::new(RefCell::new(vec![]));
     let script = vec![
@@ -116,7 +116,7 @@ fn an_in_place_run_with_a_local_default_branch_switches_to_it_and_fast_forwards_
     let f = Fixture::on(Rc::new(host), new_state(), script);
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let (branch, head, branches) = seen.borrow()[0].clone();
-    assert_eq!((branch.as_str(), head.as_deref()), ("main", Some("m1")));
+    assert_eq!((branch.as_str(), head.as_deref()), ("main", Some(UPSTREAM_COMMIT)));
     assert!(branches.contains(&GONE.to_string()), "{branches:?}");
     assert!(!ran(&f, &["branch", "--quiet", "--track"]));
     assert!(ran(&f, &["switch", "--quiet", "main"]) && ran(&f, FAST_FORWARD));
@@ -193,6 +193,35 @@ fn a_branch_never_pushed_is_refused_before_the_interview() {
         assert_eq!(f.host.state().branch, GONE, "worktree: {worktree}");
         assert!(!ran(&f, &["switch"]) && !ran(&f, &["fetch"]), "worktree: {worktree}");
         assert!(f.herdr.state().calls.is_empty(), "worktree: {worktree}");
+    }
+}
+
+/// A remote may hold a branch whose name git lets no user give one, and a clone checks it out: git fetch would take such
+/// a name as an option, and a state.json that holds it does not read.
+#[test]
+fn a_base_whose_name_is_no_branch_name_is_refused_before_it_is_fetched_or_recorded() {
+    let checked_out = || FakeHost::new(Some(BASE_COMMIT), "--prune");
+    let default_branch = || {
+        let host = on_gone(true);
+        host.state().origin_head = Some("--prune".into());
+        host
+    };
+    for worktree in [false, true] {
+        for host in [checked_out(), default_branch()] {
+            let host = Rc::new(host);
+            let f = if worktree { worktree_run(host, None) } else { Fixture::on(host, new_state(), approved()) };
+            let mut wf = f.workflow(RunSettings::default());
+            assert_eq!(
+                failure(wf.run()),
+                "origin's branch \"--prune\" cannot be the pull request's base, as git lets no branch be made with \
+                 that name; check out the branch the pull request should target",
+                "worktree: {worktree}"
+            );
+            assert_eq!(wf.state().base_branch, None, "worktree: {worktree}");
+            assert_eq!(text(&f.saved(), "base_branch"), None, "worktree: {worktree}");
+            assert!(!ran(&f, &["switch"]) && !ran(&f, &["fetch"]), "worktree: {worktree}");
+            assert!(f.herdr.state().calls.is_empty(), "worktree: {worktree}");
+        }
     }
 }
 

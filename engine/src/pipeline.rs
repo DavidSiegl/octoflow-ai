@@ -203,6 +203,15 @@ fn name_tokens(template: &str) -> NameTokens {
     tokens
 }
 
+/// A bot account's login as a run or workflow may name it (PipelineSettings::review_bots), unchanged. Errors: it is
+/// blank, empty or only whitespace, which names no bot; worded to follow the name of the flag or key it was given as.
+pub fn bot_login(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("it is blank; name a bot's login".to_string());
+    }
+    Ok(text.to_string())
+}
+
 /// What a Pipeline holds besides its name, roles and steps; each defaults as a workflow file that leaves it out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PipelineSettings {

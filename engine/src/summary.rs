@@ -162,7 +162,7 @@ pub fn run_summary(state: &RunState, pipeline: &Pipeline, rounds: &[String], now
         format!("| {label} ({role}) | {harness} | {} |", s.model_ran_on(role))
     });
     let pr = s.pull_request_words().unwrap_or("none");
-    let branch = s.branch.as_deref().filter(|b| !b.is_empty()).map_or("none".to_string(), |b| format!("`{b}`"));
+    let branch = s.branch.as_deref().map_or("none".to_string(), |b| format!("`{b}`"));
     let mut lines = vec![
         format!("# Run {}", s.run_id),
         String::new(),

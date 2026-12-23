@@ -181,8 +181,9 @@ fn latest_states(events: &[Value], into: &mut IndexMap<String, Object>) -> Vec<(
         let Some(args) = event.get("herdr").and_then(Value::as_array) else { continue };
         let args: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
         if let ["agent", "prompt", name, text] = args[..] {
-            let (role, key) = name.rsplit_once("-<key:").expect("an agent named after its run's key");
-            let run = format!("<run:{key}");
+            // recordings makes the key of <run:N> N, padded with zeros.
+            let (role, key) = name.rsplit_once('-').expect("an agent named after its run's key");
+            let run = format!("<run:{}>", key.trim_start_matches('0'));
             let saved = into.get(&run).cloned().unwrap_or_else(|| panic!("no state of {run} before {name}'s prompt"));
             prompts.push((role.to_string(), text.to_string(), saved));
         }

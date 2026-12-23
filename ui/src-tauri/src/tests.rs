@@ -380,10 +380,15 @@ fn project_with_run(run_id: &str, worktree: Option<&Path>) -> tempfile::TempDir 
     let cwd = project.path().to_str().expect("a UTF-8 path");
     let mut state = octoflow_engine::state::RunState::new(run_id, "a task", cwd);
     state.worktree = worktree.map(|tree| tree.to_str().expect("a UTF-8 path").to_string());
-    let dir = octoflow_engine::state::run_dir(cwd, run_id);
+    save_run(&project, &state);
+    project
+}
+
+/// Saves state as the engine does, in project's run directory of its run, whatever checkout state itself names.
+fn save_run(project: &tempfile::TempDir, state: &octoflow_engine::state::RunState) {
+    let dir = octoflow_engine::state::run_dir(project.path().to_str().expect("a UTF-8 path"), &state.run_id);
     std::fs::create_dir_all(&dir).expect("the run directory is made");
     std::fs::write(Path::new(&dir).join("state.json"), state.to_json().to_string()).expect("state.json is written");
-    project
 }
 
 /// The run folder of run_id in project, as the window names it.
@@ -451,9 +456,15 @@ fn a_run_whose_folder_is_gone_is_refused_saying_so() {
     let gone = tree.path().join("removed");
     let project = project_with_run("r1", Some(&gone));
     assert_eq!(run_folder(&project, "r1").path(), Err(format!("run r1's folder {} is gone", gone.display())));
-    let relative = project_with_run("r2", Some(Path::new("-x")));
-    let refused = run_folder(&relative, "r2").path();
-    assert_eq!(refused, Err("run r2 saves its folder as -x, not an absolute path".to_string()));
+}
+
+#[test]
+fn a_run_whose_folder_is_no_absolute_path_is_refused() {
+    // The checkout of a run without a worktree: the engine reads whatever a state.json holds there.
+    let project = scratch_dir();
+    save_run(&project, &octoflow_engine::state::RunState::new("r1", "a task", "-x"));
+    let refused = run_folder(&project, "r1").path();
+    assert_eq!(refused, Err("run r1 saves its folder as -x, not an absolute path".to_string()));
 }
 
 #[test]

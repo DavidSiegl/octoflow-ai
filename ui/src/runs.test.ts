@@ -17,7 +17,7 @@ function record(overrides: Partial<RunRecord> = {}): RunRecord {
     id: "20261024-140000-c0ffee", key: "c0ffee", task: "t", workflow: "default", steps: STEPS, pull_request: true,
     phase: "build", round: 1, quality_round: null, role: "build", pane: null, agents: [], backend: "herdr",
     health: "running", health_reason: "beat 4s ago", condition: "running", heartbeat_age: 4, waiting: null, asks: [],
-    verdict: null, verdicts: [], verdict_words: null, error: null, closed: null, branch: null, worktree: null, pr: null, nothing_to_publish: false,
+    verdict: null, verdicts: [], verdict_words: null, error: null, closed: null, branch: null, worktree: null, pr: null, nothing_to_publish: false, push_only: null,
     watch: null, watch_words: null, turns: [], resume_command: null, resumable: false, ...overrides,
   };
 }
@@ -291,6 +291,16 @@ describe("nextRead", () => {
   it("reads again after a timeout, a throttle, a 5xx or a network error while something drives the run, else offers to", () => {
     for (const failure of [new HttpError(408, "slow"), new HttpError(429, "too often"), new HttpError(502, "down"), new TypeError("Failed to fetch")]) {
       expect([running, stale, finished].map((r) => nextRead(r, failure))).toEqual(["poll", "poll", "offer"]);
+    }
+  });
+
+  it("takes a closed run as one nothing drives, whatever its health", () => {
+    const closed = [running, stale, finished].map((r) => ({ ...r, closed: "workspace closed" }));
+    const reads = (failure: Error | null) => closed.map((r) => nextRead(r, failure));
+    expect(reads(null)).toEqual(["stop", "stop", "stop"]);
+    expect(reads(new HttpError(404, "no"))).toEqual(["stop", "stop", "stop"]);
+    for (const failure of [new HttpError(503, "down"), new TypeError("Failed to fetch")]) {
+      expect(reads(failure)).toEqual(["offer", "offer", "offer"]);
     }
   });
 });
