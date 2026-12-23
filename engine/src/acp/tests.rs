@@ -1419,6 +1419,21 @@ fn a_claude_agent_s_limit_is_told_with_its_log_s_reset_and_the_session_goes_on()
 }
 
 #[test]
+fn a_limit_s_refusal_is_dated_by_when_its_prompt_was_sent_in_milliseconds() {
+    let (f, human) = (Fixture::new(), Heard::default());
+    let agents = limited_agents(&f, &human, Adapter::Codex, CODEX_LIMIT);
+    let millis = || (now() * 1000.0) as i64;
+
+    let asked = millis();
+    answered(&agents, &f, "LIMITED");
+    let told = millis();
+
+    let standing = agents.usage_limit(&f.run, &FakeHost::default(), "builder", Activity::Idle).expect("usage_limit");
+    let LimitStanding::Reached(limit) = standing else { panic!("no limit: {standing:?}") };
+    assert!((asked..=told).contains(&limit.refused_at), "{asked} {} {told}", limit.refused_at);
+}
+
+#[test]
 fn a_limited_agent_prompted_again_is_unsettled_until_it_works_or_stops() {
     let (f, human) = (Fixture::new(), Heard::default());
     let agents = limited_agents(&f, &human, Adapter::Claude, CLAUDE_LIMIT);
