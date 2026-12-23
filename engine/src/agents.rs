@@ -15,7 +15,7 @@
 use std::fmt;
 
 use crate::error::OrchestratorError;
-use crate::harness::Usage;
+use crate::harness::{Usage, UsageLimit};
 use crate::host::Host;
 use crate::human::Human;
 use crate::state::{AgentRecord, Backend, RunState, UnofferedModel};
@@ -97,20 +97,6 @@ pub struct Seen {
     pub activity: Activity,
     /// The id of the harness's session it runs in; None while the backend does not know it.
     pub session: Option<String>,
-}
-
-/// The usage limit of the human's subscription that a role's agent stopped at (Agents::usage_limit).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UsageLimit {
-    /// When it resets, in seconds since the epoch, as the agent's harness said, which may be past; None when it did
-    /// not say.
-    pub resets_at: Option<i64>,
-    /// Which refusal this is, two prompts' never being the same: when the agent was refused, in milliseconds since the
-    /// epoch on the agents' machine, or over ACP, when the prompt it refused was sent.
-    pub refused_at: i64,
-    /// False when the agent had not got to work since the limit it stopped at before, which is then still standing;
-    /// true for another limit, and for its first.
-    pub worked: bool,
 }
 
 /// How a role's agent stands to a usage limit (Agents::usage_limit).

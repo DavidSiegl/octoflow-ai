@@ -30,12 +30,11 @@ use serde_json::{json, Value};
 
 use crate::acp_adapter::Installs;
 use crate::agents::{
-    Activity, AgentError, AgentLaunch, Agents, LaunchedModel, LimitStanding, RunPlaces, Seen, Started, UsageLimit,
-    Waiting,
+    Activity, AgentError, AgentLaunch, Agents, LaunchedModel, LimitStanding, RunPlaces, Seen, Started, Waiting,
 };
 use crate::env::without_withheld;
 use crate::error::OrchestratorError;
-use crate::harness::{harness, AcpLaunch, AcpProgram, Harness, ModeSetting, Tokens, Usage};
+use crate::harness::{harness, AcpLaunch, AcpProgram, Harness, ModeSetting, Tokens, Usage, UsageLimit};
 use crate::host::Host;
 use crate::human::Human;
 use crate::interrupt::Interrupt;

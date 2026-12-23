@@ -9,8 +9,9 @@
 use std::cell::RefCell;
 
 use super::*;
-use crate::agents::{Activity, LimitStanding, Seen, UsageLimit, Waiting};
+use crate::agents::{Activity, LimitStanding, Seen, Waiting};
 use crate::constants::{LIMIT_TRY_SECONDS, POLL_SECONDS};
+use crate::harness::UsageLimit;
 use crate::host::fake::HOST_EPOCH;
 use crate::state::StandingWait;
 

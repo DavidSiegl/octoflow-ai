@@ -2,14 +2,14 @@
 //! RunState.turns.
 
 use super::{How, Outcome, Stopped, Workflow};
-use crate::agents::{Activity, AgentError, AgentLaunch, LaunchedModel, LimitStanding, Seen, UsageLimit, Waiting};
+use crate::agents::{Activity, AgentError, AgentLaunch, LaunchedModel, LimitStanding, Seen, Waiting};
 use crate::constants::{
     APPROVE, CHANGES_REQUESTED, HEARTBEAT_SECONDS, LIMIT_RETRY_SECONDS, LIMIT_TRY_SECONDS, LIMIT_WAIT_SECONDS,
     POLL_SECONDS, PROMPT_DELIVERY_SECONDS, STALL_SECONDS,
 };
 use crate::error::OrchestratorError;
 use crate::handoff::{parse_blocked, parse_verdict};
-use crate::harness::harness;
+use crate::harness::{harness, UsageLimit};
 use crate::json::Object;
 use crate::paths::{file_name, split_extension};
 use crate::pipeline::QUALITY;

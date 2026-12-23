@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use super::fake::{resumed_session, Call, FakeHerdr, Turn};
 use super::*;
-use crate::agents::{Activity, AgentLaunch, LimitStanding, UsageLimit};
-use crate::harness::harness;
+use crate::agents::{Activity, AgentLaunch, LimitStanding};
+use crate::harness::{harness, UsageLimit};
 use crate::host::fake::{FakeHost, BASE_COMMIT};
 use crate::host::tests::{assert_scrubbed, environment, tool, with_pathspec_switches};
 use crate::host::Host;

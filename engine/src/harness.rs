@@ -12,7 +12,6 @@ use std::collections::HashSet;
 
 use indexmap::IndexMap;
 
-use crate::agents::UsageLimit;
 use crate::constants::HARNESS_NAMES;
 use crate::error::OrchestratorError;
 use serde_json::Value;
@@ -586,6 +585,20 @@ pub struct RateLimit {
     pub resets_at: Option<i64>,
     /// When the harness logged it, in milliseconds since the epoch.
     pub logged_at: i64,
+}
+
+/// The usage limit of the human's subscription that a role's agent stopped at (Agents::usage_limit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UsageLimit {
+    /// When it resets, in seconds since the epoch, as the agent's harness said, which may be past; None when it did
+    /// not say.
+    pub resets_at: Option<i64>,
+    /// Which refusal this is, two prompts' never being the same: when the agent was refused, in milliseconds since the
+    /// epoch on the agents' machine, or over ACP, when the prompt it refused was sent.
+    pub refused_at: i64,
+    /// False when the agent had not got to work since the limit it stopped at before, which is then still standing;
+    /// true for another limit, and for its first.
+    pub worked: bool,
 }
 
 /// A line of a Claude Code session log that belongs to the conversation of the session's own agent.
