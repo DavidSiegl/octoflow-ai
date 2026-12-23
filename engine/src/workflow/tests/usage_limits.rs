@@ -175,8 +175,8 @@ fn an_agent_limited_again_after_it_worked_starts_a_new_wait() {
 }
 
 /// A run whose turns may take 60s, and whose Builder is limited 57s into its first prompt; each of the two tries after
-/// it stands as trying says, given the seconds since its prompt and when that came, and the prompt after them writes the report. Returns
-/// it with the prompts the Builder will have got.
+/// it stands as trying says, given the seconds since its prompt and when that came, and the prompt after them writes
+/// the report. Returns it with the prompts the Builder will have got.
 fn limited_at_the_last_second(trying: impl Fn(i64, i64) -> LimitStanding + 'static) -> (Fixture, Prompts) {
     let (f, prompts) = limited(vec![no_reset(); 3]);
     let (asked, clock) = (Rc::clone(&prompts), Rc::clone(&f.clock));
