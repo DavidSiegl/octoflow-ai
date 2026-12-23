@@ -9,8 +9,8 @@ use crate::constants::{
     LOCAL_REFS_PREFIX, RUNS_DIR, SUCCEEDED,
 };
 use crate::error::OrchestratorError;
+use crate::git_names::{is_branch_name, is_commit_id};
 use crate::herdr::HerdrServer;
-use crate::host::{is_branch_name, is_commit_id};
 use crate::json::Object;
 use crate::pipeline::{Pipeline, DONE, QUALITY};
 use crate::prompts::{saved_prompts, Prompts};

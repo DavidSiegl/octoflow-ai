@@ -18,9 +18,10 @@ use crate::constants::{
     QUALITY_GATE_FAILED, REMOTE, STALE_SECONDS, SUMMARY_FILE,
 };
 use crate::error::OrchestratorError;
+use crate::git_names::is_branch_name;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
-use crate::host::{git_status, holds_nothing, is_branch_name, without_credentials, Host, PushError, Scanned};
+use crate::host::{git_status, holds_nothing, without_credentials, Host, PushError, Scanned};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
 use crate::json::ValueExt;

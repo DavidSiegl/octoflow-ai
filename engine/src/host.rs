@@ -10,6 +10,7 @@ use indexmap::IndexMap;
 
 use crate::constants::{CONSOLE_TAIL_LINES, NETWORK_TIMEOUT, PROJECT_DIR, PROOF_COPIES_DIR, REMOTE, RUNS_DIR};
 use crate::error::{path_text, OrchestratorError};
+use crate::git_names::{is_branch_name, is_commit_id};
 use crate::harness::{harness, SessionLog};
 use crate::json::ValueExt;
 use crate::paths::file_name;
@@ -2768,26 +2769,6 @@ fn subscript<'a>(value: &'a Value, key: &str) -> Result<&'a Value, String> {
         Value::Object(map) => map.get(key).ok_or_else(|| format!("{key:?} is missing")),
         other => Err(format!("{} where an object with {key:?} belongs", other.kind())),
     }
-}
-
-/// Whether text is a full commit id: 40 to 64 lowercase hex digits, as SHA-1 and SHA-256 repositories write them.
-pub(crate) fn is_commit_id(text: &str) -> bool {
-    (40..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// Whether git lets a branch be made with the name text, as `git check-ref-format --branch` judges it (its manual lists
-/// the rules); git is not asked, so text that would be an option of its never reaches it. Such a name starts with no
-/// `-` and is never empty.
-pub(crate) fn is_branch_name(text: &str) -> bool {
-    let refused = |c: char| c.is_ascii_control() || " ~^:?*[\\".contains(c);
-    let component = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock");
-    text != "HEAD"
-        && !text.starts_with('-')
-        && !text.ends_with('.')
-        && !text.contains("..")
-        && !text.contains("@{")
-        && !text.contains(refused)
-        && text.split('/').all(component)
 }
 
 /// The seconds a command printed, out, as decimal_int reads them; what names what printed them. Errors: out is no
