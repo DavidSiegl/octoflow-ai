@@ -355,7 +355,7 @@ fn a_resume_finishes_the_setup_that_failed_on_a_later_base() {
 /// setup of repo's main, and with what it told the human.
 fn with_a_real_tree(
     repo: &Repo,
-    host: &ProcessHost,
+    host: &dyn Host,
     interrupt: &Interrupt,
     body: impl FnOnce(&mut crate::workflow::Workflow, &str, &Told),
 ) {
@@ -396,24 +396,103 @@ fn on_real_git_the_command_runs_in_the_tree_and_what_it_leaves_unignored_fails_i
     });
 }
 
+/// Give repo a tag and a local branch named origin/main, which git takes for that short name before origin's own branch,
+/// at commit.
+fn impostors(repo: &Repo, commit: &str) {
+    repo.git(&["tag", "origin/main", commit]);
+    repo.git(&["branch", "--quiet", "--no-track", "origin/main", commit]);
+}
+
+/// An octoflow.toml whose setup adds the line said to the file made, for each time it runs.
+fn saying(said: &str) -> String {
+    format!("[worktree]\nsetup = \"echo {said} >> made\"\n")
+}
+
+/// The lines the setups in tree added to made.
+fn made(tree: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(format!("{tree}/made")).unwrap_or_default();
+    text.lines().map(str::to_string).collect()
+}
+
 #[test]
-fn on_real_git_a_base_that_moved_sets_the_tree_up_and_one_that_did_not_does_not() {
+fn on_real_git_a_tree_is_set_up_as_origins_base_asks_and_again_only_once_that_moved() {
     let interrupt = Interrupt::new();
-    for moves in [true, false] {
-        let repo = Repo::with_host(&[(".gitignore", "made\n")], ProcessHost::local(&interrupt));
+    // Each with what happens during the interview, and what ran after it.
+    for (moves, ran) in [(true, vec!["first", "later"]), (false, vec!["first"])] {
+        let files = [("octoflow.toml", &*saying("first")), (".gitignore", "made\n")];
+        let repo = Repo::with_host(&files, ProcessHost::local(&interrupt));
+        repo.git(&["switch", "--quiet", "-c", "elsewhere"]);
+        impostors(&repo, &repo.commit(&[("octoflow.toml", &saying("impostor"))], "never merged"));
+        repo.git(&["switch", "--quiet", "main"]);
         with_a_real_tree(&repo, &repo.host, &interrupt, |wf, tree, _| {
             wf.set_up_tree().unwrap();
+            assert_eq!(made(tree), ["first"]);
+            // A commit made in the tree is no move of the base.
+            repo.host.git(tree, &["commit", "--quiet", "--allow-empty", "-m", "of the interview"]).unwrap();
+            let mut base = repo.base().to_string();
             if moves {
-                repo.commit(&[("octoflow.toml", "[worktree]\nsetup = \"git rev-parse HEAD > made\"\n")], "setup");
-                repo.git(&["push", "--quiet", "origin", "main"]);
+                base = repo.commit(&[("octoflow.toml", &saying("later"))], "later");
+                repo.git(&["push", "--quiet", "origin", "refs/heads/main"]);
             }
             wf.switch_to_branch().unwrap();
-            let at = std::fs::read_to_string(format!("{tree}/made")).ok();
-            let head = repo.host.git_head(tree).unwrap().unwrap();
-            assert_eq!(at, moves.then(|| format!("{head}\n")));
+            assert_eq!(made(tree), ran);
+            assert_eq!(repo.host.git_head(tree).unwrap(), Some(base));
             assert_eq!(wf.state().setup_owed, None);
         });
     }
+}
+
+#[test]
+fn on_real_git_a_fix_rounds_tree_is_set_up_as_the_newest_merged_commit_its_branch_holds_asks() {
+    let interrupt = Interrupt::new();
+    let files = [("octoflow.toml", &*saying("merged")), (".gitignore", "made\n")];
+    let repo = Repo::with_host(&files, ProcessHost::local(&interrupt));
+    let (origin, branch) = (format!("{}/origin.git", repo.outside), "orchestrator/rate-a1b2c3");
+    repo.git(&["clone", "--quiet", "--bare", &repo.path, &origin]);
+    repo.git(&["remote", "add", "origin", &origin]);
+    // The run's change, which names a command of its own.
+    repo.git(&["switch", "--quiet", "-c", branch]);
+    let head = repo.commit(&[("octoflow.toml", &saying("changed"))], "the change");
+    repo.git(&["push", "--quiet", "origin", branch]);
+    repo.git(&["switch", "--quiet", "main"]);
+    // The base went on without it, and the checkout's own went further still.
+    repo.commit(&[("octoflow.toml", &saying("newer"))], "newer");
+    repo.git(&["push", "--quiet", "origin", "main"]);
+    let unpushed = repo.commit(&[("octoflow.toml", &saying("unpushed"))], "unpushed");
+    // Were it taken for origin's base, the change would decide the command.
+    impostors(&repo, &head);
+
+    let mut state = RunState::new(RUN_ID, TASK, &repo.path);
+    (state.base, state.base_branch, state.branch) = (Some(unpushed), Some("main".into()), Some(branch.into()));
+    proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, _| {
+        wf.claim().unwrap();
+        wf.open_fix_tree(&head).unwrap();
+        let tree = wf.state().work_dir().to_string();
+        assert_eq!(repo.host.git_head(&tree).unwrap(), Some(head.clone()));
+        assert_eq!(made(&tree), ["merged"]);
+    });
+}
+
+#[test]
+fn what_the_first_setup_made_and_a_later_base_no_longer_ignores_fails_the_run() {
+    let interrupt = Interrupt::new();
+    let files = [("octoflow.toml", &*saying("first")), (".gitignore", "made\n")];
+    let repo = Repo::with_host(&files, ProcessHost::local(&interrupt));
+    with_a_real_tree(&repo, &repo.host, &interrupt, |wf, tree, _| {
+        wf.set_up_tree().unwrap();
+        let later = repo.commit(&[("octoflow.toml", ""), (".gitignore", "")], "no setup");
+        repo.git(&["push", "--quiet", "origin", "main"]);
+
+        let e = wf.switch_to_branch().unwrap_err().to_string();
+        assert!(e.contains("holds changes git would commit into the run's change, in made, which"), "{e}");
+        assert_eq!(wf.state().setup_owed, Some(later));
+
+        // As a resume does: it finds the file again, until the human removed it.
+        assert!(wf.set_up_tree().is_err());
+        std::fs::remove_file(format!("{tree}/made")).unwrap();
+        wf.set_up_tree().unwrap();
+        assert_eq!(wf.state().setup_owed, None);
+    });
 }
 
 #[test]
@@ -426,6 +505,42 @@ fn a_failed_setup_leaves_nothing_running() {
         assert!(e.contains("exited with status 1"), "{e}");
         let child = std::fs::read_to_string(format!("{tree}/child")).unwrap();
         assert!(!crate::host_job::tests::alive(&child));
+    });
+}
+
+/// A ProcessHost on which no job this engine started can be stopped, as when the connection to it drops.
+struct Unstoppable<'a>(&'a ProcessHost);
+
+impl Host for Unstoppable<'_> {
+    fn ssh_target(&self) -> Option<&str> {
+        None
+    }
+
+    fn exec(
+        &self,
+        argv: &[&str],
+        stdin: Option<&[u8]>,
+        timeout: u64,
+    ) -> Result<crate::host::Exec, crate::host::ExecError> {
+        self.0.exec(if argv.last() == Some(&"tracked") { &["false"] } else { argv }, stdin, timeout)
+    }
+}
+
+#[test]
+fn a_failed_setup_ends_what_it_left_running_even_where_the_engine_cannot_and_the_error_names_the_group() {
+    let interrupt = Interrupt::new();
+    let file = "[worktree]\nsetup = \"sleep 300 & echo $! > child; exit 1\"\n";
+    let repo = Repo::with_host(&[("octoflow.toml", file)], ProcessHost::local(&interrupt));
+    with_a_real_tree(&repo, &Unstoppable(&repo.host), &interrupt, |wf, tree, _| {
+        let e = wf.set_up_tree().unwrap_err().to_string();
+        assert!(e.contains("exited with status 1. What it left running in process group "), "{e}");
+        assert!(e.contains("stop it before a resume. It took "), "{e}");
+        let child = std::fs::read_to_string(format!("{tree}/child")).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while crate::host_job::tests::alive(&child) {
+            assert!(std::time::Instant::now() < deadline, "{child} still runs");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     });
 }
 

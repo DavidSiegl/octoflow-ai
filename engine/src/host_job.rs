@@ -19,7 +19,8 @@ use crate::host::{last_lines, Host, DEFAULT_TIMEOUT};
 /// SIGQUIT (POSIX, "Asynchronous Lists"), which it cannot undo itself; GNU env restores them, so that STOP's SIGINT
 /// reaches the job, which may stop processes of other groups only when it gets one. macOS has neither setsid nor such
 /// an env, but its sh, bash, takes job control without a terminal, which gives the command both; dash does not. `$!`
-/// is known as soon as sh forks, before setsid has run: a STOP or a look that came first would find no group.
+/// is known as soon as sh forks, before setsid has run: a STOP or a look that came first would find no group. A command
+/// may also end between the last two looks, which then find it but no group: with nothing left to kill, it started.
 const LAUNCH: &str = r#"log=$1; shift
 if env --default-signal=INT,QUIT true 2>/dev/null; then set -- env --default-signal=INT,QUIT "$@"; fi
 if command -v setsid >/dev/null; then set -- setsid "$@"; else set -m; fi
@@ -27,8 +28,7 @@ if command -v setsid >/dev/null; then set -- setsid "$@"; else set -m; fi
 g=$!
 i=0
 while [ "$i" -lt 500 ] && kill -0 "$g" 2>/dev/null && ! kill -0 -"$g" 2>/dev/null; do sleep 0.01; i=$((i + 1)); done
-if kill -0 "$g" 2>/dev/null && ! kill -0 -"$g" 2>/dev/null; then
-    kill -KILL "$g"
+if kill -0 "$g" 2>/dev/null && ! kill -0 -"$g" 2>/dev/null && kill -KILL "$g" 2>/dev/null; then
     echo "cannot start a command in a process group of its own, which takes setsid or a sh with job control" >&2
     exit 1
 fi
@@ -53,11 +53,11 @@ echo "$k""#;
 
 /// Stops the process group $1, the job named $2 (job_name), as a Ctrl-C would, SIGINT first so that a job which runs
 /// commands in groups of their own can stop them, then SIGKILL to what is left after 5 s. $3 is how the caller knows
-/// the group (Known): a leader whose command line does not hold $2 as an argument of its own is never the job's, and a
-/// group whose leader has died is stopped only when it is `tracked`. A leader that died but was never reaped, as under
-/// a PID 1 that does not reap orphans (docker run without --init), is still listed, in state Z and named `[sh]
-/// <defunct>`, so it counts as died. A group is named `-"$g"` after the signal, without `--`, which dash's kill
-/// refuses.
+/// the group (Known): a leader whose command line holds neither $2 nor the job's earlier name (below) as an argument
+/// is never the job's, and a group whose leader has died is stopped only when it is `tracked`. A leader that died but
+/// was never reaped, as under a PID 1 that does not reap orphans (docker run without --init), is still listed, in
+/// state Z and named `[sh] <defunct>`, so it counts as died. A group is named `-"$g"` after the signal, without `--`,
+/// which dash's kill refuses.
 ///
 /// Engines before host_job started the gate's jobs as octoflow-gate-job-<hex>, so a leader of that name is the job
 /// too, for a run resumed after an upgrade. Fails for a group that still runs and is not `tracked` where ps knows none
@@ -69,8 +69,8 @@ case $leader in
 '' | Z*)
     if [ "$known" != tracked ]; then
         ps -ww -o stat=,args= -p "$$" >/dev/null 2>&1 && exit 0
-        echo "cannot tell whether process group $g is still a job an earlier engine left, which takes a ps with" \
-            "-ww, -o and -p; stop that group if it is" >&2
+        echo "cannot tell whether process group $g is a job an earlier engine left running, which takes a ps with" \
+            "-ww, -o and -p" >&2
         exit 1
     fi
     ;;
@@ -113,9 +113,10 @@ pub fn next_dir(host: &dyn Host, jobs_dir: &str) -> Result<String, OrchestratorE
 }
 
 /// Stop each job an earlier engine left running in jobs_dir, as after a crash, a takeover or a kill, and return every
-/// job directory there, in order, for the caller to remove what else its jobs left in them; the logs and exits stay.
-/// A jobs_dir that does not exist holds none. Errors: a command fails, as where the host's ps cannot say whether a group
-/// that runs is the job's; the jobs before the failing one are stopped.
+/// job directory there, in order, for the caller to remove what else its jobs left in them; the logs and exits stay. A
+/// jobs_dir that does not exist holds none. Errors: a command fails, as where the host's ps cannot say whether a group
+/// that runs is the job's, the error then naming the file to delete once the job is known to be gone; the jobs before
+/// the failing one are stopped.
 pub fn stop_left(host: &dyn Host, jobs_dir: &str) -> Result<Vec<String>, OrchestratorError> {
     let mut dirs = vec![];
     // NEXT_DIR makes job-<k> only once job-1 to job-<k-1> exist, so the first gap ends them.
@@ -127,7 +128,10 @@ pub fn stop_left(host: &dyn Host, jobs_dir: &str) -> Result<Vec<String>, Orchest
         if let Some(group) = host.read(&group_path(&dir))? {
             let job = HostJob { dir: dir.clone(), group: group.trim().to_string() };
             if host.read(&job.exit_path())?.is_none() {
-                job.signal(host, Known::Left)?;
+                job.signal(host, Known::Left).map_err(|e| {
+                    let record = group_path(&dir);
+                    OrchestratorError(format!("{e}\nOnce no process of that job runs any more, delete {record}"))
+                })?;
             }
             job.forget_group(host)?;
         }
@@ -198,8 +202,7 @@ impl HostJob {
     }
 
     /// The id of the job's process group.
-    #[cfg(test)]
-    pub(crate) fn group(&self) -> &str {
+    pub fn group(&self) -> &str {
         &self.group
     }
 

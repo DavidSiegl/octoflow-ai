@@ -77,7 +77,7 @@ fn dirty_checkout_on_another_branch_is_left_alone() {
     };
     assert!(!in_checkout.iter().any(touches), "{in_checkout:?}");
     let in_worktree = git_in(&f.host, WORKTREE);
-    assert!(in_worktree.contains(&strings(&["switch", "-c", RUN_BRANCH, "origin/feature"])));
+    assert!(in_worktree.contains(&strings(&["switch", "-c", RUN_BRANCH, "u1"])));
     assert!(in_worktree.contains(&strings(&["merge", "--no-edit", "--quiet", "origin/feature"])));
     assert!(in_worktree.contains(&strings(&["push", "--quiet", "--set-upstream", "origin", RUN_BRANCH])));
     let first: BTreeSet<&str> = in_worktree.iter().map(|a| a[0].as_str()).collect();

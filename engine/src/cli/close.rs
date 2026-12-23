@@ -602,12 +602,13 @@ impl Plan<'_> {
         }
         debug_assert!(!self.stop, "run {run_id} is closed only once stopped and decided again");
         let closed = self.summary();
+        // The setup command of an orchestrator that was killed: it would go on writing into a worktree that is gone.
+        // First, so that a job that cannot be stopped leaves the run as it was.
+        host_job::stop_left(host, &self.state.setup_dir())?;
         if let Some(place) = &self.place {
             self.places.end(self.state)?;
             world.say(&format!("closed {place}"));
         }
-        // The setup command of an orchestrator that was killed: it would go on writing into a worktree that is gone.
-        host_job::stop_left(host, &self.state.setup_dir())?;
         if let WorktreeFate::Discarded { path, changes, branch } = &self.worktree {
             if changes.is_some() {
                 self.say_changes(world, "discarding");

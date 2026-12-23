@@ -119,7 +119,8 @@ fn a_left_job_that_runs_where_ps_cannot_name_it_is_an_error_and_stays_on_record(
     let host = host_with_tools(&bin);
 
     let e = stop_left(&host, &jobs).unwrap_err().to_string();
-    assert!(e.contains(&format!("cannot tell whether process group {} is still a job", job.group())), "{e}");
+    assert!(e.contains(&format!("cannot tell whether process group {} is a job", job.group())), "{e}");
+    assert!(e.ends_with(&format!("runs any more, delete {jobs}/job-1/group")), "{e}");
     assert!(alive(&read(&pid)));
 
     // The record stayed, so a ps that can tell finds the job; once it is gone, none is asked.

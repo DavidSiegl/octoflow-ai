@@ -706,7 +706,7 @@ fn a_ctrl_c_while_a_proof_runs_stops_it_with_what_it_started() {
 
 /// The repository's Host, but for publishing's secret scans, which find nothing, and for what it asks of GitHub, where
 /// any origin is https://github.com/o/r and its pull request 1 is opened.
-pub(super) struct Unscanned<'h>(pub &'h ProcessHost);
+pub(super) struct Unscanned<'h>(pub &'h dyn Host);
 
 impl Host for Unscanned<'_> {
     fn ssh_target(&self) -> Option<&str> {

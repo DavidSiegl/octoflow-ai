@@ -10,6 +10,7 @@ use super::{record_in_state, Connected};
 use crate::constants::{BRANCH_PREFIX, CLOSED_BRANCH_GRACE, WORKTREES_DIR};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, GhError, Host, PullRequest};
+use crate::host_job;
 use crate::state::{RunState, SavedRun};
 use crate::workflow::{origin_unreachable, reaching_origin, Collaborators};
 
@@ -200,6 +201,10 @@ fn prune_run(
     let (remote, remote_kept) = prune_remote(&world.with, cwd, branch, head, number, dry_run).map_err(unusable)?;
     // Before the local branch, which a worktree that goes no longer pins.
     let path = state.worktree.as_deref().filter(|w| is_run_worktree(cwd, w));
+    if path.is_some() && !dry_run {
+        // The setup command of a watch that was killed would go on writing into a worktree that is gone.
+        host_job::stop_left(host, &state.setup_dir()).map_err(failed)?;
+    }
     let (worktree, worktree_kept) = match path {
         Some(path) => prune_worktree(host, cwd, path, branch, head, number, dry_run).map_err(failed)?,
         None => (String::new(), None),

@@ -299,7 +299,7 @@ impl<'a> Workflow<'a> {
         let base_branch = self.base_branch()?;
         let upstream = self.fetch(&base_branch)?;
         if !resumed {
-            let base = self.commit_of(&upstream)?;
+            let base = self.fetched_commit(&base_branch)?;
             self.set_base(&base)?;
         }
         let conflicts = self.host.start_merge(&wd, &upstream)?;
@@ -348,8 +348,10 @@ impl<'a> Workflow<'a> {
     /// The merge-base of commit, as git in the directory dir reads it, and origin's base branch, fetched for it: the
     /// newest commit of that branch which commit holds. Errors: git's or a fetch's.
     fn merge_base_with_origin(&self, dir: &str, commit: &str) -> Outcome<String> {
-        let upstream = self.fetch(&self.base_branch()?)?;
-        Ok(self.host.git(dir, &["merge-base", commit, &upstream])?.trim().to_string())
+        let base_branch = self.base_branch()?;
+        self.fetch(&base_branch)?;
+        let base = self.fetched_commit(&base_branch)?;
+        Ok(self.host.git(dir, &["merge-base", commit, &base])?.trim().to_string())
     }
 
     /// The prompt of review round k answering head, its report to go to report_path: it points the role at
@@ -603,7 +605,7 @@ impl<'a> Workflow<'a> {
     /// one still there only if an earlier orchestrator left its setup unfinished. Errors: the setup's; git's; origin
     /// cannot be reached; a tree left at another commit that holds changes, which the error asks the human to discard;
     /// a tree not on the run's branch, as the human may have switched it, which the error asks them to switch back.
-    fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
+    pub(super) fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
         let s = &self.state;
         let cwd = s.cwd.clone();
         let tree = s.worktree.clone().unwrap_or_else(|| format!("{cwd}/{WORKTREES_DIR}/{}", s.key()));
@@ -615,7 +617,8 @@ impl<'a> Workflow<'a> {
             // By the base commit the pull request holds now, not RunState::base: an in-place run may have recorded a
             // commit there that was never merged, and a correction of octoflow.toml that was merged since reaches a
             // round once the pull request's branch has it.
-            let pushed = self.fetch(&branch)?;
+            self.fetch(&branch)?;
+            let pushed = self.fetched_commit(&branch)?;
             let base = self.merge_base_with_origin(&cwd, &pushed)?;
             self.owe_setup(&base)?;
         }

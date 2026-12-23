@@ -313,29 +313,35 @@ setup = "npm ci"
 The engine runs it with `sh -c`, at the worktree's top level and on the machine the run works on, in each worktree it
 makes for a run, before any agent starts there: a `--worktree` run's before the interview, and the one `--watch-pr`
 makes for a fix when the run has none left, for a run in your checkout too. When the base branch moved on during the
-interview, the engine moves the worktree to its latest commit and runs that commit's command there, before the Builder
-starts. A run in your checkout is otherwise not set up, nor is the quality gate's checkout, whose commands `gate.toml`
-names. The run's log says which command runs and how long it took. What it prints goes to `setup/job-<k>/job.log` in the
-run's directory, `<k>` counting its tries.
+interview of a run that opens a pull request, the engine moves the worktree to its latest commit and runs that commit's
+command there, before the Builder starts; a `--worktree --no-pr` run stays at the commit it started from. A run in your
+checkout is otherwise not set up, nor is the quality gate's checkout, whose commands `gate.toml` names. The run's log
+says which command runs and how long it took. What it prints goes to `setup/job-<k>/job.log` in the run's directory,
+`<k>` counting the run's setups.
 
-- **Who decides what runs.** The command runs as you, with no sandbox and before any agent asks you anything. It is
-  read from a commit of the base branch on `origin`, so whoever can merge to that branch decides it: the commit the
-  worktree starts from, or for a fix, the newest one the pull request's branch holds. An `octoflow.toml` uncommitted in
-  your checkout, committed there but not merged, or edited by the run's own change does not count.
+- **Who decides what runs.** The command runs as you, with no sandbox and without asking you, as the test commands in
+  `gate.toml` do. It is read from a commit of the base branch on `origin`, so whoever can merge to that branch decides
+  it: the commit the worktree starts from, or for a fix, the newest one the pull request's branch holds. An
+  `octoflow.toml` uncommitted in your checkout, committed there but not merged, or edited by the run's own change does
+  not count.
 - **What the command runs in turn.** For a fix, the worktree holds the pull request's branch, not the base. Whatever the
   command takes from the worktree, such as the install scripts `npm ci` runs or a Makefile's targets, is that branch's
   code, which nobody has reviewed yet: written by the run's agents, or by anyone who can push to the branch. With
   `--watch-pr`, one failing check is enough for it to run as you, unasked.
 - **It may run more than once in a worktree**: after a failure or a Ctrl-C, and when the base branch moved on. What the
   try before left is still there, so the command must cope with it, as `npm ci` and `mkdir -p deps` do and `mkdir deps`
-  does not.
+  does not. After the interview it also meets the ignored files that the interview's agent, or you, left in the
+  worktree, and may execute them.
 - **When it fails.** The run fails before the next agent starts when the command exits with a status other than 0, when
   it leaves a change git would commit, which would end up in the pull request (have git ignore what it makes), or when
   it takes longer than 30 minutes. What it left running is stopped, and the error has the end of its output. `resume`
   runs the command again: in a run's own worktree the same commit's, so a corrected `octoflow.toml` takes a new run; for
-  a fix the corrected one, once it is merged to the base branch and the pull request's branch is updated from it.
-- **Stopping it.** Ctrl-C stops the command and its children, and `resume` runs it again. `close` stops one that a
-  killed engine left running. A worktree whose setup has finished is not set up again by `resume`.
+  a fix the corrected one, once it is merged to the base branch and the pull request's branch is updated from it. Remove
+  changes git would commit from a fix's worktree first.
+- **When a later base ignores less.** If the base branch moved on to a commit without a setup command, and git no longer
+  ignores what the earlier one made, the run fails and names those files. Remove them, then `resume`.
+- **Stopping it.** Ctrl-C stops the command and its children, and `resume` runs it again. `close` and `prune` stop one
+  that a killed engine left running. A worktree whose setup has finished is not set up again by `resume`.
 - **Mistakes in the file.** An `octoflow.toml` that is not valid TOML, has a key other than these or a value of the
   wrong type fails a run before it makes or moves a worktree by it. The error names the file and the key.
 

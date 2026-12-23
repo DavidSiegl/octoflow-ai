@@ -754,6 +754,7 @@ impl FakeState {
             }
             ["rev-parse", "--verify", object] if object.ends_with("^{commit}") => {
                 let named = &object[..object.len() - "^{commit}".len()];
+                let named = named.strip_prefix("refs/remotes/").unwrap_or(named);
                 let fetched = self.upstream.as_deref().filter(|_| named.starts_with("origin/"));
                 ok(&format!("{}\n", fetched.unwrap_or(named)))
             }
