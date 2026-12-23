@@ -642,12 +642,16 @@ impl FakeState {
             ["switch", "-c", name] | ["switch", "--quiet", name] => self.branch = name.to_string(),
             ["commit", "--quiet", "-m", _, "-m", _, trailers @ ..] if trailer_args(trailers) => self.commit(cwd),
             ["worktree", ..] => return self.git_worktree(args),
-            ["fetch", "--quiet", "origin", _] if self.fetch_error.is_some() && fails(&mut self.fetch_failures_left) => {
+            ["fetch", "--quiet", "--no-tags", "origin", _]
+                if self.fetch_error.is_some() && fails(&mut self.fetch_failures_left) =>
+            {
                 return Completed::new(128, "", self.fetch_error.as_deref().unwrap_or_default());
             }
             ["merge-base", "--is-ancestor", commit, of] => return self.git_is_ancestor(commit, of),
             ["merge-base", _, upstream] => return ok(&format!("merge-base-of-{upstream}\n")),
             ["merge", ..] => return self.git_merge(cwd, args),
+            // It words the message by its input, which is not modelled.
+            ["fmt-merge-msg"] => return ok("Merge of origin's branch\n"),
             ["-c", "core.quotePath=false", "diff", "--no-relative", "--name-only", "-z", "--diff-filter=U"] => {
                 if !self.merge_head {
                     return ok("");
@@ -705,7 +709,7 @@ impl FakeState {
                 self.branches.shift_remove(*b);
             }
             // What a fetch brings is set up in the state beforehand (upstream, missing_commits), not fetched.
-            ["fetch", "--quiet", "origin", _] => {}
+            ["fetch", "--quiet", "--no-tags", "origin", _] => {}
             // The index is not modelled: commit takes every change.
             ["add", "--all"] => {}
             _ => unplayed(args),
@@ -787,7 +791,7 @@ impl FakeState {
                     self.head = Some(upstream);
                 }
             }
-            ["merge", "--no-edit", "--quiet", _] => {
+            ["merge", "--no-log", "--quiet", "-m", _, _] => {
                 if let Some(first) = self.conflicts.first() {
                     let said = format!("CONFLICT (content): Merge conflict in {first}");
                     self.merge_head = true;
@@ -910,8 +914,14 @@ impl Host for FakeHost {
     }
 
     fn exec(&self, argv: &[&str], stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError> {
-        // A read of origin is git in a script (Host::fetch and the ls-remotes), played as the git it runs.
-        if let ["sh", "-c", ORIGIN_READ, "_", cwd, args @ ..] = argv {
+        // Played as git: a read of origin, git in a script (Host::fetch and the ls-remotes), and the one git command
+        // that reads its standard input.
+        let git = match argv {
+            ["sh", "-c", ORIGIN_READ, "_", cwd, args @ ..] => Some((*cwd, args)),
+            ["git", "-C", cwd, args @ ..] if args == ["fmt-merge-msg"] => Some((*cwd, args)),
+            _ => None,
+        };
+        if let Some((cwd, args)) = git {
             if let ["fetch", ..] = args {
                 let mut s = self.state();
                 if s.fetch_hangs_left > 0 {

@@ -8,3 +8,5 @@ Level: minor
   runs it again. The command runs as you, without a sandbox, and is read from the base branch, so whoever can merge
   there decides it. For a fix `--watch-pr` makes, it runs on the pull request's branch: what it executes from there,
   such as install scripts, is that branch's unreviewed code. See "Preparing a worktree" in `docs/usage.md`.
+- The engine names `origin`'s branches by their full ref names when it fetches them, and by commit from then on, so a
+  tag or a local branch of the same name is never taken for one.

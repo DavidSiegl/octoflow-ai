@@ -715,12 +715,17 @@ pub trait Host {
         self.run_verbatim(&git_argv(cwd, args), None, timeout)
     }
 
-    /// Fetch the branch from origin and return its remote-tracking ref, `origin/<branch>`. Errors: the fetch fails,
-    /// as for a branch origin lacks.
+    /// Fetch the branch from origin into its remote-tracking ref (tracking_ref) and return the commit it is at. Use
+    /// that commit from then on: another run's fetch in the same clone may move the ref at any time. Errors: the fetch
+    /// fails, as for a branch origin lacks.
     fn fetch(&self, cwd: &str, branch: &str) -> Result<String, OrchestratorError> {
-        origin_read(self, cwd, &["fetch", "--quiet", REMOTE, branch])
+        let tracked = tracking_ref(branch);
+        // Both refs by their full names, so that the branch is what is fetched, and is stored, whatever tags origin has
+        // and whatever fetch refspec the clone is configured with. With a destination named, git would bring tags too.
+        let refspec = format!("+refs/heads/{branch}:{tracked}");
+        origin_read(self, cwd, &["fetch", "--quiet", "--no-tags", REMOTE, &refspec])
             .map_err(|e| OrchestratorError(format!("could not fetch {branch} from {REMOTE}: {e}")))?;
-        Ok(format!("{REMOTE}/{branch}"))
+        Ok(self.git(cwd, &["rev-parse", "--verify", &format!("{tracked}^{{commit}}")])?.trim().to_string())
     }
 
     /// Bring the checked-out branch up to origin's; one only ahead of origin's is left as it is. Errors: the fetch
@@ -733,9 +738,9 @@ pub trait Host {
             return Ok(());
         }
         let why = if git_test(self, cwd, &["merge-base", "--is-ancestor", "HEAD", &upstream])? {
-            format!("{branch} cannot be fast-forwarded to {upstream}")
+            format!("{branch} cannot be fast-forwarded to {REMOTE}/{branch}")
         } else {
-            format!("{branch} has diverged from {upstream}")
+            format!("{branch} has diverged from {REMOTE}/{branch}")
         };
         Err(OrchestratorError(format!(
             "{why}; reconcile it first. git {} failed: {}",
@@ -744,31 +749,27 @@ pub trait Host {
         )))
     }
 
-    /// Merge upstream, a remote-tracking ref as fetch gives it, into HEAD with a merge commit, and say what conflicted
-    /// or what was merged in. Nothing is merged when HEAD already holds it, so a repeated call merges once. A
-    /// conflicting merge is aborted, leaving HEAD and the working tree as they were. Errors: the merge fails without a
-    /// conflict.
-    fn merge_upstream(&self, cwd: &str, upstream: &str) -> Result<UpstreamMerge, OrchestratorError> {
+    /// Merge origin's branch, at the commit upstream that fetch gave, into HEAD with a merge commit, and say what
+    /// conflicted or what was merged in. Nothing is merged when HEAD already holds it, so a repeated call merges once.
+    /// A conflicting merge is aborted, leaving HEAD and the working tree as they were. Errors: the merge fails without
+    /// a conflict.
+    fn merge_upstream(&self, cwd: &str, branch: &str, upstream: &str) -> Result<UpstreamMerge, OrchestratorError> {
         let held = git_test(self, cwd, &["merge-base", "--is-ancestor", upstream, "HEAD"])?;
-        let commit = if held {
-            None
-        } else {
-            Some(self.git(cwd, &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")])?.trim().to_string())
-        };
-        let conflicts = self.start_merge(cwd, upstream)?;
+        let conflicts = self.start_merge(cwd, branch, upstream)?;
         if !conflicts.is_empty() {
             self.abort_merge(cwd)?;
             return Ok(UpstreamMerge { conflicts, merged: None });
         }
-        Ok(UpstreamMerge { conflicts, merged: commit })
+        Ok(UpstreamMerge { conflicts, merged: (!held).then(|| upstream.to_string()) })
     }
 
-    /// Merge upstream, a commit or ref, into HEAD with a merge commit, and return the files that conflict. Nothing is
-    /// merged when HEAD already holds it. A conflicting merge is left in progress, its conflicting files holding git's
-    /// markers, for whoever resolves them to commit, or for abort_merge; a merge already in progress, as an earlier
-    /// call left it, is taken as this one, and its files not yet resolved (staged) returned. Errors: the merge fails
-    /// without a conflict, which leaves HEAD and the working tree as they were.
-    fn start_merge(&self, cwd: &str, upstream: &str) -> Result<Vec<String>, OrchestratorError> {
+    /// Merge origin's branch, at the commit upstream that fetch gave, into HEAD with a merge commit, whose message is
+    /// git's for a merge of `origin/<branch>`, and return the files that conflict. Nothing is merged when HEAD already
+    /// holds the commit. A conflicting merge is left in progress, its conflicting files holding git's markers, for
+    /// whoever resolves them to commit, or for abort_merge; a merge already in progress, as an earlier call left it,
+    /// is taken as this one, and its files not yet resolved (staged) returned. Errors: the merge fails without a
+    /// conflict, which leaves HEAD and the working tree as they were.
+    fn start_merge(&self, cwd: &str, branch: &str, upstream: &str) -> Result<Vec<String>, OrchestratorError> {
         let unmerged = || Ok(nul_separated(&git_diff(self, cwd, &["--name-only", "-z", "--diff-filter=U"])?));
         if self.merging(cwd)? {
             return unmerged();
@@ -776,14 +777,22 @@ pub trait Host {
         if git_test(self, cwd, &["merge-base", "--is-ancestor", upstream, "HEAD"])? {
             return Ok(vec![]);
         }
-        let merge = self.git_run(cwd, &["merge", "--no-edit", "--quiet", upstream], DEFAULT_TIMEOUT)?;
+        // For a commit git's own message would give its id, so it is made from the line git merge itself writes for a
+        // remote-tracking ref. What merge.log adds is in it by then, so the merge is not to add that again.
+        let merged = format!("{upstream}\t\tremote-tracking branch '{REMOTE}/{branch}' of .\n");
+        let message = self.check(&git_argv(cwd, &["fmt-merge-msg"]), Some(merged.as_str()), DEFAULT_TIMEOUT)?;
+        let args = ["merge", "--no-log", "--quiet", "-m", message.trim_end(), upstream];
+        let merge = self.git_run(cwd, &args, DEFAULT_TIMEOUT)?;
         if merge.status == 0 {
             return Ok(vec![]);
         }
         let conflicts = unmerged()?;
         if conflicts.is_empty() {
             self.abort_merge(cwd)?;
-            return Err(OrchestratorError(format!("git merge {upstream} failed in {cwd}: {}", merge.stderr.trim())));
+            return Err(OrchestratorError(format!(
+                "git merge {REMOTE}/{branch} failed in {cwd}: {}",
+                merge.stderr.trim()
+            )));
         }
         Ok(conflicts)
     }
@@ -1230,7 +1239,7 @@ pub trait Host {
 
     /// Drop `origin/<branch>`, which outlives the branch on origin until a fetch prunes it; none is no error.
     fn delete_tracking_ref(&self, cwd: &str, branch: &str) -> Result<(), OrchestratorError> {
-        self.git(cwd, &["update-ref", "-d", &format!("refs/remotes/{REMOTE}/{branch}")]).map(drop)
+        self.git(cwd, &["update-ref", "-d", &tracking_ref(branch)]).map(drop)
     }
 
     /// The commit the local branch is at; None when there is no such branch.
@@ -1286,13 +1295,14 @@ pub trait Host {
             if !git_test(self, cwd, &["merge-base", "--is-ancestor", &upstream, &local])? {
                 if !git_test(self, cwd, &["merge-base", "--is-ancestor", &local, &upstream])? {
                     return Err(OrchestratorError(format!(
-                        "{branch} and {upstream} have diverged in {cwd}; reconcile them first"
+                        "{branch} and {REMOTE}/{branch} have diverged in {cwd}; reconcile them first"
                     )));
                 }
                 self.git(cwd, &["branch", "--quiet", "--force", branch, &upstream])?;
             }
         } else {
-            self.git(cwd, &["branch", "--quiet", branch, &upstream])?;
+            // From the ref, which git sets as the new branch's upstream.
+            self.git(cwd, &["branch", "--quiet", branch, &tracking_ref(branch)])?;
         }
         self.git(cwd, &["worktree", "add", "--quiet", path, branch]).map(drop)
     }
@@ -2274,6 +2284,12 @@ fn gh_printed<H: Host + ?Sized>(host: &H, argv: &[&str], proc: Completed) -> Res
         ))));
     }
     checked(host, argv, proc).map_err(GhError::Failed)
+}
+
+/// The full name of the ref that holds origin's branch in a clone, as Host::fetch last fetched it. Its short name,
+/// `origin/<branch>`, may be a tag's or a local branch's too, so that is for messages only.
+pub fn tracking_ref(branch: &str) -> String {
+    format!("refs/remotes/{REMOTE}/{branch}")
 }
 
 /// The files that conflict when origin's head branch is merged into its base, fetched into the checkout at cwd, as git

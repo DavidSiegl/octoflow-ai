@@ -20,7 +20,7 @@ use crate::constants::{
 use crate::error::OrchestratorError;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
-use crate::host::{git_status, holds_nothing, without_credentials, Host, PushError, Scanned};
+use crate::host::{git_status, holds_nothing, tracking_ref, without_credentials, Host, PushError, Scanned};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
 use crate::json::ValueExt;
@@ -604,8 +604,7 @@ impl<'a> Workflow<'a> {
             return Ok(());
         }
         let base_branch = self.base_branch()?;
-        self.fetch(&base_branch)?;
-        let base = self.fetched_commit(&base_branch)?;
+        let base = self.fetch(&base_branch)?;
         self.owe_setup(&base)?;
         self.host.add_worktree(&cwd, &worktree, &base)?;
         self.human.log(&format!("run {run_id} in worktree {worktree}, at {REMOTE}/{base_branch}"));
@@ -907,8 +906,8 @@ impl<'a> Workflow<'a> {
         let cwd = &self.state.cwd;
         let switch = || -> Result<(), OrchestratorError> {
             if self.host.branch_commit(cwd, base)?.is_none() {
-                let upstream = self.fetch(base)?;
-                self.host.git(cwd, &["branch", "--quiet", "--track", base, &upstream])?;
+                self.fetch(base)?;
+                self.host.git(cwd, &["branch", "--quiet", "--track", base, &tracking_ref(base)])?;
             }
             self.host.git(cwd, &["switch", "--quiet", base]).map(drop)
         };
@@ -1095,21 +1094,13 @@ impl<'a> Workflow<'a> {
         origin::reaching_origin(self.clocks, self.human, self.interrupt, reach)
     }
 
-    /// Host::fetch of origin's branch for the run, tried again through a short outage of origin: its remote-tracking
-    /// ref, which the run's worktree, if it has one, reads as the checkout does. Errors: as Host::fetch's, after the
-    /// retries.
+    /// Host::fetch of origin's branch for the run, tried again through a short outage of origin: the
+    /// commit it is at, which the run's worktree, if it has one, has as the checkout does. Errors: as Host::fetch's,
+    /// after the retries.
     fn fetch(&self, branch: &str) -> Result<String, OrchestratorError> {
         // Never in the worktree: git resolves a relative origin URL, such as ../origin.git, against the directory it
         // runs in, and the human wrote it for the checkout.
         self.reaching_origin(|| self.host.fetch(&self.state.cwd, branch))
-    }
-
-    /// The commit origin's branch was at when it was last fetched (fetch). Take it once and use the commit from then on:
-    /// another run's fetch in the same clone may move the ref at any time. Errors: git's, as for a branch never fetched.
-    fn fetched_commit(&self, branch: &str) -> Result<String, OrchestratorError> {
-        // By its full name, which is origin's branch alone: a tag or a local branch may be named origin/<branch> too.
-        let tracked = format!("refs/remotes/{REMOTE}/{branch}^{{commit}}");
-        Ok(self.host.git(&self.state.cwd, &["rev-parse", "--verify", &tracked])?.trim().to_string())
     }
 
     /// The branch the pull request targets, recorded before the interview. Errors: none is recorded.
@@ -1319,8 +1310,7 @@ impl<'a> Workflow<'a> {
             if self.state.worktree.is_some() {
                 // From origin's base itself: the worktree's detached HEAD is where it was before the interview, and
                 // the project's own base branch is the human's.
-                self.fetch(&base_branch)?;
-                let base = self.fetched_commit(&base_branch)?;
+                let base = self.fetch(&base_branch)?;
                 if !self.host.is_ancestor(&work_dir, &base, "HEAD")? {
                     // The base moved on, so what the tree was set up for may be out of date.
                     self.owe_setup(&base)?;
@@ -1504,7 +1494,7 @@ impl<'a> Workflow<'a> {
     /// branch as it was. Errors: origin cannot be reached, after its retries; the merge fails without a conflict; saving fails.
     fn merge_moved_base(&mut self, wd: &str, branch: &str, base_branch: &str) -> Outcome<()> {
         let upstream = self.fetch(base_branch)?;
-        let merge = self.host.merge_upstream(wd, &upstream)?;
+        let merge = self.host.merge_upstream(wd, base_branch, &upstream)?;
         self.state.conflicts = merge.conflicts;
         if merge.merged.is_some() {
             self.state.merged_base = merge.merged;

@@ -288,7 +288,12 @@ impl<'a> Workflow<'a> {
     /// the merge conflicted in nothing. files are the files the look found conflicting, named when a resumed merge
     /// lists none, its files resolved and staged. Moves the run's base to the base branch's commit merged (set_base),
     /// unless resumed. Errors: git's or a fetch's; the prompt cannot be filled; saving fails.
-    fn conflict_prompt(&mut self, head: &str, files: &[String], report_path: &str) -> Outcome<Option<String>> {
+    pub(super) fn conflict_prompt(
+        &mut self,
+        head: &str,
+        files: &[String],
+        report_path: &str,
+    ) -> Outcome<Option<String>> {
         let wd = self.state.work_dir().to_string();
         let resumed = self.host.merging(&wd)?;
         if !resumed && self.host.git_head(&wd)?.as_deref() != Some(head) {
@@ -297,12 +302,11 @@ impl<'a> Workflow<'a> {
             return Ok(None);
         }
         let base_branch = self.base_branch()?;
-        let upstream = self.fetch(&base_branch)?;
+        let base = self.fetch(&base_branch)?;
         if !resumed {
-            let base = self.fetched_commit(&base_branch)?;
             self.set_base(&base)?;
         }
-        let conflicts = self.host.start_merge(&wd, &upstream)?;
+        let conflicts = self.host.start_merge(&wd, &base_branch, &base)?;
         if conflicts.is_empty() && !resumed {
             return Ok(None);
         }
@@ -349,8 +353,7 @@ impl<'a> Workflow<'a> {
     /// newest commit of that branch which commit holds. Errors: git's or a fetch's.
     fn merge_base_with_origin(&self, dir: &str, commit: &str) -> Outcome<String> {
         let base_branch = self.base_branch()?;
-        self.fetch(&base_branch)?;
-        let base = self.fetched_commit(&base_branch)?;
+        let base = self.fetch(&base_branch)?;
         Ok(self.host.git(dir, &["merge-base", commit, &base])?.trim().to_string())
     }
 
@@ -617,8 +620,7 @@ impl<'a> Workflow<'a> {
             // By the base commit the pull request holds now, not RunState::base: an in-place run may have recorded a
             // commit there that was never merged, and a correction of octoflow.toml that was merged since reaches a
             // round once the pull request's branch has it.
-            self.fetch(&branch)?;
-            let pushed = self.fetched_commit(&branch)?;
+            let pushed = self.fetch(&branch)?;
             let base = self.merge_base_with_origin(&cwd, &pushed)?;
             self.owe_setup(&base)?;
         }

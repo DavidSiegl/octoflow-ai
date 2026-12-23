@@ -159,7 +159,9 @@ fn a_setup_past_its_limit_is_stopped_and_the_run_never_looked_stale_meanwhile() 
     let e = failure(f.workflow(RunSettings::default()).run());
 
     assert!(
-        e.contains("`npm ci` did not finish within 30 minutes and was stopped. It took 30m 00s; its output is in "),
+        e.contains(
+            "`npm ci` did not finish within 30 minutes, after which it is stopped. It took 30m 00s; its output is in "
+        ),
         "{e}"
     );
     assert_eq!(setups.borrow().stops, 1);
@@ -359,9 +361,9 @@ fn with_a_real_tree(
     interrupt: &Interrupt,
     body: impl FnOnce(&mut crate::workflow::Workflow, &str, &Told),
 ) {
-    let origin = format!("{}/origin.git", repo.outside);
-    repo.git(&["clone", "--quiet", "--bare", &repo.path, &origin]);
-    repo.git(&["remote", "add", "origin", &origin]);
+    if repo.git(&["remote"]).is_empty() {
+        give_origin(repo);
+    }
     let worktree = format!("{}/{WORKTREES_DIR}/a1b2c3", repo.path);
     let mut state = RunState::new(RUN_ID, TASK, &repo.path);
     state.worktree = Some(worktree.clone());
@@ -396,11 +398,19 @@ fn on_real_git_the_command_runs_in_the_tree_and_what_it_leaves_unignored_fails_i
     });
 }
 
-/// Give repo a tag and a local branch named origin/main, which git takes for that short name before origin's own branch,
-/// at commit.
-fn impostors(repo: &Repo, commit: &str) {
+/// Give repo a bare origin that has all its branches and tags.
+pub(super) fn give_origin(repo: &Repo) {
+    let origin = format!("{}/origin.git", repo.outside);
+    repo.git(&["clone", "--quiet", "--bare", &repo.path, &origin]);
+    repo.git(&["remote", "add", "origin", &origin]);
+}
+
+/// Give repo a tag and a local branch named origin/main, and its origin a tag named main, all at commit: names that
+/// origin's main is told from by its full name alone.
+pub(super) fn impostors(repo: &Repo, commit: &str) {
     repo.git(&["tag", "origin/main", commit]);
     repo.git(&["branch", "--quiet", "--no-track", "origin/main", commit]);
+    repo.git(&["push", "--quiet", "origin", &format!("{commit}:refs/tags/main")]);
 }
 
 /// An octoflow.toml whose setup adds the line said to the file made, for each time it runs.
@@ -421,6 +431,7 @@ fn on_real_git_a_tree_is_set_up_as_origins_base_asks_and_again_only_once_that_mo
     for (moves, ran) in [(true, vec!["first", "later"]), (false, vec!["first"])] {
         let files = [("octoflow.toml", &*saying("first")), (".gitignore", "made\n")];
         let repo = Repo::with_host(&files, ProcessHost::local(&interrupt));
+        give_origin(&repo);
         repo.git(&["switch", "--quiet", "-c", "elsewhere"]);
         impostors(&repo, &repo.commit(&[("octoflow.toml", &saying("impostor"))], "never merged"));
         repo.git(&["switch", "--quiet", "main"]);
@@ -447,9 +458,8 @@ fn on_real_git_a_fix_rounds_tree_is_set_up_as_the_newest_merged_commit_its_branc
     let interrupt = Interrupt::new();
     let files = [("octoflow.toml", &*saying("merged")), (".gitignore", "made\n")];
     let repo = Repo::with_host(&files, ProcessHost::local(&interrupt));
-    let (origin, branch) = (format!("{}/origin.git", repo.outside), "orchestrator/rate-a1b2c3");
-    repo.git(&["clone", "--quiet", "--bare", &repo.path, &origin]);
-    repo.git(&["remote", "add", "origin", &origin]);
+    let branch = "orchestrator/rate-a1b2c3";
+    give_origin(&repo);
     // The run's change, which names a command of its own.
     repo.git(&["switch", "--quiet", "-c", branch]);
     let head = repo.commit(&[("octoflow.toml", &saying("changed"))], "the change");
@@ -461,6 +471,7 @@ fn on_real_git_a_fix_rounds_tree_is_set_up_as_the_newest_merged_commit_its_branc
     let unpushed = repo.commit(&[("octoflow.toml", &saying("unpushed"))], "unpushed");
     // Were it taken for origin's base, the change would decide the command.
     impostors(&repo, &head);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &head]);
 
     let mut state = RunState::new(RUN_ID, TASK, &repo.path);
     (state.base, state.base_branch, state.branch) = (Some(unpushed), Some("main".into()), Some(branch.into()));
@@ -508,10 +519,13 @@ fn a_failed_setup_leaves_nothing_running() {
     });
 }
 
-/// A ProcessHost on which no job this engine started can be stopped, as when the connection to it drops.
-struct Unstoppable<'a>(&'a ProcessHost);
+/// A ProcessHost on which each command fails says true of fails, as all do once the connection to it drops.
+struct Failing<'a> {
+    host: &'a ProcessHost,
+    fails: fn(&[&str]) -> bool,
+}
 
-impl Host for Unstoppable<'_> {
+impl Host for Failing<'_> {
     fn ssh_target(&self) -> Option<&str> {
         None
     }
@@ -522,25 +536,67 @@ impl Host for Unstoppable<'_> {
         stdin: Option<&[u8]>,
         timeout: u64,
     ) -> Result<crate::host::Exec, crate::host::ExecError> {
-        self.0.exec(if argv.last() == Some(&"tracked") { &["false"] } else { argv }, stdin, timeout)
+        self.host.exec(if (self.fails)(argv) { &["false"] } else { argv }, stdin, timeout)
+    }
+}
+
+/// Whether argv stops a job this engine started.
+fn stops_a_job(argv: &[&str]) -> bool {
+    argv.last() == Some(&"tracked")
+}
+
+/// The error of a set_up_tree by command, with host failing where fails says so, asserted to end by naming the process
+/// group left running; body, given the Workflow and the tree, looks at the rest.
+fn unstopped(command: &str, fails: fn(&[&str]) -> bool, body: impl FnOnce(&str, &ProcessHost, &RunState, &str)) {
+    let interrupt = Interrupt::new();
+    let file = format!("[worktree]\nsetup = \"{command}\"\n");
+    let repo = Repo::with_host(&[("octoflow.toml", &*file)], ProcessHost::local(&interrupt));
+    with_a_real_tree(&repo, &Failing { host: &repo.host, fails }, &interrupt, |wf, tree, _| {
+        let e = wf.set_up_tree().unwrap_err().to_string();
+        assert!(e.contains("\nWhat the setup left running in process group "), "{e}");
+        assert!(e.ends_with("): stop it before a resume."), "{e}");
+        body(&e, &repo.host, wf.state(), tree);
+    });
+}
+
+/// Wait up to 10 s for the process whose pid is in tree's file child to be gone.
+fn until_child_gone(tree: &str) {
+    let child = std::fs::read_to_string(format!("{tree}/child")).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while crate::host_job::tests::alive(&child) {
+        assert!(std::time::Instant::now() < deadline, "{child} still runs");
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
 #[test]
 fn a_failed_setup_ends_what_it_left_running_even_where_the_engine_cannot_and_the_error_names_the_group() {
-    let interrupt = Interrupt::new();
-    let file = "[worktree]\nsetup = \"sleep 300 & echo $! > child; exit 1\"\n";
-    let repo = Repo::with_host(&[("octoflow.toml", file)], ProcessHost::local(&interrupt));
-    with_a_real_tree(&repo, &Unstoppable(&repo.host), &interrupt, |wf, tree, _| {
-        let e = wf.set_up_tree().unwrap_err().to_string();
-        assert!(e.contains("exited with status 1. What it left running in process group "), "{e}");
-        assert!(e.contains("stop it before a resume. It took "), "{e}");
-        let child = std::fs::read_to_string(format!("{tree}/child")).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while crate::host_job::tests::alive(&child) {
-            assert!(std::time::Instant::now() < deadline, "{child} still runs");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+    unstopped("sleep 300 & echo $! > child; exit 1", stops_a_job, |e, _, _, tree| {
+        assert!(e.contains("exited with status 1. It took "), "{e}");
+        until_child_gone(tree);
+    });
+}
+
+#[test]
+fn a_setups_error_keeps_why_it_failed_and_the_group_when_the_host_fails_from_then_on() {
+    // The log's end cannot be read either.
+    let lost = |argv: &[&str]| stops_a_job(argv) || argv[0] == "tail";
+    unstopped("echo said; exit 1", lost, |e, _, _, _| {
+        assert!(e.contains("`echo said; exit 1` exited with status 1. It took "), "{e}");
+        assert!(e.contains("; its end could not be read: "), "{e}");
+    });
+    // The command succeeded, and what it changed cannot be asked.
+    let lost = |argv: &[&str]| stops_a_job(argv) || argv.contains(&"status");
+    unstopped("true", lost, |e, _, _, _| assert!(e.contains("status") && !e.contains("exited with"), "{e}"));
+}
+
+#[test]
+fn a_setup_past_its_limit_that_cannot_be_stopped_is_named_and_stopped_by_its_record() {
+    unstopped("sleep 300 & echo $! > child; wait", stops_a_job, |e, host, state, tree| {
+        assert!(e.contains("did not finish within 30 minutes"), "{e}");
+        // As a resume does first.
+        crate::host_job::stop_left(host, &state.setup_dir()).unwrap();
+        until_child_gone(tree);
     });
 }
 

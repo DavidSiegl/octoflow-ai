@@ -88,11 +88,12 @@ never pushed (an in-place `--no-pr` run records no base, and is not checked); in
 (`setup_owed`, the commit of `origin`'s base branch whose `octoflow.toml` says which command, if any), and `set_up_tree`
 (`workflow/tree_setup.rs`), last before the first step, after `switch_to_branch` moved the worktree and before a
 watch's fix round opens its agent, runs the command by `await_job` and clears it: so a resume sets up exactly the
-trees whose setup did not finish. Each fetch of the run runs in the project's checkout, where a relative `origin` URL
-resolves, and goes, as `gh`'s lookup of `origin` does, through `reaching_origin` (`workflow/origin.rs`), which waits
-out a short outage of `origin`; each read of `origin` by git runs under `ORIGIN_READ` (`host.rs`), whose git and ssh
-limits end a stalled try in an error `reaching_origin` tries again on, as it does the host's kill of a try at
-`NETWORK_TIMEOUT`.
+trees whose setup did not finish. `Host::fetch` gives the commit `origin`'s branch is at, and the run reads the branch
+by that commit from then on, never by the short name `origin/<branch>`, which a tag or a local branch may have too. Each
+fetch of the run runs in the project's checkout, where a relative `origin` URL resolves, and goes, as `gh`'s lookup of
+`origin` does, through `reaching_origin` (`workflow/origin.rs`), which waits out a short outage of `origin`; each read
+of `origin` by git runs under `ORIGIN_READ` (`host.rs`), whose git and ssh limits end a stalled try in an error
+`reaching_origin` tries again on, as it does the host's kill of a try at `NETWORK_TIMEOUT`.
 Then `walk` takes the steps in order, in `work_dir`:
 
 - Each step's turn is `take_turn` and `step_turn`, prompted with `RunView::step_prompt`'s texts

@@ -1,7 +1,9 @@
 //! Preparing a worktree the engine made for a run, before an agent starts there: the setup command the run's base
 //! names (crate::project_file), run to its end in the tree.
 
-use super::{Outcome, Workflow};
+use std::cell::RefCell;
+
+use super::{Outcome, Stopped, Workflow};
 use crate::constants::{SETUP_POLL_SECONDS, SETUP_TIMEOUT};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, Host};
@@ -63,7 +65,7 @@ impl Workflow<'_> {
 
     /// Run command in the run's worktree as a job under RunState::setup_dir, the one an engine that died left there
     /// stopped first, and wait for it. What one that fails left running is stopped, so that the next try does not meet
-    /// it; where that does not succeed, the error names the process group to stop. Errors: as set_up_tree's.
+    /// it; where that does not succeed, the error says so and names the process group. Errors: as set_up_tree's.
     fn run_setup(&mut self, command: &str) -> Outcome<()> {
         let (host, tree, jobs) = (self.host, self.state.work_dir().to_string(), self.state.setup_dir());
         host_job::stop_left(host, &jobs)?;
@@ -71,30 +73,57 @@ impl Workflow<'_> {
         // A Ctrl-C during the start is met by the wait, which knows the job by then and stops it.
         let job = self.interrupt.finally(|| HostJob::start(host, &dir, SETUP, &[&tree, command]))?;
         self.human.log(&format!("setting up worktree {tree} with `{command}`; its output goes to {}", job.log_path()));
+        let unstopped = RefCell::new(None);
+        let stop = |host: &dyn Host| job.stop(host).inspect_err(|e| *unstopped.borrow_mut() = Some(e.to_string()));
+        let ended = self.await_setup(command, &tree, &job, stop);
+        match (ended, unstopped.take()) {
+            (Err(Stopped::Failed(e)), Some(why)) => {
+                let group = job.group();
+                Err(OrchestratorError(format!(
+                    "{e}\nWhat the setup left running in process group {group} could not be stopped ({why}): stop it \
+                     before a resume."
+                ))
+                .into())
+            }
+            (ended, _) => ended,
+        }
+    }
+
+    /// Wait for job, which runs command to set up tree, and judge how it ended. One that did not succeed is stopped by
+    /// stop, which has also to keep its own failure for the caller, as that is only logged here. Errors: as
+    /// set_up_tree's.
+    fn await_setup(
+        &mut self,
+        command: &str,
+        tree: &str,
+        job: &HostJob,
+        stop: impl Fn(&dyn Host) -> Result<(), OrchestratorError>,
+    ) -> Outcome<()> {
+        let host = self.host;
         let started = self.clocks.monotonic();
         let limit = (SETUP_POLL_SECONDS, started + SETUP_TIMEOUT as f64);
-        let ended = self.await_job("the setup command", limit, |host| job.ended(host), |host| job.stop(host))?;
+        let ended = self.await_job("the setup command", limit, |host| job.ended(host), &stop)?;
         let took = format_duration((self.clocks.monotonic() - started) as i64);
-        let problem = setup_problem(host, &tree, ended.as_deref());
-        let mut left_running = String::new();
+        let problem = setup_problem(host, tree, ended.as_deref());
         if ended.is_some() && !matches!(problem, Ok(None)) {
             // The command ended, but not what it may have left in the background. Run as a finally block, so that a
             // Ctrl-C still pending lets the stop start.
-            if let Err(e) = self.interrupt.finally(|| job.stop(host)) {
-                let group = job.group();
-                left_running =
-                    format!(" What it left running in process group {group} could not be stopped ({e}): stop it before a resume.");
-                self.human.log(left_running.trim_start());
+            if let Err(e) = self.interrupt.finally(|| stop(host)) {
+                self.human.log(&format!("could not stop what the setup command left running: {e}"));
             }
         }
         if let Some(why) = problem? {
-            let said = job.log_end(host)?;
-            let said = if said.is_empty() { "it printed nothing".into() } else { format!("it ends:\n{said}") };
-            let why = format!(
-                "setting up worktree {tree}: `{command}` {why}.{left_running} It took {took}; its output is in {}; {said}",
+            // What keeps the log from being read, such as a lost connection, is not why the setup failed.
+            let said = match job.log_end(host) {
+                Ok(end) if end.is_empty() => "it printed nothing".into(),
+                Ok(end) => format!("it ends:\n{end}"),
+                Err(e) => format!("its end could not be read: {e}"),
+            };
+            return Err(OrchestratorError(format!(
+                "setting up worktree {tree}: `{command}` {why}. It took {took}; its output is in {}; {said}",
                 job.log_path()
-            );
-            return Err(OrchestratorError(why).into());
+            ))
+            .into());
         }
         self.human.log(&format!("set up worktree {tree} in {took}"));
         Ok(())
@@ -105,7 +134,9 @@ impl Workflow<'_> {
 /// SETUP_TIMEOUT, said as what follows the command; None when nothing is. Errors: git fails.
 fn setup_problem(host: &dyn Host, tree: &str, ended: Option<&str>) -> Result<Option<String>, OrchestratorError> {
     let status = match ended {
-        None => return Ok(Some(format!("did not finish within {} minutes and was stopped", SETUP_TIMEOUT / 60))),
+        None => {
+            return Ok(Some(format!("did not finish within {} minutes, after which it is stopped", SETUP_TIMEOUT / 60)))
+        }
         Some("") => return Ok(Some("ended without an exit status, as when it is killed".to_string())),
         Some(status) => status,
     };

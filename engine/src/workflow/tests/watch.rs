@@ -5,12 +5,16 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
+use super::proofs::{proving_on, Unscanned};
 use super::pull_request::rounds;
-use super::pull_request::{git_calls, BRANCH};
+use super::pull_request::{git_calls, BRANCH, FETCH};
+use super::tree_setup::{give_origin, impostors};
 use super::*;
 use crate::constants::WORKTREES_DIR;
 use crate::host::fake::SCANNED;
-use crate::host::{Check, CheckOutcome, FailedCheck, GhError, ReviewComment, ReviewThread, WatchedPr};
+use crate::host::tests::Repo;
+use crate::host::{Check, CheckOutcome, FailedCheck, GhError, ProcessHost, ReviewComment, ReviewThread, WatchedPr};
+use crate::interrupt::Interrupt;
 use crate::pipeline::WATCH;
 use crate::quality::Leak;
 use crate::state::{FixCause, FixEnd, WatchFix, WatchStage};
@@ -377,7 +381,7 @@ fn a_conflict_is_merged_resolved_and_pushed() {
     assert!(prompts.borrow()[0].contains("a.rs") && prompts.borrow()[0].contains("merge is in progress"));
     let calls: Vec<(String, Vec<String>)> = f.host.state().git_log.clone();
     let in_tree: Vec<&Vec<String>> = calls.iter().filter(|(cwd, _)| *cwd == tree).map(|(_, args)| args).collect();
-    assert!(in_tree.iter().any(|args| args[0] == "merge" && args[1] == "--no-edit"), "{in_tree:?}");
+    assert!(in_tree.iter().any(|args| args[0] == "merge" && args.last().unwrap() == "moved"), "{in_tree:?}");
     assert!(!in_tree.iter().any(|args| args[0] == "fetch"), "{in_tree:?}");
     let title = format!("Merge origin/main into {BRANCH}");
     assert!(in_tree.iter().any(|args| args.starts_with(&strings(&["commit", "--quiet", "-m", &title]))), "{in_tree:?}");
@@ -626,10 +630,7 @@ fn a_resumed_conflict_round_whose_merge_is_committed_merges_nothing_again() {
     // No turn is played: one would fail the run.
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
-    assert!(
-        !calls.iter().any(|c| c[0] == "merge" || c == &strings(&["fetch", "--quiet", "origin", "main"])),
-        "{calls:?}"
-    );
+    assert!(!calls.iter().any(|c| c[0] == "merge" || c.starts_with(&strings(FETCH))), "{calls:?}");
     assert_eq!(pushes(&f).len(), 1);
     assert_eq!(f.saved()["watch_fixes"][0]["ended"], serde_json::json!({"pushed": "merged"}));
 }
@@ -1715,4 +1716,27 @@ fn a_thread_with_a_writers_comment_left_to_answer_is_not_counted_as_waiting_on_t
     let late = thread("T1", &[("c1", "owner"), ("c2", "owner"), ("reply-1", "owner")], true);
     assert_eq!(open_questions(&[late], std::slice::from_ref(&fix)), 0);
     assert_eq!(open_questions(&[answered()], &[fix]), 1);
+}
+
+#[test]
+fn on_real_git_a_conflict_round_merges_origins_base_whatever_else_has_its_name() {
+    let interrupt = Interrupt::new();
+    let repo = Repo::with_host(&[("a.txt", "a\n")], ProcessHost::local(&interrupt));
+    give_origin(&repo);
+    let moved = repo.commit(&[("a.txt", "theirs\n")], "moved");
+    repo.git(&["push", "--quiet", "origin", "main"]);
+    repo.git(&["switch", "--quiet", "-c", BRANCH, repo.base()]);
+    let head = repo.commit(&[("a.txt", "mine\n")], "the change");
+    impostors(&repo, repo.base());
+    repo.git(&["update-ref", "refs/remotes/origin/main", repo.base()]);
+
+    let mut state = RunState::new(RUN_ID, TASK, &repo.path);
+    (state.base_branch, state.branch) = (Some("main".into()), Some(BRANCH.into()));
+    proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, _| {
+        wf.claim().unwrap();
+        let prompt = wf.conflict_prompt(&head, &[], "/report.md").unwrap().expect("a turn");
+        assert!(prompt.contains("a.txt"), "{prompt}");
+        assert_eq!(repo.git(&["rev-parse", "MERGE_HEAD"]).trim(), moved);
+        assert_eq!(wf.state().base.as_deref(), Some(&*moved));
+    });
 }

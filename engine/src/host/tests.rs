@@ -2441,7 +2441,18 @@ impl Clones {
 
     /// Host::merge_upstream in cwd of origin's main, fetched first.
     fn merge_main(&self, cwd: &str) -> Result<UpstreamMerge, OrchestratorError> {
-        self.host.merge_upstream(cwd, &self.host.fetch(cwd, "main")?)
+        self.host.merge_upstream(cwd, "main", &self.host.fetch(cwd, "main")?)
+    }
+
+    /// Names git could take for origin's branch: a tag and a local branch named origin/<branch> in a, and a tag named
+    /// branch on origin, all at a new commit on top of a's HEAD that no branch of origin's holds.
+    fn impostors(&self, branch: &str) {
+        self.sh(&["git", "-C", &self.a, "switch", "--quiet", "--detach"]);
+        let commit = self.commit(&self.a, "impostor.py", branch);
+        self.sh(&["git", "-C", &self.a, "switch", "--quiet", "-"]);
+        self.sh(&["git", "-C", &self.a, "tag", &format!("origin/{branch}"), &commit]);
+        self.sh(&["git", "-C", &self.a, "branch", "--quiet", "--no-track", &format!("origin/{branch}"), &commit]);
+        self.sh(&["git", "-C", &self.a, "push", "--quiet", "origin", &format!("{commit}:refs/tags/{branch}")]);
     }
 
     fn feature_branch(&self) -> String {
@@ -2544,6 +2555,31 @@ fn fast_forward_moves_the_base_to_origins() {
 }
 
 #[test]
+fn a_fetch_gives_origins_branch_whatever_else_has_its_name_and_brings_no_tags() {
+    let c = Clones::new();
+    c.impostors("main");
+    c.sh(&["git", "-C", &c.b, "tag", "v1"]);
+    c.sh(&["git", "-C", &c.b, "push", "--quiet", "origin", "v1"]);
+    let upstream = c.push_from_b("lib.py", "new\n");
+    let tracked = || c.sh(&["git", "-C", &c.a, "rev-parse", &tracking_ref("main")]).trim().to_string();
+    assert_eq!((c.host.fetch(&c.a, "main").unwrap(), tracked()), (upstream.clone(), upstream.clone()));
+    assert_eq!(c.sh(&["git", "-C", &c.a, "tag"]), "origin/main\n");
+    // A clone set up to fetch another branch alone.
+    c.sh(&["git", "-C", &c.a, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other"]);
+    let upstream = c.push_from_b("lib.py", "newer\n");
+    assert_eq!((c.host.fetch(&c.a, "main").unwrap(), tracked()), (upstream.clone(), upstream));
+}
+
+#[test]
+fn fast_forward_takes_origins_branch_whatever_else_has_its_name() {
+    let c = Clones::new();
+    c.impostors("main");
+    let upstream = c.push_from_b("lib.py", "new\n");
+    c.host.fast_forward(&c.a, "main").unwrap();
+    assert_eq!(c.head(&c.a), upstream);
+}
+
+#[test]
 fn fast_forward_leaves_a_base_ahead_of_origin() {
     let c = Clones::new();
     let ahead = c.commit(&c.a, "local.py", "mine\n");
@@ -2558,9 +2594,7 @@ fn fast_forward_refuses_a_diverged_base() {
     let mine = c.commit(&c.a, "local.py", "mine\n");
     let e = c.host.fast_forward(&c.a, "main").unwrap_err();
     assert!(
-        e.0.starts_with(
-            "main has diverged from origin/main; reconcile it first. git merge --ff-only --quiet origin/main failed"
-        ),
+        e.0.starts_with("main has diverged from origin/main; reconcile it first. git merge --ff-only --quiet "),
         "{e}"
     );
     assert_eq!(c.head(&c.a), mine);
@@ -2580,7 +2614,11 @@ fn fast_forward_that_cannot_merge_a_base_behind_says_so() {
 fn fetch_of_a_branch_origin_lacks() {
     let c = Clones::new();
     let e = c.host.fast_forward(&c.a, "develop").unwrap_err();
-    let said = format!("could not fetch develop from origin: git -C {} fetch --quiet origin develop failed", c.a);
+    let said = format!(
+        "could not fetch develop from origin: git -C {} fetch --quiet --no-tags origin \
+         +refs/heads/develop:refs/remotes/origin/develop failed",
+        c.a
+    );
     assert!(e.0.starts_with(&said), "{e}");
 }
 
@@ -2589,8 +2627,8 @@ fn fetch_killed_for_running_past_its_time_names_the_git_command() {
     let host = crate::host::fake::FakeHost::default();
     host.state().fetch_hangs_left = 1;
     let e = host.fetch("/proj", "main").unwrap_err();
-    let said =
-        "could not fetch main from origin: git -C /proj fetch --quiet origin main: origin did not answer within \
+    let said = "could not fetch main from origin: git -C /proj fetch --quiet --no-tags origin \
+                +refs/heads/main:refs/remotes/origin/main: origin did not answer within \
                 300 seconds";
     assert_eq!(e.0, said);
 }
@@ -2665,6 +2703,29 @@ fn merge_of_a_moved_base_is_a_merge_commit() {
 }
 
 #[test]
+fn a_merge_takes_origins_branch_whatever_else_has_its_name_under_gits_own_message() {
+    for merge_log in ["false", "true"] {
+        let c = Clones::new();
+        c.sh(&["git", "-C", &c.a, "config", "merge.log", merge_log]);
+        let mine = c.feature_branch();
+        let upstream = c.push_from_b("lib.py", "new\n");
+        let message = || c.sh(&["git", "-C", &c.a, "log", "-1", "--format=%B"]);
+        c.sh(&["git", "-C", &c.a, "fetch", "--quiet", "origin"]);
+        c.sh(&["git", "-C", &c.a, "merge", "--quiet", "--no-edit", "origin/main"]);
+        let gits = message();
+        assert!(gits.starts_with("Merge remote-tracking branch 'origin/main' into feature\n"), "{gits}");
+        c.sh(&["git", "-C", &c.a, "reset", "--quiet", "--hard", &mine]);
+        c.impostors("main");
+
+        let merge = c.merge_main(&c.a).unwrap();
+
+        assert_eq!(merge, UpstreamMerge { conflicts: vec![], merged: Some(upstream.clone()) });
+        assert_eq!(c.sh(&["git", "-C", &c.a, "rev-parse", "HEAD^2"]).trim(), upstream);
+        assert_eq!(message(), gits, "merge.log {merge_log}");
+    }
+}
+
+#[test]
 fn merge_is_skipped_when_the_base_is_in_head() {
     let c = Clones::new();
     c.feature_branch();
@@ -2684,6 +2745,9 @@ fn a_conflicting_pull_request_names_the_files_its_branches_conflict_in() {
     c.push_from_b("app.py", "one\ntheirs\n");
     c.push_from_b("lib.py", "theirs\n");
     c.sh(&["git", "-C", &c.a, "switch", "--quiet", "main"]);
+    // Neither conflicts with the other's branch.
+    c.impostors("main");
+    c.impostors("feature");
     let main = c.head(&c.a);
     let bin = TempDir::new();
     fake_gh(&bin.path());
@@ -2738,12 +2802,12 @@ fn a_conflicting_start_merge_stays_in_progress_and_is_taken_up_again() {
     c.push_from_b("app.py", "one\ntheirs\n");
     c.push_from_b("lib.py", "theirs\n");
     let upstream = c.host.fetch(&c.a, "main").unwrap();
-    assert_eq!(c.host.start_merge(&c.a, &upstream).unwrap(), ["app.py", "lib.py"]);
+    assert_eq!(c.host.start_merge(&c.a, "main", &upstream).unwrap(), ["app.py", "lib.py"]);
     assert!(c.host.merging(&c.a).unwrap());
     // One file resolved and staged: a second call merges nothing anew and gives the one left.
     c.put("app.py", Some("one\nboth\n"));
     c.sh(&["git", "-C", &c.a, "add", "app.py"]);
-    assert_eq!(c.host.start_merge(&c.a, &upstream).unwrap(), ["lib.py"]);
+    assert_eq!(c.host.start_merge(&c.a, "main", &upstream).unwrap(), ["lib.py"]);
     assert_eq!(c.head(&c.a), mine);
     assert!(c.host.abort_merge(&c.a).unwrap());
     assert!(!c.host.merging(&c.a).unwrap());
@@ -2761,7 +2825,7 @@ fn staged_conflict_markers_are_those_a_resolution_left_and_not_a_sides() {
     // A row of seven = that main brings in cleanly is the document's, not a marker left.
     c.push_from_b("notes.md", "Title\n=======\n");
     let upstream = c.host.fetch(&c.a, "main").unwrap();
-    assert_eq!(c.host.start_merge(&c.a, &upstream).unwrap(), ["app.py", "lib.py"]);
+    assert_eq!(c.host.start_merge(&c.a, "main", &upstream).unwrap(), ["app.py", "lib.py"]);
     let add_all = || c.sh(&["git", "-C", &c.a, "add", "--all"]);
     add_all();
     assert_eq!(markers(&["HEAD", "MERGE_HEAD"]), ["app.py", "lib.py"]);
@@ -2820,6 +2884,29 @@ fn add_branch_worktree_brings_the_branch_to_origins() {
     let e = c.host.add_branch_worktree(&c.a, &tree("t4"), branch).unwrap_err();
     assert!(e.0.starts_with(&format!("{branch} and origin/{branch} have diverged")), "{e}");
     assert!(!c.host.is_worktree(&c.a, &tree("t4")).unwrap());
+}
+
+#[test]
+fn add_branch_worktree_takes_origins_branch_whatever_else_has_its_name() {
+    let c = Clones::new();
+    let (first, branch) = (c.pushed_run_branch(), "orchestrator/x-a1b2c3");
+    c.sh(&["git", "-C", &c.a, "switch", "--quiet", branch]);
+    c.impostors(branch);
+    c.sh(&["git", "-C", &c.a, "switch", "--quiet", "main"]);
+    c.sh(&["git", "-C", &c.b, "fetch", "--quiet", "origin", &format!("refs/heads/{branch}")]);
+    c.sh(&["git", "-C", &c.b, "switch", "--quiet", "-c", branch, "FETCH_HEAD"]);
+    let pushed = c.commit(&c.b, "y.py", "y\n");
+    c.sh(&["git", "-C", &c.b, "push", "--quiet", "origin", &format!("HEAD:refs/heads/{branch}")]);
+    // The local branch behind origin's, then none.
+    for name in ["behind", "none"] {
+        let tree = format!("{}/{name}", c.dir());
+        c.host.add_branch_worktree(&c.a, &tree, branch).unwrap();
+        assert_eq!(c.head(&tree), pushed, "{name}");
+        assert_eq!(c.host.origin_upstream(&c.a, branch).unwrap().as_deref(), (name == "none").then_some(branch));
+        c.sh(&["git", "-C", &c.a, "worktree", "remove", &tree]);
+        c.sh(&["git", "-C", &c.a, "branch", "--quiet", "-D", branch]);
+    }
+    assert_ne!(first, pushed);
 }
 
 #[test]

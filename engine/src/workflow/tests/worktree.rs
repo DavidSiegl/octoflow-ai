@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 
 use super::proofs::{proving_on, Unscanned};
+use super::pull_request::FETCH;
 use super::*;
 use crate::host::tests::Repo;
 use crate::host::{ProcessHost, GIT_STATUS_ARGS};
@@ -78,7 +79,7 @@ fn dirty_checkout_on_another_branch_is_left_alone() {
     assert!(!in_checkout.iter().any(touches), "{in_checkout:?}");
     let in_worktree = git_in(&f.host, WORKTREE);
     assert!(in_worktree.contains(&strings(&["switch", "-c", RUN_BRANCH, "u1"])));
-    assert!(in_worktree.contains(&strings(&["merge", "--no-edit", "--quiet", "origin/feature"])));
+    assert!(in_worktree.contains(&strings(&["merge", "--no-log", "--quiet", "-m", "Merge of origin's branch", "u1"])));
     assert!(in_worktree.contains(&strings(&["push", "--quiet", "--set-upstream", "origin", RUN_BRANCH])));
     let first: BTreeSet<&str> = in_worktree.iter().map(|a| a[0].as_str()).collect();
     assert!(["add", "commit"].iter().all(|word| first.contains(word)), "{first:?}");
@@ -117,7 +118,7 @@ fn worktree_is_added_from_origin_before_the_workspace_opens() {
     assert_eq!(
         steps[..2],
         [
-            ("/proj".to_string(), strings(&["fetch", "--quiet", "origin", "main"])),
+            ("/proj".to_string(), strings(FETCH)),
             ("/proj".to_string(), strings(&["worktree", "add", "--detach", WORKTREE, "origin/main"])),
         ]
     );

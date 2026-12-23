@@ -334,10 +334,10 @@ says which command runs and how long it took. What it prints goes to `setup/job-
   worktree, and may execute them.
 - **When it fails.** The run fails before the next agent starts when the command exits with a status other than 0, when
   it leaves a change git would commit, which would end up in the pull request (have git ignore what it makes), or when
-  it takes longer than 30 minutes. What it left running is stopped, and the error has the end of its output. `resume`
-  runs the command again: in a run's own worktree the same commit's, so a corrected `octoflow.toml` takes a new run; for
-  a fix the corrected one, once it is merged to the base branch and the pull request's branch is updated from it. Remove
-  changes git would commit from a fix's worktree first.
+  it takes longer than 30 minutes. What it left running is stopped, or named by its process group in the error if that
+  fails; the error has the end of its output too. `resume` runs the command again: in a run's own worktree the same
+  commit's, so a corrected `octoflow.toml` takes a new run; for a fix the corrected one, once it is merged to the base
+  branch and the pull request's branch is updated from it. Remove changes git would commit from a fix's worktree first.
 - **When a later base ignores less.** If the base branch moved on to a commit without a setup command, and git no longer
   ignores what the earlier one made, the run fails and names those files. Remove them, then `resume`.
 - **Stopping it.** Ctrl-C stops the command and its children, and `resume` runs it again. `close` and `prune` stop one

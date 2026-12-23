@@ -36,8 +36,8 @@ fn host_on(head: &str, branch: &str) -> Rc<FakeHost> {
     Rc::new(FakeHost::new(Some(head), branch))
 }
 
-fn count(calls: &[Vec<String>], call: &[&str]) -> usize {
-    calls.iter().filter(|c| **c == strings(call)).count()
+fn count(calls: &[Vec<String>], start: &[&str]) -> usize {
+    calls.iter().filter(|c| c.starts_with(&strings(start))).count()
 }
 
 /// The run fails naming both branches, state.json records it as resumable, and nothing in git_calls changed the
