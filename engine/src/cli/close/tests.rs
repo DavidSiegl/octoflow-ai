@@ -825,7 +825,8 @@ fn close_on_real_git() {
     // The setup command its killed orchestrator left running there.
     let child = format!("{}/child", repo.outside);
     let dir = crate::host_job::next_dir(&repo.host, &state.setup_dir()).unwrap();
-    crate::host_job::HostJob::start(&repo.host, &dir, WITH_A_CHILD, &[&child]).unwrap();
+    crate::host_job::HostJob::start(&repo.host, &crate::interrupt::Interrupt::new(), &dir, WITH_A_CHILD, &[&child])
+        .unwrap();
     until_written(&child);
     let other = "refs/orchestrator/d4e5f6/locked/tests";
     for git_ref in [state.lock_ref("tests").as_str(), other] {

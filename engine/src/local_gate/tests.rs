@@ -4,6 +4,7 @@
 use super::*;
 use crate::host::tests::{environment, put, read, tool, FakeSsh, Repo};
 use crate::host::ProcessHost;
+use crate::host_job::tests::InterruptedLaunch;
 use crate::interrupt::Interrupt;
 use crate::test_support::TempDir;
 use std::time::Duration;
@@ -22,6 +23,8 @@ pub(crate) struct Bench {
     pub repo: Repo,
     /// The served tarball's sha256, as a pin names it.
     sha256: String,
+    /// The one that stops the commands of repo's host.
+    interrupt: Interrupt,
 }
 
 impl Bench {
@@ -101,8 +104,9 @@ impl Bench {
         let cache = dir.join("cache");
         // ps under the C locale shows a byte outside ASCII as `?`, as over an SSH connection that sets no locale.
         let vars = environment(Some(&bin), &[("XDG_CACHE_HOME", &cache), ("LC_ALL", "C")]);
-        let repo = Repo::with_host(base_files, ProcessHost::in_environment(vars.into_iter(), &Interrupt::new()));
-        Bench { dir, repo, sha256 }
+        let interrupt = Interrupt::new();
+        let repo = Repo::with_host(base_files, ProcessHost::in_environment(vars.into_iter(), &interrupt));
+        Bench { dir, repo, sha256, interrupt }
     }
 
     /// A bench whose base pins the stub release as version 1.2.3.
@@ -115,8 +119,14 @@ impl Bench {
 
     /// start judging a snapshot of the repository's working tree on its base, into <dir>/out.
     fn start(&self) -> Result<Judging, OrchestratorError> {
-        let (host, cwd, base) = (&self.repo.host, &self.repo.path, self.repo.base());
-        start(host, cwd, &host.snapshot(cwd, base, "snapshot").unwrap(), base, BUILT_IN_PIN, &self.out())
+        self.start_on(&self.repo.host, &self.out())
+    }
+
+    /// start on host, which stands for the repository's, into out.
+    fn start_on(&self, host: &dyn Host, out: &str) -> Result<Judging, OrchestratorError> {
+        let (cwd, base) = (&self.repo.path, self.repo.base());
+        let snapshot = host.snapshot(cwd, base, "snapshot").unwrap();
+        start(host, &self.interrupt, cwd, &snapshot, base, BUILT_IN_PIN, out)
     }
 
     /// What judging comes to, asked after until it ends.
@@ -480,15 +490,32 @@ fn a_gate_whose_jobs_leader_died_unreaped_is_still_stopped() {
 }
 
 #[test]
+fn a_ctrl_c_as_the_gate_is_started_leaves_none_running_and_the_next_start_judges() {
+    let bench = Bench::pinned();
+    put(&bench.dir.join("hang"), "");
+    let host = InterruptedLaunch {
+        host: &bench.repo.host,
+        interrupt: &bench.interrupt,
+        written: bench.dir.join("gate-args"),
+        raised: false.into(),
+    };
+
+    assert!(bench.start_on(&host, &bench.out()).is_err());
+
+    assert!(std::path::Path::new(&bench.dir.join("interrupted")).exists(), "the gate got no SIGINT");
+    bench.interrupt.catch();
+    std::fs::remove_file(bench.dir.join("hang")).unwrap();
+    assert!(matches!(bench.judge().unwrap(), LocalVerdict::Judged { .. }));
+}
+
+#[test]
 fn a_gate_whose_directorys_path_is_not_ascii_is_stopped() {
     let bench = Bench::pinned();
     put(&bench.dir.join("hang"), "");
-    let (host, cwd, base) = (&bench.repo.host, &bench.repo.path, bench.repo.base());
-    let out = bench.dir.join("jürgen/out");
-    let judging = start(host, cwd, &host.snapshot(cwd, base, "snapshot").unwrap(), base, BUILT_IN_PIN, &out).unwrap();
+    let judging = bench.start_on(&bench.repo.host, &bench.dir.join("jürgen/out")).unwrap();
     bench.until_the_gate_runs();
 
-    judging.stop(host).unwrap();
+    judging.stop(&bench.repo.host).unwrap();
 
     assert!(!bench.running(&judging));
 }

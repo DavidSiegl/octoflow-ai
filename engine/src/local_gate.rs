@@ -16,6 +16,7 @@ use crate::constants::NETWORK_TIMEOUT;
 use crate::error::OrchestratorError;
 use crate::host::{last_lines, shell_path, Host, DEFAULT_TIMEOUT};
 use crate::host_job::{self, HostJob};
+use crate::interrupt::Interrupt;
 use crate::quality::read_unjudged;
 
 /// The release a base without ci/gate.pin is judged by in a run whose first quality round this engine starts
@@ -152,11 +153,14 @@ pub fn preflight(host: &dyn Host) -> Result<(), OrchestratorError> {
 /// built_in_pin, a `<version> <sha256>` line as a pin holds, names the release for a base without ci/gate.pin: the
 /// run's RunState::built_in_gate_pin.
 ///
+/// interrupt is the one that stops host's commands: raised during the call, it leaves no job running.
+///
 /// Errors: base's ci/gate.pin, or built_in_pin where base has none, has no `<version> <sha256>` line, or names a
 /// release before FIRST_WITH_GATE; git, a command or a file fails, as git does when a job's tree/ was deleted while
 /// still registered as a worktree, which only `git worktree remove` or `prune` clears.
 pub fn start(
     host: &dyn Host,
+    interrupt: &Interrupt,
     cwd: &str,
     snapshot: &str,
     base: &str,
@@ -183,7 +187,7 @@ pub fn start(
     }
     host.add_worktree(cwd, &format!("{dir}/tree"), snapshot)?;
     let url = RELEASE_URL.replace("{v}", &release);
-    let job = HostJob::start(host, &dir, &[FETCH, JOB].concat(), &[&release, &sha256, &url, base])?;
+    let job = HostJob::start(host, interrupt, &dir, &[FETCH, JOB].concat(), &[&release, &sha256, &url, base])?;
     Ok(Judging { cwd: cwd.to_string(), dir, release, job })
 }
 

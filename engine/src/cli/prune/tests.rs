@@ -1183,7 +1183,8 @@ fn prune_on_real_git_with_worktree(in_worktree: bool) -> PrunedRun {
     let child = format!("{}/child", repo.outside);
     if in_worktree {
         let dir = crate::host_job::next_dir(&repo.host, &state.setup_dir()).unwrap();
-        crate::host_job::HostJob::start(&repo.host, &dir, WITH_A_CHILD, &[&child]).unwrap();
+        crate::host_job::HostJob::start(&repo.host, &crate::interrupt::Interrupt::new(), &dir, WITH_A_CHILD, &[&child])
+            .unwrap();
         until_written(&child);
     }
     let p = Prune::new();

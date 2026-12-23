@@ -4,10 +4,11 @@
 //!
 //! A job is known by its directory (next_dir), which outlasts the engine that started it: from there a later engine
 //! stops what one that died left running (stop_left). The directory holds job.log, what the job printed; `exit`, how
-//! it ended; and, while it runs, `group`, its process group.
+//! it ended; while it runs, `group`, its process group; and `called-off` when its start failed (HostJob::start).
 
 use crate::error::OrchestratorError;
 use crate::host::{last_lines, Host, DEFAULT_TIMEOUT};
+use crate::interrupt::Interrupt;
 
 /// Starts the command $2.. detached, in a process group of its own, with SIGINT and SIGQUIT at their defaults where
 /// env can restore them, its output appended to the file $1, and prints its pid, which is the group's id, once that
@@ -36,9 +37,16 @@ echo "$g""#;
 
 /// What a job's script runs after, given the job's directory as $1 and the script's own arguments after it: it leaves
 /// the script those as $1.., the directory as $job, and `ended WORD`, by which the script says how it ended
-/// (HostJob::ended). The file is renamed into place, so a reader never finds half of it.
+/// (HostJob::ended). The file is renamed into place, so a reader never finds half of it, as is `group`.
+///
+/// The job puts its process group, whose leader it is, on record itself, before the script runs, so that no script ever
+/// runs unrecorded, whatever becomes of the engine or of the launch meanwhile. Only then does it look whether its start
+/// was called off, as HostJob::call_off first calls it off and then looks for the group: whichever comes first, one of
+/// the two sees the other.
 const PRELUDE: &str = r#"job=$1; shift
 ended() { printf '%s\n' "$1" > "$job/exit.tmp" && mv -f -- "$job/exit.tmp" "$job/exit"; }
+printf '%s\n' "$$" > "$job/group.tmp" && mv -f -- "$job/group.tmp" "$job/group" || exit 1
+if [ -e "$job/called-off" ]; then rm -f -- "$job/group"; exit 1; fi
 "#;
 
 /// Makes the directory $1 if need be, and in it job-<k>, with k one more than the last one's, and prints k. mkdir
@@ -92,8 +100,8 @@ pub struct HostJob {
 /// How a stop knows the process group it is given to be the job's (STOP).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Known {
-    /// The engine started the job and has asked after it since, so the group is the job's even once its leader has
-    /// died: no pid is given out again while a group of that id lasts.
+    /// The engine started the job and has asked after it since, or is starting it, so the group is the job's even once
+    /// its leader has died: no pid is given out again while a group of that id lasts.
     Tracked,
     /// A job directory an earlier engine left names it, as after a crash or a takeover: only a leader that is still
     /// the job shows that the system has not given its pid to another session since.
@@ -143,18 +151,42 @@ pub fn stop_left(host: &dyn Host, jobs_dir: &str) -> Result<Vec<String>, Orchest
 impl HostJob {
     /// Start script, run by sh with args as its $1.., as the job of dir, a directory next_dir made: with no input, and
     /// as the user running the engine, with no sandbox. The script is to end by `ended WORD`, WORD saying how it ended
-    /// (HostJob::ended), and finds dir in $job.
+    /// (HostJob::ended), and finds dir in $job. interrupt is the one that stops host's commands.
     ///
-    /// Errors: the job cannot be started, or not in a process group of its own; an Interrupt raised during the call,
-    /// which may leave the job running with nothing to find it by, so start one that must not be left under
-    /// Interrupt::finally.
-    pub fn start(host: &dyn Host, dir: &str, script: &str, args: &[&str]) -> Result<HostJob, OrchestratorError> {
+    /// Errors, no process of the job left running, nor started later: the job cannot be started, or not in a process
+    /// group of its own; interrupt is pending, or raised during the call. Where the job could not be stopped either, as
+    /// when the host cannot be reached any more, the error says so, and stop_left finds the job if it runs.
+    pub fn start(
+        host: &dyn Host,
+        interrupt: &Interrupt,
+        dir: &str,
+        script: &str,
+        args: &[&str],
+    ) -> Result<HostJob, OrchestratorError> {
         let (log, script, name) = (log_path(dir), [PRELUDE, script].concat(), job_name(dir));
         let mut argv = vec!["sh", "-c", LAUNCH, "_", &log, "sh", "-c", &script, &name, dir];
         argv.extend(args);
-        let group = host.check(&argv, None, DEFAULT_TIMEOUT)?.trim().to_string();
-        host.write(&group_path(dir), &group, false)?;
-        Ok(HostJob { dir: dir.to_string(), group })
+        match host.check(&argv, None, DEFAULT_TIMEOUT) {
+            Ok(group) => Ok(HostJob { dir: dir.to_string(), group: group.trim().to_string() }),
+            // The launch may have started the job before it failed, or still do so, as over an SSH connection that
+            // was cut. Run as a finally block, so that the Ctrl-C that stopped the launch lets the stop start.
+            Err(e) => Err(match interrupt.finally(|| HostJob::call_off(host, dir)) {
+                Ok(()) => e,
+                Err(why) => {
+                    OrchestratorError(format!("{e}\nThe job of {dir} may run on, as it could not be stopped: {why}"))
+                }
+            }),
+        }
+    }
+
+    /// Keep the job of dir, whose start failed, from running its script, or stop it if it does. Errors: a command
+    /// fails; the job may then run, on record.
+    fn call_off(host: &dyn Host, dir: &str) -> Result<(), OrchestratorError> {
+        host.write(&format!("{dir}/called-off"), "", false)?;
+        match host.read(&group_path(dir))? {
+            Some(group) => HostJob { dir: dir.to_string(), group: group.trim().to_string() }.stop(host),
+            None => Ok(()),
+        }
     }
 
     /// The word the script ended by, "" for a job gone without one, as when it was killed; None while it runs. What the

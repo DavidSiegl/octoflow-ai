@@ -166,13 +166,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   SIGTERM and SIGHUP. nix reads a signal's disposition only through `sigaction`, which is `unsafe`. Decided against (the
   user's ruling, 2026-11-12): that query, a second `unsafe` block, or refusing to start on a Linux without `/proc`; such
   a container under `nohup` is rare.
-- **A Ctrl-C while a job is being started leaves it running, with nothing to find it by.** Seen by hand in
-  worktree-setup/02, 2026-12-23: a SIGINT as the setup command began stopped the write of the job's process group
-  (`HostJob::start`, `engine/src/host_job.rs`), so the run ended without stopping the command, `setup/job-<k>/` held
-  only `group.tmp.<pid>`, and the resume set the worktree up again beside it. `Interrupt::finally`, under which the
-  setup and the gate start their jobs, lets a command start while the Interrupt is pending, but one raised during it
-  stops that command. What would close it: the job writing its own group before its script runs (`PRELUDE`), and the
-  caller stopping what is left in its jobs' directory when a start fails.
 - **The commands the engine runs outlive an engine that is SIGKILLed.** Each command runs in a process group of its
   own, so a SIGKILL of the engine, or of its group, ends the engine and leaves a running
   `herdr agent wait`, `gh pr create` or push to finish unwatched. SIGINT, SIGTERM and SIGHUP stop them

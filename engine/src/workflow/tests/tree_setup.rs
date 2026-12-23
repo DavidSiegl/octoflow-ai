@@ -16,6 +16,7 @@ use super::*;
 use crate::constants::{SETUP_POLL_SECONDS, SETUP_TIMEOUT, STALE_SECONDS, WORKTREES_DIR};
 use crate::host::tests::{FakeSsh, Repo};
 use crate::host::{CheckOutcome, Exec, FailedCheck, ProcessHost, WatchedPr};
+use crate::host_job::tests::InterruptedLaunch;
 use crate::interrupt::Interrupt;
 use crate::pipeline::WATCH;
 use crate::state::{FixCause, WatchFix, WatchStage};
@@ -622,6 +623,28 @@ fn a_setup_past_its_limit_that_cannot_be_stopped_is_named_and_stopped_by_its_rec
         // As a resume does first.
         crate::host_job::stop_left(host, &state.setup_dir()).unwrap();
         until_child_gone(tree);
+    });
+}
+
+#[test]
+fn a_ctrl_c_as_the_setup_command_is_started_leaves_nothing_running_and_a_resume_sets_the_tree_up() {
+    let interrupt = Interrupt::new();
+    let file = "[worktree]\nsetup = \"echo $$ > child; [ -e go ] || sleep 300\"\n";
+    let repo =
+        Repo::with_host(&[("octoflow.toml", file), (".gitignore", "child\ngo\n")], ProcessHost::local(&interrupt));
+    let child = format!("{}/{WORKTREES_DIR}/a1b2c3/child", repo.path);
+    let host =
+        InterruptedLaunch { host: &repo.host, interrupt: &interrupt, written: child.clone(), raised: false.into() };
+    with_a_real_tree(&repo, &host, &interrupt, |wf, tree, _| {
+        wf.set_up_tree().unwrap_err();
+        assert!(interrupt.is_raised());
+        assert!(!crate::host_job::tests::alive(&std::fs::read_to_string(&child).unwrap()));
+        assert_eq!(wf.state().setup_owed, repo.base);
+
+        interrupt.catch();
+        std::fs::write(format!("{tree}/go"), "").unwrap();
+        wf.set_up_tree().unwrap();
+        assert_eq!(wf.state().setup_owed, None);
     });
 }
 

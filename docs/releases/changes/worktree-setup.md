@@ -14,3 +14,4 @@ Level: minor
   See "Copying ignored files" in `docs/usage.md`.
 - The engine names `origin`'s branches by their full ref names when it fetches them, and by commit from then on, so a
   tag or a local branch of the same name is never taken for one.
+- A Ctrl-C that comes just as the local quality gate is being started no longer leaves it running.

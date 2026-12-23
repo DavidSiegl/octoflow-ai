@@ -154,8 +154,7 @@ impl Workflow<'_> {
     /// names the process group. Errors: as set_up_tree's.
     fn run_setup_job(&mut self, setup: &SetupJob) -> Outcome<String> {
         let (host, tree) = (self.host, self.state.work_dir().to_string());
-        // A Ctrl-C during the start is met by the wait, which knows the job by then and stops it.
-        let job = self.interrupt.finally(|| HostJob::start(host, setup.dir, setup.script, setup.args))?;
+        let job = HostJob::start(host, self.interrupt, setup.dir, setup.script, setup.args)?;
         let (what, log) = (setup.what, job.log_path());
         self.human.log(&format!("setting up worktree {tree} with {what}; its output goes to {log}"));
         let unstopped = RefCell::new(None);
