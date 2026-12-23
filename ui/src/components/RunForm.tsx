@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { type Api, DEFAULT_PERMISSION_MODE, DEFAULT_WORKFLOW, type OfferedRole, type OfferedWorkflow, type Project, type RunOptions } from "../api";
+import { type Api, DEFAULT_PERMISSION_MODE, DEFAULT_WORKFLOW, type OfferedRole, type OfferedWorkflow, type Project, type RunOptions, type TaskSource } from "../api";
 import { keepDraft, keptDraft } from "../drafts";
 import { shortcutOf } from "../shortcuts";
 import { useUnsaved } from "../unsaved";
@@ -13,7 +13,7 @@ interface Props {
   /** Gets the run once the server has started it. */
   onStarted: (run: string) => void;
   /** Called by Cancel or Escape, which are disabled while the run is being started and while the workflow editor is
-   * open, once a typed task, if any, is confirmed discarded, and so forgotten. */
+   * open, once a typed task or issue number, if any, is confirmed discarded, and so forgotten. */
   onClose: () => void;
 }
 
@@ -47,23 +47,46 @@ function setByRole(choices: Map<string, RoleChoice>, roles: OfferedRole[], field
   return set.length > 0 ? Object.fromEntries(set) : undefined;
 }
 
+/** Whether the run watches its pull request and answers its reviews, each as the user ticked it; one left out is the
+ * workflow's to say, in the box and in the run, as `run` takes it without the flag. */
+interface PullRequestChoices {
+  watch?: boolean;
+  answer?: boolean;
+}
+
+/** The issue number text gives, blanks around it aside; null for a text that is no whole number from 1, or one too
+ * large for a number to hold exactly, which would name another issue. */
+function issueNumber(text: string): number | null {
+  const n = /^\d+$/.test(text.trim()) ? Number(text) : 0;
+  return n > 0 && Number.isSafeInteger(n) ? n : null;
+}
+
 /** What the run form says of a permission mode beside its name, where its name does not say enough. */
 const MODE_NOTES = new Map([["plan", "agents write nothing, so the run stops at its first handoff"]]);
 
-/** A form for a new run in project: its task, workflow, agent and model, an agent and a model for each role of the
- * workflow, the permission mode of every role, whether it opens a pull request and runs in a worktree of its own, and
- * whether it watches its pull request until merged and built, as its workflow says unless the user says otherwise.
+/** A form for a new run in project: its task or the GitHub issue to take it from, workflow, agent and model, an agent
+ * and a model for each role of the workflow, the permission mode of every role, whether it opens a pull request, runs
+ * in a worktree of its own and is judged by the local quality gate, which cannot be ticked where the project's machine
+ * is known not to run it, and whether it watches its pull request until merged and built and, while it does, answers
+ * the reviews there, each as its workflow says unless the user says otherwise.
  * Under the workflow, Edit… and New… open the workflow editor on the one picked or on a copy of the default one; the
  * form waits while it is open, and after a save reads the workflows again and picks the one saved, where it loads.
  * Start starts it, as does Ctrl/Cmd+Enter in the form (shortcuts.ts); an error the server answers stays in the form,
  * with what was entered, until the next Start. The task is kept for project on this computer (keepDraft) as it is
- * typed, and the form opens with the one kept, until a run is started or the task is discarded; it counts as unsaved
- * work all the same, kept or not. */
+ * typed, and the form opens with the one kept, until a run is started with it or it is discarded; it counts as unsaved
+ * work all the same, kept or not. An issue number counts too, but is not kept. Each stays in the form while the other is
+ * chosen. */
 export function RunForm({ api, project, onStarted, onClose }: Props) {
   // What /workflows gave, the error that kept it from giving it, or null until it answers.
   const [offered, setOffered] = useState<{ options: RunOptions } | { error: string } | null>(null);
   const [task, setTask] = useState(() => keptDraft({ kind: "task", project }));
-  useUnsaved(task.trim() === "" ? null : "the task typed into New run", "keeps");
+  const [issue, setIssue] = useState("");
+  // Whether the run takes its task from the issue, not from the task typed.
+  const [fromIssue, setFromIssue] = useState(false);
+  const taskTyped = task.trim() !== "";
+  const issueTyped = issue.trim() !== "";
+  useUnsaved(taskTyped ? "the task typed into New run" : null, "keeps");
+  useUnsaved(issueTyped ? "the issue number typed into New run" : null, "drops");
   // The workflow picked; null until one is.
   const [picked, setPicked] = useState<string | null>(null);
   // An agent and a model for the run's roles that their rows leave empty; empty for each role's default.
@@ -77,18 +100,21 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   const [permissionMode, setPermissionMode] = useState(DEFAULT_PERMISSION_MODE);
   const [noPr, setNoPr] = useState(false);
   const [worktree, setWorktree] = useState(true);
-  // Whether the run watches its pull request, as the user set it; null until they do, and again after each pick of a
-  // workflow: then the workflow's watch_pr decides, in the box and in the run, as `run` takes it without a flag.
-  const [watchOverride, setWatchOverride] = useState<boolean | null>(null);
+  const [gateTicked, setGateTicked] = useState(false);
+  // Why the project's machine cannot run the gate; null when it can, until the server answers, and when it cannot tell:
+  // the run's own check decides then.
+  const [gateProblem, setGateProblem] = useState<string | null>(null);
+  // Empty again whenever the workflow may change: after each pick of one, and when the workflows cannot be read.
+  const [prChoices, setPrChoices] = useState<PullRequestChoices>({});
   // True from Start until the server answers: the form can then be neither changed, sent again nor closed.
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  // True while the question whether to discard the task typed, which Cancel and Escape ask, is open.
+  // True while the question whether to discard the task and issue number typed, which Cancel and Escape ask, is open.
   const [discarding, setDiscarding] = useState(false);
   // Pick workflow name among workflows, keeping the rows of the roles it shares with the one picked before.
   function pickAmong(workflows: OfferedWorkflow[] | undefined, name: string) {
     setPicked(name);
-    setWatchOverride(null);
+    setPrChoices({});
     const shared = new Set(rolesOf(workflows, name).map((r) => r.role));
     setChoices((old) => new Map([...old].filter(([role]) => shared.has(role))));
   }
@@ -114,16 +140,32 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
             pickAmong(options.workflows, name);
           } else {
             setPicked(null);
-            setWatchOverride(null);
+            setPrChoices({});
           }
         }
       },
-      (error: Error) => current && setOffered({ error: error.message }),
+      (error: Error) => {
+        if (current) {
+          setOffered({ error: error.message });
+          // The run takes DEFAULT_WORKFLOW now, and the form shows no box to change what was ticked for another.
+          setPrChoices({});
+        }
+      },
     );
     return () => {
       current = false;
     };
   }, [api, generation]);
+  useEffect(() => {
+    let current = true;
+    api.gateProblem(project).then(
+      (why) => current && setGateProblem(why),
+      () => current && setGateProblem(null),
+    );
+    return () => {
+      current = false;
+    };
+  }, [api, project]);
   const options = offered && "options" in offered ? offered.options : null;
   // The workflow Start sends: the one picked, else DEFAULT_WORKFLOW where it loads. When /workflows failed, which a
   // workflows directory that cannot be listed makes it do, DEFAULT_WORKFLOW, as `run`, which still offers the built-in
@@ -136,10 +178,13 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   }
   const chosen = options?.workflows.find((w) => w.name === workflow);
   const roles = rolesOf(options?.workflows, workflow);
-  // What the workflow says; undefined for a workflow that does not load, or a /workflows that failed: the Watch box is
-  // not offered then.
-  const workflowWatches = chosen && "watch_pr" in chosen ? chosen.watch_pr : undefined;
-  const watches = !noPr && (watchOverride ?? Boolean(workflowWatches));
+  // What the workflow says of the pull request; undefined for a workflow that does not load, or a /workflows that
+  // failed: the Watch and Answer boxes are not offered then.
+  const workflowSays = chosen && "watch_pr" in chosen ? chosen : undefined;
+  const watches = !noPr && (prChoices.watch ?? workflowSays?.watch_pr ?? false);
+  const answers = watches && (prChoices.answer ?? workflowSays?.answer_reviews ?? false);
+  // Ticked before the server said the machine cannot run it, the box is unticked again.
+  const gated = gateTicked && gateProblem === null;
   const pick = (name: string) => pickAmong(options?.workflows, name);
   const onSaved = (name: string) => {
     setEditing(null);
@@ -165,17 +210,25 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
       {kind}
     </option>
   ));
-  const ready = task.trim() !== "" && workflow !== null && !starting && editing === null;
+  const number = issueNumber(issue);
+  // What Start sends to say what to build; null until that is entered.
+  let source: TaskSource | null = null;
+  if (fromIssue) {
+    source = number === null ? null : { issue: number };
+  } else if (taskTyped) {
+    source = { task: task.trim() };
+  }
+  const ready = source !== null && workflow !== null && !starting && editing === null;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    // workflow's test narrows it for the request; ready holds it too.
-    if (!ready || workflow === null) {
+    // The tests of source and workflow narrow them for the request; ready holds them too.
+    if (!ready || source === null || workflow === null) {
       return;
     }
     setStarting(true);
     setProblem(null);
     const request = {
-      task: task.trim(),
+      ...source,
       workflow,
       agent: agent || undefined,
       model: model.trim() || undefined,
@@ -184,11 +237,16 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
       permission_mode: permissionMode,
       no_pr: noPr,
       worktree,
-      watch_pr: noPr ? undefined : (watchOverride ?? undefined),
+      quality_gate: gated,
+      watch_pr: noPr ? undefined : prChoices.watch,
+      answer_reviews: watches ? prChoices.answer : undefined,
     };
     api.startRun(project, request).then(
       (run) => {
-        keepDraft({ kind: "task", project }, "");
+        // A run from an issue used no task: one typed stays kept for the next.
+        if (!fromIssue) {
+          keepDraft({ kind: "task", project }, "");
+        }
         onStarted(run);
       },
       (error: Error) => {
@@ -201,7 +259,9 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
     setTask(text);
     keepDraft({ kind: "task", project }, text);
   };
-  const cancel = () => (task.trim() === "" ? onClose() : setDiscarding(true));
+  // What closing the form would discard; empty for nothing.
+  const typed = [taskTyped && "task", issueTyped && "issue number"].filter(Boolean).join(" and the ");
+  const cancel = () => (typed === "" ? onClose() : setDiscarding(true));
   return (
     <>
       <Dialog title="New run" project={project} className="run-form" onEscape={starting ? undefined : cancel}>
@@ -217,10 +277,29 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
           }}
         >
           <fieldset disabled={starting || editing !== null}>
-            <label>
+            <fieldset className="task-source">
+              <legend>Start from</legend>
+              <label className="check">
+                <input type="radio" name="task-source" checked={!fromIssue} onChange={() => setFromIssue(false)} />
+                A task
+              </label>
+              <label className="check">
+                <input type="radio" name="task-source" checked={fromIssue} onChange={() => setFromIssue(true)} />
+                A GitHub issue
+              </label>
+            </fieldset>
+            {/* Hidden rather than taken out: put back, its autoFocus would take the focus from the radio picked. */}
+            <label hidden={fromIssue}>
               Task
               <textarea value={task} onChange={(e) => typeTask(e.target.value)} rows={4} autoFocus />
             </label>
+            {fromIssue && (
+              <label>
+                Issue number
+                <input value={issue} onChange={(e) => setIssue(e.target.value)} inputMode="numeric" />
+              </label>
+            )}
+            {fromIssue && issueTyped && number === null && <p className="problem">An issue number is a whole number from 1.</p>}
             <label>
               Workflow
               <select value={workflow ?? ""} onChange={(e) => pick(e.target.value)} disabled={!options}>
@@ -312,11 +391,32 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
               <input type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
               Separate worktree
             </label>
-            {workflowWatches !== undefined && (
-              <label className="check">
-                <input type="checkbox" checked={watches} disabled={noPr} onChange={(e) => setWatchOverride(e.target.checked)} />
-                Watch the pull request until merged and built
-              </label>
+            <label className="check">
+              <input type="checkbox" checked={gated} disabled={gateProblem !== null} onChange={(e) => setGateTicked(e.target.checked)} />
+              Quality gate
+            </label>
+            {gateProblem !== null && <p className="problem">{gateProblem}</p>}
+            {workflowSays && (
+              <>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={watches}
+                    disabled={noPr}
+                    onChange={(e) => setPrChoices({ ...prChoices, watch: e.target.checked })}
+                  />
+                  Watch the pull request until merged and built
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={answers}
+                    disabled={!watches}
+                    onChange={(e) => setPrChoices({ ...prChoices, answer: e.target.checked })}
+                  />
+                  Answer review comments
+                </label>
+              </>
             )}
           </fieldset>
           {starting && <p className="loading">Starting the run…</p>}
@@ -336,8 +436,8 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
         </form>
       </Dialog>
       {discarding && (
-        <Dialog title="Discard the task?" className="confirm" onEscape={() => setDiscarding(false)}>
-          <p>The task typed is not kept once the form closes.</p>
+        <Dialog title={`Discard the ${typed}?`} className="confirm" onEscape={() => setDiscarding(false)}>
+          <p>What you typed is not kept once the form closes.</p>
           <footer>
             <button type="button" onClick={() => setDiscarding(false)} autoFocus>
               Keep editing

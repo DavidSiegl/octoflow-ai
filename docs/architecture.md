@@ -263,13 +263,13 @@ it starts the other commands' signal handling, and `serve_command` blocks SIGINT
 so that SIGHUP keeps its default. Stopping the `RunServer` (dropping it) ends every event stream and raises the
 `Interrupt` its projects' `ProcessHost`s run their commands by, so a poll an SSH round trip holds up ends too. Like
 `doctor`, it needs no herdr pane. It reads the projects' files and writes none but the local quality gate's, by
-`POST /setup/gate` (`local_gate::set_up`); it installs the ACP adapters in the orchestrator's data directory, by
-`POST /setup/adapter` (`acp_adapter`); it changes otherwise only what a run's agent is given to read, by
-`/agent/input`, as the human would type it into the agent's pane; the desktop app's setup marker, `setup-checked-acp` in
-its configuration directory (`ConfigDir`), by `POST /setup/checked`, and its close choice, `close-choice` there, by
-`POST /close-choice`; the runs `POST /stop` stops, as a Ctrl-C would; the workflow files in that directory's
-`workflows`, by `POST /workflow/save` and `/workflow/delete`; and, by `POST /run` and `POST /resume`, which runs
-started, as the human would start one from a terminal.
+`POST /setup/gate` (`local_gate::set_up`); it makes the gate's cache directory, by `/gate` and `/setup`; it installs
+the ACP adapters in the orchestrator's data directory, by `POST /setup/adapter` (`acp_adapter`); it changes otherwise
+only what a run's agent is given to read, by `/agent/input`, as the human would type it into the agent's pane; the
+desktop app's setup marker, `setup-checked-acp` in its configuration directory (`ConfigDir`), by
+`POST /setup/checked`, and its close choice, `close-choice` there, by `POST /close-choice`; the runs `POST /stop` stops, as
+a Ctrl-C would; the workflow files in that directory's `workflows`, by `POST /workflow/save` and `/workflow/delete`;
+and, by `POST /run` and `POST /resume`, which runs started, as the human would start one from a terminal.
 
 - **Projects.** Each request names its project by `cwd`, a directory on this machine: the app runs no project on
   another machine, which is the CLI's `--machine`. The server connects each once through `project_host`: the
@@ -318,12 +318,13 @@ started, as the human would start one from a terminal.
   | `/setup/checked`, `POST /setup/checked` | `{"checked"}`: whether the dialog need not open by itself (`Setup::checked`: the setup marker is there and the adapter of the default harness, claude, is installed for the current pins); the POST writes the marker |
   | `POST /setup/adapter?agent=NAME` | 202 `{"installing": true}`: starts installing harness NAME's ACP adapter (`acp_adapter`) in a thread of its own, unless an install of it runs, and answers at once; the install takes minutes, and what it could not remove of the old installs is the adapter's `warning`; 400 for a NAME without one, 500 for an install that cannot start |
   | `POST /setup/gate` | `{"files": [{"path", "written"}]}`: writes the project's missing starter `gate.toml` (`local_gate::set_up`), and no pin, `written` false when it kept one |
-  | `/workflows` | `{"workflows", "agents"}`: each workflow `run --workflow` offers from serve's configuration directory, with its description, whether its runs watch their pull request (`watch_pr`), and its roles' labels, harnesses and models, and the harnesses there are |
+  | `/gate` | `{"problem"}`: why the project's machine cannot run the local quality gate, in the words of a gated run's own check (`local_gate::machine_problem`), null when it can; 502 when that cannot be found out |
+  | `/workflows` | `{"workflows", "agents"}`: each workflow `run --workflow` offers from serve's configuration directory, with its description, whether its runs watch their pull request (`watch_pr`) and answer its reviews (`answer_reviews`), and its roles' labels, harnesses and models, and the harnesses there are |
   | `/workflow?name=NAME` | `{"name", "built_in", "path", "text", "hand_written", "definition"}`: one workflow to edit (`read_workflow`), `path` and `text` null for a built-in one; 404 for no such workflow, 422 `{"error", "path", "text"}` for a file that does not load, its text the `base` a delete of it takes |
   | `POST /workflow/check` | `{"problem", "placeholders"}` for the body's `{"name", "definition"}` (`check_workflow`), `problem` null when there is none |
   | `POST /workflow/save` | writes the body's `{"name", "definition", "base"}` in canonical form (`save_workflow`) and answers 201 `{"path"}`; 409 when the file is no longer `base`, the text the editor opened (null for a new workflow), 410 when `base`'s file was removed since, 422 for a problem |
   | `POST /workflow/delete` | removes the file of the body's `{"name", "base"}` (`delete_workflow`) and answers `{"path"}`; 400 for a built-in workflow, 404, and 409 and 410 as for a save |
-  | `POST /run` | starts the run its JSON body asks for (task, workflow, agent, model, role_agents, role_models, permission_mode, no_pr, worktree, watch_pr: null for the workflow's) and answers `{"run"}`; see Starting a run above |
+  | `POST /run` | starts the run its JSON body asks for (task or issue, workflow, agent, model, role_agents, role_models, permission_mode, no_pr, worktree, quality_gate, watch_pr and answer_reviews: null for the workflow's) and answers `{"run"}`; see Starting a run above |
   | `POST /resume?run=ID` | resumes the app's run ID as `POST /run` starts one and answers `{"run"}`; 409 for a run in herdr, which resumes from the CLI, and for one whose earlier resume, answered 202, is still starting |
   | `POST /close` | with the body `{"dry_run": true}` says what closing each of the project's runs would do, as `close --all --dry-run` does; with `{"close": [{"run", "detail", "discarded"}]}`, that dry run's `closed` runs, closes those and no other, each only while it would still close as previewed (`close_all` in `cli/close.rs` says how closely); answers `{"runs": [{"run", "outcome", "detail", "discarded"}]}`, from `close_all`'s `RunClosed`s (`ProjectRuns::close_all`, in serve's own process, not a `close` command) |
   | `POST /forget` | with the body `{"dry_run": true}` says what forgetting each of the project's runs would do, as `forget --all --dry-run` does; with `{"forget": ["RUN", ...]}`, that dry run's `forgotten` runs, forgets those and no other, each only while forget may still delete it, read again at its turn (`Sweep::Given`); answers `{"runs": [{"run", "outcome", "detail"}]}`, from `forget_all`'s `RunForgotten`s (`ProjectRuns::forget_all`, in serve's own process) |

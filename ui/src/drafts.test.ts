@@ -61,7 +61,7 @@ describe("drafts", () => {
     expect(keptDraft(TASK)).toBe("");
   });
 
-  it("keeps nothing, and says why on the console only, where storage cannot be read or written", () => {
+  it("keeps a draft for the window alone, and says why on the console only, where storage cannot be read or written", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new Error("SecurityError");
@@ -71,7 +71,37 @@ describe("drafts", () => {
     });
 
     expect(() => keepDraft(TASK, "the task")).not.toThrow();
-    expect(keptDraft(TASK)).toBe("");
+    expect(keptDraft(TASK)).toBe("the task");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(keptDraft(ANSWER)).toBe("");
     expect(warn).toHaveBeenCalledTimes(2);
+
+    keepDraft(TASK, "");
+    expect(keptDraft(TASK)).toBe("");
+  });
+
+  it("gives the newest draft, not the older one stored, while storage takes no more, and stores the next it takes", () => {
+    keepDraft(MESSAGE, "old");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    keepDraft(MESSAGE, "new");
+    expect(keptDraft(MESSAGE)).toBe("new");
+    expect(keptDraft({ ...MESSAGE, start: 12 })).toBe("");
+    expect(keptDraft(MESSAGE)).toBe("");
+
+    const removeItem = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    keepDraft(MESSAGE, " \n");
+    expect(keptDraft(MESSAGE)).toBe("");
+    removeItem.mockRestore();
+
+    keepDraft(MESSAGE, "newer");
+    setItem.mockRestore();
+    keepDraft(MESSAGE, "newest");
+    expect(localStorage.getItem(localStorage.key(0) as string)).toContain("newest");
+    expect(keptDraft(MESSAGE)).toBe("newest");
   });
 });
