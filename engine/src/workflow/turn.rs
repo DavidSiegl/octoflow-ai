@@ -384,8 +384,8 @@ impl Workflow<'_> {
     /// (Agents::wait_taken), or path, its handoff file, exists, or the agent was refused at its usage limit since sent,
     /// the host's time before the prompt: a refusal can be over before the backend looks.
     ///
-    /// Errors: the agent exits without writing path; its backend fails.
-    fn taken(&self, role: &str, path: &str, sent: i64) -> Outcome<bool> {
+    /// Errors: the agent exits without writing path; its backend fails; the state's save fails.
+    fn taken(&mut self, role: &str, path: &str, sent: i64) -> Outcome<bool> {
         // First, for a turn so quick that the agent is done before the wait begins.
         if self.host.read(path)?.is_some() {
             return Ok(true);
@@ -399,6 +399,8 @@ impl Workflow<'_> {
         let Some(seen) = self.agents.find(&self.state, role)? else {
             return self.left_by_exited(role, path).map(|_| true);
         };
+        // A backend may learn the session only once the agent runs, and herdr's reads a refusal from that session's log.
+        self.note_session(role, &seen)?;
         let standing = self.agents.usage_limit(&self.state, self.host, role, seen.activity)?;
         Ok(matches!(standing, LimitStanding::Reached(limit) if limit.refused_at >= sent * 1000))
     }

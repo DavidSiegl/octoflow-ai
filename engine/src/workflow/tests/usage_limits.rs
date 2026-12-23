@@ -681,6 +681,28 @@ fn a_try_refused_before_herdr_could_see_it_work_is_taken() {
 }
 
 #[test]
+fn a_prompt_refused_before_herdr_could_see_it_work_is_taken_though_herdr_learnt_its_session_only_since() {
+    let (f, prompts) = logging(vec![(limit_logged(HOUR), idle()), (WORKED.to_string(), build_turn(1))]);
+    let herdr = Rc::clone(&f.herdr);
+    f.herdr.state().wait_with = Some(Box::new(move |name, timeout_ms, until| match name {
+        "build-a1b2c3" => Err(crate::herdr::HerdrError::new("timeout", "agent wait timed out")),
+        _ => herdr.own_wait(name, timeout_ms, until),
+    }));
+    let (herdr, prompted) = (Rc::clone(&f.herdr), Rc::clone(&prompts));
+    f.agents.replace_find(move |run, role| {
+        let unknown = role == "build" && prompted.borrow().is_empty();
+        let seen = crate::agents::Agents::find(&*herdr, run, role)?;
+        Ok(seen.map(|seen| Seen { session: seen.session.filter(|_| !unknown), ..seen }))
+    });
+
+    assert_eq!(f.workflow(no_pr()).run(), verdict(APPROVE));
+
+    let prompts = prompts.borrow();
+    assert_eq!(prompts.len(), 2);
+    assert!(about(prompts[1].0, HOUR), "{prompts:?}");
+}
+
+#[test]
 fn a_run_resumed_beside_its_limited_agent_prompts_it_at_once_and_waits_only_if_it_is_refused_again() {
     for still in [true, false] {
         let mut state = saved_run("build", 1, &["spec", "build"]);
