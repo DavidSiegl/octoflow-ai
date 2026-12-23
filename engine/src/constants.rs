@@ -138,6 +138,12 @@ pub const PYPI_TIMEOUT: u64 = 15;
 pub const CRATES_IO_TIMEOUT: u64 = 15;
 /// Seconds between two looks at the local gate's job.
 pub const CI_POLL_SECONDS: u64 = 10;
+/// Seconds between two looks at a job of a worktree's setup: shorter than the gate's, since the run waits on it before
+/// its interview, and many take a few seconds.
+pub const SETUP_POLL_SECONDS: u64 = 2;
+/// How long the setup command of a run's worktree, or the copy of files into it, may take before it is stopped and the
+/// run fails. Seconds.
+pub const SETUP_TIMEOUT: u64 = 30 * 60;
 /// How long one quality round may wait on the local gate's job before the run fails. Seconds.
 pub const QUALITY_TIMEOUT: u64 = 1200;
 /// git's switches for how it reads every pathspec, which no process the orchestrator starts inherits: its pathspecs

@@ -21,7 +21,8 @@ use crate::error::OrchestratorError;
 use crate::git_names::is_branch_name;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
-use crate::host::{git_status, holds_nothing, without_credentials, Host, PushError, Scanned};
+use crate::host::{git_status, holds_nothing, tracking_ref, without_credentials, Host, PushError, Scanned};
+use crate::host_job::StartError;
 use crate::human::Human;
 use crate::interrupt::Interrupt;
 use crate::json::ValueExt;
@@ -53,6 +54,7 @@ mod quality_rounds;
 mod round_refs;
 mod step_prompt;
 mod system;
+mod tree_setup;
 mod turn;
 mod watch;
 
@@ -67,9 +69,10 @@ mod tests;
 
 /// The longest one blocking call the orchestrator makes between two heartbeats may take, in seconds: a command that
 /// reaches the network, a secret scan, any other command Host runs, a herdr command (an agent's start or wait among
-/// them), a proof with the grace its host gives it, and a slow step of the orchestrator's checks. The local gate's job
-/// is not among them, nor is QUALITY_TIMEOUT: the job is polled with the heartbeat kept (Workflow::poll). A new limit
-/// on a call made between beats belongs here. It lives here, with the heartbeat, rather than in crate::constants beside
+/// them), a proof with the grace its host gives it, and a slow step of the orchestrator's checks. What a job on the
+/// host may take (crate::host_job) is not among them, as QUALITY_TIMEOUT for the local gate's and SETUP_TIMEOUT for
+/// each job of a worktree's setup: a job is polled with the heartbeat kept (Workflow::await_job). A new limit on a call
+/// made between beats belongs here. It lives here, with the heartbeat, rather than in crate::constants beside
 /// STALE_SECONDS, because it reads the limits of host, herdr, proofs and checks, which import crate::constants.
 const LONGEST_UNBEATEN_CALL: u64 = largest(&[
     NETWORK_TIMEOUT,
@@ -534,7 +537,8 @@ impl<'a> Workflow<'a> {
     }
 
     /// Open the run's worktree, if it has one, and fail if the run could not push what it makes, run its quality
-    /// gate or open its pull request, before the Spec Collector's first turn.
+    /// gate or open its pull request, before the Spec Collector's first turn; then set the worktree up, last, since
+    /// that alone may take minutes.
     fn check_before_interview(&mut self) -> Outcome<()> {
         if self.state.worktree.is_some() {
             self.open_worktree()?;
@@ -546,7 +550,7 @@ impl<'a> Workflow<'a> {
         if self.state.pull_request && self.state.worktree.is_none() {
             self.check_repo()?;
         }
-        Ok(())
+        self.set_up_tree()
     }
 
     /// Fail before the interview if the quality gate could not judge the run's change: cwd has no commit, a run in it
@@ -567,7 +571,8 @@ impl<'a> Workflow<'a> {
         local_gate::preflight(self.host)
     }
 
-    /// Before the interview, check out origin's base branch, detached, in the run's worktree.
+    /// Before the interview, check out origin's base branch, detached, in the run's worktree, which is then owed the
+    /// setup that base asks for (owe_setup).
     ///
     /// The base branch is the one checked out in the project. The checkout itself is left as it is, so it need not be
     /// clean or up to date, and the human can go on working in it.
@@ -601,10 +606,11 @@ impl<'a> Workflow<'a> {
             return Ok(());
         }
         let base_branch = self.base_branch()?;
-        let upstream = self.fetch(&base_branch)?;
-        self.host.add_worktree(&cwd, &worktree, &upstream)?;
+        let base = self.fetch(&base_branch)?;
+        self.owe_setup(&base)?;
+        self.host.add_worktree(&cwd, &worktree, &base)?;
         self.human.log(&format!("run {run_id} in worktree {worktree}, at {REMOTE}/{base_branch}"));
-        self.save()
+        Ok(())
     }
 
     /// Fail if the run's worktree, which holds its change, is gone; unless origin has the change
@@ -902,8 +908,8 @@ impl<'a> Workflow<'a> {
         let cwd = &self.state.cwd;
         let switch = || -> Result<(), OrchestratorError> {
             if self.host.branch_commit(cwd, base)?.is_none() {
-                let upstream = self.fetch(base)?;
-                self.host.git(cwd, &["branch", "--quiet", "--track", base, &upstream])?;
+                self.fetch(base)?;
+                self.host.git(cwd, &["branch", "--quiet", "--track", base, &tracking_ref(base)])?;
             }
             self.host.git(cwd, &["switch", "--quiet", base]).map(drop)
         };
@@ -1101,9 +1107,9 @@ impl<'a> Workflow<'a> {
         origin::reaching_origin(self.clocks, self.human, self.interrupt, reach)
     }
 
-    /// Host::fetch of origin's branch for the run, tried again through a short outage of origin: its remote-tracking
-    /// ref, which the run's worktree, if it has one, reads as the checkout does. Errors: as Host::fetch's, after the
-    /// retries.
+    /// Host::fetch of origin's branch for the run, tried again through a short outage of origin: the
+    /// commit it is at, which the run's worktree, if it has one, has as the checkout does. Errors: as Host::fetch's,
+    /// after the retries.
     fn fetch(&self, branch: &str) -> Result<String, OrchestratorError> {
         // Never in the worktree: git resolves a relative origin URL, such as ../origin.git, against the directory it
         // runs in, and the human wrote it for the checkout.
@@ -1298,7 +1304,8 @@ impl<'a> Workflow<'a> {
     }
 
     /// Before the first editing step: create the run's branch from the base branch, brought up to origin's, unless
-    /// the checkout is on it already.
+    /// the checkout is on it already. A worktree this moves to a later base is set up again, as that base asks
+    /// (set_up_tree); one whose setup fails there is on the branch already, and a resume sets it up before any agent.
     fn switch_to_branch(&mut self) -> Outcome<()> {
         let pipeline = Rc::clone(&self.pipeline);
         let spec = self.last_text(pipeline.contract(), 0)?;
@@ -1316,8 +1323,13 @@ impl<'a> Workflow<'a> {
             if self.state.worktree.is_some() {
                 // From origin's base itself: the worktree's detached HEAD is where it was before the interview, and
                 // the project's own base branch is the human's.
-                let upstream = self.fetch(&base_branch)?;
-                self.host.git(&work_dir, &["switch", "-c", &branch, &upstream])?;
+                let base = self.fetch(&base_branch)?;
+                if !self.host.is_ancestor(&work_dir, &base, "HEAD")? {
+                    // The base moved on, so what the tree was set up for may be out of date.
+                    self.owe_setup(&base)?;
+                }
+                self.host.git(&work_dir, &["switch", "-c", &branch, &base])?;
+                self.set_up_tree()?;
             } else {
                 if current != base_branch {
                     return Err(Stopped::Failed(OrchestratorError(format!(
@@ -1495,7 +1507,7 @@ impl<'a> Workflow<'a> {
     /// branch as it was. Errors: origin cannot be reached, after its retries; the merge fails without a conflict; saving fails.
     fn merge_moved_base(&mut self, wd: &str, branch: &str, base_branch: &str) -> Outcome<()> {
         let upstream = self.fetch(base_branch)?;
-        let merge = self.host.merge_upstream(wd, &upstream)?;
+        let merge = self.host.merge_upstream(wd, base_branch, &upstream)?;
         self.state.conflicts = merge.conflicts;
         if merge.merged.is_some() {
             self.state.merged_base = merge.merged;
@@ -1739,6 +1751,50 @@ impl<'a> Workflow<'a> {
             }
             other => other,
         }
+    }
+
+    /// The job a start gave. Errors: the start's; that the job may run on is logged too, since at a Ctrl-C the run ends
+    /// as interrupted, without the error that says it.
+    fn started<T>(&self, start: Result<T, StartError>) -> Outcome<T> {
+        start.map_err(|e| {
+            if let StartError::MayRunOn { unstopped, .. } = &e {
+                self.human.log(unstopped);
+            }
+            OrchestratorError::from(e).into()
+        })
+    }
+
+    /// What the job named what, running on the host, came to: ask's answer, asked every `every` seconds until it gives
+    /// one, the heartbeat kept meanwhile. None when deadline, a monotonic time, passed first. A wait that ends without
+    /// an answer has the job stopped by stop, whose failure is only logged.
+    ///
+    /// Errors: ask's, at once; saving fails; a takeover or the Ctrl-C.
+    fn await_job<T>(
+        &mut self,
+        what: &str,
+        (every, deadline): (u64, f64),
+        ask: impl Fn(&dyn Host) -> Result<Option<T>, OrchestratorError>,
+        stop: impl Fn(&dyn Host) -> Result<(), OrchestratorError>,
+    ) -> Outcome<Option<T>> {
+        let host = self.host;
+        let waited = loop {
+            match ask(host) {
+                Ok(None) => {}
+                Ok(answer) => return Ok(answer),
+                Err(e) => break Err(e.into()),
+            }
+            if self.clocks.monotonic() >= deadline {
+                break Ok(None);
+            }
+            if let Err(stop) = self.heartbeat().and_then(|()| self.pause(every)) {
+                break Err(stop);
+            }
+        };
+        // Run as a finally block, so that a Ctrl-C still pending lets the stop start.
+        if let Err(e) = self.interrupt.finally(|| stop(host)) {
+            self.human.log(&format!("could not stop {what}: {e}"));
+        }
+        waited
     }
 
     /// Sleep that many seconds, unless the human has asked the run to stop, before or meanwhile.

@@ -19,6 +19,7 @@ pub mod handoff;
 pub mod harness;
 pub mod herdr;
 pub mod host;
+pub mod host_job;
 pub mod http;
 pub mod human;
 pub mod interrupt;
@@ -30,6 +31,7 @@ pub mod patch;
 pub mod paths;
 pub mod pipeline;
 pub mod project_dir;
+pub mod project_file;
 pub mod prompts;
 pub mod proofs;
 pub mod pull_request;
@@ -44,6 +46,7 @@ pub mod summary;
 pub mod timestamp;
 pub mod workflow;
 pub mod workflow_file;
+pub mod worktree_include;
 
 #[cfg(test)]
 mod prompt_parity;

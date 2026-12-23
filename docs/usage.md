@@ -292,8 +292,9 @@ this machine ([Stale runs](design.md#stale-runs)).
 
 A `--worktree` run works in `.octoflow-ai/worktrees/<key>`, checked out from `origin`'s version of the project's
 branch, so your checkout need not be clean and stays yours to use. The worktree holds only what git tracks:
-untracked and ignored files, such as a `.venv`, are not in it, though Claude Code still reads the project's
-`CLAUDE.md` from the parent directory. The handoff files stay in the project's run directory. agy and claude
+untracked and ignored files, such as a `.venv`, are not in it unless the project has them copied or its setup command
+makes them ([Preparing a worktree](#preparing-a-worktree)), though Claude Code still reads the project's `CLAUDE.md` from the
+parent directory. The handoff files stay in the project's run directory. agy and claude
 get access to it through a flag, codex through one or its config of writable folders (`plan`, and a folder you have not told
 Codex to trust, are read-only, so there it asks before it writes one), opencode through a `permission.external_directory` rule in its
 `OPENCODE_CONFIG_CONTENT`; pi never asks before a write, so it needs nothing.
@@ -309,6 +310,84 @@ has no uncommitted changes, still has the run's branch checked out, and is at or
 and then deletes the branch. Ignored files, such as a hand-made `.env`, go with it, as with `close`. Otherwise `prune`
 keeps both and says why. It also cleans up a worktree whose directory you deleted by hand (`git worktree prune`), which
 would otherwise keep its branch.
+
+### Preparing a worktree
+
+A project whose fresh checkout cannot build or run its tests, as before `npm ci`, names the command that makes it
+ready in `octoflow.toml`, tracked at the repository's top level:
+
+```toml
+[worktree]
+setup = "npm ci"
+```
+
+The engine runs it with `sh -c`, at the worktree's top level and on the machine the run works on, in each worktree it
+makes for a run, before any agent starts there: a `--worktree` run's before the interview, and the one `--watch-pr`
+makes for a fix when the run has none left, for a run in your checkout too. When the base branch moved on during the
+interview of a run that opens a pull request, the engine moves the worktree to its latest commit and runs that commit's
+command there, before the Builder starts; a `--worktree --no-pr` run stays at the commit it started from. A run in your
+checkout is otherwise not set up, nor is the quality gate's checkout, whose commands `gate.toml` names. The run's log
+says which command runs and how long it took. What it prints goes to `setup/job-<k>/job.log` in the run's directory,
+`<k>` counting the run's setups, a copy of files (below) as one of its own.
+
+- **Who decides what runs.** The command runs as you, with no sandbox and without asking you, as the test commands in
+  `gate.toml` do. It is read from a commit of the base branch on `origin`, so whoever can merge to that branch decides
+  it: the commit the worktree starts from, or for a fix, the newest one the pull request's branch holds. An
+  `octoflow.toml` uncommitted in your checkout, committed there but not merged, or edited by the run's own change does
+  not count.
+- **What the command runs in turn.** For a fix, the worktree holds the pull request's branch, not the base. Whatever the
+  command takes from the worktree, such as the install scripts `npm ci` runs or a Makefile's targets, is that branch's
+  code, which nobody has reviewed yet: written by the run's agents, or by anyone who can push to the branch. With
+  `--watch-pr`, one failing check is enough for it to run as you, unasked.
+- **It may run more than once in a worktree**: after a failure or a Ctrl-C, and when the base branch moved on. What the
+  try before left is still there, so the command must cope with it, as `npm ci` and `mkdir -p deps` do and `mkdir deps`
+  does not. After the interview it also meets the ignored files that the interview's agent, or you, left in the
+  worktree, and may execute them.
+- **When it fails.** The run fails before the next agent starts when the command exits with a status other than 0, when
+  it leaves a change git would commit, which would end up in the pull request (have git ignore what it makes), or when
+  it takes longer than 30 minutes. What it left running is stopped, or named by its process group in the error if that
+  fails; the error has the end of its output too. `resume` runs the command again: in a run's own worktree the same
+  commit's, so a corrected `octoflow.toml` takes a new run; for a fix the corrected one, once it is merged to the base
+  branch and the pull request's branch is updated from it. Remove changes git would commit from a fix's worktree first.
+- **When a later base ignores less.** If the base branch moved on to a commit without a setup command, and git no longer
+  ignores what the earlier one made, the run fails and names those files. Remove them, then `resume`.
+- **Stopping it.** Ctrl-C stops the command and its children, and `resume` runs it again. `close` and `prune` stop one
+  that a killed engine left running. A worktree whose setup has finished is not set up again by `resume`.
+- **Mistakes in `octoflow.toml`.** One that is not valid TOML, has a key other than these or a value of the
+  wrong type fails a run before it makes or moves a worktree by it. The error names the file and the key.
+
+#### Copying ignored files
+
+A project whose agents or setup command need files git ignores, such as `.env`, lists them in `.worktreeinclude`,
+tracked at the repository's top level, by patterns in [`.gitignore` syntax](https://git-scm.com/docs/gitignore):
+
+```gitignore
+.env*
+!.env.example
+config/secrets/
+```
+
+Wherever the engine would run the setup command, with one or without, it first copies each file of your checkout that
+these patterns match and git ignores there to the same path in the worktree, with its mode. For a project on another
+machine that is the checkout there. The run's log names the first ten and says how many there are, never what is in
+them; `setup/job-<k>/files` in the run's directory lists them all. The worktree is then open to
+you alone, so that a file which only its directory keeps from others in your checkout stays closed to them.
+
+- **The agents can read what is copied**, and so can everything they run and the setup command. List only what you would
+  give them. For a fix `--watch-pr` makes, that includes the pull request branch's unreviewed code, as above.
+- **Who decides.** The patterns are read from the same commit of the base branch as the setup command, so an edit in your
+  checkout, or by the run's own change, does not count. The files are your checkout's, as they are when they are copied.
+- **What is never copied**: a file git tracks or does not ignore, a symbolic link, a file of another repository inside
+  the checkout, and anything under `.git` or `.octoflow-ai`. Left out too is a file that git would commit in the
+  worktree, whose commit may track it or not ignore it, one that a symbolic link there would lead elsewhere, and one
+  where that commit has a submodule. The log names the first ten of these, and `setup/job-<k>/left-out` lists them all.
+- **They stay out of the pull request as long as git ignores them.** A change that stops ignoring one would commit it;
+  the [secret scan](#requirements-in-detail) before a push is then all that can stop it.
+- **When a file cannot be copied**, as one you may not read or whose name is not UTF-8, the run fails as when the setup
+  command does, and `resume` copies again. Each copy replaces what is at the file's path in the worktree. A pattern that
+  matches nothing is no error.
+- **They go with the worktree**, when the run or `close` or `prune` removes it. A run with nothing to publish keeps a
+  worktree that holds ignored files, these included.
 
 ## Draining specs
 

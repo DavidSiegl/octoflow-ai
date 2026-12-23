@@ -14,6 +14,7 @@ use crate::error::OrchestratorError;
 use crate::host::{
     git_status, Check, CheckOutcome, FailedCheck, GhError, ReviewThread, Scanned, WatchedPr, FAILED_LOG_LINES,
 };
+use crate::host_job;
 use crate::json::Object;
 use crate::local_gate;
 use crate::paths::file_name;
@@ -287,7 +288,12 @@ impl<'a> Workflow<'a> {
     /// the merge conflicted in nothing. files are the files the look found conflicting, named when a resumed merge
     /// lists none, its files resolved and staged. Moves the run's base to the base branch's commit merged (set_base),
     /// unless resumed. Errors: git's or a fetch's; the prompt cannot be filled; saving fails.
-    fn conflict_prompt(&mut self, head: &str, files: &[String], report_path: &str) -> Outcome<Option<String>> {
+    pub(super) fn conflict_prompt(
+        &mut self,
+        head: &str,
+        files: &[String],
+        report_path: &str,
+    ) -> Outcome<Option<String>> {
         let wd = self.state.work_dir().to_string();
         let resumed = self.host.merging(&wd)?;
         if !resumed && self.host.git_head(&wd)?.as_deref() != Some(head) {
@@ -296,12 +302,11 @@ impl<'a> Workflow<'a> {
             return Ok(None);
         }
         let base_branch = self.base_branch()?;
-        let upstream = self.fetch(&base_branch)?;
+        let base = self.fetch(&base_branch)?;
         if !resumed {
-            let base = self.host.git(&wd, &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")])?;
-            self.set_base(base.trim())?;
+            self.set_base(&base)?;
         }
-        let conflicts = self.host.start_merge(&wd, &upstream)?;
+        let conflicts = self.host.start_merge(&wd, &base_branch, &base)?;
         if conflicts.is_empty() && !resumed {
             return Ok(None);
         }
@@ -340,11 +345,16 @@ impl<'a> Workflow<'a> {
         if !self.state.quality_gate.is_on() {
             return Ok(());
         }
-        let wd = self.state.work_dir().to_string();
+        let base = self.merge_base_with_origin(self.state.work_dir(), "HEAD")?;
+        self.set_base(&base)
+    }
+
+    /// The merge-base of commit, as git in the directory dir reads it, and origin's base branch, fetched for it: the
+    /// newest commit of that branch which commit holds. Errors: git's or a fetch's.
+    fn merge_base_with_origin(&self, dir: &str, commit: &str) -> Outcome<String> {
         let base_branch = self.base_branch()?;
-        let upstream = self.fetch(&base_branch)?;
-        let base = self.host.git(&wd, &["merge-base", "HEAD", &upstream])?;
-        self.set_base(base.trim())
+        let base = self.fetch(&base_branch)?;
+        Ok(self.host.git(dir, &["merge-base", commit, &base])?.trim().to_string())
     }
 
     /// The prompt of review round k answering head, its report to go to report_path: it points the role at
@@ -564,6 +574,8 @@ impl<'a> Workflow<'a> {
         if let Some(tree) = s.worktree.as_deref() {
             let removed = self.host.is_worktree(&s.cwd, tree).and_then(|there| {
                 if there {
+                    // One a dead orchestrator left there would go on writing.
+                    host_job::stop_left(self.host, &s.setup_dir())?;
                     self.host.remove_worktree(&s.cwd, tree, false).map(|()| true)
                 } else {
                     Ok(false)
@@ -592,17 +604,27 @@ impl<'a> Workflow<'a> {
     /// checkout stays the human's. One still there is taken as it is while its HEAD is head, the pull request's head
     /// the round answers, or holds it, as the round's own work an earlier orchestrator left; at any other commit, as
     /// an earlier round left it, it is reset to head. The agents are closed first, since they ran wherever the run
-    /// worked before, and opened again in the tree. Errors: git's; origin cannot be reached; a tree left at another
-    /// commit that holds changes, which the error asks the human to discard; a tree not on the run's branch, as the
-    /// human may have switched it, which the error asks them to switch back.
-    fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
+    /// worked before, and opened again in the tree, once it is set up (set_up_tree), which a tree made here is, and
+    /// one still there only if an earlier orchestrator left its setup unfinished. Errors: the setup's; git's; origin
+    /// cannot be reached; a tree left at another commit that holds changes, which the error asks the human to discard;
+    /// a tree not on the run's branch, as the human may have switched it, which the error asks them to switch back.
+    pub(super) fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
         let s = &self.state;
         let cwd = s.cwd.clone();
         let tree = s.worktree.clone().unwrap_or_else(|| format!("{cwd}/{WORKTREES_DIR}/{}", s.key()));
         let branch =
             s.branch.clone().ok_or_else(|| OrchestratorError("a fix round before the run has a branch".into()))?;
         self.agents.close(&self.state, self.human);
-        if !self.host.is_worktree(&cwd, &tree)? {
+        let there = self.host.is_worktree(&cwd, &tree)?;
+        if !there || self.state.setup_owed.is_some() {
+            // By the base commit the pull request holds now, not RunState::base: an in-place run may have recorded a
+            // commit there that was never merged, and a correction of octoflow.toml that was merged since reaches a
+            // round once the pull request's branch has it.
+            let pushed = self.fetch(&branch)?;
+            let base = self.merge_base_with_origin(&cwd, &pushed)?;
+            self.owe_setup(&base)?;
+        }
+        if !there {
             self.reaching_origin(|| self.host.add_branch_worktree(&cwd, &tree, &branch))?;
             self.human.log(&format!("fixing on {branch} in worktree {tree}"));
         } else {
@@ -627,6 +649,7 @@ impl<'a> Workflow<'a> {
             self.state.worktree = Some(tree);
             self.save()?;
         }
+        self.set_up_tree()?;
         self.prepare()
     }
 
