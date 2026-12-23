@@ -24,15 +24,18 @@ ended "$status""#;
 /// The copy's job, given the checkout, the tree and the list of files, their paths each ended by a NUL, as $1, $2 and
 /// $3: it ends by 0, or by 1 when a file could not be copied, which cp's message in the log names, the others copied.
 /// What is at a file's path in the tree is removed first: a copy of an earlier try may be read-only, and writing into
-/// a hard link would change the file it shares. Only the user may enter a directory made here, since the file may be
-/// open to others in a directory of the checkout that is not. -P copies no link's target, should one have replaced the
-/// file since the list was made.
-const COPY: &str = r#"if (umask 077; xargs -0 sh -c 'from=$1 to=$2 failed=; shift 2
+/// a hard link would change the file it shares. Only the user may enter the tree from then on, since a file may be open
+/// to others in a directory of the checkout that is not, and git makes the tree's without regard to that. -P copies no
+/// link's target, should one have replaced the file since the list was made. Only cp is started for each file, the looks
+/// before mkdir and rm being the shell's own.
+const COPY: &str = r#"if chmod go-rwx "$2" && xargs -0 sh -c 'from=$1 to=$2 failed=; shift 2
 for p; do
-    case $p in */*) mkdir -p -- "$to/${p%/*}" ;; esac &&
-        rm -f -- "${to:?}/${p:?}" && cp -pP -- "$from/$p" "$to/$p" || failed=1
+    at=$to/$p
+    { [ -d "${at%/*}" ] || mkdir -p -- "${at%/*}"; } &&
+        if [ -e "$at" ] || [ -L "$at" ]; then rm -f -- "$at"; fi &&
+        cp -pP -- "$from/$p" "$at" || failed=1
 done
-[ -z "$failed" ]' _ "$1" "$2" < "$3"); then ended 0; else ended 1; fi"#;
+[ -z "$failed" ]' _ "$1" "$2" < "$3"; then ended 0; else ended 1; fi"#;
 
 /// How many files an error or a log line names.
 const FILES_NAMED: usize = 10;
@@ -100,23 +103,27 @@ impl Workflow<'_> {
     }
 
     /// Copy the files of the project's checkout that base's .worktreeinclude lists to the same paths in the run's
-    /// worktree, each with its mode, and log which; without that file in base, nothing. Errors: as set_up_tree's.
+    /// worktree, each with its mode, and log which, and which were left out; without that file in base, nothing. The
+    /// worktree is then the user's alone to enter. Errors: as set_up_tree's.
     fn copy_listed_files(&mut self, base: &str) -> Outcome<()> {
         let (host, tree) = (self.host, self.state.work_dir().to_string());
         let Some(patterns) = patterns_at(host, &self.state.cwd, base)? else { return Ok(()) };
         let listed = listed_files(host, &self.state.cwd, &patterns, &tree)?;
+        let dir = host_job::next_dir(host, &self.state.setup_dir())?;
+        let (list, left_out) = (format!("{dir}/files"), format!("{dir}/left-out"));
         if let Some(files) = first_named(&listed.left_out) {
+            write_list(host, &left_out, &listed.left_out)?;
+            let count = listed.left_out.len();
             self.human.log(&format!(
-                "not copied into worktree {tree}, where git would commit them or a link is in the way: {files}"
+                "not copied into worktree {tree}, where git would commit them, or a link or a submodule is in the way: \
+                 {count}, all listed in {left_out}: {files}"
             ));
         }
         let Some(files) = first_named(&listed.files) else {
             self.human.log(&format!("{INCLUDE_FILE} lists no file to copy into worktree {tree}"));
             return Ok(());
         };
-        let dir = host_job::next_dir(host, &self.state.setup_dir())?;
-        let list = format!("{dir}/files");
-        host.write(&list, &listed.files.iter().map(|path| format!("{path}\0")).collect::<String>(), false)?;
+        write_list(host, &list, &listed.files)?;
         let took = self.run_setup_job(&SetupJob {
             what: &format!("the copy of the files {INCLUDE_FILE} lists"),
             dir: &dir,
@@ -154,7 +161,7 @@ impl Workflow<'_> {
     /// names the process group. Errors: as set_up_tree's.
     fn run_setup_job(&mut self, setup: &SetupJob) -> Outcome<String> {
         let (host, tree) = (self.host, self.state.work_dir().to_string());
-        let job = HostJob::start(host, self.interrupt, setup.dir, setup.script, setup.args)?;
+        let job = self.started(HostJob::start(host, self.interrupt, setup.dir, setup.script, setup.args))?;
         let (what, log) = (setup.what, job.log_path());
         self.human.log(&format!("setting up worktree {tree} with {what}; its output goes to {log}"));
         let unstopped = RefCell::new(None);
@@ -237,6 +244,11 @@ fn setup_problem(
 fn changed_files(host: &dyn Host, tree: &str) -> Result<Option<String>, OrchestratorError> {
     // Each line is "XY path".
     Ok(first_named(&git_status(host, tree)?.lines().filter_map(|line| line.get(3..)).collect::<Vec<_>>()))
+}
+
+/// Write files to path on host, each ended by a NUL. Errors: it cannot be written.
+fn write_list(host: &dyn Host, path: &str, files: &[String]) -> Result<(), OrchestratorError> {
+    host.write(path, &files.iter().map(|file| format!("{file}\0")).collect::<String>(), false)
 }
 
 /// The first FILES_NAMED of files by name, and how many more there are; None when there are none.

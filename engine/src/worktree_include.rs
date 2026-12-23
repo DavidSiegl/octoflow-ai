@@ -25,7 +25,8 @@ cat > "$t" && git ls-files -z --others --ignored --exclude-from="$t""#;
 /// Prints, of the paths on stdin, each ended by a NUL and relative to $1, the top level of a working tree, those a file
 /// may have there that git would not commit and that no link leads elsewhere: git ignores the path, tracks nothing at
 /// it, and neither it nor a directory on its way is a symbolic link. Each comes with `./` before it, without which git
-/// would read a name that starts with `:` as more than a name. The links go first, since git refuses a path beyond one.
+/// would read a name that starts with `:` as more than a name. The links go first, since git refuses a path beyond one,
+/// as it does one in a submodule, which is not to be among the paths.
 const UNCOMMITTED: &str = r#"cd -- "$1" || exit 1
 t=$(mktemp) || exit 1; trap 'rm -f -- "$t"' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
@@ -47,7 +48,7 @@ pub struct ListedFiles {
     /// The files to copy: regular files that git ignores in the checkout and would in the tree.
     pub files: Vec<String>,
     /// Those that are not to be copied though the checkout has them to copy: in the tree git would commit the file, or
-    /// a symbolic link is in its place or on its way.
+    /// a symbolic link or a submodule is in its place or on its way.
     pub left_out: Vec<String>,
 }
 
@@ -60,15 +61,17 @@ pub fn patterns_at(host: &dyn Host, cwd: &str, commit: &str) -> Result<Option<Ve
 /// The files of the checkout cwd is in that patterns match, for the working tree whose top level is tree, a worktree
 /// of the same repository. Not among them, in either list, is what is never copied: a file the checkout's git tracks or
 /// does not ignore, a symbolic link, a file of a repository inside the checkout, and anything in a PROJECT_DIR, the
-/// engine's own. Patterns that match nothing give empty lists. Errors: git fails, or a file matched has a name that is
-/// not UTF-8.
+/// engine's own. Patterns that match nothing give empty lists. Errors: git fails, or a file matched that the
+/// checkout's git ignores has a name that is not UTF-8.
 pub fn listed_files(host: &dyn Host, cwd: &str, patterns: &[u8], tree: &str) -> Result<ListedFiles, OrchestratorError> {
     let checkout = top_level(host, cwd)?;
     let argv = ["sh", "-c", MATCHED, "_", &checkout];
     let matched = checked(host, &argv, host.run_verbatim(&argv, Some(patterns), DEFAULT_TIMEOUT)?)?;
-    let candidates: Vec<String> = utf8_paths(&matched)?
-        .into_iter()
-        .filter(|path| !path.ends_with('/') && !path.split('/').any(|name| name == PROJECT_DIR))
+    // As bytes: a name that is not UTF-8 matters only if git ignores the file.
+    let in_project_dir = |path: &[u8]| path.split(|&b| b == b'/').any(|name| name == PROJECT_DIR.as_bytes());
+    let candidates: Vec<&[u8]> = matched
+        .split(|&b| b == 0)
+        .filter(|path| !path.is_empty() && !path.ends_with(b"/") && !in_project_dir(path))
         .collect();
     let to_copy = uncommitted(host, &checkout, &candidates)?;
     let files = uncommitted(host, tree, &to_copy)?;
@@ -77,10 +80,26 @@ pub fn listed_files(host: &dyn Host, cwd: &str, patterns: &[u8], tree: &str) -> 
     Ok(ListedFiles { checkout, files, left_out })
 }
 
-/// Of paths, those UNCOMMITTED prints for the working tree whose top level is top, in their order. Errors: git fails.
-fn uncommitted(host: &dyn Host, top: &str, paths: &[String]) -> Result<Vec<String>, OrchestratorError> {
-    let printed = sh_over_paths(host, top, UNCOMMITTED, paths)?;
-    Ok(utf8_paths(printed.as_bytes())?.into_iter().map(|p| p.strip_prefix("./").unwrap_or(&p).to_string()).collect())
+/// Of paths, those UNCOMMITTED prints for the working tree whose top level is top, in their order; none in a submodule
+/// of it. Errors: git fails, or one of those is not UTF-8.
+fn uncommitted<S: AsRef<[u8]>>(host: &dyn Host, top: &str, paths: &[S]) -> Result<Vec<String>, OrchestratorError> {
+    let submodules = submodules(host, top)?;
+    let in_submodule = |path: &[u8]| {
+        let whole = |end: usize| end == path.len() || path[end] == b'/';
+        (1..=path.len()).any(|end| whole(end) && submodules.contains(&path[..end]))
+    };
+    let paths: Vec<&[u8]> = paths.iter().map(AsRef::as_ref).filter(|path| !in_submodule(path)).collect();
+    let printed = sh_over_paths(host, top, UNCOMMITTED, &paths)?;
+    Ok(utf8_paths(&printed)?.into_iter().map(|p| p.strip_prefix("./").unwrap_or(&p).to_string()).collect())
+}
+
+/// The paths at which the index of the working tree whose top level is top has a submodule, checked out or not. Errors:
+/// git fails.
+fn submodules(host: &dyn Host, top: &str) -> Result<HashSet<Vec<u8>>, OrchestratorError> {
+    // Each entry is "MODE OBJECT STAGE<TAB>path".
+    let listing = host.git_verbatim(top, &["ls-files", "--stage", "-z"])?;
+    let entries = listing.split(|&b| b == 0).filter(|entry| entry.starts_with(b"160000 "));
+    Ok(entries.filter_map(|entry| entry.splitn(2, |&b| b == b'\t').nth(1)).map(<[u8]>::to_vec).collect())
 }
 
 #[cfg(test)]

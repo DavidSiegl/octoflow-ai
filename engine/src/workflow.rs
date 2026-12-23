@@ -21,6 +21,7 @@ use crate::error::OrchestratorError;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
 use crate::host::{git_status, holds_nothing, tracking_ref, without_credentials, Host, PushError, Scanned};
+use crate::host_job::StartError;
 use crate::human::Human;
 use crate::interrupt::Interrupt;
 use crate::json::ValueExt;
@@ -68,9 +69,9 @@ mod tests;
 /// The longest one blocking call the orchestrator makes between two heartbeats may take, in seconds: a command that
 /// reaches the network, a secret scan, any other command Host runs, a herdr command (an agent's start or wait among
 /// them), a proof with the grace its host gives it, and a slow step of the orchestrator's checks. What a job on the
-/// host may take (crate::host_job) is not among them, as QUALITY_TIMEOUT for the local gate's and SETUP_TIMEOUT for a
-/// worktree's setup command: a job is polled with the heartbeat kept (Workflow::await_job). A new limit on a call made
-/// between beats belongs here. It lives here, with the heartbeat, rather than in crate::constants beside
+/// host may take (crate::host_job) is not among them, as QUALITY_TIMEOUT for the local gate's and SETUP_TIMEOUT for
+/// each job of a worktree's setup: a job is polled with the heartbeat kept (Workflow::await_job). A new limit on a call
+/// made between beats belongs here. It lives here, with the heartbeat, rather than in crate::constants beside
 /// STALE_SECONDS, because it reads the limits of host, herdr, proofs and checks, which import crate::constants.
 const LONGEST_UNBEATEN_CALL: u64 = largest(&[
     NETWORK_TIMEOUT,
@@ -1738,6 +1739,17 @@ impl<'a> Workflow<'a> {
             }
             other => other,
         }
+    }
+
+    /// The job a start gave. Errors: the start's; that the job may run on is logged too, since at a Ctrl-C the run ends
+    /// as interrupted, without the error that says it.
+    fn started<T>(&self, start: Result<T, StartError>) -> Outcome<T> {
+        start.map_err(|e| {
+            if let StartError::MayRunOn { unstopped, .. } = &e {
+                self.human.log(unstopped);
+            }
+            OrchestratorError::from(e).into()
+        })
     }
 
     /// What the job named what, running on the host, came to: ask's answer, asked every `every` seconds until it gives

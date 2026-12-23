@@ -97,6 +97,34 @@ pub struct HostJob {
     group: String,
 }
 
+/// Why a job could not be started (HostJob::start). As an OrchestratorError it says all of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartError {
+    /// Nothing of the job runs, nor will.
+    NotRunning(OrchestratorError),
+    /// The start failed as error says, and the job may run on nevertheless.
+    MayRunOn {
+        error: OrchestratorError,
+        /// Which job may run on and why it could not be stopped, a sentence for the human.
+        unstopped: String,
+    },
+}
+
+impl From<OrchestratorError> for StartError {
+    fn from(e: OrchestratorError) -> StartError {
+        StartError::NotRunning(e)
+    }
+}
+
+impl From<StartError> for OrchestratorError {
+    fn from(e: StartError) -> OrchestratorError {
+        match e {
+            StartError::NotRunning(e) => e,
+            StartError::MayRunOn { error, unstopped } => OrchestratorError(format!("{error}\n{unstopped}")),
+        }
+    }
+}
+
 /// How a stop knows the process group it is given to be the job's (STOP).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Known {
@@ -154,15 +182,15 @@ impl HostJob {
     /// (HostJob::ended), and finds dir in $job. interrupt is the one that stops host's commands.
     ///
     /// Errors, no process of the job left running, nor started later: the job cannot be started, or not in a process
-    /// group of its own; interrupt is pending, or raised during the call. Where the job could not be stopped either, as
-    /// when the host cannot be reached any more, the error says so, and stop_left finds the job if it runs.
+    /// group of its own; interrupt is pending, or raised during the call. StartError::MayRunOn where the job could not
+    /// be stopped either, as when the host cannot be reached any more; stop_left then finds the job if it runs.
     pub fn start(
         host: &dyn Host,
         interrupt: &Interrupt,
         dir: &str,
         script: &str,
         args: &[&str],
-    ) -> Result<HostJob, OrchestratorError> {
+    ) -> Result<HostJob, StartError> {
         let (log, script, name) = (log_path(dir), [PRELUDE, script].concat(), job_name(dir));
         let mut argv = vec!["sh", "-c", LAUNCH, "_", &log, "sh", "-c", &script, &name, dir];
         argv.extend(args);
@@ -171,10 +199,11 @@ impl HostJob {
             // The launch may have started the job before it failed, or still do so, as over an SSH connection that
             // was cut. Run as a finally block, so that the Ctrl-C that stopped the launch lets the stop start.
             Err(e) => Err(match interrupt.finally(|| HostJob::call_off(host, dir)) {
-                Ok(()) => e,
-                Err(why) => {
-                    OrchestratorError(format!("{e}\nThe job of {dir} may run on, as it could not be stopped: {why}"))
-                }
+                Ok(()) => StartError::NotRunning(e),
+                Err(why) => StartError::MayRunOn {
+                    error: e,
+                    unstopped: format!("The job of {dir} may run on, as it could not be stopped: {why}"),
+                },
             }),
         }
     }

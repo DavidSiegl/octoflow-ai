@@ -137,7 +137,8 @@ impl<'a> Workflow<'a> {
         }
         let built_in_pin = self.state.built_in_gate_pin.clone().unwrap_or_else(|| local_gate::BUILT_IN_PIN.to_string());
         let out = self.state.gate_dir(n, q);
-        let job = local_gate::start(self.host, self.interrupt, &work_dir, &snapshot, &base, &built_in_pin, &out)?;
+        let started = local_gate::start(self.host, self.interrupt, &work_dir, &snapshot, &base, &built_in_pin, &out);
+        let job = self.started(started)?;
         let ask = |host: &dyn Host| job.verdict(host);
         let judged = self.await_job("the quality gate", (CI_POLL_SECONDS, deadline), ask, |host| job.stop(host))?;
         let Some(verdict) = judged else {

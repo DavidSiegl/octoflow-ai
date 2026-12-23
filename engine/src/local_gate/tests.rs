@@ -126,7 +126,7 @@ impl Bench {
     fn start_on(&self, host: &dyn Host, out: &str) -> Result<Judging, OrchestratorError> {
         let (cwd, base) = (&self.repo.path, self.repo.base());
         let snapshot = host.snapshot(cwd, base, "snapshot").unwrap();
-        start(host, &self.interrupt, cwd, &snapshot, base, BUILT_IN_PIN, out)
+        Ok(start(host, &self.interrupt, cwd, &snapshot, base, BUILT_IN_PIN, out)?)
     }
 
     /// What judging comes to, asked after until it ends.
@@ -497,12 +497,15 @@ fn a_ctrl_c_as_the_gate_is_started_leaves_none_running_and_the_next_start_judges
         host: &bench.repo.host,
         interrupt: &bench.interrupt,
         written: bench.dir.join("gate-args"),
-        raised: false.into(),
+        group: None.into(),
     };
 
     assert!(bench.start_on(&host, &bench.out()).is_err());
 
     assert!(std::path::Path::new(&bench.dir.join("interrupted")).exists(), "the gate got no SIGINT");
+    let group = host.group.take().expect("the job was launched");
+    let probe = std::process::Command::new("sh").args(["-c", "kill -0 -\"$1\" 2>/dev/null", "_", &group]).status();
+    assert!(!probe.expect("sh").success(), "process group {group} still runs");
     bench.interrupt.catch();
     std::fs::remove_file(bench.dir.join("hang")).unwrap();
     assert!(matches!(bench.judge().unwrap(), LocalVerdict::Judged { .. }));

@@ -15,7 +15,7 @@
 use crate::constants::NETWORK_TIMEOUT;
 use crate::error::OrchestratorError;
 use crate::host::{last_lines, shell_path, Host, DEFAULT_TIMEOUT};
-use crate::host_job::{self, HostJob};
+use crate::host_job::{self, HostJob, StartError};
 use crate::interrupt::Interrupt;
 use crate::quality::read_unjudged;
 
@@ -153,7 +153,8 @@ pub fn preflight(host: &dyn Host) -> Result<(), OrchestratorError> {
 /// built_in_pin, a `<version> <sha256>` line as a pin holds, names the release for a base without ci/gate.pin: the
 /// run's RunState::built_in_gate_pin.
 ///
-/// interrupt is the one that stops host's commands: raised during the call, it leaves no job running.
+/// interrupt is the one that stops host's commands: raised during the call, it leaves no job running, but for
+/// StartError::MayRunOn (HostJob::start).
 ///
 /// Errors: base's ci/gate.pin, or built_in_pin where base has none, has no `<version> <sha256>` line, or names a
 /// release before FIRST_WITH_GATE; git, a command or a file fails, as git does when a job's tree/ was deleted while
@@ -166,7 +167,7 @@ pub fn start(
     base: &str,
     built_in_pin: &str,
     out_dir: &str,
-) -> Result<Judging, OrchestratorError> {
+) -> Result<Judging, StartError> {
     let text = |path: &str| -> Result<Option<String>, OrchestratorError> {
         Ok(host.file_at(cwd, base, path)?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
     };

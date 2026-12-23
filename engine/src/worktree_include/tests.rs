@@ -1,5 +1,7 @@
 //! The files .worktreeinclude lists, chosen on real git for a checkout and a worktree of it.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 
 use super::*;
@@ -93,4 +95,45 @@ fn a_file_the_tree_would_commit_or_has_a_link_for_is_left_out() {
     let (files, left_out) = listed(&repo, &repo.path, &tree);
     assert_eq!(files, ["b.env"]);
     assert_eq!(left_out, ["a.env", "config/deep/c.env", "no.env", "placed.env"]);
+}
+
+#[test]
+fn a_carriage_return_in_a_name_is_kept() {
+    let (repo, tree) = with_tree(&[(".gitignore", "secrets/\n")], "secrets/\n");
+    repo.put("secrets/Icon\r", "x");
+    assert_eq!(listed(&repo, &repo.path, &tree), (vec!["secrets/Icon\r".to_string()], vec![]));
+}
+
+#[test]
+fn a_name_that_is_not_utf8_is_an_error_only_where_git_ignores_the_file() {
+    let (repo, tree) = with_tree(&[(".gitignore", "ignored/\n")], "*.env\n");
+    let put = |dir: &str| {
+        std::fs::create_dir_all(format!("{}/{dir}", repo.path)).unwrap();
+        std::fs::write(std::path::Path::new(&repo.path).join(dir).join(OsStr::from_bytes(b"a\xff.env")), "x").unwrap();
+    };
+    put("seen");
+    repo.put("ignored/b.env", "x");
+    assert_eq!(listed(&repo, &repo.path, &tree).0, ["ignored/b.env"]);
+
+    put("ignored");
+    let e = listed_files(&repo.host, &repo.path, b"*.env\n", &tree).unwrap_err().to_string();
+    assert!(e.contains("not UTF-8"), "{e}");
+}
+
+#[test]
+fn a_file_where_the_tree_has_a_submodule_is_left_out() {
+    let (mut repo, _) = with_tree(&[(".gitignore", "*.env\n")], "*.env\n");
+    let base = repo.base().to_string();
+    repo.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{base},vendor")]);
+    repo.git(&["commit", "--quiet", "-m", "a submodule"]);
+    let with_submodule = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let tree = format!("{}/tree", repo.outside);
+    repo.host.add_worktree(&repo.path, &tree, &with_submodule).unwrap();
+    repo.base = Some(with_submodule);
+    // The checkout has a plain directory there.
+    repo.git(&["rm", "--quiet", "--cached", "vendor"]);
+    for name in ["vendor/deep/.env", "vendored.env"] {
+        repo.put(name, "x");
+    }
+    assert_eq!(listed(&repo, &repo.path, &tree), (vec!["vendored.env".to_string()], vec!["vendor/deep/.env".into()]));
 }

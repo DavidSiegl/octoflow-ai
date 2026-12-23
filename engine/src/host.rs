@@ -987,7 +987,7 @@ pub trait Host {
             done' _"#,
                 &gone,
             )?;
-            let dirs: HashSet<String> = nul_separated(printed.as_bytes()).into_iter().collect();
+            let dirs: HashSet<String> = nul_separated(&printed).into_iter().collect();
             let (dirs, files): (Vec<&String>, Vec<&String>) = gone.into_iter().partition(|p| dirs.contains(*p));
             if !files.is_empty() {
                 sh_over_paths(self, top, r#"cd -- "$1" && xargs -0 rm -f --"#, &files)?;
@@ -2033,16 +2033,17 @@ pub(crate) fn top_level<H: Host + ?Sized>(host: &H, cwd: &str) -> Result<String,
     Ok(top.strip_suffix('\n').unwrap_or(&top).to_string())
 }
 
-/// Run script with `sh -c`, its `$1` top, and paths on its stdin, each ended by a NUL; what it printed. Errors: `sh`
-/// cannot be started, the script exits non-zero, or it outlasts DEFAULT_TIMEOUT.
-pub(crate) fn sh_over_paths<H: Host + ?Sized, S: AsRef<str>>(
+/// Run script with `sh -c`, its `$1` top, and paths on its stdin, each ended by a NUL; what it printed, verbatim, since
+/// that holds paths too. Errors: `sh` cannot be started, the script exits non-zero, or it outlasts DEFAULT_TIMEOUT.
+pub(crate) fn sh_over_paths<H: Host + ?Sized, S: AsRef<[u8]>>(
     host: &H,
     top: &str,
     script: &str,
     paths: &[S],
-) -> Result<String, OrchestratorError> {
-    let listed: String = paths.iter().map(|p| format!("{}\0", p.as_ref())).collect();
-    host.check(&["sh", "-c", script, "_", top], Some(&listed), DEFAULT_TIMEOUT)
+) -> Result<Vec<u8>, OrchestratorError> {
+    let listed: Vec<u8> = paths.iter().flat_map(|p| [p.as_ref(), b"\0"].concat()).collect();
+    let argv = ["sh", "-c", script, "_", top];
+    checked(host, &argv, host.run_verbatim(&argv, Some(&listed), DEFAULT_TIMEOUT)?)
 }
 
 /// Clean each of dirs, directories under top that ref lacks, as Host::restore's doc says of such a directory. held is
@@ -2083,7 +2084,7 @@ fn clean_directories<H: Host + ?Sized>(
         done' _"#,
             &level,
         )?;
-        let below: Vec<String> = nul_separated(found.as_bytes())
+        let below: Vec<String> = nul_separated(&found)
             .into_iter()
             .map(|c| c.strip_prefix("./").unwrap_or(&c).to_string())
             .filter(|c| !held.contains(c))
@@ -2093,8 +2094,7 @@ fn clean_directories<H: Host + ?Sized>(
         }
         // check-ignore prints the ignored ones and exits 1 when there are none.
         let script = r#"cd -- "$1" && { git check-ignore --no-index -z --stdin; [ $? -le 1 ]; }"#;
-        let ignored: HashSet<String> =
-            nul_separated(sh_over_paths(host, top, script, &below)?.as_bytes()).into_iter().collect();
+        let ignored: HashSet<String> = nul_separated(&sh_over_paths(host, top, script, &below)?).into_iter().collect();
         level = below.into_iter().filter(|c| !ignored.contains(c)).collect();
     }
     // Without -x, it leaves what the outer rules ignore; with one -f, a repository the walk did not enter.

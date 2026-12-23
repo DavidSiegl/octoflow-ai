@@ -359,21 +359,22 @@ config/secrets/
 Wherever the engine would run the setup command, with one or without, it first copies each file of your checkout that
 these patterns match and git ignores there to the same path in the worktree, with its mode. For a project on another
 machine that is the checkout there. The run's log names the first ten and says how many there are, never what is in
-them; `setup/job-<k>/files` in the run's directory lists them all.
+them; `setup/job-<k>/files` in the run's directory lists them all. The worktree is then open to
+you alone, so that a file which only its directory keeps from others in your checkout stays closed to them.
 
 - **The agents can read what is copied**, and so can everything they run and the setup command. List only what you would
   give them. For a fix `--watch-pr` makes, that includes the pull request branch's unreviewed code, as above.
 - **Who decides.** The patterns are read from the same commit of the base branch as the setup command, so an edit in your
   checkout, or by the run's own change, does not count. The files are your checkout's, as they are when they are copied.
 - **What is never copied**: a file git tracks or does not ignore, a symbolic link, a file of another repository inside
-  the checkout, and anything under `.git` or `.octoflow-ai`. Left out too, and named in the log, is a file that git would
-  commit in the worktree, whose commit may track it or not ignore it, and one that a symbolic link there would lead
-  elsewhere.
+  the checkout, and anything under `.git` or `.octoflow-ai`. Left out too is a file that git would commit in the
+  worktree, whose commit may track it or not ignore it, one that a symbolic link there would lead elsewhere, and one
+  where that commit has a submodule. The log names the first ten of these, and `setup/job-<k>/left-out` lists them all.
 - **They stay out of the pull request as long as git ignores them.** A change that stops ignoring one would commit it;
   the [secret scan](#requirements-in-detail) before a push is then all that can stop it.
-- **When a file cannot be copied**, as one you may not read, the run fails as when the setup command does, and `resume`
-  copies again. Each copy replaces what is at the file's path in the worktree. A pattern that matches nothing is no
-  error.
+- **When a file cannot be copied**, as one you may not read or whose name is not UTF-8, the run fails as when the setup
+  command does, and `resume` copies again. Each copy replaces what is at the file's path in the worktree. A pattern that
+  matches nothing is no error.
 - **They go with the worktree**, when the run or `close` or `prune` removes it. A run with nothing to publish keeps a
   worktree that holds ignored files, these included.
 

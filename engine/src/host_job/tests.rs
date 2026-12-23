@@ -40,12 +40,14 @@ pub(crate) fn alive(pid: &str) -> bool {
 pub(crate) const WITH_A_CHILD: &str = "sleep 300 & echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; wait; ended 0";
 
 /// A host on which the Ctrl-C comes as its first job is being started: once the launch has run and the job has written
-/// the file at written, interrupt is raised, and the launch fails as one it stopped. Later jobs start as on host.
+/// the file at written, interrupt is raised, and the launch fails as one it stopped. Later jobs start as on host, until
+/// group is taken.
 pub(crate) struct InterruptedLaunch<'a> {
     pub host: &'a ProcessHost,
     pub interrupt: &'a Interrupt,
     pub written: String,
-    pub raised: std::cell::Cell<bool>,
+    /// The process group of the job so interrupted; None before it.
+    pub group: std::cell::RefCell<Option<String>>,
 }
 
 impl Host for InterruptedLaunch<'_> {
@@ -55,9 +57,10 @@ impl Host for InterruptedLaunch<'_> {
 
     fn exec(&self, argv: &[&str], stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError> {
         let done = self.host.exec(argv, stdin, timeout);
-        if argv.get(2) != Some(&LAUNCH) || done.is_err() || self.raised.replace(true) {
+        if argv.get(2) != Some(&LAUNCH) || self.group.borrow().is_some() {
             return done;
         }
+        *self.group.borrow_mut() = Some(String::from_utf8(done?.stdout).unwrap().trim().to_string());
         until_written(&self.written);
         self.interrupt.raise();
         // Refused, as the Interrupt is pending.
@@ -123,10 +126,10 @@ fn a_job_an_engine_that_died_left_running_is_stopped_from_its_directory() {
 fn a_job_whose_start_the_ctrl_c_stops_is_stopped_with_its_children() {
     let (tmp, interrupt) = (TempDir::new(), Interrupt::new());
     let (real, pid) = (ProcessHost::local(&interrupt), tmp.join("pid"));
-    let host = InterruptedLaunch { host: &real, interrupt: &interrupt, written: pid.clone(), raised: false.into() };
+    let host = InterruptedLaunch { host: &real, interrupt: &interrupt, written: pid.clone(), group: None.into() };
     // The second one's leader ends at once, and leaves its child.
     for script in [WITH_A_CHILD, "sleep 300 & echo $! > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; exit 0"] {
-        host.raised.set(false);
+        host.group.take();
         let dir = next_dir(&host, &tmp.path()).unwrap();
         assert!(HostJob::start(&host, &interrupt, &dir, script, &[&pid]).is_err());
         assert!(interrupt.is_raised(), "the Ctrl-C is still the caller's to meet");
@@ -182,7 +185,8 @@ fn a_start_that_fails_where_the_job_cannot_be_stopped_says_so() {
     put(&tmp.join("file"), "");
     let dir = tmp.join("file/job-1");
     let host = CutOff { host: &real, launch: vec![].into() };
-    let e = HostJob::start(&host, &interrupt, &dir, "ended 0", &[]).unwrap_err().to_string();
+    let e = HostJob::start(&host, &interrupt, &dir, "ended 0", &[]).unwrap_err();
+    let e = OrchestratorError::from(e).to_string();
     assert!(e.contains(&format!("\nThe job of {dir} may run on, as it could not be stopped: ")), "{e}");
 }
 
@@ -283,7 +287,7 @@ fn a_machine_that_cannot_give_a_job_its_own_group_starts_none() {
         &[&pid],
     );
 
-    let e = e.unwrap_err().to_string();
+    let e = OrchestratorError::from(e.unwrap_err()).to_string();
     assert!(e.contains("cannot start a command in a process group of its own"), "{e}");
     assert!(!alive(&read(&pid)));
 }

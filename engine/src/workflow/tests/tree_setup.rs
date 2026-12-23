@@ -634,7 +634,7 @@ fn a_ctrl_c_as_the_setup_command_is_started_leaves_nothing_running_and_a_resume_
         Repo::with_host(&[("octoflow.toml", file), (".gitignore", "child\ngo\n")], ProcessHost::local(&interrupt));
     let child = format!("{}/{WORKTREES_DIR}/a1b2c3/child", repo.path);
     let host =
-        InterruptedLaunch { host: &repo.host, interrupt: &interrupt, written: child.clone(), raised: false.into() };
+        InterruptedLaunch { host: &repo.host, interrupt: &interrupt, written: child.clone(), group: None.into() };
     with_a_real_tree(&repo, &host, &interrupt, |wf, tree, _| {
         wf.set_up_tree().unwrap_err();
         assert!(interrupt.is_raised());
@@ -645,6 +645,25 @@ fn a_ctrl_c_as_the_setup_command_is_started_leaves_nothing_running_and_a_resume_
         std::fs::write(format!("{tree}/go"), "").unwrap();
         wf.set_up_tree().unwrap();
         assert_eq!(wf.state().setup_owed, None);
+    });
+}
+
+#[test]
+fn a_ctrl_c_as_the_setup_command_is_started_where_it_cannot_be_stopped_says_in_the_log_that_it_may_run_on() {
+    let interrupt = Interrupt::new();
+    let repo = Repo::with_host(&[("octoflow.toml", "[worktree]\nsetup = \"true\"\n")], ProcessHost::local(&interrupt));
+    let fails = |argv: &[&str]| {
+        let launches = argv.get(2).is_some_and(|script| script.contains("setsid"));
+        if launches {
+            interrupt.raise();
+        }
+        launches || argv.iter().any(|arg| arg.ends_with("/called-off"))
+    };
+    with_a_real_tree(&repo, &Failing { host: &repo.host, fails: &fails }, &interrupt, |wf, _, told| {
+        wf.set_up_tree().unwrap_err();
+        assert!(interrupt.is_raised());
+        let said = format!("The job of {}/job-1 may run on, as it could not be stopped: ", wf.state().setup_dir());
+        assert!(told.lines().iter().any(|line| line.starts_with(&said)), "{:?}", told.lines());
     });
 }
 
@@ -697,10 +716,9 @@ fn listed_files_are_copied_with_their_modes_before_the_command_and_again_by_a_re
         assert!(e.contains("mkdir tried` exited with status 1"), "{e}");
         let read = |name: &str| std::fs::read_to_string(format!("{tree}/{name}")).unwrap();
         assert_eq!(read("seen"), "TOKEN=first\nsesame\n");
-        assert_eq!(
-            [".env", "secrets/key", "secrets"].map(|name| mode(&format!("{tree}/{name}"))),
-            [0o640, 0o444, 0o700]
-        );
+        assert_eq!([".env", "secrets/key"].map(|name| mode(&format!("{tree}/{name}"))), [0o640, 0o444]);
+        // Whatever a directory of the checkout kept from others, the tree does.
+        assert_eq!(mode(tree) & 0o077, 0);
         assert_eq!(wf.state().setup_owed, repo.base);
 
         repo.put(".env", "TOKEN=second\n");
@@ -768,8 +786,10 @@ fn a_file_an_earlier_base_had_copied_and_a_later_one_no_longer_ignores_fails_the
 
         let e = wf.switch_to_branch().unwrap_err().to_string();
         assert!(e.contains("holds changes git would commit into the run's change, in .env, which"), "{e}");
-        let left_out = "git would commit them or a link is in the way: .env";
-        assert!(copies(told).iter().any(|line| line.ends_with(left_out)), "{:?}", told.lines());
+        let list = format!("{}/job-2/left-out", wf.state().setup_dir());
+        let left_out = format!("or a submodule is in the way: 1, all listed in {list}: .env");
+        assert!(copies(told).iter().any(|line| line.ends_with(&left_out)), "{:?}", told.lines());
+        assert_eq!(std::fs::read_to_string(list).unwrap(), ".env\0");
     });
 }
 
@@ -796,7 +816,11 @@ fn a_fix_rounds_tree_gets_the_files_but_none_through_a_link_its_branch_holds() {
         let tree = wf.state().work_dir().to_string();
         assert_eq!(std::fs::read_to_string(format!("{tree}/.env")).unwrap(), "a\n");
         assert!(!std::path::Path::new(&format!("{}/.env", repo.outside)).exists());
-        assert!(copies(told).iter().any(|line| line.ends_with("in the way: config/.env")), "{:?}", told.lines());
+        assert!(
+            copies(told).iter().any(|line| line.starts_with("not copied") && line.ends_with(": config/.env")),
+            "{:?}",
+            told.lines()
+        );
     });
 }
 
