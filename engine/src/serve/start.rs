@@ -14,6 +14,7 @@ use crate::harness::{harness, PERMISSION_MODES};
 use crate::interrupt::Interrupt;
 use crate::pipeline::Pipeline;
 use crate::prompts::Prompts;
+use crate::state::LOCAL_GATE;
 use crate::workflow_file::{named_workflow, workflow_names};
 
 /// How long POST /run waits for the run it started to save its state.json: checking every `every`, for at most
@@ -82,13 +83,19 @@ pub struct RunRequest {
     pub no_pr: bool,
     /// --worktree.
     pub worktree: bool,
+    /// --quality-gate local.
+    pub quality_gate: bool,
     /// Whether the run watches its pull request until merged and built: Some(true) is --watch-pr, Some(false)
     /// --no-watch-pr, None the workflow's watch_pr. Never Some(true) with no_pr.
     pub watch_pr: Option<bool>,
+    /// Whether the run answers its pull request's review threads: Some(true) is --answer-reviews, Some(false)
+    /// --no-answer-reviews, None the workflow's answer_reviews. Never Some(true) with no_pr or a watch_pr of
+    /// Some(false).
+    pub answer_reviews: Option<bool>,
 }
 
 /// The body's fields, as the doc comment of RunRequest::parse gives them.
-const FIELDS: [&str; 10] = [
+const FIELDS: [&str; 12] = [
     "task",
     "workflow",
     "agent",
@@ -98,15 +105,19 @@ const FIELDS: [&str; 10] = [
     "permission_mode",
     "no_pr",
     "worktree",
+    "quality_gate",
     "watch_pr",
+    "answer_reviews",
 ];
 
 impl RunRequest {
     /// The run body asks for: a JSON object with "task", a string that is not blank (task_arg), and any of "workflow",
     /// "agent" and "model", each a string that is not empty, "agent" a harness kind; "role_agents" and "role_models",
     /// each an object of role to harness kind or to model, each role and model not empty and a role without `=`;
-    /// "permission_mode", one of PERMISSION_MODES; "no_pr", "worktree" and "watch_pr", each a boolean, watch_pr not
-    /// true with no_pr true, as a run without a pull request has none to watch; null for any of them but "task" is
+    /// "permission_mode", one of PERMISSION_MODES; "no_pr", "worktree", "quality_gate", "watch_pr" and
+    /// "answer_reviews", each a boolean, watch_pr not true with no_pr true, as a run without a pull request has none to
+    /// watch, and answer_reviews not true with no_pr true or watch_pr false, as only a run that watches its pull request
+    /// answers its reviews (one whose workflow does not watch is `run`'s to refuse); null for any of them but "task" is
     /// leaving it out. Errors: why the body is not so, in words a client can show, naming the first field that is wrong
     /// in FIELDS' order; for a kind that is not a harness, the refusal of crate::harness::harness, as the CLI's --agent
     /// gives it, after the field and the role for one of role_agents
@@ -127,11 +138,12 @@ impl RunRequest {
                 Some(_) => Err(format!("{name} must be a string that is not empty")),
             }
         };
-        let flag = |name: &str| match given(name) {
-            None => Ok(false),
-            Some(Value::Bool(b)) => Ok(*b),
+        let choice = |name: &str| match given(name) {
+            None => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
             Some(_) => Err(format!("{name} must be true or false")),
         };
+        let flag = |name: &str| choice(name).map(|given| given.unwrap_or(false));
         let task = text("task")?.ok_or_else(|| "task must be a string that is not empty".to_string())?;
         let task = task_arg(&task).map_err(|why| format!("task: {why}"))?;
         let workflow = text("workflow")?;
@@ -152,14 +164,22 @@ impl RunRequest {
         };
         let no_pr = flag("no_pr")?;
         let worktree = flag("worktree")?;
-        let watch_pr = match given("watch_pr") {
-            None => None,
-            Some(Value::Bool(true)) if no_pr => {
-                return Err("watch_pr cannot be true with no_pr: a run without a pull request has none to watch".into())
-            }
-            Some(Value::Bool(b)) => Some(*b),
-            Some(_) => return Err("watch_pr must be true or false".to_string()),
+        let quality_gate = flag("quality_gate")?;
+        let watch_pr = choice("watch_pr")?;
+        if no_pr && watch_pr == Some(true) {
+            return Err("watch_pr cannot be true with no_pr: a run without a pull request has none to watch".into());
+        }
+        let answer_reviews = choice("answer_reviews")?;
+        let unanswerable = if no_pr {
+            Some("no_pr: a run without a pull request has no reviews to answer")
+        } else if watch_pr == Some(false) {
+            Some("watch_pr false: only a run that watches its pull request answers its reviews")
+        } else {
+            None
         };
+        if let (Some(true), Some(why)) = (answer_reviews, unanswerable) {
+            return Err(format!("answer_reviews cannot be true with {why}"));
+        }
         Ok(RunRequest {
             task,
             workflow,
@@ -170,7 +190,9 @@ impl RunRequest {
             permission_mode,
             no_pr,
             worktree,
+            quality_gate,
             watch_pr,
+            answer_reviews,
         })
     }
 
@@ -191,11 +213,15 @@ impl RunRequest {
         }
         argv.extend(self.role_agents.iter().map(|(role, kind)| format!("--role-agent={role}={kind}")));
         argv.extend(self.role_models.iter().map(|(role, model)| format!("--role-model={role}={model}")));
+        let gate = format!("--quality-gate={LOCAL_GATE}");
         let switches = [
             (self.no_pr, "--no-pr"),
             (self.worktree, "--worktree"),
+            (self.quality_gate, gate.as_str()),
             (self.watch_pr == Some(true), "--watch-pr"),
             (self.watch_pr == Some(false), "--no-watch-pr"),
+            (self.answer_reviews == Some(true), "--answer-reviews"),
+            (self.answer_reviews == Some(false), "--no-answer-reviews"),
         ];
         for (on, flag) in switches {
             if on {
@@ -209,13 +235,14 @@ impl RunRequest {
 
 /// What GET /workflows answers: {"workflows", "agents", "permission_modes"}. workflows is each workflow
 /// `run --workflow` offers from config (workflow_names), in that order, as
-/// {"name", "description", "watch_pr", "roles"}, watch_pr whether its runs watch their pull request unless the run says
-/// otherwise (Pipeline::watch_pr), roles being each of its roles in pane order as {"role", "label", "agent", "model"}:
-/// the harness the role runs in unless the run names another, its workflow's or DEFAULT_HARNESS, and its workflow's
-/// model, null for the harness's own; one that does not load, as a workflow file may not, is {"name", "error"} instead,
-/// its error as `run --workflow` would give it (named_workflow). agents is HARNESS_NAMES, permission_modes
-/// PERMISSION_MODES. The workflows are worded by the built-in prompts, which change no role, harness or model. Errors:
-/// the workflows directory cannot be listed.
+/// {"name", "description", "watch_pr", "answer_reviews", "roles"}, watch_pr whether its runs watch their pull request
+/// unless the run says otherwise (Pipeline::watch_pr), answer_reviews whether those that watch answer its reviews
+/// unless the run says otherwise (Pipeline::answer_reviews), roles being each of its roles in pane order as {"role",
+/// "label", "agent", "model"}: the harness the role runs in unless the run names another, its workflow's or
+/// DEFAULT_HARNESS, and its workflow's model, null for the harness's own; one that does not load, as a workflow file
+/// may not, is {"name", "error"} instead, its error as `run --workflow` would give it (named_workflow). agents is
+/// HARNESS_NAMES, permission_modes PERMISSION_MODES. The workflows are worded by the built-in prompts, which change no
+/// role, harness or model. Errors: the workflows directory cannot be listed.
 pub fn offered_workflows(config: &ConfigDir) -> Result<Value, OrchestratorError> {
     let built_in = Prompts::default();
     let mut workflows = vec![];
@@ -225,6 +252,7 @@ pub fn offered_workflows(config: &ConfigDir) -> Result<Value, OrchestratorError>
                 "name": name,
                 "description": pipeline.description(),
                 "watch_pr": pipeline.watch_pr(),
+                "answer_reviews": pipeline.answer_reviews(),
                 "roles": roles(&pipeline),
             }),
             Err(e) => json!({"name": name, "error": e.0}),

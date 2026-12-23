@@ -304,9 +304,10 @@ export interface OfferedRole {
 
 /** A workflow a run can be started with, by the name `run --workflow` takes; one whose file does not load has the
  * error `run --workflow` would give in place of its description and roles. description is empty when the workflow
- * has none. watch_pr: whether its runs watch their pull request unless the run says otherwise. */
+ * has none. watch_pr: whether its runs watch their pull request unless the run says otherwise; answer_reviews: whether
+ * those that watch also answer its review threads unless the run says otherwise. */
 export type OfferedWorkflow =
-  | { name: string; description: string; watch_pr: boolean; roles: OfferedRole[] }
+  | { name: string; description: string; watch_pr: boolean; answer_reviews: boolean; roles: OfferedRole[] }
   | { name: string; error: string };
 
 /** What a run can be started with: the workflows, in the order `octoflow workflows` lists them, the
@@ -334,9 +335,14 @@ export interface RunRequest {
   permission_mode?: string;
   no_pr: boolean;
   worktree: boolean;
+  /** --quality-gate local for true. */
+  quality_gate: boolean;
   /** --watch-pr for true, --no-watch-pr for false; null or left out, the workflow's watch_pr decides. Never true with
    * no_pr. */
   watch_pr?: boolean | null;
+  /** --answer-reviews for true, --no-answer-reviews for false; null or left out, the workflow's answer_reviews
+   * decides. Never true for a run that does not watch its pull request. */
+  answer_reviews?: boolean | null;
 }
 
 /** One run a sweep of POST /close looked at, as `close --all` would: its outcome "closed" (for a dry run: would be
@@ -676,6 +682,16 @@ export class Api {
       throw new HttpError(200, "the answer has no files");
     }
     return body.files as GateFile[];
+  }
+
+  /** Why the machine the project is on cannot run the local quality gate, in the words a run with quality_gate fails
+   * with there; null when it can. Rejects when that cannot be found out, as for a project the server cannot reach. */
+  async gateProblem(project: Project): Promise<string | null> {
+    const { problem } = (await this.json(this.url("/gate", project, {}))) as { problem?: unknown };
+    if (typeof problem !== "string" && problem !== null) {
+      throw new HttpError(200, "the answer does not say whether the gate can run");
+    }
+    return problem;
   }
 
   /** Start installing, on this computer, the Node and the ACP adapter that agent's runs over ACP start, agent being

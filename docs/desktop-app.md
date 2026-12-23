@@ -29,15 +29,21 @@ refuses to open it the first time if a browser downloaded it.
     it falls back to when empty. Switching to a workflow with the same role keeps that role's values;
   - a permission mode for every role (`--permission-mode`): `default` unless you pick `acceptEdits`, `plan` or
     `bypassPermissions`. Under `default`, every harness asks before it runs a command;
-  - "No pull request" (off), "Separate worktree" (on, so runs started side by side do not share the checkout), and
-    "Watch the pull request until merged and built" (`--watch-pr` or `--no-watch-pr`; follows the workflow's `watch_pr`
-    until you change it, and is off with No pull request).
+  - "No pull request" (off) and "Separate worktree" (on, so runs started side by side do not share the checkout);
+  - "Quality gate" (off; `--quality-gate local`): the [local gate](quality-gate.md#the-local-gate) judges each Builder
+    turn. Where the project's machine cannot run it, the box is disabled and the form says why;
+  - "Watch the pull request until merged and built" (`--watch-pr` or `--no-watch-pr`; follows the workflow's `watch_pr`
+    until you change it, and is off with No pull request);
+  - "Answer review comments" (`--answer-reviews` or `--no-answer-reviews`; follows the workflow's `answer_reviews`
+    until you change it, and is off for a run that does not watch its pull request).
 
   Start runs `octoflow run` in the background on this computer, with its agents as child processes speaking the
   [Agent Client Protocol](https://agentclientprotocol.com), and opens the run. The run outlives the app and logs to
-  `run.log` in its run directory. If it fails before it starts, for example because another run holds the checkout,
-  the form shows the log's last lines. The app does not run pi yet, and refuses opencode under `default` and
-  `acceptEdits`, where opencode would not ask before running a command.
+  `run.log` in its run directory. If `run` refuses it before it is listed, for example because its workflow no longer
+  loads, the form shows the log's last lines and keeps what you entered. A run that fails its first checks, for
+  example because another run holds the checkout or the quality gate cannot judge the project, opens as a failed run
+  that shows why. The app does not run pi yet, and refuses opencode under `default` and `acceptEdits`, where
+  opencode would not ask before running a command.
 - **Clean up runs.** "Clean up runs…" above the overview previews `octoflow close --all` for each run: what it
   would close, delete or keep, the uncommitted changes a failed run's worktree would lose, and why a running run is
   skipped. A run still running is left alone, the app's own included: stop it first. "Clean up N runs" closes those

@@ -15,7 +15,7 @@ fn a_body_with_only_its_task_leaves_every_flag_to_run() {
     assert_eq!(parsed(r#"{"task": "t"}"#), Ok(RunRequest { task: "t".into(), ..RunRequest::default() }));
     let nulls = r#"{"task": "t", "workflow": null, "agent": null, "model": null, "role_agents": null,
                     "role_models": null, "permission_mode": null, "no_pr": null, "worktree": null,
-                    "watch_pr": null}"#;
+                    "quality_gate": null, "watch_pr": null, "answer_reviews": null}"#;
     assert_eq!(parsed(nulls), Ok(RunRequest { task: "t".into(), ..RunRequest::default() }));
 }
 
@@ -23,7 +23,8 @@ fn a_body_with_only_its_task_leaves_every_flag_to_run() {
 fn every_field_of_a_body() {
     let body = r#"{"task": "t", "workflow": "quick", "agent": "pi", "model": "m",
                    "role_agents": {"review": "codex", "build": "agy"}, "role_models": {"spec": "s"},
-                   "permission_mode": "acceptEdits", "no_pr": false, "worktree": false, "watch_pr": true}"#;
+                   "permission_mode": "acceptEdits", "no_pr": false, "worktree": false, "quality_gate": true,
+                   "watch_pr": true, "answer_reviews": true}"#;
     let expected = RunRequest {
         task: "t".into(),
         workflow: Some("quick".into()),
@@ -34,7 +35,9 @@ fn every_field_of_a_body() {
         permission_mode: Some("acceptEdits".into()),
         no_pr: false,
         worktree: false,
+        quality_gate: true,
         watch_pr: Some(true),
+        answer_reviews: Some(true),
     };
     assert_eq!(parsed(body), Ok(expected));
 }
@@ -68,6 +71,10 @@ fn a_body_of_another_shape_is_refused_naming_what_is_wrong() {
         (r#"{"task": "t", "no_pr": "yes"}"#, "no_pr must be true or false"),
         (r#"{"task": "t", "watch_pr": "yes"}"#, "watch_pr must be true or false"),
         (r#"{"task": "t", "no_pr": true, "watch_pr": true}"#, "watch_pr cannot be true with no_pr: a run without a pull request has none to watch"),
+        (r#"{"task": "t", "quality_gate": "local"}"#, "quality_gate must be true or false"),
+        (r#"{"task": "t", "answer_reviews": 1}"#, "answer_reviews must be true or false"),
+        (r#"{"task": "t", "no_pr": true, "answer_reviews": true}"#, "answer_reviews cannot be true with no_pr: a run without a pull request has no reviews to answer"),
+        (r#"{"task": "t", "watch_pr": false, "answer_reviews": true}"#, "answer_reviews cannot be true with watch_pr false: only a run that watches its pull request answers its reviews"),
         (r#"{"task": "t", "role_agents": {"build": "vim"}}"#, "role_agents build: agent vim is not a harness this orchestrator supports; it takes agy, claude, codex, opencode, pi"),
         (r#"{"task": "t", "role_agents": {"build": "gemini"}}"#, "role_agents build: agent gemini is not a harness this orchestrator supports any more; agy replaced it"),
         // Of several wrong fields, the first in the fields' order.
@@ -80,7 +87,7 @@ fn a_body_of_another_shape_is_refused_naming_what_is_wrong() {
         (r#"{"task": "t", "no_pr": 1, "permission_mode": "yes"}"#, "permission_mode must be one of default, acceptEdits, plan, bypassPermissions"),
         (r#"{"task": "t\u0000"}"#, "the body's strings must hold no NUL character, which no command's argument can"),
         (r#"{"task": "t", "role_models": {"b\u0000": "m"}}"#, "the body's strings must hold no NUL character, which no command's argument can"),
-        (r#"{"task": "t", "spec": "/s.md"}"#,"unknown field \"spec\"; the fields are task, workflow, agent, model, role_agents, role_models, permission_mode, no_pr, worktree, watch_pr"),
+        (r#"{"task": "t", "spec": "/s.md"}"#,"unknown field \"spec\"; the fields are task, workflow, agent, model, role_agents, role_models, permission_mode, no_pr, worktree, quality_gate, watch_pr, answer_reviews"),
     ];
     for (body, why) in cases {
         assert_eq!(parsed(body), Err(why.to_string()), "{body}");
@@ -105,7 +112,9 @@ fn the_command_is_run_with_the_id_the_target_and_each_flag_as_one_word_then_the_
         permission_mode: Some("plan".into()),
         no_pr: true,
         worktree: true,
+        quality_gate: true,
         watch_pr: Some(false),
+        answer_reviews: Some(false),
     };
     assert_eq!(
         request.argv("o", "i", &[]),
@@ -121,7 +130,9 @@ fn the_command_is_run_with_the_id_the_target_and_each_flag_as_one_word_then_the_
             "--role-model=b=x=y",
             "--no-pr",
             "--worktree",
+            "--quality-gate=local",
             "--no-watch-pr",
+            "--no-answer-reviews",
             "--",
             "t"
         ]
@@ -141,6 +152,22 @@ fn a_body_s_watch_pr_is_the_run_s_watch_flag_and_null_leaves_it_to_the_workflow(
 }
 
 #[test]
+fn a_body_s_answer_reviews_is_the_run_s_answer_flag_and_null_leaves_it_to_the_workflow() {
+    let argv = |answer_reviews| {
+        let request = RunRequest { task: "t".into(), answer_reviews, ..RunRequest::default() };
+        request.argv("o", "i", &[])[3..].to_vec()
+    };
+    assert_eq!(argv(Some(true)), ["--answer-reviews", "--", "t"]);
+    assert_eq!(argv(Some(false)), ["--no-answer-reviews", "--", "t"]);
+    assert_eq!(argv(None), ["--", "t"]);
+    // Not answering asks nothing of the pull request, so it goes with none, and with one not watched.
+    for with in [r#""no_pr": true"#, r#""watch_pr": false"#] {
+        let body = format!(r#"{{"task": "t", {with}, "answer_reviews": false}}"#);
+        assert_eq!(parsed(&body).map(|r| r.answer_reviews), Ok(Some(false)), "{with}");
+    }
+}
+
+#[test]
 fn run_reads_the_command_back_as_the_request() {
     let request = RunRequest {
         task: "--x".into(),
@@ -152,7 +179,9 @@ fn run_reads_the_command_back_as_the_request() {
         permission_mode: Some("bypassPermissions".into()),
         no_pr: false,
         worktree: true,
+        quality_gate: true,
         watch_pr: Some(true),
+        answer_reviews: Some(true),
     };
     let argv = request.argv("octoflow", "20261103-120000-abcdef", &["--cwd".to_string(), "/p".to_string()]);
     let parsed = crate::cli::parse_args(argv[1..].iter().map(std::ffi::OsString::from), &ConfigDir::at("/nowhere"));
@@ -160,6 +189,8 @@ fn run_reads_the_command_back_as_the_request() {
     assert_eq!((args.task.as_deref(), args.run_id.as_deref()), (Some("--x"), Some("20261103-120000-abcdef")));
     assert_eq!((args.no_pr, args.starts.worktree, args.starts.workflow.as_str()), (false, true, "default"));
     assert_eq!((args.starts.watch_pr, args.starts.no_watch_pr), (true, false));
+    assert_eq!((args.starts.answer_reviews, args.starts.no_answer_reviews), (true, false));
+    assert!(args.starts.quality_gate);
     assert_eq!((args.settings.agent.as_deref(), args.settings.model.as_deref()), (Some("pi"), Some("-m")));
     assert_eq!(
         (args.settings.role_agent, args.settings.role_model),

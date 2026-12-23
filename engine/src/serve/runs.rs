@@ -175,6 +175,13 @@ impl ProjectRuns {
         crate::local_gate::set_up(&*self.host, &self.cwd, None)
     }
 
+    /// Why the project's machine cannot run the local quality gate, in the words a gated run there fails with; None
+    /// when it can (crate::local_gate::machine_problem, which makes the gate's cache directory). Errors: that cannot
+    /// be found out.
+    pub fn gate_problem(&self) -> Result<Option<String>, OrchestratorError> {
+        crate::local_gate::machine_problem(&*self.host)
+    }
+
     /// Close the project's runs that sweep names, as crate::cli::close::close_all does, of those records shows
     /// (RunScope::Inside), and give each run's outcome; the lines close prints are dropped, as the outcomes hold what
     /// they say. A run still running, the desktop app's (crate::state::Backend::Acp) too, is skipped, not stopped; a

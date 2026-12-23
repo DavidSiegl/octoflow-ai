@@ -949,6 +949,44 @@ fn setup_gate_needs_a_checkout_and_a_cwd() {
 }
 
 #[test]
+fn gate_says_why_the_project_s_machine_cannot_run_the_gate_in_the_words_of_the_run_s_check() {
+    let bench = crate::local_gate::tests::Bench::pinned();
+    // The answer for the bench's project on host.
+    let asked = |host: &ProcessHost| {
+        let host = host.clone();
+        let connect = move |cwd: &str, stopping: &Interrupt| {
+            project_host(cwd, stopping).map(|reached| Reached { host: Arc::new(host.clone()), ..reached })
+        };
+        let answering = Answering::start(Box::new(connect), Arc::default(), Options::default());
+        answering.get(&format!("/gate?{}", urlencode(&[("cwd", &bench.repo.path)])))
+    };
+    let able = asked(&bench.repo.host);
+    assert_eq!((able.status, able.json()), (Some(200), serde_json::json!({"problem": null})));
+
+    // A machine whose PATH has sh alone, so not even uname.
+    let sh = std::process::Command::new("sh").args(["-c", "command -v sh"]).output().expect("sh");
+    let only = bench.dir.join("only-sh");
+    std::fs::create_dir_all(&only).unwrap();
+    std::os::unix::fs::symlink(String::from_utf8(sh.stdout).unwrap().trim(), format!("{only}/sh")).unwrap();
+    let on_path =
+        |path: String| ProcessHost::in_environment([("PATH".into(), path.into())].into_iter(), &Interrupt::new());
+    let bare = on_path(only);
+    let unable = asked(&bare);
+    let why = crate::local_gate::preflight(&bare).unwrap_err().0;
+    assert_eq!((unable.status, unable.json()), (Some(200), serde_json::json!({"problem": why})));
+
+    // One that cannot be asked, without even sh: not known, which is no problem found.
+    let unknown = asked(&on_path(bench.dir.join("nothing")));
+    assert_eq!(unknown.status, Some(502), "{unknown:?}");
+}
+
+#[test]
+fn gate_needs_a_cwd() {
+    let reply = Answering::fake(&Arc::new(ServeHost::default())).get("/gate");
+    assert_eq!((reply.status, reply.error()), (Some(400), "missing parameter cwd".to_string()));
+}
+
+#[test]
 fn unknown_endpoint() {
     let served = Served::fake(&Arc::new(ServeHost::default()), &[]);
     let reply = served.get(&at_proj("/state", &[]), &[]);
@@ -2398,7 +2436,7 @@ fn workflows_are_the_configuration_s_with_their_roles_and_the_harnesses() {
     let d = TempDir::new();
     std::fs::create_dir_all(d.join("workflows")).unwrap();
     let solo =
-        "description = \"one builder\"\nwatch_pr = true\n[roles]\nbuild = { label = \"Solo\", agent = \"codex\", model = \"o3\" }\n\
+        "description = \"one builder\"\nwatch_pr = true\nanswer_reviews = true\n[roles]\nbuild = { label = \"Solo\", agent = \"codex\", model = \"o3\" }\n\
                 [[steps]]\nid = \"build\"\nfile = \"build.md\"\nprompt = \"Build {task} in {cwd}; report to {path}.\"\n\
                 edits = true\n";
     std::fs::write(d.join("workflows/solo.toml"), solo).unwrap();
@@ -2426,10 +2464,11 @@ fn workflows_are_the_configuration_s_with_their_roles_and_the_harnesses() {
     assert_eq!(named("default")["roles"], roles);
     let solo = named("solo");
     assert_eq!(
-        (solo["description"].clone(), solo["watch_pr"].clone()),
-        (Value::from("one builder"), Value::from(true))
+        (solo["description"].clone(), solo["watch_pr"].clone(), solo["answer_reviews"].clone()),
+        (Value::from("one builder"), Value::from(true), Value::from(true))
     );
-    assert_eq!(named("default")["watch_pr"], false);
+    let default = named("default");
+    assert_eq!((&default["watch_pr"], &default["answer_reviews"]), (&Value::from(false), &Value::from(false)));
     assert_eq!(solo["roles"], serde_json::json!([{"role": "build", "label": "Solo", "agent": "codex", "model": "o3"}]));
     let broken = named("broken");
     let broken_file = d.join("workflows/broken.toml");

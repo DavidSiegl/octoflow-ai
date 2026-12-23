@@ -294,6 +294,8 @@ pub fn project_host(cwd: &str, stopping: &Interrupt) -> Result<Reached, Orchestr
 /// - POST /setup/gate?cwd=DIR: sets the project up for `--quality-gate local` (ProjectRuns::set_up_gate) and answers
 ///   {"files": [{"path", "written"}, ...]}, written false for a file it kept; 400 for a cwd missing, 502 for a project
 ///   that cannot be reached or a setup that fails, as for a cwd in no git checkout.
+/// - /gate: {"problem"}, why the project's machine cannot run the local quality gate, null when it can
+///   (ProjectRuns::gate_problem); 502 when that cannot be found out, as for a project that cannot be reached.
 /// - /workflows: what a run can be started with, as start::offered_workflows gives it from the configuration
 ///   directory; 500 when its workflows directory cannot be listed.
 /// - /workflow?name=NAME: one workflow, to edit (workflow_file::read_workflow): {"name", "built_in", "path", "text",
@@ -620,6 +622,7 @@ enum ProjectRead {
     ChangesFile,
     Agent,
     AgentEvents,
+    Gate,
 }
 
 impl Route {
@@ -635,6 +638,7 @@ impl Route {
             ("GET", "/changes/file") => Route::Read(ProjectRead::ChangesFile),
             ("GET", "/agent") => Route::Read(ProjectRead::Agent),
             ("GET", "/agent/events") => Route::Read(ProjectRead::AgentEvents),
+            ("GET", "/gate") => Route::Read(ProjectRead::Gate),
             ("GET", "/events") => Route::Events,
             ("GET", "/setup") => Route::Setup,
             ("GET", "/setup/adapters") => Route::SetupAdapters,
@@ -927,6 +931,9 @@ impl Endpoints {
                 body.insert("run".into(), run.into());
                 body.insert("role".into(), role.into());
                 Ok((200, Value::Object(body)))
+            }),
+            ProjectRead::Gate => self.reading(query, &["cwd"], |project| {
+                Ok((200, object([("problem", Value::from(project.gate_problem()?))])))
             }),
         }
     }

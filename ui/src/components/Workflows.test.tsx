@@ -834,6 +834,7 @@ describe("the run form's Edit… and New…", () => {
       name: "mine",
       description: "",
       watch_pr: false,
+      answer_reviews: false,
       roles: [
         { role: "review", label: "Reviewer", agent: "codex", model: "o3" },
         { role: "check", label: "Checker", agent: "claude", model: null },

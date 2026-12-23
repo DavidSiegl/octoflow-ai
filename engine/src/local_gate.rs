@@ -178,20 +178,26 @@ enum Known {
     Left,
 }
 
-/// Fails, before a run's interview, if host could not run the local gate: it is not Linux on x86_64; curl, tar,
-/// setsid, or both sha256sum and shasum, are not on PATH, env cannot restore a signal's default, or ps does not show
-/// a process's state and command line; or
-/// the gate cache cannot be made or written to. What the project's own tests need, such as a Python interpreter for
-/// the gate's `--python`, is not looked for: the gate reports a check it could not run.
-pub fn preflight(host: &dyn Host) -> Result<(), OrchestratorError> {
+/// Why host could not run the local gate, as a sentence for the human; None when it could. It could not when it is not
+/// Linux on x86_64; curl, tar, setsid, or both sha256sum and shasum, are not on PATH, env cannot restore a signal's
+/// default, or ps does not show a process's state and command line; or the gate cache, which this makes where missing,
+/// cannot be made or written to. What the project's own tests need, such as a Python interpreter for the gate's
+/// `--python`, is not looked for: the gate reports a check it could not run. Errors: host cannot be asked, so whether
+/// it could is not known.
+pub fn machine_problem(host: &dyn Host) -> Result<Option<String>, OrchestratorError> {
     let tools = host.run(&["sh", "-c", &[FETCH, PREFLIGHT].concat()], None, DEFAULT_TIMEOUT)?;
-    if tools.status != 0 {
-        return Err(OrchestratorError(format!(
+    Ok((tools.status != 0).then(|| {
+        format!(
             "the local quality gate fetches octoflow-gate and runs it on the project's machine: {}",
             tools.stderr.trim()
-        )));
-    }
-    Ok(())
+        )
+    }))
+}
+
+/// Fails, before a run's interview, if host could not run the local gate, with machine_problem's words, or cannot be
+/// asked.
+pub fn preflight(host: &dyn Host) -> Result<(), OrchestratorError> {
+    machine_problem(host)?.map_or(Ok(()), |problem| Err(OrchestratorError(problem)))
 }
 
 /// Start the gate judging snapshot, a commit of cwd's repository whose only parent is base, and return the job, which

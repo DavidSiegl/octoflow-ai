@@ -47,12 +47,21 @@ function setByRole(choices: Map<string, RoleChoice>, roles: OfferedRole[], field
   return set.length > 0 ? Object.fromEntries(set) : undefined;
 }
 
+/** Whether the run watches its pull request and answers its reviews, each as the user ticked it; one left out is the
+ * workflow's to say, in the box and in the run, as `run` takes it without the flag. */
+interface PullRequestChoices {
+  watch?: boolean;
+  answer?: boolean;
+}
+
 /** What the run form says of a permission mode beside its name, where its name does not say enough. */
 const MODE_NOTES = new Map([["plan", "agents write nothing, so the run stops at its first handoff"]]);
 
 /** A form for a new run in project: its task, workflow, agent and model, an agent and a model for each role of the
- * workflow, the permission mode of every role, whether it opens a pull request and runs in a worktree of its own, and
- * whether it watches its pull request until merged and built, as its workflow says unless the user says otherwise.
+ * workflow, the permission mode of every role, whether it opens a pull request, runs in a worktree of its own and is
+ * judged by the local quality gate, which cannot be ticked where the project's machine is known not to run it, and
+ * whether it watches its pull request until merged and built and, while it does, answers the reviews there, each as its
+ * workflow says unless the user says otherwise.
  * Under the workflow, Edit… and New… open the workflow editor on the one picked or on a copy of the default one; the
  * form waits while it is open, and after a save reads the workflows again and picks the one saved, where it loads.
  * Start starts it, as does Ctrl/Cmd+Enter in the form (shortcuts.ts); an error the server answers stays in the form,
@@ -77,9 +86,12 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   const [permissionMode, setPermissionMode] = useState(DEFAULT_PERMISSION_MODE);
   const [noPr, setNoPr] = useState(false);
   const [worktree, setWorktree] = useState(true);
-  // Whether the run watches its pull request, as the user set it; null until they do, and again after each pick of a
-  // workflow: then the workflow's watch_pr decides, in the box and in the run, as `run` takes it without a flag.
-  const [watchOverride, setWatchOverride] = useState<boolean | null>(null);
+  const [gateTicked, setGateTicked] = useState(false);
+  // Why the project's machine cannot run the gate; null when it can, until the server answers, and when it cannot tell:
+  // the run's own check decides then.
+  const [gateProblem, setGateProblem] = useState<string | null>(null);
+  // Empty again after each pick of a workflow.
+  const [prChoices, setPrChoices] = useState<PullRequestChoices>({});
   // True from Start until the server answers: the form can then be neither changed, sent again nor closed.
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -88,7 +100,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   // Pick workflow name among workflows, keeping the rows of the roles it shares with the one picked before.
   function pickAmong(workflows: OfferedWorkflow[] | undefined, name: string) {
     setPicked(name);
-    setWatchOverride(null);
+    setPrChoices({});
     const shared = new Set(rolesOf(workflows, name).map((r) => r.role));
     setChoices((old) => new Map([...old].filter(([role]) => shared.has(role))));
   }
@@ -114,7 +126,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
             pickAmong(options.workflows, name);
           } else {
             setPicked(null);
-            setWatchOverride(null);
+            setPrChoices({});
           }
         }
       },
@@ -124,6 +136,16 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
       current = false;
     };
   }, [api, generation]);
+  useEffect(() => {
+    let current = true;
+    api.gateProblem(project).then(
+      (why) => current && setGateProblem(why),
+      () => current && setGateProblem(null),
+    );
+    return () => {
+      current = false;
+    };
+  }, [api, project]);
   const options = offered && "options" in offered ? offered.options : null;
   // The workflow Start sends: the one picked, else DEFAULT_WORKFLOW where it loads. When /workflows failed, which a
   // workflows directory that cannot be listed makes it do, DEFAULT_WORKFLOW, as `run`, which still offers the built-in
@@ -136,10 +158,13 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   }
   const chosen = options?.workflows.find((w) => w.name === workflow);
   const roles = rolesOf(options?.workflows, workflow);
-  // What the workflow says; undefined for a workflow that does not load, or a /workflows that failed: the Watch box is
-  // not offered then.
-  const workflowWatches = chosen && "watch_pr" in chosen ? chosen.watch_pr : undefined;
-  const watches = !noPr && (watchOverride ?? Boolean(workflowWatches));
+  // What the workflow says of the pull request; undefined for a workflow that does not load, or a /workflows that
+  // failed: the Watch and Answer boxes are not offered then.
+  const workflowSays = chosen && "watch_pr" in chosen ? chosen : undefined;
+  const watches = !noPr && (prChoices.watch ?? workflowSays?.watch_pr ?? false);
+  const answers = watches && (prChoices.answer ?? workflowSays?.answer_reviews ?? false);
+  // Ticked before the server said the machine cannot run it, the box is unticked again.
+  const gated = gateTicked && gateProblem === null;
   const pick = (name: string) => pickAmong(options?.workflows, name);
   const onSaved = (name: string) => {
     setEditing(null);
@@ -184,7 +209,9 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
       permission_mode: permissionMode,
       no_pr: noPr,
       worktree,
-      watch_pr: noPr ? undefined : (watchOverride ?? undefined),
+      quality_gate: gated,
+      watch_pr: noPr ? undefined : prChoices.watch,
+      answer_reviews: watches ? prChoices.answer : undefined,
     };
     api.startRun(project, request).then(
       (run) => {
@@ -312,11 +339,32 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
               <input type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
               Separate worktree
             </label>
-            {workflowWatches !== undefined && (
-              <label className="check">
-                <input type="checkbox" checked={watches} disabled={noPr} onChange={(e) => setWatchOverride(e.target.checked)} />
-                Watch the pull request until merged and built
-              </label>
+            <label className="check">
+              <input type="checkbox" checked={gated} disabled={gateProblem !== null} onChange={(e) => setGateTicked(e.target.checked)} />
+              Quality gate
+            </label>
+            {gateProblem !== null && <p className="problem">{gateProblem}</p>}
+            {workflowSays && (
+              <>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={watches}
+                    disabled={noPr}
+                    onChange={(e) => setPrChoices({ ...prChoices, watch: e.target.checked })}
+                  />
+                  Watch the pull request until merged and built
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={answers}
+                    disabled={!watches}
+                    onChange={(e) => setPrChoices({ ...prChoices, answer: e.target.checked })}
+                  />
+                  Answer review comments
+                </label>
+              </>
             )}
           </fieldset>
           {starting && <p className="loading">Starting the run…</p>}
