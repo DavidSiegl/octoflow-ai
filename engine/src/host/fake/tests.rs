@@ -50,13 +50,20 @@ fn host_s_fetch_and_fast_forward_run_on_its_git() {
     host.state().upstream = Some("def456".into());
     host.fast_forward("/proj", "main").unwrap();
     assert_eq!(host.git_head("/proj").unwrap().as_deref(), Some("def456"));
-    assert_eq!(host.state().git_calls[0], ["fetch", "--quiet", "origin", "main"]);
+    assert_eq!(
+        host.state().git_calls[0],
+        ["fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"]
+    );
     host.state().diverged = true;
     let e = host.fast_forward("/proj", "main").unwrap_err();
     assert!(e.0.starts_with("main has diverged from origin/main; reconcile it first."), "{e}");
     host.state().fetch_error = Some("fatal: offline".into());
     let e = host.fetch("/proj", "main").unwrap_err();
-    assert_eq!(e.0, "could not fetch main from origin: git -C /proj fetch --quiet origin main failed: fatal: offline");
+    assert_eq!(
+        e.0,
+        "could not fetch main from origin: git -C /proj fetch --quiet --no-tags origin \
+         +refs/heads/main:refs/remotes/origin/main failed: fatal: offline"
+    );
 }
 
 #[test]
@@ -67,8 +74,9 @@ fn a_conflicting_merge_is_aborted_on_the_fake_too() {
         s.upstream = Some("def456".into());
         s.conflicts = vec!["app.py".into()];
     }
+    let upstream = host.fetch("/proj", "main").unwrap();
     assert_eq!(
-        host.merge_upstream("/proj", "origin/main").unwrap(),
+        host.merge_upstream("/proj", "main", &upstream).unwrap(),
         UpstreamMerge { conflicts: vec!["app.py".into()], merged: None }
     );
     let s = host.state();
@@ -76,11 +84,14 @@ fn a_conflicting_merge_is_aborted_on_the_fake_too() {
     drop(s);
     host.state().conflicts.clear();
     assert_eq!(
-        host.merge_upstream("/proj", "origin/main").unwrap(),
+        host.merge_upstream("/proj", "main", &upstream).unwrap(),
         UpstreamMerge { conflicts: vec![], merged: Some("def456".into()) }
     );
     assert_eq!(host.git_head("/proj").unwrap().as_deref(), Some("merge-def456"));
-    assert_eq!(host.merge_upstream("/proj", "origin/main").unwrap(), UpstreamMerge { conflicts: vec![], merged: None });
+    assert_eq!(
+        host.merge_upstream("/proj", "main", &upstream).unwrap(),
+        UpstreamMerge { conflicts: vec![], merged: None }
+    );
     host.state().merge_head = true;
     assert!(host.abort_merge("/proj").unwrap());
 }

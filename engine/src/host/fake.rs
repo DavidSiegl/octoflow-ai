@@ -24,8 +24,8 @@ pub(crate) mod memory_runs;
 /// What a FakeHost's clock reads when the workflow's clock reads 0: far from it, so a time taken from the wrong clock
 /// shows.
 pub(crate) const HOST_EPOCH: i64 = 1_791_000_000;
-/// The commit FakeHost::default's checkout is at, so the base of a run started on it. A full commit id, as state.json's
-/// base must be (RunState::base).
+/// The commit FakeHost::default's checkout is at, so the base of a run started on it, and the one origin's branches are
+/// fetched at while FakeState::upstream is None. A full commit id, as state.json's base must be (RunState::base).
 pub(crate) const BASE_COMMIT: &str = "abc1230000000000000000000000000000000000";
 /// What origin's base branch moved on to, for FakeState::upstream in a test whose run saves it as its base or merged
 /// base: a full commit id, as BASE_COMMIT is.
@@ -659,12 +659,16 @@ impl FakeState {
             ["switch", "-c", name] | ["switch", "--quiet", name] => self.branch = name.to_string(),
             ["commit", "--quiet", "-m", _, "-m", _, trailers @ ..] if trailer_args(trailers) => self.commit(cwd),
             ["worktree", ..] => return self.git_worktree(args),
-            ["fetch", "--quiet", "origin", _] if self.fetch_error.is_some() && fails(&mut self.fetch_failures_left) => {
+            ["fetch", "--quiet", "--no-tags", "origin", _]
+                if self.fetch_error.is_some() && fails(&mut self.fetch_failures_left) =>
+            {
                 return Completed::new(128, "", self.fetch_error.as_deref().unwrap_or_default());
             }
             ["merge-base", "--is-ancestor", commit, of] => return self.git_is_ancestor(commit, of),
-            ["merge-base", "HEAD", _] => return ok(&format!("{MERGE_BASE_COMMIT}\n")),
+            ["merge-base", _, _] => return ok(&format!("{MERGE_BASE_COMMIT}\n")),
             ["merge", ..] => return self.git_merge(cwd, args),
+            // They word the message by their input, which is not modelled.
+            ["fmt-merge-msg"] | ["stripspace", "--strip-comments"] => return ok("Merge of origin's branch\n"),
             ["-c", "core.quotePath=false", "diff", "--no-relative", "--name-only", "-z", "--diff-filter=U"] => {
                 if !self.merge_head {
                     return ok("");
@@ -722,7 +726,7 @@ impl FakeState {
                 self.branches.shift_remove(*b);
             }
             // What a fetch brings is set up in the state beforehand (upstream, missing_commits), not fetched.
-            ["fetch", "--quiet", "origin", _] => {}
+            ["fetch", "--quiet", "--no-tags", "origin", _] => {}
             // The index is not modelled: commit takes every change.
             ["add", "--all"] => {}
             _ => unplayed(args),
@@ -744,7 +748,8 @@ impl FakeState {
 
     /// `git rev-parse` in the checkout: the branch checked out, whether a merge is in progress, a local branch's
     /// commit, quietly or failing as git does for no such branch, whether this clone has a commit, or the commit
-    /// another ref names: upstream for a ref of origin's while there is one, else played as the ref's own name.
+    /// another ref names: for a ref of origin's upstream, or BASE_COMMIT while there is none, else played as the ref's
+    /// own name.
     fn git_rev_parse(&self, args: &[&str]) -> Completed {
         match args {
             ["rev-parse", "--abbrev-ref", "HEAD"] => ok(&format!("{}\n", self.branch)),
@@ -771,8 +776,9 @@ impl FakeState {
             }
             ["rev-parse", "--verify", object] if object.ends_with("^{commit}") => {
                 let named = &object[..object.len() - "^{commit}".len()];
-                let fetched = self.upstream.as_deref().filter(|_| named.starts_with("origin/"));
-                ok(&format!("{}\n", fetched.unwrap_or(named)))
+                let of_origin = named.strip_prefix("refs/remotes/").unwrap_or(named).starts_with("origin/");
+                let commit = if of_origin { self.upstream.as_deref().unwrap_or(BASE_COMMIT) } else { named };
+                ok(&format!("{commit}\n"))
             }
             _ => unplayed(args),
         }
@@ -803,7 +809,7 @@ impl FakeState {
                     self.head = Some(upstream);
                 }
             }
-            ["merge", "--no-edit", "--quiet", _] => {
+            ["merge", "--no-log", "--quiet", "-m", _, _] => {
                 if let Some(first) = self.conflicts.first() {
                     let said = format!("CONFLICT (content): Merge conflict in {first}");
                     self.merge_head = true;
@@ -930,8 +936,16 @@ impl Host for FakeHost {
     }
 
     fn exec(&self, argv: &[&str], stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError> {
-        // A read of origin is git in a script (Host::fetch and the ls-remotes), played as the git it runs.
-        if let ["sh", "-c", ORIGIN_READ, "_", cwd, args @ ..] = argv {
+        // Played as git: a read of origin, git in a script (Host::fetch and the ls-remotes), and the git commands
+        // that read their standard input.
+        let git = match argv {
+            ["sh", "-c", ORIGIN_READ, "_", cwd, args @ ..] => Some((*cwd, args)),
+            ["git", "-C", cwd, args @ ..] if matches!(args, ["fmt-merge-msg"] | ["stripspace", ..]) => {
+                Some((*cwd, args))
+            }
+            _ => None,
+        };
+        if let Some((cwd, args)) = git {
             if let ["fetch", ..] = args {
                 let mut s = self.state();
                 if s.fetch_hangs_left > 0 {

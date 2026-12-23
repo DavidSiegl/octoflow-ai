@@ -13,6 +13,7 @@ use crate::agents::RunPlaces;
 use crate::constants::{EXIT_ERROR, RUNS_DIR};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, Host, RunScope};
+use crate::host_job;
 use crate::runs::Condition;
 use crate::state::{refs_prefix, Backend, RunState, SavedRun};
 
@@ -601,6 +602,9 @@ impl Plan<'_> {
         }
         debug_assert!(!self.stop, "run {run_id} is closed only once stopped and decided again");
         let closed = self.summary();
+        // The setup command of an orchestrator that was killed: it would go on writing into a worktree that is gone.
+        // First, so that a job that cannot be stopped leaves the run as it was.
+        host_job::stop_left(host, &self.state.setup_dir())?;
         if let Some(place) = &self.place {
             self.places.end(self.state)?;
             world.say(&format!("closed {place}"));

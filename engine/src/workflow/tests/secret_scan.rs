@@ -182,7 +182,7 @@ fn a_secret_on_the_branch_stops_publish_until_it_is_rewritten() {
     // Scanned before origin's base is merged in, so the rewrite never has to undo a merge.
     let calls = host.state().git_calls.clone();
     assert!(!calls.iter().any(|c| c[0] == "push"));
-    assert!(!calls.contains(&strings(MERGE)));
+    assert!(!calls.iter().any(|c| c.starts_with(&strings(MERGE))));
     let scanned: Vec<String> = host.state().scans.iter().map(|s| s.commit.clone()).collect();
     assert_eq!(scanned, [format!("refs/heads/{}", s.branch.as_deref().unwrap())]);
     // The report gitleaks wrote is the only place the secret is.

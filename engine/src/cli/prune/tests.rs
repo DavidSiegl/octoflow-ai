@@ -18,6 +18,7 @@ use crate::cli::{parse_args, Command, RunsCommand, Target};
 use crate::constants::{APPROVE, STALE_SECONDS, WORKTREES_DIR};
 use crate::host::fake::{FakeHost, FakePr};
 use crate::host::Completed;
+use crate::host_job::tests::{alive, until_written, WITH_A_CHILD};
 use crate::json::object;
 use crate::json::Object;
 use crate::state::format_problem;
@@ -1178,6 +1179,14 @@ fn prune_on_real_git_with_worktree(in_worktree: bool) -> PrunedRun {
     state.pr_url = Some("https://github.com/o/r/pull/7".into());
     let path = format!("{}/state.json", state.dir());
     repo.host.write(&path, &state.to_text(), false).unwrap();
+    // The setup command of a watch that was killed in a fix round.
+    let child = format!("{}/child", repo.outside);
+    if in_worktree {
+        let dir = crate::host_job::next_dir(&repo.host, &state.setup_dir()).unwrap();
+        crate::host_job::HostJob::start(&repo.host, &crate::interrupt::Interrupt::new(), &dir, WITH_A_CHILD, &[&child])
+            .unwrap();
+        until_written(&child);
+    }
     let p = Prune::new();
     let pruned = p
         .cli
@@ -1190,6 +1199,7 @@ fn prune_on_real_git_with_worktree(in_worktree: bool) -> PrunedRun {
     let [r] = &pruned[..] else { panic!("{pruned:?}") };
     assert_eq!(repo.git(&["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1);
     assert!(!std::path::Path::new(&worktree).exists());
+    assert!(!in_worktree || !alive(&crate::host::tests::read(&child)));
     assert_eq!(repo.git(&["for-each-ref", "refs/heads/orchestrator/", "refs/remotes/origin/orchestrator/"]), "");
     assert_eq!(repo.host.remote_branch_commit(&repo.path, "orchestrator/x-a1b2c3").unwrap(), None);
     let saved = serde_json::from_str::<Value>(&repo.host.read(&path).unwrap().unwrap()).unwrap();

@@ -7,9 +7,14 @@
 
 use std::cell::RefCell;
 
+use super::proofs::{proving_on, Unscanned};
 use super::pull_request::FAST_FORWARD;
+use super::tree_setup::{give_origin, impostors};
 use super::worktree::{worktree_run, WORKTREE};
 use super::*;
+use crate::host::tests::Repo;
+use crate::host::ProcessHost;
+use crate::interrupt::Interrupt;
 
 /// The branch checked out: pushed once, its pull request merged since, and deleted from origin.
 const GONE: &str = "todo-tickets-1203";
@@ -62,7 +67,7 @@ fn a_worktree_run_on_a_branch_origin_deleted_starts_from_origin_s_default_branch
     assert_eq!(wf.run(), verdict(APPROVE));
     assert_eq!(wf.state().base_branch.as_deref(), Some("main"));
     assert!(f.told.lines().iter().any(|l| l.ends_with(BASED_ON_MAIN)), "{:?}", f.told.lines());
-    assert!(ran(&f, &["worktree", "add", "--detach", WORKTREE, "origin/main"]));
+    assert!(ran(&f, &["worktree", "add", "--detach", WORKTREE, BASE_COMMIT]));
     let s = f.host.state();
     assert_eq!(s.branch, GONE);
     assert!(!s.git_log.iter().any(|(dir, args)| dir == "/proj" && args[0] == "switch"), "{:?}", s.git_log);
@@ -92,7 +97,7 @@ fn an_in_place_run_on_a_branch_origin_deleted_switches_to_origin_s_default_branc
     let (branch, head, branches) = seen.borrow()[0].clone();
     assert_eq!((branch.as_str(), head.as_deref()), ("main", Some(UPSTREAM_COMMIT)));
     assert!(branches.contains(&GONE.to_string()), "{branches:?}");
-    assert!(ran(&f, &["branch", "--quiet", "--track", "main", "origin/main"]));
+    assert!(ran(&f, &["branch", "--quiet", "--track", "main", "refs/remotes/origin/main"]));
     assert!(ran(&f, FAST_FORWARD));
     assert!(!ran(&f, &["branch", "--quiet", "-D", GONE]));
     assert_eq!(f.host.state().prs[0].base, "main");
@@ -266,4 +271,24 @@ fn a_resumed_run_keeps_the_base_it_recorded_though_origin_deleted_it() {
     assert_eq!(wf.state().base_branch.as_deref(), Some(GONE));
     assert!(!ran(&f, &["ls-remote", "--symref"]) && !ran(&f, &["switch"]));
     assert!(!f.told.lines().iter().any(|l| l.contains("is gone from origin")), "{:?}", f.told.lines());
+}
+
+#[test]
+fn on_real_git_origin_s_default_branch_is_checked_out_whatever_else_has_its_name() {
+    let interrupt = Interrupt::new();
+    let repo = Repo::with_host(&[("a.txt", "a\n")], ProcessHost::local(&interrupt));
+    give_origin(&repo);
+    let moved = repo.commit(&[("a.txt", "moved\n")], "moved");
+    repo.git(&["push", "--quiet", "origin", "main"]);
+    repo.git(&["switch", "--quiet", "-c", GONE, repo.base()]);
+    repo.git(&["branch", "--quiet", "-D", "main"]);
+    impostors(&repo, repo.base());
+    repo.git(&["update-ref", "refs/remotes/origin/main", repo.base()]);
+
+    let state = RunState::new(RUN_ID, TASK, &repo.path);
+    proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, _| wf.check_out_in_place_of("main", GONE).unwrap());
+
+    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]).trim(), "refs/heads/main");
+    assert_eq!(repo.host.git_head(&repo.path).unwrap(), Some(moved));
+    assert_eq!(repo.host.origin_upstream(&repo.path, "main").unwrap().as_deref(), Some("main"));
 }

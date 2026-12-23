@@ -308,6 +308,16 @@ fn the_merged_base_is_saved_only_when_set_and_a_state_without_it_reads_as_none()
 }
 
 #[test]
+fn a_setup_owed_is_saved_only_when_set_and_a_state_without_it_owes_none() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    let text = state.to_text();
+    assert!(!text.contains("setup_owed"), "{text}");
+    assert_eq!(RunState::from_text(&text).unwrap().setup_owed, None);
+    state.setup_owed = Some("a".repeat(40));
+    assert_eq!(RunState::from_text(&state.to_text()).unwrap(), state);
+}
+
+#[test]
 fn a_review_round_is_worded_by_its_threads() {
     let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
     state.watch = Some(WatchStage::Fixing);
@@ -581,33 +591,34 @@ fn a_roles_harness_is_its_agents_then_its_next_agents_then_the_default() {
     }
 }
 
-/// base and merged_base go to git as revisions, ahead of any `--`, where text such as `--output=<path>` is an option.
+/// Each goes to git as a revision, ahead of any `--`, where text such as `--output=<path>` is an option.
 #[test]
-fn a_base_or_merged_base_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_and_field() {
+fn a_saved_commit_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_and_field() {
     let upper = "A".repeat(40);
-    for field in ["base", "merged_base"] {
+    for field in ["base", "merged_base", "setup_owed"] {
         for text in ["--output=/p/written", "abc123", "main", "HEAD", "", upper.as_str()] {
             let saved = saved_object(&[(field, Some(&Value::from(text).to_string()))]);
             let run = read_saved(0, &saved);
             let problem = format!("run state r1 is invalid: {field}: {text:?} is not a full commit id");
             assert_eq!(run.problem(), Some(problem.as_str()));
             assert_eq!(run.state().unwrap_err().0, problem);
-            assert_eq!((&run.shown().base, &run.shown().merged_base), (&None, &None), "{field} {text:?}");
+            let shown = run.shown();
+            assert_eq!((&shown.base, &shown.merged_base, &shown.setup_owed), (&None, &None, &None), "{field} {text:?}");
         }
     }
 }
 
 #[test]
-fn a_base_that_is_null_missing_or_a_full_commit_id_reads() {
+fn a_saved_commit_that_is_null_missing_or_a_full_commit_id_reads() {
     let (sha1, sha256) = ("a1".repeat(20), "b2".repeat(32));
-    for field in ["base", "merged_base"] {
+    for field in ["base", "merged_base", "setup_owed"] {
         for id in [&sha1, &sha256] {
             let state = RunState::from_text(&saved_with(&[(field, Some(&format!("{id:?}")))])).unwrap();
-            assert_eq!(state.base.or(state.merged_base).as_ref(), Some(id), "{field}");
+            assert_eq!(state.base.or(state.merged_base).or(state.setup_owed).as_ref(), Some(id), "{field}");
         }
         for none in [Some("null"), None] {
             let state = RunState::from_text(&saved_with(&[(field, none)])).unwrap();
-            assert_eq!((state.base, state.merged_base), (None, None), "{field} {none:?}");
+            assert_eq!((state.base, state.merged_base, state.setup_owed), (None, None, None), "{field} {none:?}");
         }
     }
 }
