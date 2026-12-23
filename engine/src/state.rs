@@ -630,47 +630,51 @@ fn optional_harness_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Optio
     Ok(Option::<Name>::deserialize(d)?.map(|Name(n)| n))
 }
 
-/// Reads a commit a run saved, refusing text that is not a full commit id: the commit goes to git as a revision ahead
-/// of any `--`, where text such as `--output=<path>` would be an option.
-fn commit_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    let commit = String::deserialize(d)?;
-    if !is_commit_id(&commit) {
-        return Err(serde::de::Error::custom(format!("{commit:?} is not a full commit id")));
+/// text, a value a run saved, when valid takes it. Errors: otherwise, saying that text is not kind, such as "a full
+/// commit id".
+fn held_to<E: serde::de::Error>(text: String, valid: fn(&str) -> bool, kind: &str) -> Result<String, E> {
+    if !valid(&text) {
+        return Err(E::custom(format!("{text:?} is not {kind}")));
     }
-    Ok(commit)
+    Ok(text)
 }
 
-/// commit_id's, for a field that is null when there is no commit.
+/// Reads a text field held_to valid, or null for none.
+fn optional_held_to<'de, D>(d: D, valid: fn(&str) -> bool, kind: &str) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(d)?.map(|text| held_to(text, valid, kind)).transpose()
+}
+
+/// The kind of text a saved commit is held_to.
+const COMMIT_ID: &str = "a full commit id";
+
+/// Reads a commit a run saved, or null for none, refusing text that is not a full commit id: the commit goes to git as
+/// a revision ahead of any `--`, where text such as `--output=<path>` would be an option.
 fn optional_commit_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    #[derive(Deserialize)]
-    struct Commit(#[serde(deserialize_with = "commit_id")] String);
-    Ok(Option::<Commit>::deserialize(d)?.map(|Commit(c)| c))
+    optional_held_to(d, is_commit_id, COMMIT_ID)
 }
 
-/// commit_id's, for WatchFix::head, which the error names: from_saved's names only the state's own field, watch_fixes.
+/// Reads WatchFix::head, refused as optional_commit_id refuses a commit. The error names the field: from_saved's names
+/// only the state's own, watch_fixes.
 fn fix_round_head<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    commit_id(d).map_err(|e| serde::de::Error::custom(format!("head: {e}")))
+    String::deserialize(d)
+        .and_then(|commit| held_to(commit, is_commit_id, COMMIT_ID))
+        .map_err(|e| serde::de::Error::custom(format!("head: {e}")))
 }
 
 /// Reads a branch a run saved, or null for none, refusing text git takes for no branch's name: the branch goes to git
 /// as an argument, where text such as `--upload-pack=<command>` would be an option.
 fn optional_branch_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let branch = Option::<String>::deserialize(d)?;
-    match branch.as_deref().filter(|b| !is_branch_name(b)) {
-        Some(text) => Err(serde::de::Error::custom(format!("{text:?} is not a git branch name"))),
-        None => Ok(branch),
-    }
+    optional_held_to(d, is_branch_name, "a git branch name")
 }
 
 /// Reads a directory a run saved, or null for none, refusing text that is not an absolute path: the directory goes to
 /// git as an argument, where text that starts with `-` would be an option. Absolute as on the project's machine, a Unix
 /// one, wherever this engine runs.
 fn optional_absolute_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let path = Option::<String>::deserialize(d)?;
-    match path.as_deref().filter(|p| !p.starts_with('/')) {
-        Some(text) => Err(serde::de::Error::custom(format!("{text:?} is not an absolute path"))),
-        None => Ok(path),
-    }
+    optional_held_to(d, |path| path.starts_with('/'), "an absolute path")
 }
 
 /// A turn's wait on something outside the run while it stands (TurnRecord::waiting_on).
