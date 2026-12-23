@@ -374,7 +374,7 @@ fn check_step_value(key: &str, value: &Value, place: &str) -> Result<(), String>
 
 /// An error naming the first key of table that is not one of known, with the known key closest to it, or else all
 /// of them.
-fn check_keys(table: &Object, known: &[&str], place: &str) -> Result<(), String> {
+pub(crate) fn check_keys(table: &Object, known: &[&str], place: &str) -> Result<(), String> {
     for key in table.keys() {
         if known.contains(&key.as_str()) {
             continue;

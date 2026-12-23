@@ -1,0 +1,183 @@
+//! Jobs on this machine, with real sh and processes; one through a fake ssh. What a job's stop does to a group whose
+//! leader died, or that is no longer the job's, is in local_gate's tests, on the gate's job.
+
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::host::tests::{environment, host_with_tools, put, read, tool, FakeSsh};
+use crate::host::ProcessHost;
+use crate::interrupt::Interrupt;
+use crate::test_support::TempDir;
+
+/// The word job ends by, waited for up to 30 s.
+fn word(host: &dyn Host, job: &HostJob) -> String {
+    for _ in 0..600 {
+        if let Some(word) = job.ended(host).unwrap() {
+            return word;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the job did not end within 30 s");
+}
+
+/// Wait up to 30 s for a file at path.
+fn until_written(path: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !std::path::Path::new(path).exists() {
+        assert!(Instant::now() < deadline, "nothing wrote {path} within 30 s");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether process pid runs: it exists and is no zombie.
+fn alive(pid: &str) -> bool {
+    let ps = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().expect("ps");
+    let stat = String::from_utf8(ps.stdout).unwrap();
+    !stat.trim().is_empty() && !stat.starts_with('Z')
+}
+
+/// Starts a child that sleeps, writes its pid to $1, and waits for it.
+const WITH_A_CHILD: &str = "sleep 300 & echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; wait; ended 0";
+
+#[test]
+fn a_job_says_how_it_ended_and_its_output_outlasts_it() {
+    let (tmp, host) = (TempDir::new(), ProcessHost::local(&Interrupt::new()));
+    let dir = next_dir(&host, &tmp.join("jobs")).unwrap();
+    assert_eq!(dir, tmp.join("jobs/job-1"));
+
+    let script = "printf 'said %s\\n\\377\\n' \"$1\"; echo err >&2; ended \"$2\"";
+    let job = HostJob::start(&host, &dir, script, &["a b", "7"]).unwrap();
+
+    assert_eq!(word(&host, &job), "7");
+    assert_eq!(job.log_end(&host).unwrap(), "said a b\n\u{fffd}\nerr");
+    assert!(!std::path::Path::new(&format!("{dir}/group")).exists());
+    assert_eq!(next_dir(&host, &tmp.join("jobs")).unwrap(), tmp.join("jobs/job-2"));
+}
+
+#[test]
+fn a_job_that_ends_without_a_word_gives_none() {
+    let (tmp, host) = (TempDir::new(), ProcessHost::local(&Interrupt::new()));
+    let job = HostJob::start(&host, &next_dir(&host, &tmp.path()).unwrap(), "exit 3", &[]).unwrap();
+    assert_eq!(word(&host, &job), "");
+}
+
+#[test]
+fn a_stopped_job_leaves_no_process_of_its_group() {
+    let (tmp, host) = (TempDir::new(), ProcessHost::local(&Interrupt::new()));
+    let pid = tmp.join("pid");
+    let job = HostJob::start(&host, &next_dir(&host, &tmp.path()).unwrap(), WITH_A_CHILD, &[&pid]).unwrap();
+    until_written(&pid);
+    assert_eq!(job.ended(&host).unwrap(), None);
+
+    job.stop(&host).unwrap();
+
+    assert!(!job.running(&host).unwrap());
+    assert!(!alive(&read(&pid)));
+}
+
+#[test]
+fn a_job_an_engine_that_died_left_running_is_stopped_from_its_directory() {
+    let (tmp, host) = (TempDir::new(), ProcessHost::local(&Interrupt::new()));
+    let (jobs, pid) = (tmp.join("jobs"), tmp.join("pid"));
+    assert_eq!(stop_left(&host, &jobs).unwrap(), Vec::<String>::new());
+    let done = HostJob::start(&host, &next_dir(&host, &jobs).unwrap(), "ended 0", &[]).unwrap();
+    word(&host, &done);
+    let left = HostJob::start(&host, &next_dir(&host, &jobs).unwrap(), WITH_A_CHILD, &[&pid]).unwrap();
+    until_written(&pid);
+
+    assert_eq!(stop_left(&host, &jobs).unwrap(), [format!("{jobs}/job-1"), format!("{jobs}/job-2")]);
+
+    assert!(!left.running(&host).unwrap());
+    assert!(!alive(&read(&pid)));
+}
+
+/// A Host whose commands find in bin, a directory it makes under tmp, all that jobs use but setsid, with shell as sh
+/// and an env that knows no --default-signal, as on macOS.
+fn without_setsid(tmp: &TempDir, shell: &str) -> ProcessHost {
+    let bin = tmp.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let real = |name: &str| {
+        let found = std::process::Command::new("sh").args(["-c", "command -v \"$1\"", "_", name]).output().expect("sh");
+        String::from_utf8(found.stdout).unwrap().trim().to_string()
+    };
+    for name in ["cat", "mkdir", "mv", "rm", "sleep", "tail", "dirname", "ps"] {
+        std::os::unix::fs::symlink(real(name), format!("{bin}/{name}")).unwrap();
+    }
+    tool(&bin, "env", "#!/bin/sh\necho 'env: illegal option -- -' >&2\nexit 1\n");
+    std::os::unix::fs::symlink(real(shell), format!("{bin}/sh")).unwrap();
+    let mut vars = environment(None, &[]);
+    vars.retain(|(name, _)| name != "PATH");
+    vars.push(("PATH".into(), bin.into()));
+    ProcessHost::in_environment(vars.into_iter(), &Interrupt::new())
+}
+
+#[test]
+fn a_machine_without_setsid_runs_jobs_by_its_shells_job_control() {
+    let tmp = TempDir::new();
+    let host = without_setsid(&tmp, "bash");
+    let pid = tmp.join("pid");
+    let job = HostJob::start(&host, &next_dir(&host, &tmp.path()).unwrap(), WITH_A_CHILD, &[&pid]).unwrap();
+    until_written(&pid);
+
+    job.stop(&host).unwrap();
+
+    assert!(!alive(&read(&pid)));
+}
+
+#[test]
+fn a_machine_that_cannot_give_a_job_its_own_group_starts_none() {
+    let tmp = TempDir::new();
+    // A sh that has no job control without a terminal, as dash: here one that never makes the group.
+    let host = without_setsid(&tmp, "bash");
+    let sh = tmp.join("bin/sh");
+    let real = std::fs::read_link(&sh).unwrap().display().to_string();
+    std::fs::remove_file(&sh).unwrap();
+    tool(
+        &tmp.join("bin"),
+        "sh",
+        &format!("#!{real}\nset() {{ [ \"$1\" = -m ] || builtin set \"$@\"; }}\nexport -f set\nexec {real} \"$@\"\n"),
+    );
+    let pid = tmp.join("pid");
+
+    let e = HostJob::start(&host, &next_dir(&host, &tmp.path()).unwrap(), "echo $$ > \"$1\"; sleep 300", &[&pid]);
+
+    let e = e.unwrap_err().to_string();
+    assert!(e.contains("cannot start a command in a process group of its own"), "{e}");
+    assert!(!alive(&read(&pid)));
+}
+
+#[test]
+fn a_job_that_ends_at_once_is_not_waited_for() {
+    let tmp = TempDir::new();
+    // Its group is gone before the launch looks for it.
+    let bin = tmp.join("bin");
+    tool(&bin, "setsid", "#!/bin/sh\nexit 0\n");
+    let host = host_with_tools(&bin);
+    let started = Instant::now();
+    let job = HostJob::start(&host, &next_dir(&host, &tmp.path()).unwrap(), "ended 0", &[]).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    assert_eq!(word(&host, &job), "");
+}
+
+#[test]
+fn a_log_is_read_from_its_end() {
+    let (tmp, host) = (TempDir::new(), ProcessHost::local(&Interrupt::new()));
+    let dir = next_dir(&host, &tmp.path()).unwrap();
+    let job = HostJob::start(&host, &dir, "ended 0", &[]).unwrap();
+    word(&host, &job);
+    put(&job.log_path(), &format!("{}\nlast\n", "x".repeat(200_000)));
+    let end = job.log_end(&host).unwrap();
+    assert!(end.len() <= 65536 && end.ends_with("x\nlast"), "{} bytes", end.len());
+}
+
+#[test]
+fn a_job_on_another_machine_is_started_and_stopped_there() {
+    let (tmp, ssh) = (TempDir::new(), FakeSsh::new(&[]));
+    let pid = tmp.join("pid");
+    let job = HostJob::start(&ssh.host, &next_dir(&ssh.host, &tmp.path()).unwrap(), WITH_A_CHILD, &[&pid]).unwrap();
+    until_written(&pid);
+    job.stop(&ssh.host).unwrap();
+    assert!(!alive(&read(&pid)));
+    let calls = ssh.calls();
+    assert!(calls.iter().any(|call| call.last().is_some_and(|line| line.contains("sleep 300"))), "{calls:?}");
+}

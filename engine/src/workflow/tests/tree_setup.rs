@@ -1,0 +1,354 @@
+//! The setup command of a project's octoflow.toml, run in each worktree the engine makes: on the fixture's fakes, the
+//! job played by FakeState::run_command, and, for what it does to a real tree, on real git and processes.
+//!
+//! Not here: octoflow.toml read (crate::project_file's tests) and a job started, stopped and found again
+//! (crate::host_job's).
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
+use super::proofs::{proving_on, Unscanned};
+use super::worktree::{worktree_run, WORKTREE};
+use super::*;
+use crate::constants::{SETUP_POLL_SECONDS, SETUP_TIMEOUT, STALE_SECONDS, WORKTREES_DIR};
+use crate::host::tests::{FakeSsh, Repo};
+use crate::host::{CheckOutcome, Exec, FailedCheck, ProcessHost, WatchedPr};
+use crate::interrupt::Interrupt;
+use crate::pipeline::WATCH;
+use crate::state::{FixCause, WatchFix, WatchStage};
+
+/// What the setups a fixture's host plays did, in order.
+#[derive(Default)]
+struct Setups {
+    /// How each next setup ends: its exit status, or None for one that runs until it is stopped. One started with none
+    /// left exits 0.
+    ends: VecDeque<Option<&'static str>>,
+    /// (tree, command) of each setup started.
+    started: Vec<(String, String)>,
+    /// The agents herdr had started when each setup started.
+    agents_before: Vec<usize>,
+    stops: usize,
+}
+
+/// Have f's host commit an octoflow.toml naming command at commit, and play each setup as ends says.
+fn set_up_by(f: &Fixture, commit: &str, command: &str, ends: &[Option<&'static str>]) -> Rc<RefCell<Setups>> {
+    let setups = Rc::new(RefCell::new(Setups { ends: ends.iter().copied().collect(), ..Setups::default() }));
+    commit_file(f, commit, &format!("[worktree]\nsetup = \"{command}\"\n"));
+    let (played, herdr) = (Rc::clone(&setups), Rc::clone(&f.herdr));
+    f.host.state().run_command = Some(Box::new(move |host, argv| {
+        let mut setups = played.borrow_mut();
+        let exits = |status: i32, stdout: &str| {
+            let command = argv.join(" ");
+            Some(Ok(Exec { command, status, stdout: stdout.as_bytes().to_vec(), stderr: vec![] }))
+        };
+        match argv {
+            ["sh", "-c", script, "_", _] if script.contains("job-$k") => {
+                exits(0, &format!("{}\n", setups.started.len() + 1))
+            }
+            ["sh", "-c", _, "_", _log, "sh", "-c", _, _name, dir, tree, command] => {
+                setups.started.push((tree.to_string(), command.to_string()));
+                let agents = herdr.state().calls.iter().filter(|c| matches!(c, Call::Start { .. })).count();
+                setups.agents_before.push(agents);
+                if let Some(status) = setups.ends.pop_front().unwrap_or(Some("0")) {
+                    host.state().files.insert(format!("{dir}/exit"), format!("{status}\n"));
+                }
+                exits(0, "4242\n")
+            }
+            ["sh", "-c", script, "_", "4242"] if script.starts_with("kill -0") => exits(0, ""),
+            ["sh", "-c", _, "_", "4242", _name, "tracked" | "left"] => {
+                setups.stops += 1;
+                exits(0, "")
+            }
+            ["tail", ..] => exits(0, "npm error code ENOENT\n"),
+            _ => None,
+        }
+    }));
+    setups
+}
+
+/// Have f's host hold text as octoflow.toml in commit.
+fn commit_file(f: &Fixture, commit: &str, text: &str) {
+    f.host.state().committed.insert((commit.to_string(), "octoflow.toml".to_string()), text.to_string());
+}
+
+/// A new worktree run approved in round 1, whose base origin/main names the setup command npm ci.
+fn run_with_setup(ends: &[Option<&'static str>]) -> (Fixture, Rc<RefCell<Setups>>) {
+    let f = worktree_run(Rc::new(FakeHost::default()), None);
+    let setups = set_up_by(&f, "origin/main", "npm ci", ends);
+    (f, setups)
+}
+
+/// The path of the run's kth setup's output.
+fn output(f: &Fixture, k: usize) -> String {
+    format!("{}/job-{k}/job.log", f.state.setup_dir())
+}
+
+/// The fixture's run as its state.json has it, resumed on the same world.
+fn resumed(mut f: Fixture) -> Fixture {
+    f.state = RunState::from_saved(&f.saved()).unwrap();
+    f.interrupt.catch();
+    f
+}
+
+#[test]
+fn a_worktree_run_is_set_up_once_before_any_agent_starts() {
+    let (f, setups) = run_with_setup(&[]);
+    // Neither an uncommitted edit in the checkout nor one in the tree is what runs.
+    f.put("/proj/octoflow.toml", "[worktree]\nsetup = \"uncommitted\"\n");
+    f.put(&format!("{WORKTREE}/octoflow.toml"), "[worktree]\nsetup = \"the run's\"\n");
+
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+
+    assert_eq!(setups.borrow().started, [(WORKTREE.to_string(), "npm ci".to_string())]);
+    assert_eq!(setups.borrow().agents_before, [0]);
+    assert!(!f.saved().contains_key("setup_owed"));
+    let lines = f.told.lines();
+    let said = format!("setting up worktree {WORKTREE} with `npm ci`; its output goes to {}", output(&f, 1));
+    assert!(lines.contains(&said), "{lines:?}");
+    assert!(lines.contains(&format!("set up worktree {WORKTREE} in 0s")), "{lines:?}");
+}
+
+#[test]
+fn a_setup_that_fails_or_dies_fails_the_run_before_any_agent() {
+    for (end, why) in [("1", "exited with status 1"), ("", "ended without an exit status, as when it is killed")] {
+        let (f, setups) = run_with_setup(&[Some(end)]);
+        let e = failure(f.workflow(RunSettings::default()).run());
+        let want = format!(
+            "setting up worktree {WORKTREE}: `npm ci` {why}. Its output is in {}; it ends:\nnpm error code ENOENT",
+            output(&f, 1)
+        );
+        assert_eq!(e, want);
+        assert!(f.herdr.state().calls.is_empty());
+        assert_eq!(setups.borrow().stops, 0);
+
+        // The setup is still owed, so a resume runs it again, and then goes on.
+        let f = resumed(f);
+        assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+        assert_eq!(setups.borrow().started.len(), 2);
+    }
+}
+
+#[test]
+fn a_setup_that_leaves_changes_fails_the_run_naming_the_first_files() {
+    let (f, _) = run_with_setup(&[]);
+    for k in 10..22 {
+        f.host.state().changed.insert(format!("{WORKTREE}/dist/{k}.js"));
+    }
+    let e = failure(f.workflow(RunSettings::default()).run());
+    // The fake's status lists each file by its whole path; the test on real git below reads git's own.
+    let left = "left changes git would commit into the run's change, in";
+    assert!(e.contains(&format!("`npm ci` {left} {WORKTREE}/dist/10.js, ")), "{e}");
+    assert!(e.contains("/dist/19.js and 2 more; have git ignore them. Its output is in "), "{e}");
+    assert!(e.ends_with("npm error code ENOENT"), "{e}");
+    assert!(f.herdr.state().calls.is_empty());
+}
+
+#[test]
+fn a_setup_past_its_limit_is_stopped_and_the_run_never_looked_stale_meanwhile() {
+    let (f, setups) = run_with_setup(&[None]);
+    let beats = Rc::new(RefCell::new(vec![]));
+    let (clock, written) = (Rc::clone(&f.clock), Rc::clone(&beats));
+    f.host.state().before_write = Some(Box::new(move |path, _| {
+        if path.ends_with("state.json") {
+            written.borrow_mut().push(clock.now());
+        }
+        Ok(())
+    }));
+
+    let e = failure(f.workflow(RunSettings::default()).run());
+
+    assert!(e.contains("`npm ci` did not finish within 30 minutes and was stopped. Its output is in "), "{e}");
+    assert_eq!(setups.borrow().stops, 1);
+    let took = f.clock.now();
+    assert!(took >= SETUP_TIMEOUT as f64 && took <= (SETUP_TIMEOUT + SETUP_POLL_SECONDS) as f64, "{took}");
+    let most = beats.borrow().windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+    assert!(SETUP_TIMEOUT > STALE_SECONDS && most < STALE_SECONDS as f64 / 2.0, "{most}");
+}
+
+#[test]
+fn a_ctrl_c_stops_the_setup_and_the_resume_runs_it_again() {
+    let (f, setups) = run_with_setup(&[None]);
+    let interrupt = f.interrupt.clone();
+    let raised = std::cell::Cell::new(false);
+    f.clock.hook(move |_| {
+        if !raised.replace(true) {
+            interrupt.raise();
+        }
+    });
+    assert_eq!(f.workflow(RunSettings::default()).run(), Err(Stopped::Interrupted));
+    assert_eq!(setups.borrow().stops, 1);
+    assert_eq!(text(&f.saved(), "setup_owed").as_deref(), Some("origin/main"));
+
+    let f = resumed(f);
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    assert_eq!(setups.borrow().started.len(), 2);
+    assert!(!f.saved().contains_key("setup_owed"));
+}
+
+#[test]
+fn a_resume_stops_the_setup_a_killed_engine_left_before_it_runs_it_again() {
+    let (mut f, setups) = run_with_setup(&[]);
+    let mut state = saved_run("spec", 0, &[]);
+    (state.worktree, state.pull_request, state.setup_owed) = (Some(WORKTREE.into()), true, Some("origin/main".into()));
+    f.state = state;
+    f.host.state().worktrees.insert(WORKTREE.into(), "HEAD".into());
+    f.put(&format!("{}/job-1/group", f.state.setup_dir()), "4242");
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    assert_eq!((setups.borrow().stops, setups.borrow().started.len()), (1, 1));
+}
+
+#[test]
+fn a_tree_whose_setup_finished_or_an_earlier_version_made_is_not_set_up_by_a_resume() {
+    // Neither state holds setup_owed: a finished setup leaves none, and an earlier version saved none.
+    let (mut f, setups) = run_with_setup(&[]);
+    let mut state = saved_run("spec", 0, &[]);
+    (state.worktree, state.pull_request) = (Some(WORKTREE.into()), true);
+    f.state = state;
+    f.host.state().worktrees.insert(WORKTREE.into(), "HEAD".into());
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    assert!(setups.borrow().started.is_empty());
+}
+
+#[test]
+fn an_invalid_file_fails_the_run_before_its_worktree_is_made() {
+    let f = worktree_run(Rc::new(FakeHost::default()), None);
+    commit_file(&f, "origin/main", "[worktree]\nsetup = 1\n");
+    let e = failure(f.workflow(RunSettings::default()).run());
+    assert_eq!(e, "octoflow.toml at origin/main, the run's base: [worktree]: setup must be a string");
+    assert!(f.host.state().worktrees.is_empty() && f.herdr.state().calls.is_empty());
+}
+
+#[test]
+fn a_run_in_the_checkout_and_the_gates_checkout_are_not_set_up() {
+    // The gate judges a snapshot in a checkout of its own; a setup's job is none its fake plays, so one would fail.
+    let f = gated_building(approved(), vec![]);
+    for commit in ["origin/main", "main", "abc123", "snap1"] {
+        commit_file(&f, commit, "[worktree]\nsetup = \"npm ci\"\n");
+    }
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    assert_eq!(f.gate.borrow().jobs.len(), 1);
+    assert!(f.host.state().file_reads.iter().all(|(_, path)| path != "octoflow.toml"));
+}
+
+/// A run in the checkout, on base abc123, resumed in fix round 1 of its watch, for a failed check, before or, with
+/// tree, after the round's worktree was made.
+fn fixing(tree: bool) -> Fixture {
+    let (url, head, branch) = ("https://github.com/o/r/pull/7", "f00d", "orchestrator/rate-a1b2c3");
+    let mut state = saved_run(WATCH, 1, FULL);
+    (state.pull_request, state.watch_pr, state.watch) = (true, true, Some(WatchStage::Fixing));
+    (state.verdict, state.pr_url) = (Some(APPROVE.into()), Some(url.into()));
+    (state.base_branch, state.branch) = (Some("main".into()), Some(branch.into()));
+    let round = serde_json::json!({
+        "head": head, "cause": FixCause::Checks(vec!["build".into()]), "quality_round_before": 0, "ended": null,
+    });
+    state.watch_fixes = vec![serde_json::from_value::<WatchFix>(round).unwrap()];
+    let path = format!("/proj/{WORKTREES_DIR}/{}", state.key());
+    let host = Rc::new(FakeHost::new(Some(head), "main"));
+    if tree {
+        state.worktree = Some(path.clone());
+        host.state().worktrees.insert(path.clone(), branch.into());
+    }
+    let dir = state.dir();
+    let f = Fixture::resume(host, state, vec![], &[], &[]);
+    f.play(
+        "build",
+        vec![Box::new(move |_, _, host| {
+            host.write(&format!("{path}/fixed.py"), "fix", false).unwrap();
+            host.write(&format!("{dir}/watch-fix-1.md"), "fixed", false).unwrap();
+            "done".to_string()
+        })],
+    );
+    let failed = FailedCheck { name: "build".into(), url: None, description: None, log: None };
+    f.host.state().failed_checks.insert(head.into(), vec![failed]);
+    let check = |outcome| crate::host::Check { name: "build".into(), outcome, url: None };
+    let looks = [
+        WatchedPr::Open { head: head.into(), checks: vec![check(CheckOutcome::Failed)], conflicting: None },
+        WatchedPr::Merged { commit: "beef".into(), merged_at: 0, checks: vec![check(CheckOutcome::Passed)] },
+    ];
+    f.host.state().watched.insert(url.into(), looks.into_iter().map(Ok).collect());
+    f
+}
+
+#[test]
+fn a_fix_rounds_new_worktree_is_set_up_by_the_runs_base_before_its_agent_opens() {
+    let f = fixing(false);
+    let setups = set_up_by(&f, "abc123", "npm ci", &[]);
+    // The run's own branch asks for another.
+    commit_file(&f, "f00d", "[worktree]\nsetup = \"the run's\"\n");
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    let tree = format!("/proj/{WORKTREES_DIR}/{}", f.state.key());
+    assert_eq!(setups.borrow().started, [(tree, "npm ci".to_string())]);
+    assert_eq!(setups.borrow().agents_before, [0]);
+}
+
+#[test]
+fn a_fix_rounds_worktree_still_there_is_set_up_only_if_its_setup_was_left_unfinished() {
+    for owed in [None, Some("abc123".to_string())] {
+        let mut f = fixing(true);
+        f.state.setup_owed = owed.clone();
+        let setups = set_up_by(&f, "abc123", "npm ci", &[]);
+        assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+        assert_eq!(setups.borrow().started.len(), usize::from(owed.is_some()), "{owed:?}");
+    }
+}
+
+/// Call body with a Workflow of a worktree run of repo on host, whose worktree, its path given, is made and owed the
+/// setup of repo's main, and with what it told the human.
+fn with_a_real_tree(
+    repo: &Repo,
+    host: &ProcessHost,
+    interrupt: &Interrupt,
+    body: impl FnOnce(&mut crate::workflow::Workflow, &str, &Told),
+) {
+    let origin = format!("{}/origin.git", repo.outside);
+    repo.git(&["clone", "--quiet", "--bare", &repo.path, &origin]);
+    repo.git(&["remote", "add", "origin", &origin]);
+    let worktree = format!("{}/{WORKTREES_DIR}/a1b2c3", repo.path);
+    let mut state = RunState::new(RUN_ID, TASK, &repo.path);
+    state.worktree = Some(worktree.clone());
+    proving_on(&Unscanned(host), interrupt, state, |wf, told| {
+        wf.claim().unwrap();
+        wf.open_worktree().unwrap();
+        body(wf, &worktree, told);
+    });
+}
+
+#[test]
+fn on_real_git_the_command_runs_in_the_tree_and_what_it_leaves_unignored_fails_it() {
+    let interrupt = Interrupt::new();
+    let file = "[worktree]\nsetup = \"pwd -P > where; mkdir deps && touch deps/a; cat\"\n";
+    let ignoring = [("octoflow.toml", file), (".gitignore", "where\ndeps/\n")];
+    let repo = Repo::with_host(&ignoring, ProcessHost::local(&interrupt));
+    with_a_real_tree(&repo, &repo.host, &interrupt, |wf, tree, _| {
+        assert_eq!(wf.state().setup_owed, repo.base);
+        wf.set_up_tree().unwrap();
+        let there = std::fs::canonicalize(tree).unwrap().display().to_string();
+        assert_eq!(std::fs::read_to_string(format!("{tree}/where")).unwrap().trim(), there);
+        assert_eq!(wf.state().setup_owed, None);
+    });
+
+    let file = "[worktree]\nsetup = \"echo more >> a.txt; mkdir deps && touch deps/a\"\n";
+    let repo = Repo::with_host(&[("octoflow.toml", file), ("a.txt", "a\n")], ProcessHost::local(&interrupt));
+    with_a_real_tree(&repo, &repo.host, &interrupt, |wf, _, _| {
+        let e = wf.set_up_tree().unwrap_err().to_string();
+        assert!(e.contains("in a.txt, deps/a; have git ignore them"), "{e}");
+        assert!(e.ends_with("; it printed nothing"), "{e}");
+        assert_eq!(wf.state().setup_owed, repo.base);
+    });
+}
+
+#[test]
+fn a_run_on_another_machine_is_set_up_there() {
+    let ssh = FakeSsh::new(&[]);
+    let file = "[worktree]\nsetup = \"echo over-ssh > made\"\n";
+    let repo = Repo::new(&[("octoflow.toml", file), (".gitignore", "made\n")]);
+    with_a_real_tree(&repo, &ssh.host, &Interrupt::new(), |wf, tree, _| {
+        wf.set_up_tree().unwrap();
+        assert_eq!(std::fs::read_to_string(format!("{tree}/made")).unwrap(), "over-ssh\n");
+    });
+    // The launch went to remote-host, by ssh.
+    let launched = |call: &Vec<String>| {
+        call[call.len() - 2] == "remote-host" && call[call.len() - 1].contains("echo over-ssh > made")
+    };
+    assert!(ssh.calls().iter().any(launched));
+}

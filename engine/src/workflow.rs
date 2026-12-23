@@ -52,6 +52,7 @@ mod quality_rounds;
 mod round_refs;
 mod step_prompt;
 mod system;
+mod tree_setup;
 mod turn;
 mod watch;
 
@@ -66,9 +67,10 @@ mod tests;
 
 /// The longest one blocking call the orchestrator makes between two heartbeats may take, in seconds: a command that
 /// reaches the network, a secret scan, any other command Host runs, a herdr command (an agent's start or wait among
-/// them), a proof with the grace its host gives it, and a slow step of the orchestrator's checks. The local gate's job
-/// is not among them, nor is QUALITY_TIMEOUT: the job is polled with the heartbeat kept (Workflow::poll). A new limit
-/// on a call made between beats belongs here. It lives here, with the heartbeat, rather than in crate::constants beside
+/// them), a proof with the grace its host gives it, and a slow step of the orchestrator's checks. What a job on the
+/// host may take (crate::host_job) is not among them, as QUALITY_TIMEOUT for the local gate's and SETUP_TIMEOUT for a
+/// worktree's setup command: a job is polled with the heartbeat kept (Workflow::await_job). A new limit on a call made
+/// between beats belongs here. It lives here, with the heartbeat, rather than in crate::constants beside
 /// STALE_SECONDS, because it reads the limits of host, herdr, proofs and checks, which import crate::constants.
 const LONGEST_UNBEATEN_CALL: u64 = largest(&[
     NETWORK_TIMEOUT,
@@ -533,7 +535,8 @@ impl<'a> Workflow<'a> {
     }
 
     /// Open the run's worktree, if it has one, and fail if the run could not push what it makes, run its quality
-    /// gate or open its pull request, before the Spec Collector's first turn.
+    /// gate or open its pull request, before the Spec Collector's first turn; then set the worktree up, last, since
+    /// that alone may take minutes.
     fn check_before_interview(&mut self) -> Outcome<()> {
         if self.state.worktree.is_some() {
             self.open_worktree()?;
@@ -545,7 +548,7 @@ impl<'a> Workflow<'a> {
         if self.state.pull_request && self.state.worktree.is_none() {
             self.check_repo()?;
         }
-        Ok(())
+        self.set_up_tree()
     }
 
     /// Fail before the interview if the quality gate could not judge the run's change: cwd has no commit, a run in it
@@ -566,7 +569,8 @@ impl<'a> Workflow<'a> {
         local_gate::preflight(self.host)
     }
 
-    /// Before the interview, check out origin's base branch, detached, in the run's worktree.
+    /// Before the interview, check out origin's base branch, detached, in the run's worktree, which is then owed the
+    /// setup that base asks for (owe_setup).
     ///
     /// The base branch is the one checked out in the project. The checkout itself is left as it is, so it need not be
     /// clean or up to date, and the human can go on working in it.
@@ -601,9 +605,12 @@ impl<'a> Workflow<'a> {
         }
         let base_branch = self.base_branch()?;
         let upstream = self.fetch(&base_branch)?;
-        self.host.add_worktree(&cwd, &worktree, &upstream)?;
+        // The commit, since another run's fetch may move upstream between the setup read from it and the tree made at it.
+        let base = self.host.git(&cwd, &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")])?;
+        self.owe_setup(base.trim())?;
+        self.host.add_worktree(&cwd, &worktree, base.trim())?;
         self.human.log(&format!("run {run_id} in worktree {worktree}, at {REMOTE}/{base_branch}"));
-        self.save()
+        Ok(())
     }
 
     /// Fail if the run's worktree, which holds its change, is gone; unless origin has the change
@@ -1727,6 +1734,39 @@ impl<'a> Workflow<'a> {
             }
             other => other,
         }
+    }
+
+    /// What the job named what, running on the host, came to: ask's answer, asked every `every` seconds until it gives
+    /// one, the heartbeat kept meanwhile. None when deadline, a monotonic time, passed first. A wait that ends without
+    /// an answer has the job stopped by stop, whose failure is only logged.
+    ///
+    /// Errors: ask's, at once; saving fails; a takeover or the Ctrl-C.
+    fn await_job<T>(
+        &mut self,
+        what: &str,
+        (every, deadline): (u64, f64),
+        ask: impl Fn(&dyn Host) -> Result<Option<T>, OrchestratorError>,
+        stop: impl Fn(&dyn Host) -> Result<(), OrchestratorError>,
+    ) -> Outcome<Option<T>> {
+        let host = self.host;
+        let waited = loop {
+            match ask(host) {
+                Ok(None) => {}
+                Ok(answer) => return Ok(answer),
+                Err(e) => break Err(e.into()),
+            }
+            if self.clocks.monotonic() >= deadline {
+                break Ok(None);
+            }
+            if let Err(stop) = self.heartbeat().and_then(|()| self.pause(every)) {
+                break Err(stop);
+            }
+        };
+        // Run as a finally block, so that a Ctrl-C still pending lets the stop start.
+        if let Err(e) = self.interrupt.finally(|| stop(host)) {
+            self.human.log(&format!("could not stop {what}: {e}"));
+        }
+        waited
     }
 
     /// Sleep that many seconds, unless the human has asked the run to stop, before or meanwhile.

@@ -1,9 +1,8 @@
 //! `--quality-gate local`: the engine runs octoflow-gate itself on the project's host (docs/quality-gate.md).
 //!
-//! Each judgement is a job of its own on the host, started detached from the engine (start) and asked after until it
-//! ends (Judging::verdict), so the engine keeps its heartbeat while the project's tests run, and the job outlives an
-//! SSH connection that drops. The job judges a checkout of the snapshot, so the Builder's
-//! untracked files are judged and what the gate and the tests write never reaches the run's worktree.
+//! Each judgement is a job of its own on the host (crate::host_job), started by start and asked after until it ends
+//! (Judging::verdict). The job judges a checkout of the snapshot, so the Builder's untracked files are judged and what
+//! the gate and the tests write never reaches the run's worktree.
 //!
 //! The release is the one the run's base pins in ci/gate.pin, else the BUILT_IN_PIN of the engine that started the
 //! run's first quality round (RunState::built_in_gate_pin). Its tarball is downloaded once per pin into the host's
@@ -16,6 +15,7 @@
 use crate::constants::NETWORK_TIMEOUT;
 use crate::error::OrchestratorError;
 use crate::host::{last_lines, shell_path, Host, DEFAULT_TIMEOUT};
+use crate::host_job::{self, HostJob};
 use crate::quality::read_unjudged;
 
 /// The release a base without ci/gate.pin is judged by in a run whose first quality round this engine starts
@@ -39,10 +39,10 @@ const PIN_PATH: &str = "ci/gate.pin";
 /// engine no longer runs. Public for xtask's raise-gate-pin, whose tests check that it refuses the same releases.
 pub const FIRST_WITH_GATE: (u64, u64) = (0, 7);
 
-/// What the preflight needs, run by sh after FETCH: a machine the release's gate is built for (check_machine), the job's fetch
-/// (curl, tar, and sha256sum or shasum) and LAUNCH's setsid on PATH, an env that restores a signal's default as
-/// LAUNCH asks it to and a ps that names a process's command line as STOP asks it to, which BusyBox's do not, and a
-/// cache it can write.
+/// What the preflight needs, run by sh after FETCH: a machine the release's gate is built for (check_machine), the
+/// job's fetch (curl, tar, and sha256sum or shasum), setsid and an env that restores a signal's default, so that the
+/// job hears the SIGINT that has the gate stop its tests, and a ps that names a process's command line, by which a job
+/// left running is known (crate::host_job; BusyBox's env and ps do neither), and a cache it can write.
 const PREFLIGHT: &str = r#"fail() { echo "$1" >&2; exit 1; }
 check_machine
 for c in curl tar setsid; do command -v "$c" >/dev/null || { echo "$c is not on PATH" >&2; exit 1; }; done
@@ -51,32 +51,6 @@ ps -ww -o stat=,args= -p $$ >/dev/null 2>&1 || { echo "ps does not take -ww -o s
 command -v sha256sum >/dev/null || command -v shasum >/dev/null || { echo "neither sha256sum nor shasum is on PATH" >&2; exit 1; }
 d=${XDG_CACHE_HOME:-$HOME/.cache}/octoflow/gate
 mkdir -p -- "$d" && [ -w "$d" ] || { echo "cannot write the cache $d" >&2; exit 1; }"#;
-
-/// Starts the command $2.. detached, in a session and so a process group of its own, with SIGINT and SIGQUIT at their
-/// defaults, its output appended to the file $1, and prints its pid, which is the group's id, once that group exists
-/// or after 5 s if the command never makes it, as when it fails to start.
-///
-/// sh without job control, as here, leaves a background command in sh's own process group, so setsid(1), not leading
-/// a group, makes the session without forking and stays the pid `$!` names. sh also starts that command ignoring
-/// SIGINT and SIGQUIT (POSIX, "Asynchronous Lists"), which it cannot undo itself; env restores them, so that STOP's
-/// SIGINT reaches the gate, which stops its tests only when it gets one. `$!` is known as soon as sh forks, before
-/// setsid has run: a STOP or a verdict that came first would find no group.
-const LAUNCH: &str = r#"log=$1; shift
-setsid env --default-signal=INT,QUIT "$@" < /dev/null >> "$log" 2>&1 &
-g=$!
-i=0
-while [ "$i" -lt 500 ] && ! kill -0 -"$g" 2>/dev/null; do sleep 0.01; i=$((i + 1)); done
-echo "$g""#;
-
-/// Makes the round's directory $1 if need be, and in it job-<k>, a start's job directory, with k one more than the
-/// last one's, and prints k. mkdir makes each name once, so two starts never share one, even at once.
-const NEXT_JOB: &str = r#"mkdir -p -- "$1" || exit 1
-k=1
-while ! mkdir -- "$1/job-$k" 2>/dev/null; do
-    [ -d "$1/job-$k" ] || { echo "cannot make $1/job-$k" >&2; exit 1; }
-    k=$((k + 1))
-done
-echo "$k""#;
 
 /// Shell functions that PREFLIGHT, JOB and RUN_INIT define before their own lines. `check_machine` fails unless this
 /// is the machine the release's gate is built for, Linux x86_64 (the module's comment). `fetch_release DIR VERSION
@@ -107,34 +81,17 @@ fetch_release() {
 }
 "#;
 
-/// The job, run by sh after FETCH as $0 job_name(<its job directory>), with its job directory, the release's version
-/// and sha256, its URL and the base as $1..$5. The job directory holds judge/ and tree/, the checkout, when it starts.
-/// It ends by writing `exit`, renamed into place: the gate's exit status, or `setup` when it failed before the gate
-/// ran, having said why on standard error, which goes to job.log. The gate's own standard error goes to gate.err.
+/// The job's script (HostJob::start), run after FETCH with the release's version and sha256, its URL and the base as
+/// $1..$4. The job directory holds judge/ and tree/, the checkout, when it starts. It ends by the gate's exit status, or
+/// by `setup` when it failed before the gate ran, having said why on standard error, which goes to the job's log. The
+/// gate's own standard error goes to gate.err.
 const JOB: &str = r#"set -u
-out=$1 v=$2 sum=$3 url=$4 base=$5
-ended() { printf '%s\n' "$1" > "$out/exit.tmp" && mv -f -- "$out/exit.tmp" "$out/exit"; }
+v=$1 sum=$2 url=$3 base=$4
 fail() { echo "$1" >&2; ended setup; exit 1; }
-fetch_release "$out" "$v" "$sum" "$url"
-cd -- "$out/tree" || fail "cannot enter $out/tree"
-"$out/release/gate" --base "$base" --config "$out/judge/gate.toml" --out "$out/quality.md" 2> "$out/gate.err"
+fetch_release "$job" "$v" "$sum" "$url"
+cd -- "$job/tree" || fail "cannot enter $job/tree"
+"$job/release/gate" --base "$base" --config "$job/judge/gate.toml" --out "$job/quality.md" 2> "$job/gate.err"
 ended "$?""#;
-
-/// Stops the process group $1, the job named $2 (job_name), as a Ctrl-C would, SIGINT first so the gate kills its
-/// tests' groups itself, then SIGKILL to what is left after 5 s. $3 is how the caller knows the group (Known): a
-/// leader whose command line does not hold $2 as an argument of its own is never the job's, and a group whose leader
-/// has died is stopped only when it is `tracked`. A leader that died but was never reaped, as under a PID 1 that does
-/// not reap orphans (docker run without --init), is still listed, in state Z and named `[sh] <defunct>`, so it counts
-/// as died. A group is named `-"$g"` after the signal, without `--`, which dash's kill refuses.
-const STOP: &str = r#"g=$1 name=$2 known=$3
-leader=$(ps -ww -o stat=,args= -p "$g" 2>/dev/null)
-case $leader in
-'' | Z*) [ "$known" = tracked ] || exit 0 ;;
-*) case " $leader " in *" $name "*) ;; *) exit 0 ;; esac ;;
-esac
-kill -INT -"$g" 2>/dev/null || exit 0
-for _ in 1 2 3 4 5; do kill -0 -"$g" 2>/dev/null || exit 0; sleep 1; done
-kill -KILL -"$g" 2>/dev/null; exit 0"#;
 
 /// What a run of the local gate came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,19 +120,7 @@ pub struct Judging {
     dir: String,
     /// The version of the release that judges.
     release: String,
-    /// The id of the job's process group, which is also its pid.
-    group: String,
-}
-
-/// How a stop knows the process group it is given to be the job's (STOP).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Known {
-    /// The engine started the job and has asked after it since, so the group is the job's even once its leader has
-    /// died: no pid is given out again while a group of that id lasts.
-    Tracked,
-    /// A job directory an earlier start left names it, as after a crash or a takeover: only a leader that is still the
-    /// job shows that the system has not given its pid to another session since.
-    Left,
+    job: HostJob,
 }
 
 /// Fails, before a run's interview, if host could not run the local gate: it is not Linux on x86_64; curl, tar,
@@ -196,14 +141,13 @@ pub fn preflight(host: &dyn Host) -> Result<(), OrchestratorError> {
 
 /// Start the gate judging snapshot, a commit of cwd's repository whose only parent is base, and return the job, which
 /// runs on, detached from the engine, until it ends or is stopped. Each start for out_dir, a quality round's directory,
-/// judges in a job directory of its own, out_dir/job-<k>, k counting the round's starts, so that what one start does to
-/// its files, as an engine since taken over still may, never touches another's. The jobs earlier starts left there are
-/// stopped first (stop_left). The job directory holds
-/// judge/ (base's gate.toml, an empty one for a base without, and base's pyproject.toml when it has one), job.log,
-/// gate.err and exit, and, once the gate has judged, quality.md and quality.json; while the job runs, also group (its
-/// process group), tree/ (a checkout of snapshot, a worktree of cwd's repository) and release/ (the release, unpacked),
-/// which go when it ends or is stopped. The release and the settings are base's (the module's comment). The gate runs
-/// the project's tests itself, with gate.toml's [[test]] commands, as the user running the engine, with no sandbox.
+/// judges in a job directory of its own there (host_job::next_dir), once the jobs earlier starts left there are stopped
+/// (stop_left). Beside the job's own files the directory holds judge/ (base's gate.toml, an empty one for a base
+/// without, and base's pyproject.toml when it has one) and gate.err, and, once the gate has judged, quality.md and
+/// quality.json; while the job runs, also tree/ (a checkout of snapshot, a worktree of cwd's repository) and release/
+/// (the release, unpacked), which go when it ends or is stopped. The release and the settings are base's (the module's
+/// comment). The gate runs the project's tests itself, with gate.toml's [[test]] commands, as the user running the
+/// engine, with no sandbox.
 ///
 /// built_in_pin, a `<version> <sha256>` line as a pin holds, names the release for a base without ci/gate.pin: the
 /// run's RunState::built_in_gate_pin.
@@ -229,12 +173,7 @@ pub fn start(
     let (release, sha256) = parse_pin(&pin).map_err(|why| OrchestratorError(format!("{source}: {why}")))?;
     refuse_before_gate(&release, &source)?;
     stop_left(host, cwd, out_dir)?;
-    let made = host.check(&["sh", "-c", NEXT_JOB, "_", out_dir], None, DEFAULT_TIMEOUT)?;
-    let k: u32 = made
-        .trim()
-        .parse()
-        .map_err(|_| OrchestratorError(format!("making a job directory in {out_dir} printed {made:?}")))?;
-    let dir = format!("{out_dir}/job-{k}");
+    let dir = host_job::next_dir(host, out_dir)?;
     let judge = format!("{dir}/judge");
     // The gate takes its settings from --config's gate.toml, an empty one being its defaults, and the linters' rules
     // from the pyproject.toml beside it, theirs when none is there.
@@ -244,13 +183,8 @@ pub fn start(
     }
     host.add_worktree(cwd, &format!("{dir}/tree"), snapshot)?;
     let url = RELEASE_URL.replace("{v}", &release);
-    let log = format!("{dir}/job.log");
-    let name = job_name(&dir);
-    let job = [FETCH, JOB].concat();
-    let argv = ["sh", "-c", LAUNCH, "_", &log, "sh", "-c", &job, &name, &dir, &release, &sha256, &url, base];
-    let group = host.check(&argv, None, DEFAULT_TIMEOUT)?.trim().to_string();
-    host.write(&format!("{dir}/group"), &group, false)?;
-    Ok(Judging { cwd: cwd.to_string(), dir, release, group })
+    let job = HostJob::start(host, &dir, &[FETCH, JOB].concat(), &[&release, &sha256, &url, base])?;
+    Ok(Judging { cwd: cwd.to_string(), dir, release, job })
 }
 
 impl Judging {
@@ -263,18 +197,13 @@ impl Judging {
     /// exits 0 or 1 without both reports; git or a file fails.
     pub fn verdict(&self, host: &dyn Host) -> Result<Option<LocalVerdict>, OrchestratorError> {
         let out = &self.dir;
-        let ended = match host.read(&format!("{out}/exit"))? {
-            Some(ended) => ended,
-            None if self.running(host)? => return Ok(None),
-            // The job may have ended between the two reads.
-            None => host.read(&format!("{out}/exit"))?.unwrap_or_default(),
-        };
+        let Some(ended) = self.job.ended(host)? else { return Ok(None) };
         clean_up(host, &self.cwd, out)?;
         let release = &self.release;
-        let log = |name: &str| -> Result<String, OrchestratorError> {
-            Ok(last_lines(&host.read(&format!("{out}/{name}"))?.unwrap_or_default()))
+        let gate_err = || -> Result<String, OrchestratorError> {
+            Ok(last_lines(&host.read(&format!("{out}/gate.err"))?.unwrap_or_default()))
         };
-        match ended.trim() {
+        match ended.as_str() {
             "0" | "1" => {
                 let read = |name: &str| {
                     host.read(&format!("{out}/{name}"))?.ok_or_else(|| {
@@ -294,27 +223,21 @@ impl Judging {
             }
             // The gate says `error: <why>` when it cannot judge the change, and its usage before an error in its
             // arguments: there the release is at fault, which nothing the Builder changes mends.
-            "2" if could_not_judge(&log("gate.err")?) => Ok(Some(LocalVerdict::CouldNotJudge(log("gate.err")?))),
-            "setup" => Err(OrchestratorError(format!("fetching octoflow-gate {release}: {}", log("job.log")?))),
+            "2" if could_not_judge(&gate_err()?) => Ok(Some(LocalVerdict::CouldNotJudge(gate_err()?))),
+            "setup" => Err(OrchestratorError(format!("fetching octoflow-gate {release}: {}", self.job.log_end(host)?))),
             "" => Err(OrchestratorError(format!(
                 "octoflow-gate {release} stopped before it judged, its job gone without a status: {}",
-                log("job.log")?
+                self.job.log_end(host)?
             ))),
-            code => Err(OrchestratorError(format!("octoflow-gate {release} exited {code}: {}", log("gate.err")?))),
+            code => Err(OrchestratorError(format!("octoflow-gate {release} exited {code}: {}", gate_err()?))),
         }
     }
 
     /// Stop the job, its tests included, as a Ctrl-C would, and remove what only a running job needs. Errors: a
     /// command or git fails.
     pub fn stop(&self, host: &dyn Host) -> Result<(), OrchestratorError> {
-        stop_job(host, &self.group, &self.dir, Known::Tracked)?;
+        self.job.stop(host)?;
         clean_up(host, &self.cwd, &self.dir)
-    }
-
-    /// Whether any process of the job's group is left.
-    fn running(&self, host: &dyn Host) -> Result<bool, OrchestratorError> {
-        let probe = ["sh", "-c", "kill -0 -\"$1\" 2>/dev/null", "_", &self.group];
-        Ok(host.run(&probe, None, DEFAULT_TIMEOUT)?.status == 0)
     }
 }
 
@@ -324,18 +247,10 @@ impl Judging {
 /// logs, stays. An out_dir that does not exist holds no job. Errors: a command or git fails; the jobs before the
 /// failing one are stopped.
 pub fn stop_left(host: &dyn Host, cwd: &str, out_dir: &str) -> Result<(), OrchestratorError> {
-    // NEXT_JOB makes job-<k> only once job-1 to job-<k-1> exist, so the first gap ends them.
-    for k in 1.. {
-        let dir = format!("{out_dir}/job-{k}");
-        if !host.exists(&dir)? {
-            return Ok(());
-        }
-        if let (Some(group), None) = (host.read(&format!("{dir}/group"))?, host.read(&format!("{dir}/exit"))?) {
-            stop_job(host, group.trim(), &dir, Known::Left)?;
-        }
+    for dir in host_job::stop_left(host, out_dir)? {
         clean_up(host, cwd, &dir)?;
     }
-    unreachable!("a round has fewer than u32::MAX jobs")
+    Ok(())
 }
 
 /// Whether said, the end of the gate's standard error, is the gate's report of a change it could not judge.
@@ -343,25 +258,9 @@ fn could_not_judge(said: &str) -> bool {
     said.lines().any(|line| line.starts_with("error: ")) && !said.lines().any(|line| line.starts_with("usage: "))
 }
 
-/// Stop process group, the job of the job directory dir, as STOP does, known to be the job's as known says.
-fn stop_job(host: &dyn Host, group: &str, dir: &str, known: Known) -> Result<(), OrchestratorError> {
-    let known = match known {
-        Known::Tracked => "tracked",
-        Known::Left => "left",
-    };
-    host.check(&["sh", "-c", STOP, "_", group, &job_name(dir), known], None, DEFAULT_TIMEOUT).map(drop)
-}
-
-/// The name the job of the job directory dir runs under, its $0: dir's bytes in hex, so that ps shows it as it is in
-/// any locale, where it shows dir itself with `?` for each byte outside ASCII under LC_ALL=C.
-fn job_name(dir: &str) -> String {
-    let hex: String = dir.bytes().map(|b| format!("{b:02x}")).collect();
-    format!("octoflow-gate-job-{hex}")
-}
-
-/// Remove what only a running job needs from the job directory dir, of an ended or stopped job: its group, so no later
-/// start signals it, the snapshot's checkout, by git, so the repository forgets it and no other worktree's
-/// registration is touched, and the release and its download. Errors: a command or git fails.
+/// Remove what only a running job needs from the job directory dir, of an ended or stopped job: the snapshot's
+/// checkout, by git, so the repository forgets it and no other worktree's registration is touched, and the release and
+/// its download. Errors: a command or git fails.
 fn clean_up(host: &dyn Host, cwd: &str, dir: &str) -> Result<(), OrchestratorError> {
     let tree = format!("{dir}/tree");
     if host.is_worktree(cwd, &tree)? {
@@ -372,8 +271,8 @@ fn clean_up(host: &dyn Host, cwd: &str, dir: &str) -> Result<(), OrchestratorErr
             }
         }
     }
-    let gone = [format!("{dir}/group"), format!("{dir}/release"), format!("{dir}/download.tar.gz")];
-    host.check(&["rm", "-rf", "--", &gone[0], &gone[1], &gone[2]], None, DEFAULT_TIMEOUT).map(drop)
+    let gone = [format!("{dir}/release"), format!("{dir}/download.tar.gz")];
+    host.check(&["rm", "-rf", "--", &gone[0], &gone[1]], None, DEFAULT_TIMEOUT).map(drop)
 }
 
 /// One of the files set_up looks after.

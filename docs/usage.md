@@ -281,8 +281,9 @@ this machine ([Stale runs](design.md#stale-runs)).
 
 A `--worktree` run works in `.octoflow-ai/worktrees/<key>`, checked out from `origin`'s version of the project's
 branch, so your checkout need not be clean and stays yours to use. The worktree holds only what git tracks:
-untracked and ignored files, such as a `.venv`, are not in it, though Claude Code still reads the project's
-`CLAUDE.md` from the parent directory. The handoff files stay in the project's run directory. agy and claude
+untracked and ignored files, such as a `.venv`, are not in it unless the project's setup command makes them
+([Preparing a worktree](#preparing-a-worktree)), though Claude Code still reads the project's `CLAUDE.md` from the
+parent directory. The handoff files stay in the project's run directory. agy and claude
 get access to it through a flag, codex through one or its config of writable folders (`plan`, and a folder you have not told
 Codex to trust, are read-only, so there it asks before it writes one), opencode through a `permission.external_directory` rule in its
 `OPENCODE_CONFIG_CONTENT`; pi never asks before a write, so it needs nothing.
@@ -298,6 +299,35 @@ has no uncommitted changes, still has the run's branch checked out, and is at or
 and then deletes the branch. Ignored files, such as a hand-made `.env`, go with it, as with `close`. Otherwise `prune`
 keeps both and says why. It also cleans up a worktree whose directory you deleted by hand (`git worktree prune`), which
 would otherwise keep its branch.
+
+### Preparing a worktree
+
+A project whose fresh checkout cannot build or run its tests, as before `npm ci`, names the command that makes it
+ready in `octoflow.toml`, tracked at the repository's top level:
+
+```toml
+[worktree]
+setup = "npm ci"
+```
+
+The engine runs it with `sh -c`, at the worktree's top level and on the machine the run works on, in each worktree it
+makes for a run, before any agent starts there: a `--worktree` run's before the interview, and the one `--watch-pr`
+makes for a fix when the run has none left, for a run in your checkout too. A run in your checkout is otherwise not set
+up, nor is the quality gate's checkout, whose commands `gate.toml` names. The run's log says which command runs and how
+long it took. What it prints goes to `setup/job-<k>/job.log` in the run's directory, `<k>` counting its tries.
+
+- **Who decides what runs.** The command runs as you, with no sandbox and before any agent asks you anything: the same
+  trust as the test commands in `gate.toml`. It is read from the commit of the base branch the run starts from, so
+  whoever can merge to that branch decides it. An uncommitted `octoflow.toml` in your checkout does not count, nor does
+  one the run's own change edits.
+- **When it fails.** The run fails before an agent starts when the command exits with a status other than 0, when it
+  leaves a change git would commit, which would end up in the pull request (have git ignore what it makes), or when it
+  takes longer than 30 minutes, after which it is stopped with its children. The error has the end of its output.
+  `resume` runs the command again. It is still the starting commit's, so a corrected `octoflow.toml` takes a new run.
+- **Stopping it.** Ctrl-C stops the command and its children, and `resume` runs it again. A worktree whose setup has
+  finished is not set up again.
+- **Mistakes in the file.** An `octoflow.toml` that is not valid TOML, has a key other than these or a value of the
+  wrong type fails a run that makes a worktree before the worktree is made. The error names the file and the key.
 
 ## Draining specs
 

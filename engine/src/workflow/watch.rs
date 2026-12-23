@@ -592,9 +592,11 @@ impl<'a> Workflow<'a> {
     /// checkout stays the human's. One still there is taken as it is while its HEAD is head, the pull request's head
     /// the round answers, or holds it, as the round's own work an earlier orchestrator left; at any other commit, as
     /// an earlier round left it, it is reset to head. The agents are closed first, since they ran wherever the run
-    /// worked before, and opened again in the tree. Errors: git's; origin cannot be reached; a tree left at another
-    /// commit that holds changes, which the error asks the human to discard; a tree not on the run's branch, as the
-    /// human may have switched it, which the error asks them to switch back.
+    /// worked before, and opened again in the tree, once it is set up (set_up_tree): a tree made here as the run's
+    /// base asks, one still there only if an earlier orchestrator left its setup unfinished. Errors: the setup's;
+    /// git's; origin cannot be reached; a tree left at another commit that holds changes, which the error asks the
+    /// human to discard; a tree not on the run's branch, as the human may have switched it, which the error asks them
+    /// to switch back.
     fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
         let s = &self.state;
         let cwd = s.cwd.clone();
@@ -603,6 +605,7 @@ impl<'a> Workflow<'a> {
             s.branch.clone().ok_or_else(|| OrchestratorError("a fix round before the run has a branch".into()))?;
         self.agents.close(&self.state, self.human);
         if !self.host.is_worktree(&cwd, &tree)? {
+            self.owe_setup(&self.base()?)?;
             self.reaching_origin(|| self.host.add_branch_worktree(&cwd, &tree, &branch))?;
             self.human.log(&format!("fixing on {branch} in worktree {tree}"));
         } else {
@@ -627,6 +630,7 @@ impl<'a> Workflow<'a> {
             self.state.worktree = Some(tree);
             self.save()?;
         }
+        self.set_up_tree()?;
         self.prepare()
     }
 

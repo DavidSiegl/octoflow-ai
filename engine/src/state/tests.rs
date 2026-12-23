@@ -307,6 +307,16 @@ fn the_merged_base_is_saved_only_when_set_and_a_state_without_it_reads_as_none()
 }
 
 #[test]
+fn a_setup_owed_is_saved_only_when_set_and_a_state_without_it_owes_none() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    let text = state.to_text();
+    assert!(!text.contains("setup_owed"), "{text}");
+    assert_eq!(RunState::from_text(&text).unwrap().setup_owed, None);
+    state.setup_owed = Some("a".repeat(40));
+    assert_eq!(RunState::from_text(&state.to_text()).unwrap(), state);
+}
+
+#[test]
 fn a_review_round_is_worded_by_its_threads() {
     let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
     state.watch = Some(WatchStage::Fixing);

@@ -167,7 +167,7 @@ impl Bench {
 
     /// Whether any process of judging's group is left.
     fn running(&self, judging: &Judging) -> bool {
-        judging.running(&self.repo.host).unwrap()
+        judging.job.running(&self.repo.host).unwrap()
     }
 
     /// Wait until the stub gate has started, which it records in gate-args.
@@ -438,9 +438,9 @@ fn a_gate_whose_jobs_leader_has_died_is_still_stopped() {
     bench.until_the_gate_runs();
     let leader =
         |args: &[&str]| std::process::Command::new(args[0]).args(&args[1..]).status().expect(args[0]).success();
-    assert!(leader(&["kill", "-KILL", &judging.group]));
+    assert!(leader(&["kill", "-KILL", judging.job.group()]));
     for _ in 0..100 {
-        if !leader(&["sh", "-c", "ps -p \"$1\" >/dev/null", "_", &judging.group]) {
+        if !leader(&["sh", "-c", "ps -p \"$1\" >/dev/null", "_", judging.job.group()]) {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -461,7 +461,7 @@ fn a_gate_whose_jobs_leader_died_unreaped_is_still_stopped() {
     // Under a PID 1 that reaps no orphans the killed leader stays listed as a zombie; ps says so for it here.
     let real = std::process::Command::new("sh").args(["-c", "command -v ps"]).output().expect("ps");
     let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
-    let killed = std::process::Command::new("kill").args(["-KILL", &judging.group]).status().expect("kill");
+    let killed = std::process::Command::new("kill").args(["-KILL", judging.job.group()]).status().expect("kill");
     assert!(killed.success());
     tool(
         &bench.dir.join("bin"),
@@ -469,7 +469,7 @@ fn a_gate_whose_jobs_leader_died_unreaped_is_still_stopped() {
         &format!(
             "#!/bin/sh\nfor a; do [ \"$a\" = '{g}' ] && {{ echo 'Z    [sh] <defunct>'; exit 0; }}; done\n\
              exec '{real}' \"$@\"\n",
-            g = judging.group,
+            g = judging.job.group(),
         ),
     );
     assert!(bench.running(&judging), "the gate outlives its job's leader");
@@ -559,7 +559,7 @@ fn the_preflight_needs_linux_on_x86_64_the_jobs_tools_a_full_ps_an_env_that_rest
     let e = preflight(&host(environment(Some(&busybox), &[("XDG_CACHE_HOME", &cache)]))).unwrap_err().to_string();
     assert_eq!(e, format!("{fails}ps does not take -ww -o stat=,args= -p, which stopping the gate needs"));
 
-    // An env that cannot restore SIGINT, as BusyBox's, would start the gate deaf to a stop (LAUNCH).
+    // An env that cannot restore SIGINT, as BusyBox's, would start the gate deaf to a stop.
     let old_env = bench.dir.join("old-env");
     tool(&old_env, "env", "#!/bin/sh\necho \"env: unrecognized option '$1'\" >&2\nexit 125\n");
     let e = preflight(&host(environment(Some(&old_env), &[("XDG_CACHE_HOME", &cache)]))).unwrap_err().to_string();

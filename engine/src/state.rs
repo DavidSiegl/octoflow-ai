@@ -45,14 +45,14 @@ pub enum PushOnly {
 /// What a run has done so far, saved as state.json in its run directory.
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
-/// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier release
-/// lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, merged_base, push_only, issue and
-/// watch, saved only when set, and review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at
-/// their defaults; a missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner,
-/// QualityRound, Blocked, Restored, ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later
-/// release wrote is written back as it was read, and one that does not read as its type makes the whole state
-/// unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which crate::workflow_file reads,
-/// stay JSON.
+/// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
+/// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, merged_base, push_only, issue,
+/// watch and setup_owed, saved only when set, and review_bots, open_questions, max_watch_fixes and watch_fixes,
+/// saved only when not at their defaults; a missing Option is None. The engine's own records are typed (AgentRecord,
+/// TurnRecord, Owner, QualityRound, Blocked, Restored, ProofRun, SourceIssue), each keeping the keys it does not know,
+/// so a record a later release wrote is written back as it was read, and one that does not read as its type makes the
+/// whole state unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which
+/// crate::workflow_file reads, stay JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     pub run_id: String,
@@ -223,6 +223,12 @@ pub struct RunState {
     /// A run --worktree run's own git worktree, by its absolute path, from the run's start on: round 0 creates it
     /// there. None for a run in the project's checkout, cwd. cwd stays the project, where the run directory is.
     pub worktree: Option<String>,
+    /// The base commit whose octoflow.toml names the setup command (crate::project_file) that has yet to finish in
+    /// worktree: from before the engine makes a tree there until the command succeeded, so that a resume runs it again.
+    /// None for a tree that is set up or needs no setup, and in a state saved before there were setups. Saved only when
+    /// set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_owed: Option<String>,
     /// What close did, one line such as "workspace closed; worktree deleted; branch deleted". Written by close_run,
     /// never by the run itself; a closed run is not resumed.
     pub closed: Option<String>,
@@ -984,6 +990,7 @@ impl RunState {
             prompt_overrides: IndexMap::new(),
             branch_cleanup: None,
             worktree: None,
+            setup_owed: None,
             closed: None,
             turns: Turns::default(),
             quality_rounds: Vec::new(),
@@ -1295,6 +1302,12 @@ impl RunState {
         format!("{}/gate-{n}-{q}", self.dir())
     }
 
+    /// The directory the setup command of the run's worktrees keeps its jobs in (crate::host_job), one `job-<k>` for
+    /// each time it started, with what it printed in job.log.
+    pub fn setup_dir(&self) -> String {
+        format!("{}/setup", self.dir())
+    }
+
     /// The Builder's answer to quality-<n>-<q>.md.
     pub fn quality_build_path(&self, n: u32, q: u32) -> String {
         format!("{}/build-{n}-q{q}.md", self.dir())
@@ -1527,7 +1540,8 @@ fn blank_fields() -> Object {
         unreachable!("a run state is an object")
     };
     // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, push_only,
-    // merged_base, issue, watch_pr, answer_reviews, review_bots, watch, open_questions, max_watch_fixes and watch_fixes.
+    // merged_base, issue, watch_pr, answer_reviews, review_bots, watch, open_questions, max_watch_fixes, watch_fixes
+    // and setup_owed.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
     fields.insert("push_only".into(), Value::Null);
@@ -1540,6 +1554,7 @@ fn blank_fields() -> Object {
     fields.insert("open_questions".into(), Value::from(0));
     fields.insert("max_watch_fixes".into(), Value::from(DEFAULT_MAX_WATCH_FIXES));
     fields.insert("watch_fixes".into(), Value::Array(vec![]));
+    fields.insert("setup_owed".into(), Value::Null);
     fields
 }
 

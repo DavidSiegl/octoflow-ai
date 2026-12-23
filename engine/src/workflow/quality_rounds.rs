@@ -11,7 +11,7 @@ use super::{Outcome, Stopped, Workflow};
 use crate::checks::{judge_run, orchestrator_checks, RunChange, RunFindings, SLOW_STEP_MARGIN};
 use crate::constants::{CI_POLL_SECONDS, QUALITY_TIMEOUT};
 use crate::error::OrchestratorError;
-use crate::host::{LeaksFound, PushError, Scanned};
+use crate::host::{Host, LeaksFound, PushError, Scanned};
 use crate::json::Object;
 use crate::local_gate::{self, LocalVerdict};
 use crate::paths::file_name;
@@ -137,16 +137,16 @@ impl<'a> Workflow<'a> {
         }
         let built_in_pin = self.state.built_in_gate_pin.clone().unwrap_or_else(|| local_gate::BUILT_IN_PIN.to_string());
         let job = local_gate::start(self.host, &work_dir, &snapshot, &base, &built_in_pin, &self.state.gate_dir(n, q))?;
-        let waited = self.poll(&job, deadline);
-        if waited.is_err() {
-            let host = self.host;
-            // Run as a finally block, so that a Ctrl-C still pending lets the stop start.
-            if let Err(e) = self.interrupt.finally(|| job.stop(host)) {
-                self.human.log(&format!("[quality] could not stop the quality gate: {e}"));
-            }
-        }
+        let ask = |host: &dyn Host| job.verdict(host);
+        let judged = self.await_job("the quality gate", (CI_POLL_SECONDS, deadline), ask, |host| job.stop(host))?;
+        let Some(verdict) = judged else {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "quality gate: the local gate did not finish within {QUALITY_TIMEOUT}s of the round's start; resume to \
+                 go on"
+            ))));
+        };
         let place = self.state.quality_place(n, q);
-        let (release, quality, json) = match waited? {
+        let (release, quality, json) = match verdict {
             LocalVerdict::Judged { release, quality, json } => (release, quality, json),
             LocalVerdict::CouldNotJudge(said) => {
                 let intro = format!(
@@ -164,28 +164,9 @@ impl<'a> Workflow<'a> {
         Ok((text, Some(found.added_to(judged))))
     }
 
-    /// Ask job for its verdict every CI_POLL_SECONDS until it gives one, and return that, keeping the heartbeat
-    /// between the calls. Errors: the job's (local_gate::Judging::verdict), at once; no verdict by deadline, a
-    /// monotonic time; saving fails; a takeover or the Ctrl-C.
-    fn poll(&mut self, job: &local_gate::Judging, deadline: f64) -> Outcome<LocalVerdict> {
-        loop {
-            if let Some(verdict) = job.verdict(self.host)? {
-                return Ok(verdict);
-            }
-            if self.clocks.monotonic() >= deadline {
-                return Err(Stopped::Failed(OrchestratorError(format!(
-                    "quality gate: the local gate did not finish within {QUALITY_TIMEOUT}s of the round's start; \
-                     resume to go on"
-                ))));
-            }
-            self.heartbeat()?;
-            self.pause(CI_POLL_SECONDS)?;
-        }
-    }
-
-    /// The run's base. Errors: it has none yet, which a quality round never meets.
-    fn base(&self) -> Result<String, OrchestratorError> {
-        self.state.base.clone().ok_or_else(|| OrchestratorError("a quality round before the run has a base".into()))
+    /// The run's base. Errors: it has none yet, which neither a quality round nor a fix round meets.
+    pub(super) fn base(&self) -> Result<String, OrchestratorError> {
+        self.state.base.clone().ok_or_else(|| OrchestratorError("the run has no base commit yet".into()))
     }
 
     /// The quality file of quality round q of round n, whose snapshot was not judged for the secrets found.
