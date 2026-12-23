@@ -12,7 +12,7 @@ impl Workflow<'_> {
     /// A failure is only logged: the snapshot is a view for the human, which the run never waits on.
     pub(super) fn save_round(&self, n: u32) {
         let s = &self.state;
-        let Some(base) = s.base.as_deref().filter(|b| !b.is_empty()) else { return };
+        let Some(base) = s.base.as_deref() else { return };
         let (work_dir, git_ref) = (s.work_dir(), s.round_ref(n));
         let saved = || {
             let before = s.round_ref(n.saturating_sub(1));

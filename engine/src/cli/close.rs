@@ -483,7 +483,7 @@ fn decide<'r>(
     };
     // A stopped run's orchestrator ends its agents itself.
     let place = if stop { None } else { places.place(state)? };
-    let worktree = match state.worktree.as_deref().filter(|w| !w.is_empty()) {
+    let worktree = match state.worktree.as_deref() {
         Some(path) if failed => {
             let changes = match host.is_worktree(cwd, path)? {
                 true => Some(git_status(host, path)?.lines().map(String::from).collect()),
@@ -511,7 +511,7 @@ fn branch_fate<'r>(
     cwd: &str,
     state: &'r RunState,
 ) -> Result<Option<(&'r str, BranchFate)>, OrchestratorError> {
-    let Some(branch) = state.branch.as_deref().filter(|b| !b.is_empty()) else { return Ok(None) };
+    let Some(branch) = state.branch.as_deref() else { return Ok(None) };
     if host.branch_commit(cwd, branch)?.is_none() {
         return Ok(None);
     }

@@ -14,7 +14,7 @@ pub(crate) use fake::FakeAgents;
 use crate::agents::{Agents, LaunchedModel};
 use crate::constants::DEFAULT_HARNESS;
 use crate::herdr::fake::{FakeHerdr, Turn};
-use crate::host::fake::{FakeClock, FakeHost};
+use crate::host::fake::{FakeClock, FakeHost, BASE_COMMIT};
 use crate::host::{Exec, Host, ProcessHost};
 use crate::http::Http;
 use crate::interrupt::Interrupt;
@@ -494,14 +494,14 @@ pub(crate) fn gated_note(path: &str) -> String {
 }
 
 /// A RunState saved by an earlier orchestrator in phase and round rnd, in workspace w1 whose root pane is w1:p1, with
-/// agents for roles. Its base is abc123 past the spec phase.
+/// agents for roles. Its base is BASE_COMMIT past the spec phase.
 pub(crate) fn saved_run(phase: &str, rnd: u32, roles: &[&str]) -> RunState {
     let mut state = new_state();
     state.phase = phase.to_string();
     state.round = rnd;
     state.workspace_id = "w1".to_string();
     state.root_pane = "w1:p1".to_string();
-    state.base = (phase != "spec").then(|| "abc123".to_string());
+    state.base = (phase != "spec").then(|| BASE_COMMIT.to_string());
     for role in roles {
         let pane = match *role {
             "spec" => "w1:p1",

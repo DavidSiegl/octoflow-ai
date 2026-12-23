@@ -1047,8 +1047,9 @@ fn doctor_printed(tools: &FakeTools, argv: &[&str]) -> (Result<i32, Orchestrator
 
 /// Have tools play local_gate::set_up's look and its run of `gate init` on target (None: here), home being /home/u:
 /// the look finds the directory it is given to be a checkout's top level, with no ci/gate.pin; the run keeps each of
-/// the pin it is given and gate.toml whose path from the top level there names, and writes the others.
-fn play_files(tools: &FakeTools, target: Option<&'static str>, there: &'static [&'static str]) {
+/// the pin it is given and gate.toml whose path from the top level there names, writes the others, and says notes on
+/// standard error.
+fn play_files(tools: &FakeTools, target: Option<&'static str>, there: &'static [&'static str], notes: &'static str) {
     tools.tools().answer_with = Some(Box::new(move |t, argv| {
         if t != target || argv[0] != "sh" {
             return None;
@@ -1067,7 +1068,7 @@ fn play_files(tools: &FakeTools, target: Option<&'static str>, there: &'static [
                 .map(|path| format!("{} {path}\n", if kept(path) { "kept" } else { "written" }))
                 .collect();
             // init exits 1 when gate.toml was there.
-            completed(&format!("{said}ran {}\n", u8::from(kept("gate.toml"))))
+            completed(&format!("{said}ran {}\0{notes}", u8::from(kept("gate.toml"))))
         })
     }));
 }
@@ -1085,7 +1086,7 @@ fn set_up_writes(tools: &FakeTools, target: Option<&str>) -> Vec<String> {
 #[test]
 fn doctor_writes_nothing_unless_asked_to_set_up_the_gate() {
     let tools = FakeTools::new();
-    play_files(&tools, None, &[]);
+    play_files(&tools, None, &[], "");
     let (status, out) = doctor_printed(&tools, &["doctor", "--cwd", "/proj"]);
     assert_eq!(status.unwrap(), 0);
     assert!(out.contains("ok      local quality gate: "), "{out}");
@@ -1095,7 +1096,7 @@ fn doctor_writes_nothing_unless_asked_to_set_up_the_gate() {
 #[test]
 fn setup_gate_writes_the_missing_files_where_the_agents_run_and_keeps_the_rest() {
     let tools = FakeTools::new();
-    play_files(&tools, Some("me@box"), &["/home/u/proj/gate.toml"]);
+    play_files(&tools, Some("me@box"), &["/home/u/proj/gate.toml"], "");
     let (status, out) = doctor_printed(&tools, &["doctor", "--machine", "box", "--cwd", "~/proj", "--setup-gate"]);
     assert_eq!(status.unwrap(), 0);
     assert_eq!(set_up_writes(&tools, Some("me@box")), ["/home/u/proj"]);
@@ -1106,9 +1107,22 @@ fn setup_gate_writes_the_missing_files_where_the_agents_run_and_keeps_the_rest()
 }
 
 #[test]
+fn setup_gate_prints_init_s_notes_after_the_files() {
+    let tools = FakeTools::new();
+    play_files(&tools, None, &[], "gate: needs its `gate` profile\ngate: and more");
+    let (status, out) = doctor_printed(&tools, &["doctor", "--cwd", "/proj", "--setup-gate"]);
+    assert_eq!(status.unwrap(), 0);
+    let tail = "wrote   gate.toml\n\
+                note    gate: needs its `gate` profile\n\
+                note    gate: and more\n\
+                --quality-gate local reads these from a run's base commit: commit them for a run to be judged by them.\n";
+    assert!(out.ends_with(tail), "{out}");
+}
+
+#[test]
 fn setup_gate_pins_the_release_pin_gate_names() {
     let tools = FakeTools::new();
-    play_files(&tools, None, &[]);
+    play_files(&tools, None, &[], "");
     let (version, _) = local_gate::parse_pin(local_gate::BUILT_IN_PIN).unwrap();
     let (status, out) = doctor_printed(&tools, &["doctor", "--cwd", "/proj", "--setup-gate", "--pin-gate", &version]);
     assert_eq!(status.unwrap(), 0);

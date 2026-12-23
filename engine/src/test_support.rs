@@ -340,7 +340,8 @@ pub fn replaced(p: &Pipeline, change: impl FnOnce(&mut PipelineSettings)) -> Res
     Pipeline::with(p.name(), p.roles().clone(), p.steps().to_vec(), settings)
 }
 
-/// Each recording of the e2e scenarios, engine/e2e/recorded/<scenario>.json, by scenario, in name order.
+/// Each recording of the e2e scenarios, engine/e2e/recorded/<scenario>.json, by scenario, in name order, the
+/// placeholders in it that name something made real names (with_real_names).
 pub fn recordings() -> Vec<(String, serde_json::Value)> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/e2e/recorded");
     let mut paths: Vec<_> =
@@ -350,7 +351,7 @@ pub fn recordings() -> Vec<(String, serde_json::Value)> {
         .into_iter()
         .filter(|p| p.extension().is_some_and(|e| e == "json"))
         .map(|p| {
-            let text = std::fs::read_to_string(&p).expect("a recording");
+            let text = with_real_names(&std::fs::read_to_string(&p).expect("a recording"));
             let name = p.file_stem().and_then(|s| s.to_str()).expect("a name").to_string();
             let recording =
                 serde_json::from_str::<serde_json::Value>(&text).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
@@ -379,10 +380,10 @@ pub struct HelperCase {
     pub now: i64,
 }
 
-/// helpers.json's cases, their inputs read from the recordings.
+/// helpers.json's cases, their inputs read from the recordings, the names in both real ones (with_real_names).
 pub fn helper_cases() -> Vec<HelperCase> {
     use serde_json::Value;
-    let oracle = oracle("helpers.json");
+    let oracle: Value = serde_json::from_str(&with_real_names(&oracle("helpers.json").to_string())).unwrap();
     let epoch = oracle.get("epoch").and_then(Value::as_i64).unwrap();
     let now = oracle.get("now").and_then(Value::as_i64).unwrap();
     let recordings = recordings();
@@ -444,12 +445,39 @@ pub fn helper_cases() -> Vec<HelperCase> {
     out
 }
 
+/// text with these placeholders of octoflow-e2e's normalize.rs in it made values that a state.json's fields read as,
+/// each the same wherever it stands: "<key:N>" a run's key, N padded to six digits, as a run's branch must be a branch
+/// name; "<sha:N>" the full commit id that ends in N, as its base must be one; and "<world>" the directory /world, as
+/// its worktree must be an absolute path.
+fn with_real_names(text: &str) -> String {
+    let numbered = |text: &str, kind: &str, width: usize| {
+        let opening = format!("<{kind}:");
+        let mut pieces = text.split(opening.as_str());
+        let mut out = pieces.next().unwrap_or_default().to_string();
+        for piece in pieces {
+            match piece.split_once('>') {
+                Some((n, after)) if n.bytes().all(|b| b.is_ascii_digit()) => {
+                    out.push_str(&format!("{n:0>width$}{after}"))
+                }
+                _ => out.push_str(&format!("{opening}{piece}")),
+            }
+        }
+        out
+    };
+    numbered(&numbered(text, "key", 6), "sha", 40).replace("<world>", "/world")
+}
+
 /// text, a recording's state.json, with each "<time>" string in it a time as
 /// crate::timestamp::iso_utc writes it, the first at epoch (Unix seconds) and each a minute after the one before, and
-/// each "<seconds>" string a count, 5 and then 7 more each time, and each pid placeholder (octoflow-e2e's normalize.rs),
-/// "<pid:N>", the number N, "<pid:?>" 0, as an owner's pid must be a number.
+/// each "<seconds>" string a count, 5 and then 7 more each time, and each "<pid:N>" the number N and "<pid:?>" 0, as an
+/// owner's pid must be a number.
 pub fn denormalized(text: &str, epoch: i64) -> String {
     use serde_json::Value;
+    // The N of the "<pid:N>" rest starts with, and what follows it.
+    fn pid(rest: &str) -> Option<(&str, &str)> {
+        let (n, after) = rest.strip_prefix("\"<pid:")?.split_once(">\"")?;
+        (n == "?" || !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some((n, after))
+    }
     let mut out = String::new();
     let (mut times, mut counts) = (0, 5);
     let mut rest = text;
@@ -464,12 +492,8 @@ pub fn denormalized(text: &str, epoch: i64) -> String {
             out.push_str(&counts.to_string());
             counts += 7;
             rest = after;
-        } else if let Some((pid, after)) = rest
-            .strip_prefix("\"<pid:")
-            .and_then(|r| r.split_once(">\""))
-            .filter(|(pid, _)| *pid == "?" || !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
-        {
-            out.push_str(if pid == "?" { "0" } else { pid });
+        } else if let Some((n, after)) = pid(rest) {
+            out.push_str(if n == "?" { "0" } else { n });
             rest = after;
         } else {
             out.push('"');

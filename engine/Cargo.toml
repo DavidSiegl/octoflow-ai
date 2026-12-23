@@ -29,8 +29,10 @@ jiff = { version = "0.2.38", default-features = false, features = ["std", "tz-sy
 # run's deadlines are kept on the system's monotonic clock (workflow/system.rs). process: an ACP agent dies with its
 # orchestrator (PR_SET_PDEATHSIG, acp/connection.rs), and serve detaches the runs it starts by a fork and setsid
 # (host/process.rs, spawn_detached); signal brings it already. socket: the peer's uid on a run's socket (acp/socket.rs),
-# approved by the user with herdr-gui-decoupling ticket 03's design, 2026-11-20.
-nix = { version = "0.31", default-features = false, features = ["hostname", "process", "signal", "socket", "time", "user"] }
+# approved by the user with herdr-gui-decoupling ticket 03's design, 2026-11-20. fs and dir: an upload is saved through
+# the attachments directory's descriptor, which dir lists (serve/attachments.rs), approved by the user for todo/210,
+# 2026-12-22.
+nix = { version = "0.31", default-features = false, features = ["dir", "fs", "hostname", "process", "signal", "socket", "time", "user"] }
 # derive: RunState's state.json (state.rs).
 serde = { version = "1", features = ["derive"] }
 # JSON (crate::json): preserve_order keeps an object's keys in the order they came, so that a record written back,

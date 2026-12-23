@@ -313,12 +313,32 @@ interface StationTexts {
   reason: string;
 }
 
-/** The texts stage's station shows; record names a publish stage's pull request. */
+/** What the publish station says record's run publishes: its pull request, by number once it is open, its branch alone,
+ * or nothing. */
+function publishText(record: RunRecord): string {
+  if (record.pr) {
+    return prLabel(record.pr.url);
+  }
+  // Before push_only, which stays "asked" in a run that found nothing to push.
+  if (record.nothing_to_publish) {
+    return "nothing to publish";
+  }
+  switch (record.push_only) {
+    case "asked":
+      return "push branch only";
+    case "pushed":
+      return "branch pushed";
+    default:
+      return "pull request";
+  }
+}
+
+/** The texts stage's station shows; record says what a publish stage publishes. */
 function stationTexts(stage: Stage, record: RunRecord): StationTexts {
   const holder =
     stage.kind === "step" ? (stage.roleLabel ?? "")
     : stage.kind === "quality" ? "quality gate"
-    : stage.kind === "publish" ? (record.pr ? prLabel(record.pr.url) : record.nothing_to_publish ? "nothing to publish" : "pull request")
+    : stage.kind === "publish" ? publishText(record)
     : "";
   const last = stage.turns.at(-1);
   return { holder, harness: last ? harnessOf(last) : "", reason: last ? unofferedReason(last) : "" };

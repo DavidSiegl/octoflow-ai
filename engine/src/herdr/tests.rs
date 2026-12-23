@@ -10,7 +10,7 @@ use super::fake::{resumed_session, Call, FakeHerdr, Turn};
 use super::*;
 use crate::agents::{Activity, AgentLaunch, LimitStanding, UsageLimit};
 use crate::harness::harness;
-use crate::host::fake::FakeHost;
+use crate::host::fake::{FakeHost, BASE_COMMIT};
 use crate::host::tests::{assert_scrubbed, environment, tool, with_pathspec_switches};
 use crate::host::Host;
 use crate::state::{AgentRecord, RunState};
@@ -829,7 +829,7 @@ fn writes(path_of: fn(&RunState) -> String, text: &'static str, status: &'static
 
 #[test]
 fn fakeherdr_plays_each_role_s_scripted_turns() {
-    let host = Rc::new(FakeHost::new(Some("abc123"), "main"));
+    let host = Rc::new(FakeHost::new(Some(BASE_COMMIT), "main"));
     let run = RunState::new("20260929-120000-a1b2c3", "add a rate limiter", "/proj");
     let spec: Turn = writes(|s| s.spec_path(), "# Spec", "done");
     let prompts = Rc::new(std::cell::RefCell::new(vec![]));

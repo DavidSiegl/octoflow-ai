@@ -22,22 +22,31 @@ refuses to open it the first time if a browser downloaded it.
   quits. In a window narrower than about 1000 px, round and role move under the progress.
 - **New run.** "New run…" above the overview asks for:
   - the task, kept on this computer as you type it, so that it is back when you next open New run in that project,
-    after a restart or a crash too, until the run starts or you discard it;
+    after a restart or a crash too, until a run starts with it or you discard it;
+  - or, with "A GitHub issue" chosen, an issue's number in place of the task (`--issue`): the run takes its task from
+    that issue of the project's repository, as [`octoflow run --issue`](usage.md#flags) does. A task typed before
+    stays for when you choose "A task" again;
   - the workflow, `default` unless you pick another. "Edit…" opens it in the workflow editor (see Workflows below)
     and "New…" opens a copy of `default`; when you save, the form picks up the saved workflow;
   - an agent and model for the whole run, and per role (`--role-agent`, `--role-model`), each showing greyed what
     it falls back to when empty. Switching to a workflow with the same role keeps that role's values;
   - a permission mode for every role (`--permission-mode`): `default` unless you pick `acceptEdits`, `plan` or
     `bypassPermissions`. Under `default`, every harness asks before it runs a command;
-  - "No pull request" (off), "Separate worktree" (on, so runs started side by side do not share the checkout), and
-    "Watch the pull request until merged and built" (`--watch-pr` or `--no-watch-pr`; follows the workflow's `watch_pr`
-    until you change it, and is off with No pull request).
+  - "No pull request" (off) and "Separate worktree" (on, so runs started side by side do not share the checkout);
+  - "Quality gate" (off; `--quality-gate local`): the [local gate](quality-gate.md#the-local-gate) judges each Builder
+    turn. Where the project's machine cannot run it, the box is disabled and the form says why;
+  - "Watch the pull request until merged and built" (`--watch-pr` or `--no-watch-pr`; follows the workflow's `watch_pr`
+    until you change it, and is off with No pull request);
+  - "Answer review comments" (`--answer-reviews` or `--no-answer-reviews`; follows the workflow's `answer_reviews`
+    until you change it, and is off for a run that does not watch its pull request).
 
-  Start runs `octoflow run` in the background on this computer, with its agents as child processes speaking the
-  [Agent Client Protocol](https://agentclientprotocol.com), and opens the run. The run outlives the app and logs to
-  `run.log` in its run directory. If it fails before it starts, for example because another run holds the checkout,
-  the form shows the log's last lines. The app does not run pi yet, and refuses opencode under `default` and
-  `acceptEdits`, where opencode would not ask before running a command.
+  Start runs `octoflow run` in the background on this computer, with its agents as child processes speaking the [Agent
+  Client Protocol](https://agentclientprotocol.com), and opens the run. The run outlives the app and logs to `run.log`
+  in its run directory. If `run` refuses it before it is listed, for example because its workflow no longer loads or
+  the issue is closed, the form shows the log's last lines and keeps what you entered. A run that fails its first
+  checks, for example because another run holds the checkout or the quality gate cannot judge the project, opens as a
+  failed run that shows why. The app does not run pi yet, and refuses opencode under `default` and `acceptEdits`, where
+  opencode would not ask before running a command.
 - **Clean up runs.** "Clean up runs…" above the overview previews `octoflow close --all` for each run: what it
   would close, delete or keep, the uncommitted changes a failed run's worktree would lose, and why a running run is
   skipped. A run still running is left alone, the app's own included: stop it first. "Clean up N runs" closes those
@@ -118,11 +127,12 @@ refuses to open it the first time if a browser downloaded it.
   it once with everything present for the shown tab. "Set up the quality gate" does what `doctor --setup-gate` does,
   without a pin.
 - **Settings.** "Settings…" in the top bar picks what closing the window does with runs still running: ask each time
-  (the default), keep them running, or stop them. When asked, "Keep running" leaves them running without the app;
-  "Stop all" stops each as Ctrl-C would, for Resume to continue later, and offers "Close anyway" if the server stops
-  answering for a few seconds; "Don't ask again" saves the choice. Closing with unsaved workflow changes or a task
-  typed into New run asks first, saying that the changes are dropped and the task is kept for the next start; "Stay
-  open" or Escape cancels. Settings also picks the theme: the system's (the default), light, or dark.
+  (the default), keep them running, or stop them. When asked, "Keep running" leaves them running without the app; "Stop
+  all" stops each as Ctrl-C would, for Resume to continue later, and offers "Close anyway" if the server stops
+  answering for a few seconds; "Don't ask again" saves the choice. Closing with unsaved workflow changes, or a task or
+  issue number typed into New run, asks first, saying that the changes and the number are dropped and the task is kept
+  for the next start; "Stay open" or Escape cancels. Settings also picks the theme: the system's (the default), light,
+  or dark.
 - **Keys.** Ctrl (Cmd on macOS) with N opens New run in the project shown, with 1 to 9 shows that project tab, with J
   shows the next run that needs you on its agent's tab (across projects, in the order the needs-you dialog counts
   them, wrapping round), with K puts you in the runs filter, and with Enter starts the run from New run. They work

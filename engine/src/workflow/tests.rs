@@ -14,7 +14,7 @@ use crate::handoff::parse_verdict;
 use crate::harness::AgentSettings;
 use crate::herdr::fake::{Call, Turn};
 use crate::herdr::{Direction, HerdrServer};
-use crate::host::fake::FakeHost;
+use crate::host::fake::{FakeHost, BASE_COMMIT, UPSTREAM_COMMIT};
 use crate::host::Host;
 use crate::json::{Object, ValueExt};
 use crate::state::{AgentRecord, AgentStart, RunState, TurnRecord};
@@ -148,6 +148,11 @@ fn strings(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
 }
 
+/// What Host::push_branch gives `git push` for branch.
+fn refspec(branch: &str) -> String {
+    format!("refs/heads/{branch}:refs/heads/{branch}")
+}
+
 fn text(saved: &Object, key: &str) -> Option<String> {
     saved.get(key).and_then(Value::as_str).map(String::from)
 }
@@ -166,7 +171,7 @@ fn approved_first_round() {
     let saved = f.saved();
     assert_eq!(
         (text(&saved, "phase"), text(&saved, "verdict"), text(&saved, "base")),
-        (Some("done".into()), Some(APPROVE.into()), Some("abc123".into()))
+        (Some("done".into()), Some(APPROVE.into()), Some(BASE_COMMIT.into()))
     );
     assert_eq!(f.told.titles().last().unwrap(), &format!("Run finished: {APPROVE}"));
 }
@@ -181,7 +186,7 @@ fn review_prompt_names_the_base_commit() {
     ];
     let f = Fixture::new(script);
     f.workflow(RunSettings::default()).run().unwrap();
-    assert!(seen.borrow()[0].contains("git diff --no-relative abc123"));
+    assert!(seen.borrow()[0].contains(&format!("git diff --no-relative {BASE_COMMIT}")));
 }
 
 #[test]

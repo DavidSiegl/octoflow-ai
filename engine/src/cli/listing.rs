@@ -14,7 +14,7 @@ use crate::pipeline::{workflow_shape, Pipeline, Step, QUALITY};
 use crate::runs::{Condition, Health, ThisMachine, STALE};
 use crate::state::LOCAL_GATE;
 use crate::state::{
-    find_run, judged_by_several, run_dir, AgentRecord, Backend, QualityGate, RunState, SavedRun, StepVerdict,
+    find_run, judged_by_several, run_dir, AgentRecord, Backend, PushOnly, QualityGate, RunState, SavedRun, StepVerdict,
     TurnRecord, Turns, WatchStage,
 };
 use crate::summary::turn_lines;
@@ -105,6 +105,9 @@ pub struct RunRecord {
     /// Whether the run succeeded with nothing tracked changed since its base, and so opened no pull request
     /// (RunState::nothing_to_publish).
     pub nothing_to_publish: bool,
+    /// How far a run is that ends with its branch pushed and no pull request, as saved (RunState::push_only); None for
+    /// every other run. It stays Asked in a run that then found nothing to publish.
+    pub push_only: Option<PushOnly>,
     /// Where the watch of a run watching its pull request last found it, as saved (RunState::watch); None outside it.
     pub watch: Option<WatchStage>,
     /// Where the watch of a running run is, as `show` prints it (RunState::watch_words), with a fix round's cause and
@@ -305,6 +308,7 @@ pub fn run_record(run: &SavedRun, machine: ThisMachine, target: &[String]) -> Ru
         worktree: s.worktree.clone(),
         pr: pr.map(|url| PrRecord { url: url.to_string(), state: None, error: None }),
         nothing_to_publish: s.nothing_to_publish,
+        push_only: s.push_only,
         watch: s.watch,
         watch_words: s.watch_words().filter(|_| running),
         turns: s.turns.clone(),

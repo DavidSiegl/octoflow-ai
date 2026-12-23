@@ -14,6 +14,7 @@ pub mod constants;
 pub mod crates_io;
 pub mod env;
 pub mod error;
+pub mod git_names;
 pub mod handoff;
 pub mod harness;
 pub mod herdr;

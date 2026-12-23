@@ -21,6 +21,7 @@ use crate::constants::{
 };
 use crate::env::ConfigDir;
 use crate::harness::harness;
+use crate::pipeline::bot_login;
 use crate::state::LOCAL_GATE;
 use crate::workflow_file::workflow_names;
 use crate::workflow_file::WORKFLOWS;
@@ -933,7 +934,7 @@ fn review_bot_arg() -> Arg {
         .long("review-bot")
         .value_name("LOGIN")
         .action(ArgAction::Append)
-        .value_parser(bot_login_arg)
+        .value_parser(bot_login)
         .help(
             "For a run that answers reviews (--answer-reviews): also answer review threads the bot LOGIN opened, the \
              comment that opens one counted as a writer's, though not the bot's replies. LOGIN is as GitHub's GraphQL \
@@ -999,14 +1000,6 @@ fn run_id_arg(text: &str) -> Result<String, String> {
         [date, time, key] if digits(date, 8) && digits(time, 6) && hex(key) => Ok(text.to_string()),
         _ => Err(format!("expected a run id such as 20261029-142233-a1b2c3, not {text:?}")),
     }
-}
-
-/// A bot's login, unchanged. Errors: it is blank, empty or only whitespace, which names no bot.
-fn bot_login_arg(text: &str) -> Result<String, String> {
-    if text.trim().is_empty() {
-        return Err("it is blank; name a bot's login".to_string());
-    }
-    Ok(text.to_string())
 }
 
 /// ROLE=MODEL, each part non-empty.

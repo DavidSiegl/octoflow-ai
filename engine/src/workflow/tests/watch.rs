@@ -9,7 +9,7 @@ use super::pull_request::rounds;
 use super::pull_request::{git_calls, BRANCH};
 use super::*;
 use crate::constants::WORKTREES_DIR;
-use crate::host::fake::SCANNED;
+use crate::host::fake::{commit_on, MERGE_BASE_COMMIT, SCANNED};
 use crate::host::{Check, CheckOutcome, FailedCheck, GhError, ReviewComment, ReviewThread, WatchedPr};
 use crate::pipeline::WATCH;
 use crate::quality::Leak;
@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const URL: &str = "https://github.com/o/r/pull/7";
 const MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
 /// The pull request's head as publish pushed it: the fake's HEAD after the run's one commit.
-const PUBLISHED: &str = "abc123+commit";
+const PUBLISHED: &str = "abc1230000000000000000000000000000000001";
 
 fn check(name: &str, outcome: CheckOutcome) -> Check {
     Check { name: name.into(), outcome, url: Some(format!("https://ci/{name}")) }
@@ -245,7 +245,7 @@ fn a_resumed_watch_looks_again_without_publishing() {
     state.pr_url = Some(URL.into());
     state.error = Some("interrupted".into());
     // The human has moved on to another branch since; the watch leaves the checkout be.
-    let host = Rc::new(FakeHost::new(Some("abc123"), "elsewhere"));
+    let host = Rc::new(FakeHost::new(Some(BASE_COMMIT), "elsewhere"));
     let f = Fixture::resume(host, state, vec![], &[], &[]);
     f.host.state().watched.insert(URL.into(), VecDeque::from([Ok(merged(0, Some(CheckOutcome::Passed)))]));
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
@@ -272,7 +272,7 @@ fn without_the_flag_nothing_is_watched_and_state_json_has_no_watch() {
 // -- fix rounds --------------------------------------------------------------------------------------------------
 
 /// The pull request's head once fix round 1 pushed its commit on PUBLISHED.
-const FIXED: &str = "abc123+commit+commit";
+const FIXED: &str = "abc1230000000000000000000000000000000002";
 
 /// The worktree a fix round of the fixture's run works in.
 fn fix_tree(f: &Fixture) -> String {
@@ -332,7 +332,7 @@ fn a_failing_check_is_fixed_pushed_and_the_watch_goes_on_to_done() {
     assert!(calls.contains(&strings(&["worktree", "add", "--quiet", &tree, BRANCH])), "{calls:?}");
     let body = format!("Fix round 1 of run {RUN_ID}.");
     assert!(calls.contains(&strings(&["commit", "--quiet", "-m", "Fix failing check build", "-m", &body])));
-    let push = strings(&["push", "--quiet", "--set-upstream", "origin", BRANCH]);
+    let push = strings(&["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
     assert_eq!(pushes(&f), [push.clone(), push]);
     assert!(calls.iter().flatten().all(|arg| !arg.starts_with("--force")), "{calls:?}");
     assert!(!f.host.state().worktrees.contains_key(&tree));
@@ -369,7 +369,7 @@ fn a_conflict_is_merged_resolved_and_pushed() {
     f.host.state().before_git = Some(Box::new(move |_, args| {
         if args.starts_with(&["worktree", "add", "--quiet"]) {
             let mut h = host.state();
-            h.upstream = Some("moved".into());
+            h.upstream = Some(UPSTREAM_COMMIT.into());
             h.conflicts = vec!["a.rs".into()];
         }
     }));
@@ -455,7 +455,7 @@ fn with_the_gate_a_checks_round_judges_the_change_from_the_merge_base_with_origi
     f.play("build", vec![fix_turn(&f, 1)]);
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     assert!(git_calls(&f).contains(&strings(&["merge-base", "HEAD", "origin/main"])), "{:?}", git_calls(&f));
-    assert_eq!(text(&f.saved(), "base"), Some("merge-base-of-origin/main".into()));
+    assert_eq!(text(&f.saved(), "base"), Some(MERGE_BASE_COMMIT.into()));
     let tree = fix_tree(&f);
     let log = f.host.state().git_log.clone();
     assert!(!log.iter().any(|(cwd, args)| *cwd == tree && args[0] == "fetch"), "{log:?}");
@@ -530,7 +530,7 @@ fn a_resume_mid_fix_finishes_the_round_while_the_head_is_the_one_it_answers() {
     f.put(&format!("{}/watch-fix-1-checks.md", f.state.dir()), "# Failed checks");
     f.play("build", vec![fix_turn(&f, 1)]);
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
-    assert_eq!(pushes(&f), [strings(&["push", "--quiet", "--set-upstream", "origin", BRANCH])]);
+    assert_eq!(pushes(&f), [strings(&["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)])]);
     assert_eq!(f.host.state().watch_calls, [URL, URL]);
     assert_eq!(f.saved()["watch_fixes"][0]["ended"], serde_json::json!({"pushed": FIXED}));
 }
@@ -659,7 +659,7 @@ fn a_committed_merge_that_still_holds_conflict_markers_is_not_pushed() {
 #[test]
 fn a_committed_merges_markers_resolved_in_the_tree_are_committed_on_top_and_pushed() {
     use CheckOutcome::Passed;
-    let fixed = "merged+commit";
+    let fixed = &commit_on("merged");
     let answers = vec![Ok(conflicting(&["a.rs"])), Ok(open_at(fixed, Passed)), Ok(merged(0, Some(Passed)))];
     let f = mid_fix(FixCause::Conflict(vec!["a.rs".into()]), answers, true);
     f.host.state().head = Some("merged".into());
@@ -737,7 +737,7 @@ fn a_conflict_rounds_markers_are_caught_after_its_merge_was_reset_away() {
     f.host.state().before_git = Some(Box::new(move |_, args| {
         if args.starts_with(&["worktree", "add", "--quiet"]) {
             let mut h = before.state();
-            h.upstream = Some("moved".into());
+            h.upstream = Some(UPSTREAM_COMMIT.into());
             h.conflicts = vec!["a.rs".into()];
         }
     }));
@@ -1219,7 +1219,7 @@ fn a_reply_holding_a_secret_is_not_posted_and_the_run_fails_until_the_report_dro
     // Each body was scanned with the rules of the run's base, the commit no commit of the run can allowlist from.
     let scans = f.host.state().text_scans.clone();
     assert_eq!(scans.len(), 2);
-    assert_eq!((scans[0].text.as_str(), scans[0].base.as_str()), (replies[0].body.as_str(), "abc123"));
+    assert_eq!((scans[0].text.as_str(), scans[0].base.as_str()), (replies[0].body.as_str(), BASE_COMMIT));
     assert!(scans[1].text.starts_with("Set it.\nkey = AKIA-PLANTED\n"), "{}", scans[1].text);
     assert_eq!(scans[1].report_path, leaks_path);
     // Failed in phase watch, the round under way with the reply it posted.

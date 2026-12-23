@@ -64,6 +64,28 @@ fn ran_status(ran: Result<Ran, Stop>, command: &Command) -> i32 {
 }
 
 #[test]
+fn a_resume_of_a_run_whose_branch_or_worktree_git_could_take_for_an_option_is_refused_before_git_gets_it() {
+    type Set = fn(&mut RunState, Option<String>);
+    let cases: [(&str, Set, &str); 3] = [
+        ("base_branch", |s, text| s.base_branch = text, "a git branch name"),
+        ("branch", |s, text| s.branch = text, "a git branch name"),
+        ("worktree", |s, text| s.worktree = text, "an absolute path"),
+    ];
+    for (field, set, wanted) in cases {
+        let mut state = saved_run("build", 1, &["spec", "build"]);
+        state.pull_request = true;
+        set(&mut state, Some("--upload-pack=x".into()));
+        let (f, _) = saved_on_host(state);
+        let Err(Stop::Failed(e)) = run_on(&f, &["resume", "a1b2c3", "--cwd", "/proj"]) else {
+            panic!("the resume with a bad {field} did not fail")
+        };
+        assert!(e.0.contains(&format!("is invalid: {field}: \"--upload-pack=x\" is not {wanted}")), "{e}");
+        let calls = &f.host.state().git_calls;
+        assert!(!calls.iter().flatten().any(|arg| arg.contains("--upload-pack")), "{field}: {calls:?}");
+    }
+}
+
+#[test]
 fn the_cli_refuses_with_exit_1_and_leaves_state_json_alone() {
     let cases = [
         (&["--quality-gate", LOCAL_GATE][..], "is a --no-pr run in /proj itself"),

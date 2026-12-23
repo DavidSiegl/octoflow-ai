@@ -4,7 +4,7 @@
 use super::super::fixture::Cli;
 use crate::cli::{Command, Stop, Target};
 use crate::constants::{APPROVE, CHANGES_REQUESTED, EXIT_ERROR, EXIT_WAITING};
-use crate::host::fake::{FakePr, PrEdit};
+use crate::host::fake::{FakePr, PrEdit, BASE_COMMIT};
 use crate::host::Completed;
 use crate::json::object;
 use crate::json::Object;
@@ -26,7 +26,7 @@ fn done_run(run_id: &str, url: &str, conflicts: &[&str], verdict: &str) -> RunSt
     let mut state = RunState::new(run_id, "a task", "/proj");
     state.phase = "done".into();
     state.round = 1;
-    state.base = Some("abc123".into());
+    state.base = Some(BASE_COMMIT.into());
     state.base_branch = Some("main".into());
     state.branch = Some("orchestrator/x".into());
     state.pr_url = Some(url.into());
@@ -248,7 +248,10 @@ fn a_description_holding_a_secret_is_not_posted_again() {
     );
     let scans = t.cli.f.host.state().text_scans.clone();
     assert_eq!(scans.len(), 1);
-    assert_eq!((scans[0].text.as_str(), scans[0].base.as_str()), ("Opened by run x.\nkey = AKIA-PLANTED\n", "abc123"));
+    assert_eq!(
+        (scans[0].text.as_str(), scans[0].base.as_str()),
+        ("Opened by run x.\nkey = AKIA-PLANTED\n", BASE_COMMIT)
+    );
     // Neither edited nor marked ready, its conflicts still recorded.
     assert_eq!(t.pr_edits(), []);
     assert_eq!(t.saved(), saved);

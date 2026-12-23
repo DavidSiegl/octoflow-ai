@@ -34,7 +34,9 @@ use crate::error::{closest_name, strerror, OrchestratorError};
 use crate::harness::replaced_by;
 use crate::json::Object;
 use crate::paths::{file_name, replace_local_file, split_extension};
-use crate::pipeline::{default_workflow, prompt_placeholders, Pipeline, PipelineSettings, Step, DEFAULT_WORKFLOW};
+use crate::pipeline::{
+    bot_login, default_workflow, prompt_placeholders, Pipeline, PipelineSettings, Step, DEFAULT_WORKFLOW,
+};
 use crate::prompts::template::{is_name, placeholders};
 use crate::prompts::{files_with_extension, Prompts};
 use serde_json::Value;
@@ -246,12 +248,17 @@ pub fn parse_workflow(name: &str, definition: &Value, prompts: &Prompts) -> Resu
         Some(_) => Err(format!("{key} must be true or false")),
     };
     let (watch_pr, answer_reviews) = (switch("watch_pr")?, switch("answer_reviews")?);
-    let review_bots = match definition.get("review_bots") {
+    let logins: Option<Vec<&str>> = match definition.get("review_bots") {
         None => Some(vec![]),
-        Some(Value::Array(logins)) => logins.iter().map(|login| login.as_str().map(String::from)).collect(),
+        Some(Value::Array(logins)) => logins.iter().map(Value::as_str).collect(),
         Some(_) => None,
     };
-    let review_bots = review_bots.ok_or("review_bots must be a list of bot logins, each a string")?;
+    let review_bots = logins
+        .ok_or("review_bots must be a list of bot logins, each a string")?
+        .into_iter()
+        .map(bot_login)
+        .collect::<Result<_, _>>()
+        .map_err(|why| format!("review_bots: {why}"))?;
     let mut budget = [DEFAULT_MAX_FILES, DEFAULT_MAX_LINES];
     for (key, slot) in BUDGET_KEYS.iter().zip(budget.iter_mut()) {
         if let Some(value) = definition.get(*key) {
@@ -763,30 +770,31 @@ pub fn run_pipeline(name: &str, definition: Option<&Value>, prompts: &Prompts) -
         None => find_workflow(name, prompts),
         // A saved definition is canonical, with no use for prompts to word. Its texts are checked against today's
         // placeholders, a built-in workflow's too (crate::prompts' EARLIER_PLACEHOLDERS).
-        Some(definition) => parse_workflow(name, &with_replaced_agents(definition), prompts).map_err(|e| {
+        Some(definition) => parse_workflow(name, &updated_definition(definition), prompts).map_err(|e| {
             OrchestratorError(format!("the definition of workflow {name} saved with the run is invalid: {e}"))
         }),
     }
 }
 
-/// A saved workflow definition with each role's agent of a replaced kind (harness::replaced_by) as the kind that
-/// replaced it, so that a run saved before the replacement still has its workflow. A resumed role runs in the
-/// harness the run's next_harnesses name, never the definition's, and resume refuses a replaced one there
-/// (crate::cli::start's resumable_state).
-fn with_replaced_agents(definition: &Value) -> std::borrow::Cow<'_, Value> {
-    let named_replaced = |table: &Value| table.get("agent").and_then(Value::as_str).and_then(replaced_by).is_some();
-    let roles = definition.get("roles").and_then(Value::as_object);
-    if !roles.is_some_and(|roles| roles.values().any(named_replaced)) {
-        return std::borrow::Cow::Borrowed(definition);
-    }
-    let mut definition = definition.clone();
+/// A workflow definition saved with a run, as this engine reads one: what an earlier release took and parse_workflow
+/// now refuses is put right where the run loses nothing by it, so that the run still has its workflow.
+///
+/// Each role's agent of a replaced kind (harness::replaced_by) becomes the kind that replaced it. A resumed role runs
+/// in the harness the run's next_harnesses name, never the definition's, and resume refuses a replaced one there
+/// (crate::cli::start's resumable_state). A blank login in review_bots, which matched no bot, is left out.
+fn updated_definition(saved: &Value) -> Value {
+    let mut definition = saved.clone();
     let tables = definition.get_mut("roles").and_then(Value::as_object_mut).into_iter().flat_map(|r| r.values_mut());
     for table in tables.filter_map(Value::as_object_mut) {
         if let Some(new) = table.get("agent").and_then(Value::as_str).and_then(replaced_by) {
             table.insert("agent".into(), Value::from(new));
         }
     }
-    std::borrow::Cow::Owned(definition)
+    if let Some(logins) = definition.get_mut("review_bots").and_then(Value::as_array_mut) {
+        // One that is no string stays, for parse_workflow to refuse.
+        logins.retain(|login| login.as_str().is_none_or(|login| bot_login(login).is_ok()));
+    }
+    definition
 }
 
 #[cfg(test)]

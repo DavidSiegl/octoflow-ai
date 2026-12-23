@@ -15,6 +15,7 @@ use crate::cli::{Command, Target};
 use crate::constants::{APPROVE, EXIT_ERROR, EXIT_INTERRUPTED, HEARTBEAT_SECONDS, STALE_SECONDS, WORKTREES_DIR};
 use crate::herdr::fake::Call;
 use crate::herdr::{HerdrError, HerdrServer};
+use crate::host::fake::BASE_COMMIT;
 use crate::host::tests::Repo;
 use crate::host::{Host, GIT_STATUS_ARGS};
 use crate::json::object;
@@ -59,7 +60,7 @@ impl Close {
         state.phase = "build".into();
         state.round = 1;
         state.workspace_id = "w1".into();
-        state.base = Some("base1".into());
+        state.base = Some(BASE_COMMIT.into());
         state.base_branch = Some("main".into());
         state.branch = Some(CLOSE_BRANCH.into());
         state.error = Some("interrupted".into());
@@ -74,7 +75,7 @@ impl Close {
         if worktree {
             host.worktrees.insert(self::worktree(), CLOSE_BRANCH.into());
             host.changed.insert(format!("{}/a.py", self::worktree()));
-            host.branches.insert(CLOSE_BRANCH.to_string(), "base1".into());
+            host.branches.insert(CLOSE_BRANCH.to_string(), BASE_COMMIT.into());
         } else {
             host.branch = CLOSE_BRANCH.into();
             host.changed.insert("/proj/a.py".into());
@@ -1204,7 +1205,7 @@ fn a_sweep_skips_a_running_desktop_app_run_as_still_running_and_stops_it_not() {
         let mut h = c.cli.f.host.state();
         h.worktrees.insert(live_worktree.clone(), live_branch.into());
         h.changed.insert(format!("{live_worktree}/b.py"));
-        h.branches.insert(live_branch.into(), "base1".into());
+        h.branches.insert(live_branch.into(), BASE_COMMIT.into());
     }
     let still_running = |id: &str| {
         format!("skipped: run {id} is still running (pid 4242 on here, beat 0s ago); stop it before closing it")

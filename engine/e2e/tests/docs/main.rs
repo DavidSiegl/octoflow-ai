@@ -65,6 +65,7 @@ const OTHER_PROGRAMS_NAMES: &[(&str, &str)] = &[
     ("PR_STATUS_CREATOR", "the Jenkinsfile's"),
     ("CHANGE_TARGET", "an environment variable Jenkins sets"),
     ("OPTIONS", "an HTTP method"),
+    ("O_EXCL", "a flag of open(2), which serve creates an upload with, engine/src/serve/attachments.rs"),
     ("NAME", "docs/usage.md's placeholder for a prompt's name"),
     ("COLLABORATOR", "a value of GitHub's authorAssociation, which docs/design.md says the watch does not read"),
 ];
