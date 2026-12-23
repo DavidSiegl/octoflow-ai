@@ -454,7 +454,7 @@ impl Agents for AcpAgents<'_> {
     ) -> Result<Option<Vec<Usage>>, OrchestratorError> {
         let Some(log) = host.read(&usage_file(run))? else { return Ok(None) };
         let usage = session_usage(&log, session);
-        Ok((!usage.is_empty()).then_some(usage))
+        Ok(usage.iter().any(|u| u.tokens.is_some()).then_some(usage))
     }
 
     fn waited_seconds(&self, run: &RunState, role: &str, from: i64, to: i64) -> Result<Option<i64>, OrchestratorError> {

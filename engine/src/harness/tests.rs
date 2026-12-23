@@ -56,7 +56,7 @@ fn every_harness_s_tables_are_harness_json_s() {
             add_dir.insert(h.kind.into(), Value::from(flag));
         }
         if let Some(log) = h.session_log {
-            logs.insert(h.kind.into(), Value::from(format!("{}/{}", log.dir, log.glob)));
+            logs.insert(h.kind.into(), Value::from(log.glob));
         }
     }
     // harness.json's table of the name, without its DROPPED row.
@@ -334,6 +334,17 @@ fn limit_line(at: &str, fields: Value) -> String {
     });
     line.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
     line.to_string()
+}
+
+#[test]
+fn a_limit_logged_in_the_millisecond_its_prompt_was_sent_is_that_prompt_s() {
+    // The log cuts a time to the millisecond, so this one reads as before a prompt sent within it.
+    let log = limit_line("2026-10-03T04:00:01.834Z", serde_json::json!({}));
+    let since = |sent: f64| harness("claude").unwrap().rate_limit(log.as_bytes(), sent).is_some();
+
+    assert!(since(1_791_000_001.834_9));
+    assert!(since(1_791_000_001.834));
+    assert!(!since(1_791_000_001.835));
 }
 
 #[test]

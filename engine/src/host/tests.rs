@@ -1408,26 +1408,28 @@ fn session_log_finds_the_file_under_home() {
 }
 
 #[test]
-fn session_log_finds_claude_s_file_under_its_config_dir() {
+fn session_log_finds_claude_s_file_under_its_config_dir_else_under_home() {
     let (home, config) = (TempDir::new(), TempDir::new());
+    let config = config.join("a dir");
     put(&home.join(".claude/projects/-proj/abc-123.jsonl"), "home\n");
-    put(&config.join("projects/-proj/abc-123.jsonl"), "config\n");
+    put(&format!("{config}/projects/-proj/abc-123.jsonl"), "config\n");
     let log = |dir: &str| {
         let env = environment(None, &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", dir)]);
         ProcessHost::in_environment(env.into_iter(), &Interrupt::new()).session_log("claude", "abc-123").unwrap()
     };
-    assert_eq!(log(&config.path()).as_deref(), Some(&b"config\n"[..]));
+    assert_eq!(log(&config).as_deref(), Some(&b"config\n"[..]));
     assert_eq!(log("").as_deref(), Some(&b"home\n"[..]));
-    assert_eq!(log(&config.join("missing")), None);
+    // Set for the orchestrator but not for the agent, as in a run in herdr.
+    assert_eq!(log(&format!("{config}/other")).as_deref(), Some(&b"home\n"[..]));
 }
 
 #[test]
 fn a_session_log_removed_between_its_test_and_its_read_is_missing() {
     let home = TempDir::new();
     put(&home.join(".claude/projects/-proj/abc-123.jsonl"), "log\n");
-    // session_log cats the path its glob expanded to under claude's directory, relative to it.
+    // session_log cats the path its glob expanded to under $HOME, relative to it.
     let bin = TempDir::new();
-    tool_that_loses(&bin.path(), "cat", "projects/-proj/abc-123.jsonl");
+    tool_that_loses(&bin.path(), "cat", ".claude/projects/-proj/abc-123.jsonl");
     let host = ProcessHost::in_environment(
         environment(Some(&bin.path()), &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", "")]).into_iter(),
         &Interrupt::new(),

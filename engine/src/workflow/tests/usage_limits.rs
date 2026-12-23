@@ -200,16 +200,75 @@ fn a_try_that_finds_the_limit_standing_takes_none_of_the_turn_s_time() {
     assert_eq!(prompts.borrow().len(), 4);
 }
 
+/// Have f's Builder show as working from its nth prompt on, prompts being those it got.
+fn hangs_from(f: &Fixture, prompts: &Prompts, nth: usize) {
+    let (herdr, asked) = (Rc::clone(&f.herdr), Rc::clone(prompts));
+    f.agents.replace_find(move |run, role| {
+        let hangs = role == "build" && asked.borrow().len() >= nth;
+        let seen = crate::agents::Agents::find(&*herdr, run, role)?;
+        Ok(seen.map(|s| if hangs { Seen { activity: Activity::Working, ..s } } else { s }))
+    });
+}
+
+#[test]
+fn an_agent_limited_at_the_end_of_its_turn_before_still_times_out_when_it_hangs() {
+    let (f, prompts) = limited(vec![None]);
+    hangs_from(&f, &prompts, 1);
+    // What it stands at since the turn before, as it has not worked since.
+    f.agents.replace_usage_limit(|_, role| match role {
+        "build" => LimitStanding::Unsettled,
+        _ => LimitStanding::Clear,
+    });
+    let interrupt = f.interrupt.clone();
+    f.clock.hook(move |now| {
+        if now > 1000.0 {
+            interrupt.raise();
+        }
+    });
+
+    let message = failure(f.workflow(RunSettings { turn_timeout: 60, ..no_pr() }).run());
+
+    assert!(message.starts_with("the Builder did not write "), "{message}");
+    assert!(about(f.clock.now() as i64, 60), "{}", f.clock.now());
+}
+
+/// Which of f's log lines say that a limit is tried again or that its wait is over, in order.
+fn tries_and_ends(f: &Fixture) -> Vec<&'static str> {
+    let line = |line: String| match line.as_str() {
+        "[build] trying its usage limit again: prompting it to continue" => Some("try"),
+        "[build] its wait for the usage limit is over" => Some("over"),
+        _ => None,
+    };
+    f.told.lines().into_iter().filter_map(line).collect()
+}
+
+#[test]
+fn the_log_says_once_when_a_wait_ends() {
+    // The Builder writes its report as it is tried, before a poll could see it work.
+    let (f, _) = limited(vec![no_reset(); 2]);
+    assert_eq!(f.workflow(no_pr()).run(), verdict(APPROVE));
+    assert_eq!(tries_and_ends(&f), ["try", "try", "over"]);
+
+    // It works for a while on its try, and then runs into another limit.
+    let (f, prompts) = limited(vec![no_reset(); 2]);
+    let (asked, clock) = (Rc::clone(&prompts), Rc::clone(&f.clock));
+    f.agents.replace_usage_limit(move |_, role| {
+        let asked = asked.borrow();
+        let Some(last) = asked.last().filter(|_| role == "build") else { return LimitStanding::Clear };
+        match (asked.len(), clock.now() as i64 - last.0) {
+            (1, _) => standing(no_reset()),
+            (2, 30..) => standing(having_worked(no_reset())),
+            _ => LimitStanding::Clear,
+        }
+    });
+    assert_eq!(f.workflow(no_pr()).run(), verdict(APPROVE));
+    assert_eq!(tries_and_ends(&f), ["try", "over", "try", "over"]);
+}
+
 #[test]
 fn an_agent_that_hangs_on_its_try_still_times_out() {
     let (f, prompts) = limited_at_the_last_second(|_| LimitStanding::Unsettled);
-    let herdr = Rc::clone(&f.herdr);
-    let asked = Rc::clone(&prompts);
-    f.agents.replace_find(move |run, role| {
-        let trying = role == "build" && asked.borrow().len() == 2;
-        let seen = crate::agents::Agents::find(&*herdr, run, role)?;
-        Ok(seen.map(|s| if trying { Seen { activity: Activity::Working, ..s } } else { s }))
-    });
+    hangs_from(&f, &prompts, 2);
 
     let message = failure(f.workflow(RunSettings { turn_timeout: 60, ..no_pr() }).run());
 
@@ -219,6 +278,7 @@ fn an_agent_that_hangs_on_its_try_still_times_out() {
     let hung = f.clock.now() as i64 - prompts[1].0;
     let most = LIMIT_TRY_SECONDS as i64 + 60;
     assert!((LIMIT_TRY_SECONDS as i64..=most).contains(&hung), "{hung}");
+    assert_eq!(tries_and_ends(&f), ["try", "over"]);
 }
 
 #[test]

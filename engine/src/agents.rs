@@ -116,7 +116,8 @@ pub enum LimitStanding {
     /// No limit holds it: it stopped at none, or has worked since the last one.
     Clear,
     /// Not known yet: its harness may still be recording the limit it just stopped at, or it was prompted after one and
-    /// has not got to work since. The first lasts seconds; the second as long as the agent neither works nor stops.
+    /// has not got to work since. The first lasts seconds, with the agent idle; the second as long as the agent neither
+    /// works nor stops, into its next turn if its last one ended at the limit.
     Unsettled,
     /// It stopped at this limit answering its last prompt.
     Reached(UsageLimit),

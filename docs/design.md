@@ -161,7 +161,7 @@ harness records, as of November 2026:
 
 | Harness | Token record the orchestrator reads | |
 | --- | --- | --- |
-| `claude` | `~/.claude/projects/<project>/<session>.jsonl`, under `CLAUDE_CONFIG_DIR` instead of `~/.claude` where that is set: each answer's `message.usage`, on every line of the answer, counted once by `message.id` | read |
+| `claude` | `~/.claude/projects/<project>/<session>.jsonl`, or the same under `CLAUDE_CONFIG_DIR`, looked in first where the orchestrator has it set: each answer's `message.usage`, on every line of the answer, counted once by `message.id` | read |
 | `pi` | `~/.pi/agent/sessions/<project>/<time>_<session>.jsonl`: `message.usage` of each assistant message | read |
 | `agy` | `~/.gemini/antigravity-cli/conversations/<session>.db`: SQLite rows of protobuf with no published schema | `unknown` |
 | `codex` | `~/.codex/sessions/`, `token_count` events in each rollout file; not installed where this was checked | `unknown` |
@@ -907,7 +907,8 @@ other stop does.
 - **One wait or two.** An agent limited again before it got to work, that is, before a tool call, a thought or an
   answered prompt, goes on with the same wait, of which you are told once. One that worked in between starts a new wait.
   The wait, its tries included, lasts until the agent gets to work. An agent that neither works nor stops for 2 minutes
-  after a try (`LIMIT_TRY_SECONDS`) is no longer waited for, so that one that hangs still times out.
+  after a try (`LIMIT_TRY_SECONDS`) is no longer waited for, so that one that hangs still times out. The log says when
+  the wait ends.
 - **Meanwhile** the turn's `--timeout` stands still, no idle notice is sent, and the agent takes no message, which the
   limit would refuse. `list`, `show` and the app say "waiting on claude's usage limit, resets 17:50", or "codex's usage
   limit, trying again at 17:50", in the local time of the machine the orchestrator runs on.

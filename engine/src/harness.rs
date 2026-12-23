@@ -215,14 +215,13 @@ pub struct Launch {
 /// Where a harness keeps the record of a session's tokens, and how it writes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionLog {
-    /// The harness's own directory, relative to the home directory of the machine the agents run on.
-    pub dir: &'static str,
-    /// The environment variable that names another directory in dir's place when set and not empty; None for a harness
-    /// the engine knows none of.
-    pub dir_variable: Option<&'static str>,
-    /// A glob relative to that directory, `{session}` standing for the session id herdr reports
-    /// (crate::host::Host::session_log finds it).
+    /// A glob relative to the home directory of the machine the agents run on, `{session}` standing for the session
+    /// id herdr reports (crate::host::Host::session_log finds it).
     pub glob: &'static str,
+    /// Where the log is instead for an agent that has the harness's own directory moved: the environment variable that
+    /// names that directory, and the glob relative to it, as glob; None for a harness the engine knows no such
+    /// variable of.
+    pub moved: Option<(&'static str, &'static str)>,
     /// How it records the tokens of each answer of the model.
     pub format: LogFormat,
 }
@@ -282,9 +281,8 @@ pub const HARNESSES: [Harness; 5] = [
         resume: Resume::Flag("--resume"),
         config: Config::Flags { add_dir: Some("--add-dir") },
         session_log: Some(SessionLog {
-            dir: ".claude",
-            dir_variable: Some("CLAUDE_CONFIG_DIR"),
-            glob: "projects/*/{session}.jsonl",
+            glob: ".claude/projects/*/{session}.jsonl",
+            moved: Some(("CLAUDE_CONFIG_DIR", "projects/*/{session}.jsonl")),
             format: LogFormat::ClaudeCode,
         }),
         // Through its adapter, 0.101.0 (crate::acp_adapter), whose session modes are Claude Code's own: `default`
@@ -365,9 +363,8 @@ pub const HARNESSES: [Harness; 5] = [
         // pi asks before no tool call, inside its working directory or outside it, so it needs no grant.
         config: Config::Flags { add_dir: None },
         session_log: Some(SessionLog {
-            dir: ".pi/agent",
-            dir_variable: None,
-            glob: "sessions/*/*_{session}.jsonl",
+            glob: ".pi/agent/sessions/*/*_{session}.jsonl",
+            moved: None,
             format: LogFormat::Pi,
         }),
         // pi speaks no ACP.
@@ -536,7 +533,7 @@ impl Harness {
     }
 
     /// The last rate limit that this harness's session log, log as session_usage takes it, records as ending an answer
-    /// to the session's own agent at since (seconds since the epoch) or later; None where it records none, a harness
+    /// to the session's own agent at since (seconds since the epoch), to the millisecond, or later; None where it records none, a harness
     /// whose log the engine reads no limits from among them. A subagent's limit is passed over: its agent goes on.
     pub fn rate_limit(&self, log: &[u8], since: f64) -> Option<RateLimit> {
         match self.session_log?.format {
@@ -572,7 +569,9 @@ fn claude_rate_limit(line: &str, since: f64) -> Option<RateLimit> {
         return None;
     }
     let when = crate::timestamp::epoch_time(entry.get("timestamp")?.as_str()?).ok()?;
-    (when >= since).then(|| RateLimit {
+    // The log's times are cut to the millisecond, so a refusal in the one its prompt was sent in reads as before it.
+    let millisecond = (since * 1000.0).floor() as i64;
+    ((when * 1000.0).round() as i64 >= millisecond).then(|| RateLimit {
         of_subscription: is("apiError", "usage_limit_reached"),
         resets_at: entry.pointer("/quotaLimits/resetsAt").and_then(Value::as_i64),
     })

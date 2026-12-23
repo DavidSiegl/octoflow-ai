@@ -492,14 +492,17 @@ impl Workflow<'_> {
         let mut told: Option<&'static str> = None;
         // How many polls in a row have found the role's wait standing; 0 for none.
         let mut waiting_polls = 0;
-        // The turn's last wait for a usage limit, standing or tried; None before any.
+        // The turn's last wait for a usage limit, standing, tried or over; None before any.
         let mut limit_wait: Option<LimitWait> = None;
         loop {
             if let Some(out) = self.host.read(path)? {
+                self.end_limit_wait(role, &mut limit_wait);
                 return Ok(out);
             }
             let Some(seen) = self.agents.find(&self.state, role)? else {
-                return self.left_by_exited(role, path);
+                let out = self.left_by_exited(role, path)?;
+                self.end_limit_wait(role, &mut limit_wait);
+                return Ok(out);
             };
             self.note_session(role, &seen)?;
             let now = self.clocks.monotonic();
@@ -535,8 +538,8 @@ impl Workflow<'_> {
     /// LIMIT_RETRY_SECONDS is over. Then the agent is prompted to continue in its session. The wait, last being the
     /// turn's last one, stands until the agent gets to work, or has gone LIMIT_TRY_SECONDS without it; one limited
     /// again before it worked goes on with the same wait. A limit its harness is still recording is waited on already,
-    /// with nothing to tell yet. The human is told of a wait once, at its start, and the turn's record holds it while it
-    /// stands (record_wait; poll_wait closes it).
+    /// with nothing to tell yet. The human is told of a wait once, at its start, the turn's record holds it while it
+    /// stands (record_wait; poll_wait closes it), and the log says when it ends (end_limit_wait).
     ///
     /// Errors: the limit resets, or the tries have gone on, past LIMIT_WAIT_SECONDS after the wait's start; the agent
     /// exits or does not take its prompt (deliver); the backend, the host or the state's save fails.
@@ -560,11 +563,19 @@ impl Workflow<'_> {
             return Ok(true);
         }
         let limit = match self.agents.usage_limit(&self.state, self.host, role)? {
-            LimitStanding::Clear => return Ok(false),
+            LimitStanding::Clear => {
+                self.end_limit_wait(role, last);
+                return Ok(false);
+            }
             LimitStanding::Unsettled => {
+                // An idle agent's limit is still being recorded, however long its try took. One at work without a try
+                // in this turn stopped at its limit in the turn before, and has this one's whole time.
                 let tried = last.as_ref().and_then(|w| w.tried);
-                // An idle agent's limit is still being recorded, however long its try took.
-                return Ok(activity == Activity::Idle || tried.is_none_or(|at| now - at < LIMIT_TRY_SECONDS as f64));
+                let waits = activity == Activity::Idle || tried.is_some_and(|at| now - at < LIMIT_TRY_SECONDS as f64);
+                if !waits {
+                    self.end_limit_wait(role, last);
+                }
+                return Ok(waits);
             }
             LimitStanding::Reached(limit) => limit,
         };
@@ -585,6 +596,15 @@ impl Workflow<'_> {
         }
         *last = Some(wait);
         Ok(true)
+    }
+
+    /// Log that the role's wait for its usage limit, last being its turn's last one, is over, unless it is already or
+    /// there is none.
+    fn end_limit_wait(&self, role: &str, last: &mut Option<LimitWait>) {
+        if let Some(wait) = last.as_mut().filter(|w| !w.over) {
+            wait.over = true;
+            self.human.log(&format!("[{role}] its wait for the usage limit is over"));
+        }
     }
 
     /// The end of a run whose role's agent is at a usage limit that LIMIT_WAIT_SECONDS do not outlast: resets_at is
@@ -1027,20 +1047,23 @@ struct LimitWait {
     chosen: usize,
     /// When the agent was prompted at until, by Clocks::monotonic; None before.
     tried: Option<f64>,
+    /// True once the turn no longer waits: its file is written, or its agent, tried, got to work or went
+    /// LIMIT_TRY_SECONDS without it. A limit then found still standing takes the wait up again.
+    over: bool,
 }
 
 impl LimitWait {
     /// The wait for limit, found at now: earlier going on, or a new one for None. None when it would last longer than
     /// LIMIT_WAIT_SECONDS from its start: the limit resets later, or names no reset still to come at the wait's end.
     fn next(earlier: Option<LimitWait>, limit: &UsageLimit, now: i64) -> Option<LimitWait> {
-        let wait = earlier.unwrap_or(LimitWait { started: now, until: now, chosen: 0, tried: None });
+        let wait = earlier.unwrap_or(LimitWait { started: now, until: now, chosen: 0, tried: None, over: false });
         let end = wait.started + LIMIT_WAIT_SECONDS;
         if let Some(reset) = limit.resets_at.filter(|reset| *reset > now) {
-            return (reset <= end).then_some(LimitWait { until: reset, tried: None, ..wait });
+            return (reset <= end).then_some(LimitWait { until: reset, tried: None, over: false, ..wait });
         }
         let seconds = LIMIT_RETRY_SECONDS[wait.chosen.min(LIMIT_RETRY_SECONDS.len() - 1)];
         let until = (now + seconds).min(end);
-        (now < end).then_some(LimitWait { until, chosen: wait.chosen + 1, tried: None, ..wait })
+        (now < end).then_some(LimitWait { until, chosen: wait.chosen + 1, tried: None, over: false, ..wait })
     }
 }
 

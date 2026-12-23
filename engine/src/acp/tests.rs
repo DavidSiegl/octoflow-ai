@@ -1437,6 +1437,24 @@ fn a_limited_prompt_s_tokens_are_recorded_as_unknown() {
 }
 
 #[test]
+fn a_session_no_answer_of_which_gave_its_tokens_has_no_known_usage() {
+    let (f, human) = (Fixture::new(), Heard::default());
+    let agents = limited_agents(&f, &human, Adapter::Codex, CODEX_LIMIT);
+    let host = FakeHost::default();
+    let recorded = || {
+        host.write(&usage_file(&f.run), &read(&usage_file(&f.run)), false).expect("the usage file");
+        agents.session_usage(&f.run, &host, "codex", "s-1").expect("session_usage").map(|usage| usage.len())
+    };
+
+    answered(&agents, &f, "LIMITED");
+    answered(&agents, &f, "UPDATE");
+    assert_eq!(recorded(), None);
+
+    answered(&agents, &f, "go on");
+    assert_eq!(recorded(), Some(2));
+}
+
+#[test]
 fn a_claude_agent_s_limit_without_a_line_in_a_log_that_can_be_read_is_told_once_the_log_had_its_time() {
     for unreadable in [false, true] {
         let (f, human) = (Fixture::new(), Heard::default());

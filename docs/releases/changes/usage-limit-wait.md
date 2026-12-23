@@ -8,4 +8,6 @@ reset is known, and then the same session continues. You are notified once, the 
 on claude's usage limit, resets 17:50", and the wait does not count towards the turn's timeout. A limit that lasts more
 than 6 hours fails the run, which a resume continues, with another agent if you like.
 
-`list` and `show` now also say what a running turn's agent reports it is waiting on outside the run.
+`list` and `show` now also say what a running turn's agent reports it is waiting on outside the run. The tokens
+of a turn that ran into a limit are `"unknown"` in `metrics.json`, and claude's session logs are found under
+`CLAUDE_CONFIG_DIR` too, where that is set.
