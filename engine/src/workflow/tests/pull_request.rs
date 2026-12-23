@@ -34,7 +34,7 @@ fn approved_change_becomes_a_pull_request() {
     let commit = calls.iter().find(|c| c[0] == "commit").unwrap();
     let m = commit.iter().position(|a| a == "-m").unwrap();
     assert_eq!(commit[m + 1], "Add a token-bucket rate limiter");
-    assert!(calls.contains(&strings(&["push", "--quiet", "--set-upstream", "origin", BRANCH])));
+    assert!(calls.contains(&strings(&["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)])));
     let host = f.host.state();
     let pr = &host.prs[0];
     assert_eq!((pr.base.as_str(), pr.head.as_str(), pr.draft), ("main", BRANCH, false));
@@ -405,7 +405,7 @@ fn moved_base_is_merged_before_the_push() {
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
     let commit = calls.iter().position(|c| c[0] == "commit").unwrap();
-    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", BRANCH]);
+    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
     assert!(commit < position(&calls, MERGE));
     assert!(position(&calls, MERGE) < push);
     let host = f.host.state();
@@ -423,7 +423,7 @@ fn base_already_merged_is_not_merged_again() {
     let f = Fixture::new(script(None, None, None, APPROVE));
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
-    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", BRANCH]);
+    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
     // Publish finds the base in HEAD, so it has no merged base to save (Host::merge_upstream); the merge asks whether
     // one is already in progress, as a fix round's resume needs (Host::start_merge), then finds the base in HEAD too;
     // then the branch's commit is read, for the secret scan before the push.
@@ -463,7 +463,7 @@ fn conflicting(verdict_word: &str) -> (Fixture, RunState) {
 fn conflict_is_aborted_and_opens_a_draft_that_says_so() {
     let (f, _) = conflicting(APPROVE);
     let calls = git_calls(&f);
-    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", BRANCH]);
+    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
     assert!(position(&calls, MERGE) < position(&calls, &["merge", "--abort"]));
     assert!(position(&calls, &["merge", "--abort"]) < push);
     let host = f.host.state();

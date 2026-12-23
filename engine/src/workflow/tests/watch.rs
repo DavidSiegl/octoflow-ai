@@ -332,7 +332,7 @@ fn a_failing_check_is_fixed_pushed_and_the_watch_goes_on_to_done() {
     assert!(calls.contains(&strings(&["worktree", "add", "--quiet", &tree, BRANCH])), "{calls:?}");
     let body = format!("Fix round 1 of run {RUN_ID}.");
     assert!(calls.contains(&strings(&["commit", "--quiet", "-m", "Fix failing check build", "-m", &body])));
-    let push = strings(&["push", "--quiet", "--set-upstream", "origin", BRANCH]);
+    let push = strings(&["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
     assert_eq!(pushes(&f), [push.clone(), push]);
     assert!(calls.iter().flatten().all(|arg| !arg.starts_with("--force")), "{calls:?}");
     assert!(!f.host.state().worktrees.contains_key(&tree));
@@ -530,7 +530,7 @@ fn a_resume_mid_fix_finishes_the_round_while_the_head_is_the_one_it_answers() {
     f.put(&format!("{}/watch-fix-1-checks.md", f.state.dir()), "# Failed checks");
     f.play("build", vec![fix_turn(&f, 1)]);
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
-    assert_eq!(pushes(&f), [strings(&["push", "--quiet", "--set-upstream", "origin", BRANCH])]);
+    assert_eq!(pushes(&f), [strings(&["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)])]);
     assert_eq!(f.host.state().watch_calls, [URL, URL]);
     assert_eq!(f.saved()["watch_fixes"][0]["ended"], serde_json::json!({"pushed": FIXED}));
 }

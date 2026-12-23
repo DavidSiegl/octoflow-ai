@@ -147,6 +147,11 @@ fn strings(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
 }
 
+/// What Host::push_branch gives `git push` for branch.
+fn refspec(branch: &str) -> String {
+    format!("refs/heads/{branch}:refs/heads/{branch}")
+}
+
 fn text(saved: &Object, key: &str) -> Option<String> {
     saved.get(key).and_then(Value::as_str).map(String::from)
 }

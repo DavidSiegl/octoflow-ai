@@ -107,7 +107,7 @@ fn publish_resumed_after_the_commit_does_not_commit_again() {
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
     assert!(!calls.iter().any(|c| c[0] == "commit"));
-    assert_eq!(count(&calls, &["push", "--quiet", "--set-upstream", "origin", BRANCH]), 1);
+    assert_eq!(count(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]), 1);
     assert_eq!(f.host.state().prs.len(), 1);
     assert!(!f.herdr.state().calls.iter().any(|c| matches!(c, Call::Workspace { .. })));
     // Whether HEAD is the Builder's commit or the merge commit after it, origin's base is in it.
@@ -272,7 +272,7 @@ fn publish_resumed_with_no_pr_pushes_the_branch_and_opens_no_pull_request() {
     assert_eq!((s.phase.as_str(), s.push_only, s.pr_url.as_deref()), ("done", Some(PushOnly::Pushed), None));
     assert_eq!((s.branch.as_deref(), s.error.as_deref()), (Some(BRANCH), None));
     let calls = git_calls(&f);
-    assert_eq!(count(&calls, &["push", "--quiet", "--set-upstream", "origin", BRANCH]), 1);
+    assert_eq!(count(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]), 1);
     assert!(!calls.iter().any(|c| c[0] == "merge" || c[0] == "commit"), "{calls:?}");
     assert_eq!(calls.last(), Some(&strings(&["switch", "--quiet", "main"])));
     let host = f.host.state();
@@ -292,7 +292,7 @@ fn review_resumed_with_no_pr_commits_and_pushes_once_approved() {
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
     assert_eq!(calls.iter().filter(|c| c[0] == "commit").count(), 1);
-    assert_eq!(count(&calls, &["push", "--quiet", "--set-upstream", "origin", BRANCH]), 1);
+    assert_eq!(count(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]), 1);
     assert!(f.host.state().prs.is_empty());
 }
 

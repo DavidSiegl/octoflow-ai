@@ -1053,8 +1053,10 @@ pub trait Host {
         // the tracking ref and can set the upstream. git pushes to every push URL set, so one the user set relative is
         // still tried as they wrote it, and fails in a worktree.
         let push_url = resolved.map(|url| format!("remote.{REMOTE}.pushurl={url}"));
+        // Both sides in full: in a bare name git reads a leading `+` as a forced push of the branch named by the rest.
+        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
         let mut args: Vec<&str> = push_url.iter().flat_map(|setting| ["-c", setting.as_str()]).collect();
-        args.extend(["push", "--quiet", "--set-upstream", REMOTE, branch]);
+        args.extend(["push", "--quiet", "--set-upstream", REMOTE, &refspec]);
         git_timed(self, cwd, &args, NETWORK_TIMEOUT)?;
         Ok(())
     }

@@ -873,12 +873,16 @@ impl FakeState {
         ok("")
     }
 
-    /// `git push` to origin: a local branch pushed with `--set-upstream`, which remote then holds at the branch's
-    /// commit, with a tracking branch; or the delete of a branch from remote with a lease, which fails unless remote
-    /// has it at the commit the lease names ("None" for no branch), and drops its tracking branch too.
+    /// `git push` to origin: a local branch pushed under its own name with `--set-upstream`, both sides in full, which
+    /// remote then holds at the branch's commit, with a tracking branch; or the delete of a branch from remote with a
+    /// lease, which fails unless remote has it at the commit the lease names ("None" for no branch), and drops its
+    /// tracking branch too.
     fn git_push(&mut self, args: &[&str]) -> Completed {
         match args {
-            ["push", "--quiet", "--set-upstream", "origin", b] => {
+            ["push", "--quiet", "--set-upstream", "origin", refspec] => {
+                let sides = refspec.split_once(':').filter(|(local, remote)| local == remote);
+                let b = sides.and_then(|(local, _)| local.strip_prefix("refs/heads/"));
+                let b = b.unwrap_or_else(|| panic!("FakeHost plays no push of {refspec}"));
                 let commit = self.branch_commit(b).unwrap_or_else(|| panic!("FakeHost has no branch {b} to push"));
                 let commit = commit.to_string();
                 self.remote.insert(b.to_string(), commit);
