@@ -1991,7 +1991,8 @@ describe("the setup dialog", () => {
   });
 
   it("shows what the gate's init noted under the files", async () => {
-    const notes = ["gate: .config/nextest.toml needs a `gate` profile", "gate: and more"];
+    const firstNote = "gate: .config/nextest.toml needs a `gate` profile";
+    const notes = [firstNote, "gate: and more"];
     const files = [{ path: "gate.toml", written: true }, { path: ".config/nextest.toml", written: false }];
     const setup: FakeSetup = { checked: false, report: { ...REPORT, checks: [...REPORT.checks], adapters: [...REPORT.adapters] }, gateFiles: files, gateNotes: notes };
     await openWith(setup);
@@ -1999,7 +2000,7 @@ describe("the setup dialog", () => {
     await within(dialog).findByText("herdr 0.9.1", { exact: false });
     fireEvent.click(within(dialog).getByRole("button", { name: "Set up the quality gate" }));
     const gate = await within(dialog).findByRole("region", { name: "Quality gate" });
-    const first = await within(gate).findByText(notes[0]!);
+    const first = await within(gate).findByText(firstNote);
     expect(within(gate).getByRole("list").compareDocumentPosition(first)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(Array.from(gate.querySelectorAll("p"), (p) => p.textContent)).toEqual([
       ...notes,
