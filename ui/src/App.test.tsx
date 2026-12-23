@@ -2635,6 +2635,29 @@ describe("the run form", () => {
     }
   });
 
+  it("still has the task typed after a run from an issue where storage cannot be written", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    try {
+      const { form } = await openForm();
+      typeTask(form, "Add a rate limiter");
+      pickSource(form, "A GitHub issue");
+      typeIssue(form, "7");
+      fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+      fireEvent.click(screen.getByRole("button", { name: "New run…" }));
+      const again = await screen.findByRole("dialog", { name: "New run" });
+      expect(within(again).getByLabelText("Task")).toHaveValue("Add a rate limiter");
+      typeTask(again, "");
+    } finally {
+      setItem.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it("forgets the task kept for the project once its run starts", async () => {
     const { form } = await openForm();
     typeTask(form, "Add a rate limiter");
