@@ -24,17 +24,19 @@ fn build_1() -> String {
 
 /// A limit that resets seconds after the workflow's clock reads 0, found at an agent that had not worked.
 fn resets(seconds: i64) -> Option<UsageLimit> {
-    Some(UsageLimit { resets_at: Some(HOST_EPOCH + seconds), worked: false })
+    Some(UsageLimit { resets_at: Some(HOST_EPOCH + seconds), refused_at: 0, worked: false })
 }
 
 /// A limit that names no reset, found at an agent that had not worked.
 fn no_reset() -> Option<UsageLimit> {
-    Some(UsageLimit { resets_at: None, worked: false })
+    Some(UsageLimit { resets_at: None, refused_at: 0, worked: false })
 }
 
-/// How an agent stopped at limit stands, or one that works for None.
-fn standing(limit: Option<UsageLimit>) -> LimitStanding {
-    limit.map_or(LimitStanding::Clear, LimitStanding::Reached)
+/// How an agent stopped at limit stands, or one that works for None, its last prompt having come when the workflow's
+/// clock read prompted.
+fn standing(limit: Option<UsageLimit>, prompted: i64) -> LimitStanding {
+    let refused_at = (HOST_EPOCH + prompted) * 1000;
+    limit.map_or(LimitStanding::Clear, |l| LimitStanding::Reached(UsageLimit { refused_at, ..l }))
 }
 
 /// limit, found at an agent that had worked since the limit before.
@@ -68,8 +70,9 @@ fn script_builder(f: &Fixture, limits: Vec<Option<UsageLimit>>) -> Prompts {
     f.play("build", turns);
     let answered = Rc::clone(&prompts);
     f.agents.replace_usage_limit(move |_, role| {
-        let nth = answered.borrow().len().checked_sub(1).filter(|_| role == "build");
-        standing(nth.and_then(|nth| limits.get(nth).copied().flatten()))
+        let answered = answered.borrow();
+        let Some(last) = answered.last().filter(|_| role == "build") else { return LimitStanding::Clear };
+        standing(limits.get(answered.len() - 1).copied().flatten(), last.0)
     });
     prompts
 }
@@ -171,9 +174,9 @@ fn an_agent_limited_again_after_it_worked_starts_a_new_wait() {
 }
 
 /// A run whose turns may take 60s, and whose Builder is limited 57s into its first prompt; each of the two tries after
-/// it stands as trying says, given the seconds since its prompt, and the prompt after them writes the report. Returns
+/// it stands as trying says, given the seconds since its prompt and when that came, and the prompt after them writes the report. Returns
 /// it with the prompts the Builder will have got.
-fn limited_at_the_last_second(trying: impl Fn(i64) -> LimitStanding + 'static) -> (Fixture, Prompts) {
+fn limited_at_the_last_second(trying: impl Fn(i64, i64) -> LimitStanding + 'static) -> (Fixture, Prompts) {
     let (f, prompts) = limited(vec![no_reset(); 3]);
     let (asked, clock) = (Rc::clone(&prompts), Rc::clone(&f.clock));
     f.agents.replace_usage_limit(move |_, role| {
@@ -181,8 +184,8 @@ fn limited_at_the_last_second(trying: impl Fn(i64) -> LimitStanding + 'static) -
         let Some(last) = asked.last().filter(|_| role == "build") else { return LimitStanding::Clear };
         let since = clock.now() as i64 - last.0;
         match asked.len() {
-            1 => standing(no_reset().filter(|_| since >= 57)),
-            2 | 3 => trying(since),
+            1 => standing(no_reset().filter(|_| since >= 57), last.0),
+            2 | 3 => trying(since, last.0),
             _ => LimitStanding::Clear,
         }
     });
@@ -191,9 +194,9 @@ fn limited_at_the_last_second(trying: impl Fn(i64) -> LimitStanding + 'static) -
 
 #[test]
 fn a_try_that_finds_the_limit_standing_takes_none_of_the_turn_s_time() {
-    let (f, prompts) = limited_at_the_last_second(|since| match since {
+    let (f, prompts) = limited_at_the_last_second(|since, prompted| match since {
         0..12 => LimitStanding::Unsettled,
-        _ => standing(no_reset()),
+        _ => standing(no_reset(), prompted),
     });
 
     assert_eq!(f.workflow(RunSettings { turn_timeout: 60, ..no_pr() }).run(), verdict(APPROVE));
@@ -257,8 +260,8 @@ fn the_log_says_once_when_a_wait_ends() {
         let asked = asked.borrow();
         let Some(last) = asked.last().filter(|_| role == "build") else { return LimitStanding::Clear };
         match (asked.len(), clock.now() as i64 - last.0) {
-            (1, _) => standing(no_reset()),
-            (2, 30..) => standing(having_worked(no_reset())),
+            (1, _) => standing(no_reset(), last.0),
+            (2, 30..) => standing(having_worked(no_reset()), last.0),
             _ => LimitStanding::Clear,
         }
     });
@@ -290,7 +293,7 @@ fn a_wait_that_ends_between_two_polls_is_logged_as_over_and_the_next_one_s_recor
 
 #[test]
 fn an_agent_that_hangs_on_its_try_still_times_out() {
-    let (f, prompts) = limited_at_the_last_second(|_| LimitStanding::Unsettled);
+    let (f, prompts) = limited_at_the_last_second(|_, _| LimitStanding::Unsettled);
     hangs_from(&f, &prompts, 2);
 
     let message = failure(f.workflow(RunSettings { turn_timeout: 60, ..no_pr() }).run());
@@ -344,7 +347,8 @@ fn a_reset_more_than_6_hours_away_fails_the_run_at_once() {
     assert_eq!(
         message,
         "the Builder stopped at claude's usage limit, which resets at 2026-10-03 11:00, later than the 6 hours a run \
-         waits; a resume continues the run, and one with --role-agent build=HARNESS continues it with another agent"
+         waits; a resume continues the run, and one with --role-agent build=HARNESS continues it with another agent \
+         once this claude has quit; see pane w1:p2"
     );
     assert_eq!(prompts.borrow().len(), 1);
     assert!(f.clock.now() < 60.0, "{}", f.clock.now());
@@ -360,7 +364,8 @@ fn tries_that_reach_6_hours_fail_the_run_then() {
     assert_eq!(
         message,
         "the Builder stopped at claude's usage limit, which did not reset in the 6 hours a run waits; a resume \
-         continues the run, and one with --role-agent build=HARNESS continues it with another agent"
+         continues the run, and one with --role-agent build=HARNESS continues it with another agent once this claude \
+         has quit; see pane w1:p2"
     );
     let prompts = prompts.borrow();
     let last = prompts.last().expect("a prompt").0 - prompts[0].0;
@@ -392,7 +397,7 @@ fn a_limit_still_being_recorded_opens_no_interview_to_the_human_s_message() {
     f.agents.replace_usage_limit(move |_, role| match clock.now() as i64 {
         _ if role != "spec" => LimitStanding::Clear,
         0..5 => LimitStanding::Unsettled,
-        5..HOUR => standing(resets(HOUR)),
+        5..HOUR => standing(resets(HOUR), 0),
         _ => LimitStanding::Clear,
     });
     let opened: Rc<RefCell<Vec<String>>> = Rc::default();
@@ -416,7 +421,7 @@ fn a_limited_interview_waits_as_any_other_turn() {
     f.agents.replace_usage_limit(move |_, role| {
         let prompted = |c: &&Call| matches!(c, Call::Prompt { name, .. } if name == "spec-a1b2c3");
         let prompts = herdr.state().calls.iter().filter(prompted).count();
-        standing(resets(HOUR).filter(|_| role == "spec" && prompts == 1))
+        standing(resets(HOUR).filter(|_| role == "spec" && prompts == 1), 0)
     });
 
     assert_eq!(f.workflow(no_pr()).run(), verdict(APPROVE));
@@ -457,26 +462,35 @@ fn a_run_resumed_out_of_its_wait_prompts_the_session_and_waits_again_only_if_the
 const PROMPTED: &str = r#"{"type": "user", "isSidechain": false}"#;
 const WORKED: &str = r#"{"type": "assistant", "isSidechain": false, "message": {"model": "claude-opus-5-6"}}"#;
 
-/// The line a claude agent logs at a limit that resets seconds after the workflow's clock reads 0, on the host's clock.
+/// The line a claude agent logs at a limit that resets seconds after the workflow's clock reads 0, on the host's clock;
+/// log_builder puts the time in place of AT.
 fn limit_logged(seconds: i64) -> String {
     let resets_at = HOST_EPOCH + seconds;
     format!(
-        r#"{{"type": "assistant", "isSidechain": false, "error": "rate_limit", "apiError": "usage_limit_reached", "quotaLimits": {{"resetsAt": {resets_at}}}}}"#
+        r#"{{"type": "assistant", "timestamp": "AT", "isSidechain": false, "error": "rate_limit", "apiError": "usage_limit_reached", "quotaLimits": {{"resetsAt": {resets_at}}}}}"#
     )
 }
 
 /// Add lines to the session log of f's Builder, which has started.
 fn log_builder(herdr: &crate::herdr::fake::FakeHerdr, host: &FakeHost, lines: &[&str]) {
     let session = herdr.state().sessions["build-a1b2c3"].clone();
+    let at = crate::timestamp::iso_utc(host.now().expect("the host's time"));
     let mut h = host.state();
     let log = h.session_logs.entry(("claude".to_string(), session)).or_default();
-    lines.iter().for_each(|line| *log += &format!("{line}\n"));
+    lines.iter().for_each(|line| *log += &(line.replace("AT", &at) + "\n"));
 }
 
-/// A default run in herdr whose Builder logs each of answers in turn after its prompt, and then plays the turn beside
-/// it. Returns it with the prompts the Builder will have got.
+/// A default run in herdr whose Builder answers as script_logging says. Returns it with the prompts the Builder will
+/// have got.
 fn logging(answers: Vec<(String, Turn)>) -> (Fixture, Prompts) {
     let f = Fixture::new(vec![("spec", vec![spec_turn()]), ("review", vec![review_turn(1, APPROVE)])]);
+    let prompts = script_logging(&f, answers);
+    (f, prompts)
+}
+
+/// Have f's Builder, which has no turns yet, log each of answers in turn after its prompt, and then play the turn
+/// beside it. Returns the prompts it will have got.
+fn script_logging(f: &Fixture, answers: Vec<(String, Turn)>) -> Prompts {
     let prompts = Prompts::default();
     let turns = answers.into_iter().map(|(answer, mut turn)| -> Turn {
         let (herdr, prompts, clock) = (Rc::clone(&f.herdr), Rc::clone(&prompts), Rc::clone(&f.clock));
@@ -487,7 +501,7 @@ fn logging(answers: Vec<(String, Turn)>) -> (Fixture, Prompts) {
         })
     });
     f.play("build", turns.collect());
-    (f, prompts)
+    prompts
 }
 
 /// How often f's Builder's session log has been read.
@@ -586,5 +600,116 @@ fn a_limited_agent_the_human_gets_going_in_its_pane_is_waited_for_no_longer_and_
         assert_eq!(tries_and_ends(&f), ["over"], "{status}");
         let outside = build_1_turn(wf.state()).outside_wait_seconds.expect("the wait is recorded");
         assert!(about(outside, 600), "{status}: {outside}");
+    }
+}
+
+#[test]
+fn a_dialog_in_a_limited_agent_s_pane_leaves_its_wait_as_it_was() {
+    let unnamed = limit_logged(0).replace("resetsAt", "none");
+    for (limit, tried_at, told) in
+        [(limit_logged(2 * HOUR), 2 * HOUR, "resets 06:00"), (unnamed, 5 * MINUTE, "trying again at 04:05")]
+    {
+        let (f, prompts) = logging(vec![(limit, idle()), (WORKED.to_string(), build_turn(1))]);
+        let (herdr, asked) = (Rc::clone(&f.herdr), Rc::clone(&prompts));
+        f.clock.hook(move |now| {
+            if asked.borrow().len() == 1 {
+                let status = if (100.0..130.0).contains(&now) { "blocked" } else { "idle" };
+                herdr.state().statuses.insert("build-a1b2c3".to_string(), status.to_string());
+            }
+        });
+
+        assert_eq!(f.workflow(no_pr()).run(), verdict(APPROVE));
+
+        assert_eq!(waits_told(&f), [format!("Builder is waiting on claude's usage limit, {told}")]);
+        let prompts = prompts.borrow();
+        assert_eq!(prompts.len(), 2);
+        assert!(about(prompts[1].0, tried_at), "{prompts:?}");
+    }
+}
+
+#[test]
+fn a_try_the_log_has_yet_to_record_is_no_second_limit() {
+    let (f, prompts) = logging(vec![(limit_logged(HOUR), idle())]);
+    // The first try is logged, with its refusal, only 10 seconds after it.
+    let (host, herdr, asked, clock) =
+        (Rc::clone(&f.host), Rc::clone(&f.herdr), Rc::clone(&prompts), Rc::clone(&f.clock));
+    let unlogged: Turn = Box::new(move |prompt, _, _| {
+        asked.borrow_mut().push((clock.now() as i64, prompt.to_string()));
+        "idle".to_string()
+    });
+    let (asked, clock) = (Rc::clone(&prompts), Rc::clone(&f.clock));
+    let mut build = build_turn(1);
+    let last: Turn = Box::new(move |prompt, state, host| {
+        asked.borrow_mut().push((clock.now() as i64, prompt.to_string()));
+        build(prompt, state, host)
+    });
+    f.play("build", vec![unlogged, last]);
+    let (asked, logged) = (Rc::clone(&prompts), std::cell::Cell::new(false));
+    f.clock.hook(move |now| {
+        let tried = asked.borrow().get(1).map(|p| p.0 as f64);
+        if tried.is_some_and(|at| now > at + 10.0) && !logged.replace(true) {
+            log_builder(&herdr, &host, &[PROMPTED, &limit_logged(2 * HOUR)]);
+        }
+    });
+
+    assert_eq!(f.workflow(no_pr()).run(), verdict(APPROVE));
+
+    assert_eq!(waits_told(&f).len(), 1);
+    let prompts = prompts.borrow();
+    assert_eq!(prompts.len(), 3);
+    assert!(about(prompts[2].0, 2 * HOUR), "{prompts:?}");
+}
+
+#[test]
+fn a_try_refused_before_herdr_could_see_it_work_is_taken() {
+    let (f, prompts) = logging(vec![
+        (limit_logged(HOUR), idle()),
+        (limit_logged(2 * HOUR), idle()),
+        (WORKED.to_string(), build_turn(1)),
+    ]);
+    let herdr = Rc::clone(&f.herdr);
+    f.herdr.state().wait_with = Some(Box::new(move |name, timeout_ms, until| match name {
+        "build-a1b2c3" => Err(crate::herdr::HerdrError::new("timeout", "agent wait timed out")),
+        _ => herdr.own_wait(name, timeout_ms, until),
+    }));
+
+    assert_eq!(f.workflow(no_pr()).run(), verdict(APPROVE));
+
+    assert_eq!(prompts.borrow().len(), 3);
+    assert!(!f.told.lines().iter().any(|line| line.contains("did not take its prompt")), "{:?}", f.told.lines());
+}
+
+#[test]
+fn a_run_resumed_beside_its_limited_agent_prompts_it_at_once_and_waits_only_if_it_is_refused_again() {
+    for still in [true, false] {
+        let mut state = saved_run("build", 1, &["spec", "build"]);
+        state.prompted = Some("build-1.md".to_string());
+        state.pull_request = false;
+        let host = Rc::new(FakeHost::default());
+        host.write(&format!("{D}/spec.md"), SPEC, false).unwrap();
+        let review = vec![("review", vec![review_turn(1, APPROVE)])];
+        let f = Fixture::resume(host, state, review, &["build"], &[("build", "s-build")]);
+        {
+            let mut h = f.herdr.state();
+            h.statuses.insert("build-a1b2c3".to_string(), "idle".to_string());
+            h.sessions.insert("build-a1b2c3".to_string(), "s-build".to_string());
+        }
+        // Its reset is an hour past.
+        log_builder(&f.herdr, &f.host, &[PROMPTED, &limit_logged(-HOUR)]);
+        let prompts = script_logging(
+            &f,
+            match still {
+                true => vec![(limit_logged(HOUR), idle()), (WORKED.to_string(), build_turn(1))],
+                false => vec![(WORKED.to_string(), build_turn(1))],
+            },
+        );
+
+        assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+
+        let prompts = prompts.borrow();
+        assert_eq!(prompts.len(), if still { 2 } else { 1 });
+        assert!(prompts[0].0 < 5, "{prompts:?}");
+        assert!(prompts.iter().all(|(_, text)| *text == continue_prompt(&build_1())), "{prompts:?}");
+        assert_eq!(waits_told(&f).len(), usize::from(still));
     }
 }

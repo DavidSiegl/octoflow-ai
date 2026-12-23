@@ -353,7 +353,7 @@ fn a_claude_log_s_last_limit_since_a_time_is_read_with_its_reset() {
     // 2026-10-03T04:00:00Z is 1_791_000_000.
     let read = |lines: &[String]| claude.rate_limit((lines.join("\n") + "\n").as_bytes(), 1_791_000_000.0);
     let limit = |fields: Value| limit_line("2026-10-03T04:00:01.500Z", fields);
-    let known = RateLimit { of_subscription: true, resets_at: Some(1_791_003_600) };
+    let known = RateLimit { of_subscription: true, resets_at: Some(1_791_003_600), logged_at: 1_791_000_001_500 };
 
     assert_eq!(read(&[limit(serde_json::json!({}))]), Some(known));
     let later = limit(serde_json::json!({"quotaLimits": {"resetsAt": 1_791_007_200}}));
@@ -361,7 +361,7 @@ fn a_claude_log_s_last_limit_since_a_time_is_read_with_its_reset() {
     assert_eq!(read(&[limit(serde_json::json!({})), later, "{\"cut".to_string()]), last);
     let no_reset = Some(RateLimit { resets_at: None, ..known });
     assert_eq!(read(&[limit(serde_json::json!({"quotaLimits": null}))]), no_reset);
-    let other = Some(RateLimit { of_subscription: false, resets_at: None });
+    let other = Some(RateLimit { of_subscription: false, resets_at: None, ..known });
     assert_eq!(read(&[limit(serde_json::json!({"apiError": "overloaded", "quotaLimits": null}))]), other);
 
     assert_eq!(read(&[limit_line("2026-10-03T03:59:59.900Z", serde_json::json!({}))]), None, "an earlier prompt's");
@@ -394,7 +394,8 @@ fn a_claude_session_stands_at_a_usage_limit_only_while_its_log_ends_with_one() {
         let log: String = lines.iter().map(|line| format!("{line}\n")).collect();
         harness("claude").unwrap().standing_limit(log.as_bytes())
     };
-    let found = |resets_at: Option<i64>, worked: bool| Some(UsageLimit { resets_at, worked });
+    let found =
+        |resets_at: Option<i64>, worked: bool| Some(UsageLimit { resets_at, refused_at: 1_791_000_001_500, worked });
     let reset = Some(1_791_003_600);
 
     // Claude Code's bookkeeping goes on after the limit, and a line may be only half written.
@@ -415,6 +416,14 @@ fn a_claude_session_stands_at_a_usage_limit_only_while_its_log_ends_with_one() {
     let of_subagent = limit(serde_json::json!({"isSidechain": true}));
     assert_eq!(standing(&[&prompt, &answer, &of_subagent]), None, "a subagent's");
     assert_eq!(standing(&[&prompt, &limit(none()), &of_subagent]), found(reset, true), "a subagent's after its own");
+    for local in ["<command-name>/model</command-name>", "<local-command-caveat>Caveat"] {
+        for content in [serde_json::json!(local), serde_json::json!([{"type": "text", "text": local}])] {
+            let command = said("user", serde_json::json!({"message": {"role": "user", "content": content}}));
+            assert_eq!(standing(&[&prompt, &limit(none()), &command]), found(reset, true), "{command}");
+        }
+    }
+    let skill = serde_json::json!({"message": {"content": "<command-message>lead</command-message>"}});
+    assert_eq!(standing(&[&limit(none()), &said("user", skill)]), None, "a skill's command is a prompt");
     let other = limit(serde_json::json!({"apiError": "overloaded"}));
     assert_eq!(standing(&[&prompt, &other]), None, "a 429 that is no usage limit");
     assert_eq!(standing(&[&limit(none()), &prompt, &other]), None, "nor one after a usage limit");

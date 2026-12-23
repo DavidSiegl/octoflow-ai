@@ -921,7 +921,7 @@ fn fakeherdr_plays_each_role_s_scripted_turns() {
 }
 
 /// The line Claude Code logs for a usage limit that resets at 1_791_003_600, trimmed.
-const LIMIT_LINE: &str = r#"{"type": "assistant", "error": "rate_limit", "apiError": "usage_limit_reached", "quotaLimits": {"resetsAt": 1791003600}}"#;
+const LIMIT_LINE: &str = r#"{"type": "assistant", "timestamp": "2026-10-03T04:00:01.500Z", "error": "rate_limit", "apiError": "usage_limit_reached", "quotaLimits": {"resetsAt": 1791003600}}"#;
 
 /// How a builder of harness kind in session s-1 stands to its usage limit, showing activity, on host.
 fn builder_s_limit(host: &FakeHost, kind: &str, activity: Activity) -> LimitStanding {
@@ -946,7 +946,11 @@ fn limited_host() -> FakeHost {
 #[test]
 fn only_an_idle_claude_agent_s_log_is_read_for_its_usage_limit() {
     let host = limited_host();
-    let reached = LimitStanding::Reached(UsageLimit { resets_at: Some(1_791_003_600), worked: true });
+    let reached = LimitStanding::Reached(UsageLimit {
+        resets_at: Some(1_791_003_600),
+        refused_at: 1_791_000_001_500,
+        worked: true,
+    });
 
     assert_eq!(builder_s_limit(&host, "claude", Activity::Working), LimitStanding::Unsettled);
     assert_eq!(builder_s_limit(&host, "claude", Activity::Unknown), LimitStanding::Unsettled);

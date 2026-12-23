@@ -898,31 +898,33 @@ there, a limit ends or stalls the turn as any other stop does.
 - **How a limit is told over ACP.** By fields of the error the agent answers its prompt with, never by its message:
   claude's adapter names a `rate_limit`, codex's `usageLimitExceeded`. claude's is any refusal for too many requests,
   so its session log decides: a line there that names another limit than the subscription's ends the turn, as any
-  other error does. The log is looked for where [Token usage](#token-usage) says; when it is not there, cannot be read or has
-  no line of the limit within 5 seconds, the refusal is taken for the usage limit, with no reset known.
+  other error does. The log is looked for where [Token usage](#token-usage) says; when it is not there, cannot be read
+  or has no line of the limit within 5 seconds, the refusal is taken for the usage limit, with no reset known.
 - **How a limit is told in herdr.** herdr shows a limited agent as idle, like any other that stopped. So while a claude
-  agent is idle without its handoff file, the run looks at the end of its session log, on the machine the agents run on: a log
-  that ends with the subscription's limit, with no prompt or answer of the session's own agent after it
+  agent is idle without its handoff file, the run looks at the end of its session log, on the machine the agents run on:
+  a log that ends with the subscription's limit, with no prompt or answer of the session's own agent after it
   (`Harness::standing_limit`), starts the wait. A log that is not there or cannot be read starts none, and the turn goes
   on as for any idle agent. A working agent's log is not read.
 - **How long it waits.** Until the reset that claude's session log names. codex names none, and claude's log may hold
   none or one already past: the run then tries again after 5, 10 and 20 minutes, and every 30 minutes from then on.
 - **The cap** is 6 hours a wait. A limit that resets later fails the run at once, and one still standing after 6 hours
   of tries fails it then. The error names the harness and the reset, if known. A resume continues the run in the same
-  session, and one with `--role-agent ROLE=HARNESS` in another agent.
+  session, and one with `--role-agent ROLE=HARNESS` in another agent. In herdr the limited agent still runs in its pane
+  after the failure, and an agent still running keeps its harness: quit it there before such a resume.
 - **One wait or two.** An agent limited again before it got to work, that is, before a tool call, a thought or an
   answered prompt, goes on with the same wait, of which you are told once. One that worked in between starts a new wait.
   The wait, its tries included, lasts until the agent gets to work. An agent that neither works nor stops for 2 minutes
   after a try (`LIMIT_TRY_SECONDS`) is no longer waited for, so that one that hangs still times out. In herdr, the wait
   goes on for those 2 minutes while the agent works on a try, as its log would have to be read to tell that it does. An
-  agent you get going yourself in its herdr pane ends the wait, and is not prompted at the reset. The log says when the
+  agent you get going yourself in its herdr pane ends the wait, and is not prompted at the reset; if all you did there
+  reached no model, such as closing a dialog, the wait goes on as it stood. The log says when the
   wait ends.
 - **Meanwhile** the turn's `--timeout` stands still, no idle notice is sent, and the agent takes no message, which the
   limit would refuse. `list`, `show` and the app say "waiting on claude's usage limit, resets 17:50", or "codex's usage
   limit, trying again at 17:50", in the local time of the machine the orchestrator runs on.
 
-A run stopped in the wait has nothing more to save: its resume prompts the session as any resume does, and waits
-again if the limit still holds.
+A run stopped in the wait has nothing more to save: its resume prompts the session, in herdr also where its agent still
+runs at the limit, and waits again if the limit still holds.
 
 ## Running the agents on another machine
 

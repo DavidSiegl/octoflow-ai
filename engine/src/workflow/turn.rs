@@ -186,7 +186,7 @@ impl Workflow<'_> {
             self.host.remove(&waiting_path(path))?;
             self.record_wait(&file, None)?;
         }
-        let message = self.prompt_for(how, &file, &t.text, t.fresh_text.as_deref(), path)?;
+        let message = self.prompt_for(role, how, &file, &t.text, t.fresh_text.as_deref(), path)?;
         self.announce(role, how, message.is_some(), &t.announce)?;
         self.human.log(&format!("[{role}] working in {}", self.whereabouts(role)));
         if let Some(message) = message {
@@ -345,14 +345,15 @@ impl Workflow<'_> {
     /// Errors: the agent takes neither prompt, naming what a resume does about it, or exits meanwhile; its backend
     /// fails.
     fn deliver(&mut self, role: &str, path: &str, message: &str) -> Outcome<()> {
+        let sent = self.host.now()?;
         self.prompt(role, message)?;
-        if self.taken(role, path)? {
+        if self.taken(role, path, sent)? {
             return Ok(());
         }
         self.human
             .log(&format!("[{role}] did not take its prompt within {PROMPT_DELIVERY_SECONDS}s; sending it again"));
         self.prompt(role, message)?;
-        if !self.taken(role, path)? {
+        if !self.taken(role, path, sent)? {
             let (label, place) = (self.label(role), self.whereabouts(role));
             return Err(Stopped::Failed(OrchestratorError(format!(
                 "the {label} did not take its prompt to write {path}, sent twice; see {place}, and resume to send it \
@@ -380,10 +381,11 @@ impl Workflow<'_> {
     }
 
     /// Whether the role's agent took the prompt just sent, within PROMPT_DELIVERY_SECONDS: its backend says so
-    /// (Agents::wait_taken), or path, its handoff file, exists.
+    /// (Agents::wait_taken), or path, its handoff file, exists, or the agent was refused at its usage limit since sent,
+    /// the host's time before the prompt: a refusal can be over before the backend looks.
     ///
     /// Errors: the agent exits without writing path; its backend fails.
-    fn taken(&self, role: &str, path: &str) -> Outcome<bool> {
+    fn taken(&self, role: &str, path: &str, sent: i64) -> Outcome<bool> {
         // First, for a turn so quick that the agent is done before the wait begins.
         if self.host.read(path)?.is_some() {
             return Ok(true);
@@ -394,10 +396,11 @@ impl Workflow<'_> {
         if self.host.read(path)?.is_some() {
             return Ok(true);
         }
-        if self.agents.find(&self.state, role)?.is_none() {
+        let Some(seen) = self.agents.find(&self.state, role)? else {
             return self.left_by_exited(role, path).map(|_| true);
-        }
-        Ok(false)
+        };
+        let standing = self.agents.usage_limit(&self.state, self.host, role, seen.activity)?;
+        Ok(matches!(standing, LimitStanding::Reached(limit) if limit.refused_at >= sent * 1000))
     }
 
     /// The text of path, the handoff file of role, whose agent was found exited after a look that found no file: the
@@ -452,9 +455,11 @@ impl Workflow<'_> {
         self.prompts.fill(Prompt::RetryVerdictPrompt, &values)
     }
 
-    /// What to prompt an agent that is ready as how says with; None when it only has to be waited for.
+    /// What to prompt the role's agent, ready as how says, with; None when it only has to be waited for. Errors: its
+    /// backend fails; the prompt cannot be filled in.
     fn prompt_for(
         &self,
+        role: &str,
         how: How,
         file: &str,
         text: &str,
@@ -467,7 +472,15 @@ impl Workflow<'_> {
         if self.state.prompted.as_deref() != Some(file) {
             return Ok(Some(text.to_string()));
         }
-        if how == How::Started(AgentStart::Resumed) {
+        // One alive that stopped at its usage limit goes on only when prompted, and is waited for if that still holds.
+        let limited = match self.agents.find(&self.state, role)? {
+            Some(seen) if how == How::Alive => {
+                let standing = self.agents.usage_limit(&self.state, self.host, role, seen.activity)?;
+                matches!(standing, LimitStanding::Reached(_))
+            }
+            _ => false,
+        };
+        if limited || how == How::Started(AgentStart::Resumed) {
             return Ok(Some(self.prompts.fill(Prompt::ContinuePrompt, &[("path", path)])?));
         }
         // Alive and already prompted for this file.
@@ -538,7 +551,8 @@ impl Workflow<'_> {
     /// LIMIT_RETRY_SECONDS is over. Then the agent is prompted to continue in its session. The wait, last being the
     /// turn's last one, stands until the agent gets to work, or has gone LIMIT_TRY_SECONDS without it; one limited
     /// again before it worked goes on with the same wait. An agent the human gets going before then, in its herdr pane,
-    /// ends the wait too, and is not prompted. A limit its harness is still recording is waited on already,
+    /// ends the wait too, and is not prompted; one then found at the same refusal, as after a dialog that reached no
+    /// model, takes the wait up as it stood. A limit its harness is still recording is waited on already,
     /// with nothing to tell yet. The human is told of a wait once, at its start, the turn's record holds it while it
     /// stands (record_wait; poll_wait closes it), and the log says when it ends (end_limit_wait).
     ///
@@ -585,7 +599,13 @@ impl Workflow<'_> {
             LimitStanding::Reached(limit) => limit,
         };
         let at = self.host.now()?;
-        if limit.worked {
+        let refused_before = last.as_ref().is_some_and(|w| w.refused_at == limit.refused_at);
+        let tried = last.as_ref().and_then(|w| w.tried);
+        if refused_before && tried.is_some_and(|tried| now - tried < LIMIT_TRY_SECONDS as f64) {
+            // The harness has yet to record the try.
+            return Ok(true);
+        }
+        if limit.worked && !refused_before {
             // The wait before, if it still stood at the last poll, ended since: its record is closed here, so that the
             // new wait's has a start of its own.
             if last.as_ref().is_some_and(|w| !w.over) {
@@ -596,7 +616,11 @@ impl Workflow<'_> {
         }
         let earlier = last.take();
         let goes_on = earlier.is_some();
-        let Some(wait) = LimitWait::next(earlier, &limit, at) else {
+        let next = match earlier {
+            Some(wait) if refused_before && wait.tried.is_none() => Some(LimitWait { over: false, ..wait }),
+            earlier => LimitWait::next(earlier, &limit, at),
+        };
+        let Some(wait) = next else {
             return Err(self.limit_too_long(role, limit.resets_at.filter(|reset| *reset > at)));
         };
         let when = if limit.resets_at == Some(wait.until) { "resets" } else { "trying again at" };
@@ -632,10 +656,11 @@ impl Workflow<'_> {
             }
             None => format!("which did not reset in the {hours} hours a run waits"),
         };
-        let (label, harness) = (self.label(role), self.state.harness(role));
+        let (label, harness, place) = (self.label(role), self.state.harness(role), self.whereabouts(role));
+        // An agent still running keeps its harness on a resume.
         Stopped::Failed(OrchestratorError(format!(
             "the {label} stopped at {harness}'s usage limit, {why}; a resume continues the run, and one with \
-             --role-agent {role}=HARNESS continues it with another agent"
+             --role-agent {role}=HARNESS continues it with another agent once this {harness} has quit; see {place}"
         )))
     }
 
@@ -1053,6 +1078,8 @@ fn blocked_path(path: &str, k: u32) -> String {
 /// A turn's wait for the usage limit its agent stopped at to reset (Workflow::poll_limit). Its times but tried are
 /// the host's, in seconds since the epoch.
 struct LimitWait {
+    /// The refusal it waits after, the last one found (UsageLimit::refused_at).
+    refused_at: i64,
     /// When the wait started, which the tries that found the limit standing do not change.
     started: i64,
     /// When the agent is prompted to continue: the limit's reset, or a time chosen for want of one.
@@ -1071,14 +1098,15 @@ impl LimitWait {
     /// The wait for limit, found at now: earlier going on, or a new one for None. None when it would last longer than
     /// LIMIT_WAIT_SECONDS from its start: the limit resets later, or names no reset still to come at the wait's end.
     fn next(earlier: Option<LimitWait>, limit: &UsageLimit, now: i64) -> Option<LimitWait> {
-        let wait = earlier.unwrap_or(LimitWait { started: now, until: now, chosen: 0, tried: None, over: false });
+        let new = LimitWait { refused_at: 0, started: now, until: now, chosen: 0, tried: None, over: false };
+        let wait = LimitWait { refused_at: limit.refused_at, tried: None, over: false, ..earlier.unwrap_or(new) };
         let end = wait.started + LIMIT_WAIT_SECONDS;
         if let Some(reset) = limit.resets_at.filter(|reset| *reset > now) {
-            return (reset <= end).then_some(LimitWait { until: reset, tried: None, over: false, ..wait });
+            return (reset <= end).then_some(LimitWait { until: reset, ..wait });
         }
         let seconds = LIMIT_RETRY_SECONDS[wait.chosen.min(LIMIT_RETRY_SECONDS.len() - 1)];
         let until = (now + seconds).min(end);
-        (now < end).then_some(LimitWait { until, chosen: wait.chosen + 1, tried: None, over: false, ..wait })
+        (now < end).then_some(LimitWait { until, chosen: wait.chosen + 1, ..wait })
     }
 }
 

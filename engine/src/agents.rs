@@ -105,6 +105,9 @@ pub struct UsageLimit {
     /// When it resets, in seconds since the epoch, as the agent's harness said, which may be past; None when it did
     /// not say.
     pub resets_at: Option<i64>,
+    /// Which refusal this is, two prompts' never being the same: when the agent was refused, in milliseconds since the
+    /// epoch on the agents' machine, or over ACP, when the prompt it refused was sent.
+    pub refused_at: i64,
     /// False when the agent had not got to work since the limit it stopped at before, which is then still standing;
     /// true for another limit, and for its first.
     pub worked: bool,

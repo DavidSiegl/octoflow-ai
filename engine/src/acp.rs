@@ -391,18 +391,21 @@ impl Agents for AcpAgents<'_> {
             self.human.log(&format!("[{role}] cannot read {kind}'s session log for its limit's reset: {e}"));
             None
         });
+        let refused_at = (limited.sent * 1000.0) as i64;
         match log.and_then(|log| h.rate_limit(&log, limited.sent)) {
             Some(limit) if !limit.of_subscription => {
                 connection.fail_limited();
                 Ok(LimitStanding::Clear)
             }
-            Some(limit) => {
-                Ok(LimitStanding::Reached(UsageLimit { resets_at: limit.resets_at, worked: limited.worked }))
-            }
+            Some(limit) => Ok(LimitStanding::Reached(UsageLimit {
+                resets_at: limit.resets_at,
+                refused_at,
+                worked: limited.worked,
+            })),
             None if h.logs_limits() && limited.answered.elapsed() < Duration::from_millis(LIMIT_LOG_MS) => {
                 Ok(LimitStanding::Unsettled)
             }
-            None => Ok(LimitStanding::Reached(UsageLimit { resets_at: None, worked: limited.worked })),
+            None => Ok(LimitStanding::Reached(UsageLimit { resets_at: None, refused_at, worked: limited.worked })),
         }
     }
 

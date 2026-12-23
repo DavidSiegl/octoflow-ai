@@ -213,9 +213,10 @@ When a claude agent reaches its subscription's usage limit, the run waits and th
 does for a codex agent of a run the desktop app started. The run waits until the limit resets, where claude says when,
 and otherwise tries again after 5, 10 and 20 minutes and then every 30. You are notified once, and `list`, `show` and
 the app say what the run waits on, such as "claude's usage limit, resets 17:50". A limit that lasts more than 6 hours
-fails the run; resume it once the limit has reset, or with another agent for the role. In a run the CLI started, only claude agents are
-waited for; if you get one going again yourself in its herdr pane, the wait ends. Agents of other harnesses are waited
-for in no run. [Design](design.md#usage-limits) has the details.
+fails the run; resume it once the limit has reset, or with another agent for the role (`--role-agent`), after quitting
+the limited one if it still runs in its herdr pane. In a run the CLI started, only claude agents are waited for; if you
+get one going again yourself in its herdr pane, the wait ends. Agents of other harnesses are waited for in no run.
+[Design](design.md#usage-limits) has the details.
 
 ## Exit status
 

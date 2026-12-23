@@ -1381,7 +1381,15 @@ fn logged_limit(api_error: &str, resets_at: i64) -> FakeHost {
 
 /// The builder's limit, which resets at 1_791_003_600 by its claude's log; worked as UsageLimit::worked says.
 fn reached(worked: bool) -> LimitStanding {
-    LimitStanding::Reached(UsageLimit { resets_at: Some(1_791_003_600), worked })
+    LimitStanding::Reached(UsageLimit { resets_at: Some(1_791_003_600), refused_at: 0, worked })
+}
+
+/// standing with the time of its refusal, which the test's clock decides, as 0.
+fn undated(standing: LimitStanding) -> LimitStanding {
+    match standing {
+        LimitStanding::Reached(limit) => LimitStanding::Reached(UsageLimit { refused_at: 0, ..limit }),
+        other => other,
+    }
 }
 
 #[test]
@@ -1391,7 +1399,7 @@ fn a_claude_agent_s_limit_is_told_with_its_log_s_reset_and_the_session_goes_on()
     let standing = |text: &str| {
         answered(&agents, &f, text);
         let host = logged_limit("usage_limit_reached", 1_791_003_600);
-        agents.usage_limit(&f.run, &host, "builder", Activity::Idle).expect("usage_limit")
+        undated(agents.usage_limit(&f.run, &host, "builder", Activity::Idle).expect("usage_limit"))
     };
 
     assert_eq!(standing("LIMITED"), reached(true), "its first");
@@ -1466,10 +1474,10 @@ fn a_claude_agent_s_limit_without_a_line_in_a_log_that_can_be_read_is_told_once_
         let asked = Instant::now();
         answered(&agents, &f, "LIMITED");
 
-        let told = LimitStanding::Reached(UsageLimit { resets_at: None, worked: true });
+        let told = LimitStanding::Reached(UsageLimit { resets_at: None, refused_at: 0, worked: true });
         assert!(eventually(|| match standing() {
             LimitStanding::Unsettled => false,
-            other => other == told,
+            other => undated(other) == told,
         }));
         assert!(asked.elapsed() >= Duration::from_millis(LIMIT_LOG_MS), "{:?}", asked.elapsed());
         let why = "[builder] cannot read claude's session log for its limit's reset: cat: Permission denied";
@@ -1499,7 +1507,7 @@ fn a_codex_agent_s_usage_limit_is_told_at_once_without_a_reset_and_its_other_err
 
     answered(&agents, &f, "LIMITED");
     let limit = agents.usage_limit(&f.run, &host, "builder", Activity::Idle).expect("usage_limit");
-    assert_eq!(limit, LimitStanding::Reached(UsageLimit { resets_at: None, worked: true }));
+    assert_eq!(undated(limit), LimitStanding::Reached(UsageLimit { resets_at: None, refused_at: 0, worked: true }));
 
     f.put("limit.json", &CODEX_LIMIT.replace("usageLimitExceeded", "serverOverloaded"));
     agents.prompt(&f.run, "builder", "LIMITED").expect("prompt");

@@ -77,7 +77,8 @@ impl FakeAgents {
         *self.find.borrow_mut() = Some(Box::new(f));
     }
 
-    /// Answer Agents::usage_limit with f, in place of the herdr's, which reads the host's session log: an agent stopped at its usage limit.
+    /// Answer Agents::usage_limit with f, in place of the herdr's, which reads the host's session log: an agent stopped
+    /// at its usage limit.
     pub fn replace_usage_limit(&self, f: impl Fn(&RunState, &str) -> LimitStanding + 'static) {
         *self.usage_limit.borrow_mut() = Some(Box::new(f));
     }
