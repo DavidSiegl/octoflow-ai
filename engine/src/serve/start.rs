@@ -12,6 +12,7 @@ use crate::env::ConfigDir;
 use crate::error::OrchestratorError;
 use crate::harness::{harness, PERMISSION_MODES};
 use crate::interrupt::Interrupt;
+use crate::json::Object;
 use crate::pipeline::Pipeline;
 use crate::prompts::Prompts;
 use crate::state::LOCAL_GATE;
@@ -70,6 +71,22 @@ pub enum TaskSource {
     Issue(u64),
 }
 
+impl TaskSource {
+    /// The one of "task" and "issue" that body gives. Errors: it gives both or neither, or one of another shape than
+    /// RunRequest::parse says.
+    fn read(body: &Body) -> Result<TaskSource, String> {
+        match (body.text("task")?, body.given("issue")) {
+            (Some(task), None) => Ok(TaskSource::Text(task_arg(&task).map_err(|why| format!("task: {why}"))?)),
+            (None, Some(issue)) => {
+                let number = issue.as_u64().filter(|&n| n > 0);
+                Ok(TaskSource::Issue(number.ok_or("issue must be a whole number from 1")?))
+            }
+            (None, None) => Err("task or issue must be given: what to build".into()),
+            (Some(_), Some(_)) => Err("task cannot be given with issue: the issue is the task".into()),
+        }
+    }
+}
+
 /// A run POST /run is asked to start: its body, as RunRequest::parse reads it, each field `run`'s flag or argument
 /// of the same meaning. An unset one is left to `run`'s default.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +137,64 @@ const FIELDS: [&str; 13] = [
     "answer_reviews",
 ];
 
+/// POST /run's body as its fields, all of them among FIELDS and free of NULs, each read as one kind of setting. A
+/// field that is null counts as left out. Every reader's error names the field, in words a client can show.
+struct Body(Object);
+
+impl Body {
+    /// Errors: bytes are not a JSON object, or it has a field not in FIELDS, or a NUL in a string.
+    fn read(bytes: &[u8]) -> Result<Body, String> {
+        let fields = super::json_object(bytes).ok_or("the body must be a JSON object")?;
+        if let Some(unknown) = fields.keys().find(|k| !FIELDS.contains(&k.as_str())) {
+            return Err(format!("unknown field {unknown:?}; the fields are {}", FIELDS.join(", ")));
+        }
+        if fields.values().any(json_holds_nul) {
+            return Err("the body's strings must hold no NUL character, which no command's argument can".to_string());
+        }
+        Ok(Body(fields))
+    }
+
+    /// The field name as it came; None when it is left out.
+    fn given(&self, name: &str) -> Option<&Value> {
+        self.0.get(name).filter(|v| !v.is_null())
+    }
+
+    /// The text of the field name, never empty; None when it is left out. Errors: it is anything else.
+    fn text(&self, name: &str) -> Result<Option<String>, String> {
+        match self.given(name) {
+            None => Ok(None),
+            Some(Value::String(s)) if !s.is_empty() => Ok(Some(s.clone())),
+            Some(_) => Err(format!("{name} must be a string that is not empty")),
+        }
+    }
+
+    /// Whether the field name is true; None when it is left out. Errors: it is not a boolean.
+    fn choice(&self, name: &str) -> Result<Option<bool>, String> {
+        match self.given(name) {
+            None => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(format!("{name} must be true or false")),
+        }
+    }
+
+    /// The (role, setting) pairs of the field name, in its order; none when it is left out. Errors: it is not an object
+    /// of role to a string that is not empty.
+    fn by_role(&self, name: &str) -> Result<Vec<(String, String)>, String> {
+        let Some(field) = self.given(name) else { return Ok(vec![]) };
+        let shape = || format!("{name} must be an object of role to a string that is not empty");
+        // A role with `=` would split elsewhere than its own end in --role-agent's and --role-model's ROLE=VALUE.
+        let role_ok = |role: &str| !role.is_empty() && !role.contains('=');
+        let pairs = field.as_object().ok_or_else(shape)?;
+        pairs
+            .iter()
+            .map(|(role, v)| match v.as_str() {
+                Some(v) if role_ok(role) && !v.is_empty() => Ok((role.clone(), v.to_string())),
+                _ => Err(shape()),
+            })
+            .collect()
+    }
+}
+
 impl RunRequest {
     /// The run body asks for: a JSON object with either "task", a string that is not blank (task_arg), or "issue", a
     /// whole number from 1, and any of "workflow", "agent" and "model", each a string that is not empty, "agent" a
@@ -133,60 +208,32 @@ impl RunRequest {
     /// crate::harness::harness, as the CLI's --agent gives it, after the field and the role for one of role_agents
     /// (`role_agents build: agent vim is not a harness …`).
     pub fn parse(body: &[u8]) -> Result<RunRequest, String> {
-        let Some(fields) = super::json_object(body) else { return Err("the body must be a JSON object".to_string()) };
-        if let Some(unknown) = fields.keys().find(|k| !FIELDS.contains(&k.as_str())) {
-            return Err(format!("unknown field {unknown:?}; the fields are {}", FIELDS.join(", ")));
-        }
-        if fields.iter().any(|(name, json)| holds_nul(name) || json_holds_nul(json)) {
-            return Err("the body's strings must hold no NUL character, which no command's argument can".to_string());
-        }
-        let given = |name: &str| fields.get(name).filter(|v| !v.is_null());
-        let text = |name: &str| -> Result<Option<String>, String> {
-            match given(name) {
-                None => Ok(None),
-                Some(Value::String(s)) if !s.is_empty() => Ok(Some(s.clone())),
-                Some(_) => Err(format!("{name} must be a string that is not empty")),
-            }
-        };
-        let choice = |name: &str| match given(name) {
-            None => Ok(None),
-            Some(Value::Bool(b)) => Ok(Some(*b)),
-            Some(_) => Err(format!("{name} must be true or false")),
-        };
-        let flag = |name: &str| choice(name).map(|given| given.unwrap_or(false));
-        let task = match (text("task")?, given("issue")) {
-            (Some(task), None) => TaskSource::Text(task_arg(&task).map_err(|why| format!("task: {why}"))?),
-            (None, Some(issue)) => {
-                let number = issue.as_u64().filter(|&n| n > 0);
-                TaskSource::Issue(number.ok_or("issue must be a whole number from 1")?)
-            }
-            (None, None) => return Err("task or issue must be given: what to build".into()),
-            (Some(_), Some(_)) => return Err("task cannot be given with issue: the issue is the task".into()),
-        };
-        let workflow = text("workflow")?;
-        let agent = text("agent")?;
+        let body = Body::read(body)?;
+        let task = TaskSource::read(&body)?;
+        let workflow = body.text("workflow")?;
+        let agent = body.text("agent")?;
         if let Some(kind) = &agent {
             harness(kind).map_err(|e| e.0)?;
         }
-        let model = text("model")?;
-        let role_agents = by_role(given("role_agents"), "role_agents")?;
+        let model = body.text("model")?;
+        let role_agents = body.by_role("role_agents")?;
         for (role, kind) in &role_agents {
             harness(kind).map_err(|e| format!("role_agents {role}: {}", e.0))?;
         }
-        let role_models = by_role(given("role_models"), "role_models")?;
-        let permission_mode = match given("permission_mode") {
+        let role_models = body.by_role("role_models")?;
+        let permission_mode = match body.given("permission_mode") {
             None => None,
             Some(Value::String(mode)) if PERMISSION_MODES.contains(&mode.as_str()) => Some(mode.clone()),
             Some(_) => return Err(format!("permission_mode must be one of {}", PERMISSION_MODES.join(", "))),
         };
-        let no_pr = flag("no_pr")?;
-        let worktree = flag("worktree")?;
-        let quality_gate = flag("quality_gate")?;
-        let watch_pr = choice("watch_pr")?;
+        let no_pr = body.choice("no_pr")?.unwrap_or(false);
+        let worktree = body.choice("worktree")?.unwrap_or(false);
+        let quality_gate = body.choice("quality_gate")?.unwrap_or(false);
+        let watch_pr = body.choice("watch_pr")?;
         if no_pr && watch_pr == Some(true) {
             return Err("watch_pr cannot be true with no_pr: a run without a pull request has none to watch".into());
         }
-        let answer_reviews = choice("answer_reviews")?;
+        let answer_reviews = body.choice("answer_reviews")?;
         let unanswerable = if no_pr {
             Some("no_pr: a run without a pull request has no reviews to answer")
         } else if watch_pr == Some(false) {
@@ -307,23 +354,6 @@ fn json_holds_nul(json: &Value) -> bool {
         Value::Object(fields) => fields.iter().any(|(k, v)| holds_nul(k) || json_holds_nul(v)),
         _ => false,
     }
-}
-
-/// The (role, setting) pairs of field, the body's field name, in its order; none when it is not given. Errors: field
-/// is not an object of role to a string that is not empty.
-fn by_role(field: Option<&Value>, name: &str) -> Result<Vec<(String, String)>, String> {
-    let Some(field) = field else { return Ok(vec![]) };
-    let shape = || format!("{name} must be an object of role to a string that is not empty");
-    // A role with `=` would split elsewhere than its own end in --role-agent's and --role-model's ROLE=VALUE.
-    let role_ok = |role: &str| !role.is_empty() && !role.contains('=');
-    let pairs = field.as_object().ok_or_else(shape)?;
-    pairs
-        .iter()
-        .map(|(role, v)| match v.as_str() {
-            Some(v) if role_ok(role) && !v.is_empty() => Ok((role.clone(), v.to_string())),
-            _ => Err(shape()),
-        })
-        .collect()
 }
 
 #[cfg(test)]
