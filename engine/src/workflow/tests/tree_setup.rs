@@ -114,12 +114,13 @@ fn a_setup_that_fails_or_dies_fails_the_run_before_any_agent() {
         let (f, setups) = run_with_setup(&[Some(end)]);
         let e = failure(f.workflow(RunSettings::default()).run());
         let want = format!(
-            "setting up worktree {WORKTREE}: `npm ci` {why}. Its output is in {}; it ends:\nnpm error code ENOENT",
+            "setting up worktree {WORKTREE}: `npm ci` {why}. It took 0s; its output is in {}; it ends:\nnpm error code ENOENT",
             output(&f, 1)
         );
         assert_eq!(e, want);
         assert!(f.herdr.state().calls.is_empty());
-        assert_eq!(setups.borrow().stops, 0);
+        // What it left running in the background is stopped.
+        assert_eq!(setups.borrow().stops, 1);
 
         // The setup is still owed, so a resume runs it again, and then goes on.
         let f = resumed(f);
@@ -138,7 +139,7 @@ fn a_setup_that_leaves_changes_fails_the_run_naming_the_first_files() {
     // The fake's status lists each file by its whole path; the test on real git below reads git's own.
     let left = "left changes git would commit into the run's change, in";
     assert!(e.contains(&format!("`npm ci` {left} {WORKTREE}/dist/10.js, ")), "{e}");
-    assert!(e.contains("/dist/19.js and 2 more; have git ignore them. Its output is in "), "{e}");
+    assert!(e.contains("/dist/19.js and 2 more; have git ignore them. It took 0s; its output is in "), "{e}");
     assert!(e.ends_with("npm error code ENOENT"), "{e}");
     assert!(f.herdr.state().calls.is_empty());
 }
@@ -157,7 +158,10 @@ fn a_setup_past_its_limit_is_stopped_and_the_run_never_looked_stale_meanwhile() 
 
     let e = failure(f.workflow(RunSettings::default()).run());
 
-    assert!(e.contains("`npm ci` did not finish within 30 minutes and was stopped. Its output is in "), "{e}");
+    assert!(
+        e.contains("`npm ci` did not finish within 30 minutes and was stopped. It took 30m 00s; its output is in "),
+        "{e}"
+    );
     assert_eq!(setups.borrow().stops, 1);
     let took = f.clock.now();
     assert!(took >= SETUP_TIMEOUT as f64 && took <= (SETUP_TIMEOUT + SETUP_POLL_SECONDS) as f64, "{took}");
@@ -270,11 +274,12 @@ fn fixing(tree: bool) -> Fixture {
 }
 
 #[test]
-fn a_fix_rounds_new_worktree_is_set_up_by_the_runs_base_before_its_agent_opens() {
+fn a_fix_rounds_new_worktree_is_set_up_as_a_merged_commit_asks_before_its_agent_opens() {
     let f = fixing(false);
-    let setups = set_up_by(&f, "abc123", "npm ci", &[]);
-    // The run's own branch asks for another.
+    let setups = set_up_by(&f, "merge-base-of-origin/main", "npm ci", &[]);
+    // The run's own branch asks for another, as does its recorded base, which origin's base may not hold.
     commit_file(&f, "f00d", "[worktree]\nsetup = \"the run's\"\n");
+    commit_file(&f, "abc123", "[worktree]\nsetup = \"never merged\"\n");
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     let tree = format!("/proj/{WORKTREES_DIR}/{}", f.state.key());
     assert_eq!(setups.borrow().started, [(tree, "npm ci".to_string())]);
@@ -286,10 +291,64 @@ fn a_fix_rounds_worktree_still_there_is_set_up_only_if_its_setup_was_left_unfini
     for owed in [None, Some("abc123".to_string())] {
         let mut f = fixing(true);
         f.state.setup_owed = owed.clone();
-        let setups = set_up_by(&f, "abc123", "npm ci", &[]);
+        // The setup left unfinished could not succeed; the pull request's branch has its correction since.
+        let setups = set_up_by(&f, "merge-base-of-origin/main", "npm ci", &[]);
+        commit_file(&f, "abc123", "[worktree]\nsetpu = \"npm ci\"\n");
         assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
-        assert_eq!(setups.borrow().started.len(), usize::from(owed.is_some()), "{owed:?}");
+        let ran: Vec<String> = setups.borrow().started.iter().map(|(_, command)| command.clone()).collect();
+        assert_eq!(ran, if owed.is_some() { vec!["npm ci"] } else { vec![] }, "{owed:?}");
     }
+}
+
+#[test]
+fn a_dropped_fix_rounds_setup_is_stopped_before_its_worktree_is_removed() {
+    let mut f = fixing(true);
+    f.state.setup_owed = Some("abc123".into());
+    let setups = set_up_by(&f, "abc123", "npm ci", &[]);
+    f.put(&format!("{}/job-1/group", f.state.setup_dir()), "4242");
+    // Merged while no orchestrator ran, so the round answers nothing any more.
+    f.host.state().watched.values_mut().for_each(|looks| drop(looks.pop_front()));
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    assert_eq!((setups.borrow().stops, setups.borrow().started.len()), (1, 0));
+    assert!(f.host.state().worktrees.is_empty());
+}
+
+/// run_with_setup, origin's main moving on to the commit later during the interview, which names the setup command
+/// npm ci --later.
+fn run_whose_base_moves(ends: &[Option<&'static str>]) -> (Fixture, Rc<RefCell<Setups>>) {
+    let mut spec = spec_turn();
+    let moving: Turn = Box::new(move |prompt, state, host| {
+        host.state().upstream = Some("later".into());
+        spec(prompt, state, host)
+    });
+    let script = vec![("spec", vec![moving]), ("review", vec![review_turn(1, APPROVE)])];
+    let f = worktree_run(Rc::new(FakeHost::default()), Some(script));
+    let setups = set_up_by(&f, "origin/main", "npm ci", ends);
+    commit_file(&f, "later", "[worktree]\nsetup = \"npm ci --later\"\n");
+    (f, setups)
+}
+
+#[test]
+fn a_tree_moved_to_a_later_base_after_the_interview_is_set_up_again_as_that_base_asks() {
+    let (f, setups) = run_whose_base_moves(&[]);
+    assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
+    let tree = WORKTREE.to_string();
+    assert_eq!(setups.borrow().started, [(tree.clone(), "npm ci".into()), (tree, "npm ci --later".to_string())]);
+    // The Spec Collector was there, the Builder not yet.
+    assert_eq!(setups.borrow().agents_before, [0, 1]);
+}
+
+#[test]
+fn a_resume_finishes_the_setup_that_failed_on_a_later_base() {
+    let (f, setups) = run_whose_base_moves(&[Some("0"), Some("1")]);
+    let e = failure(f.workflow(RunSettings::default()).run());
+    assert!(e.contains("`npm ci --later` exited with status 1"), "{e}");
+    assert_eq!(text(&f.saved(), "setup_owed").as_deref(), Some("later"));
+
+    let f = resumed(f);
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    let ran: Vec<String> = setups.borrow().started.iter().map(|(_, command)| command.clone()).collect();
+    assert_eq!(ran, ["npm ci", "npm ci --later", "npm ci --later"]);
 }
 
 /// Call body with a Workflow of a worktree run of repo on host, whose worktree, its path given, is made and owed the
@@ -334,6 +393,39 @@ fn on_real_git_the_command_runs_in_the_tree_and_what_it_leaves_unignored_fails_i
         assert!(e.contains("in a.txt, deps/a; have git ignore them"), "{e}");
         assert!(e.ends_with("; it printed nothing"), "{e}");
         assert_eq!(wf.state().setup_owed, repo.base);
+    });
+}
+
+#[test]
+fn on_real_git_a_base_that_moved_sets_the_tree_up_and_one_that_did_not_does_not() {
+    let interrupt = Interrupt::new();
+    for moves in [true, false] {
+        let repo = Repo::with_host(&[(".gitignore", "made\n")], ProcessHost::local(&interrupt));
+        with_a_real_tree(&repo, &repo.host, &interrupt, |wf, tree, _| {
+            wf.set_up_tree().unwrap();
+            if moves {
+                repo.commit(&[("octoflow.toml", "[worktree]\nsetup = \"git rev-parse HEAD > made\"\n")], "setup");
+                repo.git(&["push", "--quiet", "origin", "main"]);
+            }
+            wf.switch_to_branch().unwrap();
+            let at = std::fs::read_to_string(format!("{tree}/made")).ok();
+            let head = repo.host.git_head(tree).unwrap().unwrap();
+            assert_eq!(at, moves.then(|| format!("{head}\n")));
+            assert_eq!(wf.state().setup_owed, None);
+        });
+    }
+}
+
+#[test]
+fn a_failed_setup_leaves_nothing_running() {
+    let interrupt = Interrupt::new();
+    let file = "[worktree]\nsetup = \"sleep 300 & echo $! > child; exit 1\"\n";
+    let repo = Repo::with_host(&[("octoflow.toml", file)], ProcessHost::local(&interrupt));
+    with_a_real_tree(&repo, &repo.host, &interrupt, |wf, tree, _| {
+        let e = wf.set_up_tree().unwrap_err().to_string();
+        assert!(e.contains("exited with status 1"), "{e}");
+        let child = std::fs::read_to_string(format!("{tree}/child")).unwrap();
+        assert!(!crate::host_job::tests::alive(&child));
     });
 }
 

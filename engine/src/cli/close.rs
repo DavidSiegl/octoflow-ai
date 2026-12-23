@@ -13,6 +13,7 @@ use crate::agents::RunPlaces;
 use crate::constants::{EXIT_ERROR, RUNS_DIR};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, Host, RunScope};
+use crate::host_job;
 use crate::runs::Condition;
 use crate::state::{refs_prefix, Backend, RunState, SavedRun};
 
@@ -605,6 +606,8 @@ impl Plan<'_> {
             self.places.end(self.state)?;
             world.say(&format!("closed {place}"));
         }
+        // The setup command of an orchestrator that was killed: it would go on writing into a worktree that is gone.
+        host_job::stop_left(host, &self.state.setup_dir())?;
         if let WorktreeFate::Discarded { path, changes, branch } = &self.worktree {
             if changes.is_some() {
                 self.say_changes(world, "discarding");

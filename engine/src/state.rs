@@ -224,7 +224,8 @@ pub struct RunState {
     /// there. None for a run in the project's checkout, cwd. cwd stays the project, where the run directory is.
     pub worktree: Option<String>,
     /// The base commit whose octoflow.toml names the setup command (crate::project_file) that has yet to finish in
-    /// worktree: from before the engine makes a tree there until the command succeeded, so that a resume runs it again.
+    /// worktree: from before the engine makes a tree there, or moves it to that commit, until the command succeeded, so
+    /// that a resume runs it again. One left by a fix round's tree that is gone says nothing: the next tree's replaces it.
     /// None for a tree that is set up or needs no setup, and in a state saved before there were setups. Saved only when
     /// set.
     #[serde(default, skip_serializing_if = "Option::is_none")]

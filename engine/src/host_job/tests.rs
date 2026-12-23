@@ -21,7 +21,7 @@ fn word(host: &dyn Host, job: &HostJob) -> String {
 }
 
 /// Wait up to 30 s for a file at path.
-fn until_written(path: &str) {
+pub(crate) fn until_written(path: &str) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !std::path::Path::new(path).exists() {
         assert!(Instant::now() < deadline, "nothing wrote {path} within 30 s");
@@ -30,14 +30,14 @@ fn until_written(path: &str) {
 }
 
 /// Whether process pid runs: it exists and is no zombie.
-fn alive(pid: &str) -> bool {
+pub(crate) fn alive(pid: &str) -> bool {
     let ps = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().expect("ps");
     let stat = String::from_utf8(ps.stdout).unwrap();
     !stat.trim().is_empty() && !stat.starts_with('Z')
 }
 
 /// Starts a child that sleeps, writes its pid to $1, and waits for it.
-const WITH_A_CHILD: &str = "sleep 300 & echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; wait; ended 0";
+pub(crate) const WITH_A_CHILD: &str = "sleep 300 & echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; wait; ended 0";
 
 #[test]
 fn a_job_says_how_it_ended_and_its_output_outlasts_it() {
@@ -89,6 +89,44 @@ fn a_job_an_engine_that_died_left_running_is_stopped_from_its_directory() {
 
     assert!(!left.running(&host).unwrap());
     assert!(!alive(&read(&pid)));
+}
+
+#[test]
+fn a_gate_job_an_engine_from_before_host_job_left_is_stopped_by_its_old_name() {
+    let (tmp, host) = (TempDir::new(), ProcessHost::local(&Interrupt::new()));
+    let pid = tmp.join("pid");
+    let dir = next_dir(&host, &tmp.path()).unwrap();
+    let old_name = job_name(&dir).replace("octoflow-job-", "octoflow-gate-job-");
+    let script = format!("ended() {{ :; }}; {WITH_A_CHILD}");
+    let argv = ["sh", "-c", LAUNCH, "_", &log_path(&dir), "sh", "-c", &script, &old_name, &pid];
+    host.write(&group_path(&dir), &host.check(&argv, None, DEFAULT_TIMEOUT).unwrap(), false).unwrap();
+    until_written(&pid);
+
+    stop_left(&host, &tmp.path()).unwrap();
+
+    assert!(!alive(&read(&pid)));
+}
+
+#[test]
+fn a_left_job_that_runs_where_ps_cannot_name_it_is_an_error_and_stays_on_record() {
+    let (tmp, real) = (TempDir::new(), ProcessHost::local(&Interrupt::new()));
+    let (jobs, pid) = (tmp.join("jobs"), tmp.join("pid"));
+    let job = HostJob::start(&real, &next_dir(&real, &jobs).unwrap(), WITH_A_CHILD, &[&pid]).unwrap();
+    until_written(&pid);
+    // As BusyBox's, which knows no -ww and no -p.
+    let bin = tmp.join("bin");
+    tool(&bin, "ps", "#!/bin/sh\necho \"ps: invalid option -- 'w'\" >&2\nexit 1\n");
+    let host = host_with_tools(&bin);
+
+    let e = stop_left(&host, &jobs).unwrap_err().to_string();
+    assert!(e.contains(&format!("cannot tell whether process group {} is still a job", job.group())), "{e}");
+    assert!(alive(&read(&pid)));
+
+    // The record stayed, so a ps that can tell finds the job; once it is gone, none is asked.
+    stop_left(&real, &jobs).unwrap();
+    assert!(!alive(&read(&pid)));
+    real.write(&group_path(&format!("{jobs}/job-1")), job.group(), false).unwrap();
+    stop_left(&host, &jobs).unwrap();
 }
 
 /// A Host whose commands find in bin, a directory it makes under tmp, all that jobs use but setsid, with shell as sh

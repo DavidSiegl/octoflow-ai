@@ -2180,7 +2180,7 @@
      ],
      "files": {
       ".gitignore": "deps/\n",
-      "octoflow.toml": "[worktree]\nsetup = \"mkdir deps && echo installed | tee deps/calc.txt\"\n"
+      "octoflow.toml": "[worktree]\nsetup = \"mkdir -p deps && echo installed | tee deps/calc.txt\"\n"
      }
     },
     {
@@ -2233,7 +2233,7 @@
      ],
      "files": {
       ".gitignore": "deps/\n",
-      "octoflow.toml": "[worktree]\nsetup = \"mkdir deps && echo installed | tee deps/calc.txt\"\n"
+      "octoflow.toml": "[worktree]\nsetup = \"mkdir -p deps && echo installed | tee deps/calc.txt\"\n"
      }
     },
     {

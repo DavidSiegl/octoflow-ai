@@ -17,9 +17,11 @@ ended "$?""#;
 const FILES_NAMED: usize = 10;
 
 impl Workflow<'_> {
-    /// Record, before a worktree is made for the run, the setup it will be owed: the one base, a commit, asks for
-    /// (RunState::setup_owed), or none. Saved here, so that an engine that dies once the tree is there leaves a run
-    /// whose resume sets it up. Errors: base's octoflow.toml is not valid (setup_command); saving fails.
+    /// Record, before the run's worktree is made or moved to another base, the setup it will be owed: the one base
+    /// asks for (RunState::setup_owed), or none. base is a commit origin's base branch holds, never one only this clone
+    /// or the pull request has, since whoever may merge there decides the command. Saved here, so that an engine that
+    /// dies once the tree is there leaves a run whose resume sets it up. Errors: base's octoflow.toml is not valid
+    /// (setup_command); saving fails.
     pub(super) fn owe_setup(&mut self, base: &str) -> Outcome<()> {
         let command = setup_command(self.host, &self.state.cwd, base)?;
         self.state.setup_owed = command.map(|_| base.to_string());
@@ -43,7 +45,8 @@ impl Workflow<'_> {
     }
 
     /// Run command in the run's worktree as a job under RunState::setup_dir, the one an engine that died left there
-    /// stopped first, and wait for it. Errors: as set_up_tree's.
+    /// stopped first, and wait for it. One that fails leaves nothing running that could meet the next try in the tree.
+    /// Errors: as set_up_tree's.
     fn run_setup(&mut self, command: &str) -> Outcome<()> {
         let (host, tree, jobs) = (self.host, self.state.work_dir().to_string(), self.state.setup_dir());
         host_job::stop_left(host, &jobs)?;
@@ -54,14 +57,24 @@ impl Workflow<'_> {
         let started = self.clocks.monotonic();
         let limit = (SETUP_POLL_SECONDS, started + SETUP_TIMEOUT as f64);
         let ended = self.await_job("the setup command", limit, |host| job.ended(host), |host| job.stop(host))?;
-        if let Some(why) = setup_problem(host, &tree, ended.as_deref())? {
+        let took = format_duration((self.clocks.monotonic() - started) as i64);
+        let problem = setup_problem(host, &tree, ended.as_deref());
+        if ended.is_some() && !matches!(problem, Ok(None)) {
+            // The command ended, but not what it may have left in the background. Run as a finally block, so that a
+            // Ctrl-C still pending lets the stop start.
+            if let Err(e) = self.interrupt.finally(|| job.stop(host)) {
+                self.human.log(&format!("could not stop what the setup command left running: {e}"));
+            }
+        }
+        if let Some(why) = problem? {
             let said = job.log_end(host)?;
             let said = if said.is_empty() { "it printed nothing".into() } else { format!("it ends:\n{said}") };
-            let why =
-                format!("setting up worktree {tree}: `{command}` {why}. Its output is in {}; {said}", job.log_path());
+            let why = format!(
+                "setting up worktree {tree}: `{command}` {why}. It took {took}; its output is in {}; {said}",
+                job.log_path()
+            );
             return Err(OrchestratorError(why).into());
         }
-        let took = format_duration((self.clocks.monotonic() - started) as i64);
         self.human.log(&format!("set up worktree {tree} in {took}"));
         Ok(())
     }

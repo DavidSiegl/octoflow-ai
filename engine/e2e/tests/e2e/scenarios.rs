@@ -582,7 +582,7 @@ pub fn worktree_run(w: &mut World) {
 /// worktree before the interview's agent starts, and what it makes, which git ignores, stays out of the pull request.
 /// The checkout, still without the file main has, holds another uncommitted, which does not count.
 pub fn worktree_set_up(w: &mut World) {
-    let setup = "[worktree]\nsetup = \"mkdir deps && echo installed | tee deps/calc.txt\"\n";
+    let setup = "[worktree]\nsetup = \"mkdir -p deps && echo installed | tee deps/calc.txt\"\n";
     w.push_to_origin(&[("octoflow.toml", setup), (".gitignore", "deps/\n")], "Name the setup command");
     w.write("project/octoflow.toml", "[worktree]\nsetup = \"echo not this one; exit 1\"\n");
     approved_roles(w);

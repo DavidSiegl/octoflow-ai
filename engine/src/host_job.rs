@@ -58,11 +58,23 @@ echo "$k""#;
 /// a PID 1 that does not reap orphans (docker run without --init), is still listed, in state Z and named `[sh]
 /// <defunct>`, so it counts as died. A group is named `-"$g"` after the signal, without `--`, which dash's kill
 /// refuses.
+///
+/// Engines before host_job started the gate's jobs as octoflow-gate-job-<hex>, so a leader of that name is the job
+/// too, for a run resumed after an upgrade. Fails for a group that still runs and is not `tracked` where ps knows none
+/// of these options, as BusyBox's: it cannot tell the job from whatever has its id since.
 const STOP: &str = r#"g=$1 name=$2 known=$3
+kill -0 -"$g" 2>/dev/null || exit 0
 leader=$(ps -ww -o stat=,args= -p "$g" 2>/dev/null)
 case $leader in
-'' | Z*) [ "$known" = tracked ] || exit 0 ;;
-*) case " $leader " in *" $name "*) ;; *) exit 0 ;; esac ;;
+'' | Z*)
+    if [ "$known" != tracked ]; then
+        ps -ww -o stat=,args= -p "$$" >/dev/null 2>&1 && exit 0
+        echo "cannot tell whether process group $g is still a job an earlier engine left, which takes a ps with" \
+            "-ww, -o and -p; stop that group if it is" >&2
+        exit 1
+    fi
+    ;;
+*) case " $leader " in *" $name "* | *" octoflow-gate-${name#octoflow-} "*) ;; *) exit 0 ;; esac ;;
 esac
 kill -INT -"$g" 2>/dev/null || exit 0
 for _ in 1 2 3 4 5; do kill -0 -"$g" 2>/dev/null || exit 0; sleep 1; done
@@ -102,7 +114,8 @@ pub fn next_dir(host: &dyn Host, jobs_dir: &str) -> Result<String, OrchestratorE
 
 /// Stop each job an earlier engine left running in jobs_dir, as after a crash, a takeover or a kill, and return every
 /// job directory there, in order, for the caller to remove what else its jobs left in them; the logs and exits stay.
-/// A jobs_dir that does not exist holds none. Errors: a command fails; the jobs before the failing one are stopped.
+/// A jobs_dir that does not exist holds none. Errors: a command fails, as where the host's ps cannot say whether a group
+/// that runs is the job's; the jobs before the failing one are stopped.
 pub fn stop_left(host: &dyn Host, jobs_dir: &str) -> Result<Vec<String>, OrchestratorError> {
     let mut dirs = vec![];
     // NEXT_DIR makes job-<k> only once job-1 to job-<k-1> exist, so the first gap ends them.
@@ -140,8 +153,8 @@ impl HostJob {
         Ok(HostJob { dir: dir.to_string(), group })
     }
 
-    /// The word the script ended by, "" for a job gone without one, as when it was killed; None while it runs. Errors:
-    /// the host cannot be asked.
+    /// The word the script ended by, "" for a job gone without one, as when it was killed; None while it runs. What the
+    /// script left running in the background may still run then, until stop. Errors: the host cannot be asked.
     pub fn ended(&self, host: &dyn Host) -> Result<Option<String>, OrchestratorError> {
         let exit = self.exit_path();
         let word = match host.read(&exit)? {
@@ -154,8 +167,8 @@ impl HostJob {
         Ok(Some(word.trim().to_string()))
     }
 
-    /// Stop the job, if it still runs, as a Ctrl-C would, every process of its group killed within about 5 s. One that
-    /// left the group, as a daemon does, is not stopped. Errors: a command fails.
+    /// Stop the job, if it or a process it left in its group still runs, as a Ctrl-C would, every process of its group
+    /// killed within about 5 s. One that left the group, as a daemon does, is not stopped. Errors: a command fails.
     pub fn stop(&self, host: &dyn Host) -> Result<(), OrchestratorError> {
         self.signal(host, Known::Tracked)?;
         self.forget_group(host)
@@ -229,4 +242,4 @@ fn job_name(dir: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -164,9 +164,9 @@ impl<'a> Workflow<'a> {
         Ok((text, Some(found.added_to(judged))))
     }
 
-    /// The run's base. Errors: it has none yet, which neither a quality round nor a fix round meets.
-    pub(super) fn base(&self) -> Result<String, OrchestratorError> {
-        self.state.base.clone().ok_or_else(|| OrchestratorError("the run has no base commit yet".into()))
+    /// The run's base. Errors: it has none yet, which a quality round never meets.
+    fn base(&self) -> Result<String, OrchestratorError> {
+        self.state.base.clone().ok_or_else(|| OrchestratorError("a quality round before the run has a base".into()))
     }
 
     /// The quality file of quality round q of round n, whose snapshot was not judged for the secrets found.

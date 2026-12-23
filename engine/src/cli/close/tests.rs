@@ -17,6 +17,7 @@ use crate::herdr::fake::Call;
 use crate::herdr::{HerdrError, HerdrServer};
 use crate::host::tests::Repo;
 use crate::host::{Host, GIT_STATUS_ARGS};
+use crate::host_job::tests::{alive, until_written, WITH_A_CHILD};
 use crate::json::object;
 use crate::json::Object;
 use crate::state::format_problem;
@@ -821,6 +822,11 @@ fn close_on_real_git() {
     let path = format!("{}/state.json", state.dir());
     repo.host.write(&path, &state.to_text(), false).unwrap();
     crate::host::tests::set_mtime(&path, 1_000_000_000);
+    // The setup command its killed orchestrator left running there.
+    let child = format!("{}/child", repo.outside);
+    let dir = crate::host_job::next_dir(&repo.host, &state.setup_dir()).unwrap();
+    crate::host_job::HostJob::start(&repo.host, &dir, WITH_A_CHILD, &[&child]).unwrap();
+    until_written(&child);
     let other = "refs/orchestrator/d4e5f6/locked/tests";
     for git_ref in [state.lock_ref("tests").as_str(), other] {
         repo.git(&["update-ref", git_ref, state.base.as_deref().unwrap()]);
@@ -833,6 +839,7 @@ fn close_on_real_git() {
         })
         .unwrap();
     assert_eq!(closed, "workspace already gone; worktree deleted; branch deleted; refs deleted");
+    assert!(!alive(&crate::host::tests::read(&child)));
     assert_eq!(repo.git(&["for-each-ref", "--format=%(refname)", "refs/orchestrator/"]), format!("{other}\n"));
     let out = cli.take_out();
     assert!(out.contains(&format!("discarding in {wt}:\n     M app.py\n    ?? new.py\n")), "{out}");

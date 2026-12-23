@@ -646,7 +646,7 @@ impl FakeState {
                 return Completed::new(128, "", self.fetch_error.as_deref().unwrap_or_default());
             }
             ["merge-base", "--is-ancestor", commit, of] => return self.git_is_ancestor(commit, of),
-            ["merge-base", "HEAD", upstream] => return ok(&format!("merge-base-of-{upstream}\n")),
+            ["merge-base", _, upstream] => return ok(&format!("merge-base-of-{upstream}\n")),
             ["merge", ..] => return self.git_merge(cwd, args),
             ["-c", "core.quotePath=false", "diff", "--no-relative", "--name-only", "-z", "--diff-filter=U"] => {
                 if !self.merge_head {

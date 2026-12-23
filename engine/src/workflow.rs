@@ -606,9 +606,9 @@ impl<'a> Workflow<'a> {
         let base_branch = self.base_branch()?;
         let upstream = self.fetch(&base_branch)?;
         // The commit, since another run's fetch may move upstream between the setup read from it and the tree made at it.
-        let base = self.host.git(&cwd, &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")])?;
-        self.owe_setup(base.trim())?;
-        self.host.add_worktree(&cwd, &worktree, base.trim())?;
+        let base = self.commit_of(&upstream)?;
+        self.owe_setup(&base)?;
+        self.host.add_worktree(&cwd, &worktree, &base)?;
         self.human.log(&format!("run {run_id} in worktree {worktree}, at {REMOTE}/{base_branch}"));
         Ok(())
     }
@@ -1105,6 +1105,12 @@ impl<'a> Workflow<'a> {
         self.reaching_origin(|| self.host.fetch(&self.state.cwd, branch))
     }
 
+    /// The commit upstream, a ref of the project's repository such as fetch gives, names now. Errors: git's.
+    fn commit_of(&self, upstream: &str) -> Result<String, OrchestratorError> {
+        let commit = self.host.git(&self.state.cwd, &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")])?;
+        Ok(commit.trim().to_string())
+    }
+
     /// The branch the pull request targets, recorded before the interview. Errors: none is recorded.
     fn base_branch(&self) -> Result<String, OrchestratorError> {
         self.state.base_branch.clone().ok_or_else(|| OrchestratorError("the run has no base branch yet".into()))
@@ -1293,7 +1299,8 @@ impl<'a> Workflow<'a> {
     }
 
     /// Before the first editing step: create the run's branch from the base branch, brought up to origin's, unless
-    /// the checkout is on it already.
+    /// the checkout is on it already. A worktree this moves to a later base is set up again, as that base asks
+    /// (set_up_tree); one whose setup fails there is on the branch already, and a resume sets it up before all else.
     fn switch_to_branch(&mut self) -> Outcome<()> {
         let pipeline = Rc::clone(&self.pipeline);
         let spec = self.last_text(pipeline.contract(), 0)?;
@@ -1312,7 +1319,13 @@ impl<'a> Workflow<'a> {
                 // From origin's base itself: the worktree's detached HEAD is where it was before the interview, and
                 // the project's own base branch is the human's.
                 let upstream = self.fetch(&base_branch)?;
+                if !self.host.is_ancestor(&work_dir, &upstream, "HEAD")? {
+                    // The base moved on, so what the tree was set up for may be out of date.
+                    let base = self.commit_of(&upstream)?;
+                    self.owe_setup(&base)?;
+                }
                 self.host.git(&work_dir, &["switch", "-c", &branch, &upstream])?;
+                self.set_up_tree()?;
             } else {
                 if current != base_branch {
                     return Err(Stopped::Failed(OrchestratorError(format!(
