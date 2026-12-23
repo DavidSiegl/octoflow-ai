@@ -474,15 +474,18 @@ impl Workflow<'_> {
         if self.state.prompted.as_deref() != Some(file) {
             return Ok(Some(text.to_string()));
         }
-        // One alive that stopped at its usage limit goes on only when prompted, and is waited for if that still holds.
-        let limited = match self.agents.find(&self.state, role)? {
-            Some(seen) if how == How::Alive => {
-                let standing = self.agents.usage_limit(&self.state, self.host, role, seen.activity)?;
-                matches!(standing, LimitStanding::Reached(_))
-            }
-            _ => false,
+        let goes_on = match how {
+            How::Started(_) => true,
+            // One that stopped at its usage limit goes on only when prompted, and is waited for if that still holds.
+            How::Alive => match self.agents.find(&self.state, role)? {
+                Some(seen) => {
+                    let standing = self.agents.usage_limit(&self.state, self.host, role, seen.activity)?;
+                    matches!(standing, LimitStanding::Reached(_))
+                }
+                None => false,
+            },
         };
-        if limited || how == How::Started(AgentStart::Resumed) {
+        if goes_on {
             return Ok(Some(self.prompts.fill(Prompt::ContinuePrompt, &[("path", path)])?));
         }
         // Alive and already prompted for this file.
