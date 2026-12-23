@@ -44,6 +44,11 @@ pub const AGENT_START_TIMEOUT_MS: u64 = 60_000;
 pub const POLL_SECONDS: u64 = 3;
 /// How long a Builder or Reviewer may sit idle without its handoff file before the human is told.
 pub const STALL_SECONDS: u64 = 180;
+/// The longest a turn waits for its agent's usage limit to reset, in seconds, before the run fails.
+pub const LIMIT_WAIT_SECONDS: i64 = 6 * 3600;
+/// How long, in seconds, a turn whose agent's usage limit names no reset still to come waits before each try of the
+/// agent again: the first try's wait, the second's, and so on, the last for every later one.
+pub const LIMIT_RETRY_SECONDS: [i64; 4] = [5 * 60, 10 * 60, 20 * 60, 30 * 60];
 /// How long one attempt waits for an agent to take a prompt: herdr reports it working or blocked, or its handoff
 /// file appears. An agent reported idle before its input takes text, as behind a startup dialog, drops the prompt.
 pub const PROMPT_DELIVERY_SECONDS: u64 = 30;

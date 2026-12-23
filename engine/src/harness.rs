@@ -1,6 +1,6 @@
 //! The agent harnesses a role can run in (HARNESS_NAMES, herdr's `--kind`): how each harness's agent starts, resumes a
 //! saved session and is granted a directory ([`Harness::launch`]), and where and how it records the tokens a session
-//! used ([`SessionLog`], [`Harness::session_usage`]). opencode takes its model and granted directory from its config
+//! used, and the usage limit it stopped at ([`SessionLog`], [`Harness::session_usage`], [`Harness::rate_limit`]). opencode takes its model and granted directory from its config
 //! instead of its arguments (Config::OpencodeEnv). A harness that speaks the Agent Client Protocol also has an ACP
 //! launch ([`Harness::acp_launch`]), for the ACP backend (crate::acp).
 //!
@@ -518,6 +518,48 @@ impl Harness {
         }
         out
     }
+
+    /// The last rate limit that this harness's session log, log as session_usage takes it, records as ending an answer
+    /// to the session's own agent at since (seconds since the epoch) or later; None where it records none, a harness
+    /// whose log the engine reads no limits from among them. A subagent's limit is passed over: its agent goes on.
+    pub fn rate_limit(&self, log: &[u8], since: f64) -> Option<RateLimit> {
+        match self.session_log?.format {
+            LogFormat::ClaudeCode => {
+                log.rsplit(|b| *b == b'\n').find_map(|line| claude_rate_limit(&String::from_utf8_lossy(line), since))
+            }
+            LogFormat::Pi => None,
+        }
+    }
+}
+
+/// A rate limit a harness recorded in its session log (Harness::rate_limit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RateLimit {
+    /// Whether it is the usage limit of the human's subscription, rather than another refusal for too many requests.
+    pub of_subscription: bool,
+    /// When it resets, in seconds since the epoch; None when the log does not say.
+    pub resets_at: Option<i64>,
+}
+
+/// The rate limit that line of a Claude Code session log records at since or later, as Harness::rate_limit gives it;
+/// None for any other line. Claude Code 2.1.332 to 2.1.352 write one as an assistant line of their own, with `error`
+/// `rate_limit`, `apiError` naming which limit, and the reset in `quotaLimits`.
+fn claude_rate_limit(line: &str, since: f64) -> Option<RateLimit> {
+    // Most lines are none, and a long session has many.
+    if !line.contains("rate_limit") {
+        return None;
+    }
+    let entry: Value = serde_json::from_str(&without_lone_surrogates(line)).ok()?;
+    let is = |key: &str, value: &str| entry.get(key).and_then(Value::as_str) == Some(value);
+    let of_subagent = entry.get("isSidechain").and_then(Value::as_bool) == Some(true);
+    if !is("type", "assistant") || !is("error", "rate_limit") || of_subagent {
+        return None;
+    }
+    let when = crate::timestamp::epoch_time(entry.get("timestamp")?.as_str()?).ok()?;
+    (when >= since).then(|| RateLimit {
+        of_subscription: is("apiError", "usage_limit_reached"),
+        resets_at: entry.pointer("/quotaLimits/resetsAt").and_then(Value::as_i64),
+    })
 }
 
 /// The variable opencode reads a JSON config from, over its config files.

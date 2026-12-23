@@ -132,7 +132,8 @@ as often as it comes back `BLOCKED:`, with `BLOCKED_PROMPT`, no timeout and no s
 quality-gated step in a gated run, `QUALITY_FOLLOWS_NOTE` with the turn's deadline (`turn_timeout`), or
 `QUALITY_FOLLOWS_NO_LIMIT_NOTE` for a turn with none: a human-paced step's, or any under `--timeout 0`. While the role's waiting file (`waiting_path`, `<stem>.waiting` beside its handoff file) stands,
 `await_handoff` moves the turn's deadline on with the clock and tells no stall, telling the human of each wait as it
-starts (`waiting_on`); `written` deletes one left behind once the file is written (`Host::remove`). `save` checks the owner before every write and stops the run as `Stopped::TakenOver`
+starts (`waiting_on`). So it does while the agent waits for its usage limit to reset (`poll_limit`, a `LimitWait`), which
+the backend tells (`Agents::usage_limit`), and then prompts it with `CONTINUE_PROMPT`; `written` deletes one left behind once the file is written (`Host::remove`). `save` checks the owner before every write and stops the run as `Stopped::TakenOver`
 after a takeover; `heartbeat` keeps `state.json` fresh while a turn runs. `written` and `quality` open a turn's
 record in `turns` (`turn_record`, started by `Host::now`) and `end_turn` closes it at the handoff file's
 `Host::mtime`, or at the start when that mtime reads earlier; both read the project host. The end of `run` and

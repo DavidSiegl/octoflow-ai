@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::acp_adapter::Installs;
-use crate::agents::{AgentError, AgentLaunch, Agents, LaunchedModel, RunPlaces, Seen, Started, Waiting};
+use crate::agents::{AgentError, AgentLaunch, Agents, LaunchedModel, RunPlaces, Seen, Started, UsageLimit, Waiting};
 use crate::env::without_withheld;
 use crate::error::OrchestratorError;
 use crate::harness::{harness, AcpLaunch, AcpProgram, Harness, ModeSetting, Tokens, Usage};
@@ -62,6 +62,10 @@ const KILL_SETTLE_MS: u64 = if cfg!(test) { 500 } else { 2_000 };
 
 /// How often, in milliseconds, a settle looks at the run's Ctrl-C while it waits.
 const SETTLE_SLICE_MS: u64 = 100;
+
+/// How long after an agent answered with a limit's error its harness may still be writing the session log's line of it,
+/// in milliseconds: Claude Code writes its log behind its answers. Tests wait less.
+const LIMIT_LOG_MS: u64 = if cfg!(test) { 300 } else { 5_000 };
 
 /// The protocol version the engine speaks (ACP's `initialize`).
 const PROTOCOL_VERSION: u64 = 1;
@@ -342,7 +346,8 @@ impl Agents for AcpAgents<'_> {
         Ok(connection.wait_unblocked(seconds))
     }
 
-    /// An agent that answered a prompt with an error is told to the human, killed, and found exited.
+    /// An agent that answered a prompt with an error is told to the human, killed, and found exited, but for a limit's
+    /// error (usage_limit).
     fn find(&self, _run: &RunState, role: &str) -> Result<Option<Seen>, AgentError> {
         let mut agents = self.lock();
         let Some(agent) = agents.get(role) else { return Ok(None) };
@@ -356,6 +361,31 @@ impl Agents for AcpAgents<'_> {
                 agents.remove(role);
                 Ok(None)
             }
+        }
+    }
+
+    /// The agent's error says that it is limited, and its harness's session log, where it keeps one, by what and until
+    /// when. Without a line of it there, the error alone counts, once the log has had LIMIT_LOG_MS to be written.
+    fn usage_limit(&self, _run: &RunState, host: &dyn Host, role: &str) -> Result<Option<UsageLimit>, AgentError> {
+        // Copied out of the lock, which the socket's threads need while the log is read.
+        let Some((connection, session, kind)) =
+            self.lock().get(role).map(|a| (a.connection.clone(), a.session.clone(), a.harness))
+        else {
+            return Ok(None);
+        };
+        let Some(limited) = connection.limited() else { return Ok(None) };
+        let h = harness(kind)?;
+        let log = host.session_log(kind, &session)?;
+        match log.and_then(|log| h.rate_limit(&log, limited.sent)) {
+            Some(limit) if !limit.of_subscription => {
+                connection.fail_limited();
+                Ok(None)
+            }
+            Some(limit) => Ok(Some(UsageLimit { resets_at: limit.resets_at, worked: limited.worked })),
+            None if h.session_log.is_some() && limited.answered.elapsed() < Duration::from_millis(LIMIT_LOG_MS) => {
+                Ok(None)
+            }
+            None => Ok(Some(UsageLimit { resets_at: None, worked: limited.worked })),
         }
     }
 

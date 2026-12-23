@@ -321,6 +321,46 @@ fn a_time_is_read_only_with_its_offset() {
     assert_eq!(read[4..], [(1_791_000_009.0, 5), (1_791_000_013.0, 7)]);
 }
 
+/// A line of a Claude Code session log that records a rate limit at `at`, as Claude Code 2.1.352 writes it, trimmed,
+/// but for the fields given, a JSON object's, which take the place of its own.
+fn limit_line(at: &str, fields: Value) -> String {
+    let mut line = serde_json::json!({
+        "type": "assistant", "timestamp": at, "isSidechain": false, "error": "rate_limit",
+        "apiError": "usage_limit_reached", "isApiErrorMessage": true, "apiErrorStatus": 429,
+        "quotaLimits": {"status": "rejected", "resetsAt": 1_791_003_600, "rateLimitType": "five_hour"},
+        "message": {"model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": "You've hit"}]},
+    });
+    line.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+    line.to_string()
+}
+
+#[test]
+fn a_claude_log_s_last_limit_since_a_time_is_read_with_its_reset() {
+    let claude = harness("claude").unwrap();
+    // 2026-10-03T04:00:00Z is 1_791_000_000.
+    let read = |lines: &[String]| claude.rate_limit((lines.join("\n") + "\n").as_bytes(), 1_791_000_000.0);
+    let limit = |fields: Value| limit_line("2026-10-03T04:00:01.500Z", fields);
+    let known = RateLimit { of_subscription: true, resets_at: Some(1_791_003_600) };
+
+    assert_eq!(read(&[limit(serde_json::json!({}))]), Some(known));
+    let later = limit(serde_json::json!({"quotaLimits": {"resetsAt": 1_791_007_200}}));
+    let last = Some(RateLimit { resets_at: Some(1_791_007_200), ..known });
+    assert_eq!(read(&[limit(serde_json::json!({})), later, "{\"cut".to_string()]), last);
+    let no_reset = Some(RateLimit { resets_at: None, ..known });
+    assert_eq!(read(&[limit(serde_json::json!({"quotaLimits": null}))]), no_reset);
+    let other = Some(RateLimit { of_subscription: false, resets_at: None });
+    assert_eq!(read(&[limit(serde_json::json!({"apiError": "overloaded", "quotaLimits": null}))]), other);
+
+    assert_eq!(read(&[limit_line("2026-10-03T03:59:59.900Z", serde_json::json!({}))]), None, "an earlier prompt's");
+    assert_eq!(read(&[limit(serde_json::json!({"isSidechain": true}))]), None, "a subagent's");
+    assert_eq!(read(&[limit(serde_json::json!({"error": "server_error"}))]), None);
+    assert_eq!(read(&[limit(serde_json::json!({"type": "user"}))]), None);
+    assert_eq!(read(&[]), None);
+    let log = limit(serde_json::json!({}));
+    assert_eq!(harness("codex").unwrap().rate_limit(log.as_bytes(), 0.0), None);
+    assert_eq!(harness("pi").unwrap().rate_limit(log.as_bytes(), 0.0), None);
+}
+
 #[test]
 fn a_harness_without_a_session_log_reads_none() {
     let log = concat!(

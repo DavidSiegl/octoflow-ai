@@ -99,6 +99,17 @@ pub struct Seen {
     pub session: Option<String>,
 }
 
+/// The usage limit of the human's subscription that a role's agent stopped at (Agents::usage_limit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UsageLimit {
+    /// When it resets, in seconds since the epoch, as the agent's harness said, which may be past; None when it did
+    /// not say.
+    pub resets_at: Option<i64>,
+    /// Whether the agent got to work between the limit it stopped at before, if any, and this one, so that this one is
+    /// another limit, not that one still standing.
+    pub worked: bool,
+}
+
 /// How a role's agent is to start (Agents::start).
 #[derive(Clone, Copy, Debug)]
 pub struct AgentLaunch<'l> {
@@ -189,6 +200,13 @@ pub trait Agents: RunPlaces {
 
     /// The role's agent as it runs now; None when it has exited, or the role has none.
     fn find(&self, run: &RunState, role: &str) -> Result<Option<Seen>, AgentError>;
+
+    /// The usage limit at which the role's agent, idle now, stopped answering its last prompt, until its next prompt;
+    /// None when it stopped at none, and for the moment its harness may take to record one. host is where the harness
+    /// keeps its session log. ACP: Claude's and Codex's; an agent whose error proves to be no usage limit after all is
+    /// found exited from then on, as after any other error (find). herdr: always None, as it tells a limited agent
+    /// from no other idle one. Errors: the harness's session log cannot be read.
+    fn usage_limit(&self, run: &RunState, host: &dyn Host, role: &str) -> Result<Option<UsageLimit>, AgentError>;
 
     /// Send the role's agent text as a prompt, without waiting for it to be taken; false when the backend finds that it
     /// has exited. Errors: Failed for text the backend cannot send (herdr: one that starts like a long option).

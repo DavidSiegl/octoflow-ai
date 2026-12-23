@@ -3,7 +3,9 @@
 //! its root pane, the server it is in, and each agent's herdr name and pane.
 
 use super::{workspace_label, Agent, Direction, Herdr, HerdrError, Workspaces};
-use crate::agents::{Activity, AgentError, AgentLaunch, Agents, LaunchedModel, RunPlaces, Seen, Started, Waiting};
+use crate::agents::{
+    Activity, AgentError, AgentLaunch, Agents, LaunchedModel, RunPlaces, Seen, Started, UsageLimit, Waiting,
+};
 use crate::error::OrchestratorError;
 use crate::harness::{harness, Usage};
 use crate::host::Host;
@@ -141,6 +143,10 @@ impl<H: Herdr + ?Sized> Agents for H {
 
     fn find(&self, run: &RunState, role: &str) -> Result<Option<Seen>, AgentError> {
         Ok(self.agent(agent_name(run, role))?.map(seen))
+    }
+
+    fn usage_limit(&self, _run: &RunState, _host: &dyn Host, _role: &str) -> Result<Option<UsageLimit>, AgentError> {
+        Ok(None)
     }
 
     fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<bool, AgentError> {
