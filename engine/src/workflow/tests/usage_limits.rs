@@ -266,6 +266,28 @@ fn the_log_says_once_when_a_wait_ends() {
 }
 
 #[test]
+fn a_wait_that_ends_between_two_polls_is_logged_as_over_and_the_next_one_s_record_starts_anew() {
+    // The try's agent has worked and stopped at another limit by the first poll after it.
+    let (f, _) = limited(vec![no_reset(), having_worked(no_reset())]);
+    let interrupt = f.interrupt.clone();
+    f.clock.hook(move |now| {
+        if now > 400.0 {
+            interrupt.raise();
+        }
+    });
+
+    assert_eq!(f.workflow(no_pr()).run(), Err(Stopped::Interrupted));
+
+    assert_eq!(tries_and_ends(&f), ["try", "over"]);
+    let turn = build_1_turn(&RunState::from_saved(&f.saved()).expect("a saved run"));
+    let since = turn.waiting_on.expect("a standing wait").since;
+    let since = crate::timestamp::epoch_seconds(&since).expect("a time") - HOST_EPOCH;
+    assert!(about(since, 5 * MINUTE), "{since}");
+    let first = turn.outside_wait_seconds.expect("the first wait is recorded");
+    assert!(about(first, 5 * MINUTE), "{first}");
+}
+
+#[test]
 fn an_agent_that_hangs_on_its_try_still_times_out() {
     let (f, prompts) = limited_at_the_last_second(|_| LimitStanding::Unsettled);
     hangs_from(&f, &prompts, 2);

@@ -580,7 +580,16 @@ impl Workflow<'_> {
             LimitStanding::Reached(limit) => limit,
         };
         let at = self.host.now()?;
-        let earlier = last.take().filter(|_| !limit.worked);
+        if limit.worked {
+            // The wait before, if it still stood at the last poll, ended since: its record is closed here, so that the
+            // new wait's has a start of its own.
+            if last.as_ref().is_some_and(|w| !w.over) {
+                self.record_wait(file, None)?;
+            }
+            self.end_limit_wait(role, last);
+            *last = None;
+        }
+        let earlier = last.take();
         let goes_on = earlier.is_some();
         let Some(wait) = LimitWait::next(earlier, &limit, at) else {
             return Err(self.limit_too_long(role, limit.resets_at.filter(|reset| *reset > at)));
