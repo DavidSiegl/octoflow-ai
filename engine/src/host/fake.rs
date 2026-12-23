@@ -650,8 +650,8 @@ impl FakeState {
             ["merge-base", "--is-ancestor", commit, of] => return self.git_is_ancestor(commit, of),
             ["merge-base", _, upstream] => return ok(&format!("merge-base-of-{upstream}\n")),
             ["merge", ..] => return self.git_merge(cwd, args),
-            // It words the message by its input, which is not modelled.
-            ["fmt-merge-msg"] => return ok("Merge of origin's branch\n"),
+            // They word the message by their input, which is not modelled.
+            ["fmt-merge-msg"] | ["stripspace", "--strip-comments"] => return ok("Merge of origin's branch\n"),
             ["-c", "core.quotePath=false", "diff", "--no-relative", "--name-only", "-z", "--diff-filter=U"] => {
                 if !self.merge_head {
                     return ok("");
@@ -914,11 +914,13 @@ impl Host for FakeHost {
     }
 
     fn exec(&self, argv: &[&str], stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError> {
-        // Played as git: a read of origin, git in a script (Host::fetch and the ls-remotes), and the one git command
-        // that reads its standard input.
+        // Played as git: a read of origin, git in a script (Host::fetch and the ls-remotes), and the git commands
+        // that read their standard input.
         let git = match argv {
             ["sh", "-c", ORIGIN_READ, "_", cwd, args @ ..] => Some((*cwd, args)),
-            ["git", "-C", cwd, args @ ..] if args == ["fmt-merge-msg"] => Some((*cwd, args)),
+            ["git", "-C", cwd, args @ ..] if matches!(args, ["fmt-merge-msg"] | ["stripspace", ..]) => {
+                Some((*cwd, args))
+            }
             _ => None,
         };
         if let Some((cwd, args)) = git {

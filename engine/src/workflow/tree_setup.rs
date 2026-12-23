@@ -109,7 +109,11 @@ impl Workflow<'_> {
             // The command ended, but not what it may have left in the background. Run as a finally block, so that a
             // Ctrl-C still pending lets the stop start.
             if let Err(e) = self.interrupt.finally(|| stop(host)) {
-                self.human.log(&format!("could not stop what the setup command left running: {e}"));
+                // Named here too: at a Ctrl-C the run ends as interrupted, without the error that names it, and the job
+                // that ended has no record left to find the group by.
+                let group = job.group();
+                self.human
+                    .log(&format!("could not stop what the setup command left running in process group {group}: {e}"));
             }
         }
         if let Some(why) = problem? {

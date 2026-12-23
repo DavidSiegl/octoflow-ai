@@ -2708,6 +2708,8 @@ fn a_merge_takes_origins_branch_whatever_else_has_its_name_under_gits_own_messag
         let c = Clones::new();
         c.sh(&["git", "-C", &c.a, "config", "merge.log", merge_log]);
         let mine = c.feature_branch();
+        // Another author than the merge's, whom git credits in a comment beside what merge.log lists.
+        c.sh(&["git", "-C", &c.b, "config", "user.name", "another"]);
         let upstream = c.push_from_b("lib.py", "new\n");
         let message = || c.sh(&["git", "-C", &c.a, "log", "-1", "--format=%B"]);
         c.sh(&["git", "-C", &c.a, "fetch", "--quiet", "origin"]);

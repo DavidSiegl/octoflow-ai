@@ -778,9 +778,12 @@ pub trait Host {
             return Ok(vec![]);
         }
         // For a commit git's own message would give its id, so it is made from the line git merge itself writes for a
-        // remote-tracking ref. What merge.log adds is in it by then, so the merge is not to add that again.
+        // remote-tracking ref. What merge.log adds is in it by then, so the merge is not to add that again; the
+        // comments that come with it, meant for an editor, are stripped, as `git merge -m` would keep them.
         let merged = format!("{upstream}\t\tremote-tracking branch '{REMOTE}/{branch}' of .\n");
         let message = self.check(&git_argv(cwd, &["fmt-merge-msg"]), Some(merged.as_str()), DEFAULT_TIMEOUT)?;
+        let strip = git_argv(cwd, &["stripspace", "--strip-comments"]);
+        let message = self.check(&strip, Some(message.as_str()), DEFAULT_TIMEOUT)?;
         let args = ["merge", "--no-log", "--quiet", "-m", message.trim_end(), upstream];
         let merge = self.git_run(cwd, &args, DEFAULT_TIMEOUT)?;
         if merge.status == 0 {

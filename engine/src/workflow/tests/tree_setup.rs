@@ -522,7 +522,7 @@ fn a_failed_setup_leaves_nothing_running() {
 /// A ProcessHost on which each command fails says true of fails, as all do once the connection to it drops.
 struct Failing<'a> {
     host: &'a ProcessHost,
-    fails: fn(&[&str]) -> bool,
+    fails: &'a dyn Fn(&[&str]) -> bool,
 }
 
 impl Host for Failing<'_> {
@@ -547,7 +547,7 @@ fn stops_a_job(argv: &[&str]) -> bool {
 
 /// The error of a set_up_tree by command, with host failing where fails says so, asserted to end by naming the process
 /// group left running; body, given the Workflow and the tree, looks at the rest.
-fn unstopped(command: &str, fails: fn(&[&str]) -> bool, body: impl FnOnce(&str, &ProcessHost, &RunState, &str)) {
+fn unstopped(command: &str, fails: &dyn Fn(&[&str]) -> bool, body: impl FnOnce(&str, &ProcessHost, &RunState, &str)) {
     let interrupt = Interrupt::new();
     let file = format!("[worktree]\nsetup = \"{command}\"\n");
     let repo = Repo::with_host(&[("octoflow.toml", &*file)], ProcessHost::local(&interrupt));
@@ -571,7 +571,7 @@ fn until_child_gone(tree: &str) {
 
 #[test]
 fn a_failed_setup_ends_what_it_left_running_even_where_the_engine_cannot_and_the_error_names_the_group() {
-    unstopped("sleep 300 & echo $! > child; exit 1", stops_a_job, |e, _, _, tree| {
+    unstopped("sleep 300 & echo $! > child; exit 1", &stops_a_job, |e, _, _, tree| {
         assert!(e.contains("exited with status 1. It took "), "{e}");
         until_child_gone(tree);
     });
@@ -581,18 +581,39 @@ fn a_failed_setup_ends_what_it_left_running_even_where_the_engine_cannot_and_the
 fn a_setups_error_keeps_why_it_failed_and_the_group_when_the_host_fails_from_then_on() {
     // The log's end cannot be read either.
     let lost = |argv: &[&str]| stops_a_job(argv) || argv[0] == "tail";
-    unstopped("echo said; exit 1", lost, |e, _, _, _| {
+    unstopped("echo said; exit 1", &lost, |e, _, _, _| {
         assert!(e.contains("`echo said; exit 1` exited with status 1. It took "), "{e}");
         assert!(e.contains("; its end could not be read: "), "{e}");
     });
     // The command succeeded, and what it changed cannot be asked.
     let lost = |argv: &[&str]| stops_a_job(argv) || argv.contains(&"status");
-    unstopped("true", lost, |e, _, _, _| assert!(e.contains("status") && !e.contains("exited with"), "{e}"));
+    unstopped("true", &lost, |e, _, _, _| assert!(e.contains("status") && !e.contains("exited with"), "{e}"));
+}
+
+#[test]
+fn a_ctrl_c_during_the_failing_stop_of_a_failed_setup_leaves_its_group_in_the_log() {
+    let interrupt = Interrupt::new();
+    let repo =
+        Repo::with_host(&[("octoflow.toml", "[worktree]\nsetup = \"exit 1\"\n")], ProcessHost::local(&interrupt));
+    let fails = |argv: &[&str]| {
+        let stops = stops_a_job(argv);
+        if stops {
+            interrupt.raise();
+        }
+        stops
+    };
+    with_a_real_tree(&repo, &Failing { host: &repo.host, fails: &fails }, &interrupt, |wf, _, told| {
+        wf.set_up_tree().unwrap_err();
+        assert!(interrupt.is_raised());
+        let said = "could not stop what the setup command left running in process group ";
+        let group = told.lines().iter().find_map(|l| Some(l.split_once(said)?.1.split_once(':')?.0.to_string()));
+        assert!(group.is_some_and(|g| g.parse::<u32>().is_ok()), "{:?}", told.lines());
+    });
 }
 
 #[test]
 fn a_setup_past_its_limit_that_cannot_be_stopped_is_named_and_stopped_by_its_record() {
-    unstopped("sleep 300 & echo $! > child; wait", stops_a_job, |e, host, state, tree| {
+    unstopped("sleep 300 & echo $! > child; wait", &stops_a_job, |e, host, state, tree| {
         assert!(e.contains("did not finish within 30 minutes"), "{e}");
         // As a resume does first.
         crate::host_job::stop_left(host, &state.setup_dir()).unwrap();
