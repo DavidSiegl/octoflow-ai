@@ -935,6 +935,28 @@ describe("the run form's Edit… and New…", () => {
     expect(start.requests?.[0]?.body.role_agents).toBeUndefined();
   });
 
+  it("sends no pull request choice made for another workflow when the read after a save fails", async () => {
+    const start: FakeStart = {};
+    const form = await openForm(start);
+    fireEvent.change(within(form).getByLabelText("Task"), { target: { value: "a task" } });
+    fireEvent.change(within(form).getByLabelText("Workflow"), { target: { value: "tdd" } });
+    // tdd ticks both boxes itself: off and on again, each tick is the user's own.
+    for (const box of ["Answer review comments", "Watch the pull request until merged and built"]) {
+      fireEvent.click(within(form).getByLabelText(box));
+      fireEvent.click(within(form).getByLabelText(box));
+      expect(within(form).getByLabelText(box)).toBeChecked();
+    }
+    start.optionsError = "cannot list workflows";
+    await editAndSave(form);
+    await waitFor(() => expect(within(form).getByText(/cannot list workflows/)).toBeInTheDocument());
+    expect(within(form).queryByLabelText("Answer review comments")).not.toBeInTheDocument();
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(start.requests).toHaveLength(1));
+    expect(start.requests?.[0]?.body).toMatchObject({ workflow: "default" });
+    expect(start.requests?.[0]?.body).not.toHaveProperty("watch_pr");
+    expect(start.requests?.[0]?.body).not.toHaveProperty("answer_reviews");
+  });
+
   it("falls back to default when the workflow saved does not load when read again", async () => {
     const start: FakeStart = { options: structuredClone(OPTIONS) };
     const form = await openForm(start);

@@ -90,7 +90,7 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
   // Why the project's machine cannot run the gate; null when it can, until the server answers, and when it cannot tell:
   // the run's own check decides then.
   const [gateProblem, setGateProblem] = useState<string | null>(null);
-  // Empty again after each pick of a workflow.
+  // Empty again whenever the workflow may change: after each pick of one, and when the workflows cannot be read.
   const [prChoices, setPrChoices] = useState<PullRequestChoices>({});
   // True from Start until the server answers: the form can then be neither changed, sent again nor closed.
   const [starting, setStarting] = useState(false);
@@ -130,7 +130,13 @@ export function RunForm({ api, project, onStarted, onClose }: Props) {
           }
         }
       },
-      (error: Error) => current && setOffered({ error: error.message }),
+      (error: Error) => {
+        if (current) {
+          setOffered({ error: error.message });
+          // The run takes DEFAULT_WORKFLOW now, and the form shows no box to change what was ticked for another.
+          setPrChoices({});
+        }
+      },
     );
     return () => {
       current = false;
