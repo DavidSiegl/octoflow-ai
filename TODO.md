@@ -283,6 +283,28 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   without printing anything. What would close it: the scan's log checked as `scan_text` does in
   `both_runs_read_as_much`, against a second run or the scan's own `git log` (`allow_comments`), with the `GIT_TRACE`
   variables unset.
+- **A publish fails where git pushes a submodule on demand by the run's branch.** Review 601 (F1), 2026-12-24, of
+  `Host::push_branch` (`engine/src/host.rs`): "with `push.recurseSubmodules=on-demand`, and a submodule holding
+  unpushed commits on a branch of the run's branch's name, git hands the refspec on to the submodule, where its source
+  must name a ref", so the push ends with exit 128, nothing pushed, and a resume fails the same way. It needs that
+  setting and that branch in the submodule: a submodule on another branch or a detached HEAD was refused before a push
+  named its commit too (tried with git 2.47.3). Pushing the submodule's commits by hand lets a resume through. What
+  would close it: the submodules pushed by a step of their own (`--recurse-submodules=only`) where the config asks for
+  it.
+- **A watch's fix round takes local commits the pull request lacks for its own.** Review 601 (F2), 2026-12-24, by
+  reading: with the run's branch at C, ahead of the pull request's head A, `Host::add_branch_worktree` keeps C. "In a
+  conflict round `conflict_prompt` (`engine/src/workflow/watch.rs`) takes any HEAD other than A for the round's own
+  merge and returns None, so nothing is merged; `push_fix` pushes C and logs 'fix round k pushed C' with the
+  conflict still there, a round of `max_watch_fixes` spent. In a round that is dropped, `end_fix_round` runs `git
+  branch --force <branch> A`, which takes C off the branch, leaving it to the reflog." C is a commit made after the
+  push, or during it, which the push logs. Likewise `push_fix` reads HEAD before `push_branch` reads the branch, so a
+  commit landing between the two is pushed while the round records the earlier one. What would close it: a round that
+  starts only from A, or tells C apart from its own commit, and records the commit `Host::push_branch` returns.
+- **A pushed branch gone from origin is not recognised in a clone that fetches only some branches.** Found
+  2026-12-24, by trying git 2.47.3: `Host::origin_upstream` (`engine/src/host.rs`) asks `for-each-ref` for the upstream,
+  which prints none for a branch the clone's fetch refspec leaves out, as in a `--single-branch` clone, though its config
+  names one. So a run started on such a branch after its pull request merged is refused as never pushed, where another
+  clone's is based on origin's default branch. What would close it: reading `branch.<name>.remote` and `.merge`.
 - **Proofs run after the last round's review too.** No Builder turn follows to read them; only the draft pull
   request's review shows them, and each may take `PROOF_TIMEOUT`. Kept: a demonstrated defect is what the human
   most needs to see in a draft. Raised by the same review.
