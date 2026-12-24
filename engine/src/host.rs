@@ -1743,22 +1743,27 @@ pub trait Host {
     }
 
     /// The log in which the harness named name keeps a session's token usage (crate::harness::SessionLog), found in
-    /// the home directory here, as it is on disk; None for a harness without one, a session id that is not a plain
-    /// name, or no such file.
-    fn session_log(&self, name: &str, session: &str) -> Result<Option<Vec<u8>>, OrchestratorError> {
-        let Some(SessionLog { glob: pattern, .. }) = harness(name).ok().and_then(|h| h.session_log) else {
+    /// the directory that the variable of its SessionLog::moved names here, or else in the home directory here, as it
+    /// is on disk: whole for lines None, else only its last lines lines, of which at most TAIL_MAX_BYTES
+    /// (print_unless_gone). None for a harness without one, a session id that is not a plain name, or no such file.
+    /// Both are looked in since an agent in herdr has its pane's environment, not this one.
+    fn session_log(&self, name: &str, session: &str, lines: Option<u32>) -> Result<Option<Vec<u8>>, OrchestratorError> {
+        let Some(SessionLog { glob, moved, .. }) = harness(name).ok().and_then(|h| h.session_log) else {
             return Ok(None);
         };
         if session.is_empty() || !session.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
             return Ok(None);
         }
+        // The variable's directory quoted, so that only the glob after it expands; nothing while it is unset or empty.
+        let (moved, moved_glob) = moved
+            .map_or((String::new(), ""), |(variable, glob)| (format!("${{{variable}:+\"${variable}\"/$2}}"), glob));
         let script = format!(
-            "cd -- \"$HOME\" || exit 1; for f in $1; do [ -f \"$f\" ] || continue; {}; exit 0; done; \
+            "cd -- \"$HOME\" || exit 1; for f in {moved} $1; do [ -f \"$f\" ] || continue; {}; exit 0; done; \
              exit {MISSING_FILE_STATUS}",
-            print_unless_gone("$f", None)
+            print_unless_gone("$f", lines)
         );
-        let glob = pattern.replace("{session}", session);
-        let proc = self.run_verbatim(&["sh", "-c", &script, "_", &glob], None, DEFAULT_TIMEOUT)?;
+        let [glob, moved_glob] = [glob, moved_glob].map(|glob| glob.replace("{session}", session));
+        let proc = self.run_verbatim(&["sh", "-c", &script, "_", &glob, &moved_glob], None, DEFAULT_TIMEOUT)?;
         if proc.status == MISSING_FILE_STATUS {
             return Ok(None);
         }

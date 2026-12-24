@@ -15,7 +15,7 @@
 use std::fmt;
 
 use crate::error::OrchestratorError;
-use crate::harness::Usage;
+use crate::harness::{Usage, UsageLimit};
 use crate::host::Host;
 use crate::human::Human;
 use crate::state::{AgentRecord, Backend, RunState, UnofferedModel};
@@ -97,6 +97,20 @@ pub struct Seen {
     pub activity: Activity,
     /// The id of the harness's session it runs in; None while the backend does not know it.
     pub session: Option<String>,
+}
+
+/// How a role's agent stands to a usage limit (Agents::usage_limit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitStanding {
+    /// No limit holds it: it stopped at none, or has worked since the last one.
+    Clear,
+    /// Not known yet: its harness may still be recording the limit it just stopped at; or it was prompted after one and
+    /// has not got to work since; or it is not idle, and its backend cannot tell whether it has. The first lasts
+    /// seconds, with the agent idle; the second as long as the agent neither works nor stops, into its next turn if its
+    /// last one ended at the limit; the third until the agent stops, whether or not a limit ever held it.
+    Unsettled,
+    /// It stopped at this limit answering its last prompt.
+    Reached(UsageLimit),
 }
 
 /// How a role's agent is to start (Agents::start).
@@ -189,6 +203,20 @@ pub trait Agents: RunPlaces {
 
     /// The role's agent as it runs now; None when it has exited, or the role has none.
     fn find(&self, run: &RunState, role: &str) -> Result<Option<Seen>, AgentError>;
+
+    /// How the role's agent, whose activity find has just given, stands to its usage limit now. host is where the
+    /// harness keeps its session log. ACP: Claude's and Codex's limits; a log that cannot be read is logged, and leaves
+    /// the limit's reset unknown; an agent whose error proves to be no usage limit after all is found exited from then
+    /// on, as after any other error (find). herdr: Claude's limits, by its session log alone, which is read only while
+    /// the agent is idle; without one that can be read, the agent is Clear, and nothing is logged. Errors: the
+    /// backend fails.
+    fn usage_limit(
+        &self,
+        run: &RunState,
+        host: &dyn Host,
+        role: &str,
+        activity: Activity,
+    ) -> Result<LimitStanding, AgentError>;
 
     /// Send the role's agent text as a prompt, without waiting for it to be taken; false when the backend finds that it
     /// has exited. Errors: Failed for text the backend cannot send (herdr: one that starts like a long option).

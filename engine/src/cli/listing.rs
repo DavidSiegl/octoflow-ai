@@ -410,8 +410,20 @@ fn one_line(text: Option<&str>) -> Option<String> {
 /// The outcome of a record whose run has health, and is not closed: "blocked", with the question it is blocked on and
 /// its pane when known; for one watching its pull request, "watching: " and where the watch is
 /// (RunRecord::watch_words, set only for a running run); else its health and why, with the command that resumes it
-/// when it has one.
+/// when it has one. A running run whose turn waits on something outside the run (TurnRecord::waiting_on) says that
+/// last.
 fn driven_outcome(record: &RunRecord, health: &Health) -> String {
+    let outcome = driven_words(record, health);
+    let running = matches!(health, Health::Running(_));
+    let turn = record.turns.iter().rev().find(|t| t.under_way()).filter(|_| running);
+    match turn.and_then(|t| t.waiting_on.as_ref()).and_then(|wait| one_line(Some(&wait.on))) {
+        Some(on) => format!("{outcome}; waiting on {on}"),
+        None => outcome,
+    }
+}
+
+/// driven_outcome, but for what the run's turn waits on outside the run.
+fn driven_words(record: &RunRecord, health: &Health) -> String {
     if let Some(words) = &record.watch_words {
         return format!("watching: {words}");
     }

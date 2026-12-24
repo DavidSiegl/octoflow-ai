@@ -1,6 +1,13 @@
 use super::*;
 
 #[test]
+fn a_local_time_is_its_zone_s_in_the_format_asked_for() {
+    let zone = TimeZone::fixed(jiff::tz::offset(2));
+    assert_eq!(local(1_791_000_000, &zone, "%H:%M"), "06:00");
+    assert_eq!(local(1_791_000_000, &TimeZone::UTC, "%Y-%m-%d %H:%M"), "2026-10-03 04:00");
+}
+
+#[test]
 fn times_are_written_and_read_as_rfc_3339() {
     assert_eq!(iso_utc(0), "1970-01-01T00:00:00+00:00");
     assert_eq!(iso_utc(1_791_000_000), "2026-10-03T04:00:00+00:00");

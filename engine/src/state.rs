@@ -584,13 +584,15 @@ pub struct TurnRecord {
     /// without it is written back as it was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waited_seconds: Option<i64>,
-    /// Of seconds, how many the turn's role reported waiting on something outside the run (its waiting file,
-    /// crate::workflow::turn's waiting_path), its waits closed so far summed. A wait counts from the second poll in a
-    /// row that finds it, as the human is told of it (Workflow::poll_wait says why), to the one that finds it gone,
-    /// the turn's end, or the pass that finds its session not going on, so a wait withdrawn while no orchestrator
-    /// watched counts until the next one looks. None, and so absent from state.json and metrics.json, for a turn
-    /// that reported none, and in a record saved by an engine that did not keep it. Measured apart from
-    /// waited_seconds, so a permission asked while such a wait stood counts in both.
+    /// Of seconds, how many the turn waited on something outside the run, its waits closed so far summed: what its
+    /// role reported waiting on (its waiting file, crate::workflow::turn's waiting_path), and its agent's usage limit,
+    /// from the poll that finds the agent stopped at it to the one that finds it at work again, the tries between
+    /// included (Workflow::poll_limit). A reported wait counts from the second poll in a row that finds it, as the
+    /// human is told of it (Workflow::poll_wait says why), to the one that finds it gone, the turn's end, or the pass
+    /// that finds its session not going on, so a wait withdrawn while no orchestrator watched counts until the next
+    /// one looks. None, and so absent from state.json and metrics.json, for a turn that had none, and in a record
+    /// saved by an engine that did not keep it. Measured apart from waited_seconds, so a permission asked while such a
+    /// wait stood counts in both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside_wait_seconds: Option<i64>,
     /// The wait on something outside the run that stands on the turn now, not yet in outside_wait_seconds; None, and
@@ -688,7 +690,8 @@ fn optional_absolute_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Opti
 /// A turn's wait on something outside the run while it stands (TurnRecord::waiting_on).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StandingWait {
-    /// What the role waits on, as the first line of its waiting file names it.
+    /// What the turn waits on: as the first line of the role's waiting file names it, or its agent's usage limit, with
+    /// when it resets or is tried again in the local time of the orchestrator's machine.
     pub on: String,
     /// When the wait was first found standing, as iso_utc writes it.
     pub since: String,
@@ -869,7 +872,7 @@ impl TurnRecord {
             .map_err(|e| OrchestratorError(format!("the turn that wrote {} started at no time: {e}", self.file)))
     }
 
-    /// Have the turn wait on on, what its role reports it waits on outside the run, or on nothing for None: a new
+    /// Have the turn wait on on, something outside the run (StandingWait::on), or on nothing for None: a new
     /// wait starts now, a rewritten one takes on and keeps its start, and a withdrawn one ends now (end_wait). now
     /// gives the time, in seconds since the epoch, and is asked only by a new or withdrawn wait. Asking again for the
     /// wait that stands changes nothing. Errors: now's, which leave the record as it was, or end_wait's.
