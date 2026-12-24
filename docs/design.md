@@ -638,9 +638,10 @@ the run fails naming the worktree, and a resume takes the round up once they are
 stopped midway there too, but its own merge under way, of the base's commit it saved into the head it answers, is to be
 resolved and committed: the resume then pushes it. Where a turn left conflict markers there, the error says the same,
 or, when the turn took the merge back, to discard them, as the resume merges again. At each of these stops the round's
-report is moved to `watch-fix-<k>.rejected.md`, since the changes it tells of may be gone at the resume, which takes
-the turn again unless the merge is committed. A head a round already answered is not answered twice: the watch waits
-for the checks of the pushed head, and a round that changed nothing fails the run at the next look that still finds the
+report is moved to `watch-fix-<k>.rejected.md`, and its quality files and their answers aside in the same way, since
+the changes they are about may be gone at the resume, which takes the turn again, and has the gate judge its change
+anew, unless the merge is committed. A head a round already answered is not answered twice: the watch waits for the
+checks of the pushed head, and a round that changed nothing fails the run at the next look that still finds the
 failure. A dropped round answered nothing, so a head that fails again gets a round of its own. Every round counts
 toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails the run at the first failure, as a watch did before it had
 fix rounds.

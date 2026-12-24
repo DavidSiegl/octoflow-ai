@@ -444,6 +444,7 @@ impl Workflow<'_> {
 
     /// Have the role's next turn that writes the handoff file at path start over from its own prompt, with its one
     /// retry unused, as if it was never prompted for it: for work of the turn that is gone, as moved out by the human.
+    /// With the role QUALITY, have the quality round whose file is at path judged again.
     /// A file it wrote already is moved to its rejected path (rejected_path), which is logged. Errors: the rename's;
     /// saving fails.
     pub(super) fn start_over(&mut self, role: &str, path: &str) -> Outcome<()> {
@@ -1241,7 +1242,8 @@ pub(super) fn waiting_path(path: &str) -> String {
 }
 
 /// Where a handoff file that no longer counts is moved: a malformed verdict file or review round's report, for its
-/// retry (Workflow::set_aside), and a fix round's report whose turn is taken again (Workflow::start_over).
+/// retry (Workflow::set_aside), and a fix round's report or quality file whose turn is taken again
+/// (Workflow::start_over).
 pub(super) fn rejected_path(path: &str) -> String {
     let (stem, ext) = split_extension(path);
     format!("{stem}.rejected{ext}")

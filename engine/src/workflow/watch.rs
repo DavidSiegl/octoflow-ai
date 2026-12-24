@@ -17,7 +17,7 @@ use crate::host::{
 use crate::json::Object;
 use crate::local_gate;
 use crate::paths::file_name;
-use crate::pipeline::WATCH;
+use crate::pipeline::{QUALITY, WATCH};
 use crate::prompts::Prompt;
 use crate::quality::QUALITY_OK;
 use crate::run_worktree::{run_worktree, RunWorktree};
@@ -207,10 +207,11 @@ impl<'a> Workflow<'a> {
     /// finishes the round: a merge in progress is the round's, its turn owed until its report is written; a merge
     /// already committed is not made again; a review round that pushed only posts the replies it has not posted. In a
     /// worktree that is not the run's own, a resume goes on only from what is committed: with a merge in progress or
-    /// other changes there it fails, saying what to do with them (refuse_others_changes), and the report written so far
-    /// no longer counts, as the changes it tells of may be gone by the next resume. A merge that conflicts in nothing
-    /// takes no turn, and a checks round of a head GitHub lists no failed check of any more (one run again,
-    /// say), or a review round one of whose threads threads no longer holds (resolved since), ends at once, dropped.
+    /// other changes there it fails, saying what to do with them (refuse_others_changes), and the report and quality
+    /// files written so far no longer count, as the changes they are about may be gone by the next resume. A merge
+    /// that conflicts in nothing takes no turn, and a checks round of a head GitHub lists no failed check of any more
+    /// (one run again, say), or a review round one of whose threads threads no longer holds (resolved since), ends at
+    /// once, dropped.
     ///
     /// The run's base (RunState::base) moves to where the change leaves the base branch: for a conflict round, the
     /// base's commit it merges; with the gate, for a checks or review round, the merge-base of the branch and origin's
@@ -603,7 +604,7 @@ impl<'a> Workflow<'a> {
     /// and push with the round's though they may be its owner's; the worktree stays as it is. The error says how to
     /// have a resume take the round up: move them out, or commit the round's own merge (own_merge_in). A setup job left
     /// running there is stopped before the look, as it would go on changing what the human is asked to clear. The
-    /// round's turn, if a resume still owes one, then starts over (start_round_over). Errors besides: git's;
+    /// round's turns, if a resume still owes any, then start over (start_round_over). Errors besides: git's;
     /// start_round_over's.
     fn refuse_others_changes(&mut self) -> Outcome<()> {
         let RunWorktree::Other { path, why } = run_worktree(self.host, &self.state.cwd, &self.state)? else {
@@ -629,13 +630,24 @@ impl<'a> Workflow<'a> {
         ))))
     }
 
-    /// Have the last fix round's turn, for changes the human is sent to put right in a worktree that is not the run's
-    /// own, start over (Workflow::start_over) when a resume takes one: its report tells of changes that may be moved
-    /// out or discarded by then. Errors: start_over's; the workflow has no editing step (fix_role).
+    /// Have the last fix round's turn, and with the gate its quality rounds and their answers, start over
+    /// (Workflow::start_over) when a resume takes them: their files tell of, or judge, changes in a worktree that is
+    /// not the run's own, which the human is sent to put right and may have moved out or discarded by then. Nothing
+    /// without a fix round. Errors: start_over's; the workflow has no editing step (fix_role).
     fn start_round_over(&mut self) -> Outcome<()> {
-        let report_path = format!("{}/watch-fix-{}.md", self.state.dir(), self.state.watch_fixes.len());
-        let role = self.fix_role()?;
-        self.start_over(&role, &report_path)
+        let k = self.state.watch_fixes.len();
+        let Some(quality_round_before) = self.state.watch_fixes.last().map(|fix| fix.quality_round_before) else {
+            return Ok(());
+        };
+        let (role, dir) = (self.fix_role()?, self.state.dir());
+        self.start_over(&role, &format!("{dir}/watch-fix-{k}.md"))?;
+        // Numbered as fix_quality numbers them.
+        for q in quality_round_before + 1..=self.state.quality_round {
+            let quality_path = self.state.quality_path(self.state.round, q);
+            self.start_over(QUALITY, &quality_path)?;
+            self.start_over(&role, &format!("{dir}/watch-fix-{k}-{}.md", q - quality_round_before))?;
+        }
+        Ok(())
     }
 
     /// Whether the merge in progress in the worktree at tree, if there is one, is what the last fix round merges: the
@@ -850,7 +862,7 @@ impl<'a> Workflow<'a> {
     /// it, and push the branch, scanned for secrets first as publish does (rewrite_on_leak); returns the branch's
     /// commit, fix.head when nothing changed. Errors: git's; the tree no longer on the run's branch (on_run_branch);
     /// conflict markers the round's turn left (left_markers), for the human to put right (markers_remedy), the round's
-    /// changes left staged, and in a worktree that is not the run's own its turn to start over (start_round_over); a
+    /// changes left staged, and in a worktree that is not the run's own its turns to start over (start_round_over); a
     /// secret found, which leaves the commit unpushed.
     pub(super) fn push_fix(&mut self, k: usize, fix: &WatchFix) -> Outcome<String> {
         let wd = self.state.work_dir().to_string();

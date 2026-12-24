@@ -7,6 +7,7 @@
 use super::proofs::{proving_with_roles, Unscanned};
 use super::pull_request::BRANCH;
 use super::tree_setup::give_origin;
+use super::unpushed_commits::with_collaborators;
 use super::watch::round;
 use super::*;
 use crate::constants::WORKTREES_DIR;
@@ -14,7 +15,8 @@ use crate::herdr::fake::Turn;
 use crate::host::tests::{put, read, Repo};
 use crate::host::ProcessHost;
 use crate::interrupt::Interrupt;
-use crate::state::{FixCause, FixEnd, WatchFix};
+use crate::local_gate::tests::Bench;
+use crate::state::{FixCause, FixEnd, QualityGate, WatchFix};
 use crate::workflow::Workflow;
 
 /// A project with an origin, whose git ignores .env files.
@@ -472,6 +474,62 @@ fn a_checks_round_whose_changes_were_moved_out_has_its_turn_taken_again() {
 #[test]
 fn a_review_round_whose_changes_were_moved_out_answers_only_once_its_turn_is_taken_again() {
     takes_its_turn_again_once_changes_are_moved_out(&FixCause::Review(vec!["T1".into()]));
+}
+
+#[test]
+fn a_gated_round_whose_changes_were_moved_out_has_the_change_of_its_new_turn_judged() {
+    // The stub gate fails every change, so the round takes both its quality rounds and the answer between them.
+    let bench = Bench::pinned();
+    put(&bench.dir.join("exit"), "1");
+    let repo = &bench.repo;
+    give_origin(repo);
+    let tree = format!("{}/mine", repo.outside);
+    repo.git(&["worktree", "add", "--quiet", "-b", BRANCH, &tree]);
+    repo.git(&["push", "--quiet", "origin", BRANCH]);
+    let mut state = RunState::new(RUN_ID, TASK, &repo.path);
+    (state.pull_request, state.worktree, state.branch) = (true, Some(tree.clone()), Some(BRANCH.into()));
+    (state.base, state.base_branch) = (repo.base.clone(), Some("main".into()));
+    (state.quality_gate, state.max_quality_rounds) = (QualityGate::local(), 2);
+    // Stopped after its second quality round, which passed, its changes not committed.
+    (state.round, state.quality_round) = (1, 2);
+    state.watch_fixes = vec![round(repo.base(), None)];
+    let dir = state.dir();
+    for (file, text) in [
+        ("watch-fix-1-checks.md", "build failed\n"),
+        ("watch-fix-1.md", "old\n"),
+        ("quality-1-1.md", "GATE: ERROR\n\nold\n"),
+        ("watch-fix-1-1.md", "old\n"),
+        ("quality-1-2.md", "GATE: OK\n\nold\n"),
+    ] {
+        put(&format!("{dir}/{file}"), text);
+    }
+    put(&format!("{tree}/fixed.txt"), "first\n");
+    let answer: Turn = Box::new(|_, run, _| {
+        put(&format!("{}/watch-fix-1-1.md", run.dir()), "new\n");
+        "done".to_string()
+    });
+    let script = vec![("build", vec![writes(&format!("{tree}/fixed.txt"), "again\n"), answer])];
+    let settings = RunSettings { pull_request: true, max_quality_rounds: 2, ..RunSettings::default() };
+    with_collaborators(repo, &state, script, |with| {
+        let mut wf = Workflow::new(*with, state.clone(), settings).unwrap();
+        wf.claim().unwrap();
+        let refused = failure(wf.fix_round(URL, &[]).map(|()| None));
+        assert!(refused.contains("move them out of it"), "{refused}");
+        repo.host.git(&tree, &["clean", "--quiet", "-fd"]).unwrap();
+
+        wf.fix_round(URL, &[]).unwrap();
+
+        assert!(matches!(wf.state.watch_fixes[0].ended, Some(FixEnd::Pushed(_))));
+        let gates: Vec<_> = wf.state.quality_rounds.iter().map(|r| (r.quality_round, r.gate.as_str())).collect();
+        assert_eq!(gates, [(1, "ERROR"), (2, "ERROR")]);
+    });
+
+    for file in ["quality-1-1.md", "watch-fix-1-1.md", "quality-1-2.md"] {
+        let text = read(&format!("{dir}/{file}"));
+        assert!(!text.contains("old"), "{file}: {text}");
+    }
+    let judged = read(&bench.dir.join("gate-files"));
+    assert!(judged.lines().any(|name| name == "fixed.txt"), "{judged}");
 }
 
 #[test]

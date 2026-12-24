@@ -81,7 +81,12 @@ fn new_run_in(repo: &Repo, gated: bool) -> RunState {
 
 /// Have body use the collaborators of a run in repo's checkout whose roles are played by script. The turns get a fake
 /// host, so they write to the checkout themselves.
-fn with_collaborators<T>(repo: &Repo, state: &RunState, script: Script, body: impl FnOnce(&Collaborators) -> T) -> T {
+pub(super) fn with_collaborators<T>(
+    repo: &Repo,
+    state: &RunState,
+    script: Script,
+    body: impl FnOnce(&Collaborators) -> T,
+) -> T {
     let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), script);
     with_herdr(repo, &herdr, body)
 }
