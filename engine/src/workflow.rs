@@ -1389,17 +1389,15 @@ impl<'a> Workflow<'a> {
             self.rewrite_on_leak(&base, |host, base, branch| {
                 host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished, &leaks)
             })?;
-            let cwd = self.state.cwd.clone();
-            let push = |host: &dyn Host, base: &str, branch: &str| host.push_branch(&wd, &cwd, branch, base, &leaks);
             if self.state.opens_pull_request() {
                 // A conflict is left to the human: the branch is pushed without the merge and the pull request says
                 // what conflicts.
                 let base_branch = self.base_branch()?;
                 self.merge_moved_base(&wd, &branch, &base_branch)?;
-                self.rewrite_on_leak(&base, push)?;
+                self.push_branch(&wd, &base, &leaks)?;
                 self.open_pull_request(&branch, &base, &base_branch, &title, &spec, &quality)?;
             } else {
-                self.rewrite_on_leak(&base, push)?;
+                self.push_branch(&wd, &base, &leaks)?;
                 self.state.push_only = Some(PushOnly::Pushed);
                 self.save()?;
                 self.human.log(&format!("pushed {branch}, without a pull request, as --no-pr asked"));
@@ -1616,6 +1614,28 @@ impl<'a> Workflow<'a> {
              {branch} deleted{worktree_fate}"
         ));
         Ok(())
+    }
+
+    /// Push the run's branch from wd, the run's work directory or a fix round's worktree, once the scan of its commits
+    /// beyond base finds no secret (Host::push_branch), and have it track origin's branch; leaks_path is where the
+    /// scan's report goes. A branch that is at another commit after the push is logged, since what it got meanwhile is
+    /// not on origin. A failure to track, or to read that commit, is only logged too: origin has the branch by then.
+    /// Errors: as rewrite_on_leak, nothing pushed.
+    fn push_branch(&self, wd: &str, base: &str, leaks_path: &str) -> Result<(), OrchestratorError> {
+        self.rewrite_on_leak(base, |host, base, branch| {
+            let pushed = host.push_branch(wd, &self.state.cwd, branch, base, leaks_path)?;
+            if let Err(e) = host.track_origin_branch(wd, branch) {
+                self.human.log(&format!("pushed {branch}, but could not set its upstream to {REMOTE}'s branch: {e}"));
+            }
+            match host.branch_commit(wd, branch) {
+                Ok(Some(local)) if local != pushed => self.human.log(&format!(
+                    "{branch} moved to {local} during the push, which published {pushed}: what it got since is only local"
+                )),
+                Ok(_) => {}
+                Err(e) => self.human.log(&format!("pushed {branch}, but could not read its commit after that: {e}")),
+            }
+            Ok(())
+        })
     }
 
     /// push(host, base, branch), a scan of the run's branch, or its push, of the commits it has beyond base: at

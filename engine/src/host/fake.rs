@@ -240,13 +240,13 @@ pub(crate) struct FakeState {
     /// (parent, message) of each snapshot, whose commit is snap<n>.
     pub snapshots: Vec<(String, String)>,
     /// origin's branches, by name, with their commit: the branch FakeHost::new checks out, at its HEAD, as a base
-    /// branch pushed and current; and those `push --set-upstream` created. `ls-remote` reads them.
+    /// branch pushed and current; and those `push` created. `ls-remote` reads them.
     pub remote: IndexMap<String, String>,
     /// The branch origin's HEAD names, its default branch, which `ls-remote --symref origin HEAD` reads; None: it
     /// names none.
     pub origin_head: Option<String>,
     /// Each local branch's upstream, as `<remote> <remote ref>` (`origin refs/heads/main`), which `for-each-ref`
-    /// reads; a branch not here has none.
+    /// reads and `config branch.<name>.merge` sets; a branch not here has none.
     pub upstream_config: HashMap<String, String>,
     /// The stderr of a failing `ls-remote` of origin, which reads remote; None reads it.
     pub list_remote_error: Option<String>,
@@ -720,6 +720,13 @@ impl FakeState {
                 let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
                 return ok(&self.upstream_config.get(b).map(|u| format!("{u}\n")).unwrap_or_default());
             }
+            ["config", "--get", "branch.autoSetupRebase"] => return status(1),
+            // The remote is always origin; the upstream counts as set once its ref is.
+            ["config", key, "origin"] if key.starts_with("branch.") && key.ends_with(".remote") => {}
+            ["config", key, git_ref] if key.starts_with("branch.") && key.ends_with(".merge") => {
+                let b = &key["branch.".len()..key.len() - ".merge".len()];
+                self.upstream_config.insert(b.to_string(), format!("origin {git_ref}"));
+            }
             ["branch", "--quiet", "-D", b] => {
                 // As git: a branch a worktree has checked out, one whose directory is gone but not yet pruned too.
                 if let Some((path, _)) = self.worktrees.iter().find(|(_, held)| held.as_str() == *b) {
@@ -885,19 +892,16 @@ impl FakeState {
         ok("")
     }
 
-    /// `git push` to origin: a local branch pushed under its own name with `--set-upstream`, both sides in full, which
-    /// remote then holds at the branch's commit, with a tracking branch; or the delete of a branch from remote with a
-    /// lease, which fails unless remote has it at the commit the lease names ("None" for no branch), and drops its
-    /// tracking branch too.
+    /// `git push` to origin: a commit, as `<commit>^{commit}`, to a branch in full, which remote then holds at that
+    /// commit, with a tracking branch; or the delete of a branch from remote with a lease, which fails unless remote
+    /// has it at the commit the lease names ("None" for no branch), and drops its tracking branch too.
     fn git_push(&mut self, args: &[&str]) -> Completed {
         match args {
-            ["push", "--quiet", "--set-upstream", "origin", refspec] => {
-                let sides = refspec.split_once(':').filter(|(local, remote)| local == remote);
-                let b = sides.and_then(|(local, _)| local.strip_prefix("refs/heads/"));
-                let b = b.unwrap_or_else(|| panic!("FakeHost plays no push of {refspec}"));
-                let commit = self.branch_commit(b).unwrap_or_else(|| panic!("FakeHost has no branch {b} to push"));
-                let commit = commit.to_string();
-                self.remote.insert(b.to_string(), commit);
+            ["push", "--quiet", "origin", refspec] => {
+                let (commit, b) = refspec
+                    .split_once("^{commit}:refs/heads/")
+                    .unwrap_or_else(|| panic!("FakeHost plays no push of {refspec}"));
+                self.remote.insert(b.to_string(), commit.to_string());
                 self.tracking.insert(b.to_string());
             }
             ["push", "--quiet", lease, "origin", "--delete", git_ref] if lease.starts_with("--force-with-lease=") => {

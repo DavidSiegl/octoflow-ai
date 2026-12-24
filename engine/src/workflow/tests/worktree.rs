@@ -81,7 +81,7 @@ fn dirty_checkout_on_another_branch_is_left_alone() {
     assert!(in_worktree.contains(&strings(&["switch", "-c", RUN_BRANCH, UPSTREAM_COMMIT])));
     let merge = ["merge", "--no-log", "--quiet", "-m", "Merge of origin's branch", UPSTREAM_COMMIT];
     assert!(in_worktree.contains(&strings(&merge)));
-    assert!(in_worktree.contains(&strings(&["push", "--quiet", "--set-upstream", "origin", &refspec(RUN_BRANCH)])));
+    assert!(in_worktree.contains(&push_of(&format!("merge-{UPSTREAM_COMMIT}"), RUN_BRANCH)));
     let first: BTreeSet<&str> = in_worktree.iter().map(|a| a[0].as_str()).collect();
     assert!(["add", "commit"].iter().all(|word| first.contains(word)), "{first:?}");
     assert!(in_worktree.contains(&strings(GIT_STATUS_ARGS)));
@@ -161,6 +161,116 @@ fn a_relative_origin_url_is_fetched_from_and_pushed_to_as_the_checkout_resolves_
         assert_eq!(wf.state().merged_base, Some(moved));
         assert_eq!(repo.host.git(&origin, &["show", &format!("{branch}:b.txt")]).unwrap(), "b\n");
         assert_eq!(repo.host.origin_upstream(&repo.path, &branch).unwrap(), Some(branch));
+    });
+}
+
+/// On real git, for a push from the checkout and one from a worktree, to an origin of an absolute URL and of a
+/// relative one, in a clone that keeps a tracking ref of every branch and in one that keeps main's alone.
+#[test]
+fn a_pushed_branch_tracks_origin_s_after_the_first_push_and_a_later_one() {
+    let interrupt = Interrupt::new();
+    for (in_worktree, relative, fetched) in
+        [(false, false, "*"), (false, true, "*"), (true, false, "*"), (true, true, "*"), (true, false, "main")]
+    {
+        let case = format!("in a worktree: {in_worktree}, relative URL: {relative}, fetched: {fetched}");
+        let repo = Repo::with_host(&[("a.txt", "one\n")], ProcessHost::local(&interrupt));
+        let origin = format!("{}/origin.git", repo.outside);
+        repo.git(&["clone", "--quiet", "--bare", &repo.path, &origin]);
+        repo.git(&["remote", "add", "origin", if relative { "../outside/origin.git" } else { &origin }]);
+        let fetch = format!("+refs/heads/{fetched}:refs/remotes/origin/{fetched}");
+        repo.git(&["config", "remote.origin.fetch", &fetch]);
+        let mut state = RunState::new(RUN_ID, TASK, &repo.path);
+        (state.base, state.branch) = (repo.base.clone(), Some(RUN_BRANCH.into()));
+        let mut wd = repo.path.clone();
+        if in_worktree {
+            wd = format!("{}/{}/a1b2c3", repo.path, crate::constants::WORKTREES_DIR);
+            repo.git(&["worktree", "add", "--quiet", "-b", RUN_BRANCH, &wd]);
+        } else {
+            repo.git(&["switch", "--quiet", "-c", RUN_BRANCH]);
+        }
+        proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, told| {
+            for message in ["first", "later"] {
+                repo.host.git(&wd, &["commit", "--quiet", "--allow-empty", "-m", message]).unwrap();
+                wf.push_branch(&wd, repo.base(), "leaks.json").unwrap();
+                let pushed = repo.host.remote_branch_commit(&repo.path, RUN_BRANCH).unwrap();
+                assert_eq!(pushed, repo.host.git_head(&wd).unwrap(), "{message}, {case}");
+                // Read from the config, since git names no upstream it keeps no tracking ref of.
+                let section = format!("branch.{RUN_BRANCH}");
+                let set = |key: &str| repo.git(&["config", &format!("{section}.{key}")]).trim().to_string();
+                let upstream = (set("remote"), set("merge"));
+                assert_eq!(upstream, ("origin".into(), format!("refs/heads/{RUN_BRANCH}")), "{message}, {case}");
+                // So that the later push has the upstream to set again.
+                repo.git(&["config", "--remove-section", &section]);
+            }
+            assert!(told.lines().is_empty(), "{:?}, {case}", told.lines());
+        });
+    }
+}
+
+/// A repository on RUN_BRANCH, a commit ahead of its main, which a bare origin has; and that commit.
+fn on_run_branch(interrupt: &Interrupt) -> (Repo, String) {
+    let repo = Repo::with_host(&[("a.txt", "one\n")], ProcessHost::local(interrupt));
+    let origin = format!("{}/origin.git", repo.outside);
+    repo.git(&["clone", "--quiet", "--bare", &repo.path, &origin]);
+    repo.git(&["remote", "add", "origin", &origin]);
+    repo.git(&["switch", "--quiet", "-c", RUN_BRANCH]);
+    let commit = repo.commit(&[("b.txt", "b\n")], "change");
+    (repo, commit)
+}
+
+#[test]
+fn a_commit_the_branch_gets_during_the_push_is_told_as_local() {
+    let interrupt = Interrupt::new();
+    let (repo, commit) = on_run_branch(&interrupt);
+    // origin's side of the push, which commits here before it takes anything.
+    let bin = format!("{}/bin", repo.outside);
+    let script = format!(
+        "#!/bin/sh\ngit -C '{}' commit --quiet --allow-empty -m meanwhile && exec git-receive-pack \"$1\"\n",
+        repo.path
+    );
+    crate::host::tests::tool(&bin, "receive", &script);
+    repo.git(&["config", "remote.origin.receivepack", &format!("{bin}/receive")]);
+    let mut state = RunState::new(RUN_ID, TASK, &repo.path);
+    (state.base, state.branch) = (repo.base.clone(), Some(RUN_BRANCH.into()));
+    proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, told| {
+        wf.push_branch(&repo.path, repo.base(), "leaks.json").unwrap();
+        assert_eq!(repo.host.remote_branch_commit(&repo.path, RUN_BRANCH).unwrap().as_ref(), Some(&commit));
+        let local = repo.host.git_head(&repo.path).unwrap().unwrap();
+        assert_ne!(local, commit);
+        let said = format!(
+            "{RUN_BRANCH} moved to {local} during the push, which published {commit}: what it got since is only local"
+        );
+        assert_eq!(told.lines(), [said]);
+    });
+}
+
+#[test]
+fn a_tracked_branch_rebases_on_a_pull_where_the_config_asks_it_of_a_remote_s() {
+    let (repo, _) = on_run_branch(&Interrupt::new());
+    for (asked, rebases) in [("never", false), ("local", false), ("remote", true), ("always", true)] {
+        repo.git(&["config", "branch.autoSetupRebase", asked]);
+        repo.host.track_origin_branch(&repo.path, RUN_BRANCH).unwrap();
+        let section = format!("branch.{RUN_BRANCH}");
+        let set = repo.git(&["config", "--list"]).contains(&format!("{section}.rebase=true"));
+        assert_eq!(set, rebases, "{asked}");
+        repo.git(&["config", "--remove-section", &section]);
+    }
+}
+
+#[test]
+fn a_pushed_branch_whose_upstream_cannot_be_set_is_pushed_and_the_failure_logged() {
+    let interrupt = Interrupt::new();
+    let (repo, commit) = on_run_branch(&interrupt);
+    // As another git writing the config leaves it, for as long as it does.
+    repo.put(".git/config.lock", "");
+    let mut state = RunState::new(RUN_ID, TASK, &repo.path);
+    (state.base, state.branch) = (repo.base.clone(), Some(RUN_BRANCH.into()));
+    proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, told| {
+        wf.push_branch(&repo.path, repo.base(), "leaks.json").unwrap();
+        assert_eq!(repo.host.remote_branch_commit(&repo.path, RUN_BRANCH).unwrap(), Some(commit));
+        let lines = told.lines();
+        let said = format!("pushed {RUN_BRANCH}, but could not set its upstream to origin's branch: ");
+        assert!(lines.len() == 1 && lines[0].starts_with(&said), "{lines:?}");
     });
 }
 
