@@ -14,7 +14,7 @@ use super::*;
 use crate::herdr::fake::FakeHerdr;
 use crate::herdr::HerdrError;
 use crate::host::fake::FakeClock;
-use crate::host::tests::{put, read, Repo};
+use crate::host::tests::{put, read, tool, Repo};
 use crate::host::ProcessHost;
 use crate::interrupt::Interrupt;
 use crate::local_gate::tests::Bench;
@@ -1137,4 +1137,31 @@ fn a_failed_try_at_making_the_worktree_anew_keeps_the_commit_the_run_was_started
     let state = finish_unpublished(repo, state);
 
     assert_eq!(state.base, Some(first));
+}
+
+#[test]
+fn a_worktree_that_git_made_though_it_failed_has_the_run_judged_from_the_commit_it_is_at() {
+    let (bench, _) = project();
+    let repo = &bench.repo;
+    let state = failed_in_the_interview(repo, new_gated_run(repo, true), |_| {});
+    commit_files(&repo.path, &[("gate.toml", "# newer\n")]);
+    let newer = head(repo);
+    repo.git(&["push", "--quiet", "origin", "main"]);
+    repo.git(&["worktree", "remove", "--force", state.work_dir()]);
+    // git runs it last, with the worktree made, and fails when it does.
+    let hook = format!("{}/.git/hooks/post-checkout", repo.path);
+    tool(&format!("{}/.git/hooks", repo.path), "post-checkout", "#!/bin/sh\necho 'the hook failed' >&2\nexit 1\n");
+
+    let (outcome, state) = run_unpublished(repo, state, vec![]);
+
+    let message = failure(outcome);
+    assert!(message.contains("the hook failed"), "{message}");
+    assert_eq!(state.head_before_turns.as_ref(), Some(&newer), "{message}");
+    std::fs::remove_file(hook).unwrap();
+    put(&state.spec_path(), SPEC);
+
+    let state = finish_unpublished(repo, state);
+
+    assert_eq!((state.base.as_ref(), state.start_commit.as_ref()), (Some(&newer), Some(&newer)));
+    assert_eq!(read(&format!("{}/job-1/judge/gate.toml", state.gate_dir(1, 1))), "# newer\n");
 }

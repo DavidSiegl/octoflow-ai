@@ -618,11 +618,15 @@ impl<'a> Workflow<'a> {
         let base_branch = self.base_branch()?;
         let base = self.fetch(&base_branch)?;
         self.owe_setup(&base)?;
-        self.host.add_worktree(&cwd, &worktree, &base)?;
+        let added = self.host.add_worktree(&cwd, &worktree, &base);
         // Also for a tree made anew by a resume, which has none of what the run's turns did in the one that is gone.
-        // Only once it is made: after a failed try, the tree that was away may be back, with the commit recorded for it.
-        self.state.head_before_turns = Some(base);
-        self.save()?;
+        // git may fail with the tree made, as by its post-checkout hook, and a resume then goes on in that tree. After
+        // a try that made none, the tree that was away may be back, with the commit recorded for it.
+        if added.is_ok() || self.host.is_worktree(&cwd, &worktree)? {
+            self.state.head_before_turns = Some(base);
+            self.save()?;
+        }
+        added?;
         self.human.log(&format!("run {run_id} in worktree {worktree}, at {REMOTE}/{base_branch}"));
         Ok(())
     }
