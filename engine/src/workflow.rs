@@ -40,7 +40,7 @@ use crate::quality::parse_gate;
 use crate::run_commands::RunCommands;
 use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
-use crate::state::{AgentStart, HeadBeforeTurns, PushOnly, RunState, SavedRun};
+use crate::state::{AgentStart, PushOnly, RunState, SavedRun};
 use crate::summary::{run_metrics, run_summary, turn_tokens};
 use crate::workflow_file::{run_pipeline, workflow_definition};
 use step_prompt::RunView;
@@ -225,8 +225,8 @@ enum How {
 /// workspace no agent was launched in, which it closes (close_unused_place).
 ///
 /// With the quality gate (RunState::quality_gate), each turn of the quality-gated step is followed by a quality
-/// round (phase quality) that has the gate judge a snapshot of the change; a gate that does not pass goes back to that
-/// step, up to max_quality_rounds analyses per round, before the next step.
+/// round (phase quality) that has the gate judge a snapshot of the change; a gate that does not pass goes back to that step,
+/// up to max_quality_rounds analyses per round, before the next step.
 pub struct Workflow<'a> {
     host: &'a dyn Host,
     agents: &'a dyn Agents,
@@ -251,9 +251,6 @@ pub struct Workflow<'a> {
     /// When state.json was last written by claim or save, or a failed heartbeat last tried to, on the monotonic
     /// clock; 0 before.
     last_write: f64,
-    /// The commit HEAD was at, in the work dir, once this start had passed its checks and before it opened any agent,
-    /// for a run no prompt had gone out in; None otherwise, and in a project that is not a git repository.
-    head_at_start: Option<String>,
     /// What a role's agent started without (Started::unpassed), as (role, sentence), that the log has said once.
     told_unpassed: HashSet<(String, String)>,
     /// Seconds one proof may run before GNU timeout stops it (Workflow::run_proof): PROOF_TIMEOUT.
@@ -326,7 +323,6 @@ impl<'a> Workflow<'a> {
             commands: settings.commands,
             owner,
             last_write: 0.0,
-            head_at_start: None,
             told_unpassed: HashSet::new(),
             proof_timeout: PROOF_TIMEOUT,
         })
@@ -480,9 +476,6 @@ impl<'a> Workflow<'a> {
     fn walk_to_the_end(&mut self) -> Outcome<()> {
         self.claim()?;
         self.check_start()?;
-        if self.state.head_before_turns == Some(HeadBeforeTurns::Unprompted) {
-            self.head_at_start = self.host.git_head(self.state.work_dir())?;
-        }
         // Publishing and watching need no agent, so a resume there opens no workspace only to close it.
         if !past_the_steps(&self.state.phase) {
             self.prepare()?;
@@ -558,7 +551,17 @@ impl<'a> Workflow<'a> {
         if self.state.pull_request && self.state.worktree.is_none() {
             self.check_repo()?;
         }
+        self.note_head_before_turns()?;
         self.set_up_tree()
+    }
+
+    /// Take where HEAD is as RunState::head_before_turns, unless the run has had a turn or has it already. Not saved
+    /// here: the run is saved again before it starts any agent, or as it fails. Errors: git's.
+    fn note_head_before_turns(&mut self) -> Result<(), OrchestratorError> {
+        if self.state.head_before_turns.is_none() && self.state.turns.is_empty() {
+            self.state.head_before_turns = self.host.git_head(self.state.work_dir())?;
+        }
+        Ok(())
     }
 
     /// Fail before the interview if the quality gate could not judge the run's change: cwd has no commit, a run in it
@@ -993,8 +996,8 @@ impl<'a> Workflow<'a> {
     }
 
     /// The base a run takes for branch, the branch checked out, as origin has it now: branch itself when origin has
-    /// it; else, when branch's upstream is origin's branch of its name, so it was pushed and origin deleted it (its
-    /// pull request merged, most often), origin's default branch, logged as the run's base.
+    /// it; else, when branch's upstream is origin's branch of its name, so it was pushed and origin deleted it (its pull
+    /// request merged, most often), origin's default branch, logged as the run's base.
     ///
     /// Errors: origin cannot be asked whether it has branch; branch is not on origin and was never pushed (its local
     /// commits may be what the human means to build on, so no other base is taken for it); origin's default branch
@@ -1575,12 +1578,11 @@ impl<'a> Workflow<'a> {
         })
     }
 
-    /// Merge origin's base_branch, as it is now, into the run's branch in wd, since the base may have moved on while
-    /// the run built and reviewed (Host::merge_upstream): what conflicted is saved as RunState::conflicts, empty for a
+    /// Merge origin's base_branch, as it is now, into the run's branch in wd, since the base may have moved on while the
+    /// run built and reviewed (Host::merge_upstream): what conflicted is saved as RunState::conflicts, empty for a
     /// clean merge, and logged as making the pull request a draft; the commit merged in, when a merge commit was made,
     /// as RunState::merged_base, which otherwise keeps what an earlier publish saved. A conflicting merge leaves the
-    /// branch as it was. Errors: origin cannot be reached, after its retries; the merge fails without a conflict;
-    /// saving fails.
+    /// branch as it was. Errors: origin cannot be reached, after its retries; the merge fails without a conflict; saving fails.
     fn merge_moved_base(&mut self, wd: &str, branch: &str, base_branch: &str) -> Outcome<()> {
         let upstream = self.fetch(base_branch)?;
         let merge = self.host.merge_upstream(wd, base_branch, &upstream)?;

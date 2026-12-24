@@ -31,10 +31,9 @@ fn heartbeat_during_a_long_interview() {
         }
     });
     assert_eq!(f.workflow(RunSettings::default()).run(), Err(Stopped::Interrupted));
-    // About one write a minute over the 30-minute interview, not one per 3 s poll; the rest are the start's own, up to
-    // the one before the first prompt.
+    // About one write a minute over the 30-minute interview, not one per 3 s poll.
     let minutes = (10 * STALL_SECONDS / HEARTBEAT_SECONDS) as f64;
-    assert!((state_writes(&f) as f64 - minutes).abs() < 9.0, "{} writes", state_writes(&f));
+    assert!((state_writes(&f) as f64 - minutes).abs() < 8.0, "{} writes", state_writes(&f));
     let mut distinct = beats.borrow().iter().map(Value::to_string).collect::<Vec<_>>();
     distinct.dedup();
     assert!(distinct.len() as f64 > minutes - 2.0, "{} beats", distinct.len());

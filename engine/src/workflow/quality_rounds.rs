@@ -191,9 +191,9 @@ impl<'a> Workflow<'a> {
     /// What the orchestrator's checks find in snapshot sha (judge_run), their slow steps kept to the round's deadline,
     /// a monotonic time.
     ///
-    /// They hold the change against the run's spec, so they leave out the commits that were in the checkout before the
-    /// run's first prompt, which the spec never asked for (EarlierCommits::Vouched). In a fix round they judge from the
-    /// base, as the branch may have merged newer commits of origin's in since the run started.
+    /// They hold the change against the run's spec, so they leave out the commits that were in the checkout when the
+    /// run was first started, which the spec never asked for (EarlierCommits::Vouched). In a fix round they judge from
+    /// the base, as the branch may have merged newer commits of origin's in since the run started.
     ///
     /// The checks' in_time keeps the run's heartbeat going between their slow steps. A stop the heartbeat meets (a
     /// takeover, the Ctrl-C) lets the checks start no more slow steps, and is the error once they are done. Errors:

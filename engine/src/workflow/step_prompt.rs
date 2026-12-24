@@ -11,7 +11,7 @@ use crate::host::{git_status, Host};
 use crate::pipeline::{Pipeline, Step};
 use crate::prompts::template::fill;
 use crate::prompts::{prompt_error, Prompt, Prompts};
-use crate::state::{EarlierCommits, HeadBeforeTurns, QualityGate, RunState};
+use crate::state::{EarlierCommits, QualityGate, RunState};
 
 use super::turn::waiting_path;
 
@@ -120,11 +120,11 @@ impl RunView<'_> {
     }
 
     /// What is known of the commits between the run's base and where its own work starts: Vouched when HEAD held them
-    /// all before the run's first prompt (RunState::head_before_turns), else Unmarked, as when there are none. Never
+    /// all when the run was first started (RunState::head_before_turns), else Unmarked, as when there are none. Never
     /// LeftOut, which says what the run did. Errors: git's.
     pub(super) fn earlier_commits(&self) -> Result<EarlierCommits, OrchestratorError> {
         let s = self.state;
-        let (Some(start), Some(HeadBeforeTurns::At(before))) = (s.work_start(), &s.head_before_turns) else {
+        let (Some(start), Some(before)) = (s.work_start(), s.head_before_turns.as_deref()) else {
             return Ok(EarlierCommits::Unmarked);
         };
         // The start commit is one of origin's base branch, and so the base, or on the checkout's own line: whether the

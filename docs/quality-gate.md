@@ -374,11 +374,13 @@ so never reaches the gate. The orchestrator runs these itself, in each quality r
 `quality.md` and before it writes `quality-<n>-<q>.md`; a gate that could not judge gets none of them. They run only
 with `--quality-gate`. The spec is the contract step's file, `spec.md` in the default workflow, or the run's task for a
 workflow without one. Each check is an `OrchestratorCheck` in `orchestrator_checks`, and judges the change from the
-run's base to the round's snapshot, but for the commits you had not pushed before the run's first prompt, which the spec
-never asked for: where the checkout had them all then (`head_before_turns` in `state.json`), the checks start at the
-commit the run's own work started from (`start_commit`), and the reviewers are told that those commits were there. One
-commit made later, during the interview, and all of them are held against the spec. So are they in a watch's fix rounds,
-which go by the base:
+run's base to the round's snapshot, but for the commits you had not pushed when the run was first started, which the
+spec never asked for: where the checkout had them all then (`head_before_turns` in `state.json`), the checks start at
+the commit the run's own work started from (`start_commit`), and the reviewers are told that those commits were there.
+One commit made later, whoever made it, and all of them are held against the spec. That goes for a commit you make after
+a start that failed, too, when you resume; to have it left out, start a new run. Only a start that a check refuses
+before the interview, as over uncommitted changes, does not count as the first. In a watch's fix rounds, which go by the
+base, all of them are held against the spec as well:
 
 | Check | Fails? | Finds |
 |---|---|---|

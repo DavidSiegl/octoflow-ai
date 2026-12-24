@@ -20,7 +20,7 @@ use crate::local_gate::tests::Bench;
 use crate::package_index::PackageIndexes;
 use crate::pipeline::{Pipeline, DEFAULT_WORKFLOW};
 use crate::pypi::fake::FakePyPI;
-use crate::state::{HeadBeforeTurns, PushOnly, QualityGate};
+use crate::state::{PushOnly, QualityGate};
 use crate::test_support::{four_roles, four_steps};
 use crate::workflow::{turn_quality_gate_on, Clocks, Collaborators};
 
@@ -657,59 +657,41 @@ fn an_earlier_commit_is_held_against_the_spec_with_one_made_during_the_interview
 #[test]
 fn a_run_saved_without_where_head_was_vouches_for_no_commit() {
     let (bench, _) = project();
-    commit_theirs(&bench.repo.path);
-    let mut state = new_run_in(&bench.repo, true);
+    let repo = &bench.repo;
+    commit_theirs(&repo.path);
+    // An engine without the field had the interview's turn, which left an empty spec.
+    let script: Script = vec![("spec", vec![working(RunState::spec_path, "", |_| {})])];
+    let (outcome, mut state) = run(repo, new_run_in(repo, true), &DEFAULT_WORKFLOW, script);
+    assert!(failure(outcome).contains("empty"));
+    std::fs::remove_file(state.spec_path()).unwrap();
     state.head_before_turns = None;
-    assert_held_against_the_spec(judged(&bench.repo, state, |_| {}));
+
+    assert_held_against_the_spec(judged(repo, state, |_| {}));
 }
 
+/// A commit made once the run's first start has failed is held against the spec by the resume, whether the interview's
+/// file is there by then or the resume has it written.
 #[test]
-fn a_commit_made_between_a_start_that_sent_no_prompt_and_the_resume_was_there_before_the_run() {
-    // The agent starts and is recorded; herdr fails as the run waits for it to be ready, or as it shows its pane.
-    let unready = |herdr: &FakeHerdr| {
-        herdr.state().blocked_at_start.insert("spec".into());
-        herdr.state().wait_with = Some(Box::new(|_, _, _| Err(HerdrError::new("internal", "no answer"))));
-    };
-    let unshown = |herdr: &FakeHerdr| herdr.state().focus_error = Some(HerdrError::new("internal", "no answer"));
-    for failing in [&unready as &dyn Fn(&FakeHerdr), &unshown] {
-        let (bench, _) = project();
+fn a_commit_made_after_a_start_that_failed_is_held_against_the_spec() {
+    for spec_written in [false, true] {
+        let (bench, merged) = project();
         let repo = &bench.repo;
         let new = new_run_in(repo, true);
         let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), new.clone(), vec![]);
-        failing(&herdr);
+        // The agent starts and is recorded, and herdr fails as the run waits for it to be ready.
+        herdr.state().blocked_at_start.insert("spec".into());
+        herdr.state().wait_with = Some(Box::new(|_, _, _| Err(HerdrError::new("internal", "no answer"))));
         let (outcome, state) = run_on(repo, &herdr, new, &DEFAULT_WORKFLOW);
         failure(outcome);
-        assert!(state.agents.contains_key("spec") && herdr.state().prompts.is_empty());
+        assert!(herdr.state().prompts.is_empty());
+        assert_eq!(state.head_before_turns, Some(merged));
 
         commit_theirs(&repo.path);
-        assert_vouched_for(judged(repo, state, |_| {}));
+        if spec_written {
+            put(&state.spec_path(), SPEC);
+        }
+        assert_held_against_the_spec(judged(repo, state, |_| {}));
     }
-}
-
-#[test]
-fn a_commit_made_after_the_first_prompt_may_have_gone_out_is_held_against_the_spec() {
-    let (bench, merged) = project();
-    let repo = &bench.repo;
-    let new = new_run_in(repo, true);
-    let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), new.clone(), vec![]);
-    // What an engine killed as it sends the prompt leaves is what is saved by then.
-    let path = format!("{}/state.json", new.dir());
-    let at_the_prompt = Rc::new(RefCell::new(None));
-    let saved = Rc::clone(&at_the_prompt);
-    herdr.state().prompt_with = Some(Box::new(move |_, _| {
-        *saved.borrow_mut() = Some(RunState::from_text(&read(&path)).unwrap());
-        Err(HerdrError::new("internal", "no answer"))
-    }));
-    let (outcome, _) = run_on(repo, &herdr, new, &DEFAULT_WORKFLOW);
-    failure(outcome);
-    let mut state = at_the_prompt.take().expect("a prompt");
-    assert_eq!(state.head_before_turns, Some(HeadBeforeTurns::At(merged)));
-    assert!(state.turns.is_empty() && state.prompted.is_none());
-    // Its process is gone.
-    state.owner = None;
-
-    commit_theirs(&repo.path);
-    assert_held_against_the_spec(judged(repo, state, |_| {}));
 }
 
 /// The Reviewer's prompt in a gated run whose Builder does work, in a checkout with the unpushed commit; origin's

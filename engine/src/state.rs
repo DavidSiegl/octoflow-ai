@@ -33,49 +33,13 @@ pub const NOTHING_TO_PUBLISH: &str = "none: the run changed nothing git tracks, 
 /// (PushOnly::Pushed).
 pub const BRANCH_PUSHED_ONLY: &str = "none: the branch was pushed without one, as resume --no-pr asked";
 
-/// Where HEAD was before a run's first prompt (RunState::head_before_turns). Saved as text: UNPROMPTED or the commit.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(into = "String", try_from = "String")]
-pub enum HeadBeforeTurns {
-    /// No prompt has gone out yet, so each start of the run looks at HEAD anew.
-    Unprompted,
-    /// The commit HEAD was at when the start began that sent the first prompt, or was about to: saved just before it is
-    /// sent, and never changed after. A full commit id, held to one as RunState::base is.
-    At(String),
-}
-
-/// How HeadBeforeTurns::Unprompted is saved.
-const UNPROMPTED: &str = "unprompted";
-
-impl From<HeadBeforeTurns> for String {
-    fn from(head: HeadBeforeTurns) -> String {
-        match head {
-            HeadBeforeTurns::Unprompted => UNPROMPTED.to_string(),
-            HeadBeforeTurns::At(commit) => commit,
-        }
-    }
-}
-
-impl TryFrom<String> for HeadBeforeTurns {
-    type Error = String;
-
-    /// Errors: text is neither UNPROMPTED nor a full commit id.
-    fn try_from(text: String) -> Result<HeadBeforeTurns, String> {
-        match text.as_str() {
-            UNPROMPTED => Ok(HeadBeforeTurns::Unprompted),
-            commit if is_commit_id(commit) => Ok(HeadBeforeTurns::At(text)),
-            _ => Err(format!("{text:?} is not {COMMIT_ID}")),
-        }
-    }
-}
-
 /// What RunState::change_description makes of the commits between a run's base and where its own work starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EarlierCommits {
     /// There are none, or nothing is known of them: they are in the change like any other.
     Unmarked,
-    /// They were in the checkout before the run's first prompt: the text names them, and says not to ask for them to be
-    /// taken out because the spec does not name them.
+    /// They were in the checkout when the run was first started: the text names them, and says not to ask for them to
+    /// be taken out because the spec does not name them.
     Vouched,
     /// The run changed nothing git tracks, so nothing is published: the change starts after them.
     LeftOut,
@@ -145,11 +109,13 @@ pub struct RunState {
     /// field; read it through work_start. A full commit id, held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub start_commit: Option<String>,
-    /// Where HEAD was, in the work dir, before the run's first prompt: the commits it held are not the run's
-    /// (RunView::earlier_commits). None when that is not known: in a run an engine without this field made, whatever
-    /// its other fields say of its prompts, and in a project that is not a git repository. Saved only when set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub head_before_turns: Option<HeadBeforeTurns>,
+    /// The commit HEAD was at, in the work dir, when the run was first started: the commits it holds are not the run's
+    /// (RunView::earlier_commits), and one made since is not told from the run's, whoever made it. A start that a check
+    /// refuses before this is taken (Workflow::check_before_interview) does not count. None in a project that is not a
+    /// git repository, and in a run whose first turn an engine without this field started. A full commit id, held to
+    /// one as base is. Saved only when set.
+    #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
+    pub head_before_turns: Option<String>,
     /// The branch of origin's that the run starts from and its pull request targets, recorded before the first turn;
     /// None before that, and for a run that opens no pull request and has no worktree. A name git takes for a branch,
     /// never empty: a state.json with any other text here does not read (optional_branch_name), so it can go to git
@@ -1085,7 +1051,7 @@ impl RunState {
             base: None,
             base_owed: false,
             start_commit: None,
-            head_before_turns: Some(HeadBeforeTurns::Unprompted),
+            head_before_turns: None,
             base_branch: None,
             merged_base: None,
             branch: None,
@@ -1707,7 +1673,6 @@ fn blank_fields() -> Object {
     fields.insert("issue".into(), Value::Null);
     fields.insert("base_owed".into(), Value::Bool(false));
     fields.insert("start_commit".into(), Value::Null);
-    // Not a new run's: a state without it is no new run.
     fields.insert("head_before_turns".into(), Value::Null);
     fields.insert("merged_base".into(), Value::Null);
     fields.insert("watch_pr".into(), Value::Bool(false));
