@@ -1116,3 +1116,25 @@ fn a_resume_that_refuses_a_dirty_tree_says_what_committing_it_does() {
     assert!(message.contains("what is committed now is judged as part of it"), "{message}");
     assert!(message.ends_with(":\n?? notes.txt"), "{message}");
 }
+
+#[test]
+fn a_failed_try_at_making_the_worktree_anew_keeps_the_commit_the_run_was_started_at() {
+    let (bench, first) = project();
+    let repo = &bench.repo;
+    let state = failed_in_the_interview(repo, new_gated_run(repo, true), |_| {});
+    let (work_dir, away) = (state.work_dir().to_string(), format!("{}/away", repo.outside));
+    commit_files(&repo.path, &[("gate.toml", "# newer\n")]);
+    repo.git(&["push", "--quiet", "origin", "main"]);
+    // Away, but still registered, for which git refuses to make another there.
+    std::fs::rename(&work_dir, &away).unwrap();
+    let (outcome, state) = run_unpublished(repo, state, vec![]);
+    let message = failure(outcome);
+    assert!(message.contains("worktree"), "{message}");
+    assert_eq!(state.head_before_turns.as_ref(), Some(&first), "{message}");
+    std::fs::rename(&away, &work_dir).unwrap();
+    put(&state.spec_path(), SPEC);
+
+    let state = finish_unpublished(repo, state);
+
+    assert_eq!(state.base, Some(first));
+}

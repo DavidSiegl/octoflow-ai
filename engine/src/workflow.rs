@@ -617,11 +617,12 @@ impl<'a> Workflow<'a> {
         }
         let base_branch = self.base_branch()?;
         let base = self.fetch(&base_branch)?;
-        // Also for a tree made anew by a resume, which has none of what the run's turns did in the one that is gone.
-        // Before owe_setup, which saves it, so that no resume finds the new tree with the old one's commit.
-        self.state.head_before_turns = Some(base.clone());
         self.owe_setup(&base)?;
         self.host.add_worktree(&cwd, &worktree, &base)?;
+        // Also for a tree made anew by a resume, which has none of what the run's turns did in the one that is gone.
+        // Only once it is made: after a failed try, the tree that was away may be back, with the commit recorded for it.
+        self.state.head_before_turns = Some(base);
+        self.save()?;
         self.human.log(&format!("run {run_id} in worktree {worktree}, at {REMOTE}/{base_branch}"));
         Ok(())
     }

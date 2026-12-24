@@ -17,8 +17,9 @@ use crate::state::{locks_prefix, Restored};
 impl Workflow<'_> {
     /// After the editing step's turn in round n: restore the files other steps locked that the turn changed, then lock
     /// the step's own files if it locks them: those that differ from where the run's work starts
-    /// (RunState::work_start), so never one that only the human's unpushed commits changed. A resume before the run
-    /// moves on does it again, harmlessly.
+    /// (RunState::work_start). So never one that only commits from before the work changed, but for a run whose start
+    /// commit a resume moved to its base (Workflow::take_owed_base): there, the files that commits of the interview
+    /// changed are locked too. A resume before the run moves on does it again, harmlessly.
     ///
     /// Errors: git fails, saving fails, or the step locks before the run has a base, which goto rules out.
     pub(super) fn hold_locks(&mut self, step: &Step, n: u32) -> Outcome<()> {
