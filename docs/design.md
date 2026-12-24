@@ -629,13 +629,16 @@ commit it pushed, changed nothing, or dropped), so a resume finishes a round und
 open at that head, each part taken again only if not done yet: its files not written, its merge not made or not
 committed. A pull request merged, closed or pushed to since drops the round: its worktree is removed, never forced, and
 the run's branch moved back to the head the round answered, so a commit it never pushed cannot leave the branch
-diverged from `origin`'s. A worktree holding changes stays, since it may hold a resolution the human was sent to
-finish, and so does one that is not the run's own ([Closing a run](#closing-a-run)); a later round resets a clean tree
-left at another commit to the head it answers, and stops for the human at one with changes. A head a round already
-answered is not answered twice: the watch waits for the checks of the pushed head, and a round that changed nothing
-fails the run at the next look that still finds the failure. A dropped round answered nothing, so a head that fails
-again gets a round of its own. Every round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails the run
-at the first failure, as a watch did before it had fix rounds.
+diverged from `origin`'s; while a worktree that stays has the branch checked out, it is not moved, and the log says so.
+A worktree holding changes stays, since it may hold a resolution the human was sent to finish, and so does one that is
+not the run's own ([Closing a run](#closing-a-run)); a later round resets a clean tree left at another commit to the
+head it answers, and stops for the human at one with changes. In a worktree that is not the run's own, a round stops at
+changes whatever the commit, since it would commit and push them as its own: the run fails naming the worktree, and a
+resume takes the round up once they are committed or moved away. A head a round already answered is not answered twice:
+the watch waits for the checks of the pushed head, and a round that changed nothing fails the run at the next look that
+still finds the failure. A dropped round answered nothing, so a head that fails again gets a round of its own. Every
+round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails the run at the first failure, as a watch did
+before it had fix rounds.
 
 **Review rounds.** A run that answers reviews (`--answer-reviews`, saved as `answer_reviews`) reads, at each look at an
 open pull request, its unresolved review threads with a second `Host` operation, `review_threads`: one GraphQL query of

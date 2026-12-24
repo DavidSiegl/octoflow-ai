@@ -20,6 +20,7 @@ use crate::paths::file_name;
 use crate::pipeline::WATCH;
 use crate::prompts::Prompt;
 use crate::quality::QUALITY_OK;
+use crate::run_worktree::{run_worktree, RunWorktree};
 use crate::state::{review_threads_words, FixCause, FixEnd, WatchFix, WatchStage, MAX_REPLY_TRIES};
 
 /// Seconds between two looks at the pull request.
@@ -546,12 +547,12 @@ impl<'a> Workflow<'a> {
     /// End the last fix round as end says (WatchFix::ended), record and log it as said, and leave the stage, which the
     /// next look sets again; close the agents and leave the round's worktree (leave_worktree). One that stays, as one
     /// holding changes, may hold a resolution the human was sent to finish, and a later round's open_fix_tree meets it.
-    /// A round dropped whose worktree is gone moves the run's branch back to the head it answered, so a commit it made
-    /// and never pushed does not leave the branch diverged from origin's; a move git refuses is logged; a review round
-    /// that pushed already leaves it, as origin has its commit. The round still counts toward max_watch_fixes. A review
-    /// round that posted questions (WatchFix::questions) notifies the human of them, "Builder asks in 2 review threads
-    /// of <url>", however it ends, once its end is saved. Errors: saving fails; the workflow has no editing step to
-    /// name (fix_step).
+    /// A round dropped moves the run's branch back to the head it answered (move_back), so a commit it made and never
+    /// pushed does not leave the branch diverged from origin's; one that cannot be moved, as while the worktree that
+    /// stays has it checked out, is logged; a review round that pushed already leaves it, as origin has its commit. The
+    /// round still counts toward max_watch_fixes. A review round that posted questions (WatchFix::questions) notifies
+    /// the human of them, "Builder asks in 2 review threads of <url>", however it ends, once its end is saved. Errors:
+    /// saving fails; the workflow has no editing step to name (fix_step).
     pub(super) fn end_fix_round(&mut self, end: FixEnd, said: &str) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
         let dropped = end == FixEnd::Dropped && self.state.watch_fixes[k - 1].pushed.is_none();
@@ -568,26 +569,45 @@ impl<'a> Workflow<'a> {
             self.human.notify(&format!("{label} asks in {} of {url}", review_threads_words(asked)), &self.state.task);
         }
         self.agents.close(&self.state, self.human);
-        let tree_gone = self.leave_worktree();
-        let s = &self.state;
-        if let (true, true, Some(branch)) = (dropped, tree_gone, s.branch.as_deref()) {
-            if let Err(e) = self.host.git(&s.cwd, &["branch", "--quiet", "--force", branch, &head]) {
+        self.leave_worktree();
+        if let (true, Some(branch)) = (dropped, self.state.branch.as_deref()) {
+            if let Err(e) = self.move_back(branch, &head) {
                 self.human.log(&format!("could not move {branch} back to {head}: {e}"));
             }
         }
         Ok(())
     }
 
+    /// Move branch, the run's, to head, dropping what it has beyond it, unless it is there already. Errors: a worktree
+    /// has it checked out, or a rebase or bisect of it under way, so that moving it would change what is there; git's.
+    fn move_back(&self, branch: &str, head: &str) -> Result<(), OrchestratorError> {
+        let cwd = &self.state.cwd;
+        if self.host.branch_commit(cwd, branch)?.as_deref() == Some(head) {
+            return Ok(());
+        }
+        if let Some(trees) = self.host.checked_out_branches(cwd)?.get(branch) {
+            return Err(OrchestratorError(format!("checked out in {}", trees.join(", "))));
+        }
+        self.host.git(cwd, &["branch", "--quiet", "--force", branch, head]).map(drop)
+    }
+
+    /// Whether the worktree at tree holds what a commit there would take in: a change or an untracked file git does not
+    /// ignore, or a merge in progress. Errors: git's.
+    fn holds_changes(&self, tree: &str) -> Result<bool, OrchestratorError> {
+        Ok(self.host.merging(tree)? || !git_status(self.host, tree)?.trim().is_empty())
+    }
+
     /// Have a worktree of the run's branch, at origin's, for a fix round to work in, and the run's agents working
     /// there: the run's own worktree path, or for a run in the project's checkout RunState::own_worktree, recorded as
     /// RunState::worktree from then on, so that the run's git steps, gate snapshots and agents all go there and the
     /// checkout stays the human's. One still there is taken as it is while its HEAD is head, the pull request's head
-    /// the round answers, or holds it, as the round's own work an earlier orchestrator left; at any other commit, as
-    /// an earlier round left it, it is reset to head. The agents are closed first, since they ran wherever the run
-    /// worked before, and opened again in the tree, once it is set up (set_up_tree), which a tree made here is, and
-    /// one still there only if an earlier orchestrator left its setup unfinished. Errors: the setup's; git's; origin
-    /// cannot be reached; a tree left at another commit that holds changes, which the error asks the human to discard;
-    /// a tree not on the run's branch, as the human may have switched it, which the error asks them to switch back.
+    /// the round answers, or holds it, as the round's own work an earlier orchestrator left; at any other commit, as an
+    /// earlier round left it, it is reset to head. The agents are closed first, since they ran wherever the run worked
+    /// before, and opened again in the tree, once it is set up (set_up_tree), which a tree made here is, and one still
+    /// there only if an earlier orchestrator left its setup unfinished. Errors: the setup's; git's; origin cannot be
+    /// reached; a tree that is not the run's own (run_worktree) and holds changes, whatever its commit, which stays as
+    /// it is; the run's own left at another commit that holds changes, which the error asks the human to discard; a
+    /// tree not on the run's branch, as the human may have switched it, which the error asks them to switch back.
     pub(super) fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
         let s = &self.state;
         let cwd = s.cwd.clone();
@@ -595,6 +615,16 @@ impl<'a> Workflow<'a> {
         let branch =
             s.branch.clone().ok_or_else(|| OrchestratorError("a fix round before the run has a branch".into()))?;
         self.agents.close(&self.state, self.human);
+        if let RunWorktree::Other { path, why } = run_worktree(self.host, &cwd, &self.state)? {
+            // push_fix commits all it finds in the worktree, and these may be its owner's.
+            if self.holds_changes(&path)? {
+                return Err(Stopped::Failed(OrchestratorError(format!(
+                    "worktree {path} holds changes, and a fix round would commit and push them with its own, so it does \
+                     not work there ({why}); commit there on {branch} what belongs to the pull request, move the rest \
+                     elsewhere, and resume the run"
+                ))));
+            }
+        }
         let there = self.host.is_worktree(&cwd, &tree)?;
         if !there || self.state.setup_owed.is_some() {
             // By the base commit the pull request holds now, not RunState::base: an in-place run may have recorded a
@@ -613,7 +643,7 @@ impl<'a> Workflow<'a> {
                 // Fetched first: head may be a push this clone has not seen.
                 self.fetch(&branch)?;
                 if !self.host.is_ancestor(&tree, head, &at)? {
-                    if self.host.merging(&tree)? || !git_status(self.host, &tree)?.trim().is_empty() {
+                    if self.holds_changes(&tree)? {
                         return Err(Stopped::Failed(OrchestratorError(format!(
                             "worktree {tree} holds changes an earlier fix round left on {at}, which is not on {head}, \
                              the pull request's head; discard them there (git reset --hard and git clean -fd) and \

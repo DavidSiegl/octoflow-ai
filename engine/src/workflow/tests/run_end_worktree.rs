@@ -218,3 +218,88 @@ fn a_run_with_nothing_to_publish_removes_its_own_worktree_and_branch() {
         });
     }
 }
+
+#[test]
+fn a_fix_round_does_not_open_a_kept_worktree_that_is_not_the_run_s_own_and_holds_changes() {
+    // A file git does not track yet, and a change to one it does.
+    for (file, text) in [("notes.txt", "mine\n"), ("a.txt", "mine\n")] {
+        let p = Project::new();
+        let tree = p.made_by_hand();
+        put(&format!("{tree}/b.txt"), "b\n");
+        p.run(&p.repo.path, &tree, |wf, _| {
+            wf.publish().unwrap();
+            let head = p.repo.host.git_head(&tree).unwrap().unwrap();
+            put(&format!("{tree}/{file}"), text);
+
+            let error = failure(wf.open_fix_tree(&head).map(|()| None));
+
+            assert!(error.contains(&format!("worktree {tree} holds changes")), "{error}");
+            assert!(error.contains("not the run's own"), "{error}");
+            assert_eq!(read(&format!("{tree}/{file}")), text);
+            assert_eq!(p.repo.host.git_head(&tree).unwrap().as_ref(), Some(&head));
+            assert_eq!(p.repo.host.remote_branch_commit(&p.repo.path, BRANCH).unwrap(), Some(head.clone()));
+
+            // Once it is gone, the round works there.
+            p.repo.host.git(&tree, &["reset", "--quiet", "--hard"]).unwrap();
+            p.repo.host.git(&tree, &["clean", "--quiet", "-fd"]).unwrap();
+            wf.open_fix_tree(&head).unwrap();
+            assert_eq!(wf.state().work_dir(), tree);
+        });
+    }
+}
+
+#[test]
+fn a_fix_round_opens_the_run_s_own_worktree_with_the_changes_in_it() {
+    let p = Project::new();
+    p.repo.git(&["worktree", "add", "--quiet", "-b", BRANCH, &p.own()]);
+    p.repo.git(&["push", "--quiet", "origin", BRANCH]);
+    put(&format!("{}/b.txt", p.own()), "b\n");
+    p.run(&p.repo.path, &p.own(), |wf, _| {
+        wf.open_fix_tree(p.repo.base()).unwrap();
+        assert_eq!(read(&format!("{}/b.txt", p.own())), "b\n");
+    });
+}
+
+#[test]
+fn a_round_given_up_moves_the_run_s_branch_back_unless_the_kept_worktree_has_it() {
+    for moved_on in [true, false] {
+        let p = Project::new();
+        let tree = p.made_by_hand();
+        p.repo.git(&["push", "--quiet", "origin", BRANCH]);
+        p.run(&p.repo.path, &tree, |wf, told| {
+            fix_round(wf, FixEnd::Dropped, |tree| {
+                p.repo.host.git(tree, &["commit", "--quiet", "--allow-empty", "-m", "unpushed"]).unwrap();
+                if moved_on {
+                    p.repo.host.git(tree, &["switch", "--quiet", "-c", "mine"]).unwrap();
+                }
+            });
+
+            let unpushed = p.repo.host.git_head(&tree).unwrap();
+            assert_ne!(unpushed, p.repo.base);
+            let at = p.repo.host.branch_commit(&p.repo.path, BRANCH).unwrap();
+            assert_eq!(at, if moved_on { p.repo.base.clone() } else { unpushed });
+            let said = format!("could not move {BRANCH} back to {}: checked out in {tree}", p.repo.base());
+            assert_eq!(told.lines().contains(&said), !moved_on, "{:?}", told.lines());
+        });
+    }
+}
+
+#[test]
+fn a_worktree_whose_setup_cannot_be_stopped_is_still_logged_as_kept() {
+    let p = Project::new();
+    let tree = p.made_by_hand();
+    put(&format!("{tree}/b.txt"), "b\n");
+    p.run(&p.repo.path, &tree, |wf, told| {
+        // The record of the job's group is no text, so it cannot be read.
+        let record = format!("{}/job-1/group", wf.state().setup_dir());
+        put(&record, "");
+        std::fs::write(&record, b"\xff").unwrap();
+        wf.publish().unwrap();
+
+        let lines = told.lines();
+        assert!(lines.contains(&kept(&tree)), "{lines:?}");
+        let said = format!("could not stop the setup left running in worktree {tree}: ");
+        assert!(lines.iter().any(|line| line.starts_with(&said)), "{lines:?}");
+        assert!(!lines.iter().any(|line| line.starts_with("could not remove")), "{lines:?}");
+    });
+}

@@ -1789,31 +1789,32 @@ impl<'a> Workflow<'a> {
 
     /// Be done with the worktree the run saved, if it is still there: stop a setup job left running in it, and remove
     /// it if it is the run's own (run_worktree), without force, which git refuses for one with untracked or modified
-    /// files. What became of it is logged, a failure too, which leaves it there. Returns whether the run has no
-    /// worktree any more.
-    fn leave_worktree(&self) -> bool {
+    /// files. What became of it is logged; a failure is only logged too, and leaves it there.
+    fn leave_worktree(&self) {
         let s = &self.state;
-        let left = run_worktree(self.host, &s.cwd, s).and_then(|found| {
-            let (path, why_kept) = match found {
-                RunWorktree::None | RunWorktree::Gone => return Ok(true),
-                RunWorktree::Own(path) => (path, None),
-                RunWorktree::Other { path, why } => (path, Some(why)),
-            };
-            // One a dead orchestrator left there would go on writing.
-            host_job::stop_left(self.host, &s.setup_dir())?;
-            if let Some(why) = why_kept {
+        // One a dead orchestrator left there would go on writing.
+        let stop_setup = || host_job::stop_left(self.host, &s.setup_dir()).map(drop);
+        let removed = match run_worktree(self.host, &s.cwd, s) {
+            Ok(RunWorktree::None | RunWorktree::Gone) => return,
+            Ok(RunWorktree::Other { path, why }) => {
                 self.human.log(&format!("kept worktree {path} ({why})"));
-                return Ok(false);
+                if let Err(e) = stop_setup() {
+                    self.human.log(&format!("could not stop the setup left running in worktree {path}: {e}"));
+                }
+                return;
             }
-            self.host.remove_worktree(&s.cwd, &path, false)?;
-            self.human.log(&format!("removed worktree {path}"));
-            Ok(true)
-        });
-        left.unwrap_or_else(|e| {
-            let worktree = s.worktree.as_deref().unwrap_or_default();
-            self.human.log(&format!("could not remove worktree {worktree}: {e}"));
-            false
-        })
+            Ok(RunWorktree::Own(path)) => {
+                stop_setup().and_then(|()| self.host.remove_worktree(&s.cwd, &path, false)).map(|()| path)
+            }
+            Err(e) => Err(e),
+        };
+        match removed {
+            Ok(path) => self.human.log(&format!("removed worktree {path}")),
+            Err(e) => {
+                let worktree = s.worktree.as_deref().unwrap_or_default();
+                self.human.log(&format!("could not remove worktree {worktree}: {e}"));
+            }
+        }
     }
 
     /// The step's last file of round n, or "" for no step or no file.
