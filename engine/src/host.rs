@@ -42,6 +42,8 @@ pub const DEFAULT_TIMEOUT: u64 = 60;
 /// The status the scripts of read, read_inside and session_log exit with when the file they read is not there, and
 /// those of resolve_dir and saved_runs::run_dir_resolved when the directory is not.
 pub const MISSING_FILE_STATUS: i32 = 3;
+/// The status why_not_entered's sh exits with when something that is no directory is at the path.
+const NOT_A_DIRECTORY_STATUS: i32 = 4;
 /// gh's exit status when it is not logged in, and sh's when gh is not installed: no gh call can succeed then.
 pub const GH_UNUSABLE_STATUS: [i32; 2] = [4, 127];
 /// git's exit status for an option it does not know, as merge-tree --write-tree before git 2.38.
@@ -95,6 +97,22 @@ pub const ORIGIN_LOOKUP_FAILED: &str = "gh could not look up origin";
 /// host killed it for running past that: crate::workflow::origin_unreachable tries it again. No other command's error
 /// says it.
 pub const ORIGIN_SILENT: &str = "origin did not answer within";
+
+/// sh, run once `cd` into the directory at $p has failed: exits with MISSING_FILE_STATUS when nothing is there, with
+/// NOT_A_DIRECTORY_STATUS when it is no directory, and with 1 when the directory cannot be entered or whether it is
+/// there cannot be told. A path that cannot be looked up fails [ -e ] as one that is not there does. It is missing only
+/// when its nearest part that is there may be searched, and no part on the way is a link, whose target may be what
+/// cannot be looked up. A relative path's last part is `.`, its own dirname, which fails [ -e ] too when the working
+/// directory may not be searched. On one line, as some login shells, which over SSH read it quoted, take no newline in
+/// quotes.
+fn why_not_entered() -> String {
+    format!(
+        "[ -d \"$p\" ] && exit 1; [ -e \"$p\" ] && exit {NOT_A_DIRECTORY_STATUS}; \
+         until [ -e \"$p\" ]; do [ -L \"$p\" ] && exit 1; \
+         up=$(dirname -- \"$p\") || exit 1; [ \"$up\" = \"$p\" ] && exit 1; p=$up; done; \
+         [ -d \"$p\" ] && [ ! -x \"$p\" ] && exit 1; exit {MISSING_FILE_STATUS}"
+    )
+}
 
 /// The most bytes a line-bounded read (print_unless_gone with lines) prints, so that a log of long lines crosses SSH
 /// as no more than this: of its last lines, the whole ones among the file's last this many bytes; or, when the last
@@ -652,20 +670,9 @@ pub trait Host {
     /// directory; or it cannot be entered or looked up otherwise, as under a directory this user may not search or on
     /// a host that does not answer, with what the shell, ssh or exec says of it.
     fn resolve_dir(&self, path: &str) -> Result<String, OrchestratorError> {
-        const NOT_A_DIRECTORY: i32 = 4;
         let (word, arg) = shell_path(path);
-        // Looked at only once cd has failed, so that whatever cd takes is entered. A path that cannot be looked up
-        // fails [ -e ] as one that is not there does. It is missing only when its nearest part that is there may be
-        // searched, and no part on the way is a link, whose target may be what cannot be looked up. A relative path's
-        // last part is `.`, its own dirname, which fails [ -e ] too when the working directory may not be searched.
-        // On one line, as some login shells, which over SSH read it quoted, take no newline in quotes.
-        let script = format!(
-            "if cd -- {word}; then pwd; exit; fi; p={word}; \
-             [ -d \"$p\" ] && exit 1; [ -e \"$p\" ] && exit {NOT_A_DIRECTORY}; \
-             until [ -e \"$p\" ]; do [ -L \"$p\" ] && exit 1; \
-             up=$(dirname -- \"$p\") || exit 1; [ \"$up\" = \"$p\" ] && exit 1; p=$up; done; \
-             [ -d \"$p\" ] && [ ! -x \"$p\" ] && exit 1; exit {MISSING_FILE_STATUS}"
-        );
+        // Looked at only once cd has failed, so that whatever cd takes is entered.
+        let script = format!("if cd -- {word}; then pwd; exit; fi; p={word}; {}", why_not_entered());
         let argv = ["sh", "-c", &script, "_", arg];
         let refused = |why: String| OrchestratorError(format!("--cwd {}: {why}", path_text(path)));
         let proc = self.run(&argv, None, DEFAULT_TIMEOUT).map_err(|e| {
@@ -677,7 +684,7 @@ pub trait Host {
         match proc.status {
             0 => Ok(proc.stdout.trim().to_string()),
             MISSING_FILE_STATUS => Err(refused(format!("no such directory{on}"))),
-            NOT_A_DIRECTORY => Err(refused(format!("not a directory{on}"))),
+            NOT_A_DIRECTORY_STATUS => Err(refused(format!("not a directory{on}"))),
             _ => Err(refused(format!("cannot be entered{on}: {}", proc.stderr.trim()))),
         }
     }
@@ -1318,11 +1325,63 @@ pub trait Host {
         Ok(self.git_run(cwd, &["remote", "get-url", REMOTE], DEFAULT_TIMEOUT)?.status == 0)
     }
 
-    /// The path of the directory at path without symbolic links; None when there is none that can be entered.
+    /// The path of the directory at path without symbolic links; None when no directory is there. Errors: there is one
+    /// that cannot be entered, or it cannot be told, as when the host cannot be reached.
     fn physical_dir(&self, path: &str) -> Result<Option<String>, OrchestratorError> {
-        let proc = self.run(&["sh", "-c", "cd -P -- \"$1\" && pwd -P", "_", path], None, DEFAULT_TIMEOUT)?;
-        // Only pwd's own newline goes: a name may end in white space.
-        Ok((proc.status == 0).then(|| proc.stdout.strip_suffix('\n').unwrap_or(&proc.stdout).to_string()))
+        let script = format!("if cd -P -- \"$1\"; then pwd -P; exit; fi; p=$1; {}", why_not_entered());
+        let proc = self.run(&["sh", "-c", &script, "_", path], None, DEFAULT_TIMEOUT)?;
+        match proc.status {
+            // Only pwd's own newline goes: a name may end in white space.
+            0 => Ok(Some(proc.stdout.strip_suffix('\n').unwrap_or(&proc.stdout).to_string())),
+            MISSING_FILE_STATUS | NOT_A_DIRECTORY_STATUS => Ok(None),
+            _ => Err(OrchestratorError(format!("resolving {path}: {}", proc.stderr.trim()))),
+        }
+    }
+
+    /// The worktrees of cwd's repository whose directory is still there, the main checkout first, in the order git
+    /// lists them: each one's path without symbolic links, or as git lists it when it cannot be entered, and the branch
+    /// checked out in it, None on a detached HEAD. Git keeps the path a worktree was added at, which leads through a
+    /// link once the project was moved and a link left in its place.
+    fn listed_worktrees(&self, cwd: &str) -> Result<Vec<(String, Option<String>)>, OrchestratorError> {
+        let out = self.git(cwd, &["worktree", "list", "--porcelain"])?;
+        let mut listed = vec![];
+        // One record per worktree, separated by a blank line; "prunable" marks one whose directory is gone.
+        for record in out.split("\n\n").filter(|record| !record.lines().any(|line| line.starts_with("prunable"))) {
+            let field = |key: &str| record.lines().find_map(|line| line.strip_prefix(key));
+            if let Some(path) = field("worktree ") {
+                let branch = field("branch ").map(|b| b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+                listed.push((path, branch));
+            }
+        }
+        let paths: Vec<&str> = listed.iter().map(|(path, _)| *path).collect();
+        let physical = self.physical_dirs(&paths)?;
+        Ok(physical.into_iter().zip(listed).map(|(path, (_, branch))| (path, branch)).collect())
+    }
+
+    /// Each of paths, in their order, without symbolic links, or as given when it cannot be entered.
+    fn physical_dirs(&self, paths: &[&str]) -> Result<Vec<String>, OrchestratorError> {
+        // Each path ends at a NUL, which no path holds.
+        let script = "for d; do (cd -P -- \"$d\" 2>/dev/null && p=$(pwd -P) || p=$d; printf '%s\\000' \"$p\"); done";
+        let argv = [&["sh", "-c", script, "_"], paths].concat();
+        let out = self.check(&argv, None, DEFAULT_TIMEOUT)?;
+        Ok(out.split_terminator('\0').map(String::from).collect())
+    }
+
+    /// The branches a rebase or a bisect under way in each of the worktrees at trees works on, in trees' order: git
+    /// lists such a worktree as detached, yet refuses to delete them. None for a tree git cannot read.
+    fn branches_in_progress(&self, trees: &[&str]) -> Result<Vec<Vec<String>>, OrchestratorError> {
+        // The files git itself reads for this (branch.c, wt-status.c): full ref names but for BISECT_START's. Each
+        // tree's end at a NUL.
+        let script = "for d; do if g=$(git -C \"$d\" rev-parse --absolute-git-dir 2>/dev/null); then \
+                      for f in rebase-merge/head-name rebase-merge/update-refs rebase-apply/head-name; do \
+                      [ ! -f \"$g/$f\" ] || cat -- \"$g/$f\"; done; \
+                      [ ! -f \"$g/BISECT_START\" ] || printf 'refs/heads/%s\\n' \"$(cat -- \"$g/BISECT_START\")\"; \
+                      fi; printf '\\000'; done";
+        let out = self.check(&[&["sh", "-c", script, "_"], trees].concat(), None, DEFAULT_TIMEOUT)?;
+        let branches = |of_tree: &str| {
+            of_tree.lines().filter_map(|line| line.strip_prefix("refs/heads/")).map(String::from).collect()
+        };
+        Ok(out.split_terminator('\0').map(branches).collect())
     }
 
     /// Whether path is a worktree of cwd's repository, registered and still there.
@@ -1330,17 +1389,11 @@ pub trait Host {
         Ok(self.worktree_at(cwd, path)?.is_some())
     }
 
-    /// The worktree of cwd's repository at path, by its path as git lists it, which has no symbolic links; None when
-    /// there is none registered, or its directory is gone.
+    /// The worktree of cwd's repository at path, by its path without symbolic links; None when there is none
+    /// registered, or its directory is gone. Errors: git's, and physical_dir's.
     fn worktree_at(&self, cwd: &str, path: &str) -> Result<Option<String>, OrchestratorError> {
         let Some(physical) = self.physical_dir(path)? else { return Ok(None) };
-        let listed = format!("worktree {physical}");
-        let out = self.git(cwd, &["worktree", "list", "--porcelain"])?;
-        // One record per worktree, separated by a blank line; "prunable" marks one whose directory is gone.
-        let there = out.split("\n\n").any(|record| {
-            let lines: Vec<&str> = record.lines().collect();
-            lines.first() == Some(&listed.as_str()) && !lines.iter().any(|l| l.starts_with("prunable"))
-        });
+        let there = self.listed_worktrees(cwd)?.iter().any(|(listed, _)| *listed == physical);
         Ok(there.then_some(physical))
     }
 
@@ -1368,24 +1421,18 @@ pub trait Host {
         self.git(cwd, &["worktree", "prune"]).map(drop)
     }
 
-    /// The branches checked out in the repository's worktrees, the main checkout's included, each with its path, in
-    /// the order git lists them. A worktree whose directory is gone (git marks it prunable) holds nothing, as
-    /// is_worktree has it.
+    /// The branches git will not delete since a worktree of the repository, the main checkout included, holds them,
+    /// each with that worktree's path as worktree_at gives it, in the order git lists the worktrees: the one checked
+    /// out there, and those a rebase or a bisect under way there works on. A worktree whose directory is gone (git
+    /// marks it prunable) holds nothing, as is_worktree has it.
     fn checked_out_branches(&self, cwd: &str) -> Result<IndexMap<String, String>, OrchestratorError> {
+        let listed = self.listed_worktrees(cwd)?;
+        let trees: Vec<&str> = listed.iter().map(|(path, _)| path.as_str()).collect();
+        let in_progress = self.branches_in_progress(&trees)?;
         let mut branches = IndexMap::new();
-        // One record per worktree, separated by a blank line.
-        for record in self.git(cwd, &["worktree", "list", "--porcelain"])?.split("\n\n") {
-            if record.lines().any(|line| line.starts_with("prunable")) {
-                continue;
-            }
-            let mut path = "";
-            for line in record.lines() {
-                let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
-                if key == "worktree" {
-                    path = rest;
-                } else if key == "branch" {
-                    branches.insert(rest.strip_prefix("refs/heads/").unwrap_or(rest).to_string(), path.to_string());
-                }
+        for ((path, checked_out), worked_on) in listed.iter().zip(in_progress) {
+            for branch in checked_out.iter().cloned().chain(worked_on) {
+                branches.entry(branch).or_insert_with(|| path.clone());
             }
         }
         Ok(branches)
@@ -1721,6 +1768,13 @@ pub trait Host {
     /// Errors: a state.json that is still there cannot be stat'ed or read.
     fn run_states(&self, cwd: &str) -> Result<Vec<SavedRun>, OrchestratorError> {
         run_states_in(self, cwd, RUNS_DIR)
+    }
+
+    /// The other runs of the project at cwd whose key (crate::state::run_key) is that of the run run_id, each as its
+    /// directory's name, worded as run_dirs_not_utf8 words one: normally none, as a run's key is random. A run
+    /// directory without a state.json counts too. Errors: the host cannot be asked.
+    fn other_runs_with_key(&self, cwd: &str, run_id: &str) -> Result<Vec<String>, OrchestratorError> {
+        saved_runs::others_with_key(self, cwd, run_id)
     }
 
     /// The run of the project at cwd whose id is run_id, as run_states gives each, reading only its state.json; None

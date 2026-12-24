@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::json;
 
 use crate::agents::RunPlaces;
-use crate::constants::{EXIT_ERROR, RUNS_DIR, WORKTREES_DIR};
+use crate::constants::{EXIT_ERROR, RUNS_DIR};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, Host, RunScope};
 use crate::host_job;
@@ -134,7 +134,7 @@ struct Plan<'r> {
     refs: bool,
 }
 
-/// What close does to a run's worktree. A path is the worktree's as git lists it (RunWorktree).
+/// What close does to a run's worktree. A path is the worktree's as RunWorktree gives it.
 enum WorktreeFate {
     /// Nothing: the run has none (an in-place run, whose checkout is the human's), or a finished run's went once
     /// it published (RunState::published), or, holding nothing, when the run found nothing to publish.
@@ -142,9 +142,9 @@ enum WorktreeFate {
     /// A finished run's worktree, at this path, holds a --no-pr run's change, or what a run with nothing to publish
     /// wrote in ignored files (RunState::nothing_to_publish), or git refused to remove it, so it stays.
     Kept(String),
-    /// A failed or stale run's saved worktree, at this path, is another one than its own (RunWorktree::Other), whose
-    /// changes are not the run's, so it stays.
-    NotOwn(String),
+    /// A failed or stale run's saved worktree cannot be told to be its own (RunWorktree::Other, whose path and why
+    /// these are), so it stays, changes and all.
+    NotOwn { path: String, why: String },
     /// A failed or stale run's worktree is already gone.
     Gone,
     /// A failed or stale run's own worktree, at path, goes, and with it changes, one line of git status each, none for
@@ -156,8 +156,8 @@ enum WorktreeFate {
 enum BranchFate {
     /// It is deleted: it holds no commit beyond the run's base, and the Builder never commits, so it has nothing to lose.
     Deleted,
-    /// It stays, and why: a worktree that stays has it checked out, so git would not delete it, it has commits beyond
-    /// the base, or the run has no base to tell.
+    /// It stays, and why: a worktree that stays holds it (Host::checked_out_branches), so git would not delete it,
+    /// it has commits beyond the base, or the run has no base to tell.
     Kept(String),
 }
 
@@ -498,12 +498,12 @@ fn decide<'r>(
             let changes = git_status(host, &path)?.lines().map(String::from).collect();
             WorktreeFate::Discarded { path, changes }
         }
-        RunWorktree::Other(path) if failed => WorktreeFate::NotOwn(path),
-        RunWorktree::Own(path) | RunWorktree::Other(path) => WorktreeFate::Kept(path),
+        RunWorktree::Other { path, why } if failed => WorktreeFate::NotOwn { path, why },
+        RunWorktree::Own(path) | RunWorktree::Other { path, .. } => WorktreeFate::Kept(path),
     };
     let branch = match &worktree {
         WorktreeFate::None | WorktreeFate::Kept(_) => None,
-        WorktreeFate::NotOwn(_) | WorktreeFate::Gone => branch_fate(host, cwd, state, None)?,
+        WorktreeFate::NotOwn { .. } | WorktreeFate::Gone => branch_fate(host, cwd, state, None)?,
         WorktreeFate::Discarded { path, .. } => branch_fate(host, cwd, state, Some(path))?,
     };
     // A run that locked nothing, in a cwd that is no git repository with a commit, such as a --no-pr run's, has no
@@ -518,7 +518,7 @@ fn decide<'r>(
 }
 
 /// The branch in cwd of the failed run of state and what close does to it; None when it has none or it is gone.
-/// discarded is the worktree close removes first, by its path as git lists it, or None when it removes none.
+/// discarded is the worktree close removes first, by its path as RunWorktree gives it, or None when it removes none.
 fn branch_fate<'r>(
     host: &dyn Host,
     cwd: &str,
@@ -557,7 +557,7 @@ impl Plan<'_> {
         match &self.worktree {
             WorktreeFate::None => {}
             WorktreeFate::Kept(path) => done.push(format!("worktree kept: {path}")),
-            WorktreeFate::NotOwn(path) => done.push(format!("worktree kept: {}", self.not_own(path))),
+            WorktreeFate::NotOwn { path, why } => done.push(format!("worktree kept: {path} ({why})")),
             WorktreeFate::Gone => done.push("worktree already gone".to_string()),
             WorktreeFate::Discarded { .. } => done.push("worktree deleted".to_string()),
         }
@@ -584,7 +584,7 @@ impl Plan<'_> {
         match &self.worktree {
             WorktreeFate::None | WorktreeFate::Gone => {}
             WorktreeFate::Kept(path) => steps.push(format!("keep worktree {path}")),
-            WorktreeFate::NotOwn(path) => steps.push(format!("keep worktree {}", self.not_own(path))),
+            WorktreeFate::NotOwn { path, why } => steps.push(format!("keep worktree {path} ({why})")),
             WorktreeFate::Discarded { path, .. } => steps.push(format!("delete worktree {path}")),
         }
         match &self.branch {
@@ -602,11 +602,6 @@ impl Plan<'_> {
             steps.insert(0, "stop it".to_string());
         }
         steps.join("; ")
-    }
-
-    /// path, of a worktree kept as WorktreeFate::NotOwn, with why it is kept, as each message about it says.
-    fn not_own(&self, path: &str) -> String {
-        format!("{path} (not the run's own, which goes at {WORKTREES_DIR}/{})", self.state.key())
     }
 
     /// Carry out the plan on the run of the project at cwd, or with dry_run only say what it would do, as close_run
@@ -634,7 +629,7 @@ impl Plan<'_> {
                 host.remove_worktree(cwd, path, true)?;
                 world.say(&format!("deleted worktree {path}"));
             }
-            WorktreeFate::NotOwn(path) => world.say(&format!("kept worktree {}", self.not_own(path))),
+            WorktreeFate::NotOwn { path, why } => world.say(&format!("kept worktree {path} ({why})")),
             // A finished run's is named by the summary alone.
             WorktreeFate::None | WorktreeFate::Kept(_) | WorktreeFate::Gone => {}
         }

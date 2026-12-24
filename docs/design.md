@@ -470,13 +470,15 @@ closes it once git reads the repository again. What happens to the files depends
 
 - **A failed or stale `--worktree` run**: its own worktree is removed with `git worktree remove --force` after `close`
   lists the files `git status --porcelain --untracked-files=all` shows, which go with it. The run's own is the one at
-  `.octoflow-ai/worktrees/<key>` in the project, whichever way `state.json` spells the project's path, such as through
-  a symbolic link (`cli/run_worktree.rs`, the rule `prune` goes by too). Any other worktree `state.json` names, another
-  run's or one made by hand, is kept, and `close` says so and closes the run all the same. The branch is deleted only
-  when it has no commit beyond the run's `base` and no worktree that stays has it checked out, where git would refuse.
-  The Builder never commits, so such a branch holds nothing; one that is kept is recorded with the reason. The branch
-  is looked at even when the worktree is already gone, so a `close` that failed after removing the worktree finishes
-  the job the next time.
+  `.octoflow-ai/worktrees/<key>` in the project, whichever way `state.json` spells the project's path, such as through a
+  symbolic link (`cli/run_worktree.rs`, the rule `prune` goes by too). A link below the project does not count: with
+  `.octoflow-ai` or `.octoflow-ai/worktrees` linked elsewhere, no worktree there is taken for a run's own. Nor is one
+  whose key another run of the project has too. Any other worktree `state.json` names, another run's or one made by
+  hand, is kept, and `close` says so and closes the run all the same. The branch is deleted only when it has no commit
+  beyond the run's `base` and no worktree that stays has it checked out or is rebasing or bisecting it, where git would
+  refuse. The Builder never commits, so such a branch holds nothing; one that is kept is recorded with the reason. The
+  branch is looked at even when the worktree is already gone, so a `close` that failed after removing the worktree
+  finishes the job the next time.
 - **A failed or stale in-place run**: the checkout and its branch are the human's, so they stay as they are.
 - **A finished run**: a `--no-pr` run's worktree holds the change, so it stays, and `close` prints its path.
 

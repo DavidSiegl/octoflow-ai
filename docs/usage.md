@@ -302,8 +302,9 @@ Codex to trust, are read-only, so there it asks before it writes one), opencode 
 The worktree is removed once the pull request is open, or the branch pushed by `resume --no-pr`. A failed or `--no-pr`
 run keeps its worktree, whose path `show` prints. `close` removes a failed run's worktree, discarding its changes, but
 keeps a finished `--no-pr` run's, which holds the change. It removes only the run's own, `.octoflow-ai/worktrees/<key>`
-in the project: if the run's saved state names another worktree, `close` keeps that one and says so. A `--worktree` run whose worktree is gone can be resumed only
-if its pull request is already open or its branch was pushed by `resume --no-pr`.
+in the project: if the run's saved state names another worktree, or `.octoflow-ai/worktrees` is a symbolic link, `close`
+keeps the worktree and says so. A `--worktree` run whose worktree is gone can be resumed only if its pull request is
+already open or its branch was pushed by `resume --no-pr`.
 
 If the worktree could not be removed because it had changes, it stays, with the run's branch checked out. Once the pull
 request is merged, or has been closed for 14 days, `prune` removes it, if it is the run's own, `.octoflow-ai/worktrees/<key>`, and it

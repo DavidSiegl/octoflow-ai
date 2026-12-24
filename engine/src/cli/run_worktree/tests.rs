@@ -33,11 +33,11 @@ fn only_the_worktree_at_the_run_s_key_is_its_own() {
     assert_eq!(found(&repo, cwd, Some(&own)), RunWorktree::Own(own.clone()));
     // Another spelling of the same place.
     assert_eq!(found(&repo, cwd, Some(&format!("{}/../a1b2c3", others[1]))), RunWorktree::Own(own));
-    for tree in others {
-        assert_eq!(found(&repo, cwd, Some(&tree)), RunWorktree::Other(tree.clone()));
-    }
     // The project's own checkout is a worktree git lists too.
-    assert_eq!(found(&repo, cwd, Some(cwd)), RunWorktree::Other(cwd.to_string()));
+    for tree in others.iter().chain([cwd]) {
+        let why = format!("not the run's own, which goes at {WORKTREES_DIR}/a1b2c3");
+        assert_eq!(found(&repo, cwd, Some(tree)), RunWorktree::Other { path: tree.clone(), why });
+    }
 }
 
 #[test]

@@ -12,11 +12,11 @@ use super::{
     ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, Issue, ListedIssue, PutBack, RestoreError,
     ReviewThread, RunFileText, Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
 };
-use crate::constants::WORKTREES_DIR;
+use crate::constants::{RUNS_DIR, WORKTREES_DIR};
 use crate::error::OrchestratorError;
 use crate::host::tests::FAKE_TOKEN;
 use crate::quality::Leak;
-use crate::state::SavedRun;
+use crate::state::{run_key, SavedRun};
 use serde_json::Value;
 
 pub(crate) mod memory_runs;
@@ -1347,6 +1347,25 @@ impl Host for FakeHost {
     /// The path as given, as resolve_dir's; no path is taken for missing.
     fn physical_dir(&self, path: &str) -> Result<Option<String>, OrchestratorError> {
         Ok(Some(path.to_string()))
+    }
+
+    /// The paths as given, as physical_dir's.
+    fn physical_dirs(&self, paths: &[&str]) -> Result<Vec<String>, OrchestratorError> {
+        Ok(paths.iter().map(|path| path.to_string()).collect())
+    }
+
+    /// None: no rebase or bisect is modelled.
+    fn branches_in_progress(&self, trees: &[&str]) -> Result<Vec<Vec<String>>, OrchestratorError> {
+        Ok(vec![vec![]; trees.len()])
+    }
+
+    /// The run directories in `files`.
+    fn other_runs_with_key(&self, cwd: &str, run_id: &str) -> Result<Vec<String>, OrchestratorError> {
+        let s = self.state();
+        let runs = format!("{cwd}/{RUNS_DIR}/");
+        let ids = s.files.keys().filter_map(|path| path.strip_prefix(&runs)?.split_once('/').map(|(id, _)| id));
+        let others: BTreeSet<&str> = ids.filter(|id| *id != run_id && run_key(id) == run_key(run_id)).collect();
+        Ok(others.into_iter().map(String::from).collect())
     }
 
     fn worktree_at(&self, _cwd: &str, path: &str) -> Result<Option<String>, OrchestratorError> {

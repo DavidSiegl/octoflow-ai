@@ -3128,6 +3128,31 @@ fn checked_out_branches_of_every_worktree() {
 }
 
 #[test]
+fn the_branches_a_rebase_or_a_bisect_works_on_are_held_by_its_worktree() {
+    let c = Clones::new();
+    let real = std::fs::canonicalize(c.dir()).unwrap().display().to_string();
+    let (rebased, bisected) = (format!("{real}/rebased"), format!("{real}/bisected"));
+    for (tree, branch) in [(&rebased, "under-rebase"), (&bisected, "under-bisect")] {
+        c.sh(&["git", "-C", &c.a, "worktree", "add", "--quiet", "-b", branch, tree]);
+        for text in ["1\n", "2\n"] {
+            put(&format!("{tree}/new.py"), text);
+            c.sh(&["git", "-C", tree, "add", "new.py"]);
+            c.sh(&["git", "-C", tree, "commit", "--quiet", "-m", text]);
+        }
+    }
+    // A rebase stopped at its first commit, and a bisect that has checked a commit out.
+    let stop = "GIT_SEQUENCE_EDITOR='sed -i.bak s/^pick/edit/' git -C \"$1\" rebase --quiet -i HEAD~2 2>/dev/null";
+    c.sh(&["sh", "-c", stop, "_", &rebased]);
+    c.sh(&["git", "-C", &bisected, "bisect", "start", "HEAD", "HEAD~2"]);
+    let held = c.host.checked_out_branches(&c.a).unwrap();
+    for (tree, branch) in [(rebased, "under-rebase"), (bisected, "under-bisect")] {
+        assert_eq!(c.host.checked_out_branch(&tree).unwrap(), None);
+        assert_eq!(held.get(branch), Some(&tree));
+        assert!(c.host.delete_branch(&c.a, branch).unwrap_err().0.contains("cannot delete branch"));
+    }
+}
+
+#[test]
 fn a_worktree_whose_directory_is_gone_holds_no_branch_until_pruned() {
     let c = Clones::new();
     let wt = format!("{}/wt", c.dir());
@@ -3303,6 +3328,17 @@ fn physical_dir_resolves_links_and_keeps_a_name_s_white_space() {
     std::os::unix::fs::symlink(&odd, &link).unwrap();
     assert_eq!(c.host.physical_dir(&link).unwrap(), Some(odd));
     assert_eq!(c.host.physical_dir(&format!("{real}/nowhere")).unwrap(), None);
+    put(&format!("{real}/file"), "x\n");
+    assert_eq!(c.host.physical_dir(&format!("{real}/file")).unwrap(), None);
+}
+
+#[test]
+fn a_worktree_is_not_taken_for_gone_when_the_host_cannot_be_asked() {
+    let dir = TempDir::new();
+    tool(&dir.path(), "ssh", "#!/bin/sh\necho 'ssh: connect to host remote-host: Connection refused' >&2; exit 255\n");
+    let host = host_with_tools(&dir.path()).over_ssh("remote-host");
+    let e = host.is_worktree("/proj", "/proj/wt").unwrap_err();
+    assert_eq!(e.0, "resolving /proj/wt: ssh: connect to host remote-host: Connection refused");
 }
 
 /// Each file changed_line_counts finds from base to commit in cwd, with the lines it adds and removes.

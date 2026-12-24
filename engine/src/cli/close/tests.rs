@@ -984,6 +984,95 @@ fn a_link_where_the_run_s_worktree_goes_does_not_make_the_worktree_it_leads_to_t
 }
 
 #[test]
+fn a_linked_worktrees_directory_does_not_make_the_worktrees_it_leads_to_the_run_s() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let tree = format!("{}/trees/a1b2c3", p.repo.outside);
+    p.add_worktree(&tree, CLOSE_BRANCH);
+    std::os::unix::fs::symlink(format!("{}/trees", p.repo.outside), format!("{cwd}/{WORKTREES_DIR}")).unwrap();
+    p.save_run(cwd, &format!("{cwd}/{WORKTREES_DIR}/a1b2c3"));
+
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    let kept = format!("{tree} (not the run's own, which goes at {WORKTREES_DIR}/a1b2c3)");
+    let done = format!("workspace already gone; worktree kept: {kept}; branch kept: checked out in {tree}");
+    assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
+    assert_eq!(crate::host::tests::read(&format!("{tree}/new.py")), "new\n");
+}
+
+#[test]
+fn a_worktree_where_two_runs_of_one_key_would_each_have_theirs_is_kept() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let tree = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
+    p.add_worktree(&tree, CLOSE_BRANCH);
+    p.save_run(cwd, &tree);
+    let other = RunState::new("20261111-111111-a1b2c3", "x", cwd);
+    // Without a state.json, so that the sweep has one run.
+    std::fs::create_dir_all(other.dir()).unwrap();
+
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    let kept = format!("{tree} (run {} has the same key, so it may be that run's)", other.run_id);
+    let done = format!("workspace already gone; worktree kept: {kept}; branch kept: checked out in {tree}");
+    assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
+    assert_eq!(crate::host::tests::read(&format!("{tree}/new.py")), "new\n");
+}
+
+#[test]
+fn a_branch_a_kept_worktree_bisects_is_kept_and_the_run_closed() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let tree = format!("{}/mine", p.repo.outside);
+    p.add_worktree(&tree, CLOSE_BRANCH);
+    p.repo.host.git(&tree, &["bisect", "start"]).unwrap();
+    p.repo.host.git(&tree, &["switch", "--quiet", "--detach", "--ignore-other-worktrees"]).unwrap();
+    p.save_run(cwd, &tree);
+    let held = format!("checked out in {tree}");
+
+    let (preview, _) = p.sweep(cwd, Sweep::DryRun);
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    let ends = |outcome: &Outcome, end: &str| matches!(outcome, Outcome::Closed { done, .. } if done.ends_with(end));
+    assert!(ends(&preview, &format!("keep branch {CLOSE_BRANCH}: {held}")), "{preview:?}");
+    assert!(ends(&closed, &format!("branch kept: {held}")), "{closed:?}");
+    assert!(p.has_branch());
+}
+
+#[test]
+fn a_run_s_own_worktree_goes_after_the_project_moved_and_left_a_link() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let tree = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
+    p.add_worktree(&tree, CLOSE_BRANCH);
+    p.save_run(cwd, &tree);
+    let moved = format!("{}/moved", p.repo.outside);
+    std::fs::rename(cwd, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, cwd).unwrap();
+
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    let done = "workspace already gone; worktree deleted; branch deleted".to_string();
+    assert_eq!(closed, Outcome::Closed { done, discarded: vec!["?? new.py".to_string()] });
+    assert!(!std::path::Path::new(&tree).exists());
+    assert!(!p.has_branch());
+}
+
+#[test]
+fn the_branch_of_a_run_whose_worktree_is_gone_is_kept_while_another_worktree_has_it() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let tree = format!("{}/mine", p.repo.outside);
+    p.add_worktree(&tree, CLOSE_BRANCH);
+    p.save_run(cwd, &format!("{cwd}/{WORKTREES_DIR}/a1b2c3"));
+
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    let done = format!("workspace already gone; worktree already gone; branch kept: checked out in {tree}");
+    assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
+}
+
+#[test]
 fn a_run_s_own_worktree_goes_under_either_spelling_of_the_project_s_path() {
     // The path the run was started with, and the one close is given.
     for (started_by_link, closed_by_link) in [(true, true), (true, false), (false, true)] {
