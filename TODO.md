@@ -72,12 +72,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   leads out of `runs/`, by path, so not a linked `.octoflow-ai` or `runs`, nor a swap after it; `message_text` refuses
   such a file only once a message names it. What would close it: `save` given the project and the run id, and each
   directory below the project's real path opened from the one before with `O_DIRECTORY | O_NOFOLLOW`.
-- **Codex's question about a new hook swallows the role's prompt.** Found by a sample run, 2026-12-21, codex 0.179.0 and
-  herdr 0.9.1: after its folder question is answered, Codex asks whether to trust the `SessionStart` hook that herdr's
-  integration adds, herdr reports it idle meanwhile, and the prompt goes to the dialog. The run says the role is
-  working, and tells the human that it "is idle without writing" its file only after a while (`await_handoff`,
-  `engine/src/workflow/turn.rs`). `docs/usage.md` says to answer it beforehand. What would close it: herdr reporting
-  Codex blocked there, or `doctor` checking that the hook is trusted.
 - **A new session is lost when its agent exits in a block a resume finds it in.** Review 600, round 1, by reading: "an
   agent found alive but blocked, moved to a new session unwatched, that exits in that block is never noted in the new
   session, since `alive` looks again after `wait_out_block` and notes only what it then finds. The next start resumes the

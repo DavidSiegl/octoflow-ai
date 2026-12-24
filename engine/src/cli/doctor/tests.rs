@@ -78,6 +78,13 @@ fn helped_flags(h: &Harness) -> Vec<(String, String)> {
     pairs
 }
 
+/// What Codex answers codex_hook's question with: the hook of herdr's integration, at the trust status.
+fn codex_lists_the_hook(status: &str) -> Answer {
+    let hook = r#"{"command": "bash '/home/u/.codex/herdr-agent-state.sh' session", "trustStatus": "STATUS"}"#;
+    let hook = hook.replace("STATUS", status);
+    completed(&format!(r#"{{"id": "octoflow-hooks", "result": {{"data": [{{"hooks": [{hook}]}}]}}}}"#))
+}
+
 /// How a command FakeTools plays ends.
 #[derive(Clone, Debug)]
 enum Answer {
@@ -156,6 +163,7 @@ impl FakeTools {
             ("gh auth status", completed("github.com\n  ✓ Logged in to github.com\n")),
             ("gitleaks git --help", completed(&format!("Usage: gitleaks git [flags]\n  {GITLEAKS_NEW_FLAG} string\n"))),
             ("sh -c", completed("")),
+            ("codex app-server", codex_lists_the_hook("trusted")),
             ("gh repo view", completed(r#"{"url": "https://github.com/me/proj"}"#)),
             ("git -C /proj rev-parse --show-toplevel", completed("/proj\n")),
             ("git -C /proj remote get-url origin", completed("git@github.com:me/proj.git\n")),
@@ -235,6 +243,10 @@ impl FakeTools {
         if is_preflight(&argv) {
             let answer = t.answers[&vec!["sh".to_string(), "-c".to_string()]].clone();
             return played(&answer);
+        }
+        // codex_hook's script, answered as the server it asks.
+        if argv[0] == "sh" && argv[2] == codex_hook::ASK {
+            return played(&t.answers[&["codex", "app-server"].map(String::from).to_vec()].clone());
         }
         // Host::github_repository's script, answered as the gh command it ends in.
         if argv[0] == "sh" && argv[2].ends_with("&& gh repo view --json url") {
@@ -378,6 +390,9 @@ fn all_present() {
     let mut want: Vec<String> = vec!["herdr".into(), "reaching herdr".into(), "pane shell".into()];
     for kind in HARNESS_NAMES {
         want.extend([format!("{kind} CLI"), format!("{kind} integration")]);
+        if kind == "codex" {
+            want.push("codex hook".into());
+        }
     }
     want.extend(
         ["git", "gh", "gitleaks", "git checkout", "origin", "origin on GitHub", "local quality gate"].map(String::from),
@@ -566,6 +581,58 @@ fn each_harness_cli_passes_when_its_help_lists_every_flag_a_run_passes_it_readin
     assert_eq!(got, want, "each help is read once: {helps:?}");
     // No harness is started with a run's flags.
     assert!(!tools.tools().calls.iter().any(|(_, argv)| argv.iter().any(|a| a == PROBED_SESSION)));
+}
+
+/// The SSH target of each time codex was asked about its hooks, in order.
+fn asked_codex_hooks(tools: &FakeTools) -> Vec<Option<String>> {
+    let asked = |argv: &[String]| argv[0] == "sh" && argv[2] == codex_hook::ASK;
+    tools.tools().calls.iter().filter(|(_, argv)| asked(argv)).map(|(target, _)| target.clone()).collect()
+}
+
+#[test]
+fn a_hook_codex_does_not_trust_is_a_warning_of_its_own_that_says_how_to_trust_it() {
+    for status in ["untrusted", "modified"] {
+        let tools = FakeTools::new();
+        tools.answer("codex app-server", codex_lists_the_hook(status));
+        let order = names(&tools, Some("/proj"));
+        let checks = setup(&tools, None, Some("/proj"));
+        assert_eq!(failed(&checks, &order), ["codex hook"]);
+        let hook = &checks["codex hook"];
+        assert_eq!(hook.level, checks["codex integration"].level);
+        assert!(hook.detail.ends_with("; needed only for a role that runs in codex"), "{hook:?}");
+        let (out, exit) = reported(&checks, &order);
+        assert_eq!(exit, 0);
+        assert!(out.contains("warn    codex hook: "), "{out}");
+        assert!(out.contains("fix: open `codex` in the project where the agents run and trust the hook\n"), "{out}");
+    }
+}
+
+#[test]
+fn codex_is_asked_about_its_hook_where_the_agents_run() {
+    let tools = FakeTools::new();
+    assert!(setup(&tools, Some("box"), Some("/proj"))["codex hook"].ok);
+    assert_eq!(asked_codex_hooks(&tools), [Some("me@box".to_string())]);
+}
+
+#[test]
+fn without_codex_or_its_integration_nothing_is_said_of_its_hook() {
+    let (no_codex, no_herdr, no_integration) = (FakeTools::new(), FakeTools::new(), FakeTools::new());
+    no_codex.remove("codex");
+    no_herdr.remove("herdr");
+    let listing = integrations_current().replace("codex: current (v3)", "codex: not installed");
+    no_integration.answer("herdr integration status", completed(&listing));
+    for tools in [no_codex, no_herdr, no_integration] {
+        assert!(!setup(&tools, None, Some("/proj")).contains_key("codex hook"));
+        assert_eq!(asked_codex_hooks(&tools), []);
+    }
+}
+
+#[test]
+fn a_codex_whose_cli_check_fails_for_a_flag_is_still_asked_about_its_hook() {
+    let tools = FakeTools::new();
+    tools.answer("codex resume --help", Answer::TimesOut);
+    let checks = setup(&tools, None, None);
+    assert!(!checks["codex CLI"].ok && checks["codex hook"].ok, "{checks:?}");
 }
 
 /// help with flag renamed `--octoflow-renamed` only on its option lines, those indented no deeper than

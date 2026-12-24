@@ -21,9 +21,10 @@ that started its first quality round, so updating octoflow updates the gate for 
   the flag.
 - Each harness able to start in the project directory without asking first. Claude Code asks once per folder
   whether to trust it: open `claude` there once, or answer in the pane when the run says the role "needs your answer
-  before it starts". Codex asks that too, and once whether to run the hook herdr's integration adds: open `codex` there
-  first and answer both, since a prompt sent while the hook question is open is lost. A `--worktree` run starts its agents in `.octoflow-ai/worktrees/<key>`, which a harness may ask
-  about again.
+  before it starts". Codex asks that too, and whether to run the hook herdr's integration adds, once and again when the
+  hook changes: open `codex` there first and answer both, since a prompt sent while the hook question is open is lost.
+  `doctor` asks Codex whether it trusts that hook, and warns when it does not or cannot say. A `--worktree` run starts
+  its agents in `.octoflow-ai/worktrees/<key>`, which a harness may ask about again.
 - For the CLI: herdr 0.9+ where the agents run, with the integration for each harness a run uses
   (`herdr integration install <kind>`, e.g. `claude`, but `antigravity-cli` for `agy`). herdr's panes must start a
   POSIX shell (sh, bash, zsh, dash, ksh) or fish; herdr takes it from `[terminal] default_shell` in its
