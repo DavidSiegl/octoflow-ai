@@ -859,7 +859,7 @@ impl Workflow<'_> {
     /// for any other, also one found alive that an earlier orchestrator restarted, whose record is the role's newest.
     ///
     /// Errors: a fresh one exits before it can be prompted, as when the human refuses its startup dialog; its backend
-    /// fails. The session it was to replace is then kept (keep_session).
+    /// fails. If the fresh one has exited then, the session it was to replace is kept (keep_session).
     fn agent(&mut self, role: &str) -> Outcome<(How, Option<AgentRecord>)> {
         let known = self.state.agents.get(role).cloned();
         if let Some(known) = &known {

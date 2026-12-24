@@ -71,6 +71,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   working, and tells the human that it "is idle without writing" its file only after a while (`await_handoff`,
   `engine/src/workflow/turn.rs`). `docs/usage.md` says to answer it beforehand. What would close it: herdr reporting
   Codex blocked there, or `doctor` checking that the hook is trusted.
+- **A new session is lost when its agent exits in a block a resume finds it in.** Review 600, round 1, by reading: "an
+  agent found alive but blocked, moved to a new session unwatched, that exits in that block is never noted in the new
+  session, since `alive` looks again after `wait_out_block` and notes only what it then finds. The next start resumes the
+  older session." It needs an agent not yet prompted (`AgentRecord::unprompted`), the only one `alive`
+  (`engine/src/workflow/turn.rs`) waits out a block of. What would close it: `alive` noting the session it first finds
+  the agent in (`note_session`) before that wait, and `agent` reading the role's session after `alive`, not before.
 - **Two gaps around a directory kept apart below its checkout's top level.** Review 580, round 2, by reading: "when the
   branch checked out is that of an apart directory's run, the error's `close` command carries this run's `--cwd`, where
   that run is not found" (`base_to_take`, `engine/src/workflow.rs`); and "`project_dirs` does not list `.orchestrator`,
