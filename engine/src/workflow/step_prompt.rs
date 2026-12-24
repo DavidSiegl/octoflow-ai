@@ -7,11 +7,11 @@ use indexmap::IndexMap;
 
 use crate::constants::{APPROVE, CHANGES_REQUESTED};
 use crate::error::OrchestratorError;
-use crate::host::Host;
+use crate::host::{git_status, Host};
 use crate::pipeline::{Pipeline, Step};
 use crate::prompts::template::fill;
 use crate::prompts::{prompt_error, Prompt, Prompts};
-use crate::state::{QualityGate, RunState};
+use crate::state::{EarlierCommits, QualityGate, RunState};
 
 use super::turn::waiting_path;
 
@@ -24,7 +24,7 @@ pub(crate) struct RunView<'a> {
     pub pipeline: &'a Pipeline,
     /// Every prompt the workflow sends that its definition does not word: the follow-ups and notes.
     pub prompts: &'a Prompts,
-    /// Used only to read the run's files: a missing file reads as None.
+    /// Used only to read the run's files, where a missing file reads as None, and the state of its work dir.
     pub host: &'a dyn Host,
 }
 
@@ -109,6 +109,30 @@ impl RunView<'_> {
         Ok((follow + &proofs, Some(fresh.join("\n\n") + &proofs)))
     }
 
+    /// Whether the run's work dir holds nothing git tracks that differs from where the run's work starts: no change git
+    /// status shows, ignored files aside, and HEAD still at RunState::work_start. False for a run without a base.
+    /// Errors: git's.
+    pub(super) fn tracked_unchanged(&self) -> Result<bool, OrchestratorError> {
+        let work_dir = self.state.work_dir();
+        let Some(start) = self.state.work_start() else { return Ok(false) };
+        Ok(git_status(self.host, work_dir)?.trim().is_empty()
+            && self.host.git_head(work_dir)?.as_deref() == Some(start))
+    }
+
+    /// What is known of the commits between the run's base and where its own work starts: Vouched when HEAD held them
+    /// all before the run's first turn (RunState::head_before_turns), else Unmarked, as when there are none. Never
+    /// LeftOut, which says what the run did. Errors: git's.
+    pub(super) fn earlier_commits(&self) -> Result<EarlierCommits, OrchestratorError> {
+        let s = self.state;
+        let (Some(start), Some(before)) = (s.work_start(), s.head_before_turns.as_deref()) else {
+            return Ok(EarlierCommits::Unmarked);
+        };
+        // The start commit is one of origin's base branch, and so the base, or on the checkout's own line: whether the
+        // commits beyond the base were all there is whether that one was.
+        let vouched = s.base.as_deref() != Some(start) && self.host.is_ancestor(s.work_dir(), start, before)?;
+        Ok(if vouched { EarlierCommits::Vouched } else { EarlierCommits::Unmarked })
+    }
+
     /// The value of a prompt placeholder (see Step) in the step's turn in round n.
     fn placeholder(&self, name: &str, step: &Step, n: u32) -> Result<String, OrchestratorError> {
         let s = self.state;
@@ -119,7 +143,14 @@ impl RunView<'_> {
             "approve" => return Ok(APPROVE.to_string()),
             "changes" => return Ok(CHANGES_REQUESTED.to_string()),
             "proofs_dir" => return Ok(s.proofs_dir(n)),
-            "change" => return Ok(s.change_description()),
+            "change" => {
+                let earlier = if s.work_start() != s.base.as_deref() && self.tracked_unchanged()? {
+                    EarlierCommits::LeftOut
+                } else {
+                    self.earlier_commits()?
+                };
+                return Ok(s.change_description(earlier));
+            }
             "path" => return Ok(self.own_path(step, n)),
             "findings" => return Ok(self.findings(n)),
             _ => {}

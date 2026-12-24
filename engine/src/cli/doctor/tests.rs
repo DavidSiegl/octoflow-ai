@@ -952,7 +952,7 @@ fn the_local_gate_check_names_the_release_that_judges_the_project() {
     assert!(older.ok, "{older:?}");
     let detail = format!(
         "{ready}the checkout's ci/gate.pin holds its runs at octoflow-gate 0.7.0, older than the built-in {built_in}: \
-         delete ci/gate.pin, and commit that, to follow it"
+         delete ci/gate.pin, and commit and push that, to follow it"
     );
     assert_eq!(older.detail, detail);
     pin(&built_in);
@@ -967,12 +967,12 @@ fn the_local_gate_check_names_the_release_that_judges_the_project() {
         "the checkout's ci/gate.pin holds its runs at octoflow-gate 99.0.0, newer than the built-in {built_in}, whose \
          report this octoflow may not read; needed only for --quality-gate local"
     );
-    let fix = "update octoflow, or delete ci/gate.pin, and commit that, to follow it";
+    let fix = "update octoflow, or delete ci/gate.pin, and commit and push that, to follow it";
     assert_eq!(newer, check_of("local quality gate", Level::Optional, false, &detail, fix));
 
     // A pin every gated run refuses, by its line or by its release, is not ok, with how to mend it.
     let mend = "write a `<version> <sha256>` line of 0.7.0 or later, or delete ci/gate.pin to follow the built-in \
-                release, and commit that";
+                release, and commit and push that";
     tools.tools().files.insert("/proj/ci/gate.pin".into(), "0.9.0\n".into());
     let malformed = gate(Some("/proj"));
     assert!(!malformed.ok && malformed.detail.starts_with("ci/gate.pin: its first line '0.9.0'"), "{malformed:?}");
@@ -1102,7 +1102,7 @@ fn setup_gate_writes_the_missing_files_where_the_agents_run_and_keeps_the_rest()
     assert_eq!(set_up_writes(&tools, Some("me@box")), ["/home/u/proj"]);
     assert_eq!(set_up_writes(&tools, None), Vec::<String>::new());
     let tail = "kept    gate.toml: already there\n\
-                --quality-gate local reads these from a run's base commit: commit them for a run to be judged by them.\n";
+                --quality-gate local reads these from a run's base commit: commit them, and push them to the base branch, for a run to be judged by them.\n";
     assert!(out.ends_with(tail), "{out}");
 }
 
@@ -1115,7 +1115,7 @@ fn setup_gate_prints_init_s_notes_after_the_files() {
     let tail = "wrote   gate.toml\n\
                 note    gate: needs its `gate` profile\n\
                 note    gate: and more\n\
-                --quality-gate local reads these from a run's base commit: commit them for a run to be judged by them.\n";
+                --quality-gate local reads these from a run's base commit: commit them, and push them to the base branch, for a run to be judged by them.\n";
     assert!(out.ends_with(tail), "{out}");
 }
 

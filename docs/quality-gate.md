@@ -80,11 +80,15 @@ Each round, the orchestrator:
    gitleaks scan the change alone, the snapshot's commits that the base does not have; a snapshot holding a secret
    is not judged, and the round's file is `GATE: LEAK`;
 2. reads `ci/gate.pin`, `gate.toml` and `pyproject.toml` from the run's base commit, not from the working tree, so a
-   change cannot loosen how it is itself judged; a base without `ci/gate.pin` follows the octoflow that starts the
-   run's first quality round, and is judged by the release that engine was built with (`BUILT_IN_PIN`, this
-   repository's own `ci/gate.pin`), which the run keeps in its state, so a resume by an octoflow built with another
-   release still judges every round by the first one's; a base without `gate.toml` is judged by the gate's defaults
-   and one without `pyproject.toml` by the linters' own, never by the change's;
+   change cannot loosen how it is itself judged. The base of a run that is to push its branch is the newest commit of
+   `origin`'s base branch that the checkout holds. Commits you have not pushed, those made during the interview
+   included, are published with the change and so are judged as part of it: the gate, the reviewers' diff and the secret
+   scan start at that base, and settings such a commit changes apply only once `origin` has it. The log says when a run
+   starts from such commits. A base without `ci/gate.pin` follows the
+   octoflow that starts the run's first quality round, and is judged by the release that engine was built with
+   (`BUILT_IN_PIN`, this repository's own `ci/gate.pin`), which the run keeps in its state, so a resume by an octoflow
+   built with another release still judges every round by the first one's; a base without `gate.toml` is judged by the
+   gate's defaults and one without `pyproject.toml` by the linters' own, never by the change's;
 3. checks the snapshot out as a worktree of the run's repository into `gate-<n>-<q>/job-<k>/tree` under the run's
    directory, `k` counting the round's starts, as a resume starts it again: the gate judges the files the Builder
    never told git about, and what the gate and the tests write never reaches the run's
@@ -131,12 +135,13 @@ doctor first writes `ci/gate.pin`, holding the project at that release whatever 
 sha256 is known, another's is fetched from its release's `.sha256` asset. A pin, given or already there, must name
 0.28.0 or later, the first release with `gate init`: setup refuses an older one before writing anything. Without a pin
 the project follows octoflow's built-in release, and doctor's local quality gate check says which release judges it: a
-pin older than the built-in one is reported with how to follow again (delete `ci/gate.pin` and commit that, as a run
-reads the pin from its base commit), as for a project set up before 0.91.0, when setup-gate always pinned; a pin newer
-than it is a warning, since this octoflow may not read that release's report, and so is one every gated run refuses,
-without a `<version> <sha256>` line or before 0.7.0. A file already there is kept, and of a pin already there and one
-asked for, the one there runs init. Nothing is committed, and nothing makes the project's runs gated: commit the files
-for the gate to read them, and pass `--quality-gate local` to a run.
+pin older than the built-in one is reported with how to follow again (delete `ci/gate.pin`, and commit and push that, as
+a run reads the pin from its base commit), as for a project set up before 0.91.0, when setup-gate always pinned; a pin
+newer than it is a warning, since this octoflow may not read that release's report, and so is one every gated run
+refuses, without a `<version> <sha256>` line or before 0.7.0. A file already there is kept, and of a pin already there
+and one asked for, the one there runs init. Nothing is committed, and nothing makes the project's runs gated: commit the
+files and push them to `origin`'s base branch for the gate to read them, and pass `--quality-gate local` to a run. For a
+`--no-pr` run, committing them is enough.
 
 The gate runs the project's tests as you, with no sandbox: the same trust as running them by hand. A round keeps
 nothing in `state.json`'s `ci`: a resume in the middle of one stops the job the interrupted round left, if its
@@ -364,11 +369,16 @@ being the base is what lets the gate measure the whole change against the base.
 
 ### The orchestrator's checks
 
-Some checks need the run's spec, which lives in the run directory (`.octoflow-ai/`, ignored, so never in a
-snapshot) and so never reaches the gate. The orchestrator runs these itself, in each quality round, after it reads
-the gate's `quality.md` and before it writes `quality-<n>-<q>.md`; a gate that could not judge gets none of them. They run only with `--quality-gate`. The spec is the contract step's file, `spec.md` in the default
-workflow, or the run's task for a workflow without one. Each check is an `OrchestratorCheck` in
-`orchestrator_checks`, and judges the change from the run's base to the round's snapshot:
+Some checks need the run's spec, which lives in the run directory (`.octoflow-ai/`, ignored, so never in a snapshot) and
+so never reaches the gate. The orchestrator runs these itself, in each quality round, after it reads the gate's
+`quality.md` and before it writes `quality-<n>-<q>.md`; a gate that could not judge gets none of them. They run only
+with `--quality-gate`. The spec is the contract step's file, `spec.md` in the default workflow, or the run's task for a
+workflow without one. Each check is an `OrchestratorCheck` in `orchestrator_checks`, and judges the change from the
+run's base to the round's snapshot, but for the commits you had not pushed before the run's first turn, which the spec
+never asked for: where the checkout had them all then (`head_before_turns` in `state.json`), the checks start at the
+commit the run's own work started from (`start_commit`), and the reviewers are told that those commits were there. One
+commit made later, during the interview, and all of them are held against the spec. So are they in a watch's fix rounds,
+which go by the base:
 
 | Check | Fails? | Finds |
 |---|---|---|
@@ -482,16 +492,16 @@ the gate, within the turn's `--timeout` seconds. A turn with no deadline, a huma
 The pull request's description includes the last quality file.
 
 A snapshot in which gitleaks, by the base's rules, finds a secret or an added comment telling it to allow a line is not
-judged. Its quality file is `GATE: LEAK`, saying why, with the findings numbered under
-`## Secrets found`: each one's `file:line`, rule, commit and fingerprint, never the secret, which only gitleaks'
-redacted report `leaks-snapshot.json` in the run's directory describes. The Builder gets `QUALITY_FIX_PROMPT` as for
-any other gate, and the round counts toward `--max-quality-rounds`; a round that finds the same secrets as the one
-before it, as many of each rule in each file, stops the loop early as any repeated failure does. A finding that is not a secret
-passes only once the human lists it as `file:rule:line` (the fingerprint without its commit, which is the round's
-snapshot) in `.gitleaksignore` on the base branch, and only in a run started after that: a run keeps the rules of
-its base. gitleaks scans only the commits the snapshot adds to the base; a secret in the run's base or a commit below
-it that origin lacks, the human's commits, is found at publish, which scans the branch and stops the run until the
-secret is rewritten out of it.
+judged. Its quality file is `GATE: LEAK`, saying why, with the findings numbered under `## Secrets found`: each one's
+`file:line`, rule, commit and fingerprint, never the secret, which only gitleaks' redacted report `leaks-snapshot.json`
+in the run's directory describes. The Builder gets `QUALITY_FIX_PROMPT` as for any other gate, and the round counts
+toward `--max-quality-rounds`; a round that finds the same secrets as the one before it, as many of each rule in each
+file, stops the loop early as any repeated failure does. A finding that is not a secret passes only once the human lists
+it as `file:rule:line` (the fingerprint without its commit, which is the round's snapshot) in `.gitleaksignore` on
+`origin`'s base branch (for a `--no-pr` run, in a commit of the checkout), and only in a run started after that: a run
+keeps the rules of its base. gitleaks scans only what the snapshot adds to the base, one commit on it. Your unpushed
+commits' files are part of that; a secret one of them added and a later one took out again is found at publish, which
+scans every commit of the branch and stops the run until the secret is rewritten out of it.
 
 ### Run state and resume
 
@@ -532,6 +542,11 @@ starts depends on where the run is:
   failure goes back to the Builder as usual;
 - otherwise, a Reviewer already prompted included: at the Builder's next turn.
 
+A run past round 0 that is to push its branch gets the base a run started with the gate has: the newest commit of
+`origin`'s base branch, fetched for it, that the run's work started on. The resumed run takes it before its first turn,
+and fails when `origin` cannot be reached for that. It then keeps the base it had, and the next resume tries again
+(`base_owed` in `state.json`).
+
 It is refused in `publish` or `done`, even for a run that has the gate, after `--no-quality-gate` (the gate cannot
 come back), in a workflow without a quality-gated step, and for
 a `--no-pr` run in the checkout itself past round 0: its tree was never required to be clean, and a snapshot takes
@@ -555,7 +570,8 @@ without a verdict step ends `FINISHED`. `show` prints the job on a `quality` lin
   too. A run refuses to start or resume while another run in its checkout is live, so the two never overlap.
   A `run --worktree` run snapshots its own worktree, which holds only its change, so worktree runs go in
   parallel in one checkout, beside each other and beside one run in the checkout itself.
-- **No change**: a Builder report that leaves nothing git tracks changed since the base is not judged, and the
-  run goes on to the Reviewer with no quality round, as the log says. Only the round's first report is spared: a fix
-  turn that undoes the whole change is judged as before. At publish, an approved run with no change opens no pull
-  request; one with changes still requested fails, as it did.
+- **No change**: a Builder report that leaves nothing git tracks changed since the run's work started, on top of any
+  commits you had not pushed (`start_commit` in `state.json`), is not judged, and the run goes on to the Reviewer with
+  no quality round, as the log says. Only the round's first report is spared: a fix turn that undoes the whole change is
+  judged as before. At publish, an approved run with no change opens no pull request; one with changes still requested
+  fails, as it did.

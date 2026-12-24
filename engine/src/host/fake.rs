@@ -30,7 +30,7 @@ pub(crate) const BASE_COMMIT: &str = "abc1230000000000000000000000000000000000";
 /// What origin's base branch moved on to, for FakeState::upstream in a test whose run saves it as its base or merged
 /// base: a full commit id, as BASE_COMMIT is.
 pub(crate) const UPSTREAM_COMMIT: &str = "fed9870000000000000000000000000000000000";
-/// What `git merge-base HEAD <upstream>` answers, whatever the upstream; a full commit id, as BASE_COMMIT is.
+/// What `git merge-base` answers of two different commits, whichever they are; a full commit id, as BASE_COMMIT is.
 pub(crate) const MERGE_BASE_COMMIT: &str = "ba5eba5e00000000000000000000000000000000";
 /// FakeState::leaks' stand-in for the commit a scan is of.
 pub(crate) const SCANNED: &str = "scanned";
@@ -225,6 +225,9 @@ pub(crate) struct FakeState {
     pub fetch_hangs_left: u32,
     /// The local branch and origin's each have commits the other lacks.
     pub diverged: bool,
+    /// `git merge-base` answers MERGE_BASE_COMMIT of equal commits too: for a run whose branch and origin's base are at
+    /// different ones, which the fake's fetch gives as one.
+    pub forked: bool,
     /// The files a merge of upstream conflicts in.
     pub conflicts: Vec<String>,
     /// A merge is in progress, as one that conflicted and was never aborted leaves it.
@@ -428,6 +431,7 @@ impl FakeHost {
                 fetch_failures_left: None,
                 fetch_hangs_left: 0,
                 diverged: false,
+                forked: false,
                 conflicts: vec![],
                 merge_head: false,
                 markers: vec![],
@@ -585,7 +589,6 @@ impl FakeState {
     /// A git command in a linked worktree at cwd, or None for one played as in the checkout.
     fn git_in_worktree(&mut self, cwd: &str, args: &[&str]) -> Option<Completed> {
         match args {
-            ["rev-parse", "--abbrev-ref", "HEAD"] => Some(ok(&format!("{}\n", self.worktrees.get(cwd)?))),
             ["symbolic-ref", "--quiet", "HEAD"] => {
                 let branch = self.worktrees.get(cwd)?;
                 Some(if branch == "HEAD" { status(1) } else { ok(&format!("refs/heads/{branch}\n")) })
@@ -656,7 +659,7 @@ impl FakeState {
                 let (path, _) = self.worktrees.iter().find(|(_, held)| held == name).unwrap_or_else(|| unreachable!());
                 return Completed::new(128, "", &format!("fatal: '{name}' is already used by worktree at '{path}'"));
             }
-            ["switch", "-c", name] | ["switch", "--quiet", name] => self.branch = name.to_string(),
+            ["switch", "-c", name, _] | ["switch", "--quiet", name] => self.branch = name.to_string(),
             ["commit", "--quiet", "-m", _, "-m", _, trailers @ ..] if trailer_args(trailers) => self.commit(cwd),
             ["worktree", ..] => return self.git_worktree(args),
             ["fetch", "--quiet", "--no-tags", "origin", _]
@@ -665,7 +668,10 @@ impl FakeState {
                 return Completed::new(128, "", self.fetch_error.as_deref().unwrap_or_default());
             }
             ["merge-base", "--is-ancestor", commit, of] => return self.git_is_ancestor(commit, of),
-            ["merge-base", _, _] => return ok(&format!("{MERGE_BASE_COMMIT}\n")),
+            ["merge-base", a, b] => {
+                let common = if a == b && !self.forked { *a } else { MERGE_BASE_COMMIT };
+                return ok(&format!("{common}\n"));
+            }
             ["merge", ..] => return self.git_merge(cwd, args),
             // They word the message by their input, which is not modelled.
             ["fmt-merge-msg"] | ["stripspace", "--strip-comments"] => return ok("Merge of origin's branch\n"),
@@ -746,13 +752,12 @@ impl FakeState {
         checked_out.then_some(self.head.as_deref()).flatten()
     }
 
-    /// `git rev-parse` in the checkout: the branch checked out, whether a merge is in progress, a local branch's
+    /// `git rev-parse` in the checkout: whether a merge is in progress, a local branch's
     /// commit, quietly or failing as git does for no such branch, whether this clone has a commit, or the commit
     /// another ref names: for a ref of origin's upstream, or BASE_COMMIT while there is none, else played as the ref's
     /// own name.
     fn git_rev_parse(&self, args: &[&str]) -> Completed {
         match args {
-            ["rev-parse", "--abbrev-ref", "HEAD"] => ok(&format!("{}\n", self.branch)),
             ["rev-parse", "--show-cdup", "--show-toplevel"] => ok(&match &self.above {
                 Some(top) => format!("../\n{top}\n"),
                 None => "\n/proj\n".to_string(),

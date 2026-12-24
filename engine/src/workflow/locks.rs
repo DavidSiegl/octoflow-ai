@@ -16,7 +16,9 @@ use crate::state::{locks_prefix, Restored};
 
 impl Workflow<'_> {
     /// After the editing step's turn in round n: restore the files other steps locked that the turn changed, then lock
-    /// the step's own files if it locks them. A resume before the run moves on does it again, harmlessly.
+    /// the step's own files if it locks them: those that differ from where the run's work starts
+    /// (RunState::work_start), so never one that only the human's unpushed commits changed. A resume before the run
+    /// moves on does it again, harmlessly.
     ///
     /// Errors: git fails, saving fails, or the step locks before the run has a base, which goto rules out.
     pub(super) fn hold_locks(&mut self, step: &Step, n: u32) -> Outcome<()> {
@@ -37,10 +39,10 @@ impl Workflow<'_> {
             ));
         }
         if step.locks {
-            let Some(base) = self.state.base.clone() else {
+            let Some(start) = self.state.work_start().map(str::to_string) else {
                 return Err(Stopped::Failed(OrchestratorError("a lock before the run has a base".into())));
             };
-            let locked = self.host.lock(&work_dir, &base, &self.state.lock_ref(&step.id))?;
+            let locked = self.host.lock(&work_dir, &start, &self.state.lock_ref(&step.id))?;
             let count = locked.len();
             self.state.locked.insert(step.id.clone(), locked);
             self.save()?;

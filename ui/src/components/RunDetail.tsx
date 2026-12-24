@@ -97,7 +97,7 @@ export function RunDetail({ api, project, entry, view, onView, visible, onClose,
         )}
         {/* Worded as the engine's summary.md and show word it (NOTHING_TO_PUBLISH in engine/src/state.rs). */}
         {!record.pr && record.nothing_to_publish && (
-          <p className="no-pr">No pull request: nothing tracked changed since the base, so there was nothing to publish.</p>
+          <p className="no-pr">No pull request: the run changed nothing git tracks, so there was nothing to publish.</p>
         )}
       </header>
       <RunMap record={record} />

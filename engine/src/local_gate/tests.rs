@@ -11,7 +11,7 @@ use std::time::Duration;
 
 /// The quality file and quality.json the stub gate writes when it judges.
 const QUALITY: &str = "GATE: ERROR\n\n## Issues on changed lines\n\n1. `a.sh:1` warning shellcheck SC2086\n";
-const JSON: &str = "{\"schema_version\": 1, \"gate\": \"ERROR\"}";
+const JSON: &str = "{\"schema_version\": 1, \"gate\": \"ERROR\", \"failed_conditions\": [], \"findings\": []}";
 
 /// What the stub gate says on standard error when it exits 2, unless <dir>/said holds something else.
 const CANNOT_JUDGE: &str = "error: gate.toml: unknown key \"x\"";

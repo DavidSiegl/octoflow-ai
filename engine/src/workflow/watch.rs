@@ -351,7 +351,7 @@ impl<'a> Workflow<'a> {
 
     /// The merge-base of commit, as git in the directory dir reads it, and origin's base branch, fetched for it: the
     /// newest commit of that branch which commit holds. Errors: git's or a fetch's.
-    fn merge_base_with_origin(&self, dir: &str, commit: &str) -> Outcome<String> {
+    pub(super) fn merge_base_with_origin(&self, dir: &str, commit: &str) -> Outcome<String> {
         let base_branch = self.base_branch()?;
         let base = self.fetch(&base_branch)?;
         Ok(self.host.git(dir, &["merge-base", commit, &base])?.trim().to_string())

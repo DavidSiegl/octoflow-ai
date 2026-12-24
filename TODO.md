@@ -51,6 +51,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A fix round's checks count your unpushed commits as the run's.** Review 599, round 2, by reading:
+  `orchestrator_findings` (`engine/src/workflow/quality_rounds.rs`) holds the change against the spec from where the
+  run's own work starts, but in a watch's fix rounds from the run's base, which lies below commits the checkout held
+  before the run and had not pushed. Such a commit that adds a dependency passes the rounds before the pull request, and
+  in the first fix round is a dependency the spec does not name, which fails the gate and asks the Builder to take it
+  out. The base is taken there because it follows origin's base branch as that is merged in, which `start_commit` does
+  not. What would close it: a point for the fix rounds that leaves out both those commits and what a merge brought in.
 - **An upload follows a link above `attachments/`.** Found by reading, 2026-12-22 (`.scratch/todo/issues/210`): `save`
   (`engine/src/serve/attachments.rs`) opens `<run>/attachments` with `O_NOFOLLOW`, which holds for the last component
   only, so a link at `.octoflow-ai`, `runs` or the run's directory is followed. An agent that can write there can make

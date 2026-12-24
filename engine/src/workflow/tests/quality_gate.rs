@@ -84,7 +84,7 @@ fn a_builder_turn_that_changed_nothing_tracked_skips_the_quality_step() {
     let saved = f.saved();
     assert_eq!(saved.get("quality_round"), Some(&Value::from(0)));
     assert_eq!(saved.get("nothing_to_publish"), Some(&Value::Bool(true)));
-    let skipped = "[quality] round 1: nothing tracked changed since the base, so there is nothing to judge; skipping \
+    let skipped = "[quality] round 1: the run changed nothing git tracks, so there is nothing to judge; skipping \
                    the quality step";
     assert!(f.told.lines().contains(&skipped.to_string()), "{:?}", f.told.lines());
 }
