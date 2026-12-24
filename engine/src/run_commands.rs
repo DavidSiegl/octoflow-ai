@@ -6,13 +6,14 @@ use crate::host::shlex_join;
 use crate::state::run_key;
 
 /// How a hint words a command for the human to type about one of a project's runs: as the human invokes the program,
-/// in the project the human named. The default is PROGRAM in the current directory, with no flags.
+/// with the flags that name the project, on the machine the human named. The default is PROGRAM in the current
+/// directory, with no flags.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunCommands {
     /// The program's name as the human invokes it (cli::program_name).
     program: String,
-    /// The --machine and --cwd flags that name the project, as the human gave them (cli::Target::flags); empty for
-    /// this machine's current directory.
+    /// The --machine and --cwd flags that name the project, each followed by its value: as the human gave them, or for
+    /// a project they did not name (in_project), its directory as --cwd. Empty for this machine's current directory.
     target: Vec<String>,
 }
 
