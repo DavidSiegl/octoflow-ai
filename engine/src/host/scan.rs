@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use super::{checked, git_test, git_timed, Completed, Host, DEFAULT_TIMEOUT};
+use super::{checked, git_argv, git_test, git_timed, Completed, Host, DEFAULT_TIMEOUT};
 use crate::constants::{GITLEAKS_ALLOW, GITLEAKS_EXTEND_DEPTH, GITLEAKS_INSTALL, GITLEAKS_TIMEOUT, REMOTE};
 use crate::error::{shortened, OrchestratorError};
 use crate::quality::Leak;
@@ -144,39 +144,39 @@ const IN_BORROWING_REPO: &str = concat!(
 /// The settings by any of which git takes a clone for a partial one, as `git config --get-regexp` matches their names.
 const PARTIAL_CLONE: &str = r"^(remote\..*\.(promisor|partialclonefilter)|extensions\.partialclone)$";
 
-/// The settings of a clone that change which files its git reads to merge a merge's parents again, each at git's
-/// default, by which MAKE_BORROWING_REPO's repository goes.
-const DEFAULT_MERGE: [&str; 8] = [
-    "-c",
-    "merge.renames=true",
-    "-c",
-    "merge.renameLimit=-1",
-    "-c",
-    "merge.directoryRenames=conflict",
-    "-c",
-    "merge.renormalize=false",
-];
-
-/// In a partial clone, whose git fetches an object it lacks when it needs one, have cwd's git fetch those that
-/// `git log -p LOG_OPTS`, the scan's, reads. MAKE_BORROWING_REPO's repository cannot fetch them, as it knows neither
-/// origin nor the user's credentials.
+/// Has git fetch what a partial clone lacks of what `git log -p LOG_ARG...`, a scan's, reads: `sh -c FETCH_MISSING _
+/// REPO OBJECTS CLONE CONFIG LOG_ARG...`, with REPO as MAKE_BORROWING_REPO made it, which must be made again before the
+/// scan, OBJECTS the clone's objects, CLONE its git directory (a linked worktree's own) and CONFIG its configuration
+/// file.
 ///
-/// It does so by the same `git log`, so that it merges a merge's parents again as the scan does, whatever they have in
-/// common. git fetches both sides of each file it is to count the changed lines of, one it takes for binary too.
-/// Not by `git diff-tree --output=/dev/null`: git 2.36.0, the oldest `doctor` takes, crashes in that at the second
-/// commit.
-fn fetch_missing<H: Host + ?Sized>(host: &H, cwd: &str, log_opts: &str) -> Result<(), OrchestratorError> {
-    if !git_test(host, cwd, &["config", "--get-regexp", PARTIAL_CLONE])? {
-        return Ok(());
-    }
-    let log = ["log", "--shortstat", "--format=", "--root", "--no-relative", "--no-ext-diff", "--no-textconv"];
-    let args: Vec<&str> = DEFAULT_MERGE.into_iter().chain(log).chain(log_opts.split(' ')).collect();
-    git_timed(host, cwd, &args, GITLEAKS_TIMEOUT).map(drop)
-}
+/// The same `git log` reads there, so git merges a merge's parents again as the scan does, and fetches each object it
+/// lacks as a fetch in the clone would, by the user's and the clone's configuration, whose `includeIf "gitdir:"` go by
+/// CLONE. But REPO is its common directory and an empty working tree: it finds no attributes, grafts or refs of the
+/// clone's. What else of the configuration changes which objects it reads, or has it start a program or fail, is set
+/// here to what the scan goes by, on the command line, which wins over any file. A gc would find no refs in REPO and
+/// delete the clone's commits, so none may start.
+///
+/// git fetches both sides of each file it is to count the changed lines of (--shortstat). Not `git diff-tree
+/// --output=/dev/null`: git 2.36.0, the oldest `doctor` takes, crashes in that at the second commit.
+const FETCH_MISSING: &str = r#"repo=$1 objects=$2 clone=$3 config=$4; shift 4
+cd -- "$repo" && git config --file config include.path "$config" || exit
+# git takes these from REPO's own file alone, not from one it includes.
+for name in extensions.partialClone extensions.worktreeConfig; do
+    value=$(git --git-dir="$clone" config "$name") || continue
+    git config --file config "$name" "$value" || exit
+done
+unset GIT_ATTR_SOURCE
+export GIT_DIR="$clone" GIT_COMMON_DIR="$repo" GIT_WORK_TREE="$repo" GIT_OBJECT_DIRECTORY="$objects" GIT_ATTR_NOSYSTEM=1
+exec git -c gc.auto=0 -c maintenance.auto=false -c core.commitGraph=false -c attr.tree= \
+    -c core.attributesFile=/dev/null -c merge.default= -c merge.renames=true -c merge.renameLimit=-1 \
+    -c merge.directoryRenames=conflict -c merge.renormalize=false -c log.date=default -c format.pretty=medium \
+    log --shortstat --format= --root --no-relative --no-ext-diff --no-textconv --no-show-signature -O/dev/null \
+    "$@" > /dev/null"#;
 
 /// Make repo (MAKE_BORROWING_REPO) for a scan of the commits of cwd's repository that log_opts selects, and delete the
 /// report an earlier scan left at report_path, which would be read as this one's; the directory of that repository's
-/// objects, for IN_BORROWING_REPO.
+/// objects, for IN_BORROWING_REPO. In a partial clone, whose git fetches an object it lacks when it needs one, what the
+/// scan reads is fetched first: repo's git cannot, as it knows neither origin nor the user's credentials.
 fn borrow_commits<H: Host + ?Sized>(
     host: &H,
     cwd: &str,
@@ -185,13 +185,21 @@ fn borrow_commits<H: Host + ?Sized>(
     report_path: &str,
 ) -> Result<String, OrchestratorError> {
     host.check(&["rm", "-f", "--", report_path], None, DEFAULT_TIMEOUT)?;
-    fetch_missing(host, cwd, log_opts)?;
-    let asked = ["--path-format=absolute", "--git-path", "objects", "--git-path", "shallow", "--show-object-format"];
-    let said = host.git(cwd, &[&["rev-parse"], &asked[..]].concat())?;
-    let [objects, shallow, format] = said.lines().collect::<Vec<_>>()[..] else {
-        return Err(OrchestratorError(format!("git rev-parse in {cwd} printed {said:?}, not two paths and a format")));
+    let paths = ["objects", "shallow", "config"].map(|name| ["--git-path", name]).concat();
+    let asked = [&["rev-parse", "--path-format=absolute"], &paths[..], &["--git-dir", "--show-object-format"]].concat();
+    let said = host.git(cwd, &asked)?;
+    let [objects, shallow, config, clone, format] = said.lines().collect::<Vec<_>>()[..] else {
+        return Err(OrchestratorError(format!("git rev-parse in {cwd} printed {said:?}, not four paths and a format")));
     };
-    host.check(&["sh", "-c", MAKE_BORROWING_REPO, "_", repo, shallow, format], None, DEFAULT_TIMEOUT)?;
+    let make = || host.check(&["sh", "-c", MAKE_BORROWING_REPO, "_", repo, shallow, format], None, DEFAULT_TIMEOUT);
+    make()?;
+    if git_test(host, cwd, &["config", "--get-regexp", PARTIAL_CLONE])? {
+        let mut argv = vec!["sh", "-c", FETCH_MISSING, "_", repo, objects, clone, config];
+        argv.extend(log_opts.split(' '));
+        let log = [&["log", "--shortstat"], &log_opts.split(' ').collect::<Vec<_>>()[..]].concat();
+        checked(host, &git_argv(cwd, &log), host.run(&argv, None, GITLEAKS_TIMEOUT)?)?;
+        make()?;
+    }
     Ok(objects.to_string())
 }
 

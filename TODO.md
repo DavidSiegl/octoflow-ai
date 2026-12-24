@@ -335,6 +335,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   and unchecked", "In (b) that run still races GitHub's immediate merge. A conflict cleared by a change to the base
   rather than the head raises no pull-request event at all." Decided against (the user's ruling, 2026-11-11): a
   ruleset that requires the check on every branch, or one that restricts merges outside `main`.
+- **A partial clone whose origin is a relative path can be refused its scan.** Found by a trial, 2026-12-24, git 2.47.3
+  and 2.36.0: git takes a relative URL (`../origin.git`) from the directory it runs in, and the fetch before a secret scan
+  (`FETCH_MISSING`, `engine/src/host/scan.rs`) runs in the scan's own repository, so that no `.gitattributes` of the
+  working tree reaches it. When the scan needs an object the clone lacks, git fails with "does not appear to be a git
+  repository" and nothing is pushed. `git clone` itself writes an absolute path. An absolute URL in the clone avoids it.
+  What would close it: the script giving git each such URL made absolute from the clone's top level.
 - **A commit's message is pushed without a secret scan.** Found in todo/202 (GitHub #1007), 2026-12-22, by reading:
   `gitleaks git` (`Host::scan_secrets`, `engine/src/host/scan.rs`) reads the commits' diffs, not their messages, and the
   run's commit takes its title from the spec or the task (`change_title`, `engine/src/workflow.rs`). A secret there is

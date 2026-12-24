@@ -1123,6 +1123,66 @@ fn a_merge_whose_sides_merged_each_other_before_is_read_whole_by_real_gitleaks_i
     }
 }
 
+#[test]
+fn a_scan_of_a_partial_clone_goes_by_no_attributes_and_runs_no_program_the_clone_names() {
+    let s = Scan::with_real_gitleaks();
+    let r = &s.repo;
+    // On origin: a signed merge whose sides both changed two files, one that git is to merge by keeping both sides'
+    // lines, and one by the program the clone calls "ours".
+    let attributes = "CHANGELOG merge=union\nlock merge=ours\n";
+    let base = r.commit(&[(".gitattributes", attributes), ("d/CHANGELOG", "0\n"), ("d/lock", "0\n")], "files");
+    r.git(&["switch", "--quiet", "-c", "side"]);
+    r.commit(&[("d/CHANGELOG", "0\nside\n"), ("d/lock", "side\n")], "side");
+    r.git(&["switch", "--quiet", "main"]);
+    r.commit(&[("d/CHANGELOG", "0\nmain\n"), ("d/lock", "main\n")], "main");
+    let merged = r.host.git_run(&r.path, &["merge", "--quiet", "--no-edit", "side"], 60).unwrap();
+    assert_eq!(merged.status, 1, "d/lock is no conflict: {merged:?}");
+    r.commit(&[("d/lock", "both\n")], "merge");
+    let sign = "cd \"$1\" && signed=$(git cat-file commit HEAD | sed '/^committer /a\\\ngpgsig x' | \
+        git hash-object -t commit -w --stdin) && git reset --quiet --soft \"$signed\"";
+    r.host.check(&["sh", "-c", sign, "_", &r.path], None, 60).unwrap();
+    let tip = r.git(&["rev-parse", "HEAD"]).trim().to_string();
+    r.git(&["push", "--quiet", "origin", "main"]);
+    r.host.git(&s.origin, &["config", "uploadpack.allowFilter", "true"]).unwrap();
+    let (url, report) = (format!("file://{}", s.origin), format!("{}/leaks-publish.json", s.run_dir));
+
+    // Says on its standard output that it ran, in no UTF-8, and leaves a file that says so.
+    let (program, ran) = (format!("{}/program", r.outside), format!("{}/ran", r.outside));
+    r.host.check(&["sh", "-c", PUT_PROGRAM, "_", &program, &ran], None, 60).unwrap();
+    for (case, sparse, how) in [
+        ("lines of both sides kept", true, "true"),
+        ("a merge driver", false, "git config merge.ours.driver \"$2\""),
+        ("a merge driver by HEAD's attributes", false, "git config merge.ours.driver \"$2\"; git config core.bare true"),
+        (
+            "a merge driver by info/attributes",
+            true,
+            "git config merge.x.driver \"$2\"; echo '* merge=x' > .git/info/attributes",
+        ),
+        (
+            "a merge driver by core.attributesFile",
+            true,
+            "git config merge.x.driver \"$2\"; echo '* merge=x' > .git/x; git config core.attributesFile \"$PWD/.git/x\"",
+        ),
+        ("merge.default", true, "git config merge.x.driver \"$2\"; git config merge.default x"),
+        ("log.showSignature", true, "git config log.showSignature true; git config gpg.program \"$2\""),
+    ] {
+        let clone = format!("{}/partial", r.outside);
+        let mut args = vec!["clone", "--quiet", "--filter=blob:none", &url, "partial"];
+        args.extend(sparse.then_some("--sparse"));
+        r.host.git(&r.outside, &args).unwrap();
+        r.host.check(&["sh", "-c", &format!("cd \"$1\" && {{ {how}; }}"), "_", &clone, &program], None, 60).unwrap();
+        let _ = std::fs::remove_file(&ran);
+        let scanned = r.host.scan_secrets(&clone, &tip, &base, Scanned::SinceBase, &report);
+        assert_eq!(scanned, Ok(vec![]), "{case}");
+        assert!(!std::path::Path::new(&ran).exists(), "{case}: the program ran");
+        std::fs::remove_dir_all(&clone).unwrap();
+    }
+}
+
+/// Makes the executable PROGRAM, which prints a byte that is no UTF-8 and makes the file RAN: `sh -c PUT_PROGRAM _
+/// PROGRAM RAN`.
+const PUT_PROGRAM: &str = r#"printf '#!/bin/sh\nprintf "\\351\\n"\n: > "%s"\n' "$2" > "$1" && chmod +x "$1""#;
+
 /// Has the clone say that it is a partial one in the way of git before 2.24 alone.
 const PARTIAL_BY_EXTENSION: &str = "cd \"$1\" && git config --unset remote.origin.promisor && \
     git config --unset remote.origin.partialclonefilter && git config core.repositoryFormatVersion 1 && \
@@ -1171,6 +1231,8 @@ fn a_change_in_a_partial_clone_is_read_whole_by_real_gitleaks_whatever_the_clone
         ("diff.relative, from a subdirectory", set("diff.relative true"), "/dir"),
         ("grafts", grafts, ""),
         ("merge.renames", set("merge.renames false"), ""),
+        ("diff.orderFile", set("diff.orderFile /none"), ""),
+        ("log.date and format.pretty", format!("{} && git config format.pretty none", set("log.date none")), ""),
         ("binary by attribute", "echo '* -diff' > \"$1/.git/info/attributes\"".to_string(), ""),
     ] {
         for filter in ["blob:none", "tree:0"] {
