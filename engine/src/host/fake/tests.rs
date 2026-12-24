@@ -162,7 +162,7 @@ fn worktrees_see_their_own_branch_and_changes() {
     host.add_worktree("/proj", &wt, "abc123").unwrap();
     assert!(host.is_worktree("/proj", &wt).unwrap());
     let branches = host.checked_out_branches("/proj").unwrap();
-    assert_eq!(branches.iter().collect::<Vec<_>>(), [(&"feature".to_string(), &"/proj".to_string())]);
+    assert_eq!(branches.iter().collect::<Vec<_>>(), [(&"feature".to_string(), &vec!["/proj".to_string()])]);
     assert_eq!(host.git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(), "HEAD\n");
     host.git(&wt, &["switch", "-c", "orchestrator/x", "origin/main"]).unwrap();
     assert_eq!(host.git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(), "orchestrator/x\n");

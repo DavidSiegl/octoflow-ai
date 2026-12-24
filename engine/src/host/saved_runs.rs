@@ -11,7 +11,7 @@ use super::{
 };
 use crate::constants::{METRICS_FILE, RUNS_DIR, SUMMARY_FILE};
 use crate::error::OrchestratorError;
-use crate::state::{run_dir, SavedRun};
+use crate::state::{run_dir, run_key, SavedRun};
 
 /// Where, relative to a project, forget_run keeps the metrics of the runs it deleted: one line of JSON per run, each
 /// its METRICS_FILE's object, in the order they were forgotten.
@@ -85,6 +85,23 @@ pub(super) fn state_inside<H: Host + ?Sized>(
     let script = run_states_inside_script("\"$2\"");
     let out = run_states_output(host, &["sh", "-c", &script, "_", cwd, run_id])?;
     Ok(parsed_run_states(cwd, RUNS_DIR, &out)?.into_iter().next())
+}
+
+/// Host::other_runs_with_key, on host.
+pub(super) fn others_with_key<H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    run_id: &str,
+) -> Result<Vec<String>, OrchestratorError> {
+    // A key holds no `-`. Each name ends at a NUL, which no name holds.
+    let script = format!(
+        "for d in \"$1/{RUNS_DIR}/$2\" \"$1/{RUNS_DIR}\"/*-\"$2\"; do [ -d \"$d\" ] || continue; \
+         printf '%s\\000' \"${{d##*/}}\"; done; true"
+    );
+    let argv = ["sh", "-c", &script, "_", cwd, run_key(run_id)];
+    let out = checked(host, &argv, host.run_verbatim(&argv, None, DEFAULT_TIMEOUT)?)?;
+    let others = out.split(|&b| b == 0).filter(|name| !name.is_empty() && *name != run_id.as_bytes());
+    Ok(others.map(escaped_name).collect())
 }
 
 /// Host::run_metrics, on host.

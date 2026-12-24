@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 
 use crate::constants::{
     DEFAULT_HARNESS, DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_WATCH_FIXES, DEFAULT_TURN_TIMEOUT,
-    LOCAL_REFS_PREFIX, RUNS_DIR, SUCCEEDED,
+    LOCAL_REFS_PREFIX, RUNS_DIR, SUCCEEDED, WORKTREES_DIR,
 };
 use crate::error::OrchestratorError;
 use crate::git_names::{is_branch_name, is_commit_id};
@@ -1293,6 +1293,12 @@ impl RunState {
     /// The run directory, in the project's checkout.
     pub fn dir(&self) -> String {
         run_dir(&self.cwd, &self.run_id)
+    }
+
+    /// Where the run's own git worktree goes in its project, given as cwd: made there by a --worktree run, or for a fix
+    /// round of a run in the project's checkout. The run saves the path as worktree once it is to have one.
+    pub fn own_worktree(&self, cwd: &str) -> String {
+        format!("{cwd}/{WORKTREES_DIR}/{}", self.key())
     }
 
     /// Where the watch is (watch), as the run's log words it and `show` while the run is running
