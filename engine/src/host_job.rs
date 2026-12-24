@@ -10,10 +10,11 @@ use crate::error::OrchestratorError;
 use crate::host::{last_lines, Host, DEFAULT_TIMEOUT};
 use crate::interrupt::Interrupt;
 
-/// Starts the command $2.. detached, in a process group of its own, with SIGINT and SIGQUIT at their defaults where
-/// env can restore them, its output appended to the file $1, and prints its pid, which is the group's id, once that
-/// group exists, the command has ended, or after 5 s. Fails when the command then runs in another group, where nothing
-/// could stop its children.
+/// The sh function `in_group OUT ERR COMMAND..`, a literal for a script to start with. It starts COMMAND in the
+/// background, in a process group of its own, with SIGINT and SIGQUIT at their defaults where env can restore them, no
+/// input, and its output and errors appended to the files OUT and ERR. It leaves COMMAND's pid, which is the group's id,
+/// in $g, and returns once that group exists, COMMAND has ended, or after 5 s. When COMMAND then runs in another group,
+/// where nothing could stop its children, it kills COMMAND, says why on stderr and returns 1.
 ///
 /// sh without job control leaves a background command in sh's own process group, so setsid(1), not leading a group,
 /// makes the session without forking and stays the pid `$!` names. sh also starts that command ignoring SIGINT and
@@ -22,18 +23,36 @@ use crate::interrupt::Interrupt;
 /// an env, but its sh, bash, takes job control without a terminal, which gives the command both; dash does not. `$!`
 /// is known as soon as sh forks, before setsid has run: a STOP or a look that came first would find no group. A command
 /// may also end between the last two looks, which then find it but no group: with nothing left to kill, it started.
-const LAUNCH: &str = r#"log=$1; shift
-if env --default-signal=INT,QUIT true 2>/dev/null; then set -- env --default-signal=INT,QUIT "$@"; fi
-if command -v setsid >/dev/null; then set -- setsid "$@"; else set -m; fi
-"$@" < /dev/null >> "$log" 2>&1 &
-g=$!
-i=0
-while [ "$i" -lt 500 ] && kill -0 "$g" 2>/dev/null && ! kill -0 -"$g" 2>/dev/null; do sleep 0.01; i=$((i + 1)); done
-if kill -0 "$g" 2>/dev/null && ! kill -0 -"$g" 2>/dev/null && kill -KILL "$g" 2>/dev/null; then
-    echo "cannot start a command in a process group of its own, which takes setsid or a sh with job control" >&2
-    exit 1
-fi
-echo "$g""#;
+macro_rules! in_group {
+    () => {
+        r#"in_group() {
+    out=$1 err=$2; shift 2
+    if env --default-signal=INT,QUIT true 2>/dev/null; then set -- env --default-signal=INT,QUIT "$@"; fi
+    if command -v setsid >/dev/null; then set -- setsid "$@"; else set -m; fi
+    "$@" < /dev/null >> "$out" 2>> "$err" &
+    g=$!
+    i=0
+    while [ "$i" -lt 500 ] && kill -0 "$g" 2>/dev/null && ! kill -0 -"$g" 2>/dev/null; do sleep 0.01; i=$((i + 1)); done
+    if kill -0 "$g" 2>/dev/null && ! kill -0 -"$g" 2>/dev/null && kill -KILL "$g" 2>/dev/null; then
+        # Reaped first, as bash says "Killed" of it when it is, and the reason is to be the last line.
+        wait "$g" 2>/dev/null
+        echo "cannot start a command in a process group of its own, which takes setsid or a sh with job control" >&2
+        return 1
+    fi
+}
+"#
+    };
+}
+pub(crate) use in_group;
+
+/// Starts the command $2.. detached, as in_group does, its output and errors appended to the file $1, and prints its
+/// pid, which is its group's id. Fails when it cannot have a group of its own.
+const LAUNCH: &str = concat!(
+    in_group!(),
+    r#"log=$1; shift
+in_group "$log" "$log" "$@" || exit 1
+echo "$g""#
+);
 
 /// What a job's script runs after, given the job's directory as $1 and the script's own arguments after it: it leaves
 /// the script those as $1.., the directory as $job, and `ended WORD`, by which the script says how it ended
