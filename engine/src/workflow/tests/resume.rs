@@ -467,6 +467,27 @@ fn a_session_outlives_a_fresh_agent_that_exits_as_it_starts_too() {
 }
 
 #[test]
+fn a_restarted_agent_found_alive_that_exits_unprompted_keeps_the_session_it_moved_to() {
+    // An earlier orchestrator restarted the Builder, and a human's /clear moved it to s-new while none watched.
+    let state = unprompted(saved_run("build", 1, FULL), "build", AgentStart::Restarted);
+    let f = Fixture::resume(Rc::new(FakeHost::default()), state, vec![], &["build"], &[("build", "s-old")]);
+    f.herdr.state().statuses.insert("build-a1b2c3".into(), "idle".into());
+    f.herdr.state().sessions.insert("build-a1b2c3".into(), "s-new".into());
+    let herdr = Rc::clone(&f.herdr);
+    f.herdr.state().prompt_with = Some(Box::new(move |name, _| {
+        herdr.state().statuses.remove(name);
+        Err(crate::herdr::HerdrError::new("agent_not_running", "it quit".to_string()))
+    }));
+
+    let error = failure(f.workflow(f.as_saved()).run());
+
+    assert!(error.contains("exited before it took a prompt"), "{error}");
+    assert!(starts(&f).is_empty(), "the live agent is not started again");
+    let saved = RunState::from_saved(&f.saved()).unwrap();
+    assert_eq!(saved.agents["build"].session.as_deref(), Some("s-new"));
+}
+
+#[test]
 fn a_marked_agent_found_working_took_its_prompt_and_is_only_waited_on() {
     // The orchestrator stopped after the Builder took its prompt to continue, before it saved that.
     let state = unprompted(prompted(saved_run("build", 2, FULL), "build-2.md"), "build", AgentStart::Resumed);

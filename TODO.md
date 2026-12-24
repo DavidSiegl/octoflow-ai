@@ -71,11 +71,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   working, and tells the human that it "is idle without writing" its file only after a while (`await_handoff`,
   `engine/src/workflow/turn.rs`). `docs/usage.md` says to answer it beforehand. What would close it: herdr reporting
   Codex blocked there, or `doctor` checking that the hook is trusted.
-- **A role's older session can replace a newer one.** Review 579, round 2, by reading: "the `Restarted` mark also fits an
-  agent an earlier orchestrator restarted and this pass found alive. If a human's `/clear` moved it from s1 to s2
-  unwatched and it quits before its prompt is taken, `keep_session` puts s1 back over the s2 `alive` just saved."
-  What would close it: `keep_session` (`engine/src/workflow/turn.rs`) restoring only when this pass started the fresh
-  agent.
 - **Two gaps around a directory kept apart below its checkout's top level.** Review 580, round 2, by reading: "when the
   branch checked out is that of an apart directory's run, the error's `close` command carries this run's `--cwd`, where
   that run is not found" (`base_to_take`, `engine/src/workflow.rs`); and "`project_dirs` does not list `.orchestrator`,
