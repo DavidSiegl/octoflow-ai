@@ -21,8 +21,10 @@ const NO_ANSWER_STATUS: i32 = 124;
 /// the end of Codex's standard error on its own. Codex has ended by the time it exits.
 ///
 /// Codex drops what it has not answered when its stdin closes, so that is a FIFO the shell holds open until the answer
-/// is there, and closes to have Codex exit; one that does not within a second gets SIGTERM, then SIGKILL. The time limit
-/// is the script's own because a command that outruns the Host's is not stopped on a machine reached over SSH.
+/// is there, and closes to have Codex exit; one that does not within a second gets SIGTERM, and what is left of it a second
+/// later SIGKILL, each of its processes, since a Codex npm installed is a wrapper that can pass on only the first. The
+/// time limit is the script's own because a command that outruns the Host's is not stopped on a machine reached over
+/// SSH.
 pub(super) const ASK: &str = r#"d=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$d"' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
@@ -32,6 +34,12 @@ server=$!
 exec 3>"$d/in"
 cat >&3
 running() { kill -0 "$server" 2>/dev/null; }
+# The pids of the server and of every process under it.
+processes() {
+  echo "$server"
+  ps -A -o pid= -o ppid= | awk -v top="$server" '{ parent[$1] = $2 }
+    END { for (pid in parent) { p = parent[pid]; while (p > 1 && p != top) p = parent[p]; if (p == top) print pid } }'
+}
 # A last line without its newline is one Codex is still writing, which read fails on.
 answered() {
   while IFS= read -r line; do
@@ -49,11 +57,13 @@ while :; do
   sleep 0.1; i=$((i + 1))
 done
 exec 3>&-
-i=0
+i=0; signalled=
 while running; do
-  case $i in 10) kill "$server" ;; 20) kill -KILL "$server"; break ;; esac
+  # Listed before the signal: a process whose parent it ends is no longer found under the server.
+  case $i in 10) signalled=$(processes); kill "$server" ;; 20) break ;; esac
   sleep 0.1; i=$((i + 1))
 done
+[ -z "$signalled" ] || kill -KILL $signalled 2>/dev/null
 wait "$server" 2>/dev/null
 if [ "$status" = 0 ]; then printf '%s\n' "$line"; else tail -n 5 "$d/err" >&2; fi
 exit "$status""#;

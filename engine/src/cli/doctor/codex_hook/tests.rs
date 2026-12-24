@@ -127,6 +127,23 @@ fn a_codex_that_does_not_answer_is_ended_also_when_it_ignores_its_stdin_and_sigt
 }
 
 #[test]
+fn a_codex_that_its_npm_wrapper_cannot_end_is_ended_with_the_wrapper() {
+    let dir = TempDir::new();
+    // npm's wrapper passes SIGTERM on to the codex it started, and waits for that one to end.
+    let real = dir.join("real");
+    codex(
+        &dir,
+        &format!(
+            "(trap '' TERM; exec sleep 600) & real=$!; echo $real > '{real}'\n\
+             trap 'kill $real' TERM\nwhile kill -0 $real; do wait $real; done"
+        ),
+    );
+    trusted_within(&here(&dir), None, 2).unwrap_err();
+    assert!(ended(&dir.join("pid")), "the wrapper runs on");
+    assert!(ended(&real), "the codex behind the wrapper runs on");
+}
+
+#[test]
 fn codex_is_asked_for_the_projects_hooks_or_without_one_for_those_where_it_runs() {
     let dir = TempDir::new();
     codex(&dir, &answering(&dir, &listing(&[&herdrs("trusted")])));
