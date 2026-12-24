@@ -511,13 +511,15 @@ fn worktrees_no_run_names_are_untouched() {
 }
 
 #[test]
-fn a_worktree_a_run_names_outside_the_worktrees_directory_is_untouched() {
-    let p = Prune::new();
-    let run_id = p.add(run("aaaaaa", merged()).with("worktree", "/elsewhere/mine"));
-    p.host().worktrees.insert("/elsewhere/mine".to_string(), "orchestrator/task-aaaaaa".into());
-    let r = p.pruned(&run_id);
-    assert_eq!(r.worktree, "");
-    assert!(p.host().worktrees.contains_key("/elsewhere/mine"));
+fn a_worktree_a_run_names_that_is_not_its_own_is_untouched() {
+    for other in ["/elsewhere/mine", "/proj/.octoflow-ai/worktrees/bbbbbb"] {
+        let p = Prune::new();
+        let run_id = p.add(run("aaaaaa", merged()).with("worktree", other));
+        p.host().worktrees.insert(other.to_string(), "orchestrator/task-aaaaaa".into());
+        let r = p.pruned(&run_id);
+        assert_eq!(r.worktree, "");
+        assert!(p.host().worktrees.contains_key(other));
+    }
 }
 
 #[test]
@@ -1132,7 +1134,7 @@ fn a_run_whose_sweep_a_ctrl_c_stopped_is_interrupted_before_its_state() {
 
 #[test]
 fn prune_on_real_git() {
-    let r = prune_on_real_git_with_worktree(false);
+    let r = prune_on_real_git_with_worktree(false, false);
     assert_eq!((r.local.as_str(), r.remote.as_str(), r.cleanup.as_deref()), ("deleted", "deleted", Some("deleted")));
     assert_eq!(r.worktree, "");
 }
@@ -1140,13 +1142,17 @@ fn prune_on_real_git() {
 /// The same, with the branch checked out, clean and behind the pull request's head, in the run's own worktree.
 #[test]
 fn prune_on_real_git_removes_the_runs_worktree() {
-    let r = prune_on_real_git_with_worktree(true);
-    assert_eq!((r.worktree.as_str(), r.local.as_str(), r.cleanup.as_deref()), ("deleted", "deleted", Some("deleted")));
+    for through_link in [false, true] {
+        let r = prune_on_real_git_with_worktree(true, through_link);
+        let cleaned = (r.worktree.as_str(), r.local.as_str(), r.cleanup.as_deref());
+        assert_eq!(cleaned, ("deleted", "deleted", Some("deleted")), "{through_link}");
+    }
 }
 
-/// Prune a squash-merged run on real git, with its branch in a worktree of its own if in_worktree; the run as pruned,
-/// after checking that its worktree, its branches and origin's are gone.
-fn prune_on_real_git_with_worktree(in_worktree: bool) -> PrunedRun {
+/// Prune a squash-merged run on real git, with its branch in a worktree of its own if in_worktree, saved
+/// with the project's path through a symbolic link if through_link; the run as pruned, after checking
+/// that its worktree, its branches and origin's are gone.
+fn prune_on_real_git_with_worktree(in_worktree: bool, through_link: bool) -> PrunedRun {
     use crate::host::tests::{host_with_tools, tool, Repo};
     use crate::test_support::TempDir;
     // A squash-merged run branch: local behind the PR head, origin at it. gh, a script, says it merged at head.
@@ -1172,7 +1178,10 @@ fn prune_on_real_git_with_worktree(in_worktree: bool) -> PrunedRun {
         repo.git(&["tag", "orchestrator/x-a1b2c3", &behind]);
     }
     let mut state = RunState::new("20261001-120000-a1b2c3", "x", &repo.path);
-    state.worktree = in_worktree.then(|| worktree.clone());
+    let link = format!("{}/link", repo.outside);
+    std::os::unix::fs::symlink(&repo.path, &link).unwrap();
+    let spelled = if through_link { &link } else { &repo.path };
+    state.worktree = in_worktree.then(|| format!("{spelled}/{WORKTREES_DIR}/a1b2c3"));
     state.phase = "done".into();
     state.verdict = Some(APPROVE.into());
     state.branch = Some("orchestrator/x-a1b2c3".into());

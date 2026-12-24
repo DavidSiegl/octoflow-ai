@@ -1344,9 +1344,14 @@ impl Host for FakeHost {
         Ok(leaks)
     }
 
-    fn is_worktree(&self, _cwd: &str, path: &str) -> Result<bool, OrchestratorError> {
+    /// The path as given, as resolve_dir's; no path is taken for missing.
+    fn physical_dir(&self, path: &str) -> Result<Option<String>, OrchestratorError> {
+        Ok(Some(path.to_string()))
+    }
+
+    fn worktree_at(&self, _cwd: &str, path: &str) -> Result<Option<String>, OrchestratorError> {
         let s = self.state();
-        Ok(s.worktrees.contains_key(path) && !s.vanished_worktrees.contains(path))
+        Ok((s.worktrees.contains_key(path) && !s.vanished_worktrees.contains(path)).then(|| path.to_string()))
     }
 
     fn gh_run(&self, _cwd: &str, args: &[&str]) -> Result<Completed, OrchestratorError> {

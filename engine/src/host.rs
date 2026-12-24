@@ -1318,20 +1318,30 @@ pub trait Host {
         Ok(self.git_run(cwd, &["remote", "get-url", REMOTE], DEFAULT_TIMEOUT)?.status == 0)
     }
 
+    /// The path of the directory at path without symbolic links; None when there is none that can be entered.
+    fn physical_dir(&self, path: &str) -> Result<Option<String>, OrchestratorError> {
+        let proc = self.run(&["sh", "-c", "cd -P -- \"$1\" && pwd -P", "_", path], None, DEFAULT_TIMEOUT)?;
+        // Only pwd's own newline goes: a name may end in white space.
+        Ok((proc.status == 0).then(|| proc.stdout.strip_suffix('\n').unwrap_or(&proc.stdout).to_string()))
+    }
+
     /// Whether path is a worktree of cwd's repository, registered and still there.
     fn is_worktree(&self, cwd: &str, path: &str) -> Result<bool, OrchestratorError> {
-        // git lists a worktree by its physical path, which differs from path when path goes through a symlink.
-        let proc = self.run(&["sh", "-c", "cd -P -- \"$1\" && pwd -P", "_", path], None, DEFAULT_TIMEOUT)?;
-        if proc.status != 0 {
-            return Ok(false);
-        }
-        let listed = format!("worktree {}", proc.stdout.trim());
+        Ok(self.worktree_at(cwd, path)?.is_some())
+    }
+
+    /// The worktree of cwd's repository at path, by its path as git lists it, which has no symbolic links; None when
+    /// there is none registered, or its directory is gone.
+    fn worktree_at(&self, cwd: &str, path: &str) -> Result<Option<String>, OrchestratorError> {
+        let Some(physical) = self.physical_dir(path)? else { return Ok(None) };
+        let listed = format!("worktree {physical}");
         let out = self.git(cwd, &["worktree", "list", "--porcelain"])?;
         // One record per worktree, separated by a blank line; "prunable" marks one whose directory is gone.
-        Ok(out.split("\n\n").any(|record| {
+        let there = out.split("\n\n").any(|record| {
             let lines: Vec<&str> = record.lines().collect();
             lines.first() == Some(&listed.as_str()) && !lines.iter().any(|l| l.starts_with("prunable"))
-        }))
+        });
+        Ok(there.then_some(physical))
     }
 
     /// Remove the worktree at path; without force, git refuses one with changes it would lose.

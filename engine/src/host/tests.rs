@@ -3289,6 +3289,20 @@ fn worktree_through_a_symlink() {
     c.host.add_worktree(&link, &wt, "HEAD").unwrap();
     assert!(c.host.is_worktree(&link, &wt).unwrap());
     assert!(c.host.is_worktree(&c.a, &format!("{}/wt", c.a)).unwrap());
+    // It is named as git lists it, whichever way it was reached.
+    let listed = Some(format!("{}/wt", std::fs::canonicalize(&c.a).unwrap().display()));
+    assert_eq!(c.host.worktree_at(&link, &wt).unwrap(), listed);
+}
+
+#[test]
+fn physical_dir_resolves_links_and_keeps_a_name_s_white_space() {
+    let c = Clones::new();
+    let real = std::fs::canonicalize(c.dir()).unwrap().display().to_string();
+    let (odd, link) = (format!("{real}/odd \n"), format!("{real}/odd-link"));
+    std::fs::create_dir(&odd).unwrap();
+    std::os::unix::fs::symlink(&odd, &link).unwrap();
+    assert_eq!(c.host.physical_dir(&link).unwrap(), Some(odd));
+    assert_eq!(c.host.physical_dir(&format!("{real}/nowhere")).unwrap(), None);
 }
 
 /// Each file changed_line_counts finds from base to commit in cwd, with the lines it adds and removes.
