@@ -652,15 +652,33 @@ fn a_branch_or_base_branch_that_is_null_missing_or_a_branch_name_reads() {
     }
 }
 
-/// It goes to `git worktree add` as an argument.
+/// The worktree goes to `git worktree add` as an argument, and either is where a run's commands run (work_dir).
 #[test]
-fn a_worktree_that_is_no_absolute_path_makes_the_run_unreadable_naming_run_and_field() {
-    for text in ["-x", "--force", "relative/dir", "./dir", ""] {
-        let run = read_saved(0, &saved_object(&[("worktree", Some(&Value::from(text).to_string()))]));
-        let problem = format!("run state r1 is invalid: worktree: {text:?} is not an absolute path");
-        assert_eq!(run.problem(), Some(problem.as_str()));
-        assert_eq!(run.state().unwrap_err().0, problem);
-        assert_eq!(run.shown().worktree, None, "{text:?}");
+fn a_cwd_or_worktree_that_is_no_absolute_path_makes_the_run_unreadable_naming_run_and_field() {
+    for field in ["cwd", "worktree"] {
+        for text in ["-x", "--force", "relative/dir", "./dir", "~/dir", ""] {
+            let saved = [("phase", Some("\"build\"")), (field, Some(&*Value::from(text).to_string()))];
+            let run = read_saved(0, &saved_object(&saved));
+            let problem = format!("run state r1 is invalid: {field}: {text:?} is not an absolute path");
+            assert_eq!(run.problem(), Some(problem.as_str()));
+            assert_eq!(run.state().unwrap_err().0, problem);
+            let shown = run.shown();
+            let cwd = if field == "cwd" { "" } else { "/p" };
+            assert_eq!((shown.cwd.as_str(), shown.worktree.as_deref()), (cwd, None), "{field} {text:?}");
+            assert_eq!(shown.phase, "build", "{field} {text:?}");
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_run_shows_the_cwd_it_saves_and_none_when_it_saves_none() {
+    let shown_cwd = |cwd: Option<&str>| {
+        let run = read_saved(0, &saved_object(&[("round", Some("\"2\"")), ("cwd", cwd)]));
+        assert!(run.problem().is_some());
+        run.shown().cwd.clone()
+    };
+    for (saved, shown) in [(Some("\"/p\""), "/p"), (Some("\"/\""), "/"), (Some("3"), ""), (None, "")] {
+        assert_eq!(shown_cwd(saved), shown, "{saved:?}");
     }
 }
 

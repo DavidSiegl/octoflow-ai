@@ -1035,8 +1035,8 @@ conflicts (`.github/workflows/automerge.yml` says which wait).
   against today's HEAD, and if you had committed the Builder's work the Reviewer would see an empty diff.
   It, `merged_base` and `setup_owed` must be full commit ids: a `state.json` with other text in one does not read,
   as the engine gives them to git as revisions, where text such as `--output=<path>` would be an option. The `head` of a
-  fix round is held to one too, `base_branch` and `branch` to a name git takes for a branch, and `worktree` to an
-  absolute path. The branch names GitHub gives for a conflicting pull request must be such names too, before either
+  fix round is held to one too, `base_branch` and `branch` to a name git takes for a branch, and `cwd` and `worktree`
+  to an absolute path. The branch names GitHub gives for a conflicting pull request must be such names too, before either
   is fetched.
 - **A resumed turn gets a fresh timeout.** The downtime is not the role's fault, and a saved deadline would
   often expire at once.
