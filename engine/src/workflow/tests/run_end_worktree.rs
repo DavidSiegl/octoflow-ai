@@ -464,6 +464,10 @@ fn a_refused_fix_round_given_up_later_leaves_the_worktree_and_the_branch_as_they
     });
 }
 
+/// Has the workflow's fix round, in the worktree at the path given, stop midway and go on to its end. Gives the file of
+/// the project that the round then has pushed, holding "fixed".
+type StoppedRound = dyn Fn(&Project, &str, &mut Workflow) -> &'static str;
+
 /// Fix rounds stopped midway in the run's own worktree go on there when resumed: one with a change not committed, and
 /// one with its merge under way, once at conflict markers and once they are resolved. link names what is a symbolic
 /// link: a directory of the project's, "" for the project itself, None for nothing.
@@ -487,7 +491,7 @@ fn stopped_rounds_go_on(link: Option<&str>) {
         wf.fix_round(URL, &[]).unwrap();
         "a.txt"
     };
-    let rounds: [&dyn Fn(&Project, &str, &mut Workflow) -> &'static str; 2] = [&changed, &merging];
+    let rounds: [&StoppedRound; 2] = [&changed, &merging];
     for take in rounds {
         let p = Project::new();
         let cwd = if link == Some("") { p.linked() } else { p.repo.path.clone() };
