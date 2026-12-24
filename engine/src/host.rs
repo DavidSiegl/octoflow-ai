@@ -1045,11 +1045,13 @@ pub trait Host {
         numstat(&out)
     }
 
-    /// Push the local branch to origin's branch of that name and track it, once scan_secrets finds no secret in what
-    /// its commit would publish; base and report_path are as scan_secrets takes them. The push, and so a pre-push hook,
-    /// runs in cwd; checkout, cwd itself or the checkout cwd is a worktree of, is where a relative origin URL is
-    /// resolved. Errors: PushError::Leaks with what the scan found, or PushError::Failed when it cannot judge or the
-    /// push fails; nothing is pushed then.
+    /// Push the commit the local branch is at when this is called to origin's branch of that name, and return its id,
+    /// once scan_secrets finds no secret in what that commit would publish; base and report_path are as scan_secrets
+    /// takes them. A commit the branch gets after the call began stays local. The branch's upstream is left as it is
+    /// (track_origin_branch). The push, and so a pre-push hook, which is given `<commit id>^{commit}` as the local
+    /// ref's name, runs in cwd; checkout, cwd itself or the checkout cwd is a worktree of, is where a relative origin
+    /// URL is resolved. Errors: PushError::Leaks with what the scan found, or PushError::Failed when it cannot judge or
+    /// the push fails, as one that is no fast-forward does; nothing is pushed then.
     fn push_branch(
         &self,
         cwd: &str,
@@ -1057,20 +1059,21 @@ pub trait Host {
         branch: &str,
         base: &str,
         report_path: &str,
-    ) -> Result<(), PushError> {
+    ) -> Result<String, PushError> {
         let commit = self.git(cwd, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
-        self.refuse_leaks(cwd, commit.trim(), base, Scanned::Unpublished, report_path)?;
+        let commit = commit.trim();
+        self.refuse_leaks(cwd, commit, base, Scanned::Unpublished, report_path)?;
         let resolved = if cwd == checkout { None } else { resolved_push_url(self, checkout)? };
         // A push URL of its own, rather than the URL in place of origin's name, keeps the push one to origin: it moves
-        // the tracking ref and can set the upstream. git pushes to every push URL set, so one the user set relative is
-        // still tried as they wrote it, and fails in a worktree.
+        // the tracking ref. git pushes to every push URL set, so one the user set relative is still tried as they
+        // wrote it, and fails in a worktree.
         let push_url = resolved.map(|url| format!("remote.{REMOTE}.pushurl={url}"));
-        // Both sides in full: in a bare name git reads a leading `+` as a forced push of the branch named by the rest.
-        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        // `^{commit}` has git read the id as the commit's: a bare one it first looks up as the name of a ref.
+        let refspec = format!("{commit}^{{commit}}:refs/heads/{branch}");
         let mut args: Vec<&str> = push_url.iter().flat_map(|setting| ["-c", setting.as_str()]).collect();
-        args.extend(["push", "--quiet", "--set-upstream", REMOTE, &refspec]);
+        args.extend(["push", "--quiet", REMOTE, &refspec]);
         git_timed(self, cwd, &args, NETWORK_TIMEOUT)?;
-        Ok(())
+        Ok(commit.to_string())
     }
 
     /// Why no gitleaks that scan_secrets and scan_text can rely on runs here; None when one does. Its help, not its
@@ -1233,6 +1236,24 @@ pub trait Host {
         Ok(out.trim_end().split_once(' ').and_then(|(remote, git_ref)| {
             (remote == REMOTE).then(|| git_ref.strip_prefix("refs/heads/")).flatten().map(String::from)
         }))
+    }
+
+    /// Set the local branch's upstream to origin's branch of its name, whether or not this clone has a tracking ref
+    /// for it, and have a pull of it rebase where branch.autoSetupRebase asks that of such a branch. Errors: git
+    /// cannot read or write the clone's config; the upstream may be half set then.
+    fn track_origin_branch(&self, cwd: &str, branch: &str) -> Result<(), OrchestratorError> {
+        // Not `git branch --set-upstream-to`, which needs the tracking ref: a clone of a single branch keeps none for
+        // the others.
+        self.git(cwd, &["config", &format!("branch.{branch}.remote"), REMOTE])?;
+        self.git(cwd, &["config", &format!("branch.{branch}.merge"), &format!("refs/heads/{branch}")])?;
+        // Status 1, the setting unset, prints nothing.
+        let args = ["config", "--get", "branch.autoSetupRebase"];
+        let proc = self.git_run(cwd, &args, DEFAULT_TIMEOUT)?;
+        let asked = if proc.status == 1 { String::new() } else { checked(self, &git_argv(cwd, &args), proc)? };
+        if ["always", "remote"].contains(&asked.trim()) {
+            self.git(cwd, &["config", &format!("branch.{branch}.rebase"), "true"])?;
+        }
+        Ok(())
     }
 
     /// Delete origin's branch while it is at commit; the lease fails the push if anyone pushed since.

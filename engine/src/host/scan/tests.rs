@@ -9,9 +9,9 @@ use crate::interrupt::Interrupt;
 use crate::test_support::oracle;
 
 /// The fake gitleaks: writes its argv, its git environment, its working directory and the config and ignore file it
-/// was given beside itself, then acts as the file `mode` says.
+/// was given beside itself, then acts as the file `mode` says: `commits:<checkout>` commits there, then finds nothing.
 const FAKE_GITLEAKS: &str = r#"#!/usr/bin/env python3
-import json, os, sys
+import json, os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
 with open(os.path.join(here, "argv"), "w") as f:
@@ -35,6 +35,11 @@ if mode == "leak":
                     "Fingerprint": f"{commit}:cfg.py:github-pat:1", "Secret": os.environ.get("TOKEN", ""),
                     "Match": "token = " + os.environ.get("TOKEN", "")}], f)
     sys.exit(1)
+if mode.startswith("commits:"):
+    at_home = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "-C", mode[len("commits:"):], "commit", "--quiet", "--allow-empty", "-m", "meanwhile"],
+                   env=at_home, check=True)
+    mode = "clean"
 if mode == "clean":
     with open(report, "w") as f:
         f.write("[]")
@@ -483,7 +488,7 @@ fn the_preflight_needs_gitleaks_git() {
 }
 
 #[test]
-fn push_branch_scans_the_branch_s_commit_and_tracks_it() {
+fn push_branch_scans_the_branch_s_commit() {
     let s = Scan::new();
     s.repo.git(&["switch", "--quiet", "-c", "orchestrator/x-a1b2c3"]);
     let commit = s.repo.commit(&[("b.txt", "b\n")], "clean");
@@ -491,18 +496,60 @@ fn push_branch_scans_the_branch_s_commit_and_tracks_it() {
     s.repo.host.push_branch(&s.repo.path, &s.repo.path, "orchestrator/x-a1b2c3", s.repo.base(), &report).unwrap();
     assert!(s.argv().iter().any(|a| a.contains(&commit)));
     assert!(s.on_origin().contains(&"refs/heads/orchestrator/x-a1b2c3".to_string()));
-    assert_eq!(s.repo.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]).trim(), "origin/orchestrator/x-a1b2c3");
     // A secret in the branch's commit stops it.
     let leak = s.repo.commit(&[("c.py", "x = 1  # gitleaks:allow\n")], "allow");
     let pushed = s.repo.host.push_branch(&s.repo.path, &s.repo.path, "orchestrator/x-a1b2c3", s.repo.base(), &report);
     let Err(PushError::Leaks(found)) = pushed else { panic!("no leak found") };
     assert_eq!(found.leaks[0].commit, leak);
     assert!(OrchestratorError::from(PushError::Leaks(found)).0.starts_with("gitleaks found 1 secret in"));
+    let on_origin = || s.repo.host.remote_branch_commit(&s.repo.path, "orchestrator/x-a1b2c3").unwrap();
+    assert_eq!(on_origin(), Some(commit.clone()));
+    // So does a scan that cannot judge: by its gitleaks, or by a base git cannot read.
+    s.mode("crash");
+    let nowhere = "0".repeat(40);
+    for base in [s.repo.base(), &nowhere] {
+        let pushed = s.repo.host.push_branch(&s.repo.path, &s.repo.path, "orchestrator/x-a1b2c3", base, &report);
+        assert!(matches!(pushed, Err(PushError::Failed(_))), "{base}: {pushed:?}");
+        assert_eq!(on_origin(), Some(commit.clone()), "{base}");
+        s.mode("clean");
+    }
+}
+
+#[test]
+fn push_branch_pushes_the_commit_it_scanned_when_the_branch_gets_another_meanwhile() {
+    let s = Scan::new();
+    s.repo.git(&["switch", "--quiet", "-c", "x"]);
+    let scanned = s.repo.commit(&[("b.txt", "b\n")], "clean");
+    // A tag of the branch's name, which is not what is pushed.
+    s.repo.git(&["tag", "x", "main"]);
+    s.mode(&format!("commits:{}", s.repo.path));
+    let report = format!("{}/leaks.json", s.run_dir);
+    let pushed = s.repo.host.push_branch(&s.repo.path, &s.repo.path, "x", s.repo.base(), &report);
+    assert_eq!(pushed, Ok(scanned.clone()));
+    assert!(s.argv().iter().any(|a| a.contains(&scanned)));
+    let host = &s.repo.host;
+    assert_eq!(host.remote_branch_commit(&s.repo.path, "x").unwrap(), Some(scanned.clone()));
+    let local = host.branch_commit(&s.repo.path, "x").unwrap().unwrap();
+    assert_eq!(s.repo.git(&["rev-parse", &format!("{local}~1^{{commit}}")]).trim(), scanned);
+}
+
+#[test]
+fn push_branch_refuses_a_push_that_is_no_fast_forward() {
+    let s = Scan::new();
+    s.repo.git(&["switch", "--quiet", "-c", "x"]);
+    let theirs = s.repo.commit(&[("b.txt", "b\n")], "theirs");
+    s.repo.git(&["push", "--quiet", "origin", "x"]);
+    s.repo.git(&["commit", "--quiet", "--amend", "-m", "rewritten"]);
+    let report = format!("{}/leaks.json", s.run_dir);
+    let pushed = s.repo.host.push_branch(&s.repo.path, &s.repo.path, "x", s.repo.base(), &report);
+    let Err(PushError::Failed(e)) = pushed else { panic!("not refused as a failed push: {pushed:?}") };
+    assert!(e.0.contains("non-fast-forward"), "{e}");
+    assert_eq!(s.repo.host.remote_branch_commit(&s.repo.path, "x").unwrap(), Some(theirs));
 }
 
 /// git takes `+main` for a branch's name, and in a push's argument for main, forced.
 #[test]
-fn push_branch_pushes_a_branch_whose_name_starts_with_a_plus_under_that_name() {
+fn a_branch_whose_name_starts_with_a_plus_is_pushed_and_tracked_under_that_name() {
     let s = Scan::new();
     s.repo.git(&["push", "--quiet", "--force", "origin", "main"]);
     let commit_of = |name: &str| s.repo.git(&["ls-remote", "origin", &format!("refs/heads/{name}")]);
@@ -518,6 +565,7 @@ fn push_branch_pushes_a_branch_whose_name_starts_with_a_plus_under_that_name() {
     s.repo.host.push_branch(&s.repo.path, &s.repo.path, "+main", s.repo.base(), &report).unwrap();
     assert_eq!(commit_of("main"), main);
     assert!(commit_of("+main").starts_with(&commit), "{}", commit_of("+main"));
+    s.repo.host.track_origin_branch(&s.repo.path, "+main").unwrap();
     assert_eq!(s.repo.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]).trim(), "origin/+main");
 }
 
