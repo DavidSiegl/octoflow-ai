@@ -325,20 +325,6 @@ fn a_dropped_fix_rounds_setup_is_stopped_before_its_worktree_is_removed() {
     assert!(f.host.state().worktrees.is_empty());
 }
 
-#[test]
-fn a_setup_left_in_a_worktree_a_fix_round_does_not_open_for_its_changes_is_stopped() {
-    let mut f = fixing(false);
-    let tree = "/elsewhere/mine".to_string();
-    (f.state.worktree, f.state.setup_owed) = (Some(tree.clone()), Some(BASE_COMMIT.into()));
-    f.host.state().worktrees.insert(tree.clone(), f.state.branch.clone().unwrap());
-    f.host.state().changed.insert(format!("{tree}/package-lock.json"));
-    let setups = set_up_by(&f, BASE_COMMIT, "npm ci", &[]);
-    f.put(&format!("{}/job-1/group", f.state.setup_dir()), "4242");
-    let error = failure(f.workflow(f.as_saved()).run());
-    assert!(error.contains(&format!("worktree {tree} holds changes")), "{error}");
-    assert_eq!((setups.borrow().stops, setups.borrow().started.len()), (1, 0));
-}
-
 /// run_with_setup, origin's main moving on to the commit UPSTREAM_COMMIT during the interview, which names the setup command
 /// npm ci --later.
 fn run_whose_base_moves(ends: &[Option<&'static str>]) -> (Fixture, Rc<RefCell<Setups>>) {

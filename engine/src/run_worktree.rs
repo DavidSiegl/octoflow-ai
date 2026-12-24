@@ -1,7 +1,10 @@
-//! Which worktree a run's saved state leads to, and whether it is the run's own: the one rule by which close, prune, a
-//! run's end and a fix round's end tell a worktree they may remove from one that is another run's or the human's.
+//! Which worktree a run's saved state leads to, and whether it is the run's own: to remove, the one rule by which
+//! close, prune, a run's end and a fix round's end tell a worktree they may remove from one that is another run's or
+//! the human's (run_worktree); and to work in (check_works_in_own). A worktree reached through a link below the
+//! project, or at a place two runs share, is the run's to work in, but may hold what is not the run's, so it is not
+//! removed.
 
-use crate::constants::WORKTREES_DIR;
+use crate::constants::{STATE_FILE, WORKTREES_DIR};
 use crate::error::OrchestratorError;
 use crate::host::Host;
 use crate::state::RunState;
@@ -52,6 +55,40 @@ pub(crate) fn run_worktree(host: &dyn Host, cwd: &str, state: &RunState) -> Resu
         return Ok(RunWorktree::Other { path: there, why });
     }
     Ok(RunWorktree::Own(there))
+}
+
+/// Ok when the run of state, of the project at cwd, on host, would work in no worktree but its own: the one at the
+/// run's own place (RunState::own_worktree), whether or not the project or a directory below it that the place is in
+/// is a symbolic link. So neither the path state saved nor the place leads to another worktree; that nothing is there
+/// yet is fine. Errors: one of them does, the error naming that worktree and what the human changes for a resume to
+/// give the run a worktree of its own; git or the shell cannot tell.
+pub(crate) fn check_works_in_own(host: &dyn Host, cwd: &str, state: &RunState) -> Result<(), OrchestratorError> {
+    let own = state.own_worktree(cwd);
+    let holding = host.physical_dir(&format!("{cwd}/{WORKTREES_DIR}"))?;
+    let place = holding.map(|dir| format!("{dir}/{}", state.key()));
+    let is_other = |there: &String| place.as_ref() != Some(there);
+    // The place itself is looked at too, as it may be a link.
+    let at_place = host.worktree_at(cwd, &own)?.filter(is_other);
+    let at_saved = match state.worktree.as_deref().filter(|saved| *saved != own) {
+        Some(saved) => host.worktree_at(cwd, saved)?.filter(is_other),
+        None => None,
+    };
+    let (there, why, remedy) = if let Some(there) = at_place {
+        (there, format!("{own} is a symbolic link to it"), "remove that link".to_string())
+    } else if let Some(there) = at_saved {
+        let state_path = format!("{}/{STATE_FILE}", state.dir());
+        (there, format!("that goes at {own}"), format!("set \"worktree\" to \"{own}\" in {state_path}"))
+    } else {
+        return Ok(());
+    };
+    // Git checks a branch out in one worktree only.
+    let checked_out = host.checked_out_branches(cwd)?;
+    let held = state.branch.as_ref().filter(|b| checked_out.get(*b).is_some_and(|trees| trees.contains(&there)));
+    let switch = held.map(|branch| format!("check something other than {branch} out there, ")).unwrap_or_default();
+    Err(OrchestratorError(format!(
+        "run {} does not work in worktree {there}, which is not its own ({why}); {switch}{remedy} and resume the run",
+        state.run_id
+    )))
 }
 
 #[cfg(test)]

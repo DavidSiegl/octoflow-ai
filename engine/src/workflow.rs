@@ -1789,15 +1789,17 @@ impl<'a> Workflow<'a> {
 
     /// Be done with the worktree the run saved, if it is still there: stop a setup job left running in it, and remove
     /// it if it is the run's own (run_worktree), without force, which git refuses for one with untracked or modified
-    /// files. What became of it is logged; a failure is only logged too, and leaves it there.
-    fn leave_worktree(&self) {
+    /// files. What became of it is logged; a failure is only logged too, and leaves it there. Whether none stays.
+    fn leave_worktree(&self) -> bool {
         let s = &self.state;
         let removed = match run_worktree(self.host, &s.cwd, s) {
-            Ok(RunWorktree::None | RunWorktree::Gone) => return,
+            Ok(RunWorktree::None | RunWorktree::Gone) => return true,
             Ok(RunWorktree::Other { path, why }) => {
                 self.human.log(&format!("kept worktree {path} ({why})"));
-                self.stop_setup_in(&path);
-                return;
+                if let Err(e) = host_job::stop_left(self.host, &s.setup_dir()) {
+                    self.human.log(&format!("could not stop the setup left running in worktree {path}: {e}"));
+                }
+                return false;
             }
             // The setup first: one a dead orchestrator left there would go on writing.
             Ok(RunWorktree::Own(path)) => host_job::stop_left(self.host, &s.setup_dir())
@@ -1805,21 +1807,14 @@ impl<'a> Workflow<'a> {
                 .map(|()| path),
             Err(e) => Err(e),
         };
-        match removed {
+        match &removed {
             Ok(path) => self.human.log(&format!("removed worktree {path}")),
             Err(e) => {
                 let worktree = s.worktree.as_deref().unwrap_or_default();
                 self.human.log(&format!("could not remove worktree {worktree}: {e}"));
             }
         }
-    }
-
-    /// Stop a setup job of the run that a dead orchestrator left running in path, a worktree that stays. A job that
-    /// cannot be stopped is only logged.
-    fn stop_setup_in(&self, path: &str) {
-        if let Err(e) = host_job::stop_left(self.host, &self.state.setup_dir()) {
-            self.human.log(&format!("could not stop the setup left running in worktree {path}: {e}"));
-        }
+        removed.is_ok()
     }
 
     /// The step's last file of round n, or "" for no step or no file.

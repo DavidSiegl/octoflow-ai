@@ -566,17 +566,14 @@ fn a_round_given_up_whose_worktree_holds_changes_leaves_it_and_its_branch_alone(
 }
 
 #[test]
-fn a_round_due_in_a_worktree_that_is_not_the_run_s_own_and_holds_changes_fails_the_run_with_nothing_pushed() {
-    let answers = vec![Ok(open(CheckOutcome::Failed))];
-    let mut f = mid_fix(FixCause::Checks(vec!["build".into()]), answers, false);
+fn a_round_due_in_a_worktree_that_is_not_the_run_s_own_fails_the_run_in_phase_watch_with_no_role_started() {
+    let mut f = mid_fix(FixCause::Checks(vec!["build".into()]), vec![Ok(open(CheckOutcome::Failed))], false);
     f.state.worktree = Some("/elsewhere/mine".into());
     f.host.state().worktrees.insert("/elsewhere/mine".into(), BRANCH.into());
-    f.host.state().changed.insert("/elsewhere/mine/notes.txt".into());
     // No turn is played: one would fail the run otherwise.
     let error = failure(f.workflow(f.as_saved()).run());
-    assert!(error.contains("worktree /elsewhere/mine holds changes"), "{error}");
-    let calls = git_calls(&f);
-    assert!(!calls.iter().any(|args| ["add", "commit", "push"].contains(&args[0].as_str())), "{calls:?}");
+    assert!(error.contains("does not work in worktree /elsewhere/mine, which is not its own"), "{error}");
+    assert!(pushes(&f).is_empty());
     let saved = f.saved();
     assert_eq!((text(&saved, "phase"), text(&saved, "error")), (Some(WATCH.into()), Some(error)));
 }

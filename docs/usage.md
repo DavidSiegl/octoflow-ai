@@ -305,10 +305,10 @@ The worktree is removed once the pull request is open, or the branch pushed by `
 prints. `close` removes a failed run's worktree, discarding its changes, but keeps a finished `--no-pr` run's, which
 holds the change. The run and `close` remove only the run's own, `.octoflow-ai/worktrees/<key>` in the project, and say
 so when they keep one: another worktree that the run's saved state names, one reached because `.octoflow-ai` or
-`.octoflow-ai/worktrees` is a symbolic link, or one whose key a second run of the project has too. A fix round does not
-work in such a worktree while it holds uncommitted or untracked files, and the run fails saying so. A `--worktree` run
-whose worktree is gone can be resumed only if its pull request is already open or its branch was pushed by
-`resume --no-pr`.
+`.octoflow-ai/worktrees` is a symbolic link, or one whose key a second run of the project has too. A fix round works
+only at the run's own place, which may be reached through such a link; if the saved state names another worktree, the
+run fails and says how to go on. A `--worktree` run whose worktree is gone can be resumed only if its pull request is
+already open or its branch was pushed by `resume --no-pr`.
 
 If the worktree could not be removed because it had changes, it stays, with the run's branch checked out. Once the pull
 request is merged, or has been closed for 14 days, `prune` removes it, if it is the run's own, as `close` tells it, and

@@ -430,49 +430,21 @@ impl Workflow<'_> {
     /// unused. Errors: the rename's; saving fails.
     pub(super) fn set_aside(&mut self, role: &str, path: &str, why: &str) -> Outcome<()> {
         let file = file_name(path).to_string();
+        let rejected = rejected_path(path);
         // Saved around the rename, so dying at any point leaves the malformed file with its retry unused, no file and
         // no prompt counted as delivered, or the retry under way; never a used retry the role was not asked for.
         self.state.prompted = None;
         self.save()?;
-        let moved = self.move_to_rejected(path)?;
+        self.host.rename(path, &rejected)?;
         self.state.retried.push(file.clone());
         self.state.retrying = Some(file.clone());
+        // The turn's record, which written closed, goes with the file, whose mtime the rename kept; the retry opens a
+        // record of its own.
+        let moved = file_name(&rejected).to_string();
+        self.state.turns.moved(&file, &moved);
         self.save()?;
         self.human.log(&format!("[{role}] {file} {why}; moved it to {moved}, prompting once more"));
         Ok(())
-    }
-
-    /// Have the role's next turn that writes the handoff file at path start over from its own prompt, with its one
-    /// retry unused, as if it was never prompted for it: for work of the turn that is gone, as moved out by the human.
-    /// With the role QUALITY, have the quality round whose file is at path judged again.
-    /// A file it wrote already is moved to its rejected path (rejected_path), which is logged. Errors: the rename's;
-    /// saving fails.
-    pub(super) fn start_over(&mut self, role: &str, path: &str) -> Outcome<()> {
-        let file = file_name(path);
-        for asked in [&mut self.state.prompted, &mut self.state.retrying] {
-            asked.take_if(|asked| asked == file);
-        }
-        self.state.retried.retain(|retried| retried != file);
-        self.save()?;
-        if self.host.read(path)?.is_some() {
-            // The role may have written it while no orchestrator was watching.
-            self.end_turn(role, path)?;
-            let moved = self.move_to_rejected(path)?;
-            self.save()?;
-            self.human.log(&format!("[{role}] moved {file} to {moved}: its turn is to be taken again"));
-        }
-        Ok(())
-    }
-
-    /// Move the handoff file at path to its rejected path (rejected_path), over one there, and return that one's name.
-    /// The record of the turn that wrote it, closed already, goes with the file, whose mtime the rename keeps; the
-    /// next turn that writes path opens a record of its own. The caller saves. Errors: the rename's.
-    fn move_to_rejected(&mut self, path: &str) -> Outcome<String> {
-        let rejected = rejected_path(path);
-        self.host.rename(path, &rejected)?;
-        let moved = file_name(&rejected).to_string();
-        self.state.turns.moved(file_name(path), &moved);
-        Ok(moved)
     }
 
     fn retry_prompt(&self, path: &str) -> Result<String, OrchestratorError> {
@@ -1241,9 +1213,8 @@ pub(super) fn waiting_path(path: &str) -> String {
     format!("{stem}.waiting")
 }
 
-/// Where a handoff file that no longer counts is moved: a malformed verdict file or review round's report, for its
-/// retry (Workflow::set_aside), and a fix round's report or quality file whose turn is taken again
-/// (Workflow::start_over).
+/// Where a malformed handoff file is moved for its retry (Workflow::set_aside): a verdict file, or a review round's
+/// report.
 pub(super) fn rejected_path(path: &str) -> String {
     let (stem, ext) = split_extension(path);
     format!("{stem}.rejected{ext}")
