@@ -617,6 +617,9 @@ impl<'a> Workflow<'a> {
         }
         let base_branch = self.base_branch()?;
         let base = self.fetch(&base_branch)?;
+        // Also for a tree made anew by a resume, which has none of what the run's turns did in the one that is gone.
+        // Before owe_setup, which saves it, so that no resume finds the new tree with the old one's commit.
+        self.state.head_before_turns = Some(base.clone());
         self.owe_setup(&base)?;
         self.host.add_worktree(&cwd, &worktree, &base)?;
         self.human.log(&format!("run {run_id} in worktree {worktree}, at {REMOTE}/{base_branch}"));
@@ -1088,13 +1091,20 @@ impl<'a> Workflow<'a> {
     }
 
     /// Fail if the working tree has uncommitted changes: the commit takes every change in it, so it must hold only
-    /// the Builder's.
+    /// the Builder's. The error says what to do with them, which differs once a run that is not to push has been
+    /// started: what is committed after that is judged as its change (base_where_started).
     fn require_clean(&self) -> Result<(), OrchestratorError> {
         let work_dir = self.state.work_dir();
         let dirty = git_status(self.host, work_dir)?;
         if !dirty.trim().is_empty() {
+            let advice = if !self.state.pull_request && self.state.head_before_turns.is_some() {
+                "stash them first, which keeps them out of the run's change; what is committed now is judged as part \
+                 of it"
+            } else {
+                "commit or stash them first"
+            };
             return Err(OrchestratorError(format!(
-                "{work_dir} has uncommitted changes; commit or stash them first:\n{}",
+                "{work_dir} has uncommitted changes; {advice}:\n{}",
                 dirty.trim_end()
             )));
         }
@@ -1325,14 +1335,20 @@ impl<'a> Workflow<'a> {
         Ok(base.to_string())
     }
 
-    /// Take the base the run is owed (RunState::base_owed), if any, and save it. Errors: base_of_work_from's, which
-    /// leave it to the next resume, with the base as it was; saving fails.
+    /// Take the base the run is owed (RunState::base_owed), if any, and save it. Where the run's work started from a
+    /// commit that does not hold that base, which HEAD has come to hold since, the base is where its work starts from
+    /// now on: what the base alone changed is not the run's. Errors: base_of_work_from's and git's, which leave it to
+    /// the next resume, with the base as it was; saving fails.
     fn take_owed_base(&mut self) -> Outcome<()> {
         if !self.state.base_owed {
             return Ok(());
         }
         if let Some(start) = self.state.work_start() {
-            self.state.base = Some(self.base_of_work_from(start)?);
+            let base = self.base_of_work_from(start)?;
+            if base != start && !self.host.is_ancestor(self.state.work_dir(), &base, start)? {
+                self.state.start_commit = Some(base.clone());
+            }
+            self.state.base = Some(base);
         }
         self.state.base_owed = false;
         self.save()

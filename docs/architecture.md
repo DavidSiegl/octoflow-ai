@@ -105,7 +105,7 @@ Then `walk` takes the steps in order, in `work_dir`:
   `switch_to_branch` fast-forwards the base branch again, saves the branch's name and `start_commit`, the commit it
   starts from, and creates it (in a worktree run, from `origin`'s base branch fetched again, without touching the
   checkout); a branch of that name the run did not save is an error, and so is HEAD on any other ref. Then round 1
-starts. `base`, which the change is judged against, is that commit too, except in a run with the gate that is to push:
+  starts. `base`, which the change is judged against, is that commit too, except in a run with the gate that is to push:
   there it is the newest commit of `origin`'s base branch that HEAD holds (`base_of_work_from`), and in one with the
   gate that is not to push, where HEAD was when the run was first started (`base_where_started`). What tells the run's
   own work, `tracked_unchanged`, the locked files and `close`, goes by `start_commit`, but `tracked_unchanged` by `base`

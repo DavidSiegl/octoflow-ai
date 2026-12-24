@@ -827,6 +827,10 @@ fn work_head(repo: &Repo, state: &RunState) -> String {
 fn judged_from_where_it_was_started(in_worktree: bool, with_origin: bool, work: impl Fn(&str) + 'static) {
     let (bench, started_at) = project_with(with_origin);
     let repo = &bench.repo;
+    if in_worktree {
+        // So that the checkout's HEAD is not the commit the worktree is made at.
+        commit_files(&repo.path, &[("only_here.txt", "only here\n")]);
+    }
     let reviews = seen();
     let script: Script = vec![
         ("spec", vec![speccing(commit_unpushed)]),
@@ -957,15 +961,24 @@ fn a_gate_turned_on_before_the_first_editing_step_judges_from_the_commit_the_run
     assert_judged_from(&bench, &state, &started_at);
 }
 
-/// Move the branch or HEAD of the checkout at cwd off its newest commit, to a commit of its own beside that.
-fn leave_the_newest_commit(cwd: &str) {
+/// Move the branch or HEAD of the checkout at cwd back to the commit before its newest.
+fn go_back_a_commit(cwd: &str) {
     ProcessHost::local(&Interrupt::new()).git(cwd, &["reset", "--quiet", "--hard", "HEAD~1"]).unwrap();
+}
+
+/// go_back_a_commit, then make a commit there, beside the one left.
+fn leave_the_newest_commit(cwd: &str) {
+    go_back_a_commit(cwd);
     commit_files(cwd, &[("theirs.txt", "theirs\n")]);
 }
 
 /// Assert that the run of outcome stopped before the gate because HEAD no longer holds started_at, and that it goes on
-/// from there once the error's advice is taken.
-fn goes_on_once_merged(bench: &Bench, (outcome, state): (Result<Option<String>, Stopped>, RunState), started_at: &str) {
+/// from there once the error's advice is taken: the run as it ended.
+fn goes_on_once_merged(
+    bench: &Bench,
+    (outcome, state): (Result<Option<String>, Stopped>, RunState),
+    started_at: &str,
+) -> RunState {
     let message = failure(outcome);
     assert!(message.contains(&format!("no longer holds {started_at}")), "{message}");
     assert!(message.contains(&format!("run `git merge {started_at}` there")), "{message}");
@@ -975,7 +988,9 @@ fn goes_on_once_merged(bench: &Bench, (outcome, state): (Result<Option<String>, 
     let state = finish_unpublished(&bench.repo, state);
 
     assert_eq!(state.base.as_deref(), Some(started_at), "{message}");
-    assert_judged_from(bench, &state, started_at);
+    let args = read(&bench.dir.join("gate-args"));
+    assert!(args.contains(&format!("--base\n{started_at}\n")), "{args}");
+    state
 }
 
 #[test]
@@ -988,20 +1003,27 @@ fn a_run_whose_head_left_the_commit_it_was_started_at_stops_until_head_holds_it_
         let (outcome, state) = run_unpublished(repo, new_gated_run(repo, in_worktree), script);
 
         assert_eq!((state.round, state.base.as_ref()), (0, None), "{in_worktree}");
-        goes_on_once_merged(&bench, (outcome, state), &started_at);
+        let state = goes_on_once_merged(&bench, (outcome, state), &started_at);
+        assert_judged_from(&bench, &state, &started_at);
     }
 }
 
 #[test]
 fn a_gate_turned_on_in_a_run_whose_head_left_the_commit_it_was_started_at_waits_until_head_holds_it() {
-    let (bench, started_at) = project();
-    let repo = &bench.repo;
-    let state = with_the_gate_turned_on(repo, ungated_and_stopped_in_the_build(repo, leave_the_newest_commit));
+    for leave in [go_back_a_commit, leave_the_newest_commit] {
+        let (bench, started_at) = project();
+        let repo = &bench.repo;
+        let state = with_the_gate_turned_on(repo, ungated_and_stopped_in_the_build(repo, leave));
 
-    let (outcome, state) = run_unpublished(repo, state, vec![]);
+        let (outcome, state) = run_unpublished(repo, state, vec![]);
 
-    assert!(state.base_owed);
-    goes_on_once_merged(&bench, (outcome, state), &started_at);
+        assert!(state.base_owed);
+        let state = goes_on_once_merged(&bench, (outcome, state), &started_at);
+        // What the commit it was started at changed is neither the run's work nor an earlier commit of its own.
+        assert_eq!(state.start_commit, Some(started_at));
+        let quality = read(&state.quality_path(1, 1));
+        assert!(quality.contains("mine.txt") && !quality.contains("pyproject.toml"), "{quality}");
+    }
 }
 
 #[test]
@@ -1017,4 +1039,80 @@ fn a_run_that_is_not_to_push_saved_without_where_head_was_is_judged_from_head_af
 
     assert_eq!(state.base, Some(head(repo)));
     assert_eq!(read(&format!("{}/job-1/judge/gate.toml", state.gate_dir(1, 1))), "# later\n");
+}
+
+#[test]
+fn a_gate_turned_on_in_a_run_saved_without_where_head_was_judges_from_where_its_work_starts() {
+    let (bench, _) = project();
+    let repo = &bench.repo;
+    let commit = |cwd: &str| commit_files(cwd, &[("gate.toml", "# later\n")]);
+    let mut state = ungated_and_stopped_in_the_build(repo, commit);
+    state.head_before_turns = None;
+    let start = state.start_commit.clone();
+
+    let state = finish_unpublished(repo, with_the_gate_turned_on(repo, state));
+
+    assert_eq!((state.base, state.start_commit), (start.clone(), start));
+}
+
+#[test]
+fn a_run_stopped_in_the_build_that_is_not_to_push_keeps_its_base_when_resumed() {
+    for in_worktree in [false, true] {
+        let (bench, started_at) = project();
+        let repo = &bench.repo;
+        let empty = working(|s| s.build_path(1), "", |_| {});
+        let script: Script = vec![("spec", vec![speccing(commit_unpushed)]), ("build", vec![empty])];
+        let (outcome, state) = run_unpublished(repo, new_gated_run(repo, in_worktree), script);
+        assert!(failure(outcome).contains("empty"), "{in_worktree}");
+        std::fs::remove_file(state.build_path(1)).unwrap();
+        assert_eq!((state.round, state.base.as_ref()), (1, Some(&started_at)), "{in_worktree}");
+
+        let state = finish_unpublished(repo, state);
+
+        assert_eq!(state.base.as_ref(), Some(&started_at), "{in_worktree}");
+        assert_judged_from(&bench, &state, &started_at);
+    }
+}
+
+/// A gated run in a worktree, resumed after its interview failed and origin's main moved on, is judged from the commit
+/// its worktree is made at: the new one's when the worktree is gone by then, else the one it was first made at.
+#[test]
+fn a_resumed_worktree_run_is_judged_from_the_commit_its_worktree_was_made_at() {
+    for gone in [false, true] {
+        let (bench, first) = project();
+        let repo = &bench.repo;
+        let state = failed_in_the_interview(repo, new_gated_run(repo, true), |_| {});
+        commit_files(&repo.path, &[("gate.toml", "# newer\n")]);
+        repo.git(&["push", "--quiet", "origin", "main"]);
+        if gone {
+            repo.git(&["worktree", "remove", "--force", state.work_dir()]);
+        }
+        put(&state.spec_path(), SPEC);
+
+        let state = finish_unpublished(repo, state);
+
+        let (base, settings) = if gone { (head(repo), "# newer\n") } else { (first, "# merged\n") };
+        assert_eq!((state.base.as_ref(), state.start_commit.as_ref()), (Some(&base), Some(&base)), "{gone}");
+        assert_eq!(read(&format!("{}/job-1/judge/gate.toml", state.gate_dir(1, 1))), settings, "{gone}");
+    }
+}
+
+#[test]
+fn a_resume_that_refuses_a_dirty_tree_says_what_committing_it_does() {
+    let (bench, _) = project();
+    let repo = &bench.repo;
+    put(&format!("{}/notes.txt", repo.path), "notes\n");
+    let refused = |state| {
+        let (outcome, state) = run_unpublished(repo, state, vec![]);
+        (failure(outcome), state)
+    };
+    let (message, _) = refused(new_run_in(repo, true));
+    assert!(message.contains("has uncommitted changes; commit or stash them first:\n?? notes.txt"), "{message}");
+
+    let state = failed_in_the_interview(repo, new_run_in(repo, false), |_| {});
+    let (message, _) = refused(with_the_gate_turned_on(repo, state));
+
+    assert!(message.contains("has uncommitted changes; stash them first, which keeps them out of"), "{message}");
+    assert!(message.contains("what is committed now is judged as part of it"), "{message}");
+    assert!(message.ends_with(":\n?? notes.txt"), "{message}");
 }

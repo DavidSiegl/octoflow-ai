@@ -106,18 +106,19 @@ pub struct RunState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub base_owed: bool,
     /// The commit the run's own work starts from: the one its branch was made at, or without a branch, HEAD when the
-    /// first editing step began. It never moves, and is later than base in a gated run when the checkout held commits
-    /// origin's base branch lacked, or for a run that is not to push, commits made since it was started. None before
-    /// that, in a project that is not a git repository, and in a run saved before this field; read it through
-    /// work_start. A full commit id, held to one as base is. Saved only when set.
+    /// first editing step began. It moves only when a resume takes a base it does not hold, to that
+    /// (Workflow::take_owed_base), and is later than base in a gated run when the checkout held commits origin's base
+    /// branch lacked, or for a run that is not to push, commits made since it was started. None before that, in a
+    /// project that is not a git repository, and in a run saved before this field; read it through work_start. A full
+    /// commit id, held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub start_commit: Option<String>,
-    /// The commit HEAD was at, in the work dir, when the run was first started: the commits it holds are not the run's
-    /// (RunView::earlier_commits), and one made since is not told from the run's, whoever made it. The base of a gated
-    /// run that is not to push (Workflow::base_where_started). A start that a check refuses before this is taken
-    /// (Workflow::check_before_interview) does not count. None in a project that is not a git repository, and in a run
-    /// whose first turn an engine without this field started. A full commit id, held to one as base is. Saved only when
-    /// set.
+    /// The commit HEAD was at, in the work dir, when the run was first started, or that its worktree was made at, when
+    /// a resume in round 0 made that anew: the commits it holds are not the run's (RunView::earlier_commits), and one
+    /// made since is not told from the run's, whoever made it. The base of a gated run that is not to push
+    /// (Workflow::base_where_started). A start that a check refuses before this is taken (check_before_interview) does
+    /// not count. None in a project that is not a git repository, and in a run whose first turn an engine without this
+    /// field started. A full commit id, held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub head_before_turns: Option<String>,
     /// The branch of origin's that the run starts from and its pull request targets, recorded before the first turn;
