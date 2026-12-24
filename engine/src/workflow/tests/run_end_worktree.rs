@@ -4,12 +4,13 @@
 //! Not here: which worktree is the run's own (crate::run_worktree's tests); what a run's end does besides (worktree.rs,
 //! watch.rs).
 
-use super::proofs::{proving_on, Unscanned};
+use super::proofs::{proving_with_roles, Unscanned};
 use super::pull_request::BRANCH;
 use super::tree_setup::give_origin;
 use super::watch::round;
 use super::*;
 use crate::constants::WORKTREES_DIR;
+use crate::herdr::fake::Turn;
 use crate::host::tests::{put, read, Repo};
 use crate::host::ProcessHost;
 use crate::interrupt::Interrupt;
@@ -52,11 +53,16 @@ impl Project {
     /// Call body with the Workflow of an approved run on BRANCH, started in the project under the spelling cwd, that
     /// saved worktree, and with what it told the human.
     fn run(&self, cwd: &str, worktree: &str, body: impl FnOnce(&mut Workflow, &Told)) {
+        self.run_with_builder(cwd, worktree, vec![], body);
+    }
+
+    /// run, its Builder's turns played by turns.
+    fn run_with_builder(&self, cwd: &str, worktree: &str, turns: Vec<Turn>, body: impl FnOnce(&mut Workflow, &Told)) {
         let mut state = RunState::new(RUN_ID, TASK, cwd);
         (state.pull_request, state.worktree) = (true, Some(worktree.to_string()));
         (state.verdict, state.branch) = (Some(APPROVE.into()), Some(BRANCH.into()));
         (state.base, state.base_branch) = (self.repo.base.clone(), Some("main".into()));
-        proving_on(&Unscanned(&self.repo.host), &self.interrupt, state, |wf, told| {
+        proving_with_roles(&Unscanned(&self.repo.host), &self.interrupt, state, vec![("build", turns)], |wf, told| {
             wf.claim().unwrap();
             body(wf, told);
         });
@@ -308,6 +314,14 @@ fn a_worktree_whose_setup_cannot_be_stopped_is_still_logged_as_kept() {
 /// Call body with the Workflow of a run whose worktree, its path given, is made by hand, in a fix round, given too, for
 /// a conflict of BRANCH with origin's main in a.txt.
 fn in_a_conflict_round(body: impl FnOnce(&Project, &mut Workflow, &str, &WatchFix)) {
+    in_a_conflict_round_with_builder(|_| vec![], body);
+}
+
+/// in_a_conflict_round, the Builder's turns played by those turns gives for the worktree's path.
+fn in_a_conflict_round_with_builder(
+    turns: impl FnOnce(&str) -> Vec<Turn>,
+    body: impl FnOnce(&Project, &mut Workflow, &str, &WatchFix),
+) {
     let p = Project::new();
     let tree = p.made_by_hand();
     put(&format!("{tree}/a.txt"), "mine\n");
@@ -317,10 +331,30 @@ fn in_a_conflict_round(body: impl FnOnce(&Project, &mut Workflow, &str, &WatchFi
     p.repo.git(&["push", "--quiet", "origin", "main"]);
     let head = p.repo.host.git_head(&tree).unwrap().unwrap();
     let fix = WatchFix { cause: FixCause::Conflict(vec!["a.txt".into()]), ..round(&head, None) };
-    p.run(&p.repo.path, &tree, |wf, _| {
+    p.run_with_builder(&p.repo.path, &tree, turns(&tree), |wf, _| {
         wf.state.watch_fixes = vec![fix.clone()];
         body(&p, wf, &tree, &fix);
     });
+}
+
+/// A Builder's turn that writes text to the file at path and then round 1's report, answering its one review thread as
+/// fixed.
+fn writes(path: &str, text: &'static str) -> Turn {
+    let path = path.to_string();
+    Box::new(move |_, run, _| {
+        put(&path, text);
+        put(&format!("{}/watch-fix-1.md", run.dir()), FIXED);
+        "done".to_string()
+    })
+}
+
+const FIXED: &str = "## Thread 1\nAnswer: fixed\n\nRenamed it.\n";
+const URL: &str = "https://github.com/o/r/pull/1";
+
+/// Take the changes in the worktree at tree out of it.
+fn clear(p: &Project, tree: &str) {
+    p.repo.host.git(tree, &["reset", "--quiet", "--hard"]).unwrap();
+    p.repo.host.git(tree, &["clean", "--quiet", "-fd"]).unwrap();
 }
 
 #[test]
@@ -345,24 +379,6 @@ fn a_conflict_round_stopped_at_markers_in_a_worktree_not_the_run_s_own_goes_on_o
         assert_eq!(p.repo.host.remote_branch_commit(&p.repo.path, BRANCH).unwrap().as_ref(), Some(&pushed));
         let moved = p.repo.git(&["rev-parse", "main"]);
         assert!(p.repo.host.is_ancestor(tree, moved.trim(), &pushed).unwrap());
-    });
-}
-
-#[test]
-fn markers_left_without_the_merge_in_a_worktree_not_the_run_s_own_are_to_be_discarded_and_the_merge_is_made_again() {
-    in_a_conflict_round(|p, wf, tree, fix| {
-        wf.open_fix_tree(&fix.head).unwrap();
-        wf.conflict_prompt(&fix.head, &[], "/report.md").unwrap();
-        // As a role may, against its prompt: the merge is taken back, its markers stay in the file.
-        p.repo.host.git(tree, &["reset", "--quiet"]).unwrap();
-
-        let stopped = failure(wf.push_fix(1, fix).map(Some));
-        assert!(stopped.contains("discard what the round changed there and resume the run"), "{stopped}");
-
-        p.repo.host.git(tree, &["reset", "--quiet", "--hard"]).unwrap();
-        wf.open_fix_tree(&fix.head).unwrap();
-        assert!(wf.conflict_prompt(&fix.head, &[], "/report.md").unwrap().is_some());
-        assert!(p.repo.host.merging(tree).unwrap());
     });
 }
 
@@ -403,4 +419,131 @@ fn a_setup_that_cannot_be_stopped_before_a_fix_round_looks_for_changes_is_logged
         let said = format!("could not stop the setup left running in worktree {tree}: ");
         assert!(told.lines().iter().any(|line| line.starts_with(&said)), "{:?}", told.lines());
     });
+}
+
+/// A round for cause, stopped with changes in a worktree that is not the run's own, is refused; once they are moved
+/// out, the resume takes its turn again and pushes what that turn wrote.
+fn takes_its_turn_again_once_changes_are_moved_out(cause: &FixCause) {
+    // How the round was stopped: its turn's report written; the report set aside, its retry owed; the turn under way.
+    for stopped_in in ["report", "retry", "turn"] {
+        let p = Project::new();
+        let tree = p.made_by_hand();
+        p.repo.git(&["push", "--quiet", "origin", BRANCH]);
+        let fixed = format!("{tree}/fixed.txt");
+        p.run_with_builder(&p.repo.path, &tree, vec![writes(&fixed, "again\n")], |wf, _| {
+            let fix = WatchFix { cause: cause.clone(), ..round(p.repo.base(), None) };
+            (wf.state.answer_reviews, wf.state.watch_fixes) = (true, vec![fix]);
+            let dir = wf.state.dir();
+            put(&format!("{dir}/watch-fix-1-checks.md"), "build failed\n");
+            put(&format!("{dir}/watch-fix-1-threads.md"), "## Thread 1\n");
+            let report = "watch-fix-1.md".to_string();
+            match stopped_in {
+                "report" => put(&format!("{dir}/{report}"), FIXED),
+                "retry" => {
+                    put(&format!("{dir}/watch-fix-1.rejected.md"), "no answers\n");
+                    (wf.state.retried, wf.state.retrying) = (vec![report.clone()], Some(report));
+                }
+                _ => wf.state.prompted = Some(report),
+            }
+            put(&fixed, "first\n");
+
+            let refused = failure(wf.fix_round(URL, &[]).map(|()| None));
+            assert!(refused.contains("move them out of it"), "{refused}");
+            assert_eq!((&wf.state.prompted, &wf.state.retrying), (&None, &None));
+            assert!(wf.state.retried.is_empty());
+            clear(&p, &tree);
+            wf.fix_round(URL, &[]).unwrap();
+
+            let pushed = p.repo.host.remote_branch_commit(&p.repo.path, BRANCH).unwrap().unwrap();
+            let there = p.repo.host.git(&p.repo.path, &["show", &format!("{pushed}:fixed.txt")]).unwrap();
+            assert_eq!(there, "again\n");
+            assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::Pushed(pushed)));
+            let replied = matches!(cause, FixCause::Review(_));
+            assert_eq!(wf.state.watch_fixes[0].replies.contains_key("T1"), replied);
+        });
+    }
+}
+
+#[test]
+fn a_checks_round_whose_changes_were_moved_out_has_its_turn_taken_again() {
+    takes_its_turn_again_once_changes_are_moved_out(&FixCause::Checks(vec!["build".into()]));
+}
+
+#[test]
+fn a_review_round_whose_changes_were_moved_out_answers_only_once_its_turn_is_taken_again() {
+    takes_its_turn_again_once_changes_are_moved_out(&FixCause::Review(vec!["T1".into()]));
+}
+
+#[test]
+fn a_round_whose_markers_were_discarded_merges_and_takes_its_turn_again() {
+    let turns = |tree: &str| {
+        // As a role may, against its prompt: the merge is taken back, its markers stay in the file.
+        let (at, mut report) = (tree.to_string(), writes(&format!("{tree}/a.txt"), "<<<<<<< HEAD\nmine\n"));
+        let takes_back: Turn = Box::new(move |role, run, host| {
+            let reset = std::process::Command::new("git").args(["-C", &at, "reset", "--quiet"]).status().unwrap();
+            assert!(reset.success());
+            report(role, run, host)
+        });
+        vec![takes_back, writes(&format!("{tree}/a.txt"), "both\n")]
+    };
+    in_a_conflict_round_with_builder(turns, |p, wf, tree, _| {
+        let stopped = failure(wf.fix_round(URL, &[]).map(|()| None));
+        assert!(stopped.contains("discard what the round changed there and resume the run"), "{stopped}");
+
+        clear(p, tree);
+        wf.fix_round(URL, &[]).unwrap();
+
+        let pushed = p.repo.host.remote_branch_commit(&p.repo.path, BRANCH).unwrap().unwrap();
+        assert_eq!(p.repo.host.git(tree, &["show", &format!("{pushed}:a.txt")]).unwrap(), "both\n");
+        assert!(p.repo.host.is_ancestor(tree, p.repo.git(&["rev-parse", "main"]).trim(), &pushed).unwrap());
+    });
+}
+
+#[test]
+fn a_round_stopped_at_markers_pushes_what_was_committed_with_its_turn_taken_again() {
+    let p = Project::new();
+    let tree = p.made_by_hand();
+    p.repo.git(&["push", "--quiet", "origin", BRANCH]);
+    let marked = "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> main\n";
+    let turns = vec![writes(&format!("{tree}/fixed.txt"), marked), writes(&format!("{tree}/more.txt"), "more\n")];
+    p.run_with_builder(&p.repo.path, &tree, turns, |wf, _| {
+        wf.state.watch_fixes = vec![round(p.repo.base(), None)];
+        put(&format!("{}/watch-fix-1-checks.md", wf.state.dir()), "build failed\n");
+
+        let stopped = failure(wf.fix_round(URL, &[]).map(|()| None));
+        assert!(stopped.contains("resolve them there, commit that and resume the run"), "{stopped}");
+        put(&format!("{tree}/fixed.txt"), "resolved\n");
+        p.repo.host.git(&tree, &["add", "--all"]).unwrap();
+        p.repo.host.git(&tree, &["commit", "--quiet", "-m", "resolved"]).unwrap();
+        wf.fix_round(URL, &[]).unwrap();
+
+        let pushed = p.repo.host.remote_branch_commit(&p.repo.path, BRANCH).unwrap().unwrap();
+        for (file, text) in [("fixed.txt", "resolved\n"), ("more.txt", "more\n")] {
+            assert_eq!(p.repo.host.git(&tree, &["show", &format!("{pushed}:{file}")]).unwrap(), text);
+        }
+    });
+}
+
+#[test]
+fn a_merge_an_earlier_round_left_on_another_head_is_to_be_moved_out() {
+    // Whether the clone has the commit pushed meanwhile, which the round answers.
+    for fetched in [true, false] {
+        in_a_conflict_round(|p, wf, tree, fix| {
+            wf.open_fix_tree(&fix.head).unwrap();
+            assert!(wf.conflict_prompt(&fix.head, &[], "/report.md").unwrap().is_some());
+            let newer = if fetched {
+                let tree_of = format!("{}^{{tree}}", fix.head);
+                p.repo.git(&["commit-tree", "-p", &fix.head, "-m", "pushed meanwhile", &tree_of]).trim().to_string()
+            } else {
+                "1234567890".repeat(4)
+            };
+            wf.state.watch_fixes.push(WatchFix { head: newer.clone(), ..fix.clone() });
+
+            let refused = failure(wf.open_fix_tree(&newer).map(|()| None));
+
+            assert!(refused.contains("move them out of it, and resume the run"), "{refused}");
+            assert!(!refused.contains("commit it"), "{refused}");
+            assert!(p.repo.host.merging(tree).unwrap());
+        });
+    }
 }

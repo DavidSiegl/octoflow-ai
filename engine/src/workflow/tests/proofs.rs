@@ -706,7 +706,7 @@ fn a_ctrl_c_while_a_proof_runs_stops_it_with_what_it_started() {
 // -- A proof in a worktree run -------------------------------------------------------------------------------------
 
 /// The repository's Host, but for the secret scans, which find nothing, and for what it asks of GitHub, where
-/// any origin is https://github.com/o/r and its pull request 1 is opened.
+/// any origin is https://github.com/o/r, its pull request 1 is opened and a reply is posted to any review thread.
 pub(super) struct Unscanned<'h>(pub &'h dyn Host);
 
 impl Host for Unscanned<'_> {
@@ -763,6 +763,16 @@ impl Host for Unscanned<'_> {
     ) -> Result<String, crate::error::OrchestratorError> {
         Ok("https://github.com/o/r/pull/1".to_string())
     }
+
+    fn reply_to_thread(
+        &self,
+        _cwd: &str,
+        _url: &str,
+        thread: &str,
+        _body: &str,
+    ) -> Result<String, crate::host::GhError> {
+        Ok(format!("reply to {thread}"))
+    }
 }
 
 /// The branch of in_a_worktree's run.
@@ -773,11 +783,22 @@ const BRANCH: &str = "orchestrator/a1b2c3-rate";
 pub(super) fn proving_on(
     host: &dyn Host,
     interrupt: &Interrupt,
+    state: RunState,
+    body: impl FnOnce(&mut crate::workflow::Workflow, &Told),
+) {
+    proving_with_roles(host, interrupt, state, vec![], body);
+}
+
+/// proving_on, the roles played by script. Its turns are given a fake host, so they write to host's files themselves.
+pub(super) fn proving_with_roles(
+    host: &dyn Host,
+    interrupt: &Interrupt,
     mut state: RunState,
+    script: Vec<(&str, Vec<crate::herdr::fake::Turn>)>,
     body: impl FnOnce(&mut crate::workflow::Workflow, &Told),
 ) {
     (state.phase, state.round, state.workflow) = ("review".into(), 1, "quick".into());
-    let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), vec![]);
+    let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), script);
     let (clock, told) = (FakeClock::default(), Told::default());
     let with = Collaborators {
         host,
