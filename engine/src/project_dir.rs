@@ -5,6 +5,7 @@ use crate::constants::PROJECT_DIR;
 use crate::error::OrchestratorError;
 use crate::host::{nul_separated, run_states_in, Host, DEFAULT_TIMEOUT};
 use crate::old_project_dir::OLD_PROJECT_DIR;
+use crate::run_commands::RunCommands;
 use crate::state::SavedRun;
 
 /// The project a directory is in (find_project).
@@ -67,12 +68,30 @@ pub fn project_dirs(host: &dyn Host, dir: &str) -> Result<Vec<String>, Orchestra
     Ok(dirs)
 }
 
+/// A run checkout_runs found from one directory of its checkout.
+pub struct CheckoutRun {
+    pub saved: SavedRun,
+    /// The absolute directory whose run it is, the only one a command finds it in; None for the one checkout_runs was
+    /// given.
+    other_dir: Option<String>,
+}
+
+impl CheckoutRun {
+    /// How a hint words a command about this run, own being how it words one about a run of the directory
+    /// checkout_runs was given.
+    pub fn commands(&self, own: &RunCommands) -> RunCommands {
+        self.other_dir.as_deref().map_or_else(|| own.clone(), |dir| own.in_project(dir))
+    }
+}
+
 /// The runs of every directory project_dirs gives for dir, each directory's as Host::run_states gives them, dir's first.
 /// Errors: as project_dirs' and Host::run_states'.
-pub fn checkout_runs(host: &dyn Host, dir: &str) -> Result<Vec<SavedRun>, OrchestratorError> {
+pub fn checkout_runs(host: &dyn Host, dir: &str) -> Result<Vec<CheckoutRun>, OrchestratorError> {
     let mut runs = vec![];
-    for dir in project_dirs(host, dir)? {
-        runs.extend(host.run_states(&dir)?);
+    for found in project_dirs(host, dir)? {
+        let other_dir = (found != dir).then(|| found.clone());
+        let saved = host.run_states(&found)?;
+        runs.extend(saved.into_iter().map(|saved| CheckoutRun { saved, other_dir: other_dir.clone() }));
     }
     Ok(runs)
 }

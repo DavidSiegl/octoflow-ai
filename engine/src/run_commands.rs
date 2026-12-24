@@ -17,9 +17,17 @@ pub struct RunCommands {
 }
 
 impl RunCommands {
-    /// The commands of program, in the project the target flags name (cli::Target::flags).
+    /// The commands of program, in the project the target flags name (cli::Target::flags): each flag a word of its own,
+    /// followed by its value.
     pub fn new(program: &str, target: &[String]) -> RunCommands {
         RunCommands { program: program.to_string(), target: target.to_vec() }
+    }
+
+    /// These commands, about the runs of the project at dir instead, an absolute directory on the same machine.
+    pub fn in_project(&self, dir: &str) -> RunCommands {
+        let machine = self.target.chunks(2).filter(|flag| flag[0] != "--cwd").flatten().cloned();
+        let target = machine.chain(["--cwd".to_string(), dir.to_string()]).collect();
+        RunCommands { program: self.program.clone(), target }
     }
 
     /// The command that runs subcommand verb ("resume", "close", ...) on the run of run_id, named by its key

@@ -30,7 +30,7 @@ use crate::local_gate;
 use crate::package_index::PackageIndexes;
 use crate::paths::file_name;
 use crate::pipeline::{past_the_steps, Pipeline, Step, DONE, PUBLISH, QUALITY, WATCH};
-use crate::project_dir::checkout_runs;
+use crate::project_dir::{checkout_runs, CheckoutRun};
 use crate::prompts::Prompts;
 use crate::proofs::PROOF_TIMEOUT;
 use crate::pull_request::{
@@ -40,7 +40,7 @@ use crate::quality::parse_gate;
 use crate::run_commands::RunCommands;
 use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
-use crate::state::{AgentStart, PushOnly, RunState, SavedRun};
+use crate::state::{AgentStart, PushOnly, RunState};
 use crate::summary::{run_metrics, run_summary, turn_tokens};
 use crate::workflow_file::{run_pipeline, workflow_definition};
 use step_prompt::RunView;
@@ -144,8 +144,8 @@ pub struct RunSettings {
     /// (Pipeline::seeded_start): written as the contract step's file before the run's first state.json, where a
     /// resume, which is given none, finds it. None for every other run.
     pub spec: Option<SpecFile>,
-    /// How the run's hints word a command for the human to type, such as the one that closes another run; not saved,
-    /// since a resume may be typed with other flags than the run's start.
+    /// How the run's hints word a command for the human to type about a run of its project; not saved, since a
+    /// resume may be typed with other flags than the run's start.
     pub commands: RunCommands,
 }
 
@@ -631,9 +631,9 @@ impl<'a> Workflow<'a> {
 
     /// The runs in this run's checkout other than this one, those of a directory kept apart included, as
     /// checkout_runs gives them. Errors: as checkout_runs'.
-    fn other_runs(&self) -> Result<Vec<SavedRun>, OrchestratorError> {
+    fn other_runs(&self) -> Result<Vec<CheckoutRun>, OrchestratorError> {
         let mut runs = checkout_runs(self.host, &self.state.cwd)?;
-        runs.retain(|run| run.shown().run_id != self.state.run_id);
+        runs.retain(|run| run.saved.shown().run_id != self.state.run_id);
         Ok(runs)
     }
 
@@ -650,11 +650,11 @@ impl<'a> Workflow<'a> {
         }
         for run in self.other_runs()? {
             // As far as it reads: a run another release drives shares the checkout too.
-            let other = run.shown();
+            let other = run.saved.shown();
             if other.worktree.is_some() || other.phase == WATCH {
                 continue;
             }
-            if let Some(why) = run.condition(self.machine).running_why() {
+            if let Some(why) = run.saved.condition(self.machine).running_why() {
                 return Err(OrchestratorError(format!(
                     "run {} is running in {} ({why}); one run at a time per checkout: wait for it, stop it, or \
                      use another clone",
@@ -937,7 +937,7 @@ impl<'a> Workflow<'a> {
     /// leaves it, and that closed run, alone while this run is not closed (cli::prune::prune_branches), as deleting it
     /// would close this run's pull request; this run's own sweep, before it records it, spares it as the branch checked
     /// out (cli::prune::sweep_branches). The error says to check out that run's base, after the run ends when it is
-    /// running; for a run not closed, also to close it once done: by the command RunSettings::commands words, or from
+    /// running; for a run not closed, also to close it once done: by the command CheckoutRun::commands words, or from
     /// the desktop app for one of its runs. Errors also when origin cannot be asked, naming the closed run whose branch
     /// it was asked about. Errors, after those checks, as base_on_origin's.
     fn base_to_take(&self, branch: &str) -> Result<Option<String>, OrchestratorError> {
@@ -946,7 +946,7 @@ impl<'a> Workflow<'a> {
             return Ok(None);
         }
         for run in self.other_runs()? {
-            let other = run.shown();
+            let other = run.saved.shown();
             if other.branch.as_deref() != Some(branch) {
                 continue;
             }
@@ -967,7 +967,7 @@ impl<'a> Workflow<'a> {
                 }
                 format!("which origin does not have; check out {base}")
             } else {
-                match run.condition(self.machine).running_why() {
+                match run.saved.condition(self.machine).running_why() {
                     Some(why) => {
                         format!("which is running ({why}); wait for it to end, then check out {base}")
                     }
@@ -977,7 +977,7 @@ impl<'a> Workflow<'a> {
                     ),
                     _ => format!(
                         "which is not closed; check out {base}, and close that run with `{}` once you are done with it",
-                        self.commands.on_run("close", id)
+                        run.commands(&self.commands).on_run("close", id)
                     ),
                 }
             };

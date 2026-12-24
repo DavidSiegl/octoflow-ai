@@ -77,12 +77,10 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   older session." It needs an agent not yet prompted (`AgentRecord::unprompted`), the only one `alive`
   (`engine/src/workflow/turn.rs`) waits out a block of. What would close it: `alive` noting the session it first finds
   the agent in (`note_session`) before that wait, and `agent` reading the role's session after `alive`, not before.
-- **Two gaps around a directory kept apart below its checkout's top level.** Review 580, round 2, by reading: "when the
-  branch checked out is that of an apart directory's run, the error's `close` command carries this run's `--cwd`, where
-  that run is not found" (`base_to_take`, `engine/src/workflow.rs`); and "`project_dirs` does not list `.orchestrator`,
-  so an older engine's run live under the old name in a subdirectory is not seen from the top level"
-  (`engine/src/project_dir.rs`). What would close it: the advice naming the run's own directory; the second goes with
-  `old_project_dir`. Both end once no subdirectory holds runs from before a project was a whole checkout.
+- **An older engine's run in a subdirectory is not seen from its checkout's top level.** Review 580, round 2, by
+  reading: "`project_dirs` does not list `.orchestrator`, so an older engine's run live under the old name in a
+  subdirectory is not seen from the top level" (`engine/src/project_dir.rs`). It goes with `old_project_dir`, and ends
+  once no subdirectory holds runs from before a project was a whole checkout.
 - **Other items of an agent's conversation are styled twice too.** Found in todo/208, in headless Chromium: Conversation
   (`ui/src/components/Conversation.tsx`) gives each list item its kind as a class, which `ItemView` also gives the
   element in it, so `.conversation .permission` (`ui/src/styles.css`) draws a permission in two boxes, and the rule that
