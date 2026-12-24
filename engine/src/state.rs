@@ -95,28 +95,29 @@ pub struct RunState {
     /// The commit the change is judged against: what the quality gate reads its settings from, and what the diff the
     /// reviewers read and the secret scans start at. Fixed before the first editing step (Workflow::goto); None before
     /// it, and in a project that is not a git repository. A resume that turns the quality gate on has it taken anew
-    /// (base_owed), and a watch's fix rounds move it. The run's own work may start later, at start_commit.
+    /// (base_owed), and a watch's fix rounds move it. start_commit may be later (Workflow::base_of_work_from).
     /// A full commit id, never empty: a state.json with any other text here does not read (optional_commit_id), so it
     /// can go to git as a revision as it is.
     #[serde(default, deserialize_with = "optional_commit_id")]
     pub base: Option<String>,
-    /// True from a resume that turns the quality gate on for a run past round 0 that is to push
-    /// (turn_quality_gate_on) until its Workflow has taken the base such a run has with the gate
-    /// (Workflow::take_owed_base), which it does before any turn; base is the one it had without the gate till then.
-    /// Saved only when true.
+    /// True from a resume that turns the quality gate on for a run past round 0 (turn_quality_gate_on) until its
+    /// Workflow has taken the base such a run has with the gate (Workflow::take_owed_base), which it does before any
+    /// turn; base is the one it had without the gate till then. Saved only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub base_owed: bool,
     /// The commit the run's own work starts from: the one its branch was made at, or without a branch, HEAD when the
-    /// first editing step began. It never moves, and is later than base when the checkout held commits origin's base
-    /// branch lacked. None before that, in a project that is not a git repository, and in a run saved before this
-    /// field; read it through work_start. A full commit id, held to one as base is. Saved only when set.
+    /// first editing step began. It never moves, and is later than base in a gated run when the checkout held commits
+    /// origin's base branch lacked, or for a run that is not to push, commits made since it was started. None before
+    /// that, in a project that is not a git repository, and in a run saved before this field; read it through
+    /// work_start. A full commit id, held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub start_commit: Option<String>,
     /// The commit HEAD was at, in the work dir, when the run was first started: the commits it holds are not the run's
-    /// (RunView::earlier_commits), and one made since is not told from the run's, whoever made it. A start that a check
-    /// refuses before this is taken (Workflow::check_before_interview) does not count. None in a project that is not a
-    /// git repository, and in a run whose first turn an engine without this field started. A full commit id, held to
-    /// one as base is. Saved only when set.
+    /// (RunView::earlier_commits), and one made since is not told from the run's, whoever made it. The base of a gated
+    /// run that is not to push (Workflow::base_where_started). A start that a check refuses before this is taken
+    /// (Workflow::check_before_interview) does not count. None in a project that is not a git repository, and in a run
+    /// whose first turn an engine without this field started. A full commit id, held to one as base is. Saved only when
+    /// set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub head_before_turns: Option<String>,
     /// The branch of origin's that the run starts from and its pull request targets, recorded before the first turn;
@@ -1382,7 +1383,7 @@ impl RunState {
     /// `--untracked-files=all` against `status.showUntrackedFiles = no` (with `all`, the files in a new directory are
     /// listed one by one).
     ///
-    /// The commits between the base and where the run's own work starts are part of it, as they are published with it;
+    /// The commits between the base and where the run's own work starts are part of it, as they are judged with it;
     /// earlier says what the text makes of them.
     pub fn change_description(&self, earlier: EarlierCommits) -> String {
         let since = |commit: &str| {

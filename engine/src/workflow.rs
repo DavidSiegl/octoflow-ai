@@ -1283,12 +1283,15 @@ impl<'a> Workflow<'a> {
     }
 
     /// What a run whose own work starts from the commit start is judged against (RunState::base): start itself, or with
-    /// the gate, for a run that is to push, the newest commit of origin's base branch start holds. The commits between
-    /// the two are published with the change, so they are judged as part of it, and the human is told of them. Errors:
-    /// git's or a fetch's.
+    /// the gate, for a run that is to push, the newest commit of origin's base branch start holds, and for one that is
+    /// not, the commit it was first started at (base_where_started). The commits between the two are judged as part of
+    /// the change, and the human is told of them. Errors: git's or a fetch's; base_where_started's.
     fn base_of_work_from(&self, start: &str) -> Outcome<String> {
-        if !(self.state.pull_request && self.state.quality_gate.is_on()) {
+        if !self.state.quality_gate.is_on() {
             return Ok(start.to_string());
+        }
+        if !self.state.pull_request {
+            return Ok(self.base_where_started(start)?);
         }
         let base = self.merge_base_with_origin(self.state.work_dir(), start)?;
         if base != start {
@@ -1298,6 +1301,28 @@ impl<'a> Workflow<'a> {
             ));
         }
         Ok(base)
+    }
+
+    /// base_of_work_from for a gated run that is not to push: where HEAD was when the run was first started
+    /// (RunState::head_before_turns), or start in a run saved without that. Errors: git's; HEAD no longer holds that
+    /// commit, so that a diff against it would show its changes undone, which says what to do before a resume.
+    fn base_where_started(&self, start: &str) -> Result<String, OrchestratorError> {
+        let Some(base) = self.state.head_before_turns.as_deref().filter(|before| *before != start) else {
+            return Ok(start.to_string());
+        };
+        let work_dir = self.state.work_dir();
+        // HEAD rather than start, which a run past round 0 keeps whatever the human does about the error.
+        if !self.host.is_ancestor(work_dir, base, "HEAD")? {
+            return Err(OrchestratorError(format!(
+                "HEAD in {work_dir} no longer holds {base}, the commit the run was started at, which its change is \
+                 judged from; run `git merge {base}` there, or check out a commit that holds it, and resume"
+            )));
+        }
+        self.human.log(&format!(
+            "commits were made since the run was started: they are judged as part of its change, and the quality gate \
+             reads its settings from {base}, where the run was started"
+        ));
+        Ok(base.to_string())
     }
 
     /// Take the base the run is owed (RunState::base_owed), if any, and save it. Errors: base_of_work_from's, which

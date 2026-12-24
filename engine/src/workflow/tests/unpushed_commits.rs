@@ -1,6 +1,7 @@
 //! A run in a checkout whose base branch holds a commit origin's lacks, on real git and a real origin: which commit the
 //! quality gate takes its settings from and judges the change from, and what still counts as the run's own work; and
-//! which branch such a run goes on from.
+//! which branch such a run goes on from. Also the same of a run that is not to push, with commits made during its
+//! interview, which may have no origin.
 //!
 //! Not here: which files of the base the gate reads (crate::local_gate's), and the base in a watch's fix rounds
 //! (watch.rs).
@@ -296,11 +297,7 @@ fn turned_on_by_a_resume(saved_before_start_commit: bool) {
         state = RunState::from_text(&text).unwrap();
     }
 
-    let before = state.clone();
-    with_collaborators(repo, &before, vec![], |with| {
-        turn_quality_gate_on(&mut state, &DEFAULT_WORKFLOW, with.host, with.human)
-    })
-    .unwrap();
+    state = with_the_gate_turned_on(repo, state);
 
     let state = finish(repo, state);
     assert_eq!((state.base.as_ref(), state.start_commit.as_ref()), (Some(&merged), Some(&start)));
@@ -737,11 +734,7 @@ fn turning_the_gate_on_reaches_no_origin_and_the_resumed_run_takes_the_base() {
     let start = head(repo);
     let origin = repo.git(&["remote", "get-url", "origin"]).trim().to_string();
     repo.git(&["remote", "set-url", "origin", "/nowhere"]);
-    let before = state.clone();
-    with_collaborators(repo, &before, vec![], |with| {
-        turn_quality_gate_on(&mut state, &DEFAULT_WORKFLOW, with.host, with.human)
-    })
-    .unwrap();
+    state = with_the_gate_turned_on(repo, state);
     assert_eq!((state.base.as_ref(), state.base_owed), (Some(&start), true));
 
     // The base it had stays until the new one is known: the app's Changes tab and close go by it.
@@ -772,17 +765,23 @@ fn a_gated_worktree_run_is_judged_from_origins_newest_commit() {
     assert_eq!((state.base, state.start_commit), (Some(merged.clone()), Some(merged)));
 }
 
-/// A run that opens no pull request, resumed from state, to the review's approval.
-fn finish_unpublished(repo: &Repo, state: RunState) -> RunState {
+/// run, for a run that opens no pull request, of the default workflow.
+fn run_unpublished(repo: &Repo, state: RunState, script: Script) -> (Result<Option<String>, Stopped>, RunState) {
     let settings = RunSettings { max_quality_rounds: 1, ..no_pr() };
     let path = format!("{}/state.json", state.dir());
-    let script: Script =
-        vec![("build", vec![building(|cwd| put(&format!("{cwd}/mine.txt"), "mine\n"))]), ("review", vec![approving()])];
     let outcome = with_collaborators(repo, &state, script, |with| {
         crate::workflow::Workflow::new(*with, state.clone(), settings).unwrap().run()
     });
+    (outcome, RunState::from_text(&read(&path)).unwrap())
+}
+
+/// A run that opens no pull request, resumed from state, to the review's approval, its Builder adding mine.txt.
+fn finish_unpublished(repo: &Repo, state: RunState) -> RunState {
+    let script: Script =
+        vec![("build", vec![building(|cwd| put(&format!("{cwd}/mine.txt"), "mine\n"))]), ("review", vec![approving()])];
+    let (outcome, state) = run_unpublished(repo, state, script);
     assert_eq!(outcome, verdict(APPROVE));
-    RunState::from_text(&read(&path)).unwrap()
+    state
 }
 
 #[test]
@@ -807,4 +806,215 @@ fn a_run_resumed_to_push_without_a_pull_request_is_judged_from_origins_newest_co
     assert_eq!((state.base.as_deref(), state.pr_url.as_deref()), (Some(&*merged), None));
     assert_eq!(state.push_only, Some(PushOnly::Pushed));
     assert_judged_from(&bench, &state, &merged);
+}
+
+/// project, whose checkout has no origin unless with_origin.
+fn project_with(with_origin: bool) -> (Bench, String) {
+    let (bench, merged) = project();
+    if !with_origin {
+        bench.repo.git(&["remote", "remove", "origin"]);
+    }
+    (bench, merged)
+}
+
+/// The commit HEAD is at where state's run works.
+fn work_head(repo: &Repo, state: &RunState) -> String {
+    repo.host.git_head(state.work_dir()).unwrap().expect("a commit")
+}
+
+/// A gated run that opens no pull request, whose interview commits UNPUSHED and whose Builder then does work, is judged
+/// from the commit it was started at, with the interview's commit in what the gate and the Reviewer are given.
+fn judged_from_where_it_was_started(in_worktree: bool, with_origin: bool, work: impl Fn(&str) + 'static) {
+    let (bench, started_at) = project_with(with_origin);
+    let repo = &bench.repo;
+    let reviews = seen();
+    let script: Script = vec![
+        ("spec", vec![speccing(commit_unpushed)]),
+        ("build", vec![building(work)]),
+        ("review", vec![recording(approving(), &reviews)]),
+    ];
+
+    let (outcome, state) = run_unpublished(repo, new_gated_run(repo, in_worktree), script);
+
+    let case = format!("in a worktree: {in_worktree}, with an origin: {with_origin}");
+    assert_eq!(outcome, verdict(APPROVE), "{case}");
+    assert_eq!(state.base.as_ref(), Some(&started_at), "{case}");
+    assert_eq!(state.start_commit, Some(work_head(repo, &state)), "{case}");
+    assert_eq!(state.quality_rounds.len(), 1, "{case}");
+    assert_judged_from(&bench, &state, &started_at);
+    let prompt = &reviews.borrow()[0];
+    assert!(prompt.contains(&format!("`git diff --no-relative {started_at}`")), "{case}: {prompt}");
+    assert!(!prompt.contains("were there before"), "{case}: {prompt}");
+}
+
+#[test]
+fn a_run_that_is_not_to_push_is_judged_from_the_commit_it_was_started_at() {
+    for (in_worktree, with_origin) in [(false, true), (false, false), (true, true)] {
+        judged_from_where_it_was_started(in_worktree, with_origin, |dir| put(&format!("{dir}/mine.txt"), "mine\n"));
+    }
+}
+
+#[test]
+fn a_commit_made_during_the_interview_is_judged_though_the_builder_changed_nothing() {
+    judged_from_where_it_was_started(false, false, |_| {});
+}
+
+#[test]
+fn a_run_that_is_not_to_push_leaves_out_the_commits_there_before_it() {
+    let (bench, _) = project();
+    let repo = &bench.repo;
+    commit_files(&repo.path, &[("gate.toml", "# newest\n"), ("theirs.txt", "theirs\n")]);
+    let newest = head(repo);
+    let script: Script = vec![
+        ("spec", vec![speccing(|_| {})]),
+        ("build", vec![building(|cwd| put(&format!("{cwd}/mine.txt"), "mine\n"))]),
+        ("review", vec![approving()]),
+    ];
+
+    let (outcome, state) = run_unpublished(repo, new_run_in(repo, true), script);
+
+    assert_eq!(outcome, verdict(APPROVE));
+    assert_eq!((state.base.as_ref(), state.start_commit.as_ref()), (Some(&newest), Some(&newest)));
+    assert!(read(&bench.dir.join("gate-args")).contains(&format!("--base\n{newest}\n")));
+    assert_eq!(read(&format!("{}/job-1/judge/gate.toml", state.gate_dir(1, 1))), "# newest\n");
+}
+
+/// The run of state, which opens no pull request, failed in an interview that did work and left an empty spec, which is
+/// then deleted.
+fn failed_in_the_interview(repo: &Repo, state: RunState, work: impl Fn(&str) + 'static) -> RunState {
+    let script: Script = vec![("spec", vec![working(RunState::spec_path, "", work)])];
+    let (outcome, state) = run_unpublished(repo, state, script);
+    assert!(failure(outcome).contains("empty"));
+    std::fs::remove_file(state.spec_path()).unwrap();
+    state
+}
+
+#[test]
+fn a_resumed_run_that_is_not_to_push_is_judged_from_the_commit_it_was_first_started_at() {
+    for in_worktree in [false, true] {
+        let (bench, started_at) = project();
+        let repo = &bench.repo;
+        let state = failed_in_the_interview(repo, new_gated_run(repo, in_worktree), commit_unpushed);
+        // The resume goes on after the interview.
+        put(&state.spec_path(), SPEC);
+
+        let state = finish_unpublished(repo, state);
+
+        assert_eq!(state.base.as_ref(), Some(&started_at), "{in_worktree}");
+        assert_judged_from(&bench, &state, &started_at);
+    }
+}
+
+/// state with the gate turned on, as resume --quality-gate local does.
+fn with_the_gate_turned_on(repo: &Repo, mut state: RunState) -> RunState {
+    let before = state.clone();
+    with_collaborators(repo, &before, vec![], |with| {
+        turn_quality_gate_on(&mut state, &DEFAULT_WORKFLOW, with.host, with.human)
+    })
+    .unwrap();
+    state
+}
+
+/// A run without the gate, in a worktree of its own, that opens no pull request and failed in the Builder's first turn,
+/// after an interview that did work.
+fn ungated_and_stopped_in_the_build(repo: &Repo, work: impl Fn(&str) + 'static) -> RunState {
+    let mut state = new_gated_run(repo, true);
+    state.quality_gate = QualityGate::Never;
+    let script: Script =
+        vec![("spec", vec![speccing(work)]), ("build", vec![working(|s| s.build_path(1), "", |_| {})])];
+    let (outcome, state) = run_unpublished(repo, state, script);
+    assert!(failure(outcome).contains("empty"));
+    std::fs::remove_file(state.build_path(1)).unwrap();
+    // Without the gate, the base is HEAD as the interview left it.
+    let start = Some(work_head(repo, &state));
+    assert_eq!((&state.base, &state.start_commit), (&start, &start));
+    state
+}
+
+#[test]
+fn a_gate_turned_on_in_a_run_that_is_not_to_push_judges_from_the_commit_it_was_started_at() {
+    let (bench, started_at) = project();
+    let repo = &bench.repo;
+    let state = ungated_and_stopped_in_the_build(repo, commit_unpushed);
+    let start = state.start_commit.clone();
+
+    let state = finish_unpublished(repo, with_the_gate_turned_on(repo, state));
+
+    assert_eq!((state.base.as_ref(), &state.start_commit, state.base_owed), (Some(&started_at), &start, false));
+    assert_judged_from(&bench, &state, &started_at);
+}
+
+#[test]
+fn a_gate_turned_on_before_the_first_editing_step_judges_from_the_commit_the_run_was_started_at() {
+    let (bench, started_at) = project();
+    let repo = &bench.repo;
+    let state = failed_in_the_interview(repo, new_run_in(repo, false), commit_unpushed);
+    put(&state.spec_path(), SPEC);
+
+    let state = finish_unpublished(repo, with_the_gate_turned_on(repo, state));
+
+    assert_eq!(state.base.as_ref(), Some(&started_at));
+    assert_judged_from(&bench, &state, &started_at);
+}
+
+/// Move the branch or HEAD of the checkout at cwd off its newest commit, to a commit of its own beside that.
+fn leave_the_newest_commit(cwd: &str) {
+    ProcessHost::local(&Interrupt::new()).git(cwd, &["reset", "--quiet", "--hard", "HEAD~1"]).unwrap();
+    commit_files(cwd, &[("theirs.txt", "theirs\n")]);
+}
+
+/// Assert that the run of outcome stopped before the gate because HEAD no longer holds started_at, and that it goes on
+/// from there once the error's advice is taken.
+fn goes_on_once_merged(bench: &Bench, (outcome, state): (Result<Option<String>, Stopped>, RunState), started_at: &str) {
+    let message = failure(outcome);
+    assert!(message.contains(&format!("no longer holds {started_at}")), "{message}");
+    assert!(message.contains(&format!("run `git merge {started_at}` there")), "{message}");
+    assert!(!std::path::Path::new(&bench.dir.join("gate-args")).exists(), "{message}");
+
+    bench.repo.host.git(state.work_dir(), &["merge", "--quiet", "--no-edit", started_at]).unwrap();
+    let state = finish_unpublished(&bench.repo, state);
+
+    assert_eq!(state.base.as_deref(), Some(started_at), "{message}");
+    assert_judged_from(bench, &state, started_at);
+}
+
+#[test]
+fn a_run_whose_head_left_the_commit_it_was_started_at_stops_until_head_holds_it_again() {
+    for in_worktree in [false, true] {
+        let (bench, started_at) = project();
+        let repo = &bench.repo;
+        let script: Script = vec![("spec", vec![speccing(leave_the_newest_commit)])];
+
+        let (outcome, state) = run_unpublished(repo, new_gated_run(repo, in_worktree), script);
+
+        assert_eq!((state.round, state.base.as_ref()), (0, None), "{in_worktree}");
+        goes_on_once_merged(&bench, (outcome, state), &started_at);
+    }
+}
+
+#[test]
+fn a_gate_turned_on_in_a_run_whose_head_left_the_commit_it_was_started_at_waits_until_head_holds_it() {
+    let (bench, started_at) = project();
+    let repo = &bench.repo;
+    let state = with_the_gate_turned_on(repo, ungated_and_stopped_in_the_build(repo, leave_the_newest_commit));
+
+    let (outcome, state) = run_unpublished(repo, state, vec![]);
+
+    assert!(state.base_owed);
+    goes_on_once_merged(&bench, (outcome, state), &started_at);
+}
+
+#[test]
+fn a_run_that_is_not_to_push_saved_without_where_head_was_is_judged_from_head_after_the_interview() {
+    let (bench, _) = project();
+    let repo = &bench.repo;
+    let commit = |cwd: &str| commit_files(cwd, &[("gate.toml", "# later\n")]);
+    let mut state = failed_in_the_interview(repo, new_run_in(repo, true), commit);
+    state.head_before_turns = None;
+    put(&state.spec_path(), SPEC);
+
+    let state = finish_unpublished(repo, state);
+
+    assert_eq!(state.base, Some(head(repo)));
+    assert_eq!(read(&format!("{}/job-1/judge/gate.toml", state.gate_dir(1, 1))), "# later\n");
 }
