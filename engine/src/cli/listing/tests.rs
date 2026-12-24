@@ -452,6 +452,20 @@ fn an_unreadable_state_is_listed_with_why() {
 }
 
 #[test]
+fn a_run_whose_cwd_is_no_absolute_path_is_listed_and_shown_as_unreadable_with_why() {
+    let state = show_state(&[("cwd", Value::from("relative/dir"))]);
+    let why = format!("run state {SHOW_ID} is invalid: cwd: \"relative/dir\" is not an absolute path");
+    let cli = show_host(&[state]);
+    assert_eq!(cli.main(&["list", "--json", "--cwd", "/proj"]), 0);
+    let listed = json(&cli.take_out());
+    assert_eq!(listed["runs"][0]["error"], Value::from(why.as_str()));
+    assert_eq!(listed["runs"][0]["condition"], Value::from("unreadable"));
+    let (status, out) = show(&cli, "a1b2c3");
+    assert_eq!(status, 0);
+    assert!(out.contains(&why), "{out}");
+}
+
+#[test]
 fn a_run_an_earlier_release_saved_lists_as_unreadable_with_what_to_do() {
     // Every state.json a release before crate::state::STATE_FORMAT_SINCE wrote: no format.
     let state = json(&format!(r#"{{"run_id": "{RUN_ID}", "task": "t", "phase": "review", "round": 2}}"#));

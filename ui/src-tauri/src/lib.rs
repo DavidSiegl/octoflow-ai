@@ -800,8 +800,8 @@ struct RunFolder {
 impl RunFolder {
     /// The run's folder, as its state.json in project saves it. Errors, saying so: a run that is not one path segment
     /// (empty, `.`, `..`, or holding `/` or `\`); no such run in project; a state.json that cannot be read, or that
-    /// the engine does not read (`SavedRun::state`, which also refuses one naming another run); a saved folder that is
-    /// not an absolute path; and a folder that is not a directory now, as a closed run's removed worktree is not.
+    /// the engine does not read (`SavedRun::state`, which also refuses one naming another run, or whose folder is not an
+    /// absolute path); and a folder that is not a directory now, as a closed run's removed worktree is not.
     fn path(&self) -> Result<PathBuf, String> {
         let RunFolder { project, run } = self;
         if run.is_empty() || run == "." || run == ".." || run.contains(['/', '\\']) {
@@ -816,11 +816,6 @@ impl RunFolder {
         let saved = octoflow_engine::state::SavedRun::read(0, &dir, &text);
         let state = saved.state().map_err(|e| e.0)?;
         let folder = Path::new(state.work_dir());
-        // A relative folder would be taken from the app's own directory, and one starting with `-` as the opener's flag.
-        // The engine's read refuses such a worktree, but not such a checkout (`RunState::cwd`).
-        if !folder.is_absolute() {
-            return Err(format!("run {run} saves its folder as {}, not an absolute path", folder.display()));
-        }
         if !folder.is_dir() {
             return Err(format!("run {run}'s folder {} is gone", folder.display()));
         }
