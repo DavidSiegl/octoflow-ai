@@ -53,7 +53,7 @@ fn merged(merged_at: i64, outcome: Option<CheckOutcome>) -> WatchedPr {
 }
 
 /// A fix round of head, for failing check build, ended as ended says.
-fn round(head: &str, ended: Option<FixEnd>) -> WatchFix {
+pub(super) fn round(head: &str, ended: Option<FixEnd>) -> WatchFix {
     WatchFix {
         head: head.into(),
         cause: FixCause::Checks(vec!["build".into()]),

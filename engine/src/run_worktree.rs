@@ -1,5 +1,5 @@
-//! Which worktree a run's saved state leads to, and whether it is the run's own: the one rule by which close and prune
-//! tell a worktree they may remove from one that is another run's or the human's.
+//! Which worktree a run's saved state leads to, and whether it is the run's own: the one rule by which close, prune, a
+//! run's end and a fix round's end tell a worktree they may remove from one that is another run's or the human's.
 
 use crate::constants::WORKTREES_DIR;
 use crate::error::OrchestratorError;
@@ -9,7 +9,7 @@ use crate::state::RunState;
 /// What is at the worktree a run saved (RunState::worktree). A path here is the worktree's as Host::worktree_at gives
 /// it, so it equals one Host::checked_out_branches gives, and may be spelled otherwise than the saved one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum RunWorktree {
+pub(crate) enum RunWorktree {
     /// The run saved none: it works in the project's checkout.
     None,
     /// No worktree of the project's repository is there any more.
@@ -31,7 +31,7 @@ pub(super) enum RunWorktree {
 /// spell the project's path their own way, such as through a symbolic link; a link below the project, at the run's own
 /// worktree or a directory it is in, does not make the worktree it leads to the run's. Errors: git or the shell cannot
 /// tell.
-pub(super) fn run_worktree(host: &dyn Host, cwd: &str, state: &RunState) -> Result<RunWorktree, OrchestratorError> {
+pub(crate) fn run_worktree(host: &dyn Host, cwd: &str, state: &RunState) -> Result<RunWorktree, OrchestratorError> {
     let Some(saved) = state.worktree.as_deref() else { return Ok(RunWorktree::None) };
     let Some(there) = host.worktree_at(cwd, saved)? else { return Ok(RunWorktree::Gone) };
     // Only the project's path is resolved: what is below it could be a link to other worktrees.

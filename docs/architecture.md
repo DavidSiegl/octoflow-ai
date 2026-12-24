@@ -125,7 +125,7 @@ Then `walk` takes the steps in order, in `work_dir`:
   aborting when it conflicts, else `merged_base`, the commit merged, when it made a merge commit), pushes and records
   `pr_url`, skipping any step already done. After `resume --no-pr` (`push_only`) it merges nothing and opens nothing: it
   commits, pushes and records `push_only` as `pushed`. Then `leave_work_dir` checks the base branch out again, or in a
-  worktree run removes the worktree, only logging a failure.
+  worktree run removes the worktree if it is the run's own (`run_worktree`), only logging a failure.
 - `done`: `end_done_run` counts tokens and writes the summary and metrics, `owner` is cleared,
   and with a pull request `Agents::close` ends the run's place, herdr's workspace.
 

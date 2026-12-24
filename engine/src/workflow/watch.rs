@@ -14,7 +14,6 @@ use crate::error::OrchestratorError;
 use crate::host::{
     git_status, Check, CheckOutcome, FailedCheck, GhError, ReviewThread, Scanned, WatchedPr, FAILED_LOG_LINES,
 };
-use crate::host_job;
 use crate::json::Object;
 use crate::local_gate;
 use crate::paths::file_name;
@@ -545,15 +544,15 @@ impl<'a> Workflow<'a> {
     }
 
     /// End the last fix round as end says (WatchFix::ended), record and log it as said, and leave the stage, which the
-    /// next look sets again; close the agents and remove the round's worktree. A worktree git will not remove, as one
-    /// holding changes, is logged and left, never forced: it may hold a resolution the human was sent to finish, and a
-    /// later round's open_fix_tree meets it. A round dropped whose worktree is gone moves the run's branch back to the
-    /// head it answered, so a commit it made and never pushed does not leave the branch diverged from origin's; a move
-    /// git refuses is logged; a review round that pushed already leaves it, as origin has its commit. The round still
-    /// counts toward max_watch_fixes. A review round that posted questions (WatchFix::questions) notifies the human of
-    /// them, "Builder asks in 2 review threads of <url>", however it ends, once its end is saved. Errors: saving fails;
-    /// the workflow has no editing step to name (fix_step).
-    fn end_fix_round(&mut self, end: FixEnd, said: &str) -> Outcome<()> {
+    /// next look sets again; close the agents and leave the round's worktree (leave_worktree). One that stays, as one
+    /// holding changes, may hold a resolution the human was sent to finish, and a later round's open_fix_tree meets it.
+    /// A round dropped whose worktree is gone moves the run's branch back to the head it answered, so a commit it made
+    /// and never pushed does not leave the branch diverged from origin's; a move git refuses is logged; a review round
+    /// that pushed already leaves it, as origin has its commit. The round still counts toward max_watch_fixes. A review
+    /// round that posted questions (WatchFix::questions) notifies the human of them, "Builder asks in 2 review threads
+    /// of <url>", however it ends, once its end is saved. Errors: saving fails; the workflow has no editing step to
+    /// name (fix_step).
+    pub(super) fn end_fix_round(&mut self, end: FixEnd, said: &str) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
         let dropped = end == FixEnd::Dropped && self.state.watch_fixes[k - 1].pushed.is_none();
         let head = self.state.watch_fixes[k - 1].head.clone();
@@ -569,27 +568,8 @@ impl<'a> Workflow<'a> {
             self.human.notify(&format!("{label} asks in {} of {url}", review_threads_words(asked)), &self.state.task);
         }
         self.agents.close(&self.state, self.human);
+        let tree_gone = self.leave_worktree();
         let s = &self.state;
-        let mut tree_gone = true;
-        if let Some(tree) = s.worktree.as_deref() {
-            let removed = self.host.is_worktree(&s.cwd, tree).and_then(|there| {
-                if there {
-                    // One a dead orchestrator left there would go on writing.
-                    host_job::stop_left(self.host, &s.setup_dir())?;
-                    self.host.remove_worktree(&s.cwd, tree, false).map(|()| true)
-                } else {
-                    Ok(false)
-                }
-            });
-            match removed {
-                Ok(true) => self.human.log(&format!("removed worktree {tree}")),
-                Ok(false) => {}
-                Err(e) => {
-                    self.human.log(&format!("could not remove worktree {tree}: {e}"));
-                    tree_gone = false;
-                }
-            }
-        }
         if let (true, true, Some(branch)) = (dropped, tree_gone, s.branch.as_deref()) {
             if let Err(e) = self.host.git(&s.cwd, &["branch", "--quiet", "--force", branch, &head]) {
                 self.human.log(&format!("could not move {branch} back to {head}: {e}"));

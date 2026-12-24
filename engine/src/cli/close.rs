@@ -1,6 +1,5 @@
 //! Cleaning up after a run nothing drives any more: the `close` command, for one run or every run of a project.
 
-use super::run_worktree::{run_worktree, RunWorktree};
 use super::sweep::{Step, Sweep, Sweeper, Swept};
 use super::{record_in_state, refuse_app_run, Connected};
 use std::time::{Duration, Instant};
@@ -15,6 +14,7 @@ use crate::constants::{EXIT_ERROR, RUNS_DIR};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, Host, RunScope};
 use crate::host_job;
+use crate::run_worktree::{run_worktree, RunWorktree};
 use crate::runs::Condition;
 use crate::state::{refs_prefix, Backend, RunState, SavedRun};
 

@@ -432,7 +432,7 @@ run's `branch_cleanup` (`kept: …`, or `deleted` when both sides are gone). The
 without changing its modification time, so a stale run does not look live again.
 
 A branch checked out in the run's own `--worktree` would stay for good when the worktree outlived the run:
-`leave_work_dir` only logs a removal that git refused, and `close` handles failed runs only. So for a candidate run
+`leave_worktree` only logs a removal that git refused, and `close` handles failed runs only. So for a candidate run
 whose saved `worktree` is its own, `.octoflow-ai/worktrees/<key>`, and still a worktree of the project, `prune` first
 decides the worktree, by a rule like the branch's: it is removed, without `--force`, when `git status` lists nothing,
 the run's own branch (or a detached HEAD) is checked out in it, and its HEAD is the pull request's head commit or an
@@ -470,17 +470,17 @@ closes it once git reads the repository again. What happens to the files depends
 
 - **A failed or stale `--worktree` run**: its own worktree is removed with `git worktree remove --force` after `close`
   lists the files `git status --porcelain --untracked-files=all` shows, which go with it. The run's own is the one at
-  `.octoflow-ai/worktrees/<key>` in the project, whichever way `state.json` spells the project's path, such as through a
-  symbolic link (`cli/run_worktree.rs`, the rule `prune` goes by too). A link below the project does not count: with
-  `.octoflow-ai` or `.octoflow-ai/worktrees` linked elsewhere, no worktree there is taken for a run's own. Nor is one
-  whose key another run of the project has too. Any other worktree `state.json` names, another run's or one made by
-  hand, is kept, and `close` says so and closes the run all the same. The branch is deleted only when it has no commit
-  beyond the run's `start_commit`, where its own work starts, and no worktree that stays has it checked out or is
-  rebasing or bisecting it, where git would refuse. Git also refuses for a worktree whose directory is gone but which it
-  still has registered; `close` then keeps the branch rather than have git forget the worktree, which may only have been
-  moved. The Builder never commits, so such a branch holds nothing; one that is kept is recorded with the reason. The
-  branch is looked at even when the worktree is already gone, so a `close` that failed after removing the worktree
-  finishes the job the next time.
+  `.octoflow-ai/worktrees/<key>` in the project, whichever way `state.json` spells the project's path, such as through
+  a symbolic link (`run_worktree.rs`, the rule `prune`, a run's end and a fix round's end go by too). A link below the
+  project does not count: with `.octoflow-ai` or `.octoflow-ai/worktrees` linked elsewhere, no worktree there is taken
+  for a run's own. Nor is one whose key another run of the project has too. Any other worktree `state.json` names,
+  another run's or one made by hand, is kept, and `close` says so and closes the run all the same. The branch is
+  deleted only when it has no commit beyond the run's `start_commit`, where its own work starts, and no worktree that
+  stays has it checked out or is rebasing or bisecting it, where git would refuse. Git also refuses for a worktree
+  whose directory is gone but which it still has registered; `close` then keeps the branch rather than have git forget
+  the worktree, which may only have been moved. The Builder never commits, so such a branch holds nothing; one that is
+  kept is recorded with the reason. The branch is looked at even when the worktree is already gone, so a `close` that
+  failed after removing the worktree finishes the job the next time.
 - **A failed or stale in-place run**: the checkout and its branch are the human's, so they stay as they are.
 - **A finished run**: a `--no-pr` run's worktree holds the change, so it stays, and `close` prints its path.
 
@@ -628,13 +628,14 @@ summary and metrics.
 commit it pushed, changed nothing, or dropped), so a resume finishes a round under way while the pull request is still
 open at that head, each part taken again only if not done yet: its files not written, its merge not made or not
 committed. A pull request merged, closed or pushed to since drops the round: its worktree is removed, never forced, and
-the run's branch moved back to the head the round answered, so a commit it never pushed cannot leave the branch diverged
-from `origin`'s. A worktree holding changes stays, since it may hold a resolution the human was sent to finish; a later
-round resets a clean tree left at another commit to the head it answers, and stops for the human at one with changes. A
-head a round already answered is not answered twice: the watch waits for the checks of the pushed head, and a round that
-changed nothing fails the run at the next look that still finds the failure. A dropped round answered nothing, so a head
-that fails again gets a round of its own. Every round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails
-the run at the first failure, as a watch did before it had fix rounds.
+the run's branch moved back to the head the round answered, so a commit it never pushed cannot leave the branch
+diverged from `origin`'s. A worktree holding changes stays, since it may hold a resolution the human was sent to
+finish, and so does one that is not the run's own ([Closing a run](#closing-a-run)); a later round resets a clean tree
+left at another commit to the head it answers, and stops for the human at one with changes. A head a round already
+answered is not answered twice: the watch waits for the checks of the pushed head, and a round that changed nothing
+fails the run at the next look that still finds the failure. A dropped round answered nothing, so a head that fails
+again gets a round of its own. Every round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails the run
+at the first failure, as a watch did before it had fix rounds.
 
 **Review rounds.** A run that answers reviews (`--answer-reviews`, saved as `answer_reviews`) reads, at each look at an
 open pull request, its unresolved review threads with a second `Host` operation, `review_threads`: one GraphQL query of

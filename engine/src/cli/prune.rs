@@ -6,12 +6,12 @@
 
 use indexmap::IndexMap;
 
-use super::run_worktree::{run_worktree, RunWorktree};
 use super::{record_in_state, Connected};
 use crate::constants::{BRANCH_PREFIX, CLOSED_BRANCH_GRACE};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, GhError, Host, PullRequest};
 use crate::host_job;
+use crate::run_worktree::{run_worktree, RunWorktree};
 use crate::state::{RunState, SavedRun};
 use crate::workflow::{origin_unreachable, reaching_origin, Collaborators};
 
