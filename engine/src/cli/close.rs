@@ -154,11 +154,12 @@ enum WorktreeFate {
 
 /// What close does to the branch of a failed or stale --worktree run.
 enum BranchFate {
-    /// It is deleted: it holds no commit beyond the run's base, and the Builder never commits, so it has nothing to lose.
+    /// It is deleted: it holds no commit beyond where the run's work starts (RunState::work_start), and the Builder
+    /// never commits, so it has nothing to lose.
     Deleted,
-    /// It stays, and why: a worktree that stays holds it (Host::checked_out_branches), or git
-    /// still has it held by one that is gone (Host::gone_worktree_holding), so git would not delete it, it has commits
-    /// beyond the base, or the run has no base to tell.
+    /// It stays, and why: a worktree that stays holds it (Host::checked_out_branches), or git still has it held by one
+    /// that is gone (Host::gone_worktree_holding), so git would not delete it, it has commits beyond where the run's
+    /// work starts, or the run has no base to tell.
     Kept(String),
 }
 
@@ -191,12 +192,12 @@ pub fn close_command(
 /// Every run loses its agents' place and its local refs (crate::state::refs_prefix), which hold the files its steps
 /// locked and its rounds' snapshots and which nothing else deletes once it is closed. A failed or stale --worktree run
 /// also loses its own worktree (run_worktree), changes and all (listed first), and its branch if that holds no commit
-/// beyond the run's base and no worktree that stays has it checked out; another worktree its state names is kept, and
-/// close says so. A finished run's worktree, where it is still there, is a --no-pr run's change, a run's ignored files
-/// or one git refused to remove (WorktreeFate::Kept), and an in-place run's checkout and branch are the human's to sort
-/// out, so both stay. Each step
-/// skips what is already gone, so a close that failed part way can be run again; closed is recorded only once every
-/// step has succeeded. A run already closed is left as it is, and its closed returned.
+/// beyond where the run's work starts and no worktree that stays has it checked out; another worktree its state names
+/// is kept, and close says so. A finished run's worktree, where it is still there, is a --no-pr run's change, a run's
+/// ignored files or one git refused to remove (WorktreeFate::Kept), and an in-place run's checkout and branch are the
+/// human's to sort out, so both stay. Each step skips what is already gone, so a close that failed part way can be run
+/// again; closed is recorded only once every step has succeeded. A run already closed is left as it is, and its closed
+/// returned.
 ///
 /// Errors: no run or several match run_ref (Sweeper::find); the run is Decision::Refused; its agents' backend or git
 /// cannot tell what is there; a step fails; or the state.json changed since it was read.
