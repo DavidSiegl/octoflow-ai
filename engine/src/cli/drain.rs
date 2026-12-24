@@ -12,10 +12,11 @@ use std::collections::HashMap;
 use super::args::{DrainArgs, DrainBacklog, RunArgs};
 use super::refresh::{has_conflict, refresh_conflict};
 use super::start::{flagged_workflow, watches_pr};
-use super::{new_run_id, prune, record_in_state, resume_command, ChildExit, Connected, Ended, Stop};
+use super::{hint_commands, new_run_id, prune, record_in_state, resume_command, ChildExit, Connected, Ended, Stop};
 use crate::constants::{EXIT_ERROR, EXIT_INTERRUPTED, EXIT_WAITING, RUNS_DIR};
 use crate::error::OrchestratorError;
 use crate::prompts::load_prompts;
+use crate::run_commands::RunCommands;
 use crate::runs::{Condition, Health, RUNNING, STALE};
 use crate::state::{Backend, RunState, SavedRun};
 
@@ -992,7 +993,7 @@ fn run_end(
     target: &[String],
 ) -> Result<Finished, Unfinished> {
     let Some(s) = run.and_then(|r| r.state().ok()).filter(|s| s.done()) else {
-        return Err(unfinished_run(run_id, run, world, cwd, target));
+        return Err(unfinished_run(run_id, run, world, cwd, &hint_commands(target)));
     };
     let pr = s.pr_url.clone().filter(|p| !p.is_empty());
     Ok(Finished { pr, code: super::run_exit_code(s), watched: s.watch_pr })
@@ -1037,14 +1038,21 @@ enum Remedy {
 }
 
 /// Why the run run_id is not finished, for run_end. run is the run as Host::run_states gives it, None when there is no
-/// such run; it must not be both readable and done. world, cwd and target are as run_end's.
-fn unfinished_run(run_id: &str, run: Option<&SavedRun>, world: &Connected, cwd: &str, target: &[String]) -> Unfinished {
+/// such run; it must not be both readable and done. world and cwd are as run_end's; commands is how a hint words a
+/// command about the run.
+fn unfinished_run(
+    run_id: &str,
+    run: Option<&SavedRun>,
+    world: &Connected,
+    cwd: &str,
+    commands: &RunCommands,
+) -> Unfinished {
     let unfinished = |why: String, remedy: Remedy| Unfinished { why, remedy, running: false };
     let Some(run) = run else {
         return unfinished(format!("is not under {cwd}/{RUNS_DIR}"), Remedy::StartOver);
     };
     let s = run.shown();
-    let resume = || Remedy::Resume(resume_command(run_id, target));
+    let resume = || Remedy::Resume(commands.on_run("resume", run_id));
     let condition = run.condition(world.with.machine);
     match &condition {
         Condition::Closed(closed) => unfinished(format!("was closed ({closed})"), Remedy::StartOver),

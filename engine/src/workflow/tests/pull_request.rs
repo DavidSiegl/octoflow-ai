@@ -25,6 +25,12 @@ fn position(calls: &[Vec<String>], start: &[&str]) -> usize {
     calls.iter().position(|c| c.starts_with(&strings(start))).unwrap_or_else(|| panic!("no git {start:?} in {calls:?}"))
 }
 
+/// Where in calls commit was pushed to BRANCH.
+fn position_of_push(calls: &[Vec<String>], commit: &str) -> usize {
+    let push = push_of(commit, BRANCH);
+    calls.iter().position(|c| *c == push).unwrap_or_else(|| panic!("no git {push:?} in {calls:?}"))
+}
+
 #[test]
 fn approved_change_becomes_a_pull_request() {
     let f = Fixture::new(rounds(&[APPROVE]));
@@ -34,7 +40,7 @@ fn approved_change_becomes_a_pull_request() {
     let commit = calls.iter().find(|c| c[0] == "commit").unwrap();
     let m = commit.iter().position(|a| a == "-m").unwrap();
     assert_eq!(commit[m + 1], "Add a token-bucket rate limiter");
-    assert!(calls.contains(&strings(&["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)])));
+    assert!(calls.contains(&push_of(&commit_on(BASE_COMMIT), BRANCH)));
     let host = f.host.state();
     let pr = &host.prs[0];
     assert_eq!((pr.base.as_str(), pr.head.as_str(), pr.draft), ("main", BRANCH, false));
@@ -411,7 +417,7 @@ fn moved_base_is_merged_before_the_push() {
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
     let commit = calls.iter().position(|c| c[0] == "commit").unwrap();
-    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
+    let push = position_of_push(&calls, &format!("merge-{UPSTREAM_COMMIT}"));
     assert!(commit < position(&calls, MERGE));
     assert!(position(&calls, MERGE) < push);
     assert_eq!(calls[position(&calls, MERGE)].last().unwrap(), UPSTREAM_COMMIT);
@@ -430,7 +436,7 @@ fn base_already_merged_is_not_merged_again() {
     let f = Fixture::new(script(None, None, None, APPROVE));
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
-    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
+    let push = position_of_push(&calls, &commit_on(BASE_COMMIT));
     // Publish finds the base in HEAD, so it has no merged base to save (Host::merge_upstream); the merge asks whether
     // one is already in progress, as a fix round's resume needs (Host::start_merge), then finds the base in HEAD too;
     // then the branch's commit is read, for the secret scan before the push.
@@ -471,7 +477,7 @@ fn conflicting(verdict_word: &str) -> (Fixture, RunState) {
 fn conflict_is_aborted_and_opens_a_draft_that_says_so() {
     let (f, _) = conflicting(APPROVE);
     let calls = git_calls(&f);
-    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
+    let push = position_of_push(&calls, &commit_on(BASE_COMMIT));
     assert!(position(&calls, MERGE) < position(&calls, &["merge", "--abort"]));
     assert!(position(&calls, &["merge", "--abort"]) < push);
     let host = f.host.state();

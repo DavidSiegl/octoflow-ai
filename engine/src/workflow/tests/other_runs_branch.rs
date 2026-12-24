@@ -1,7 +1,7 @@
 //! A run started in a checkout left on another run's branch, as a failed in-place run leaves it, refuses to take
 //! that branch as its base while that run is not closed, and once it is closed while origin does not have the branch.
 
-use super::one_run::{host_with_other_run, OTHER_ID};
+use super::one_run::{host_with_other_run, keep_other_run_apart, OTHER_ID};
 use super::worktree::worktree_run;
 use super::*;
 use crate::run_commands::RunCommands;
@@ -46,6 +46,23 @@ fn a_run_on_a_failed_runs_branch_is_refused_before_fetching() {
         );
         assert!(!f.host.state().git_calls.iter().any(|c| c[0] == "fetch"), "worktree: {worktree}");
         assert!(f.herdr.state().calls.is_empty(), "worktree: {worktree}");
+    }
+}
+
+#[test]
+fn the_command_to_close_a_run_kept_apart_names_its_directory() {
+    let given = |flags: &[&str]| flags.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+    for (flags, command) in [
+        (given(&[]), "of close 537935 --cwd /proj/pkg"),
+        (given(&["--cwd", "~/my proj"]), "of close 537935 --cwd /proj/pkg"),
+        (given(&["--machine", "box", "--cwd", "~/my proj"]), "of close 537935 --machine box --cwd /proj/pkg"),
+    ] {
+        let host = on_failed_runs_branch(false);
+        keep_other_run_apart(&host);
+        let f = Fixture::on(host, new_state(), approved());
+        let commands = RunCommands::new("of", &flags);
+        let message = failure(f.workflow(RunSettings { commands, ..RunSettings::default() }).run());
+        assert!(message.contains(&format!("close that run with `{command}` once")), "{flags:?}: {message}");
     }
 }
 

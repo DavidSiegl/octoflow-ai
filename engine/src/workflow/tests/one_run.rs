@@ -35,6 +35,17 @@ pub(super) fn host_with_other_run(age: u64, saved: &[(&str, Value)]) -> Rc<FakeH
     Rc::new(host)
 }
 
+/// Move run OTHER_ID of host, as host_with_other_run gives it, to /proj/pkg, a directory of /proj's checkout kept apart
+/// (crate::project_dir::Project::apart).
+pub(super) fn keep_other_run_apart(host: &FakeHost) {
+    let mut h = host.state();
+    let text = h.files.shift_remove(&format!("{}/state.json", other_dir())).unwrap();
+    let mut state: Value = serde_json::from_str(&text).unwrap();
+    state["cwd"] = Value::from("/proj/pkg");
+    h.files.insert(format!("/proj/pkg/.octoflow-ai/runs/{OTHER_ID}/state.json"), state.to_string());
+    h.nested = vec!["pkg".to_string()];
+}
+
 /// The run fails naming the other run, records that in its own state.json, and starts no agent.
 fn assert_refused(f: &Fixture, settings: RunSettings, beat: &str) {
     let other_path = format!("{}/state.json", other_dir());
@@ -176,13 +187,8 @@ fn a_worktree_run_and_one_in_the_checkout_do_not_refuse_each_other() {
 
 #[test]
 fn a_new_run_is_refused_while_another_runs_in_a_directory_kept_apart_below_the_top_level() {
-    let host = host_with_other_run(16, &[("cwd", Value::from("/proj/pkg"))]);
-    {
-        let mut h = host.state();
-        let state = h.files.shift_remove(&format!("{}/state.json", other_dir())).unwrap();
-        h.files.insert(format!("/proj/pkg/.octoflow-ai/runs/{OTHER_ID}/state.json"), state);
-        h.nested = vec!["pkg".to_string()];
-    }
+    let host = host_with_other_run(16, &[]);
+    keep_other_run_apart(&host);
     let f = Fixture::on(host, new_state(), approved());
     let message = failure(f.workflow(RunSettings::default()).run());
     assert!(message.starts_with(&format!("run {OTHER_ID} is running in /proj/pkg (pid ")), "{message}");

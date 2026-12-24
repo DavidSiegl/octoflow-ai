@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 
 use crate::constants::{
     DEFAULT_HARNESS, DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_WATCH_FIXES, DEFAULT_TURN_TIMEOUT,
-    LOCAL_REFS_PREFIX, RUNS_DIR, SUCCEEDED,
+    LOCAL_REFS_PREFIX, RUNS_DIR, SUCCEEDED, WORKTREES_DIR,
 };
 use crate::error::OrchestratorError;
 use crate::git_names::{is_branch_name, is_commit_id};
@@ -70,7 +70,10 @@ pub enum PushOnly {
 pub struct RunState {
     pub run_id: String,
     pub task: String,
-    /// The project's checkout, which holds the run directory (dir) and .octoflow-ai/.gitignore.
+    /// The project's checkout, which holds the run directory (dir) and .octoflow-ai/.gitignore, by its absolute path: a
+    /// state.json with any other text here does not read (absolute_path). Empty only in a state SavedRun::shown gives
+    /// of an unreadable run, when the checkout is not known.
+    #[serde(deserialize_with = "absolute_path")]
     pub cwd: String,
     /// The backend the run's agents run in; saved only for an ACP run, which it makes one of ACP_STATE_FORMAT.
     #[serde(default, skip_serializing_if = "Backend::is_herdr")]
@@ -715,11 +718,24 @@ fn optional_branch_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option
     optional_held_to(d, is_branch_name, "a git branch name")
 }
 
-/// Reads a directory a run saved, or null for none, refusing text that is not an absolute path: the directory goes to
-/// git as an argument, where text that starts with `-` would be an option. Absolute as on the project's machine, a Unix
-/// one, wherever this engine runs.
+/// The kind of text a saved directory is held_to.
+const ABSOLUTE_PATH: &str = "an absolute path";
+
+/// Whether path is absolute on the project's machine, a Unix one, wherever this engine runs.
+fn is_absolute_path(path: &str) -> bool {
+    path.starts_with('/')
+}
+
+/// Reads a directory a run saved, refusing text that is not an absolute path: the directory goes to git and to the
+/// desktop app's opener as an argument, where text that starts with `-` would be an option, and any other relative path
+/// would be taken from the directory the reading process happens to run in.
+fn absolute_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    held_to(String::deserialize(d)?, is_absolute_path, ABSOLUTE_PATH)
+}
+
+/// absolute_path's, for a field that is null for none.
 fn optional_absolute_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    optional_held_to(d, |path| path.starts_with('/'), "an absolute path")
+    optional_held_to(d, is_absolute_path, ABSOLUTE_PATH)
 }
 
 /// A turn's wait on something outside the run while it stands (TurnRecord::waiting_on).
@@ -1149,8 +1165,8 @@ impl RunState {
     }
 
     /// The state of a saved state.json object that from_saved refuses, as far as it reads: each of its fields that
-    /// reads as RunState's field of that name, every other field at new's defaults, and the fields RunState does not
-    /// have in unknown. For showing a run of another format (SavedRun::shown), never for acting on it.
+    /// reads as RunState's field of that name, every other field at new's defaults, cwd empty, and the fields RunState
+    /// does not have in unknown. For showing a run of another format (SavedRun::shown), never for acting on it.
     fn from_readable_fields(saved: &Object) -> RunState {
         let mut fields = blank_fields();
         let known: std::collections::HashSet<String> = fields.keys().cloned().collect();
@@ -1166,9 +1182,14 @@ impl RunState {
                 fields.shift_remove(key);
             }
         }
+        let cwd_reads = fields.get("cwd") == saved.get("cwd");
         let Ok(mut state) = serde_json::from_value::<RunState>(Value::Object(fields)) else {
             unreachable!("every field is new's or one that reads")
         };
+        if !cwd_reads {
+            // blank_fields' stand-in, which would name a directory the run is not in.
+            state.cwd.clear();
+        }
         state.unknown =
             saved.iter().filter(|(k, _)| !known.contains(k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
         state
@@ -1310,6 +1331,12 @@ impl RunState {
     /// The run directory, in the project's checkout.
     pub fn dir(&self) -> String {
         run_dir(&self.cwd, &self.run_id)
+    }
+
+    /// Where the run's own git worktree goes in its project, given as cwd: made there by a --worktree run, or for a fix
+    /// round of a run in the project's checkout. The run saves the path as worktree once it is to have one.
+    pub fn own_worktree(&self, cwd: &str) -> String {
+        format!("{cwd}/{WORKTREES_DIR}/{}", self.key())
     }
 
     /// Where the watch is (watch), as the run's log words it and `show` while the run is running
@@ -1629,7 +1656,7 @@ impl SavedRun {
     }
 
     /// The run's state as far as it reads, for what list and show print: for an unreadable run, each field of its
-    /// state.json that reads as that field, the rest at RunState::new's defaults. Never to act on.
+    /// state.json that reads as that field, the rest at RunState::new's defaults, cwd empty. Never to act on.
     pub fn shown(&self) -> &RunState {
         &self.state
     }
@@ -1662,9 +1689,10 @@ pub fn find_run<'r>(runs: &'r [SavedRun], run_ref: &str, cwd: &str) -> Result<&'
     }
 }
 
-/// Every field of state.json, format included, each with a new run's value: all the fields RunState knows.
+/// Every field of state.json, format included, each with a new run's value: all the fields RunState knows. They
+/// read as a RunState, so cwd, which has no default, is a stand-in that reads: "/".
 fn blank_fields() -> Object {
-    let Value::Object(mut fields) = RunState::new("", "", "").to_json() else {
+    let Value::Object(mut fields) = RunState::new("", "", "/").to_json() else {
         unreachable!("a run state is an object")
     };
     // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, push_only,

@@ -176,8 +176,7 @@ impl Workflow<'_> {
             self.end_turn(role, path)?;
             return Ok(out);
         }
-        let last = self.state.agents.get(role).cloned();
-        let how = self.agent(role).map_err(|e| self.keep_session(role, last.as_ref(), e))?;
+        let (how, replaced) = self.agent(role)?;
         // A wait is the session's that reported it (waiting_path): one that is not the session prompted for this turn
         // going on, as after its agent exited and was started again, knows nothing of it.
         let goes_on = matches!(how, How::Alive | How::Started(AgentStart::Resumed))
@@ -194,7 +193,7 @@ impl Workflow<'_> {
             // agent can write its file before its turn started (its mtime still can: end_turn counts that as the
             // start).
             let started = if self.state.turns.under_way(&file).is_some() { None } else { Some(self.host.now()?) };
-            self.deliver(role, path, &message).map_err(|e| self.keep_session(role, last.as_ref(), e))?;
+            self.deliver(role, path, &message).map_err(|e| self.keep_session(role, replaced.as_ref(), e))?;
             // Recorded only once the prompt is taken. Dying between sending and confirming costs one duplicate
             // prompt, which the role answers by writing the same file again.
             self.state.prompted = Some(file.clone());
@@ -215,16 +214,14 @@ impl Workflow<'_> {
         Ok(out)
     }
 
-    /// e, which ended the start or first prompt of the role's agent, once the role's record holds the session of last,
-    /// its record before, again (unsaved) if a fresh agent that took last's place has exited unprompted. What made the
-    /// fresh one exit may have kept the session from being resumed too, so the next resume has to try it again.
-    fn keep_session(&mut self, role: &str, last: Option<&AgentRecord>, e: Stopped) -> Stopped {
-        let Some(last) = last.filter(|l| l.session.is_some()) else { return e };
+    /// e, which ended the start or first prompt of the role's agent, once the role's record holds the session of
+    /// replaced, the record `agent` says a fresh agent took the place of, again (unsaved) if the fresh one has exited.
+    /// What made it exit may have kept the session from being resumed too, so the next resume has to try it again.
+    fn keep_session(&mut self, role: &str, replaced: Option<&AgentRecord>, e: Stopped) -> Stopped {
+        let Some(replaced) = replaced.filter(|r| r.session.is_some()) else { return e };
         let exited = matches!(self.agents.find(&self.state, role), Ok(None));
-        if let Some(agent) = self.state.agents.get_mut(role) {
-            if exited && agent.unprompted == Some(AgentStart::Restarted) {
-                *agent = AgentRecord { pane: agent.pane.clone(), ..last.clone() };
-            }
+        if let Some(agent) = self.state.agents.get_mut(role).filter(|_| exited) {
+            *agent = AgentRecord { pane: agent.pane.clone(), ..replaced.clone() };
         }
         e
     }
@@ -857,13 +854,17 @@ impl Workflow<'_> {
         })
     }
 
-    /// Make sure the role's agent is running, and say how: as `alive` finds it, else started again. Errors: a fresh
-    /// one exits before it can be prompted, as when the human refuses its startup dialog; its backend fails.
-    fn agent(&mut self, role: &str) -> Outcome<How> {
+    /// Make sure the role's agent is running, and say how: as `alive` finds it, else started again. With it comes the
+    /// record of the agent whose conversation is lost to a fresh one this call started (AgentStart::Restarted); None
+    /// for any other, also one found alive that an earlier orchestrator restarted, whose record is the role's newest.
+    ///
+    /// Errors: a fresh one exits before it can be prompted, as when the human refuses its startup dialog; its backend
+    /// fails. If the fresh one has exited then, the session it was to replace is kept (keep_session).
+    fn agent(&mut self, role: &str) -> Outcome<(How, Option<AgentRecord>)> {
         let known = self.state.agents.get(role).cloned();
         if let Some(known) = &known {
             if let Some(how) = self.alive(role, known)? {
-                return Ok(how);
+                return Ok((how, None));
             }
         }
         let next = self.next_harness(role)?;
@@ -879,7 +880,7 @@ impl Workflow<'_> {
             } else {
                 // Keeps the conversation: for the Spec Collector that is the interview itself.
                 match self.start(role, record.clone(), AgentStart::Resumed) {
-                    Ok(true) => return Ok(How::Started(AgentStart::Resumed)),
+                    Ok(true) => return Ok((How::Started(AgentStart::Resumed), None)),
                     Ok(false) => {}
                     Err(StartFailure::Refused(e)) => {
                         self.human.log(&format!("[{role}] could not resume session {session}: {e}"));
@@ -890,12 +891,14 @@ impl Workflow<'_> {
             }
         }
         // A role whose last agent never took a prompt, nor got past its startup, lost no conversation with it.
-        let lost = known.is_some_and(|k| k.unprompted != Some(AgentStart::New) || k.past_startup);
-        let start = if lost { AgentStart::Restarted } else { AgentStart::New };
-        if !self.start(role, record, start)? {
-            return Err(self.exited_unprompted(role));
-        }
-        Ok(How::Started(start))
+        let replaced = known.filter(|k| k.unprompted != Some(AgentStart::New) || k.past_startup);
+        let start = if replaced.is_some() { AgentStart::Restarted } else { AgentStart::New };
+        let failed = match self.start(role, record, start) {
+            Ok(true) => return Ok((How::Started(start), replaced)),
+            Ok(false) => self.exited_unprompted(role),
+            Err(e) => e.into(),
+        };
+        Err(self.keep_session(role, replaced.as_ref(), failed))
     }
 
     /// How the role's agent of the record known is ready, when its backend finds it alive; None when it has exited.

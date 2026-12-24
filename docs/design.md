@@ -433,7 +433,7 @@ without changing its modification time, so a stale run does not look live again.
 
 A branch checked out in the run's own `--worktree` would stay for good when the worktree outlived the run:
 `leave_work_dir` only logs a removal that git refused, and `close` handles failed runs only. So for a candidate run
-whose saved `worktree` is directly under `.octoflow-ai/worktrees/` and still a worktree of the project, `prune` first
+whose saved `worktree` is its own, `.octoflow-ai/worktrees/<key>`, and still a worktree of the project, `prune` first
 decides the worktree, by a rule like the branch's: it is removed, without `--force`, when `git status` lists nothing,
 the run's own branch (or a detached HEAD) is checked out in it, and its HEAD is the pull request's head commit or an
 ancestor of it. What it holds that git tracks can then be restored from the pull request; ignored files go with the
@@ -442,7 +442,7 @@ with build output, such as `target/` or `node_modules/`, for good.) A worktree w
 branch checked out, or commits that head lacks, or one git refuses to remove (locked, say), is kept, with its reason
 recorded in `branch_cleanup` beside the branch's own (a kept worktree keeps its branch checked out, unless it now holds
 another one). Worktrees no run names, or
-outside `.octoflow-ai/worktrees/`, are never touched, nor are a finished `--no-pr` run's (it holds the change) or a
+that are not the own one of the run naming them, are never touched, nor are a finished `--no-pr` run's (it holds the change) or a
 failed run's (`close`). Before reading which branches are checked out, `prune` runs `git worktree prune` (not in a
 `--dry-run`), which forgets every worktree of the repository whose directory is gone, not only the runs'. A worktree
 whose directory is gone holds no branch, so a `--dry-run` reads its branch as free either way.
@@ -468,12 +468,19 @@ as a `--no-pr` run's, has none, and `close` runs no git command for them. A run 
 refuses the repository, such as a checkout of dubious ownership, is not closed: `close` fails, naming the refs, and
 closes it once git reads the repository again. What happens to the files depends on whose they are:
 
-- **A failed or stale `--worktree` run**: the worktree is the run's own, so it is removed with
-  `git worktree remove --force` after `close` lists the files `git status --porcelain --untracked-files=all` shows,
-  which go with it. The branch is deleted only when it has no commit beyond the run's `base`. The Builder never
-  commits, so such a branch holds nothing; one with commits is kept, and the reason recorded. The branch is looked at
-  even when the worktree is already gone, so a `close` that failed after removing the worktree finishes the job the
-  next time.
+- **A failed or stale `--worktree` run**: its own worktree is removed with `git worktree remove --force` after `close`
+  lists the files `git status --porcelain --untracked-files=all` shows, which go with it. The run's own is the one at
+  `.octoflow-ai/worktrees/<key>` in the project, whichever way `state.json` spells the project's path, such as through a
+  symbolic link (`cli/run_worktree.rs`, the rule `prune` goes by too). A link below the project does not count: with
+  `.octoflow-ai` or `.octoflow-ai/worktrees` linked elsewhere, no worktree there is taken for a run's own. Nor is one
+  whose key another run of the project has too. Any other worktree `state.json` names, another run's or one made by
+  hand, is kept, and `close` says so and closes the run all the same. The branch is deleted only when it has no commit
+  beyond the run's `start_commit`, where its own work starts, and no worktree that stays has it checked out or is
+  rebasing or bisecting it, where git would refuse. Git also refuses for a worktree whose directory is gone but which it
+  still has registered; `close` then keeps the branch rather than have git forget the worktree, which may only have been
+  moved. The Builder never commits, so such a branch holds nothing; one that is kept is recorded with the reason. The
+  branch is looked at even when the worktree is already gone, so a `close` that failed after removing the worktree
+  finishes the job the next time.
 - **A failed or stale in-place run**: the checkout and its branch are the human's, so they stay as they are.
 - **A finished run**: a `--no-pr` run's worktree holds the change, so it stays, and `close` prints its path.
 
@@ -1037,8 +1044,9 @@ conflicts (`.github/workflows/automerge.yml` says which wait).
   committed the Builder's work, would show the Reviewer an empty diff. It, `start_commit`, `head_before_turns`,
   `merged_base` and `setup_owed` must be full commit ids: a `state.json` with other text in one does not read, as the
   engine gives them to git as revisions, where text such as `--output=<path>` would be an option. The `head` of a fix
-  round is held to one too, `base_branch` and `branch` to a name git takes for a branch, and `worktree` to an absolute
-  path. The branch names GitHub gives for a conflicting pull request must be such names too, before either is fetched.
+  round is held to one too, `base_branch` and `branch` to a name git takes for a branch, and `cwd` and `worktree` to an
+  absolute path. The branch names GitHub gives for a conflicting pull request must be such names too, before either is
+  fetched.
 - **A resumed turn gets a fresh timeout.** The downtime is not the role's fault, and a saved deadline would
   often expire at once.
 - **A block is saved before its report is moved, and the move is finished on resume.** Saving after the move,

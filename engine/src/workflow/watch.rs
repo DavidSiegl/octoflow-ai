@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::turn::rejected_path;
 use super::{turn, Outcome, Stopped, Workflow};
-use crate::constants::{REMOTE, WORKTREES_DIR};
+use crate::constants::REMOTE;
 use crate::error::OrchestratorError;
 use crate::host::{
     git_status, Check, CheckOutcome, FailedCheck, GhError, ReviewThread, Scanned, WatchedPr, FAILED_LOG_LINES,
@@ -599,7 +599,7 @@ impl<'a> Workflow<'a> {
     }
 
     /// Have a worktree of the run's branch, at origin's, for a fix round to work in, and the run's agents working
-    /// there: the run's own worktree path, or for a run in the project's checkout WORKTREES_DIR/<its key>, recorded as
+    /// there: the run's own worktree path, or for a run in the project's checkout RunState::own_worktree, recorded as
     /// RunState::worktree from then on, so that the run's git steps, gate snapshots and agents all go there and the
     /// checkout stays the human's. One still there is taken as it is while its HEAD is head, the pull request's head
     /// the round answers, or holds it, as the round's own work an earlier orchestrator left; at any other commit, as
@@ -611,7 +611,7 @@ impl<'a> Workflow<'a> {
     pub(super) fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
         let s = &self.state;
         let cwd = s.cwd.clone();
-        let tree = s.worktree.clone().unwrap_or_else(|| format!("{cwd}/{WORKTREES_DIR}/{}", s.key()));
+        let tree = s.worktree.clone().unwrap_or_else(|| s.own_worktree(&cwd));
         let branch =
             s.branch.clone().ok_or_else(|| OrchestratorError("a fix round before the run has a branch".into()))?;
         self.agents.close(&self.state, self.human);
@@ -792,8 +792,7 @@ impl<'a> Workflow<'a> {
         let head = self.host.git_head(&wd)?.unwrap_or_default();
         if head != fix.head {
             let leaks = self.state.leaks_path(&format!("watch-fix-{k}"));
-            let cwd = self.state.cwd.clone();
-            self.rewrite_on_leak(&fix.head, |host, base, branch| host.push_branch(&wd, &cwd, branch, base, &leaks))?;
+            self.push_branch(&wd, &fix.head, &leaks)?;
         }
         Ok(head)
     }

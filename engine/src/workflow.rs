@@ -30,7 +30,7 @@ use crate::local_gate;
 use crate::package_index::PackageIndexes;
 use crate::paths::file_name;
 use crate::pipeline::{past_the_steps, Pipeline, Step, DONE, PUBLISH, QUALITY, WATCH};
-use crate::project_dir::checkout_runs;
+use crate::project_dir::{checkout_runs, CheckoutRun};
 use crate::prompts::Prompts;
 use crate::proofs::PROOF_TIMEOUT;
 use crate::pull_request::{
@@ -40,7 +40,7 @@ use crate::quality::parse_gate;
 use crate::run_commands::RunCommands;
 use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
-use crate::state::{AgentStart, PushOnly, RunState, SavedRun};
+use crate::state::{AgentStart, PushOnly, RunState};
 use crate::summary::{run_metrics, run_summary, turn_tokens};
 use crate::workflow_file::{run_pipeline, workflow_definition};
 use step_prompt::RunView;
@@ -144,8 +144,8 @@ pub struct RunSettings {
     /// (Pipeline::seeded_start): written as the contract step's file before the run's first state.json, where a
     /// resume, which is given none, finds it. None for every other run.
     pub spec: Option<SpecFile>,
-    /// How the run's hints word a command for the human to type, such as the one that closes another run; not saved,
-    /// since a resume may be typed with other flags than the run's start.
+    /// How the run's hints word a command for the human to type about a run of its project; not saved, since a
+    /// resume may be typed with other flags than the run's start.
     pub commands: RunCommands,
 }
 
@@ -641,9 +641,9 @@ impl<'a> Workflow<'a> {
 
     /// The runs in this run's checkout other than this one, those of a directory kept apart included, as
     /// checkout_runs gives them. Errors: as checkout_runs'.
-    fn other_runs(&self) -> Result<Vec<SavedRun>, OrchestratorError> {
+    fn other_runs(&self) -> Result<Vec<CheckoutRun>, OrchestratorError> {
         let mut runs = checkout_runs(self.host, &self.state.cwd)?;
-        runs.retain(|run| run.shown().run_id != self.state.run_id);
+        runs.retain(|run| run.saved.shown().run_id != self.state.run_id);
         Ok(runs)
     }
 
@@ -660,11 +660,11 @@ impl<'a> Workflow<'a> {
         }
         for run in self.other_runs()? {
             // As far as it reads: a run another release drives shares the checkout too.
-            let other = run.shown();
+            let other = run.saved.shown();
             if other.worktree.is_some() || other.phase == WATCH {
                 continue;
             }
-            if let Some(why) = run.condition(self.machine).running_why() {
+            if let Some(why) = run.saved.condition(self.machine).running_why() {
                 return Err(OrchestratorError(format!(
                     "run {} is running in {} ({why}); one run at a time per checkout: wait for it, stop it, or \
                      use another clone",
@@ -946,7 +946,7 @@ impl<'a> Workflow<'a> {
     /// leaves it, and that closed run, alone while this run is not closed (cli::prune::prune_branches), as deleting it
     /// would close this run's pull request; this run's own sweep, before it records it, spares it as the branch checked
     /// out (cli::prune::sweep_branches). The error says to check out that run's base, after the run ends when it is
-    /// running; for a run not closed, also to close it once done: by the command RunSettings::commands words, or from
+    /// running; for a run not closed, also to close it once done: by the command CheckoutRun::commands words, or from
     /// the desktop app for one of its runs. Errors also when origin cannot be asked, naming the closed run whose branch
     /// it was asked about. Errors, after those checks, as base_on_origin's.
     fn base_to_take(&self, branch: &str) -> Result<Option<String>, OrchestratorError> {
@@ -955,7 +955,7 @@ impl<'a> Workflow<'a> {
             return Ok(None);
         }
         for run in self.other_runs()? {
-            let other = run.shown();
+            let other = run.saved.shown();
             if other.branch.as_deref() != Some(branch) {
                 continue;
             }
@@ -976,7 +976,7 @@ impl<'a> Workflow<'a> {
                 }
                 format!("which origin does not have; check out {base}")
             } else {
-                match run.condition(self.machine).running_why() {
+                match run.saved.condition(self.machine).running_why() {
                     Some(why) => {
                         format!("which is running ({why}); wait for it to end, then check out {base}")
                     }
@@ -986,7 +986,7 @@ impl<'a> Workflow<'a> {
                     ),
                     _ => format!(
                         "which is not closed; check out {base}, and close that run with `{}` once you are done with it",
-                        self.commands.on_run("close", id)
+                        run.commands(&self.commands).on_run("close", id)
                     ),
                 }
             };
@@ -1476,17 +1476,15 @@ impl<'a> Workflow<'a> {
             self.rewrite_on_leak(&base, |host, base, branch| {
                 host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished, &leaks)
             })?;
-            let cwd = self.state.cwd.clone();
-            let push = |host: &dyn Host, base: &str, branch: &str| host.push_branch(&wd, &cwd, branch, base, &leaks);
             if self.state.opens_pull_request() {
                 // A conflict is left to the human: the branch is pushed without the merge and the pull request says
                 // what conflicts.
                 let base_branch = self.base_branch()?;
                 self.merge_moved_base(&wd, &branch, &base_branch)?;
-                self.rewrite_on_leak(&base, push)?;
+                self.push_branch(&wd, &base, &leaks)?;
                 self.open_pull_request(&branch, &base, &base_branch, &title, &spec, &quality)?;
             } else {
-                self.rewrite_on_leak(&base, push)?;
+                self.push_branch(&wd, &base, &leaks)?;
                 self.state.push_only = Some(PushOnly::Pushed);
                 self.save()?;
                 self.human.log(&format!("pushed {branch}, without a pull request, as --no-pr asked"));
@@ -1703,6 +1701,28 @@ impl<'a> Workflow<'a> {
              {branch} deleted{worktree_fate}"
         ));
         Ok(())
+    }
+
+    /// Push the run's branch from wd, the run's work directory or a fix round's worktree, once the scan of its commits
+    /// beyond base finds no secret (Host::push_branch), and have it track origin's branch; leaks_path is where the
+    /// scan's report goes. A branch that is at another commit after the push is logged, since what it got meanwhile is
+    /// not on origin. A failure to track, or to read that commit, is only logged too: origin has the branch by then.
+    /// Errors: as rewrite_on_leak, nothing pushed.
+    fn push_branch(&self, wd: &str, base: &str, leaks_path: &str) -> Result<(), OrchestratorError> {
+        self.rewrite_on_leak(base, |host, base, branch| {
+            let pushed = host.push_branch(wd, &self.state.cwd, branch, base, leaks_path)?;
+            if let Err(e) = host.track_origin_branch(wd, branch) {
+                self.human.log(&format!("pushed {branch}, but could not set its upstream to {REMOTE}'s branch: {e}"));
+            }
+            match host.branch_commit(wd, branch) {
+                Ok(Some(local)) if local != pushed => self.human.log(&format!(
+                    "{branch} moved to {local} during the push, which published {pushed}: what it got since is only local"
+                )),
+                Ok(_) => {}
+                Err(e) => self.human.log(&format!("pushed {branch}, but could not read its commit after that: {e}")),
+            }
+            Ok(())
+        })
     }
 
     /// push(host, base, branch), a scan of the run's branch, or its push, of the commits it has beyond base: at

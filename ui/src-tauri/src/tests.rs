@@ -459,12 +459,11 @@ fn a_run_whose_folder_is_gone_is_refused_saying_so() {
 }
 
 #[test]
-fn a_run_whose_folder_is_no_absolute_path_is_refused() {
-    // The checkout of a run without a worktree: the engine reads whatever a state.json holds there.
+fn a_run_whose_checkout_is_no_absolute_path_is_refused_with_the_engine_s_reason() {
     let project = scratch_dir();
     save_run(&project, &octoflow_engine::state::RunState::new("r1", "a task", "-x"));
     let refused = run_folder(&project, "r1").path();
-    assert_eq!(refused, Err("run r1 saves its folder as -x, not an absolute path".to_string()));
+    assert_eq!(refused, Err("run state r1 is invalid: cwd: \"-x\" is not an absolute path".to_string()));
 }
 
 #[test]

@@ -12,11 +12,11 @@ use super::{
     ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, Issue, ListedIssue, PutBack, RestoreError,
     ReviewThread, RunFileText, Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
 };
-use crate::constants::WORKTREES_DIR;
+use crate::constants::{RUNS_DIR, WORKTREES_DIR};
 use crate::error::OrchestratorError;
 use crate::host::tests::FAKE_TOKEN;
 use crate::quality::Leak;
-use crate::state::SavedRun;
+use crate::state::{run_key, SavedRun};
 use serde_json::Value;
 
 pub(crate) mod memory_runs;
@@ -243,13 +243,13 @@ pub(crate) struct FakeState {
     /// (parent, message) of each snapshot, whose commit is snap<n>.
     pub snapshots: Vec<(String, String)>,
     /// origin's branches, by name, with their commit: the branch FakeHost::new checks out, at its HEAD, as a base
-    /// branch pushed and current; and those `push --set-upstream` created. `ls-remote` reads them.
+    /// branch pushed and current; and those `push` created. `ls-remote` reads them.
     pub remote: IndexMap<String, String>,
     /// The branch origin's HEAD names, its default branch, which `ls-remote --symref origin HEAD` reads; None: it
     /// names none.
     pub origin_head: Option<String>,
     /// Each local branch's upstream, as `<remote> <remote ref>` (`origin refs/heads/main`), which `for-each-ref`
-    /// reads; a branch not here has none.
+    /// reads and `config branch.<name>.merge` sets; a branch not here has none.
     pub upstream_config: HashMap<String, String>,
     /// The stderr of a failing `ls-remote` of origin, which reads remote; None reads it.
     pub list_remote_error: Option<String>,
@@ -726,6 +726,13 @@ impl FakeState {
                 let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
                 return ok(&self.upstream_config.get(b).map(|u| format!("{u}\n")).unwrap_or_default());
             }
+            ["config", "--get", "branch.autoSetupRebase"] => return status(1),
+            // The remote is always origin; the upstream counts as set once its ref is.
+            ["config", key, "origin"] if key.starts_with("branch.") && key.ends_with(".remote") => {}
+            ["config", key, git_ref] if key.starts_with("branch.") && key.ends_with(".merge") => {
+                let b = &key["branch.".len()..key.len() - ".merge".len()];
+                self.upstream_config.insert(b.to_string(), format!("origin {git_ref}"));
+            }
             ["branch", "--quiet", "-D", b] => {
                 // As git: a branch a worktree has checked out, one whose directory is gone but not yet pruned too.
                 if let Some((path, _)) = self.worktrees.iter().find(|(_, held)| held.as_str() == *b) {
@@ -890,19 +897,16 @@ impl FakeState {
         ok("")
     }
 
-    /// `git push` to origin: a local branch pushed under its own name with `--set-upstream`, both sides in full, which
-    /// remote then holds at the branch's commit, with a tracking branch; or the delete of a branch from remote with a
-    /// lease, which fails unless remote has it at the commit the lease names ("None" for no branch), and drops its
-    /// tracking branch too.
+    /// `git push` to origin: a commit, as `<commit>^{commit}`, to a branch in full, which remote then holds at that
+    /// commit, with a tracking branch; or the delete of a branch from remote with a lease, which fails unless remote
+    /// has it at the commit the lease names ("None" for no branch), and drops its tracking branch too.
     fn git_push(&mut self, args: &[&str]) -> Completed {
         match args {
-            ["push", "--quiet", "--set-upstream", "origin", refspec] => {
-                let sides = refspec.split_once(':').filter(|(local, remote)| local == remote);
-                let b = sides.and_then(|(local, _)| local.strip_prefix("refs/heads/"));
-                let b = b.unwrap_or_else(|| panic!("FakeHost plays no push of {refspec}"));
-                let commit = self.branch_commit(b).unwrap_or_else(|| panic!("FakeHost has no branch {b} to push"));
-                let commit = commit.to_string();
-                self.remote.insert(b.to_string(), commit);
+            ["push", "--quiet", "origin", refspec] => {
+                let (commit, b) = refspec
+                    .split_once("^{commit}:refs/heads/")
+                    .unwrap_or_else(|| panic!("FakeHost plays no push of {refspec}"));
+                self.remote.insert(b.to_string(), commit.to_string());
                 self.tracking.insert(b.to_string());
             }
             ["push", "--quiet", lease, "origin", "--delete", git_ref] if lease.starts_with("--force-with-lease=") => {
@@ -1349,9 +1353,39 @@ impl Host for FakeHost {
         Ok(leaks)
     }
 
-    fn is_worktree(&self, _cwd: &str, path: &str) -> Result<bool, OrchestratorError> {
+    /// The path as given, as resolve_dir's; no path is taken for missing.
+    fn physical_dir(&self, path: &str) -> Result<Option<String>, OrchestratorError> {
+        Ok(Some(path.to_string()))
+    }
+
+    /// The paths as given, as physical_dir's.
+    fn physical_dirs(&self, paths: &[&str]) -> Result<Vec<String>, OrchestratorError> {
+        Ok(paths.iter().map(|path| path.to_string()).collect())
+    }
+
+    /// None: no rebase or bisect is modelled.
+    fn branches_in_progress(&self, trees: &[&str]) -> Result<Vec<Vec<String>>, OrchestratorError> {
+        Ok(vec![vec![]; trees.len()])
+    }
+
+    /// The vanished worktree that holds branch, until `git worktree prune` forgets it.
+    fn gone_worktree_holding(&self, _cwd: &str, branch: &str) -> Result<Option<String>, OrchestratorError> {
         let s = self.state();
-        Ok(s.worktrees.contains_key(path) && !s.vanished_worktrees.contains(path))
+        Ok(s.vanished_worktrees.iter().find(|p| s.worktrees.get(*p).is_some_and(|held| held == branch)).cloned())
+    }
+
+    /// The run directories in `files`.
+    fn other_runs_with_key(&self, cwd: &str, run_id: &str) -> Result<Vec<String>, OrchestratorError> {
+        let s = self.state();
+        let runs = format!("{cwd}/{RUNS_DIR}/");
+        let ids = s.files.keys().filter_map(|path| path.strip_prefix(&runs)?.split_once('/').map(|(id, _)| id));
+        let others: BTreeSet<&str> = ids.filter(|id| *id != run_id && run_key(id) == run_key(run_id)).collect();
+        Ok(others.into_iter().map(String::from).collect())
+    }
+
+    fn worktree_at(&self, _cwd: &str, path: &str) -> Result<Option<String>, OrchestratorError> {
+        let s = self.state();
+        Ok((s.worktrees.contains_key(path) && !s.vanished_worktrees.contains(path)).then(|| path.to_string()))
     }
 
     fn gh_run(&self, _cwd: &str, args: &[&str]) -> Result<Completed, OrchestratorError> {

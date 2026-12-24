@@ -12,13 +12,13 @@ use std::collections::HashMap;
 use super::{drain_ready, unfinished_run, Backlog, Finished, Outcome, Remedy, Unfinished};
 use crate::cli::args::{DrainArgs, RunArgs};
 use crate::cli::start::issue_task;
-use crate::cli::{prune, stop, Connected, Stop};
+use crate::cli::{hint_commands, prune, stop, Connected, Stop};
 use crate::constants::{EXIT_ERROR, EXIT_WAITING};
 use crate::error::OrchestratorError;
 use crate::host::ListedIssue;
-use crate::project_dir::checkout_runs;
+use crate::project_dir::{checkout_runs, CheckoutRun};
+use crate::run_commands::RunCommands;
 use crate::runs::Condition;
-use crate::state::SavedRun;
 
 /// Run the open issues labelled label, in world on the project at cwd, as drain_command says, and return drain's exit
 /// status: 0 once no labelled issue is left to start, EXIT_WAITING when those left wait on open blockers, each printed
@@ -32,7 +32,7 @@ use crate::state::SavedRun;
 pub(super) fn drain_issues(args: &DrainArgs, label: &str, world: &Connected, cwd: &str) -> Result<i32, Stop> {
     let stopped = |e: OrchestratorError| stop(e, world.with.interrupt, None);
     let mut issues = IssueBacklog::read(world, cwd, label).map_err(stopped)?;
-    issues.failed_run(world, &args.run.target.flags()).map_err(stopped)?;
+    issues.failed_run(world, &hint_commands(&args.run.target.flags())).map_err(stopped)?;
     if args.dry_run {
         return Ok(issues.dry_run_end(args.jobs, world));
     }
@@ -51,8 +51,8 @@ struct IssueBacklog {
     cwd: String,
     /// Each issue any listing of this drain gave; an item's index is its index here.
     items: Vec<Item>,
-    /// The project's runs, as the last listing gave them.
-    runs: Vec<SavedRun>,
+    /// The runs of the project's checkout, as the last listing gave them.
+    runs: Vec<CheckoutRun>,
     /// By URL, whether each pull request that closes an issue is open, as gh said since the last listing; one not here
     /// has not been asked about since.
     open_prs: HashMap<String, bool>,
@@ -147,9 +147,9 @@ impl IssueBacklog {
         order
     }
 
-    /// The project's runs of issue number, as the last listing gave them (RunState::issue).
-    fn runs_of(&self, number: u64) -> impl Iterator<Item = &SavedRun> {
-        self.runs.iter().filter(move |run| run.shown().issue.as_ref().is_some_and(|issue| issue.number == number))
+    /// The checkout's runs of issue number, as the last listing gave them (RunState::issue).
+    fn runs_of(&self, number: u64) -> impl Iterator<Item = &CheckoutRun> {
+        self.runs.iter().filter(move |run| run.saved.shown().issue.as_ref().is_some_and(|issue| issue.number == number))
     }
 
     /// Whether item i can start now, as Standing says: a run of it counts as not closed unless its state, as far as it
@@ -162,7 +162,9 @@ impl IssueBacklog {
             return Standing::Skipped(None);
         }
         let number = item.issue.number;
-        if let Some(run) = self.runs_of(number).find(|r| r.shown().closed_line().is_none()) {
+        if let Some(CheckoutRun { saved: run, .. }) =
+            self.runs_of(number).find(|r| r.saved.shown().closed_line().is_none())
+        {
             let condition = run.condition(world.with.machine).name();
             return Standing::Skipped(Some(format!("its run {} is {condition}, not closed", run.shown().run_id)));
         }
@@ -219,15 +221,16 @@ impl IssueBacklog {
 
     /// Fail when a listed issue has a failed run (Condition::Failed), oldest issue first, as a spec whose Run: line
     /// names an unfinished run fails the drain: the human is to resume it, or close or forget it to start the issue
-    /// over, before drain takes the issue again. target is the --machine and --cwd flags as given, for a resume command.
+    /// over, before drain takes the issue again. commands is how a hint words a command about a run of the project.
     /// Errors: that, naming the issue, the run and what to do (unfinished_sentence).
-    fn failed_run(&self, world: &Connected, target: &[String]) -> Result<(), OrchestratorError> {
+    fn failed_run(&self, world: &Connected, commands: &RunCommands) -> Result<(), OrchestratorError> {
         for i in self.order() {
             let issue = &self.items[i].issue;
             for run in self.runs_of(issue.number) {
-                if let Condition::Failed(_) = run.condition(world.with.machine) {
-                    let run_id = &run.shown().run_id;
-                    let unfinished = unfinished_run(run_id, Some(run), world, &self.cwd, target);
+                if let Condition::Failed(_) = run.saved.condition(world.with.machine) {
+                    let run_id = &run.saved.shown().run_id;
+                    let commands = run.commands(commands);
+                    let unfinished = unfinished_run(run_id, Some(&run.saved), world, &self.cwd, &commands);
                     return Err(OrchestratorError(unfinished_sentence(issue, run_id, &unfinished)));
                 }
             }

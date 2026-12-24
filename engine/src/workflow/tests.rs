@@ -150,9 +150,9 @@ fn strings(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
 }
 
-/// What Host::push_branch gives `git push` for branch.
-fn refspec(branch: &str) -> String {
-    format!("refs/heads/{branch}:refs/heads/{branch}")
+/// The arguments of the `git push` by which Host::push_branch publishes commit as origin's branch.
+fn push_of(commit: &str, branch: &str) -> Vec<String> {
+    strings(&["push", "--quiet", "origin", &format!("{commit}^{{commit}}:refs/heads/{branch}")])
 }
 
 fn text(saved: &Object, key: &str) -> Option<String> {

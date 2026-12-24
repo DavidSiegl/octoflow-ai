@@ -560,11 +560,12 @@ pub fn parser(config: &ConfigDir) -> clap::Command {
             "Clean up after a run that is finished, failed or stale, and record it in the run's state, so that \
              resume refuses it. Closes the run's herdr workspace and deletes its local refs. A failed or stale \
              --worktree run also loses its worktree, uncommitted changes included, which are listed first, and its \
-             branch, unless that has commits beyond the run's base. A finished run keeps its worktree; an in-place \
-             run keeps its checkout and branch. A running run is refused. With --all, every run of the project in \
-             turn: a running run, or one whose state cannot be read, is skipped and named, one already closed is \
-             counted, and a run that fails to close does not stop the others but makes the exit status 1. Run \
-             directories stay, so list and show still show closed runs until forget deletes them.",
+             branch, unless that has commits beyond where the run's work started or another worktree has it checked \
+             out. A finished run keeps its worktree; an in-place run keeps its checkout and branch. A running run is \
+             refused. With --all, every run of the project in turn: a running run, or one whose state cannot be read, \
+             is skipped and named, one already closed is counted, and a run that fails to close does not stop the \
+             others but makes the exit status 1. Run directories stay, so list and show still show closed runs until \
+             forget deletes them.",
         )
         .args(target_args())
         .arg(run_ref_arg())
