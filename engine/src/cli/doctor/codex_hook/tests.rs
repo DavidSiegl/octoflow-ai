@@ -4,7 +4,7 @@ use super::*;
 use crate::host::tests::{environment, tool, FakeSsh};
 use crate::host::ProcessHost;
 use crate::interrupt::Interrupt;
-use crate::test_support::{ended, TempDir};
+use crate::test_support::{ended, hearing_sigint, raise_once_written, TempDir};
 
 /// The hook herdr's integration adds, as codex 0.179.0 lists it, less the fields nothing reads.
 const HERDRS: &str = r#"{"eventName":"sessionStart","command":"bash '/home/u/.codex/herdr-agent-state.sh' session","sourcePath":"/home/u/.codex/hooks.json","enabled":true,"trustStatus":"STATUS"}"#;
@@ -104,7 +104,7 @@ fn an_answer_no_trust_can_be_read_from_says_why() {
 #[test]
 fn a_codex_that_ends_without_an_answer_is_quoted() {
     let said = unreadable("echo starting >&2; echo 'error: no such command' >&2; exit 2");
-    assert_eq!(said, "`codex app-server` ended without an answer: error: no such command");
+    assert_eq!(said, "`codex app-server` gave no answer: error: no such command");
 }
 
 #[test]
@@ -126,21 +126,91 @@ fn a_codex_that_does_not_answer_is_ended_also_when_it_ignores_its_stdin_and_sigt
     });
 }
 
-#[test]
-fn a_codex_that_its_npm_wrapper_cannot_end_is_ended_with_the_wrapper() {
-    let dir = TempDir::new();
-    // npm's wrapper passes SIGTERM on to the codex it started, and waits for that one to end.
+/// Has dir's codex be npm's wrapper around one that ignores its stdin and SIGTERM: it passes SIGTERM on to that one, and
+/// waits for it to end. Returns the file the wrapped one's pid is in once it runs.
+fn wrapped_codex(dir: &TempDir) -> String {
     let real = dir.join("real");
     codex(
-        &dir,
+        dir,
         &format!(
             "(trap '' TERM; exec sleep 600) & real=$!; echo $real > '{real}'\n\
              trap 'kill $real' TERM\nwhile kill -0 $real; do wait $real; done"
         ),
     );
+    real
+}
+
+/// This machine with only dir's bin/ on its PATH, which gets the named tools beside what is there.
+fn only_with(dir: &TempDir, tools: &[&str]) -> ProcessHost {
+    let bin = dir.join("bin");
+    for name in tools {
+        let found = std::process::Command::new("sh").args(["-c", "command -v \"$1\"", "_", name]).output().unwrap();
+        let path = String::from_utf8(found.stdout).unwrap();
+        std::os::unix::fs::symlink(path.trim(), format!("{bin}/{name}")).unwrap();
+    }
+    let mut vars = environment(None, &[]);
+    vars.retain(|(name, _)| name != "PATH");
+    vars.push(("PATH".into(), bin.into()));
+    ProcessHost::in_environment(vars.into_iter(), &Interrupt::new())
+}
+
+/// The tools ASK runs, but for setsid.
+const TOOLS: [&str; 8] = ["cat", "env", "mkfifo", "mktemp", "rm", "sleep", "tail", "true"];
+
+#[test]
+fn a_codex_behind_npms_wrapper_is_ended_with_it_also_without_ps_and_awk() {
+    let (dir, bare) = (TempDir::new(), TempDir::new());
+    let reals = [&dir, &bare].map(wrapped_codex);
     trusted_within(&here(&dir), None, 2).unwrap_err();
-    assert!(ended(&dir.join("pid")), "the wrapper runs on");
-    assert!(ended(&real), "the codex behind the wrapper runs on");
+    trusted_within(&only_with(&bare, &[&TOOLS[..], &["sh", "setsid"]].concat()), None, 2).unwrap_err();
+    for (dir, real) in [&dir, &bare].into_iter().zip(&reals) {
+        assert!(ended(&dir.join("pid")), "the wrapper runs on");
+        assert!(ended(real), "the codex behind the wrapper runs on");
+    }
+}
+
+#[test]
+fn what_codex_starts_once_it_is_told_to_end_is_ended_too() {
+    let dir = TempDir::new();
+    let late = dir.join("late");
+    codex(
+        &dir,
+        &format!(
+            "trap '(trap \"\" TERM; exec sleep 600) & echo $! > \"{late}\"; exit' TERM\nwhile :; do sleep 0.1; done"
+        ),
+    );
+    trusted_within(&here(&dir), None, 2).unwrap_err();
+    assert!(ended(&late));
+}
+
+#[test]
+fn a_machine_that_cannot_give_codex_a_group_of_its_own_does_not_start_it() {
+    // A sh without job control where there is no terminal, as dash is: here one that never makes the group.
+    let dir = TempDir::new();
+    codex(&dir, "exec sleep 600");
+    let host = only_with(&dir, &[&TOOLS[..], &["bash"]].concat());
+    tool(
+        &dir.join("bin"),
+        "sh",
+        "#!/bin/bash\nset() { [ \"$1\" = -m ] || builtin set \"$@\"; }\nexport -f set\nexec bash \"$@\"\n",
+    );
+    let detail = trusted_within(&host, None, 2).unwrap_err().detail;
+    assert!(detail.contains("cannot start a command in a process group of its own"), "{detail}");
+    assert!(!std::path::Path::new(&dir.join("pid")).exists(), "codex was started");
+}
+
+#[test]
+fn an_interrupted_check_ends_codex() {
+    let dir = TempDir::new();
+    let real = wrapped_codex(&dir);
+    // Jenkins runs the tests ignoring SIGINT, which a shell cannot trap then.
+    tool(&dir.join("bin"), "sh", &hearing_sigint("exec /bin/sh \"$@\"\n"));
+    let interrupt = Interrupt::new();
+    let host = ProcessHost::in_environment(environment(Some(&dir.join("bin")), &[]).into_iter(), &interrupt);
+    let raised = raise_once_written(&real, &interrupt);
+    herdr_hook_trusted(&host, None).unwrap_err();
+    raised.join().unwrap();
+    assert!(ended(&dir.join("pid")) && ended(&real), "codex runs on");
 }
 
 #[test]

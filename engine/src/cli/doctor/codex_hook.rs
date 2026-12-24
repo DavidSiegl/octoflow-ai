@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use super::{Probed, Unmet};
 use crate::error::OrchestratorError;
 use crate::host::{ExecError, Host, DEFAULT_TIMEOUT};
+use crate::host_job::in_group;
 
 /// The script herdr's integration has Codex's hook run, by its file name, which tells that hook from the others.
 const HERDR_HOOK_SCRIPT: &str = "herdr-agent-state.sh";
@@ -17,29 +18,27 @@ const HOOKS_REQUEST: &str = "octoflow-hooks";
 const NO_ANSWER_STATUS: i32 = 124;
 
 /// Starts `codex app-server`, gives it the messages on stdin and prints the line that answers HOOKS_REQUEST, waited for
-/// $1 tenths of a second or a little longer. Exits NO_ANSWER_STATUS when none came, 1 when Codex ended without one, with
-/// the end of Codex's standard error on its own. Codex has ended by the time it exits.
+/// $1 tenths of a second or a little longer. Exits NO_ANSWER_STATUS when none came, 1 when Codex ended without one or
+/// could not be started, with why at the end of its standard error. No process of Codex's group is left by the time it
+/// exits, also when a signal it can trap ends it.
 ///
 /// Codex drops what it has not answered when its stdin closes, so that is a FIFO the shell holds open until the answer
-/// is there, and closes to have Codex exit; one that does not within a second gets SIGTERM, and what is left of it a second
-/// later SIGKILL, each of its processes, since a Codex npm installed is a wrapper that can pass on only the first. The
-/// time limit is the script's own because a command that outruns the Host's is not stopped on a machine reached over
-/// SSH.
-pub(super) const ASK: &str = r#"d=$(mktemp -d) || exit 1
-trap 'rm -rf -- "$d"' EXIT
+/// is there, and closes to have Codex exit. Codex runs in a process group of its own (in_group), since the one npm
+/// installs is a wrapper, which can pass SIGTERM on to the real one but not SIGKILL: what is left of the group a second
+/// after the FIFO closes gets SIGTERM, and a second later SIGKILL. The time limit is the script's own because a command
+/// that outruns the Host's is not stopped on a machine reached over SSH.
+pub(super) const ASK: &str = concat!(
+    in_group!(),
+    r#"g=
+left() { kill -0 -"$g" 2>/dev/null; }
+d=$(mktemp -d) || exit 1
+trap '[ -z "$g" ] || kill -KILL -"$g" 2>/dev/null; rm -rf -- "$d"' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 mkfifo "$d/in" || exit 1
-codex app-server >"$d/out" 2>"$d/err" <"$d/in" &
-server=$!
-exec 3>"$d/in"
+in_group "$d/out" "$d/err" sh -c 'exec codex app-server < "$1"' _ "$d/in" || exit 1
+# For reading too, so that this does not wait for a Codex that ended before it opened its end.
+exec 3<>"$d/in"
 cat >&3
-running() { kill -0 "$server" 2>/dev/null; }
-# The pids of the server and of every process under it.
-processes() {
-  echo "$server"
-  ps -A -o pid= -o ppid= | awk -v top="$server" '{ parent[$1] = $2 }
-    END { for (pid in parent) { p = parent[pid]; while (p > 1 && p != top) p = parent[p]; if (p == top) print pid } }'
-}
 # A last line without its newline is one Codex is still writing, which read fails on.
 answered() {
   while IFS= read -r line; do
@@ -50,29 +49,29 @@ answered() {
 i=0
 while :; do
   # Looked at before the answer, so that one given just before Codex ended is still read.
-  running; ended=$?
+  kill -0 "$g" 2>/dev/null; ended=$?
   if answered; then status=0; break; fi
   if [ "$ended" != 0 ]; then status=1; break; fi
   if [ "$i" -ge "$1" ]; then status=124; break; fi
   sleep 0.1; i=$((i + 1))
 done
 exec 3>&-
-i=0; signalled=
-while running; do
-  # Listed before the signal: a process whose parent it ends is no longer found under the server.
-  case $i in 10) signalled=$(processes); kill "$server" ;; 20) break ;; esac
+i=0
+while left && [ "$i" -lt 20 ]; do
+  [ "$i" != 10 ] || kill -TERM -"$g" 2>/dev/null
   sleep 0.1; i=$((i + 1))
 done
-[ -z "$signalled" ] || kill -KILL $signalled 2>/dev/null
-wait "$server" 2>/dev/null
+# With none left, the group's id may be given out again, so the trap is not to signal it.
+left || g=
 if [ "$status" = 0 ]; then printf '%s\n' "$line"; else tail -n 5 "$d/err" >&2; fi
-exit "$status""#;
+exit "$status""#
+);
 
 /// That Codex on host, where it is installed with herdr's integration, starts without asking about the hook that
 /// integration adds, in the directory project (a leading ~ meaning the home directory there), or, without one, where
 /// host's commands run. Unmet, with the fix: Codex does not trust the hook, or not as it is now; or its trust cannot
-/// be read, because Codex gives no usable answer in time or lists no such hook. Codex has ended once this returns, unless
-/// host's connection broke off.
+/// be read, because Codex gives no usable answer in time or lists no such hook. No process of Codex's group is left
+/// once this returns, unless host's connection broke off.
 pub(super) fn herdr_hook_trusted(host: &dyn Host, project: Option<&str>) -> Probed {
     trusted_within(host, project, ANSWER_TENTHS)
 }
@@ -123,7 +122,7 @@ fn listed_hooks(host: &dyn Host, project: Option<&str>, tenths: u32) -> Result<V
         _ => {
             let stderr = String::from_utf8_lossy(&exec.stderr);
             let said = stderr.lines().map(str::trim).rfind(|l| !l.is_empty()).map(|l| format!(": {l}"));
-            return Err(format!("`codex app-server` ended without an answer{}", said.unwrap_or_default()));
+            return Err(format!("`codex app-server` gave no answer{}", said.unwrap_or_default()));
         }
     }
     let answer: Value = serde_json::from_slice(&exec.stdout)
