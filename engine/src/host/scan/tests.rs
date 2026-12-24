@@ -1084,6 +1084,45 @@ fn a_key_on_another_machine_is_found_by_real_gitleaks_and_a_clean_change_publish
     assert_eq!(found, [(leak, "cfg.py".to_string())]);
 }
 
+#[test]
+fn a_merge_whose_sides_merged_each_other_before_is_read_whole_by_real_gitleaks_in_a_partial_clone() {
+    let s = Scan::with_real_gitleaks();
+    let r = &s.repo;
+    let file = |a: &str, m: &str, z: &str| {
+        let same = "line\n".repeat(20);
+        format!("{a}\n{same}{m}\n{same}{z}\n")
+    };
+    r.commit(&[("f.txt", &file("a", "m", "z"))], "before both");
+    r.git(&["switch", "--quiet", "-c", "side"]);
+    let side = r.commit(&[("f.txt", &file("a", "m", "side"))], "side");
+    r.git(&["switch", "--quiet", "main"]);
+    let main = r.commit(&[("f.txt", &file("main", "m", "z"))], "main");
+    r.git(&["merge", "--quiet", "--no-edit", &side]);
+    r.commit(&[("f.txt", &file("main again", "m", "side"))], "main again");
+    r.git(&["switch", "--quiet", "side"]);
+    r.git(&["merge", "--quiet", "--no-edit", &main]);
+    r.commit(&[("f.txt", &file("main", "m", "side again"))], "side again");
+    r.git(&["switch", "--quiet", "main"]);
+    let base = r.git(&["rev-parse", "HEAD"]).trim().to_string();
+    r.git(&["merge", "--quiet", "--no-edit", "side"]);
+    let tip = r.git(&["rev-parse", "HEAD"]).trim().to_string();
+    assert_eq!(r.git(&["merge-base", "--all", "main~1", "side"]).lines().count(), 2);
+    r.git(&["push", "--quiet", "origin", "main", "side", "main~1:refs/heads/before"]);
+    r.host.git(&s.origin, &["config", "uploadpack.allowFilter", "true"]).unwrap();
+    let (url, report) = (format!("file://{}", s.origin), format!("{}/leaks-publish.json", s.run_dir));
+    for filter in ["blob:none", "tree:0"] {
+        let of_filter = format!("--filter={filter}");
+        r.host.git(&r.outside, &["clone", "--quiet", &of_filter, "--no-checkout", &url, filter]).unwrap();
+        let clone = format!("{}/{filter}", r.outside);
+        // The last merge alone is unpublished then: a scan of an earlier one would have the oldest f.txt fetched for
+        // it.
+        r.host.git(&clone, &["remote", "set-head", "origin", "-d"]).unwrap();
+        r.host.git(&clone, &["update-ref", "-d", "refs/remotes/origin/main"]).unwrap();
+        let scanned = r.host.scan_secrets(&clone, &tip, &base, Scanned::Unpublished, &report);
+        assert_eq!(scanned, Ok(vec![]), "{filter}");
+    }
+}
+
 /// Has the clone say that it is a partial one in the way of git before 2.24 alone.
 const PARTIAL_BY_EXTENSION: &str = "cd \"$1\" && git config --unset remote.origin.promisor && \
     git config --unset remote.origin.partialclonefilter && git config core.repositoryFormatVersion 1 && \
@@ -1093,28 +1132,40 @@ const PARTIAL_BY_EXTENSION: &str = "cd \"$1\" && git config --unset remote.origi
 fn a_change_in_a_partial_clone_is_read_whole_by_real_gitleaks_whatever_the_clone_is_set_to() {
     let s = Scan::with_real_gitleaks();
     let r = &s.repo;
-    // On origin: a merge whose sides both changed dir/a.txt, one of them moving it, and changed a file each.
+    // On origin: a merge whose sides both changed dir/a.txt, one of them moving it, and changed a file each. And
+    // one side changed old.txt, which the other deleted, adding new.txt: git reads both to see whether that is a move.
     let lines = |first: &str, last: &str| format!("{first}\n{}{last}\n", "line\n".repeat(40));
-    let base = r.commit(&[("dir/a.txt", &lines("a", "z")), ("b.txt", "b\n"), ("c.txt", "c\n")], "files");
+    let base = r.commit(
+        &[("dir/a.txt", &lines("a", "z")), ("b.txt", "b\n"), ("c.txt", "c\n"), ("old.txt", "1\n2\n3\n")],
+        "files",
+    );
     r.git(&["switch", "--quiet", "-c", "side"]);
     r.git(&["mv", "dir/a.txt", "dir/moved.txt"]);
-    r.commit(&[("dir/moved.txt", &lines("A", "z")), ("b.txt", "B\n")], "side");
+    r.git(&["rm", "--quiet", "old.txt"]);
+    r.commit(&[("dir/moved.txt", &lines("A", "z")), ("b.txt", "B\n"), ("new.txt", "4\n5\n6\n")], "side");
     r.git(&["switch", "--quiet", "main"]);
-    r.commit(&[("dir/a.txt", &lines("a", "Z")), ("c.txt", "C\n")], "main");
-    r.git(&["merge", "--quiet", "--no-edit", "side"]);
+    r.commit(&[("dir/a.txt", &lines("a", "Z")), ("c.txt", "C\n"), ("old.txt", "1\n2\nthree\n")], "main");
+    let merged = r.host.git_run(&r.path, &["merge", "--quiet", "--no-edit", "side"], 60).unwrap();
+    assert_eq!(merged.status, 1, "old.txt is no conflict: {merged:?}");
+    r.git(&["rm", "--quiet", "old.txt"]);
+    r.git(&["commit", "--quiet", "--no-edit"]);
     let tip = r.git(&["rev-parse", "HEAD"]).trim().to_string();
     r.git(&["push", "--quiet", "origin", "main", "side", "main~1:refs/heads/before"]);
     r.host.git(&s.origin, &["config", "uploadpack.allowFilter", "true"]).unwrap();
     let url = format!("file://{}", s.origin);
     let report = format!("{}/leaks-publish.json", s.run_dir);
 
-    const SIDES_PUBLISHED: &str = "both sides published";
     let set = |setting: &str| format!("cd \"$1\" && git config {setting}");
     let grafts = format!("echo {tip} > \"$1/.git/info/grafts\"");
     // The merge alone is unpublished then, and what its sides last had in common is in no diff of a commit scanned.
-    let sides_published = "cd \"$1\" && git remote set-head origin -d && git update-ref -d refs/remotes/origin/main";
+    let merge_alone = |setting: &str| {
+        let published = "git remote set-head origin -d && git update-ref -d refs/remotes/origin/main";
+        format!("{} && {published}", set(setting))
+    };
     for (case, how, dir) in [
-        (SIDES_PUBLISHED, sides_published.to_string(), ""),
+        ("both sides published", merge_alone("x.y 1"), ""),
+        ("both sides published, merge.renames", merge_alone("merge.renames false"), ""),
+        ("both sides published, merge.renameLimit", merge_alone("merge.renameLimit 1"), ""),
         ("as cloned", "true".to_string(), ""),
         ("by the extension", PARTIAL_BY_EXTENSION.to_string(), ""),
         ("diff.relative, from a subdirectory", set("diff.relative true"), "/dir"),
@@ -1128,7 +1179,8 @@ fn a_change_in_a_partial_clone_is_read_whole_by_real_gitleaks_whatever_the_clone
             r.host.git(&r.outside, &["clone", "--quiet", &of_filter, "--no-checkout", &url, "partial"]).unwrap();
             r.host.check(&["sh", "-c", &how, "_", &clone], None, 60).unwrap();
             put(&format!("{clone}/dir/x"), "");
-            let which = if case == SIDES_PUBLISHED { Scanned::Unpublished } else { Scanned::SinceBase };
+            let which =
+                if case.starts_with("both sides published") { Scanned::Unpublished } else { Scanned::SinceBase };
             let scanned = r.host.scan_secrets(&format!("{clone}{dir}"), &tip, &base, which, &report);
             assert_eq!(scanned, Ok(vec![]), "{case}, {filter}");
             std::fs::remove_dir_all(&clone).unwrap();
