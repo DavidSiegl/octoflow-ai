@@ -800,8 +800,8 @@ struct RunFolder {
 impl RunFolder {
     /// The run's folder, as its state.json in project saves it. Errors, saying so: a run that is not one path segment
     /// (empty, `.`, `..`, or holding `/` or `\`); no such run in project; a state.json that cannot be read, or that
-    /// the engine does not read (`SavedRun::state`, which also refuses one naming another run, or whose folder is not an
-    /// absolute path); and a folder that is not a directory now, as a closed run's removed worktree is not.
+    /// the engine does not read (`SavedRun::state`, which also refuses one naming another run, or whose folder is not
+    /// an absolute path); and a folder that is not a directory now, as a closed run's removed worktree is not.
     fn path(&self) -> Result<PathBuf, String> {
         let RunFolder { project, run } = self;
         if run.is_empty() || run == "." || run == ".." || run.contains(['/', '\\']) {
