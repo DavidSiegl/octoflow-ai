@@ -84,11 +84,11 @@ Each round, the orchestrator:
    `origin`'s base branch that the checkout holds. Commits you have not pushed, those made during the interview
    included, are published with the change and so are judged as part of it: the gate, the reviewers' diff and the secret
    scan start at that base, and settings such a commit changes apply only once `origin` has it. The log says when a run
-   starts from such commits. A base without `ci/gate.pin` follows the
-   octoflow that starts the run's first quality round, and is judged by the release that engine was built with
-   (`BUILT_IN_PIN`, this repository's own `ci/gate.pin`), which the run keeps in its state, so a resume by an octoflow
-   built with another release still judges every round by the first one's; a base without `gate.toml` is judged by the
-   gate's defaults and one without `pyproject.toml` by the linters' own, never by the change's;
+   starts from such commits. A base without `ci/gate.pin` follows the octoflow that starts the run's first quality
+   round, and is judged by the release that engine was built with (`BUILT_IN_PIN`, this repository's own `ci/gate.pin`),
+   which the run keeps in its state, so a resume by an octoflow built with another release still judges every round by
+   the first one's; a base without `gate.toml` is judged by the gate's defaults and one without `pyproject.toml` by the
+   linters' own, never by the change's;
 3. checks the snapshot out as a worktree of the run's repository into `gate-<n>-<q>/job-<k>/tree` under the run's
    directory, `k` counting the round's starts, as a resume starts it again: the gate judges the files the Builder
    never told git about, and what the gate and the tests write never reaches the run's
@@ -374,7 +374,7 @@ so never reaches the gate. The orchestrator runs these itself, in each quality r
 `quality.md` and before it writes `quality-<n>-<q>.md`; a gate that could not judge gets none of them. They run only
 with `--quality-gate`. The spec is the contract step's file, `spec.md` in the default workflow, or the run's task for a
 workflow without one. Each check is an `OrchestratorCheck` in `orchestrator_checks`, and judges the change from the
-run's base to the round's snapshot, but for the commits you had not pushed before the run's first turn, which the spec
+run's base to the round's snapshot, but for the commits you had not pushed before the run's first prompt, which the spec
 never asked for: where the checkout had them all then (`head_before_turns` in `state.json`), the checks start at the
 commit the run's own work started from (`start_commit`), and the reviewers are told that those commits were there. One
 commit made later, during the interview, and all of them are held against the spec. So are they in a watch's fix rounds,

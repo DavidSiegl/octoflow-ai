@@ -13,7 +13,7 @@ use crate::json::Object;
 use crate::paths::{file_name, split_extension};
 use crate::pipeline::QUALITY;
 use crate::prompts::Prompt;
-use crate::state::{AgentRecord, AgentStart, Blocked, RunState, TurnRecord};
+use crate::state::{AgentRecord, AgentStart, Blocked, HeadBeforeTurns, RunState, TurnRecord};
 use crate::timestamp::iso_utc;
 use serde_json::Value;
 
@@ -186,13 +186,21 @@ impl Workflow<'_> {
             self.record_wait(&file, None)?;
         }
         let message = self.prompt_for(how, &file, &t.text, t.fresh_text.as_deref(), path)?;
-        self.announce(role, how, message.is_some(), &t.announce)?;
+        // A resumed or restarted turn keeps its record and start. Read before the prompt goes out, so that no agent can
+        // write its file before its turn started (its mtime still can: end_turn counts that as the start).
+        let opens = message.is_some() && self.state.turns.under_way(&file).is_none();
+        let started = if opens { Some(self.host.now()?) } else { None };
+        // Settled before the human is told, so that a run killed at that save does not tell them twice. Until the
+        // prompt itself, a failure leaves the run as unprompted as it was.
+        let head_before_turns = self.state.head_before_turns.clone();
+        let told =
+            self.settle_head_before_turns().and_then(|()| self.announce(role, how, message.is_some(), &t.announce));
+        if let Err(e) = told {
+            self.state.head_before_turns = head_before_turns;
+            return Err(e);
+        }
         self.human.log(&format!("[{role}] working in {}", self.whereabouts(role)));
         if let Some(message) = message {
-            // A resumed or restarted turn keeps its record and start. Read before the prompt goes out, so that no
-            // agent can write its file before its turn started (its mtime still can: end_turn counts that as the
-            // start).
-            let started = if self.state.turns.under_way(&file).is_some() { None } else { Some(self.host.now()?) };
             self.deliver(role, path, &message).map_err(|e| self.keep_session(role, last.as_ref(), e))?;
             // Recorded only once the prompt is taken. Dying between sending and confirming costs one duplicate
             // prompt, which the role answers by writing the same file again.
@@ -368,6 +376,17 @@ impl Workflow<'_> {
         } else {
             Err(self.exited_unprompted(role))
         }
+    }
+
+    /// Save the HEAD this start found (Workflow::head_at_start) as RunState::head_before_turns, unless a prompt may
+    /// have gone out already. Called before each prompt is sent, so that a run killed at any point after counts as
+    /// prompted. Errors: saving fails.
+    fn settle_head_before_turns(&mut self) -> Outcome<()> {
+        if self.state.head_before_turns != Some(HeadBeforeTurns::Unprompted) {
+            return Ok(());
+        }
+        self.state.head_before_turns = self.head_at_start.clone().map(HeadBeforeTurns::At);
+        self.save()
     }
 
     /// The end of a run whose role's agent exited before it took a prompt, naming where its reason can be read.

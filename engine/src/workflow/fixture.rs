@@ -23,7 +23,7 @@ use crate::json::Object;
 use crate::package_index::PackageIndexes;
 use crate::pypi::fake::FakePyPI;
 use crate::runs::{pid_alive, ThisMachine};
-use crate::state::{AgentRecord, QualityGate, RunState, TurnRecord};
+use crate::state::{AgentRecord, HeadBeforeTurns, QualityGate, RunState, TurnRecord};
 use serde_json::Value;
 
 /// The id of the run every test starts unless it says otherwise.
@@ -494,14 +494,17 @@ pub(crate) fn gated_note(path: &str) -> String {
 }
 
 /// A RunState saved by an earlier orchestrator in phase and round rnd, in workspace w1 whose root pane is w1:p1, with
-/// agents for roles. Its base is BASE_COMMIT past the spec phase.
+/// agents for roles. Past the spec phase, BASE_COMMIT is its base and where HEAD was before its first prompt.
 pub(crate) fn saved_run(phase: &str, rnd: u32, roles: &[&str]) -> RunState {
     let mut state = new_state();
     state.phase = phase.to_string();
     state.round = rnd;
     state.workspace_id = "w1".to_string();
     state.root_pane = "w1:p1".to_string();
-    state.base = (phase != "spec").then(|| BASE_COMMIT.to_string());
+    if phase != "spec" {
+        state.base = Some(BASE_COMMIT.to_string());
+        state.head_before_turns = Some(HeadBeforeTurns::At(BASE_COMMIT.to_string()));
+    }
     for role in roles {
         let pane = match *role {
             "spec" => "w1:p1",

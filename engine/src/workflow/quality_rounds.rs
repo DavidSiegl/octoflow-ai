@@ -192,7 +192,7 @@ impl<'a> Workflow<'a> {
     /// a monotonic time.
     ///
     /// They hold the change against the run's spec, so they leave out the commits that were in the checkout before the
-    /// run's first turn, which the spec never asked for (EarlierCommits::Vouched). In a fix round they judge from the
+    /// run's first prompt, which the spec never asked for (EarlierCommits::Vouched). In a fix round they judge from the
     /// base, as the branch may have merged newer commits of origin's in since the run started.
     ///
     /// The checks' in_time keeps the run's heartbeat going between their slow steps. A stop the heartbeat meets (a

@@ -11,6 +11,7 @@ use super::proofs::Unscanned;
 use super::tree_setup::give_origin;
 use super::*;
 use crate::herdr::fake::FakeHerdr;
+use crate::herdr::HerdrError;
 use crate::host::fake::FakeClock;
 use crate::host::tests::{put, read, Repo};
 use crate::host::ProcessHost;
@@ -19,7 +20,7 @@ use crate::local_gate::tests::Bench;
 use crate::package_index::PackageIndexes;
 use crate::pipeline::{Pipeline, DEFAULT_WORKFLOW};
 use crate::pypi::fake::FakePyPI;
-use crate::state::{PushOnly, QualityGate};
+use crate::state::{HeadBeforeTurns, PushOnly, QualityGate};
 use crate::test_support::{four_roles, four_steps};
 use crate::workflow::{turn_quality_gate_on, Clocks, Collaborators};
 
@@ -82,9 +83,14 @@ fn new_run_in(repo: &Repo, gated: bool) -> RunState {
 /// host, so they write to the checkout themselves.
 fn with_collaborators<T>(repo: &Repo, state: &RunState, script: Script, body: impl FnOnce(&Collaborators) -> T) -> T {
     let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), script);
+    with_herdr(repo, &herdr, body)
+}
+
+/// with_collaborators, with herdr as the agents.
+fn with_herdr<T>(repo: &Repo, herdr: &FakeHerdr, body: impl FnOnce(&Collaborators) -> T) -> T {
     body(&Collaborators {
         host: &Unscanned(&repo.host),
-        agents: &herdr,
+        agents: herdr,
         clocks: &ShortSleeps::default(),
         human: &Told::default(),
         interrupt: &Interrupt::new(),
@@ -100,14 +106,25 @@ fn run(
     pipeline: &Pipeline,
     script: Script,
 ) -> (Result<Option<String>, Stopped>, RunState) {
+    let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), script);
+    run_on(repo, &herdr, state, pipeline)
+}
+
+/// run, with herdr playing the roles.
+fn run_on(
+    repo: &Repo,
+    herdr: &FakeHerdr,
+    state: RunState,
+    pipeline: &Pipeline,
+) -> (Result<Option<String>, Stopped>, RunState) {
     let settings = RunSettings {
         pipeline: Some(pipeline.clone()),
         max_quality_rounds: state.max_quality_rounds,
         ..RunSettings::default()
     };
     let path = format!("{}/state.json", state.dir());
-    let outcome = with_collaborators(repo, &state, script, |with| {
-        crate::workflow::Workflow::new(*with, state.clone(), settings).expect("the settings are the run's").run()
+    let outcome = with_herdr(repo, herdr, |with| {
+        crate::workflow::Workflow::new(*with, state, settings).expect("the settings are the run's").run()
     });
     (outcome, RunState::from_text(&read(&path)).expect("a saved run"))
 }
@@ -506,6 +523,51 @@ fn a_worktree_run_stopped_around_its_switch_goes_on_from_its_branch() {
     goes_on_from_its_saved_branch(true, true);
 }
 
+/// A gated run that made its branch and stopped before round 1, and whose work dir is then on another branch, or on a
+/// detached HEAD when detached, stops when resumed, and goes on once what the error says is done.
+fn goes_on_once_its_branch_is_checked_out(in_worktree: bool, detached: bool) {
+    let (bench, merged) = project();
+    let repo = &bench.repo;
+    let mut state = new_gated_run(repo, in_worktree);
+    // As switch_to_branch leaves a run stopped before goto saves round 1, but for the switch below.
+    put(&state.spec_path(), SPEC);
+    state.base_branch = Some("main".into());
+    if in_worktree {
+        repo.git(&["worktree", "add", "--quiet", "--detach", state.work_dir(), &merged]);
+    }
+    repo.git(&["branch", &runs_branch(), &merged]);
+    (state.branch, state.start_commit) = (Some(runs_branch()), Some(merged.clone()));
+    let work_dir = state.work_dir().to_string();
+    let switch = |args: &[&str]| repo.host.git(&work_dir, &[&["switch", "--quiet"], args].concat()).unwrap();
+    if detached {
+        switch(&["--detach"]);
+    } else {
+        switch(&["-c", "another"]);
+    }
+
+    let (outcome, state) = run(repo, state, &DEFAULT_WORKFLOW, vec![]);
+
+    let message = failure(outcome);
+    let case = format!("in a worktree: {in_worktree}, detached: {detached}: {message}");
+    let on = if detached { "HEAD" } else { "another" };
+    assert!(message.contains(&format!("{work_dir} is on {on}, not {}", runs_branch())), "{case}");
+    assert!(message.contains(&format!("check out {} there and resume", runs_branch())), "{case}");
+    switch(&[&runs_branch()]);
+    let state = finish(repo, state);
+    assert_eq!((state.base, state.start_commit), (Some(merged.clone()), Some(merged)), "{case}");
+}
+
+#[test]
+fn a_run_off_the_branch_it_made_goes_on_once_that_is_checked_out() {
+    goes_on_once_its_branch_is_checked_out(false, false);
+}
+
+#[test]
+fn a_worktree_run_off_the_branch_it_made_goes_on_once_that_is_checked_out() {
+    goes_on_once_its_branch_is_checked_out(true, false);
+    goes_on_once_its_branch_is_checked_out(true, true);
+}
+
 /// A gated run in bench's checkout, saved in round 0 with its spec written.
 fn stopped_after_the_spec(bench: &Bench) -> RunState {
     let mut state = new_run_in(&bench.repo, true);
@@ -519,31 +581,27 @@ fn manifest(packages: &str) -> String {
     format!("[project]\nname = \"p\"\nversion = \"1\"\ndependencies = [{packages}]\n")
 }
 
-/// The quality file and the Reviewer's prompt of a gated run whose Builder adds the dependency minedep and mine.txt on
-/// top of a commit origin lacks, made during_the_interview or before the run, that adds theirdep and theirs.txt.
-fn judged_with_a_commit(during_the_interview: bool) -> (String, String) {
-    let (bench, _) = project();
-    let repo = &bench.repo;
-    let commit = |cwd: &str| {
-        put(&format!("{cwd}/pyproject.toml"), &manifest("\"theirdep\""));
-        put(&format!("{cwd}/theirs.txt"), "theirs\n");
-        let host = ProcessHost::local(&Interrupt::new());
-        host.git(cwd, &["add", "pyproject.toml", "theirs.txt"]).unwrap();
-        host.git(cwd, &["commit", "--quiet", "-m", "unpushed"]).unwrap();
-    };
-    if !during_the_interview {
-        commit(&repo.path);
+/// Commit files in the checkout at cwd, by name and text, on the branch it is on.
+fn commit_files(cwd: &str, files: &[(&str, &str)]) {
+    let host = ProcessHost::local(&Interrupt::new());
+    for (name, text) in files {
+        put(&format!("{cwd}/{name}"), text);
+        host.git(cwd, &["add", name]).unwrap();
     }
+    host.git(cwd, &["commit", "--quiet", "-m", "unpushed"]).unwrap();
+}
+
+/// Commit the dependency theirdep and theirs.txt, neither of which SPEC names.
+fn commit_theirs(cwd: &str) {
+    commit_files(cwd, &[("pyproject.toml", &manifest("\"theirdep\"")), ("theirs.txt", "theirs\n")]);
+}
+
+/// The quality file and the Reviewer's prompt of the gated run of state, whose interview does during_the_interview, and
+/// whose Builder adds the dependency minedep and mine.txt to what commit_theirs committed.
+fn judged(repo: &Repo, state: RunState, during_the_interview: impl Fn(&str) + 'static) -> (String, String) {
     let reviews = seen();
     let script: Script = vec![
-        (
-            "spec",
-            vec![speccing(move |cwd| {
-                if during_the_interview {
-                    commit(cwd);
-                }
-            })],
-        ),
+        ("spec", vec![speccing(during_the_interview)]),
         (
             "build",
             vec![building(|cwd| {
@@ -553,7 +611,7 @@ fn judged_with_a_commit(during_the_interview: bool) -> (String, String) {
         ),
         ("review", vec![recording(approving(), &reviews)]),
     ];
-    let (outcome, state) = run(repo, new_run_in(repo, true), &DEFAULT_WORKFLOW, script);
+    let (outcome, state) = run(repo, state, &DEFAULT_WORKFLOW, script);
     assert_eq!(outcome, verdict(APPROVE));
     let quality = read(&state.quality_path(1, 1));
     assert!(quality.contains("`minedep` is a new dependency that the spec does not name"), "{quality}");
@@ -562,38 +620,96 @@ fn judged_with_a_commit(during_the_interview: bool) -> (String, String) {
     (quality, prompt)
 }
 
-#[test]
-fn the_checks_against_the_spec_leave_out_what_the_unpushed_commits_added() {
-    let (quality, prompt) = judged_with_a_commit(false);
+/// Assert that the checks against the spec left out what commit_theirs committed, and the Reviewer was told of it.
+fn assert_vouched_for((quality, prompt): (String, String)) {
     assert!(!quality.contains("theirdep") && !quality.contains("theirs.txt"), "{quality}");
     assert!(prompt.contains("were there before this run"), "{prompt}");
 }
 
-#[test]
-fn a_commit_made_during_the_interview_is_held_against_the_spec() {
-    let (quality, prompt) = judged_with_a_commit(true);
+/// Assert that what commit_theirs committed was held against the spec, and the Reviewer was told nothing of it.
+fn assert_held_against_the_spec((quality, prompt): (String, String)) {
     assert!(quality.contains("`theirdep` is a new dependency that the spec does not name"), "{quality}");
     assert!(quality.contains("theirs.txt"), "{quality}");
     assert!(!prompt.contains("were there before") && !prompt.contains("to be taken out"), "{prompt}");
 }
 
 #[test]
-fn a_run_resumed_in_its_interview_vouches_only_for_the_commits_before_its_first_turn() {
+fn the_checks_against_the_spec_leave_out_what_the_unpushed_commits_added() {
+    let (bench, _) = project();
+    commit_theirs(&bench.repo.path);
+    assert_vouched_for(judged(&bench.repo, new_run_in(&bench.repo, true), |_| {}));
+}
+
+#[test]
+fn a_commit_made_during_the_interview_is_held_against_the_spec() {
+    let (bench, _) = project();
+    assert_held_against_the_spec(judged(&bench.repo, new_run_in(&bench.repo, true), commit_theirs));
+}
+
+#[test]
+fn an_earlier_commit_is_held_against_the_spec_with_one_made_during_the_interview() {
+    let (bench, _) = project();
+    commit_theirs(&bench.repo.path);
+    let commit_another = |cwd: &str| commit_files(cwd, &[("later.txt", "later\n")]);
+    assert_held_against_the_spec(judged(&bench.repo, new_run_in(&bench.repo, true), commit_another));
+}
+
+#[test]
+fn a_run_saved_without_where_head_was_vouches_for_no_commit() {
+    let (bench, _) = project();
+    commit_theirs(&bench.repo.path);
+    let mut state = new_run_in(&bench.repo, true);
+    state.head_before_turns = None;
+    assert_held_against_the_spec(judged(&bench.repo, state, |_| {}));
+}
+
+#[test]
+fn a_commit_made_between_a_start_that_sent_no_prompt_and_the_resume_was_there_before_the_run() {
+    // The agent starts and is recorded; herdr fails as the run waits for it to be ready, or as it shows its pane.
+    let unready = |herdr: &FakeHerdr| {
+        herdr.state().blocked_at_start.insert("spec".into());
+        herdr.state().wait_with = Some(Box::new(|_, _, _| Err(HerdrError::new("internal", "no answer"))));
+    };
+    let unshown = |herdr: &FakeHerdr| herdr.state().focus_error = Some(HerdrError::new("internal", "no answer"));
+    for failing in [&unready as &dyn Fn(&FakeHerdr), &unshown] {
+        let (bench, _) = project();
+        let repo = &bench.repo;
+        let new = new_run_in(repo, true);
+        let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), new.clone(), vec![]);
+        failing(&herdr);
+        let (outcome, state) = run_on(repo, &herdr, new, &DEFAULT_WORKFLOW);
+        failure(outcome);
+        assert!(state.agents.contains_key("spec") && herdr.state().prompts.is_empty());
+
+        commit_theirs(&repo.path);
+        assert_vouched_for(judged(repo, state, |_| {}));
+    }
+}
+
+#[test]
+fn a_commit_made_after_the_first_prompt_may_have_gone_out_is_held_against_the_spec() {
     let (bench, merged) = project();
     let repo = &bench.repo;
-    let script: Script = vec![("spec", vec![working(RunState::spec_path, "", commit_unpushed)])];
-    let (outcome, state) = run(repo, new_run_in(repo, true), &DEFAULT_WORKFLOW, script);
-    assert!(failure(outcome).contains("empty"));
-    assert_eq!(state.head_before_turns.as_ref(), Some(&merged));
+    let new = new_run_in(repo, true);
+    let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), new.clone(), vec![]);
+    // What an engine killed as it sends the prompt leaves is what is saved by then.
+    let path = format!("{}/state.json", new.dir());
+    let at_the_prompt = Rc::new(RefCell::new(None));
+    let saved = Rc::clone(&at_the_prompt);
+    herdr.state().prompt_with = Some(Box::new(move |_, _| {
+        *saved.borrow_mut() = Some(RunState::from_text(&read(&path)).unwrap());
+        Err(HerdrError::new("internal", "no answer"))
+    }));
+    let (outcome, _) = run_on(repo, &herdr, new, &DEFAULT_WORKFLOW);
+    failure(outcome);
+    let mut state = at_the_prompt.take().expect("a prompt");
+    assert_eq!(state.head_before_turns, Some(HeadBeforeTurns::At(merged)));
+    assert!(state.turns.is_empty() && state.prompted.is_none());
+    // Its process is gone.
+    state.owner = None;
 
-    // Neither it nor a run an engine without the field started takes the later commit for one that was there.
-    for saved in [Some(merged), None] {
-        let mut state = state.clone();
-        state.head_before_turns.clone_from(&saved);
-        let (_, state) =
-            run(repo, state, &DEFAULT_WORKFLOW, vec![("spec", vec![working(RunState::spec_path, "", |_| {})])]);
-        assert_eq!(state.head_before_turns, saved);
-    }
+    commit_theirs(&repo.path);
+    assert_held_against_the_spec(judged(repo, state, |_| {}));
 }
 
 /// The Reviewer's prompt in a gated run whose Builder does work, in a checkout with the unpushed commit; origin's

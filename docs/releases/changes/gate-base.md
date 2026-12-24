@@ -6,7 +6,7 @@ Level: patch
   Reviewer and the secret scan now see them as part of it; a change to any of those files applies once `origin` has it.
   The same holds for a run whose gate `resume --quality-gate local` turns on, which now needs to reach `origin` for
   that.
-- The Reviewer is told which commits you had not pushed before the run's first turn, and the checks against the spec,
+- The Reviewer is told which commits you had not pushed before the run's first prompt, and the checks against the spec,
   such as new dependencies, leave them out; with a commit made during the interview among them, they are held against
   the spec like the run's own. In the fix rounds of a watched pull request the checks count them all. As before, a run
   that changes nothing opens no pull request for them, and a workflow step that locks files, such as `product-team`'s QA

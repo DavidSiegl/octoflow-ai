@@ -87,6 +87,8 @@ pub(crate) struct FakeHerdrState {
     pub close_error: Option<HerdrError>,
     /// The error agent, the look-up of an agent by name, fails with, when set.
     pub agent_error: Option<HerdrError>,
+    /// The error focus fails with, when set.
+    pub focus_error: Option<HerdrError>,
     /// Run before each command calls records, given it, when set: what a test does before the fake's own focus,
     /// workspace or other command.
     pub before_call: Option<BeforeCall>,
@@ -143,6 +145,7 @@ impl FakeHerdr {
                 wait_with: None,
                 close_error: None,
                 agent_error: None,
+                focus_error: None,
                 before_call: None,
                 interrupt: None,
                 prompt_with: None,
@@ -330,7 +333,7 @@ impl Herdr for FakeHerdr {
 
     fn focus(&self, name: &str) -> Result<(), HerdrError> {
         self.record(Call::Focus { name: name.to_string() });
-        Ok(())
+        self.state().focus_error.clone().map_or(Ok(()), Err)
     }
 
     fn server(&self) -> Option<HerdrServer> {

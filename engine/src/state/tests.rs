@@ -595,7 +595,7 @@ fn a_roles_harness_is_its_agents_then_its_next_agents_then_the_default() {
 #[test]
 fn a_saved_commit_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_and_field() {
     let upper = "A".repeat(40);
-    for field in ["base", "start_commit", "head_before_turns", "merged_base", "setup_owed"] {
+    for field in ["base", "start_commit", "merged_base", "setup_owed"] {
         for text in ["--output=/p/written", "abc123", "main", "HEAD", "", upper.as_str()] {
             let saved = saved_object(&[(field, Some(&Value::from(text).to_string()))]);
             let run = read_saved(0, &saved);
@@ -603,9 +603,8 @@ fn a_saved_commit_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_
             assert_eq!(run.problem(), Some(problem.as_str()));
             assert_eq!(run.state().unwrap_err().0, problem);
             let shown = run.shown();
-            let commits =
-                [&shown.base, &shown.start_commit, &shown.head_before_turns, &shown.merged_base, &shown.setup_owed];
-            assert_eq!(commits, [&None; 5], "{field} {text:?}");
+            let commits = [&shown.base, &shown.start_commit, &shown.merged_base, &shown.setup_owed];
+            assert_eq!(commits, [&None; 4], "{field} {text:?}");
         }
     }
 }
@@ -613,20 +612,36 @@ fn a_saved_commit_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_
 #[test]
 fn a_saved_commit_that_is_null_missing_or_a_full_commit_id_reads() {
     let (sha1, sha256) = ("a1".repeat(20), "b2".repeat(32));
-    for field in ["base", "start_commit", "head_before_turns", "merged_base", "setup_owed"] {
+    for field in ["base", "start_commit", "merged_base", "setup_owed"] {
         for id in [&sha1, &sha256] {
             let state = RunState::from_text(&saved_with(&[(field, Some(&format!("{id:?}")))])).unwrap();
-            let read = state.base.or(state.start_commit).or(state.head_before_turns);
-            let read = read.or(state.merged_base).or(state.setup_owed);
+            let read = state.base.or(state.start_commit).or(state.merged_base).or(state.setup_owed);
             assert_eq!(read.as_ref(), Some(id), "{field}");
         }
         for none in [Some("null"), None] {
             let state = RunState::from_text(&saved_with(&[(field, none)])).unwrap();
-            let commits =
-                [state.base, state.start_commit, state.head_before_turns, state.merged_base, state.setup_owed];
-            assert_eq!(commits, [const { None::<String> }; 5], "{field} {none:?}");
+            let commits = [state.base, state.start_commit, state.merged_base, state.setup_owed];
+            assert_eq!(commits, [None, None, None, None], "{field} {none:?}");
         }
     }
+}
+
+/// It goes to git as a revision, as the saved commits above do. A state without it is an older engine's, which says
+/// nothing of the prompts it sent, so it does not read as a new run's.
+#[test]
+fn where_head_was_before_the_turns_reads_as_unprompted_a_full_commit_id_or_unknown() {
+    let read = |value: Option<&str>| RunState::from_text(&saved_with(&[("head_before_turns", value)]));
+    let head = |value: Option<&str>| read(value).unwrap().head_before_turns;
+    let commit = "a1".repeat(20);
+    assert_eq!(head(Some(&format!("{commit:?}"))), Some(HeadBeforeTurns::At(commit)));
+    assert_eq!(head(Some("\"unprompted\"")), Some(HeadBeforeTurns::Unprompted));
+    assert_eq!((head(Some("null")), head(None)), (None, None));
+    for text in ["--output=/p/written", "abc123", "HEAD", ""] {
+        let problem = format!("run state r1 is invalid: head_before_turns: {text:?} is not a full commit id");
+        assert_eq!(read(Some(&format!("{text:?}"))).unwrap_err().0, problem);
+    }
+    let new = RunState::new("r1", "", "/p");
+    assert_eq!(RunState::from_text(&new.to_text()).unwrap().head_before_turns, Some(HeadBeforeTurns::Unprompted));
 }
 
 /// Both go to git as arguments, as to `git fetch`, where `--upload-pack=<command>` runs the command.
