@@ -1359,28 +1359,7 @@ impl<'a> Workflow<'a> {
         let (cwd, work_dir) = (self.state.cwd.clone(), self.state.work_dir().to_string());
         let current = self.host.checked_out_branch(&work_dir)?;
         if self.host.branch_commit(&cwd, &branch)?.is_some() {
-            if self.state.branch.as_deref() != Some(&*branch) {
-                return Err(Stopped::Failed(OrchestratorError(format!(
-                    "there is a branch {branch} already, which this run did not make: it makes that branch itself, \
-                     from the latest {}; look at what is on it, switch {work_dir} off it, delete or rename it, and \
-                     resume",
-                    self.base_branch()?
-                ))));
-            }
-            // An earlier orchestrator stopped between the switch and saving the next phase.
-            if current.as_ref() != Some(&branch) {
-                return Err(Stopped::Failed(OrchestratorError(format!(
-                    "{work_dir} is on {}, not {branch}, which this run made for its change; check out {branch} there \
-                     and resume",
-                    current.as_deref().unwrap_or("HEAD")
-                ))));
-            }
-            self.human.log(&format!("building on branch {branch}"));
-            // HEAD in a run saved without its start commit.
-            return match self.state.start_commit.clone() {
-                Some(start) => Ok(start),
-                None => Ok(self.head_commit(&work_dir)?),
-            };
+            return self.go_on_from_branch(&branch, current.as_deref());
         }
         // Checked again: the human may have touched the tree during the interview.
         self.require_clean()?;
@@ -1421,6 +1400,36 @@ impl<'a> Workflow<'a> {
         }
         self.human.log(&format!("building on branch {branch}"));
         Ok(start)
+    }
+
+    /// Go on from branch, the run's branch by its name, which exists already: only if the run made it itself and its
+    /// work dir is on it. current is the branch checked out there, None for a HEAD on no branch. Returns the commit the
+    /// run's work starts from, which is HEAD's in a run saved without its start commit.
+    ///
+    /// Errors: the run did not make the branch, or HEAD is not on it, each saying what to do before a resume; git's.
+    fn go_on_from_branch(&self, branch: &str, current: Option<&str>) -> Outcome<String> {
+        let work_dir = self.state.work_dir();
+        if self.state.branch.as_deref() != Some(branch) {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "there is a branch {branch} already, which this run did not make: it makes that branch itself, \
+                 from the latest {}; look at what is on it, switch {work_dir} off it, delete or rename it, and \
+                 resume",
+                self.base_branch()?
+            ))));
+        }
+        // An earlier orchestrator stopped between the switch and saving the next phase.
+        if current != Some(branch) {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "{work_dir} is on {}, not {branch}, which this run made for its change; check out {branch} there \
+                 and resume",
+                current.unwrap_or("HEAD")
+            ))));
+        }
+        self.human.log(&format!("building on branch {branch}"));
+        match self.state.start_commit.clone() {
+            Some(start) => Ok(start),
+            None => Ok(self.head_commit(work_dir)?),
+        }
     }
 
     /// Commit the change, merge the latest base into it, push its branch and open a pull request for it. With
