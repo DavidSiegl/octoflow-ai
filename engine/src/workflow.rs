@@ -1792,20 +1792,17 @@ impl<'a> Workflow<'a> {
     /// files. What became of it is logged; a failure is only logged too, and leaves it there.
     fn leave_worktree(&self) {
         let s = &self.state;
-        // One a dead orchestrator left there would go on writing.
-        let stop_setup = || host_job::stop_left(self.host, &s.setup_dir()).map(drop);
         let removed = match run_worktree(self.host, &s.cwd, s) {
             Ok(RunWorktree::None | RunWorktree::Gone) => return,
             Ok(RunWorktree::Other { path, why }) => {
                 self.human.log(&format!("kept worktree {path} ({why})"));
-                if let Err(e) = stop_setup() {
-                    self.human.log(&format!("could not stop the setup left running in worktree {path}: {e}"));
-                }
+                self.stop_setup_in(&path);
                 return;
             }
-            Ok(RunWorktree::Own(path)) => {
-                stop_setup().and_then(|()| self.host.remove_worktree(&s.cwd, &path, false)).map(|()| path)
-            }
+            // The setup first: one a dead orchestrator left there would go on writing.
+            Ok(RunWorktree::Own(path)) => host_job::stop_left(self.host, &s.setup_dir())
+                .and_then(|_| self.host.remove_worktree(&s.cwd, &path, false))
+                .map(|()| path),
             Err(e) => Err(e),
         };
         match removed {
@@ -1814,6 +1811,14 @@ impl<'a> Workflow<'a> {
                 let worktree = s.worktree.as_deref().unwrap_or_default();
                 self.human.log(&format!("could not remove worktree {worktree}: {e}"));
             }
+        }
+    }
+
+    /// Stop a setup job of the run that a dead orchestrator left running in path, a worktree that stays. A job that
+    /// cannot be stopped is only logged.
+    fn stop_setup_in(&self, path: &str) {
+        if let Err(e) = host_job::stop_left(self.host, &self.state.setup_dir()) {
+            self.human.log(&format!("could not stop the setup left running in worktree {path}: {e}"));
         }
     }
 

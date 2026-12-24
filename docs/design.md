@@ -633,12 +633,15 @@ diverged from `origin`'s; while a worktree that stays has the branch checked out
 A worktree holding changes stays, since it may hold a resolution the human was sent to finish, and so does one that is
 not the run's own ([Closing a run](#closing-a-run)); a later round resets a clean tree left at another commit to the
 head it answers, and stops for the human at one with changes. In a worktree that is not the run's own, a round stops at
-changes whatever the commit, since it would commit and push them as its own: the run fails naming the worktree, and a
-resume takes the round up once they are committed or moved away. A head a round already answered is not answered twice:
-the watch waits for the checks of the pushed head, and a round that changed nothing fails the run at the next look that
-still finds the failure. A dropped round answered nothing, so a head that fails again gets a round of its own. Every
-round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails the run at the first failure, as a watch did
-before it had fix rounds.
+changes whatever the commit, since it would commit and push them as its own: a setup job left running there is stopped,
+the run fails naming the worktree, and a resume takes the round up once they are moved out of it. That goes for a round
+stopped midway there too, but a merge it has under way, which it knows by the base's commit, is to be resolved and
+committed: the resume then pushes it. Where a turn left conflict markers there, the error says the same, or, when the
+turn took the merge back, to discard them, as the resume merges again. A head a round already answered is not answered
+twice: the watch waits for the checks of the pushed head, and a round that changed nothing fails the run at the next
+look that still finds the failure. A dropped round answered nothing, so a head that fails again gets a round of its
+own. Every round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails the run at the first failure, as a
+watch did before it had fix rounds.
 
 **Review rounds.** A run that answers reviews (`--answer-reviews`, saved as `answer_reviews`) reads, at each look at an
 open pull request, its unresolved review threads with a second `Host` operation, `review_threads`: one GraphQL query of

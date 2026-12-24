@@ -13,7 +13,7 @@ use crate::constants::WORKTREES_DIR;
 use crate::host::tests::{put, read, Repo};
 use crate::host::ProcessHost;
 use crate::interrupt::Interrupt;
-use crate::state::FixEnd;
+use crate::state::{FixCause, FixEnd, WatchFix};
 use crate::workflow::Workflow;
 
 /// A project with an origin, whose git ignores .env files.
@@ -235,6 +235,7 @@ fn a_fix_round_does_not_open_a_kept_worktree_that_is_not_the_run_s_own_and_holds
 
             assert!(error.contains(&format!("worktree {tree} holds changes")), "{error}");
             assert!(error.contains("not the run's own"), "{error}");
+            assert!(error.contains("move them out of it"), "{error}");
             assert_eq!(read(&format!("{tree}/{file}")), text);
             assert_eq!(p.repo.host.git_head(&tree).unwrap().as_ref(), Some(&head));
             assert_eq!(p.repo.host.remote_branch_commit(&p.repo.path, BRANCH).unwrap(), Some(head.clone()));
@@ -301,5 +302,105 @@ fn a_worktree_whose_setup_cannot_be_stopped_is_still_logged_as_kept() {
         let said = format!("could not stop the setup left running in worktree {tree}: ");
         assert!(lines.iter().any(|line| line.starts_with(&said)), "{lines:?}");
         assert!(!lines.iter().any(|line| line.starts_with("could not remove")), "{lines:?}");
+    });
+}
+
+/// Call body with the Workflow of a run whose worktree, its path given, is made by hand, in a fix round, given too, for
+/// a conflict of BRANCH with origin's main in a.txt.
+fn in_a_conflict_round(body: impl FnOnce(&Project, &mut Workflow, &str, &WatchFix)) {
+    let p = Project::new();
+    let tree = p.made_by_hand();
+    put(&format!("{tree}/a.txt"), "mine\n");
+    p.repo.host.git(&tree, &["commit", "--quiet", "--all", "-m", "the change"]).unwrap();
+    p.repo.git(&["push", "--quiet", "origin", BRANCH]);
+    p.repo.commit(&[("a.txt", "theirs\n")], "moved");
+    p.repo.git(&["push", "--quiet", "origin", "main"]);
+    let head = p.repo.host.git_head(&tree).unwrap().unwrap();
+    let fix = WatchFix { cause: FixCause::Conflict(vec!["a.txt".into()]), ..round(&head, None) };
+    p.run(&p.repo.path, &tree, |wf, _| {
+        wf.state.watch_fixes = vec![fix.clone()];
+        body(&p, wf, &tree, &fix);
+    });
+}
+
+#[test]
+fn a_conflict_round_stopped_at_markers_in_a_worktree_not_the_run_s_own_goes_on_once_the_merge_is_committed() {
+    in_a_conflict_round(|p, wf, tree, fix| {
+        wf.open_fix_tree(&fix.head).unwrap();
+        assert!(wf.conflict_prompt(&fix.head, &[], "/report.md").unwrap().is_some());
+
+        let stopped = failure(wf.push_fix(1, fix).map(Some));
+        assert!(stopped.contains("left conflict markers in a.txt"), "{stopped}");
+        assert!(stopped.contains("resolve them there, commit the merge and resume the run"), "{stopped}");
+
+        // Resolved but not committed, the resume says what is left to do.
+        put(&format!("{tree}/a.txt"), "both\n");
+        let refused = failure(wf.open_fix_tree(&fix.head).map(|()| None));
+        assert!(refused.contains("the merge of origin/main under way there is the round's own"), "{refused}");
+
+        p.repo.host.git(tree, &["commit", "--quiet", "--all", "--no-edit"]).unwrap();
+        wf.open_fix_tree(&fix.head).unwrap();
+        assert_eq!(wf.conflict_prompt(&fix.head, &[], "/report.md").unwrap(), None);
+        let pushed = wf.push_fix(1, fix).unwrap();
+        assert_eq!(p.repo.host.remote_branch_commit(&p.repo.path, BRANCH).unwrap().as_ref(), Some(&pushed));
+        let moved = p.repo.git(&["rev-parse", "main"]);
+        assert!(p.repo.host.is_ancestor(tree, moved.trim(), &pushed).unwrap());
+    });
+}
+
+#[test]
+fn markers_left_without_the_merge_in_a_worktree_not_the_run_s_own_are_to_be_discarded_and_the_merge_is_made_again() {
+    in_a_conflict_round(|p, wf, tree, fix| {
+        wf.open_fix_tree(&fix.head).unwrap();
+        wf.conflict_prompt(&fix.head, &[], "/report.md").unwrap();
+        // As a role may, against its prompt: the merge is taken back, its markers stay in the file.
+        p.repo.host.git(tree, &["reset", "--quiet"]).unwrap();
+
+        let stopped = failure(wf.push_fix(1, fix).map(Some));
+        assert!(stopped.contains("discard what the round changed there and resume the run"), "{stopped}");
+
+        p.repo.host.git(tree, &["reset", "--quiet", "--hard"]).unwrap();
+        wf.open_fix_tree(&fix.head).unwrap();
+        assert!(wf.conflict_prompt(&fix.head, &[], "/report.md").unwrap().is_some());
+        assert!(p.repo.host.merging(tree).unwrap());
+    });
+}
+
+#[test]
+fn a_conflict_round_refused_over_changes_not_its_own_asks_to_move_them_out() {
+    // A file, and a merge of something else than origin's main.
+    for merge in [false, true] {
+        in_a_conflict_round(|p, wf, tree, fix| {
+            if merge {
+                p.repo.git(&["switch", "--quiet", "-c", "side", p.repo.base()]);
+                p.repo.commit(&[("side.txt", "side\n")], "side");
+                p.repo.host.git(tree, &["merge", "--quiet", "--no-commit", "--no-ff", "side"]).unwrap();
+            } else {
+                put(&format!("{tree}/notes.txt"), "mine\n");
+            }
+
+            let refused = failure(wf.open_fix_tree(&fix.head).map(|()| None));
+
+            assert!(refused.contains("move them out of it, and resume the run"), "{refused}");
+            assert!(!refused.contains("commit it"), "{refused}");
+        });
+    }
+}
+
+#[test]
+fn a_setup_that_cannot_be_stopped_before_a_fix_round_looks_for_changes_is_logged() {
+    let p = Project::new();
+    let tree = p.made_by_hand();
+    put(&format!("{tree}/notes.txt"), "mine\n");
+    p.run(&p.repo.path, &tree, |wf, told| {
+        let record = format!("{}/job-1/group", wf.state().setup_dir());
+        put(&record, "");
+        std::fs::write(&record, b"\xff").unwrap();
+
+        let refused = failure(wf.open_fix_tree(p.repo.base()).map(|()| None));
+
+        assert!(refused.contains(&format!("worktree {tree} holds changes")), "{refused}");
+        let said = format!("could not stop the setup left running in worktree {tree}: ");
+        assert!(told.lines().iter().any(|line| line.starts_with(&said)), "{:?}", told.lines());
     });
 }

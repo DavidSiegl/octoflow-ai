@@ -205,10 +205,11 @@ impl<'a> Workflow<'a> {
     ///
     /// Every part is taken again only if not done yet, by the files it left and the branch's state, so a resume
     /// finishes the round: a merge in progress is the round's, its turn owed until its report is written; a merge
-    /// already committed is not made again; a review round that pushed only posts the replies it has not posted. A
-    /// merge that conflicts in nothing takes no turn, and a checks round of a head GitHub lists no failed check of any
-    /// more (one run again, say), or a review round one of whose threads threads no longer holds (resolved since),
-    /// ends at once, dropped.
+    /// already committed is not made again; a review round that pushed only posts the replies it has not posted. In a
+    /// worktree that is not the run's own, a resume goes on only from what is committed: with a merge in progress or
+    /// other changes there it fails, saying what to do with them (refuse_others_changes). A merge that conflicts in
+    /// nothing takes no turn, and a checks round of a head GitHub lists no failed check of any more (one run again,
+    /// say), or a review round one of whose threads threads no longer holds (resolved since), ends at once, dropped.
     ///
     /// The run's base (RunState::base) moves to where the change leaves the base branch: for a conflict round, the
     /// base's commit it merges; with the gate, for a checks or review round, the merge-base of the branch and origin's
@@ -597,6 +598,47 @@ impl<'a> Workflow<'a> {
         Ok(self.host.merging(tree)? || !git_status(self.host, tree)?.trim().is_empty())
     }
 
+    /// Fail if the worktree the run saved is not its own (run_worktree) and holds changes, which push_fix would commit
+    /// and push with the round's though they may be its owner's; the worktree stays as it is. The error says how to
+    /// have a resume take the round up: move them out, or commit the round's own merge (own_merge_in). A setup job left
+    /// running there is stopped before the look, as it would go on changing what the human is asked to clear. Errors
+    /// besides: git's.
+    fn refuse_others_changes(&self) -> Outcome<()> {
+        let RunWorktree::Other { path, why } = run_worktree(self.host, &self.state.cwd, &self.state)? else {
+            return Ok(());
+        };
+        self.stop_setup_in(&path);
+        if !self.holds_changes(&path)? {
+            return Ok(());
+        }
+        let remedy = if self.own_merge_in(&path)? {
+            format!(
+                "the merge of {REMOTE}/{} under way there is the round's own: resolve and commit it, move any other \
+                 change out of the worktree, and resume the run",
+                self.base_branch()?
+            )
+        } else {
+            "move them out of it, and resume the run".to_string()
+        };
+        Err(Stopped::Failed(OrchestratorError(format!(
+            "worktree {path} holds changes, and a fix round would commit and push them with its own, so it does not \
+             work there ({why}); {remedy}"
+        ))))
+    }
+
+    /// Whether the merge in progress in the worktree at tree, if there is one, is what the last fix round merges: the
+    /// round answers a conflict, and the commit being merged is the run's base, which conflict_prompt sets to the one
+    /// it merges. Errors: git's.
+    fn own_merge_in(&self, tree: &str) -> Result<bool, OrchestratorError> {
+        let answers_conflict =
+            self.state.watch_fixes.last().is_some_and(|fix| matches!(fix.cause, FixCause::Conflict(_)));
+        if !answers_conflict || !self.host.merging(tree)? {
+            return Ok(false);
+        }
+        let merged = self.host.git(tree, &["rev-parse", "MERGE_HEAD"])?;
+        Ok(self.state.base.as_deref() == Some(merged.trim()))
+    }
+
     /// Have a worktree of the run's branch, at origin's, for a fix round to work in, and the run's agents working
     /// there: the run's own worktree path, or for a run in the project's checkout RunState::own_worktree, recorded as
     /// RunState::worktree from then on, so that the run's git steps, gate snapshots and agents all go there and the
@@ -605,9 +647,9 @@ impl<'a> Workflow<'a> {
     /// earlier round left it, it is reset to head. The agents are closed first, since they ran wherever the run worked
     /// before, and opened again in the tree, once it is set up (set_up_tree), which a tree made here is, and one still
     /// there only if an earlier orchestrator left its setup unfinished. Errors: the setup's; git's; origin cannot be
-    /// reached; a tree that is not the run's own (run_worktree) and holds changes, whatever its commit, which stays as
-    /// it is; the run's own left at another commit that holds changes, which the error asks the human to discard; a
-    /// tree not on the run's branch, as the human may have switched it, which the error asks them to switch back.
+    /// reached; a tree that is not the run's own and holds changes, whatever its commit (refuse_others_changes); the
+    /// run's own left at another commit that holds changes, which the error asks the human to discard; a tree not on
+    /// the run's branch, as the human may have switched it, which the error asks them to switch back.
     pub(super) fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
         let s = &self.state;
         let cwd = s.cwd.clone();
@@ -615,16 +657,7 @@ impl<'a> Workflow<'a> {
         let branch =
             s.branch.clone().ok_or_else(|| OrchestratorError("a fix round before the run has a branch".into()))?;
         self.agents.close(&self.state, self.human);
-        if let RunWorktree::Other { path, why } = run_worktree(self.host, &cwd, &self.state)? {
-            // push_fix commits all it finds in the worktree, and these may be its owner's.
-            if self.holds_changes(&path)? {
-                return Err(Stopped::Failed(OrchestratorError(format!(
-                    "worktree {path} holds changes, and a fix round would commit and push them with its own, so it does \
-                     not work there ({why}); commit there on {branch} what belongs to the pull request, move the rest \
-                     elsewhere, and resume the run"
-                ))));
-            }
-        }
+        self.refuse_others_changes()?;
         let there = self.host.is_worktree(&cwd, &tree)?;
         if !there || self.state.setup_owed.is_some() {
             // By the base commit the pull request holds now, not RunState::base: an in-place run may have recorded a
@@ -768,12 +801,34 @@ impl<'a> Workflow<'a> {
         Ok(self.host.staged_conflict_markers(wd, &sides)?)
     }
 
+    /// What the human is to do about the conflict markers fix round fix's turn left in the fix tree wd, merging saying
+    /// whether a merge is in progress there, for a resume to finish the round: a clause without its full stop. In a
+    /// worktree that is not the run's own, a resume takes only what is committed (refuse_others_changes). Errors:
+    /// git's.
+    fn markers_remedy(&self, wd: &str, fix: &WatchFix, merging: bool) -> Result<String, OrchestratorError> {
+        let own = !matches!(run_worktree(self.host, &self.state.cwd, &self.state)?, RunWorktree::Other { .. });
+        if own {
+            return Ok(format!(
+                "resolve them there and resume the run: it stays in phase {WATCH} and commits and pushes then"
+            ));
+        }
+        // The turn took the round's merge back: what is committed now would pass for it (conflict_prompt).
+        let unmerged = !merging && self.host.git_head(wd)?.as_deref() == Some(fix.head.as_str());
+        if unmerged && matches!(fix.cause, FixCause::Conflict(_)) {
+            return Ok(format!(
+                "discard what the round changed there and resume the run: it stays in phase {WATCH} and merges again"
+            ));
+        }
+        let what = if merging { "the merge" } else { "that" };
+        Ok(format!("resolve them there, commit {what} and resume the run: it stays in phase {WATCH} and pushes then"))
+    }
+
     /// Commit what fix round k, fix, changed in the fix tree on top of its branch, a merge in progress concluded with
     /// it, and push the branch, scanned for secrets first as publish does (rewrite_on_leak); returns the branch's
     /// commit, fix.head when nothing changed. Errors: git's; the tree no longer on the run's branch (on_run_branch);
-    /// conflict markers the round's turn left (left_markers), for the human to resolve, the round's changes left
-    /// staged; a secret found, which leaves the commit unpushed.
-    fn push_fix(&mut self, k: usize, fix: &WatchFix) -> Outcome<String> {
+    /// conflict markers the round's turn left (left_markers), for the human to put right (markers_remedy), the round's
+    /// changes left staged; a secret found, which leaves the commit unpushed.
+    pub(super) fn push_fix(&mut self, k: usize, fix: &WatchFix) -> Outcome<String> {
         let wd = self.state.work_dir().to_string();
         let branch = self.state.branch.clone().unwrap_or_default();
         // The role may have broken its prompt's rules in its turn: switched branches, or merged and committed.
@@ -783,10 +838,10 @@ impl<'a> Workflow<'a> {
         self.host.git(&wd, &["add", "--all"])?;
         let marked = self.left_markers(&wd, fix)?;
         if !marked.is_empty() {
+            let remedy = self.markers_remedy(&wd, fix, merging)?;
             return Err(Stopped::Failed(OrchestratorError(format!(
-                "fix round {k} left conflict markers in {} in {wd}; resolve them there and resume the run: it stays \
-                 in phase {WATCH} and commits and pushes then. If those lines are meant, as in a test fixture, commit \
-                 and push them there yourself and resume the run with --no-watch-pr, which ends it done",
+                "fix round {k} left conflict markers in {} in {wd}; {remedy}. If those lines are meant, as in a test \
+                 fixture, commit and push them there yourself and resume the run with --no-watch-pr, which ends it done",
                 marked.join(", ")
             ))));
         }
