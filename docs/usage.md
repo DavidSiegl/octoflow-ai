@@ -39,7 +39,9 @@ that started its first quality round, so updating octoflow updates the gate for 
 - For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.24+ and git 2.36+. Every push,
   every pull request's title and description, and every reply `--answer-reviews` posts, is first scanned for secrets
   with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a finding, or when gitleaks did not read all
-  of it. The commits are scanned as they were made: `git replace` and `.git/info/grafts` do not count. A description or
+  of it. The commits are scanned as they were made: `git replace` and `.git/info/grafts` do not count. With gitleaks
+  8.24, a scan of commits among which `.gitleaks.toml` allowlists one by its id stops the run with "it did not read all
+  of it", since 8.24 leaves that commit out of what it says it read; gitleaks 8.25 or newer counts it. A description or
   reply is scanned as a file named `posted-text`, so an allowlist by `paths` for other files does not cover it: a
   fixture's key that the push may hold is a finding where an agent quotes it. A finding in such a text has the
   fingerprint `:<rule>:<line>`, which names no text: listed in `.gitleaksignore`, it lets that rule through on that
