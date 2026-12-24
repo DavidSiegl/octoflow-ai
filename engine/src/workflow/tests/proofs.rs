@@ -773,10 +773,21 @@ const BRANCH: &str = "orchestrator/a1b2c3-rate";
 pub(super) fn proving_on(
     host: &dyn Host,
     interrupt: &Interrupt,
+    state: RunState,
+    body: impl FnOnce(&mut crate::workflow::Workflow, &Told),
+) {
+    reviewing_on(host, interrupt, &proving(), state, body);
+}
+
+/// proving_on for a run of pipeline, which has a review.
+pub(super) fn reviewing_on(
+    host: &dyn Host,
+    interrupt: &Interrupt,
+    pipeline: &Pipeline,
     mut state: RunState,
     body: impl FnOnce(&mut crate::workflow::Workflow, &Told),
 ) {
-    (state.phase, state.round, state.workflow) = ("review".into(), 1, "quick".into());
+    (state.phase, state.round, state.workflow) = ("review".into(), 1, pipeline.name().into());
     let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), vec![]);
     let (clock, told) = (FakeClock::default(), Told::default());
     let with = Collaborators {
@@ -790,7 +801,7 @@ pub(super) fn proving_on(
             Default::default(),
         )),
     };
-    let settings = RunSettings { pull_request: state.pull_request, ..settings(&proving(), 3) };
+    let settings = RunSettings { pull_request: state.pull_request, ..settings(pipeline, 3) };
     let mut wf = crate::workflow::Workflow::new(with, state, settings).unwrap();
     body(&mut wf, &told);
 }

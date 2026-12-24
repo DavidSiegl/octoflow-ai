@@ -134,7 +134,8 @@ impl Repo {
 /// An ssh played by a script on the Host's PATH: it records each call's arguments, one file per call, NUL-separated,
 /// and runs the command it was given with sh, here, as sshd would run it there. With FAKE_SSH_REFUSES_SHARED set in
 /// the host's environment it fails a call that shares a connection (ControlMaster=auto) as OpenSSH 10.0's client does
-/// when the server refuses the master another session (MaxSessions), running nothing.
+/// when the server refuses the master another session (MaxSessions), running nothing. As sshd, it hands on none of
+/// what a ProcessHost sets for git in ssh's own environment.
 pub(crate) struct FakeSsh {
     /// Holds bin/, whose ssh is the fake and whose other tools the remote host finds first on PATH.
     pub dir: TempDir,
@@ -153,7 +154,7 @@ impl FakeSsh {
              for a in \"$@\"; do printf '%s\\0' \"$a\"; done > \"$d/$n\"\n\
              case \"$*\" in *ControlMaster=auto*) if [ -n \"$FAKE_SSH_REFUSES_SHARED\" ]; then\n\
              echo 'mux_client_request_session: session request failed: Session open refused by peer' >&2; exit 255; fi;; esac\n\
-             eval \"last=\\${$#}\"\nexec sh -c \"$last\"\n",
+             unset GIT_NO_REPLACE_OBJECTS GIT_GRAFT_FILE\neval \"last=\\${$#}\"\nexec sh -c \"$last\"\n",
         );
         let host = ProcessHost::in_environment(environment(Some(&bin), set).into_iter(), &Interrupt::new())
             .over_ssh("remote-host");
@@ -171,6 +172,17 @@ impl FakeSsh {
                 std::iter::once("ssh").chain(text.split_terminator('\0')).map(String::from).collect()
             })
             .collect()
+    }
+
+    /// The remote command of the last call as the Host was given it: without the env that every one starts with, and
+    /// what a git command has besides (TRUE_PARENTS).
+    fn last_command(&self) -> String {
+        let command = self.last().pop().expect("a command");
+        let settings = "env GIT_NO_REPLACE_OBJECTS=1 ";
+        let command = command.strip_prefix(settings).unwrap_or_else(|| panic!("{command}"));
+        let of_git = "GIT_GRAFT_FILE=/dev/null/grafts git -c core.commitGraph=false \
+                      -c pack.useBitmaps=false -c gc.auto=0 -c maintenance.auto=false ";
+        command.strip_prefix(of_git).map_or(command.to_string(), |args| format!("git {args}"))
     }
 
     /// The arguments of the last call.
@@ -780,7 +792,7 @@ fn now_and_mtime_over_ssh() {
     set_mtime(&path, 1_791_000_000);
     let ssh = FakeSsh::new(&[]);
     assert!(ssh.host.now().unwrap() > 1_700_000_000);
-    assert_eq!(ssh.last()[ssh.last().len() - 1], "date +%s");
+    assert_eq!(ssh.last_command(), "date +%s");
     assert_eq!(ssh.host.mtime(&path).unwrap(), 1_791_000_000);
     let argv = ssh.last();
     assert_eq!(argv[argv.len() - 2], "remote-host");
@@ -806,8 +818,7 @@ fn rename_over_ssh() {
     put(&from, "x");
     let ssh = FakeSsh::new(&[]);
     ssh.host.rename(&from, &to).unwrap();
-    let argv = ssh.last();
-    assert_eq!(argv[argv.len() - 1], format!("mv -f -- {from} '{to}'"));
+    assert_eq!(ssh.last_command(), format!("mv -f -- {from} '{to}'"));
     assert_eq!(read(&to), "x");
 }
 
@@ -822,8 +833,7 @@ fn remove_deletes_a_file_and_leaves_a_missing_one_alone() {
     host.remove(&path).unwrap();
     let ssh = FakeSsh::new(&[]);
     ssh.host.remove(&path).unwrap();
-    let argv = ssh.last();
-    assert_eq!(argv[argv.len() - 1], format!("rm -f -- {path}"));
+    assert_eq!(ssh.last_command(), format!("rm -f -- {path}"));
 }
 
 #[test]
@@ -1053,12 +1063,13 @@ pub(crate) fn with_pathspec_switches() -> Vec<(&'static str, &'static str)> {
     set
 }
 
-/// Panics unless env, the output of `env`, keeps KEEP_ME and holds none of the switches.
+/// Panics unless env, the output of `env`, keeps KEEP_ME, holds none of the switches, and has git ignore replacements.
 pub(crate) fn assert_scrubbed(env: &str) {
     assert!(env.lines().any(|l| l == "KEEP_ME=1"), "{env}");
     for k in crate::constants::GIT_PATHSPEC_ENV {
         assert!(!env.lines().any(|l| l.starts_with(&format!("{k}="))), "{k} reached the process");
     }
+    assert!(env.lines().any(|l| l == "GIT_NO_REPLACE_OBJECTS=1"), "{env}");
 }
 
 #[test]
@@ -1072,6 +1083,82 @@ fn host_commands_over_ssh_get_no_pathspec_switches() {
     // The fake ssh runs the command here, so env shows what ssh itself was started with.
     let ssh = FakeSsh::new(&with_pathspec_switches());
     assert_scrubbed(&ssh.host.check(&["env"], None, 60).unwrap());
+}
+
+#[test]
+fn every_git_reads_a_commit_as_it_was_made_here_and_over_ssh() {
+    let mut r = Repo::new(&[("a.txt", "one\n")]);
+    let first = r.base().to_string();
+    let second = r.commit(&[("a.txt", "two\n")], "second");
+    let third = r.commit(&[("a.txt", "three\n")], "third");
+    let orphan = r.git(&["commit-tree", "-m", "orphan", &format!("{first}^{{tree}}")]);
+    r.git(&["replace", &second, orphan.trim()]);
+    // Nor by the parents a grafts file gives it, where the engine starts git itself.
+    let grafts = format!("{}/.git/info/grafts", r.path);
+    put(&grafts, &format!("{third}\n"));
+    // Nor where the user's own environment says otherwise.
+    let set = [("GIT_NO_REPLACE_OBJECTS", "0"), ("GIT_GRAFT_FILE", grafts.as_str())];
+    r.host = ProcessHost::in_environment(environment(None, &set).into_iter(), &Interrupt::new());
+    let ssh = FakeSsh::new(&set);
+    for host in [&r.host, &ssh.host] {
+        assert_eq!(host.file_at(&r.path, &second, "a.txt").unwrap().as_deref(), Some(&b"two\n"[..]));
+        assert!(host.is_ancestor(&r.path, &first, &third).unwrap());
+        assert_eq!(host.git(&r.path, &["log", "--format=%s", &third]).unwrap(), "third\nsecond\nbase\n");
+        // A git a script starts, which may be one that starts a gc, goes by the grafts file.
+        let script = "git -C \"$1\" log --format=%s \"$2\" 2>/dev/null; git -C \"$1\" log --format=%s \"$3\"";
+        let log = host.check(&["sh", "-c", script, "_", &r.path, &third, &second], None, DEFAULT_TIMEOUT).unwrap();
+        assert_eq!(log, "third\nsecond\nbase\n");
+    }
+}
+
+#[test]
+fn no_git_of_the_engines_own_starts_a_gc() {
+    let c = Clones::new();
+    for (key, value) in [("gc.auto", "1"), ("gc.autoPackLimit", "1"), ("gc.autoDetach", "false")] {
+        c.sh(&["git", "-C", &c.a, "config", key, value]);
+    }
+    let packs = || std::fs::read_dir(format!("{}/.git/objects/pack", c.a)).unwrap().map(|e| e.unwrap().path());
+    let count = || packs().filter(|p| p.extension().is_some_and(|x| x == "pack")).count();
+    for name in ["one", "two"] {
+        c.commit(&c.a, name, name);
+        c.sh(&["git", "-C", &c.a, "repack", "--quiet"]);
+    }
+    let due = count();
+    assert!(due > 1);
+    c.sh(&["git", "-C", &c.a, "switch", "--quiet", "-c", "side"]);
+    c.commit(&c.a, "three", "three");
+    c.sh(&["git", "-C", &c.a, "switch", "--quiet", "main"]);
+    c.sh(&["git", "-C", &c.a, "merge", "--quiet", "--no-ff", "--no-edit", "side"]);
+    c.sh(&["git", "-C", &c.a, "push", "--quiet", "origin", "main"]);
+    assert_eq!(count(), due);
+    // It was due: the user's own commit starts it.
+    let commit = "cd \"$1\" && git commit --quiet --allow-empty -m mine";
+    c.sh(&["sh", "-c", commit, "_", &c.a]);
+    assert_eq!(count(), 1);
+}
+
+#[test]
+fn a_fetch_keeps_the_history_only_a_grafts_file_joins_to_the_clones() {
+    let c = Clones::new();
+    let old = c.sh(&["git", "-C", &c.a, "commit-tree", "-m", "old", "HEAD^{tree}"]).trim().to_string();
+    let root = c.sh(&["git", "-C", &c.a, "rev-list", "--max-parents=0", "HEAD"]).trim().to_string();
+    put(&format!("{}/.git/info/grafts", c.a), &format!("{root} {old}\n"));
+    // Due for the gc that a fetch starts, at once and here.
+    for (key, value) in [("gc.autoPackLimit", "1"), ("gc.pruneExpire", "now"), ("gc.autoDetach", "false")] {
+        c.sh(&["git", "-C", &c.a, "config", key, value]);
+    }
+    for name in ["one", "two"] {
+        c.commit(&c.a, name, name);
+        c.sh(&["git", "-C", &c.a, "repack", "--quiet"]);
+    }
+    let packs = || std::fs::read_dir(format!("{}/.git/objects/pack", c.a)).unwrap().map(|e| e.unwrap().path());
+    let count = || packs().filter(|p| p.extension().is_some_and(|x| x == "pack")).count();
+    assert!(count() > 1);
+    c.host.fetch(&c.a, "main").unwrap();
+    assert_eq!(count(), 1, "the fetch started no gc");
+    // As the user's git reads it, not the engine's.
+    let log = c.sh(&["sh", "-c", "git -C \"$1\" log --format=%s HEAD", "_", &c.a]);
+    assert!(log.ends_with("old\n"), "{log}");
 }
 
 // -- Atomic writes, a run's files and the session logs ---------------------------------------------------------------
@@ -3057,6 +3144,16 @@ fn lease_guarded_delete_at_the_expected_commit() {
     c.host.delete_remote_branch_at(&c.a, "orchestrator/x-a1b2c3", &head).unwrap();
     assert_eq!(c.host.remote_branch_commit(&c.a, "orchestrator/x-a1b2c3").unwrap(), None);
     assert_eq!(c.sh(&["git", "-C", &c.a, "for-each-ref", "refs/remotes/origin/orchestrator/"]), "");
+}
+
+#[test]
+fn deleting_a_branch_on_origin_sends_no_tag() {
+    let c = Clones::new();
+    let head = c.pushed_run_branch();
+    c.sh(&["git", "-C", &c.a, "config", "push.followTags", "true"]);
+    c.sh(&["git", "-C", &c.a, "tag", "--annotate", "-m", "mine", "v1", "origin/main"]);
+    c.host.delete_remote_branch_at(&c.a, "orchestrator/x-a1b2c3", &head).unwrap();
+    assert_eq!(c.sh(&["git", "-C", &c.a, "ls-remote", "--tags", "origin"]), "");
 }
 
 #[test]

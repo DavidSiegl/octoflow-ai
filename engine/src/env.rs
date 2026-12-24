@@ -6,18 +6,29 @@ use std::io::Read;
 
 use crate::constants::GIT_PATHSPEC_ENV;
 
-/// The environment for every process the orchestrator starts: its own, without GIT_PATHSPEC_ENV.
+/// The variable, as (name, value), that has each git of the engine and of its agents read a commit as it was made,
+/// whatever `git replace` says of it in the clone: so what the engine judges, an agent reviews and a push sends are one
+/// change. A commit's parents in the clone's grafts file are another matter, left out only of the engine's own git
+/// commands (host::process::TRUE_PARENTS). child_env sets it; what reaches a process by another way than its parent's
+/// environment, as over SSH or in a herdr pane, is given it there.
+pub(crate) const COMMITS_AS_MADE: (&str, &str) = ("GIT_NO_REPLACE_OBJECTS", "1");
+
+/// The environment for every process the orchestrator starts: its own, without GIT_PATHSPEC_ENV and with
+/// COMMITS_AS_MADE.
 ///
 /// So the git the orchestrator runs reads each pathspec in its default syntax, whatever switch the user exported. An
 /// agent does not inherit the switches either, but its pane's shell reads the user's startup files and takes any they
 /// set. Over SSH this is the local ssh process's environment; the remote git reads the remote shell's.
 pub fn child_env() -> Vec<(OsString, OsString)> {
-    without_withheld(std::env::vars_os())
+    child_env_of(std::env::vars_os())
 }
 
-/// vars without the variables child_env withholds, in their order.
-pub(crate) fn without_withheld(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
-    vars.filter(|(k, _)| !GIT_PATHSPEC_ENV.iter().any(|w| k == w)).collect()
+/// What child_env gives where vars are the orchestrator's own variables: those it keeps in their order, then
+/// COMMITS_AS_MADE.
+pub(crate) fn child_env_of(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    let (name, value) = COMMITS_AS_MADE;
+    let kept = vars.filter(|(k, _)| k != name && !GIT_PATHSPEC_ENV.iter().any(|w| k == w));
+    kept.chain([(name.into(), value.into())]).collect()
 }
 
 /// The name of the configuration directory ConfigDir::from_env finds in $XDG_CONFIG_HOME or ~/.config. Only this

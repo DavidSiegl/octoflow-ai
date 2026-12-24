@@ -38,6 +38,15 @@ fn an_added_line_keeps_bytes_that_are_not_utf8() {
 }
 
 #[test]
+fn added_bytes_counts_the_added_lines_with_the_line_breaks_they_have() {
+    let log = b"\0c0ffee\n\ndiff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-old\n\\ No newline at end of file\n\
+        +++ a\n+\n@@ -9 +10 @@\n-9\n+10\n\\ No newline at end of file\n\0c0de\n\ndiff --git a/y b/y\n+++ b/y\n";
+    // "++ a", an empty line, and "10" without a line break.
+    assert_eq!(added_bytes(log), 5 + 1 + 2);
+    assert_eq!(added_bytes(b""), 0);
+}
+
+#[test]
 fn a_path_that_is_not_utf8_is_refused() {
     for diff in [
         &b"diff --git a/\xe9 b/\xe9\n"[..],

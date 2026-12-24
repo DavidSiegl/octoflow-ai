@@ -1,5 +1,5 @@
-//! Reading the lines a patch adds (added_lines), from git's `-U0` patch output in the shape host::scan's
-//! allow_comments asks `git log -p` for (its argv gives the options).
+//! Reading the lines a patch adds (added_lines), and how much they hold (added_bytes), from git's `-U0` patch output in
+//! the shape host::scan's scanned_patch asks `git log -p` for (its argv gives the options).
 
 use std::collections::BTreeMap;
 
@@ -43,6 +43,25 @@ pub fn added_lines(diff: &[u8]) -> Result<IndexMap<String, AddedLines>, Orchestr
         }
     }
     Ok(out)
+}
+
+/// How many bytes the lines diff adds hold, each with its line break where the file has one there: what gitleaks says
+/// it scanned of the same patch. diff is as added_lines takes it, but may hold other text between its files, as the
+/// headers of `git log`.
+pub fn added_bytes(diff: &[u8]) -> u64 {
+    let (mut bytes, mut in_hunk, mut after_added) = (0, false, false);
+    for text in diff.split(|&b| b == b'\n') {
+        // Every line of a hunk starts with one of these; `\` says that the line before it has no line break.
+        match text.first() {
+            Some(b'@') => in_hunk = true,
+            Some(b'+') if in_hunk => bytes += text.len() as u64,
+            Some(b'\\') if after_added => bytes -= 1,
+            Some(b'-' | b'\\') => {}
+            _ => in_hunk = false,
+        }
+        after_added = in_hunk && text.starts_with(b"+");
+    }
+    bytes
 }
 
 /// The line a hunk header `@@ -<old>[,<n>] +<new>...` starts the new side at; None for a header not in that shape.

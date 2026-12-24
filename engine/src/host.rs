@@ -525,7 +525,10 @@ impl From<PushError> for OrchestratorError {
 
 /// The machine the agents run on: its files, its clock, its git checkouts, gh and gitleaks, reached locally or over
 /// SSH. Each path is one on that machine; each command runs with the environment child_env gives
-/// (crate::env::child_env), so no process it starts inherits the CI credentials.
+/// (crate::env::child_env), so no process it starts inherits the CI credentials, and a git among them, on either
+/// machine, reads each commit as it was made, whatever `git replace` says of it in the clone. A git command, one whose
+/// argv starts with git, also goes by the parents the commit was made with, whatever the clone's grafts file,
+/// commit-graph or bitmaps say, and starts no gc of its own; a git that a script starts does neither.
 ///
 /// Every error is an [`OrchestratorError`] naming the command, and, over SSH, the target, unless a method says
 /// otherwise. Timeouts are in seconds; a method that names none gives each command [`DEFAULT_TIMEOUT`], and those that
@@ -1056,11 +1059,12 @@ pub trait Host {
 
     /// Push the commit the local branch is at when this is called to origin's branch of that name, and return its id,
     /// once scan_secrets finds no secret in what that commit would publish; base and report_path are as scan_secrets
-    /// takes them. A commit the branch gets after the call began stays local. The branch's upstream is left as it is
-    /// (track_origin_branch). The push, and so a pre-push hook, which is given `<commit id>^{commit}` as the local
-    /// ref's name, runs in cwd; checkout, cwd itself or the checkout cwd is a worktree of, is where a relative origin
-    /// URL is resolved. Errors: PushError::Leaks with what the scan found, or PushError::Failed when it cannot judge or
-    /// the push fails, as one that is no fast-forward does; nothing is pushed then.
+    /// takes them. A commit the branch gets after the call began stays local, and so does every tag, whatever
+    /// push.followTags says. The branch's upstream is left as it is (track_origin_branch). The push, and so a pre-push
+    /// hook, which is given `<commit id>^{commit}` as the local ref's name, runs in cwd; checkout, cwd itself or the
+    /// checkout cwd is a worktree of, is where a relative origin URL is resolved. Errors: PushError::Leaks with what the
+    /// scan found, or PushError::Failed when it cannot judge or the push fails, as one that is no fast-forward does;
+    /// nothing is pushed then.
     fn push_branch(
         &self,
         cwd: &str,
@@ -1080,7 +1084,7 @@ pub trait Host {
         // `^{commit}` has git read the id as the commit's: a bare one it first looks up as the name of a ref.
         let refspec = format!("{commit}^{{commit}}:refs/heads/{branch}");
         let mut args: Vec<&str> = push_url.iter().flat_map(|setting| ["-c", setting.as_str()]).collect();
-        args.extend(["push", "--quiet", REMOTE, &refspec]);
+        args.extend(["push", "--quiet", "--no-follow-tags", REMOTE, &refspec]);
         git_timed(self, cwd, &args, NETWORK_TIMEOUT)?;
         Ok(commit.to_string())
     }
@@ -1139,23 +1143,23 @@ pub trait Host {
     ///
     /// The rules come from base, a commit before the change: its .gitleaks.toml (else gitleaks' defaults), each file
     /// it extends with `[extend] path`, in turn, and its .gitleaksignore (else none), and nothing the change holds, so
-    /// that the change cannot allowlist itself. Every file git diffs as text is diffed with no textconv, whatever
-    /// any tree's .gitattributes says. A change git diffs as binary is left out on purpose, and nothing catches a
-    /// secret in it. git does so when either side of a file's change is binary to git: most often a NUL in its first
-    /// 8000 bytes or a size over core.bigFileThreshold, and also whatever the user's git configuration or attribute
-    /// files ($GIT_DIR/info/attributes, core.attributesFile) say makes a path binary, as `-diff` does. So a text
-    /// file replacing a binary one goes unread too. gitleaks skips such a change before any rule runs, path rules and its own `pkcs12-file` rule
-    /// included, and the comment check never reads it, so a `.p12` keystore, or a key or `gitleaks:allow` comment in
-    /// such a change, goes unreported (TODO.md, "The secret scan does not look inside a change git diffs as binary").
+    /// that the change cannot allowlist itself. The diffs are git's own by default: no setting, attribute, ref or
+    /// graft of the user's or the clone's changes them. A change git diffs as binary is left out on purpose, and nothing
+    /// catches a secret in it. git does so when either side of a file's change has a NUL in its first 8000 bytes or is
+    /// larger than 512 MiB. So a text file replacing a binary one goes unread too. gitleaks skips such a change before
+    /// any rule runs, path rules and its own `pkcs12-file` rule included, and the comment check never reads it, so a
+    /// `.p12` keystore, or a key or `gitleaks:allow` comment in such a change, goes unreported (TODO.md, "The secret scan
+    /// does not look inside a change git diffs as binary").
     /// gitleaks honours a `gitleaks:allow` comment silently, so each one an added line holds is a Leak of its own.
     /// gitleaks runs with --redact and writes its JSON report to report_path, a path in the run's directory, beside
-    /// the .gitleaksignore copy, the rules directory and the empty directory it scans from.
+    /// the .gitleaksignore copy, the rules directory and, during the scan, the repository it reads the commits from.
     ///
     /// Errors, failing closed: git cannot read base or the range; base's rules cannot be taken whole from base (a
     /// file in the chain is no TOML, extends what base lacks or what leaves the repository, or is a symbolic link) or
     /// its .gitleaksignore is a symbolic link; the range holds an octopus merge; or gitleaks cannot be started, exits
-    /// other than 0 or 1, writes no report or one that is not a list of findings, or exits 1 with an empty one, as it
-    /// does when it cannot load its config.
+    /// other than 0 or 1, writes no report or one that is not a list of findings, exits 1 with an empty one, as it
+    /// does when it cannot load its config, or did not read all that the scanned commits add, as when its git dies or
+    /// prints a warning.
     fn scan_secrets(
         &self,
         cwd: &str,
@@ -1265,11 +1269,13 @@ pub trait Host {
         Ok(())
     }
 
-    /// Delete origin's branch while it is at commit; the lease fails the push if anyone pushed since.
+    /// Delete origin's branch while it is at commit; the lease fails the push if anyone pushed since. It sends nothing,
+    /// no tag either where push.followTags is set.
     fn delete_remote_branch_at(&self, cwd: &str, branch: &str, commit: &str) -> Result<(), OrchestratorError> {
         let git_ref = format!("refs/heads/{branch}");
         let lease = format!("--force-with-lease={git_ref}:{commit}");
-        git_timed(self, cwd, &["push", "--quiet", &lease, REMOTE, "--delete", &git_ref], NETWORK_TIMEOUT).map(drop)
+        let args = ["push", "--quiet", "--no-follow-tags", &lease, REMOTE, "--delete", &git_ref];
+        git_timed(self, cwd, &args, NETWORK_TIMEOUT).map(drop)
     }
 
     /// Drop `origin/<branch>`, which outlives the branch on origin until a fetch prunes it; none is no error.

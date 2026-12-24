@@ -32,7 +32,7 @@ use crate::acp_adapter::Installs;
 use crate::agents::{
     Activity, AgentError, AgentLaunch, Agents, LaunchedModel, LimitStanding, RunPlaces, Seen, Started, Waiting,
 };
-use crate::env::without_withheld;
+use crate::env::child_env_of;
 use crate::error::OrchestratorError;
 use crate::harness::{harness, AcpLaunch, AcpProgram, Harness, ModeSetting, Tokens, Usage, UsageLimit};
 use crate::host::Host;
@@ -143,7 +143,7 @@ impl<'h> AcpAgents<'h> {
         let running = Running { agents: Mutex::new(HashMap::new()), interrupt: interrupt.clone() };
         AcpAgents {
             human,
-            env: without_withheld(vars),
+            env: child_env_of(vars),
             listener: Mutex::new(None),
             running: Arc::new(running),
             journals: Mutex::new(HashMap::new()),

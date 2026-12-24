@@ -32,13 +32,16 @@ fn path_follows_xdg_config_home() {
 }
 
 #[test]
-fn child_processes_get_no_pathspec_switches() {
+fn child_processes_get_no_pathspec_switches_and_read_commits_as_made() {
     let vars = GIT_PATHSPEC_ENV
         .iter()
         .map(|k| (*k, "1"))
-        .chain([("KEEP_ME", "1"), ("PATH", "/usr/bin")])
+        .chain([("GIT_NO_REPLACE_OBJECTS", "0"), ("KEEP_ME", "1"), ("PATH", "/usr/bin")])
         .map(|(k, v)| (OsString::from(k), OsString::from(v)));
-    let kept = without_withheld(vars);
-    assert_eq!(kept, [("KEEP_ME".into(), "1".into()), ("PATH".into(), "/usr/bin".into())]);
+    let kept = child_env_of(vars);
+    assert_eq!(
+        kept,
+        [("KEEP_ME", "1"), ("PATH", "/usr/bin"), ("GIT_NO_REPLACE_OBJECTS", "1")].map(|(k, v)| (k.into(), v.into()))
+    );
     assert!(child_env().iter().all(|(k, _)| !GIT_PATHSPEC_ENV.iter().any(|c| k == c)));
 }
