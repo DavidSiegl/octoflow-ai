@@ -1009,6 +1009,26 @@ fn a_run_whose_head_left_the_commit_it_was_started_at_stops_until_head_holds_it_
 }
 
 #[test]
+fn whether_head_holds_the_commit_a_run_was_started_at_goes_by_the_parents_commits_were_made_with() {
+    let (bench, started_at) = project();
+    let repo = &bench.repo;
+    let left = started_at.clone();
+    let leave = move |cwd: &str| {
+        leave_the_newest_commit(cwd);
+        let host = ProcessHost::local(&Interrupt::new());
+        let head = host.git(cwd, &["rev-parse", "HEAD"]).unwrap();
+        put(&format!("{cwd}/.git/info/grafts"), &format!("{} {left}\n", head.trim()));
+        // By this file HEAD holds the commit it left.
+        let by_the_file = ["sh", "-c", "git -C \"$1\" merge-base --is-ancestor \"$2\" HEAD", "_", cwd, &left];
+        host.check(&by_the_file, None, 60).unwrap();
+    };
+
+    let outcome = run_unpublished(repo, new_run_in(repo, true), vec![("spec", vec![speccing(leave)])]);
+
+    goes_on_once_merged(&bench, outcome, &started_at);
+}
+
+#[test]
 fn a_gate_turned_on_in_a_run_whose_head_left_the_commit_it_was_started_at_waits_until_head_holds_it() {
     for leave in [go_back_a_commit, leave_the_newest_commit] {
         let (bench, started_at) = project();
