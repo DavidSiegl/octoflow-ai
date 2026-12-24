@@ -51,6 +51,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A fix round's checks count your unpushed commits as the run's.** Review 599, round 2, by reading:
+  `orchestrator_findings` (`engine/src/workflow/quality_rounds.rs`) holds the change against the spec from where the
+  run's own work starts, but in a watch's fix rounds from the run's base, which lies below commits the checkout held
+  before the run and had not pushed. Such a commit that adds a dependency passes the rounds before the pull request, and
+  in the first fix round is a dependency the spec does not name, which fails the gate and asks the Builder to take it
+  out. The base is taken there because it follows origin's base branch as that is merged in, which `start_commit` does
+  not. What would close it: a point for the fix rounds that leaves out both those commits and what a merge brought in.
 - **A resume can take a usage limit's old refusal for a new one.** Review 596, round 2, by reading: "`await_handoff`
   starts with no wait, so after a resume's prompt the old refusal, if still the log's last line at the first idle poll,
   starts a wait of its own (5 minutes, or a failure if its reset is over 6 hours off). The window is short: it needs the

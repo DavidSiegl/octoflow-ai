@@ -1037,13 +1037,15 @@ conflicts (`.github/workflows/automerge.yml` says which wait).
   changed takes the lost-session path.
 - **A missing pane or workspace is recreated.** The handoff files are the whole contract between roles, so a
   new pane or workspace loses nothing a role needs. Failing would leave you at the dead end resume removes.
-- **`base` is read from `state.json`.** It is computed once, before the first build. Recomputing it would diff
-  against today's HEAD, and if you had committed the Builder's work the Reviewer would see an empty diff.
-  It, `merged_base` and `setup_owed` must be full commit ids: a `state.json` with other text in one does not read,
-  as the engine gives them to git as revisions, where text such as `--output=<path>` would be an option. The `head` of a
-  fix round is held to one too, `base_branch` and `branch` to a name git takes for a branch, and `cwd` and `worktree`
-  to an absolute path. The branch names GitHub gives for a conflicting pull request must be such names too, before either
-  is fetched.
+- **`base` is read from `state.json`.** It is computed once, before the first build, from `start_commit`, the HEAD of
+  that time; again when a resume turns the quality gate on; and a watch's fix rounds move it to the newest commit of
+  `origin`'s base branch that the pull request's branch then holds. Recomputing it from today's HEAD, if you had
+  committed the Builder's work, would show the Reviewer an empty diff. It, `start_commit`, `head_before_turns`,
+  `merged_base` and `setup_owed` must be full commit ids: a `state.json` with other text in one does not read, as the
+  engine gives them to git as revisions, where text such as `--output=<path>` would be an option. The `head` of a fix
+  round is held to one too, `base_branch` and `branch` to a name git takes for a branch, and `cwd` and `worktree` to an
+  absolute path. The branch names GitHub gives for a conflicting pull request must be such names too, before either is
+  fetched.
 - **A resumed turn gets a fresh timeout.** The downtime is not the role's fault, and a saved deadline would
   often expire at once.
 - **A block is saved before its report is moved, and the move is finished on resume.** Saving after the move,

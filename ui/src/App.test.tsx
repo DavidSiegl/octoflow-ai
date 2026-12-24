@@ -1986,7 +1986,7 @@ describe("the setup dialog", () => {
     expect(within(gate).queryByText("ci/gate.pin")).not.toBeInTheDocument();
     expect(within(gate).getByText(/reads these from a run's base commit/)).toBeInTheDocument();
     expect(setup.gateCwds).toEqual(["/home/me/proj"]);
-    // Without notes: the files, and that they count once committed, alone.
+    // Without notes: the files, and that they count once committed and pushed, alone.
     expect(gate.querySelectorAll("p")).toHaveLength(1);
   });
 

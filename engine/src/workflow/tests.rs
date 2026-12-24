@@ -46,6 +46,7 @@ mod secret_scan;
 mod seeded_spec;
 mod tree_setup;
 mod turn_timings;
+mod unpushed_commits;
 mod unused_workspace;
 mod usage_limits;
 mod verdict_steps;

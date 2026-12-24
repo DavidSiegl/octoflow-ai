@@ -535,15 +535,15 @@ fn branch_fate<'r>(
     if let Some(at) = holders.find(|at| Some(at.as_str()) != discarded) {
         return Ok(Some((branch, BranchFate::Kept(format!("checked out in {at}")))));
     }
-    let fate = match state.base.as_deref() {
+    let fate = match state.work_start() {
         None => BranchFate::Kept("the run has no base to compare it with".to_string()),
-        Some(base) => match host.commits_beyond(cwd, base, branch)? {
+        Some(start) => match host.commits_beyond(cwd, start, branch)? {
             // The human may only have moved that worktree, so git is not made to forget it.
             0 => match host.gone_worktree_holding(cwd, branch)? {
                 Some(at) => BranchFate::Kept(format!("git has it checked out in {at}, which is gone")),
                 None => BranchFate::Deleted,
             },
-            n => BranchFate::Kept(format!("{n} commit{} beyond base", if n == 1 { "" } else { "s" })),
+            n => BranchFate::Kept(format!("{n} commit{} beyond the run's start", if n == 1 { "" } else { "s" })),
         },
     };
     Ok(Some((branch, fate)))

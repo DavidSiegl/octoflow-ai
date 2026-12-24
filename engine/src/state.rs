@@ -27,11 +27,23 @@ pub fn run_dir(cwd: &str, run_id: &str) -> String {
 
 /// How summary.md and `show` word the pull request of a run that had nothing to publish (RunState::nothing_to_publish);
 /// the desktop app's run view (ui/src/components/RunDetail.tsx) says the same in a sentence of its own.
-pub const NOTHING_TO_PUBLISH: &str = "none: nothing tracked changed since the base, so there was nothing to publish";
+pub const NOTHING_TO_PUBLISH: &str = "none: the run changed nothing git tracks, so there was nothing to publish";
 
 /// How summary.md and `show` word the pull request of a run that ended with its branch pushed alone
 /// (PushOnly::Pushed).
 pub const BRANCH_PUSHED_ONLY: &str = "none: the branch was pushed without one, as resume --no-pr asked";
+
+/// What RunState::change_description makes of the commits between a run's base and where its own work starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EarlierCommits {
+    /// There are none, or nothing is known of them: they are in the change like any other.
+    Unmarked,
+    /// They were in the checkout when the run was first started: the text names them, and says not to ask for them to
+    /// be taken out because the spec does not name them.
+    Vouched,
+    /// The run changed nothing git tracks, so nothing is published: the change starts after them.
+    LeftOut,
+}
 
 /// How far a run is that ends with its branch pushed and no pull request (RunState::push_only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,14 +58,14 @@ pub enum PushOnly {
 /// What a run has done so far, saved as state.json in its run directory.
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
-/// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier
-/// release lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, merged_base, push_only, issue,
-/// watch and setup_owed, saved only when set, and review_bots, open_questions, max_watch_fixes and watch_fixes,
-/// saved only when not at their defaults; a missing Option is None. The engine's own records are typed (AgentRecord,
-/// TurnRecord, Owner, QualityRound, Blocked, Restored, ProofRun, SourceIssue), each keeping the keys it does not know,
-/// so a record a later release wrote is written back as it was read, and one that does not read as its type makes the
-/// whole state unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which
-/// crate::workflow_file reads, stay JSON.
+/// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier release
+/// lacks, nothing_to_publish, base_owed, watch_pr and answer_reviews, saved only when true, start_commit,
+/// head_before_turns, merged_base, push_only, issue, watch and setup_owed, saved only when set, and review_bots,
+/// open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a missing Option is None.
+/// The engine's own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored, ProofRun,
+/// SourceIssue), each keeping the keys it does not know, so a record a later release wrote is written back as it was
+/// read, and one that does not read as its type makes the whole state unreadable (from_saved). ci, a dropped Jenkins
+/// build, and workflow_definition, which crate::workflow_file reads, stay JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     pub run_id: String,
@@ -80,11 +92,33 @@ pub struct RunState {
     pub workspace_id: String,
     /// The first role's pane, which the second role's pane is split from.
     pub root_pane: String,
-    /// The commit the change is judged against, fixed before the first editing step; None before it, and in a project
-    /// that is not a git repository. A full commit id, never empty: a state.json with any other text here does not
-    /// read (optional_commit_id), so it can go to git as a revision as it is.
+    /// The commit the change is judged against: what the quality gate reads its settings from, and what the diff the
+    /// reviewers read and the secret scans start at. Fixed before the first editing step (Workflow::goto); None before
+    /// it, and in a project that is not a git repository. A resume that turns the quality gate on has it taken anew
+    /// (base_owed), and a watch's fix rounds move it. The run's own work may start later, at start_commit.
+    /// A full commit id, never empty: a state.json with any other text here does not read (optional_commit_id), so it
+    /// can go to git as a revision as it is.
     #[serde(default, deserialize_with = "optional_commit_id")]
     pub base: Option<String>,
+    /// True from a resume that turns the quality gate on for a run past round 0 that is to push
+    /// (turn_quality_gate_on) until its Workflow has taken the base such a run has with the gate
+    /// (Workflow::take_owed_base), which it does before any turn; base is the one it had without the gate till then.
+    /// Saved only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base_owed: bool,
+    /// The commit the run's own work starts from: the one its branch was made at, or without a branch, HEAD when the
+    /// first editing step began. It never moves, and is later than base when the checkout held commits origin's base
+    /// branch lacked. None before that, in a project that is not a git repository, and in a run saved before this
+    /// field; read it through work_start. A full commit id, held to one as base is. Saved only when set.
+    #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
+    pub start_commit: Option<String>,
+    /// The commit HEAD was at, in the work dir, when the run was first started: the commits it holds are not the run's
+    /// (RunView::earlier_commits), and one made since is not told from the run's, whoever made it. A start that a check
+    /// refuses before this is taken (Workflow::check_before_interview) does not count. None in a project that is not a
+    /// git repository, and in a run whose first turn an engine without this field started. A full commit id, held to
+    /// one as base is. Saved only when set.
+    #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
+    pub head_before_turns: Option<String>,
     /// The branch of origin's that the run starts from and its pull request targets, recorded before the first turn;
     /// None before that, and for a run that opens no pull request and has no worktree. A name git takes for a branch,
     /// never empty: a state.json with any other text here does not read (optional_branch_name), so it can go to git
@@ -98,14 +132,15 @@ pub struct RunState {
     /// commit id, held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub merged_base: Option<String>,
-    /// The run's own branch, from round 0 on; None again once publish deleted it for a run with nothing to publish. A
-    /// name git takes for a branch, held to one as base_branch is.
+    /// The run's own branch, saved just before the run makes it, so that a branch of its name which is not saved here
+    /// is not the run's (Workflow::switch_to_branch); None before that, and again once publish deleted it for a run
+    /// with nothing to publish. A name git takes for a branch, held to one as base_branch is.
     #[serde(default, deserialize_with = "optional_branch_name")]
     pub branch: Option<String>,
     pub pr_url: Option<String>,
     /// True once publish found that the run changed nothing git tracks, its working tree and HEAD as they were at
-    /// base, and so opened no pull request though the run succeeded (Workflow::publish); summary.md and `show` word
-    /// it as NOTHING_TO_PUBLISH. Saved only when true.
+    /// work_start, and so opened no pull request though the run succeeded (Workflow::publish); summary.md and `show`
+    /// word it as NOTHING_TO_PUBLISH. Saved only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_to_publish: bool,
     /// Set once resume --no-pr had the run end with its branch pushed and no pull request, and kept by later resumes;
@@ -1033,6 +1068,9 @@ impl RunState {
             workspace_id: String::new(),
             root_pane: String::new(),
             base: None,
+            base_owed: false,
+            start_commit: None,
+            head_before_turns: None,
             base_branch: None,
             merged_base: None,
             branch: None,
@@ -1330,18 +1368,39 @@ impl RunState {
         self.worktree.as_deref().unwrap_or(&self.cwd)
     }
 
+    /// The commit that tells the run's own work from what was there before it: start_commit, or base in a run saved
+    /// without one. None for a run without a base.
+    pub fn work_start(&self) -> Option<&str> {
+        let base = self.base.as_deref()?;
+        Some(self.start_commit.as_deref().unwrap_or(base))
+    }
+
     /// What a step's prompt tells the agent the change is: the diff against the base plus the untracked files, or for
     /// a project that is not a git repository (no base), the Builder's report. Both git commands carry the flag that
     /// stops the user's git config from hiding something from the agent, as `git_diff` (host.rs) does for the engine's
     /// own diffs: `--no-relative` against `diff.relative` in a work_dir below the top level, and
     /// `--untracked-files=all` against `status.showUntrackedFiles = no` (with `all`, the files in a new directory are
     /// listed one by one).
-    pub fn change_description(&self) -> String {
-        match self.base.as_deref() {
-            Some(base) => format!(
-                "`git diff --no-relative {base}` in {}, plus the untracked files `git status --porcelain --untracked-files=all` lists",
+    ///
+    /// The commits between the base and where the run's own work starts are part of it, as they are published with it;
+    /// earlier says what the text makes of them.
+    pub fn change_description(&self, earlier: EarlierCommits) -> String {
+        let since = |commit: &str| {
+            format!(
+                "`git diff --no-relative {commit}` in {}, plus the untracked files \
+                 `git status --porcelain --untracked-files=all` lists",
                 self.work_dir()
+            )
+        };
+        match self.base.as_deref().zip(self.work_start()) {
+            Some((_, start)) if earlier == EarlierCommits::LeftOut => since(start),
+            Some((base, start)) if earlier == EarlierCommits::Vouched => format!(
+                "{}; the commits `git log {base}..{start}` lists were there before this run and are published with its \
+                 change, so read them as part of it, but do not ask for them to be taken out because the spec or the \
+                 task does not name them",
+                since(base)
             ),
+            Some((base, _)) => since(base),
             None => format!("the files the Builder's report lists, in {} (not a git repository)", self.work_dir()),
         }
     }
@@ -1637,12 +1696,15 @@ fn blank_fields() -> Object {
         unreachable!("a run state is an object")
     };
     // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, push_only,
-    // merged_base, issue, watch_pr, answer_reviews, review_bots, watch, open_questions, max_watch_fixes, watch_fixes
-    // and setup_owed.
+    // base_owed, start_commit, head_before_turns, merged_base, issue, watch_pr, answer_reviews, review_bots, watch,
+    // open_questions, max_watch_fixes, watch_fixes and setup_owed.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
     fields.insert("push_only".into(), Value::Null);
     fields.insert("issue".into(), Value::Null);
+    fields.insert("base_owed".into(), Value::Bool(false));
+    fields.insert("start_commit".into(), Value::Null);
+    fields.insert("head_before_turns".into(), Value::Null);
     fields.insert("merged_base".into(), Value::Null);
     fields.insert("watch_pr".into(), Value::Bool(false));
     fields.insert("answer_reviews".into(), Value::Bool(false));

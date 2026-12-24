@@ -163,9 +163,9 @@ fn worktrees_see_their_own_branch_and_changes() {
     assert!(host.is_worktree("/proj", &wt).unwrap());
     let branches = host.checked_out_branches("/proj").unwrap();
     assert_eq!(branches.iter().collect::<Vec<_>>(), [(&"feature".to_string(), &vec!["/proj".to_string()])]);
-    assert_eq!(host.git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(), "HEAD\n");
+    assert_eq!(host.checked_out_branch(&wt).unwrap(), None);
     host.git(&wt, &["switch", "-c", "orchestrator/x", "origin/main"]).unwrap();
-    assert_eq!(host.git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(), "orchestrator/x\n");
+    assert_eq!(host.checked_out_branch(&wt).unwrap().as_deref(), Some("orchestrator/x"));
     host.write(&format!("{wt}/f.py"), "x", false).unwrap();
     host.write("/proj/mine.py", "x", false).unwrap();
     assert_eq!(git_status(&host, &wt).unwrap(), format!("?? {wt}/f.py\n"));
@@ -178,7 +178,7 @@ fn worktrees_see_their_own_branch_and_changes() {
     host.remove_worktree("/proj", &wt, true).unwrap();
     assert!(!host.is_worktree("/proj", &wt).unwrap());
     assert_eq!(host.git("/proj", &["switch", "--quiet", "main"]).unwrap(), "");
-    assert_eq!(host.git("/proj", &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(), "main\n");
+    assert_eq!(host.checked_out_branch("/proj").unwrap().as_deref(), Some("main"));
     assert_eq!(host.git("/proj", &["remote", "get-url", "origin"]).unwrap(), "git@github.com:o/r.git\n");
     host.state().has_origin = false;
     assert_eq!(host.git_run("/proj", &["remote", "get-url", "origin"], 60).unwrap().status, 2);

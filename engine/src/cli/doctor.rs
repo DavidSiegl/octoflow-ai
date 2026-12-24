@@ -109,11 +109,11 @@ pub fn report_checks(checks: &[Check], say: &dyn Fn(&str)) -> i32 {
     }
 }
 
-/// Print check_setup's checks where the agents run, this machine or the herdr machine target names, and of the
-/// project at its cwd when it has one, as report_checks does; then, with setup_gate, set the project up for the local
-/// quality gate there (local_gate::set_up), pinned at pin_gate's version when given, the current directory standing
-/// for a cwd not given, printing a line for each file written or kept, one for each of init's notes
-/// (SetUpReport::notes) and that a run's gate reads the files once committed. Returns report_checks' exit status.
+/// Print check_setup's checks where the agents run, this machine or the herdr machine target names, and of the project
+/// at its cwd when it has one, as report_checks does; then, with setup_gate, set the project up for the local quality
+/// gate there (local_gate::set_up), pinned at pin_gate's version when given, the current directory standing for a cwd
+/// not given, printing a line for each file written or kept, one for each of init's notes (SetUpReport::notes) and that
+/// a run's gate reads the files once they are committed and on the base branch. Returns report_checks' exit status.
 /// Errors: the setup fails, as for a cwd in no git checkout, after the checks are printed; the interrupt, once local's
 /// is raised, for which nothing more is printed.
 pub(super) fn doctor_command(
@@ -154,7 +154,8 @@ pub(super) fn doctor_command(
     for note in &set_up.notes {
         say(&format!("{:<8}{note}", "note"));
     }
-    say("--quality-gate local reads these from a run's base commit: commit them for a run to be judged by them.");
+    say("--quality-gate local reads these from a run's base commit: commit them, and push them to the base branch, for a \
+         run to be judged by them.");
     Ok(status)
 }
 
@@ -367,8 +368,9 @@ fn judging_release(host: &dyn Host, top: Option<&str>) -> Probed {
             "a project is judged by octoflow-gate {built_in}, built in, unless its ci/gate.pin pins another"
         ));
     };
-    // A run reads the pin from its base commit, so what doctor tells to do with it counts once committed.
-    let follow = "delete ci/gate.pin, and commit that, to follow it";
+    // A run reads the pin from its base commit, which for a run that is to push
+    // its branch is one origin's base branch holds, so what doctor tells to do with it counts once pushed.
+    let follow = "delete ci/gate.pin, and commit and push that, to follow it";
     let held = |v: &str| format!("the checkout's ci/gate.pin holds its runs at octoflow-gate {v}");
     match local_gate::project_release(host, top)? {
         ProjectRelease::BuiltIn => {
@@ -385,7 +387,7 @@ fn judging_release(host: &dyn Host, top: Option<&str>) -> Probed {
         ProjectRelease::Refused(why) => Err(Unmet::with_fix(
             why,
             "write a `<version> <sha256>` line of 0.7.0 or later, or delete ci/gate.pin to follow the built-in \
-             release, and commit that",
+             release, and commit and push that",
         )),
     }
 }

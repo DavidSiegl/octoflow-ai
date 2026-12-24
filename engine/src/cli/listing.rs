@@ -102,7 +102,7 @@ pub struct RunRecord {
     pub worktree: Option<String>,
     /// The run's pull request; None without one.
     pub pr: Option<PrRecord>,
-    /// Whether the run succeeded with nothing tracked changed since its base, and so opened no pull request
+    /// Whether the run succeeded without changing anything git tracks, and so opened no pull request
     /// (RunState::nothing_to_publish).
     pub nothing_to_publish: bool,
     /// How far a run is that ends with its branch pushed and no pull request, as saved (RunState::push_only); None for
