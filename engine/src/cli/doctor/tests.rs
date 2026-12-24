@@ -212,7 +212,9 @@ impl FakeTools {
             if !t.targets.contains(&target) {
                 return ran(255, "", &format!("ssh: connect to host {target}: Connection refused"));
             }
-            (Some(target), shlex_split(&argv[argv.len() - 1]))
+            // A ProcessHost's command comes behind env and what it sets for git, which is not what these tools answer.
+            let words = shlex_split(&argv[argv.len() - 1]).into_iter();
+            (Some(target), words.skip_while(|w| w == "env" || w.starts_with("GIT_")).collect())
         } else {
             (None, argv.to_vec())
         };

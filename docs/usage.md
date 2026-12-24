@@ -38,8 +38,10 @@ that started its first quality round, so updating octoflow updates the gate for 
   `origin` even with `--no-pr`. `--issue` needs `gh` logged in even with `--no-pr`.
 - For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.24+ and git 2.36+. Every push,
   every pull request's title and description, and every reply `--answer-reviews` posts, is first scanned for secrets
-  with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a finding. A description or reply is scanned as
-  a file named `posted-text`, so an allowlist by `paths` for other files does not cover it: a fixture's key that the
+  with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a finding, or when gitleaks did not read all
+  of it. The commits are scanned as they were made: `git replace` and `.git/info/grafts` do not count. A description
+  or reply is scanned as a file named `posted-text`, so an allowlist by `paths` for other files does not cover it: a
+  fixture's key that the
   push may hold is a finding where an agent quotes it. A finding in such a text has the fingerprint `:<rule>:<line>`,
   which names no text: listed in `.gitleaksignore`, it lets that rule through on that line of every description and
   reply. A change git treats as binary ("Binary files ... differ") is not scanned, so a secret in it, such as a `.p12`

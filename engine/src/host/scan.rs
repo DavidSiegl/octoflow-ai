@@ -102,8 +102,27 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
     argv.extend(["--gitleaks-ignore-path", &ignore, &source]);
     let proc = host.run(&argv, None, GITLEAKS_TIMEOUT)?;
     let mut leaks = reported(host, &proc, report_path, &failed)?;
-    leaks.extend(allow_comments(host, &git_env, &source, &log_opts)?);
+    let patch = scanned_patch(host, &git_env, &source, &log_opts)?;
+    if bytes_read(&proc.stderr) != Some(vec![crate::patch::added_bytes(&patch)]) {
+        return Err(OrchestratorError(format!("{failed}: {NOT_ALL_READ}")));
+    }
+    leaks.extend(allow_comments(&patch)?);
     Ok(leaks)
+}
+
+/// Why a scan that found nothing, or not all, does not judge: what follows the failed of its error.
+const NOT_ALL_READ: &str = "it did not read all of it, as when its git fails or prints a warning";
+
+/// How many bytes each gitleaks run whose log stderr holds read, in order; None when one logged an error, as a run does
+/// whose git printed anything on standard error. gitleaks exits as after a whole scan even so, and also when its git
+/// died early, which shows only in a number lower than what there was to read.
+fn bytes_read(stderr: &str) -> Option<Vec<u64>> {
+    if stderr.lines().any(|line| line.split_whitespace().nth(1) == Some("ERR")) {
+        return None;
+    }
+    // As in "3:08PM INF scanned ~34 bytes (34 bytes) in 163ms".
+    let sizes = stderr.lines().filter_map(|line| line.split_once(" INF scanned ~")?.1.split(' ').next());
+    sizes.map(|size| size.parse().ok()).collect()
 }
 
 /// The file name scan_text scans its text under, which a project's rules may match by `path`, as they do any file's.
@@ -118,9 +137,8 @@ const TEXT_NAME: &str = "posted-text";
 /// Before COMMAND, gitleaks scans REPO by one rule that matches a whole file, and quotes what it matched, not
 /// redacted, in REPO/proof.json, for read_whole. That proof is needed because gitleaks takes a git that fails, or
 /// that prints a warning, for one that shows no change: it finds nothing and exits 0. It is a proof of its own run
-/// only; both_runs_read_as_much tells whether COMMAND, a `gitleaks git` of REPO, read all of it too. COMMAND does not
-/// apply that rule itself, as a global allowlist among the project's rules that matches in the text would drop the
-/// proof.
+/// only; bytes_read tells whether COMMAND, a `gitleaks git` of REPO, read as much. COMMAND does not apply that rule
+/// itself, as a global allowlist among the project's rules that matches in the text would drop the proof.
 ///
 /// git reads no configuration but REPO/config and no variable of the user's but where its own programs are, so that
 /// nothing set for the project's repository changes or stops the diff. safe.directory is for a file system that
@@ -150,17 +168,6 @@ fn read_whole(proof: &str, text: &str) -> bool {
     // where a match starts or ends in a line break.
     let whole = Some(text.trim_matches('\n'));
     found.iter().any(|f| f["Match"].as_str().map(|quoted| quoted.trim_matches('\n')) == whole)
-}
-
-/// Whether stderr, SCAN_COMMITTED's, says that both its gitleaks runs read as much of the commit: both logged the same
-/// number of bytes, which is lower for a run whose git died early, and neither logged an error, as a run does whose git
-/// printed a warning. Either run may otherwise find nothing and exit 0.
-fn both_runs_read_as_much(stderr: &str) -> bool {
-    let erred = stderr.lines().any(|line| line.split_whitespace().nth(1) == Some("ERR"));
-    // As in "3:08PM INF scanned ~34 bytes (34 bytes) in 163ms".
-    let sizes: Vec<_> =
-        stderr.lines().filter_map(|line| line.split_once(" INF scanned ~")?.1.split(' ').next()).collect();
-    !erred && matches!(sizes[..], [proof, command] if proof == command)
 }
 
 /// ignore, a .gitleaksignore, with TEXT_NAME put before each entry for a text, `:<rule>:<line>`, which makes it the
@@ -209,10 +216,10 @@ pub(super) fn scan_text<H: Host + ?Sized>(
     host.check(&["rm", "-rf", "--", &repo], None, DEFAULT_TIMEOUT)?;
     let proc = proc?;
     let mut leaks = reported(host, &proc, report_path, &failed)?;
-    if !both_runs_read_as_much(&proc.stderr) || !read_whole(&proof?.unwrap_or_default(), text) {
-        return Err(OrchestratorError(format!(
-            "{failed}: it did not read all of it, as when its git fails or prints a warning"
-        )));
+    // SCAN_COMMITTED's two runs, the one that proves it read the text whole and the one that judges it.
+    let as_much = matches!(bytes_read(&proc.stderr).as_deref(), Some([proof, command]) if proof == command);
+    if !as_much || !read_whole(&proof?.unwrap_or_default(), text) {
+        return Err(OrchestratorError(format!("{failed}: {NOT_ALL_READ}")));
     }
     for leak in &mut leaks {
         leak.file.clear();
@@ -278,25 +285,29 @@ fn findings(text: &str) -> Result<Option<Vec<Leak>>, String> {
         .map(Some)
 }
 
-/// A Leak for each line holding `gitleaks:allow` that the commits log_opts selects add, as git log -p shows them, read
-/// by crate::patch::added_lines. git runs as gitleaks does, in source under git_env (scan_git_env), so both read the
-/// same patch.
-fn allow_comments<H: Host + ?Sized>(
+/// What gitleaks reads of the commits log_opts selects: their `git log -p`, each commit's patch after its id on a line
+/// of its own that starts with a NUL. git runs as gitleaks runs it, in source under git_env (scan_git_env), so both get
+/// the same patches.
+fn scanned_patch<H: Host + ?Sized>(
     host: &H,
     git_env: &[String],
     source: &str,
     log_opts: &str,
-) -> Result<Vec<Leak>, OrchestratorError> {
+) -> Result<Vec<u8>, OrchestratorError> {
     let mut argv: Vec<&str> = git_env.iter().map(String::as_str).collect();
     argv.extend(["git", "-C", source, "-c", "core.quotePath=false", "log", "-p", "-U0", "--no-color"]);
     argv.extend(["--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--format=%x00%H"]);
     argv.extend(log_opts.split_whitespace());
-    let out = checked(host, &argv, host.run_verbatim(&argv, None, GITLEAKS_TIMEOUT)?)?;
+    checked(host, &argv, host.run_verbatim(&argv, None, GITLEAKS_TIMEOUT)?)
+}
+
+/// A Leak for each line holding `gitleaks:allow` that patch, scanned_patch's, adds, read by crate::patch::added_lines.
+/// Errors: as added_lines'.
+fn allow_comments(patch: &[u8]) -> Result<Vec<Leak>, OrchestratorError> {
     let mut leaks = vec![];
-    // Each commit's patch follows its sha on a line of its own that starts with a NUL; a NUL inside a line of a patch
-    // does not start one.
+    // A NUL inside a line of a patch starts no commit.
     let mut text = b"\n".to_vec();
-    text.extend(out);
+    text.extend(patch);
     for block in split_bytes(&text, b"\n\0").into_iter().skip(1) {
         let (commit, patch) = match block.iter().position(|&b| b == b'\n') {
             Some(i) => (&block[..i], &block[i + 1..]),
@@ -320,11 +331,32 @@ fn allow_comments<H: Host + ?Sized>(
     Ok(leaks)
 }
 
+/// The settings of git's configuration the secret scan overrides, by scan_git_env, besides attr.tree. Each keeps git
+/// from what makes gitleaks read nothing and still exit 0: a warning on standard error for a ref named as a commit's
+/// id, which git reads as that commit all the same, and colours in the patch.
+const SCAN_GIT_CONFIG: [(&str, &str); 2] = [("core.warnAmbiguousRefs", "false"), ("color.diff", "false")];
+
+/// git's traces, each of which can go to standard error, where any line makes gitleaks read nothing. Off as "0" and not
+/// unset, which would let trace2's be turned on by git's configuration.
+const GIT_TRACES: [&str; 11] = [
+    "GIT_TRACE",
+    "GIT_TRACE_FSMONITOR",
+    "GIT_TRACE_PACK_ACCESS",
+    "GIT_TRACE_PERFORMANCE",
+    "GIT_TRACE_REFS",
+    "GIT_TRACE_SETUP",
+    "GIT_TRACE_SHALLOW",
+    "GIT_TRACE_CURL",
+    "GIT_TRACE2",
+    "GIT_TRACE2_EVENT",
+    "GIT_TRACE2_PERF",
+];
+
 /// The `env` prefix under which the secret scan runs git, and gitleaks, which runs git: the repository at git_dir,
 /// with no tree's attributes, so that no .gitattributes the change commits or the base holds decides how git diffs a
 /// file; git diffs as text every file it takes for text by its content. empty_tree is the repository's empty tree.
 /// $GIT_DIR/info/attributes and core.attributesFile still apply, which only the repository's or the user's own files
-/// set, never a change.
+/// set, never a change. SCAN_GIT_CONFIG applies, and GIT_TRACES are off.
 ///
 /// GIT_DIR, from a directory outside the working tree, leaves out the working tree's .gitattributes. attr.tree goes in
 /// as GIT_CONFIG_COUNT sets config, so that it reaches the git gitleaks starts and overrides the user's. GIT_WORK_TREE,
@@ -334,8 +366,12 @@ fn scan_git_env(git_dir: &str, empty_tree: &str) -> Vec<String> {
     let mut env: Vec<String> =
         ["env", "-u", "GIT_WORK_TREE", "-u", "GIT_ATTR_SOURCE", "-u", "GIT_CONFIG_PARAMETERS"].map(String::from).into();
     env.push(format!("GIT_DIR={git_dir}"));
-    env.extend(["GIT_CONFIG_COUNT=1".into(), "GIT_CONFIG_KEY_0=attr.tree".into()]);
-    env.push(format!("GIT_CONFIG_VALUE_0={empty_tree}"));
+    env.extend(GIT_TRACES.map(|trace| format!("{trace}=0")));
+    let config: Vec<(&str, &str)> = [("attr.tree", empty_tree)].into_iter().chain(SCAN_GIT_CONFIG).collect();
+    env.push(format!("GIT_CONFIG_COUNT={}", config.len()));
+    for (i, (key, value)) in config.iter().enumerate() {
+        env.extend([format!("GIT_CONFIG_KEY_{i}={key}"), format!("GIT_CONFIG_VALUE_{i}={value}")]);
+    }
     env
 }
 

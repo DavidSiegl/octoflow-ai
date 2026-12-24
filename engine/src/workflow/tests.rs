@@ -152,7 +152,7 @@ fn strings(a: &[&str]) -> Vec<String> {
 
 /// The arguments of the `git push` by which Host::push_branch publishes commit as origin's branch.
 fn push_of(commit: &str, branch: &str) -> Vec<String> {
-    strings(&["push", "--quiet", "origin", &format!("{commit}^{{commit}}:refs/heads/{branch}")])
+    strings(&["push", "--quiet", "--no-follow-tags", "origin", &format!("{commit}^{{commit}}:refs/heads/{branch}")])
 }
 
 fn text(saved: &Object, key: &str) -> Option<String> {

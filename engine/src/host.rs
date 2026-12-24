@@ -525,7 +525,8 @@ impl From<PushError> for OrchestratorError {
 
 /// The machine the agents run on: its files, its clock, its git checkouts, gh and gitleaks, reached locally or over
 /// SSH. Each path is one on that machine; each command runs with the environment child_env gives
-/// (crate::env::child_env), so no process it starts inherits the CI credentials.
+/// (crate::env::child_env), so no process it starts inherits the CI credentials, and a git among them, on either
+/// machine, reads each commit as it was made, whatever `git replace` or a grafts file in the clone say.
 ///
 /// Every error is an [`OrchestratorError`] naming the command, and, over SSH, the target, unless a method says
 /// otherwise. Timeouts are in seconds; a method that names none gives each command [`DEFAULT_TIMEOUT`], and those that
@@ -1056,11 +1057,12 @@ pub trait Host {
 
     /// Push the commit the local branch is at when this is called to origin's branch of that name, and return its id,
     /// once scan_secrets finds no secret in what that commit would publish; base and report_path are as scan_secrets
-    /// takes them. A commit the branch gets after the call began stays local. The branch's upstream is left as it is
-    /// (track_origin_branch). The push, and so a pre-push hook, which is given `<commit id>^{commit}` as the local
-    /// ref's name, runs in cwd; checkout, cwd itself or the checkout cwd is a worktree of, is where a relative origin
-    /// URL is resolved. Errors: PushError::Leaks with what the scan found, or PushError::Failed when it cannot judge or
-    /// the push fails, as one that is no fast-forward does; nothing is pushed then.
+    /// takes them. A commit the branch gets after the call began stays local, and so does every tag, whatever
+    /// push.followTags says. The branch's upstream is left as it is (track_origin_branch). The push, and so a pre-push
+    /// hook, which is given `<commit id>^{commit}` as the local ref's name, runs in cwd; checkout, cwd itself or the
+    /// checkout cwd is a worktree of, is where a relative origin URL is resolved. Errors: PushError::Leaks with what the
+    /// scan found, or PushError::Failed when it cannot judge or the push fails, as one that is no fast-forward does;
+    /// nothing is pushed then.
     fn push_branch(
         &self,
         cwd: &str,
@@ -1080,7 +1082,7 @@ pub trait Host {
         // `^{commit}` has git read the id as the commit's: a bare one it first looks up as the name of a ref.
         let refspec = format!("{commit}^{{commit}}:refs/heads/{branch}");
         let mut args: Vec<&str> = push_url.iter().flat_map(|setting| ["-c", setting.as_str()]).collect();
-        args.extend(["push", "--quiet", REMOTE, &refspec]);
+        args.extend(["push", "--quiet", "--no-follow-tags", REMOTE, &refspec]);
         git_timed(self, cwd, &args, NETWORK_TIMEOUT)?;
         Ok(commit.to_string())
     }
@@ -1154,8 +1156,9 @@ pub trait Host {
     /// Errors, failing closed: git cannot read base or the range; base's rules cannot be taken whole from base (a
     /// file in the chain is no TOML, extends what base lacks or what leaves the repository, or is a symbolic link) or
     /// its .gitleaksignore is a symbolic link; the range holds an octopus merge; or gitleaks cannot be started, exits
-    /// other than 0 or 1, writes no report or one that is not a list of findings, or exits 1 with an empty one, as it
-    /// does when it cannot load its config.
+    /// other than 0 or 1, writes no report or one that is not a list of findings, exits 1 with an empty one, as it
+    /// does when it cannot load its config, or did not read all that the scanned commits add, as when its git dies or
+    /// prints a warning.
     fn scan_secrets(
         &self,
         cwd: &str,

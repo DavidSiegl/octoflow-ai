@@ -260,6 +260,23 @@ fn the_gate_judges_a_checkout_of_the_snapshot_by_the_bases_settings_and_both_rep
 }
 
 #[test]
+fn the_gate_judges_by_the_settings_and_pin_the_base_was_made_with_whatever_replaces_it_in_the_clone() {
+    let mut bench = Bench::pinned();
+    let base = bench.repo.commit(&[("gate.toml", "strict = true\n")], "settings");
+    let pin = format!("9.9.9 {}\n", "a".repeat(64));
+    let other = bench.repo.commit(&[("gate.toml", "strict = false\n"), ("ci/gate.pin", &pin)], "other");
+    bench.repo.git(&["reset", "--quiet", "--hard", &base]);
+    bench.repo.git(&["replace", &base, &other]);
+    bench.repo.put(".git/info/grafts", &format!("{base}\n"));
+    bench.repo.base = Some(base);
+
+    let LocalVerdict::Judged { release, .. } = bench.judge().unwrap() else { panic!("not judged") };
+
+    assert_eq!(release, "1.2.3");
+    assert_eq!(read(&format!("{}/judge/gate.toml", bench.job(1))), "strict = true\n");
+}
+
+#[test]
 fn a_cached_release_that_no_longer_matches_the_pin_is_fetched_again() {
     let bench = Bench::pinned();
     bench.judge().unwrap();

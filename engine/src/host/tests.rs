@@ -134,7 +134,8 @@ impl Repo {
 /// An ssh played by a script on the Host's PATH: it records each call's arguments, one file per call, NUL-separated,
 /// and runs the command it was given with sh, here, as sshd would run it there. With FAKE_SSH_REFUSES_SHARED set in
 /// the host's environment it fails a call that shares a connection (ControlMaster=auto) as OpenSSH 10.0's client does
-/// when the server refuses the master another session (MaxSessions), running nothing.
+/// when the server refuses the master another session (MaxSessions), running nothing. As sshd, it hands on none of
+/// what a ProcessHost sets for git in ssh's own environment.
 pub(crate) struct FakeSsh {
     /// Holds bin/, whose ssh is the fake and whose other tools the remote host finds first on PATH.
     pub dir: TempDir,
@@ -153,7 +154,7 @@ impl FakeSsh {
              for a in \"$@\"; do printf '%s\\0' \"$a\"; done > \"$d/$n\"\n\
              case \"$*\" in *ControlMaster=auto*) if [ -n \"$FAKE_SSH_REFUSES_SHARED\" ]; then\n\
              echo 'mux_client_request_session: session request failed: Session open refused by peer' >&2; exit 255; fi;; esac\n\
-             eval \"last=\\${$#}\"\nexec sh -c \"$last\"\n",
+             unset GIT_NO_REPLACE_OBJECTS GIT_GRAFT_FILE\neval \"last=\\${$#}\"\nexec sh -c \"$last\"\n",
         );
         let host = ProcessHost::in_environment(environment(Some(&bin), set).into_iter(), &Interrupt::new())
             .over_ssh("remote-host");
@@ -171,6 +172,13 @@ impl FakeSsh {
                 std::iter::once("ssh").chain(text.split_terminator('\0')).map(String::from).collect()
             })
             .collect()
+    }
+
+    /// The remote command of the last call, after the env that every one starts with.
+    fn last_command(&self) -> String {
+        let command = self.last().pop().expect("a command");
+        let settings = "env GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/grafts ";
+        command.strip_prefix(settings).unwrap_or_else(|| panic!("{command}")).to_string()
     }
 
     /// The arguments of the last call.
@@ -780,7 +788,7 @@ fn now_and_mtime_over_ssh() {
     set_mtime(&path, 1_791_000_000);
     let ssh = FakeSsh::new(&[]);
     assert!(ssh.host.now().unwrap() > 1_700_000_000);
-    assert_eq!(ssh.last()[ssh.last().len() - 1], "date +%s");
+    assert_eq!(ssh.last_command(), "date +%s");
     assert_eq!(ssh.host.mtime(&path).unwrap(), 1_791_000_000);
     let argv = ssh.last();
     assert_eq!(argv[argv.len() - 2], "remote-host");
@@ -806,8 +814,7 @@ fn rename_over_ssh() {
     put(&from, "x");
     let ssh = FakeSsh::new(&[]);
     ssh.host.rename(&from, &to).unwrap();
-    let argv = ssh.last();
-    assert_eq!(argv[argv.len() - 1], format!("mv -f -- {from} '{to}'"));
+    assert_eq!(ssh.last_command(), format!("mv -f -- {from} '{to}'"));
     assert_eq!(read(&to), "x");
 }
 
@@ -822,8 +829,7 @@ fn remove_deletes_a_file_and_leaves_a_missing_one_alone() {
     host.remove(&path).unwrap();
     let ssh = FakeSsh::new(&[]);
     ssh.host.remove(&path).unwrap();
-    let argv = ssh.last();
-    assert_eq!(argv[argv.len() - 1], format!("rm -f -- {path}"));
+    assert_eq!(ssh.last_command(), format!("rm -f -- {path}"));
 }
 
 #[test]
@@ -1072,6 +1078,29 @@ fn host_commands_over_ssh_get_no_pathspec_switches() {
     // The fake ssh runs the command here, so env shows what ssh itself was started with.
     let ssh = FakeSsh::new(&with_pathspec_switches());
     assert_scrubbed(&ssh.host.check(&["env"], None, 60).unwrap());
+}
+
+#[test]
+fn every_git_reads_a_commit_as_it_was_made_here_and_over_ssh() {
+    let mut r = Repo::new(&[("a.txt", "one\n")]);
+    let first = r.base().to_string();
+    let second = r.commit(&[("a.txt", "two\n")], "second");
+    let third = r.commit(&[("a.txt", "three\n")], "third");
+    r.git(&["replace", &second, &first]);
+    r.put(".git/info/grafts", &format!("{third}\n"));
+    // Nor by the grafts file the user's own environment names.
+    let grafts = format!("{}/.git/info/grafts", r.path);
+    let set = [("GIT_GRAFT_FILE", grafts.as_str())];
+    r.host = ProcessHost::in_environment(environment(None, &set).into_iter(), &Interrupt::new());
+    let ssh = FakeSsh::new(&set);
+    for host in [&r.host, &ssh.host] {
+        assert_eq!(host.file_at(&r.path, &second, "a.txt").unwrap().as_deref(), Some(&b"two\n"[..]));
+        assert!(host.is_ancestor(&r.path, &first, &third).unwrap());
+        // A git a script starts, which says nothing of grafts, as gitleaks needs it.
+        let script = "git -C \"$1\" log --format=%s \"$2\" 2>&1";
+        let log = host.check(&["sh", "-c", script, "_", &r.path, &third], None, DEFAULT_TIMEOUT).unwrap();
+        assert_eq!(log, "third\nsecond\nbase\n");
+    }
 }
 
 // -- Atomic writes, a run's files and the session logs ---------------------------------------------------------------

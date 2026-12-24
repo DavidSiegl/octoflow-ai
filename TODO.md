@@ -282,13 +282,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 - **`doctor` shows no gitleaks version.** It says only whether gitleaks is new enough for the secret scans: the check
   reuses `Host::gitleaks_problem`, the run's own, which looks for a flag in `gitleaks git --help` because a
   distribution's build may print no version number. Kept by choice (2026-10-24).
-- **The push's secret scan passes when git prints a warning.** Review 582 (F14), 2026-12-22, of `Host::scan_secrets`
-  (`engine/src/host/scan.rs`): "`gitleaks git` loses its findings the same way (observed: a commit with the key,
-  `GIT_TRACE=1`, exit 0)". gitleaks takes a git that writes to standard error for a failed one, logs "stderr is not
-  empty", reports `[]` and exits 0, so the commits are pushed unscanned. It does the same for a git that is killed
-  without printing anything. What would close it: the scan's log checked as `scan_text` does in
-  `both_runs_read_as_much`, against a second run or the scan's own `git log` (`allow_comments`), with the `GIT_TRACE`
-  variables unset.
 - **A publish fails where git pushes a submodule on demand by the run's branch.** Review 601 (F1), 2026-12-24, of
   `Host::push_branch` (`engine/src/host.rs`): "with `push.recurseSubmodules=on-demand`, and a submodule holding
   unpushed commits on a branch of the run's branch's name, git hands the refspec on to the submodule, where its source

@@ -902,7 +902,7 @@ impl FakeState {
     /// has it at the commit the lease names ("None" for no branch), and drops its tracking branch too.
     fn git_push(&mut self, args: &[&str]) -> Completed {
         match args {
-            ["push", "--quiet", "origin", refspec] => {
+            ["push", "--quiet", "--no-follow-tags", "origin", refspec] => {
                 let (commit, b) = refspec
                     .split_once("^{commit}:refs/heads/")
                     .unwrap_or_else(|| panic!("FakeHost plays no push of {refspec}"));

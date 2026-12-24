@@ -10,6 +10,7 @@ use crate::test_support::oracle;
 
 /// The fake gitleaks: writes its argv, its git environment, its working directory and the config and ignore file it
 /// was given beside itself, then acts as the file `mode` says: `commits:<checkout>` commits there, then finds nothing.
+/// It logs how much it read, as gitleaks does: what the range it was given adds.
 const FAKE_GITLEAKS: &str = r#"#!/usr/bin/env python3
 import json, os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
@@ -29,6 +30,11 @@ for flag, name in (("--config", "config-seen"), ("--gitleaks-ignore-path", "igno
         dst.write(src.read())
 report = args[args.index("--report-path") + 1]
 commit = next(w for w in args[args.index("git") + 1].split("=", 1)[1].split() if not w.startswith("--"))
+log = subprocess.run(["git", "log", "-p", "-U0", *args[args.index("git") + 1].split("=", 1)[1].split()],
+                     capture_output=True).stdout.split(b"\n")
+added = [i for i, l in enumerate(log) if l[:1] == b"+" and l[:6] != b"+++ b/"]
+read = sum(len(log[i]) - log[i + 1].startswith(b"\\") for i in added)
+sys.stderr.write(f"3:08PM INF scanned ~{read} bytes ({read} bytes) in 163ms\n")
 if mode == "leak":
     with open(report, "w") as f:
         json.dump([{"RuleID": "github-pat", "File": "cfg.py", "StartLine": 1, "Commit": commit,
@@ -73,6 +79,20 @@ impl Scan {
         scan.repo.git(&["push", "--quiet", "origin", "main"]);
         scan.mode("clean");
         scan
+    }
+
+    /// new, with the gitleaks on this machine's PATH in place of the fake.
+    fn with_real_gitleaks() -> Scan {
+        let scan = Scan::new();
+        std::fs::remove_file(format!("{}/gitleaks", scan.bin)).unwrap();
+        scan
+    }
+
+    /// Have host push main to origin's branch x, as a run's publish pushes its branch.
+    fn publish(&self, host: &ProcessHost) -> Result<String, PushError> {
+        self.repo.git(&["branch", "--force", "x", "refs/heads/main"]);
+        let report = format!("{}/leaks-publish.json", self.run_dir);
+        host.push_branch(&self.repo.path, &self.repo.path, "x", self.repo.base(), &report)
     }
 
     /// A Host with bin first on PATH, TOKEN the fake token, and each of set.
@@ -837,4 +857,130 @@ fn a_secret_anywhere_in_a_long_text_is_found_by_real_gitleaks() {
     let mut found: Vec<u64> = real_text_scan(&repo, repo.base(), &text).0.iter().map(|l| l.line).collect();
     found.sort_unstable();
     assert_eq!(found, (first..first + 4_000).collect::<Vec<_>>());
+}
+
+/// What a clone may say of its commits, as say_of_commits has it say, each with the GIT_TRACE of the engine's
+/// environment.
+const SAID_OF_COMMITS: [(&str, &str); 7] = [
+    ("none", "0"),
+    ("replacement", "0"),
+    ("grafts", "0"),
+    ("grafts without a hint", "0"),
+    ("tag", "0"),
+    ("none", "1"),
+    ("tag", "1"),
+];
+
+/// Have s's repository say of commit, main's, what said names: that its parent is another commit, with base's files (a
+/// replacement); that its parent is base (a grafts file); or a tag whose name is its id.
+fn say_of_commits(s: &Scan, said: &str, commit: &str) {
+    let r = &s.repo;
+    match said {
+        "replacement" => {
+            let tree = format!("{}^{{tree}}", r.base());
+            let clean = r.git(&["commit-tree", "-p", r.base(), "-m", "clean", &tree]);
+            r.git(&["replace", &format!("{commit}~1"), clean.trim()]);
+        }
+        "tag" => drop(r.git(&["update-ref", &format!("refs/tags/{commit}"), r.base()])),
+        "none" => {}
+        grafts => {
+            r.put(".git/info/grafts", &format!("{commit} {}\n", r.base()));
+            let hint = if grafts == "grafts" { "true" } else { "false" };
+            r.git(&["config", "advice.graftFileDeprecated", hint]);
+        }
+    }
+}
+
+#[test]
+fn a_key_only_an_earlier_commit_holds_is_found_by_real_gitleaks_whatever_the_clone_says_of_the_commits() {
+    for (case, trace) in SAID_OF_COMMITS {
+        let s = Scan::with_real_gitleaks();
+        let leak = s.repo.commit(&[("cfg.py", &format!("key = {PLANTED_KEY}\n"))], "leak");
+        let commit = s.repo.commit(&[("cfg.py", "key = env\n")], "out again");
+        say_of_commits(&s, case, &commit);
+        let host = Scan::host(&s.bin, &[("GIT_TRACE", trace)]);
+        let found = |refused: Result<(), PushError>| match refused {
+            Err(PushError::Leaks(found)) => found.leaks.into_iter().map(|l| (l.rule, l.commit)).collect::<Vec<_>>(),
+            other => panic!("{case}, GIT_TRACE={trace}: {other:?}"),
+        };
+        let want = [("aws-access-token".to_string(), leak)];
+        assert_eq!(found(s.publish(&host).map(drop)), want, "{case}, GIT_TRACE={trace}");
+        assert_eq!(s.on_origin(), ["refs/heads/main"], "{case}, GIT_TRACE={trace}");
+        // As a quality round scans its snapshot.
+        let report = format!("{}/leaks-snapshot.json", s.run_dir);
+        let judged = host.refuse_leaks(&s.repo.path, &commit, s.repo.base(), Scanned::SinceBase, &report);
+        assert_eq!(found(judged), want, "{case}, GIT_TRACE={trace}");
+    }
+}
+
+#[test]
+fn a_change_without_a_secret_is_published_whatever_the_clone_says_of_its_commits() {
+    for (case, trace) in SAID_OF_COMMITS {
+        let s = Scan::with_real_gitleaks();
+        s.repo.commit(&[("b.txt", "b\n")], "first");
+        let commit = s.repo.commit(&[("b.txt", "c")], "second");
+        say_of_commits(&s, case, &commit);
+        let host = Scan::host(&s.bin, &[("GIT_TRACE", trace)]);
+        assert_eq!(s.publish(&host), Ok(commit), "{case}, GIT_TRACE={trace}");
+        assert_eq!(s.on_origin(), ["refs/heads/main", "refs/heads/x"], "{case}, GIT_TRACE={trace}");
+    }
+}
+
+#[test]
+fn a_key_is_found_by_real_gitleaks_where_git_is_set_to_colour_every_patch() {
+    let s = Scan::with_real_gitleaks();
+    s.repo.git(&["config", "color.ui", "always"]);
+    s.repo.git(&["config", "color.diff", "always"]);
+    let leak = s.repo.commit(&[("cfg.py", &format!("key = {PLANTED_KEY}\n"))], "leak");
+    let Err(PushError::Leaks(found)) = s.publish(&s.repo.host) else { panic!("no leak found") };
+    assert_eq!(found.leaks.into_iter().map(|l| l.commit).collect::<Vec<_>>(), [leak]);
+}
+
+#[test]
+fn commits_real_gitleaks_does_not_read_whole_are_an_error_not_clean() {
+    let s = Scan::with_real_gitleaks();
+    s.repo.commit(&[("a.txt", "b\n"), ("cfg.py", &format!("key = {PLANTED_KEY}\n"))], "leak");
+    // gitleaks' own git log alone: the scan's other one names core.quotePath.
+    let of_gitleaks = "case \"$*\" in *quotePath*) ;; *'log -p'*)";
+    for fault in [
+        "echo 'warning: a warning' >&2",
+        "kill -9 $$",
+        // Inside the key, on the last line.
+        "n=$(/usr/bin/git \"$@\" | wc -c); /usr/bin/git \"$@\" | head -c $((n - 15)); kill -9 $$",
+    ] {
+        git_after(&s.bin, &format!("{of_gitleaks} {fault} ;; esac"));
+        let Err(PushError::Failed(e)) = s.publish(&s.repo.host) else { panic!("judged: {fault}") };
+        let why =
+            "gitleaks could not scan what the push would publish, so nothing was pushed: it did not read all of it";
+        assert!(e.0.starts_with(why), "{fault}: {e}");
+        assert_eq!(s.on_origin(), ["refs/heads/main"], "{fault}");
+        let report = format!("{}/leaks-snapshot.json", s.run_dir);
+        let judged = s.repo.host.refuse_leaks(&s.repo.path, "HEAD", s.repo.base(), Scanned::SinceBase, &report);
+        let Err(PushError::Failed(e)) = judged else { panic!("judged: {fault}") };
+        assert!(e.0.starts_with("gitleaks could not scan the change, so nothing judged it: it did not read"), "{e}");
+    }
+}
+
+/// The change's lines are counted by the engine and by gitleaks, and a scan whose counts differ does not judge.
+#[test]
+fn a_change_of_any_shape_is_read_whole_by_real_gitleaks() {
+    let s = Scan::with_real_gitleaks();
+    let r = &s.repo;
+    let patch = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\ndiff --git a/x b/x\n";
+    r.commit(&[("no line break", "a\nb"), ("crlf", "a\r\nb\rc"), ("patch", patch), ("é \"q\"", "\n\n")], "texts");
+    r.commit(
+        &[("no line break", "a\nc"), ("binary", "a\0b"), ("empty", ""), ("late nul", &"x\n".repeat(9000))],
+        "more",
+    );
+    r.git(&["mv", "crlf", "moved"]);
+    r.git(&["rm", "--quiet", "patch"]);
+    r.commit(&[("binary", "text\n"), ("no line break", "a\nc\n"), ("late nul", "\0")], "moved, removed, retyped");
+    r.git(&["switch", "--quiet", "-c", "side", "HEAD~1"]);
+    r.commit(&[("side.txt", "side")], "side");
+    r.git(&["switch", "--quiet", "main"]);
+    r.git(&["merge", "--quiet", "--no-commit", "side"]);
+    let merge = r.commit(&[("side.txt", "both\n")], "merge");
+    assert_eq!(s.publish(&r.host).as_ref(), Ok(&merge));
+    // So is nothing, when origin has it all.
+    assert_eq!(s.publish(&r.host), Ok(merge));
 }
