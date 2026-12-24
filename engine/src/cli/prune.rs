@@ -170,15 +170,15 @@ fn is_prune_candidate(run: &SavedRun, world: &Connected, revisit: bool) -> bool 
 
 /// Decide the run's worktree and each side of its branch, as state says, delete what may go, unless dry_run, and record
 /// the result in its state.json, on world's host, filling run in; checked_out maps each branch checked out to its
-/// worktree, and loses the branch of a worktree removed. Errors: GhError::Unusable when gh is, or when prune_remote
-/// fails as origin_unreachable says (its read of origin's branch after every try, or a deletion there, which is tried
-/// once), either of which no other run can get past; else GhError::Failed with what failed.
+/// worktrees (Host::checked_out_branches), and loses a worktree removed. Errors: GhError::Unusable when gh is, or when
+/// prune_remote fails as origin_unreachable says (its read of origin's branch after every try, or a deletion there,
+/// which is tried once), either of which no other run can get past; else GhError::Failed with what failed.
 fn prune_run(
     world: &Connected,
     cwd: &str,
     state: &RunState,
     run: &mut PrunedRun,
-    checked_out: &mut IndexMap<String, String>,
+    checked_out: &mut IndexMap<String, Vec<String>>,
     dry_run: bool,
 ) -> Result<(), GhError> {
     let failed = GhError::Failed;
@@ -209,12 +209,14 @@ fn prune_run(
         RunWorktree::Own(path) => {
             let (fate, kept) = prune_worktree(host, cwd, &path, branch, head, number, dry_run).map_err(failed)?;
             // A worktree that went frees the branch it held, not one checked out elsewhere (a detached worktree).
-            if kept.is_none() && checked_out.get(branch) == Some(&path) {
-                checked_out.shift_remove(branch);
+            if let (None, Some(holders)) = (&kept, checked_out.get_mut(branch)) {
+                holders.retain(|at| *at != path);
             }
             (fate, kept)
         }
-        RunWorktree::None | RunWorktree::Gone | RunWorktree::Other { .. } => (String::new(), None),
+        RunWorktree::None | RunWorktree::Gone | RunWorktree::Unregistered(_) | RunWorktree::Other { .. } => {
+            (String::new(), None)
+        }
     };
     let (local, local_kept) = prune_local(host, cwd, branch, head, number, checked_out, dry_run).map_err(failed)?;
     (run.remote, run.local, run.worktree) = (remote, local, worktree);
@@ -327,7 +329,7 @@ fn head_missing(host: &dyn Host, cwd: &str, head: &str, number: &str) -> Result<
 }
 
 /// What became of the local branch, and why it was kept, if it was: kept while checked out (checked_out maps each
-/// branch checked out to its worktree), gone already, kept with commits the pull request's head lacks or that cannot
+/// branch checked out to its worktrees), gone already, kept with commits the pull request's head lacks or that cannot
 /// be told without that head, or deleted.
 fn prune_local(
     host: &dyn Host,
@@ -335,11 +337,11 @@ fn prune_local(
     branch: &str,
     head: &str,
     number: &str,
-    checked_out: &IndexMap<String, String>,
+    checked_out: &IndexMap<String, Vec<String>>,
     dry_run: bool,
 ) -> Result<(String, Option<String>), OrchestratorError> {
     let kept = |why: String| Ok((format!("{BRANCH_KEPT}{why}"), Some(why)));
-    if let Some(worktree) = checked_out.get(branch) {
+    if let Some(worktree) = checked_out.get(branch).and_then(|holders| holders.first()) {
         return kept(format!("checked out in {worktree}"));
     }
     let Some(tip) = host.branch_commit(cwd, branch)? else { return Ok(("gone".to_string(), None)) };

@@ -101,7 +101,8 @@ enum Decision<'r> {
     /// The run is closed already: its id, and what close recorded then (RunState::closed_line).
     AlreadyClosed { run_id: &'r str, closed: &'r str },
     /// The run must not be closed now, and why, naming it: its state cannot be read (SavedRun::problem), it is the
-    /// desktop app's and the Sweeper's acp is false (refuse_app_run), or it is still running or done but still ending
+    /// desktop app's and the Sweeper's acp is false (refuse_app_run), it failed and git has lost track of its worktree
+    /// (RunWorktree::Unregistered), or it is still running or done but still ending
     /// (RunState::health, as a done run still ending may be deleting its refs itself, Workflow::clean_up_locks),
     /// unless it is the desktop app's and closed alone, not swept (decide's swept), which is stopped first instead.
     Refused(OrchestratorError),
@@ -156,8 +157,9 @@ enum WorktreeFate {
 enum BranchFate {
     /// It is deleted: it holds no commit beyond the run's base, and the Builder never commits, so it has nothing to lose.
     Deleted,
-    /// It stays, and why: a worktree that stays holds it (Host::checked_out_branches), so git would not delete it,
-    /// it has commits beyond the base, or the run has no base to tell.
+    /// It stays, and why: a worktree that stays holds it (Host::checked_out_branches), or git
+    /// still has it held by one that is gone (Host::gone_worktree_holding), so git would not delete it, it has commits
+    /// beyond the base, or the run has no base to tell.
     Kept(String),
 }
 
@@ -493,7 +495,14 @@ fn decide<'r>(
     let worktree = match run_worktree(host, cwd, state)? {
         RunWorktree::None => WorktreeFate::None,
         RunWorktree::Gone if failed => WorktreeFate::Gone,
-        RunWorktree::Gone => WorktreeFate::None,
+        RunWorktree::Unregistered(path) if failed => {
+            return Ok(Decision::Refused(OrchestratorError(format!(
+                "the worktree of run {} is at {path}, where git does not have it registered, as after the project was \
+                 moved; run `git worktree repair {path}` in {cwd}, or delete that directory, and close the run again",
+                state.run_id
+            ))));
+        }
+        RunWorktree::Gone | RunWorktree::Unregistered(_) => WorktreeFate::None,
         RunWorktree::Own(path) if failed => {
             let changes = git_status(host, &path)?.lines().map(String::from).collect();
             WorktreeFate::Discarded { path, changes }
@@ -530,13 +539,18 @@ fn branch_fate<'r>(
         return Ok(None);
     }
     let checked_out = host.checked_out_branches(cwd)?;
-    if let Some(at) = checked_out.get(branch).filter(|at| Some(at.as_str()) != discarded) {
+    let mut holders = checked_out.get(branch).into_iter().flatten();
+    if let Some(at) = holders.find(|at| Some(at.as_str()) != discarded) {
         return Ok(Some((branch, BranchFate::Kept(format!("checked out in {at}")))));
     }
     let fate = match state.base.as_deref() {
         None => BranchFate::Kept("the run has no base to compare it with".to_string()),
         Some(base) => match host.commits_beyond(cwd, base, branch)? {
-            0 => BranchFate::Deleted,
+            // The human may only have moved that worktree, so git is not made to forget it.
+            0 => match host.gone_worktree_holding(cwd, branch)? {
+                Some(at) => BranchFate::Kept(format!("git has it checked out in {at}, which is gone")),
+                None => BranchFate::Deleted,
+            },
             n => BranchFate::Kept(format!("{n} commit{} beyond base", if n == 1 { "" } else { "s" })),
         },
     };

@@ -101,15 +101,17 @@ pub const ORIGIN_SILENT: &str = "origin did not answer within";
 /// sh, run once `cd` into the directory at $p has failed: exits with MISSING_FILE_STATUS when nothing is there, with
 /// NOT_A_DIRECTORY_STATUS when it is no directory, and with 1 when the directory cannot be entered or whether it is
 /// there cannot be told. A path that cannot be looked up fails [ -e ] as one that is not there does. It is missing only
-/// when its nearest part that is there may be searched, and no part on the way is a link, whose target may be what
-/// cannot be looked up. A relative path's last part is `.`, its own dirname, which fails [ -e ] too when the working
-/// directory may not be searched. On one line, as some login shells, which over SSH read it quoted, take no newline in
-/// quotes.
+/// when its nearest part that is there may be searched; a link on the way that leads nowhere is followed to its target,
+/// which is judged so too, and links that loop, more than the 40 Linux follows, lead to nothing. A relative path's last
+/// part is `.`, its own dirname, which fails [ -e ] too when the working directory may not be searched. On one line, as
+/// some login shells, which over SSH read it quoted, take no newline in quotes.
 fn why_not_entered() -> String {
     format!(
         "[ -d \"$p\" ] && exit 1; [ -e \"$p\" ] && exit {NOT_A_DIRECTORY_STATUS}; \
-         until [ -e \"$p\" ]; do [ -L \"$p\" ] && exit 1; \
-         up=$(dirname -- \"$p\") || exit 1; [ \"$up\" = \"$p\" ] && exit 1; p=$up; done; \
+         n=0; until [ -e \"$p\" ]; do up=$(dirname -- \"$p\") || exit 1; \
+         if [ -L \"$p\" ]; then n=$((n + 1)); [ \"$n\" -le 40 ] || exit {MISSING_FILE_STATUS}; \
+         t=$(readlink -- \"$p\") || exit 1; case $t in /*) p=$t;; *) p=$up/$t;; esac; continue; fi; \
+         [ \"$up\" = \"$p\" ] && exit 1; p=$up; done; \
          [ -d \"$p\" ] && [ ! -x \"$p\" ] && exit 1; exit {MISSING_FILE_STATUS}"
     )
 }
@@ -1422,20 +1424,35 @@ pub trait Host {
     }
 
     /// The branches git will not delete since a worktree of the repository, the main checkout included, holds them,
-    /// each with that worktree's path as worktree_at gives it, in the order git lists the worktrees: the one checked
-    /// out there, and those a rebase or a bisect under way there works on. A worktree whose directory is gone (git
-    /// marks it prunable) holds nothing, as is_worktree has it.
-    fn checked_out_branches(&self, cwd: &str) -> Result<IndexMap<String, String>, OrchestratorError> {
+    /// each with the paths of all that do, as worktree_at gives them, at least one, in the order git lists them: the
+    /// one checked out there, and those a rebase or a bisect under way there works on. A worktree whose directory is
+    /// gone (git marks it prunable) holds nothing here, as is_worktree has it; gone_worktree_holding finds it.
+    fn checked_out_branches(&self, cwd: &str) -> Result<IndexMap<String, Vec<String>>, OrchestratorError> {
         let listed = self.listed_worktrees(cwd)?;
         let trees: Vec<&str> = listed.iter().map(|(path, _)| path.as_str()).collect();
         let in_progress = self.branches_in_progress(&trees)?;
-        let mut branches = IndexMap::new();
+        let mut branches: IndexMap<String, Vec<String>> = IndexMap::new();
         for ((path, checked_out), worked_on) in listed.iter().zip(in_progress) {
             for branch in checked_out.iter().cloned().chain(worked_on) {
-                branches.entry(branch).or_insert_with(|| path.clone());
+                branches.entry(branch).or_default().push(path.clone());
             }
         }
         Ok(branches)
+    }
+
+    /// Where a worktree of cwd's repository was whose directory is gone, but which git still has registered as holding
+    /// branch, in the ways checked_out_branches names, and so does not delete it; None when there is none.
+    fn gone_worktree_holding(&self, cwd: &str, branch: &str) -> Result<Option<String>, OrchestratorError> {
+        // What git keeps of each linked worktree (gitrepository-layout(5)): gitdir names its .git file, relative to
+        // the entry with worktree.useRelativePaths.
+        let script = "cd -- \"$1\" && c=$(git rev-parse --git-common-dir) || exit 1; r=refs/heads/$2; \
+                      for g in \"$c\"/worktrees/*; do [ -f \"$g/gitdir\" ] || continue; \
+                      t=$(cat -- \"$g/gitdir\"); case $t in /*) ;; *) t=$g/$t;; esac; [ -e \"$t\" ] && continue; \
+                      if grep -qxF -e \"ref: $r\" \"$g/HEAD\" || grep -qxF -e \"$2\" \"$g/BISECT_START\" || \
+                      grep -qxF -e \"$r\" \"$g/rebase-merge/head-name\" \"$g/rebase-merge/update-refs\" \
+                      \"$g/rebase-apply/head-name\"; then printf '%s\\n' \"${t%/.git}\"; break; fi 2>/dev/null; done";
+        let out = self.check(&["sh", "-c", script, "_", cwd, branch], None, DEFAULT_TIMEOUT)?;
+        Ok(out.strip_suffix('\n').map(String::from))
     }
 
     /// The branch checked out in the worktree at cwd, or the checkout there; None on a detached HEAD. Errors: git

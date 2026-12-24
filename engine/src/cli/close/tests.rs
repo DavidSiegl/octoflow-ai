@@ -994,10 +994,101 @@ fn a_linked_worktrees_directory_does_not_make_the_worktrees_it_leads_to_the_run_
 
     let (closed, _) = p.sweep(cwd, Sweep::Every);
 
-    let kept = format!("{tree} (not the run's own, which goes at {WORKTREES_DIR}/a1b2c3)");
-    let done = format!("workspace already gone; worktree kept: {kept}; branch kept: checked out in {tree}");
+    let why = format!("{WORKTREES_DIR}/a1b2c3 leads there through a symbolic link, so it may not be the run's own");
+    let done = format!("workspace already gone; worktree kept: {tree} ({why}); branch kept: checked out in {tree}");
     assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
     assert_eq!(crate::host::tests::read(&format!("{tree}/new.py")), "new\n");
+}
+
+#[test]
+fn a_branch_another_worktree_has_too_is_kept_when_the_run_s_own_goes() {
+    // Listed by git before the run's own, and after it.
+    for other in ["000000", "zzzzzz"] {
+        let p = RealProject::new();
+        let cwd = p.repo.path.as_str();
+        let [own, other] = ["a1b2c3", other].map(|name| format!("{cwd}/{WORKTREES_DIR}/{name}"));
+        p.add_worktree(&own, CLOSE_BRANCH);
+        p.repo.git(&["worktree", "add", "--quiet", "--force", &other, CLOSE_BRANCH]);
+        p.save_run(cwd, &own);
+        let held = format!("checked out in {other}");
+
+        let (preview, _) = p.sweep(cwd, Sweep::DryRun);
+        let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+        let discarded = vec!["?? new.py".to_string()];
+        let would = format!("delete worktree {own}; keep branch {CLOSE_BRANCH}: {held}");
+        assert_eq!(preview, Outcome::Closed { done: would, discarded: discarded.clone() });
+        let done = format!("workspace already gone; worktree deleted; branch kept: {held}");
+        assert_eq!(closed, Outcome::Closed { done, discarded });
+        assert!(!std::path::Path::new(&own).exists());
+        assert!(p.has_branch());
+    }
+}
+
+#[test]
+fn a_run_whose_saved_worktree_leads_through_a_dangling_link_is_closed() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let link = format!("{}/link", p.repo.outside);
+    std::os::unix::fs::symlink(format!("{}/moved-away", p.repo.outside), &link).unwrap();
+    p.save_run(cwd, &format!("{link}/{WORKTREES_DIR}/a1b2c3"));
+
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    let done = "workspace already gone; worktree already gone; branch deleted".to_string();
+    assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
+    assert!(!p.has_branch());
+}
+
+#[test]
+fn a_run_whose_worktree_s_directory_was_deleted_is_closed_with_the_branch_git_holds_for_it_kept() {
+    // The worktree itself, and the directory that .octoflow-ai/worktrees leads to.
+    for linked in [false, true] {
+        let p = RealProject::new();
+        let cwd = p.repo.path.as_str();
+        let trees = format!("{cwd}/{WORKTREES_DIR}");
+        let real = if linked { format!("{}/trees", p.repo.outside) } else { trees.clone() };
+        std::fs::create_dir_all(&real).unwrap();
+        if linked {
+            std::os::unix::fs::symlink(&real, &trees).unwrap();
+        }
+        p.add_worktree(&format!("{real}/a1b2c3"), CLOSE_BRANCH);
+        p.save_run(cwd, &format!("{trees}/a1b2c3"));
+        std::fs::remove_dir_all(&real).unwrap();
+
+        let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+        let kept = format!("branch kept: git has it checked out in {real}/a1b2c3, which is gone");
+        let done = format!("workspace already gone; worktree already gone; {kept}");
+        assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
+        assert!(p.has_branch());
+    }
+}
+
+#[test]
+fn a_run_of_a_project_moved_without_a_link_is_closed_once_git_has_its_worktree_again() {
+    let mut p = RealProject::new();
+    let old = p.repo.path.clone();
+    let saved = format!("{old}/{WORKTREES_DIR}/a1b2c3");
+    p.add_worktree(&saved, CLOSE_BRANCH);
+    p.save_run(&old, &saved);
+    p.repo.path = format!("{}/moved", p.repo.outside);
+    let cwd = p.repo.path.as_str();
+    std::fs::rename(&old, cwd).unwrap();
+    let tree = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
+
+    let (refused, _) = p.sweep(cwd, Sweep::Every);
+
+    let repair = format!("run `git worktree repair {tree}` in {cwd}");
+    assert!(matches!(&refused, Outcome::Skipped(why) if why.contains(&repair)), "{refused:?}");
+    assert_eq!(crate::host::tests::read(&format!("{tree}/new.py")), "new\n");
+
+    p.repo.git(&["worktree", "repair", &tree]);
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    let done = "workspace already gone; worktree deleted; branch deleted".to_string();
+    assert_eq!(closed, Outcome::Closed { done, discarded: vec!["?? new.py".to_string()] });
+    assert!(!std::path::Path::new(&tree).exists());
 }
 
 #[test]

@@ -3122,9 +3122,16 @@ fn checked_out_branches_of_every_worktree() {
     c.sh(&["git", "-C", &c.a, "worktree", "add", "--quiet", "-b", "orchestrator/y-a1b2c3", &wt]);
     let real = |p: &str| std::fs::canonicalize(p).unwrap().to_str().unwrap().to_string();
     let branches = c.host.checked_out_branches(&c.a).unwrap();
-    let listed: Vec<(&str, &String)> = branches.iter().map(|(k, v)| (k.as_str(), v)).collect();
-    assert_eq!(listed, [("main", &real(&c.a)), ("orchestrator/y-a1b2c3", &real(&wt))]);
+    let listed: Vec<(&str, &Vec<String>)> = branches.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    assert_eq!(listed, [("main", &vec![real(&c.a)]), ("orchestrator/y-a1b2c3", &vec![real(&wt)])]);
     assert_eq!(c.host.checked_out_branches(&wt).unwrap(), branches);
+    // One that two worktrees have checked out names both.
+    let second = format!("{}/second", c.dir());
+    c.sh(&["git", "-C", &c.a, "worktree", "add", "--quiet", "--force", &second, "orchestrator/y-a1b2c3"]);
+    let held = c.host.checked_out_branches(&c.a).unwrap();
+    let mut both = held.get("orchestrator/y-a1b2c3").cloned().unwrap();
+    both.sort();
+    assert_eq!(both, [real(&second), real(&wt)]);
 }
 
 #[test]
@@ -3147,7 +3154,13 @@ fn the_branches_a_rebase_or_a_bisect_works_on_are_held_by_its_worktree() {
     let held = c.host.checked_out_branches(&c.a).unwrap();
     for (tree, branch) in [(rebased, "under-rebase"), (bisected, "under-bisect")] {
         assert_eq!(c.host.checked_out_branch(&tree).unwrap(), None);
-        assert_eq!(held.get(branch), Some(&tree));
+        assert_eq!(held.get(branch), Some(&vec![tree.clone()]));
+        assert_eq!(c.host.gone_worktree_holding(&c.a, branch).unwrap(), None);
+        assert!(c.host.delete_branch(&c.a, branch).unwrap_err().0.contains("cannot delete branch"));
+        // Nor does git delete it once that worktree's directory is gone.
+        std::fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(c.host.checked_out_branches(&c.a).unwrap().get(branch), None);
+        assert_eq!(c.host.gone_worktree_holding(&c.a, branch).unwrap(), Some(tree));
         assert!(c.host.delete_branch(&c.a, branch).unwrap_err().0.contains("cannot delete branch"));
     }
 }
@@ -3161,7 +3174,15 @@ fn a_worktree_whose_directory_is_gone_holds_no_branch_until_pruned() {
     assert!(!c.host.is_worktree(&c.a, &wt).unwrap());
     assert!(!c.host.checked_out_branches(&c.a).unwrap().contains_key("orchestrator/y-a1b2c3"));
     assert!(c.host.git(&c.a, &["worktree", "list", "--porcelain"]).unwrap().contains("prunable"));
+    // From a directory below the top too, where git names its own directory relative to it.
+    let below = format!("{}/below", c.a);
+    std::fs::create_dir(&below).unwrap();
+    for cwd in [&c.a, &below] {
+        assert_eq!(c.host.gone_worktree_holding(cwd, "orchestrator/y-a1b2c3").unwrap(), Some(wt.clone()));
+        assert_eq!(c.host.gone_worktree_holding(cwd, "y-a1b2c3").unwrap(), None);
+    }
     c.host.prune_worktrees(&c.a).unwrap();
+    assert_eq!(c.host.gone_worktree_holding(&c.a, "orchestrator/y-a1b2c3").unwrap(), None);
     assert!(!c.host.git(&c.a, &["worktree", "list", "--porcelain"]).unwrap().contains(&wt));
 }
 
@@ -3330,6 +3351,28 @@ fn physical_dir_resolves_links_and_keeps_a_name_s_white_space() {
     assert_eq!(c.host.physical_dir(&format!("{real}/nowhere")).unwrap(), None);
     put(&format!("{real}/file"), "x\n");
     assert_eq!(c.host.physical_dir(&format!("{real}/file")).unwrap(), None);
+}
+
+#[test]
+fn a_directory_a_link_leads_nowhere_to_is_missing_unless_its_place_cannot_be_looked_up() {
+    let d = TempDir::new();
+    let link = |target: &str, name: &str| std::os::unix::fs::symlink(target, d.join(name)).unwrap();
+    std::fs::create_dir_all(d.join("shut/proj")).unwrap();
+    link(&d.join("nowhere"), "absolute");
+    link("nowhere/deeper", "relative");
+    link("absolute", "twice");
+    link("loop", "loop");
+    link(&d.join("shut/proj"), "into-shut");
+    let host = ProcessHost::local(&Interrupt::new());
+    std::fs::set_permissions(d.join("shut"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let shut = host.physical_dir(&d.join("into-shut/wt"));
+    std::fs::set_permissions(d.join("shut"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(shut.unwrap_err().0.starts_with("resolving "));
+    for name in ["absolute", "relative", "twice", "loop"] {
+        for path in [d.join(name), d.join(&format!("{name}/a/b"))] {
+            assert_eq!(host.physical_dir(&path).unwrap(), None, "{path}");
+        }
+    }
 }
 
 #[test]

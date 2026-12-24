@@ -56,3 +56,27 @@ fn a_worktree_moved_from_the_old_project_directory_is_still_the_run_s_own() {
     let own = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
     assert_eq!(run_worktree(&repo.host, cwd, &moved).unwrap(), RunWorktree::Own(own));
 }
+
+#[test]
+fn a_worktree_found_at_the_run_s_place_once_its_saved_path_is_gone_is_held_to_the_same_rule() {
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    let cwd = &repo.path;
+    let own = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
+    let saved = format!("{}/before-the-move/{WORKTREES_DIR}/a1b2c3", repo.outside);
+    repo.git(&["worktree", "add", "--quiet", "--detach", &own]);
+    assert_eq!(found(&repo, cwd, Some(&saved)), RunWorktree::Own(own.clone()));
+
+    // Another run has the key too.
+    let other = format!("{cwd}/.octoflow-ai/runs/20261111-111111-a1b2c3");
+    std::fs::create_dir_all(&other).unwrap();
+    let shared = found(&repo, cwd, Some(&saved));
+    assert!(matches!(&shared, RunWorktree::Other { path, .. } if *path == own), "{shared:?}");
+    std::fs::remove_dir(&other).unwrap();
+
+    // A link in the run's place leads to a worktree elsewhere.
+    let mine = format!("{}/mine", repo.outside);
+    repo.git(&["worktree", "move", &own, &mine]);
+    std::os::unix::fs::symlink(&mine, &own).unwrap();
+    let linked = found(&repo, cwd, Some(&saved));
+    assert!(matches!(&linked, RunWorktree::Other { path, .. } if *path == mine), "{linked:?}");
+}

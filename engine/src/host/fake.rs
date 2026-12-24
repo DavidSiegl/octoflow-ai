@@ -1359,6 +1359,12 @@ impl Host for FakeHost {
         Ok(vec![vec![]; trees.len()])
     }
 
+    /// The vanished worktree that holds branch, until `git worktree prune` forgets it.
+    fn gone_worktree_holding(&self, _cwd: &str, branch: &str) -> Result<Option<String>, OrchestratorError> {
+        let s = self.state();
+        Ok(s.vanished_worktrees.iter().find(|p| s.worktrees.get(*p).is_some_and(|held| held == branch)).cloned())
+    }
+
     /// The run directories in `files`.
     fn other_runs_with_key(&self, cwd: &str, run_id: &str) -> Result<Vec<String>, OrchestratorError> {
         let s = self.state();

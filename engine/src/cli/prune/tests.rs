@@ -406,6 +406,23 @@ fn worktree_git_refuses_to_remove_is_kept_not_a_failure() {
 }
 
 #[test]
+fn a_worktree_that_goes_leaves_a_branch_another_has_too_kept() {
+    for dry_run in [false, true] {
+        for own_first in [false, true] {
+            let p = Prune::new();
+            add_worktree_run(&p);
+            let branch = "orchestrator/task-aaaaaa".to_string();
+            let at = usize::from(own_first);
+            p.host().worktrees.shift_insert(at, "/other".to_string(), branch);
+            let pruned = p.prune(dry_run, false);
+            let [(_, r)] = &pruned[..] else { panic!("{pruned:?}") };
+            assert_eq!(r.worktree, if dry_run { "would be deleted" } else { "deleted" });
+            assert_eq!(r.local, "kept: checked out in /other", "dry_run {dry_run}, own_first {own_first}");
+        }
+    }
+}
+
+#[test]
 fn a_detached_worktree_that_goes_leaves_a_branch_checked_out_elsewhere_kept() {
     for dry_run in [false, true] {
         let p = Prune::new();
