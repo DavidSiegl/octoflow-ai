@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use super::{checked, git_timed, Completed, Host, DEFAULT_TIMEOUT};
+use super::{checked, git_argv, git_test, git_timed, Completed, Host, DEFAULT_TIMEOUT};
 use crate::constants::{GITLEAKS_ALLOW, GITLEAKS_EXTEND_DEPTH, GITLEAKS_INSTALL, GITLEAKS_TIMEOUT, REMOTE};
 use crate::error::{shortened, OrchestratorError};
 use crate::quality::Leak;
@@ -87,7 +87,7 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
     }
     let log_opts = format!("--diff-merges=remerge {}", range.revisions);
     let repo = format!("{}/gitleaks-commits", report_dir(report_path));
-    let objects = borrow_commits(host, cwd, &repo, &log_opts, report_path)?;
+    let objects = borrow_commits(host, cwd, &repo, &range.commits, report_path)?;
     let log_flag = format!("--log-opts={log_opts}");
     let mut argv = vec!["sh", "-c", IN_BORROWING_REPO, "_", &repo, &objects, &rules];
     argv.extend(["gitleaks", "git", &log_flag, "--redact", "--no-banner", "--no-color", "--exit-code", "1"]);
@@ -108,11 +108,12 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
 
 /// Lines of sh after which git, and what starts git, reads no configuration but $repo/config, no attributes but the
 /// repository's own, and no variable of the user's but where its own programs are: so nothing set for the project's
-/// repository, by the user or in the clone, changes what git shows or has it print a warning.
+/// repository, by the user or in the clone, changes what git shows or has it print a warning. It speaks English, by
+/// which gitleaks tells a harmless warning of git's from an error.
 macro_rules! own_git {
     () => {
         r#"unset $(env | LC_ALL=C sed -n '/^GIT_EXEC_PATH=/d; s/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
-export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$repo/config"
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$repo/config" LC_ALL=C
 "#
     };
 }
@@ -140,25 +141,53 @@ const IN_BORROWING_REPO: &str = concat!(
     r#"export GIT_OBJECT_DIRECTORY="$objects"; cd -- "$dir" && exec "$@""#
 );
 
-/// In a partial clone, whose git fetches an object it lacks when it needs one, have it fetch those `git log -p ARGS`
-/// needs: `sh -c FETCH_MISSING _ CLONE ARGS...`. REPO cannot, as it knows neither origin nor the user's credentials.
-const FETCH_MISSING: &str = r#"cd -- "$1" && shift || exit 1
-[ -z "$(git config --get-regexp '^remote\..*\.promisor$')" ] || git log -p --no-ext-diff --no-textconv -M "$@" >/dev/null"#;
+/// The settings by any of which git takes a clone for a partial one, as `git config --get-regexp` matches their names.
+const PARTIAL_CLONE: &str = r"^(remote\..*\.(promisor|partialclonefilter)|extensions\.partialclone)$";
 
-/// Make repo (MAKE_BORROWING_REPO) for a scan of the commits of cwd's repository that log_opts selects, and delete the
+/// In a partial clone, whose git fetches an object it lacks when it needs one, have cwd's git fetch those a scan of
+/// commits needs; commits holds one per line, each followed by its parents' ids. MAKE_BORROWING_REPO's repository cannot
+/// fetch them, as it knows neither origin nor the user's credentials.
+///
+/// The scan's `git log -p` reads no file but those that differ between a commit and a parent or, for a merge, between a
+/// parent and what the two last had in common. `git diff-tree` fetches both sides of each, and no setting of how git
+/// shows a diff reaches it.
+fn fetch_missing<H: Host + ?Sized>(host: &H, cwd: &str, commits: &str) -> Result<(), OrchestratorError> {
+    let partial = ["config", "--get-regexp", PARTIAL_CLONE];
+    if !git_test(host, cwd, &partial)? {
+        return Ok(());
+    }
+    let mut compared = commits.to_string();
+    for line in commits.lines() {
+        let [_, ours, theirs] = line.split(' ').collect::<Vec<_>>()[..] else { continue };
+        let args = ["merge-base", "--all", ours, theirs];
+        let found = host.git_run(cwd, &args, GITLEAKS_TIMEOUT)?;
+        // Status 1: the two have nothing in common, and are compared with each other.
+        let bases = if found.status == 1 { String::new() } else { checked(host, &git_argv(cwd, &args), found)? };
+        for base in bases.lines() {
+            compared += &format!("{ours} {base}\n{theirs} {base}\n");
+        }
+        if bases.is_empty() {
+            compared += &format!("{ours} {theirs}\n");
+        }
+    }
+    let read = ["diff-tree", "--stdin", "-m", "-r", "--root", "-p", "--no-renames", "--no-relative"];
+    let args = [&read[..], &["--no-ext-diff", "--no-textconv", "--output=/dev/null"]].concat();
+    let argv = git_argv(cwd, &args);
+    checked(host, &argv, host.run(&argv, Some(&compared), GITLEAKS_TIMEOUT)?).map(drop)
+}
+
+/// Make repo (MAKE_BORROWING_REPO) for a scan of commits, cwd's repository's, as fetch_missing takes them, and delete the
 /// report an earlier scan left at report_path, which would be read as this one's; the directory of that repository's
 /// objects, for IN_BORROWING_REPO.
 fn borrow_commits<H: Host + ?Sized>(
     host: &H,
     cwd: &str,
     repo: &str,
-    log_opts: &str,
+    commits: &str,
     report_path: &str,
 ) -> Result<String, OrchestratorError> {
     host.check(&["rm", "-f", "--", report_path], None, DEFAULT_TIMEOUT)?;
-    let mut fetch = vec!["sh", "-c", FETCH_MISSING, "_", cwd];
-    fetch.extend(log_opts.split(' '));
-    host.check(&fetch, None, GITLEAKS_TIMEOUT)?;
+    fetch_missing(host, cwd, commits)?;
     let asked = ["--path-format=absolute", "--git-path", "objects", "--git-path", "shallow", "--show-object-format"];
     let said = host.git(cwd, &[&["rev-parse"], &asked[..]].concat())?;
     let [objects, shallow, format] = said.lines().collect::<Vec<_>>()[..] else {
@@ -172,6 +201,8 @@ fn borrow_commits<H: Host + ?Sized>(
 struct FixedRange {
     /// The arguments that select them for `git log`, separated by spaces: ids alone.
     revisions: String,
+    /// Each of them on a line of its own, followed by its parents' ids.
+    commits: String,
     /// The id of one of them with three or more parents.
     octopus: Option<String>,
 }
@@ -202,7 +233,8 @@ fn fixed_range<H: Host + ?Sized>(
             .collect::<Vec<_>>()
             .join(" "),
     };
-    Ok(FixedRange { revisions, octopus })
+    let commits = inside.iter().map(|line| format!("{line}\n")).collect();
+    Ok(FixedRange { revisions, commits, octopus })
 }
 
 /// Why a scan that found nothing, or not all, does not judge: what follows the failed of its error.

@@ -180,8 +180,8 @@ impl FakeSsh {
         let command = self.last().pop().expect("a command");
         let settings = "env GIT_NO_REPLACE_OBJECTS=1 ";
         let command = command.strip_prefix(settings).unwrap_or_else(|| panic!("{command}"));
-        let of_git = "GIT_GRAFT_FILE=/dev/null/grafts git -c core.commitGraph=false -c gc.auto=0 \
-                      -c maintenance.auto=false ";
+        let of_git = "GIT_GRAFT_FILE=/dev/null/grafts git -c core.commitGraph=false \
+                      -c pack.useBitmaps=false -c gc.auto=0 -c maintenance.auto=false ";
         command.strip_prefix(of_git).map_or(command.to_string(), |args| format!("git {args}"))
     }
 

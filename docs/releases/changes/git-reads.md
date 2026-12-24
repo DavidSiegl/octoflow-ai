@@ -4,7 +4,9 @@ Level: patch
   the git that the engine, its agents, gitleaks, the local quality gate and a worktree's setup command run, on this
   machine or the project's. So an agent reviews the same change as the engine judges and pushes. A project that uses
   replacements on purpose is read as it was committed. The engine's own git commands, the push and the secret scan
-  among them, do not go by `.git/info/grafts` or the clone's commit-graph either, and start no gc.
+  among them, go by neither `.git/info/grafts` nor the clone's commit-graph and bitmaps, and only its fetches start
+  a gc. A git hook of yours that itself runs `git gc` during the engine's commit, merge or push can delete history
+  that only `.git/info/grafts` keeps.
 - For this, a run in herdr has the shell of each agent's pane export `GIT_NO_REPLACE_OBJECTS` before the agent starts,
   whatever its harness. As `doctor` already asks, that shell must be a POSIX shell or fish.
 - The secret scan of a push, or of a quality round's snapshot, now checks that gitleaks read everything the commits

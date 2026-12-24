@@ -1084,6 +1084,75 @@ fn a_key_on_another_machine_is_found_by_real_gitleaks_and_a_clean_change_publish
     assert_eq!(found, [(leak, "cfg.py".to_string())]);
 }
 
+/// Has the clone say that it is a partial one in the way of git before 2.24 alone.
+const PARTIAL_BY_EXTENSION: &str = "cd \"$1\" && git config --unset remote.origin.promisor && \
+    git config --unset remote.origin.partialclonefilter && git config core.repositoryFormatVersion 1 && \
+    git config extensions.partialClone origin";
+
+#[test]
+fn a_change_in_a_partial_clone_is_read_whole_by_real_gitleaks_whatever_the_clone_is_set_to() {
+    let s = Scan::with_real_gitleaks();
+    let r = &s.repo;
+    // On origin: a merge whose sides both changed dir/a.txt, one of them moving it, and changed a file each.
+    let lines = |first: &str, last: &str| format!("{first}\n{}{last}\n", "line\n".repeat(40));
+    let base = r.commit(&[("dir/a.txt", &lines("a", "z")), ("b.txt", "b\n"), ("c.txt", "c\n")], "files");
+    r.git(&["switch", "--quiet", "-c", "side"]);
+    r.git(&["mv", "dir/a.txt", "dir/moved.txt"]);
+    r.commit(&[("dir/moved.txt", &lines("A", "z")), ("b.txt", "B\n")], "side");
+    r.git(&["switch", "--quiet", "main"]);
+    r.commit(&[("dir/a.txt", &lines("a", "Z")), ("c.txt", "C\n")], "main");
+    r.git(&["merge", "--quiet", "--no-edit", "side"]);
+    let tip = r.git(&["rev-parse", "HEAD"]).trim().to_string();
+    r.git(&["push", "--quiet", "origin", "main", "side", "main~1:refs/heads/before"]);
+    r.host.git(&s.origin, &["config", "uploadpack.allowFilter", "true"]).unwrap();
+    let url = format!("file://{}", s.origin);
+    let report = format!("{}/leaks-publish.json", s.run_dir);
+
+    const SIDES_PUBLISHED: &str = "both sides published";
+    let set = |setting: &str| format!("cd \"$1\" && git config {setting}");
+    let grafts = format!("echo {tip} > \"$1/.git/info/grafts\"");
+    // The merge alone is unpublished then, and what its sides last had in common is in no diff of a commit scanned.
+    let sides_published = "cd \"$1\" && git remote set-head origin -d && git update-ref -d refs/remotes/origin/main";
+    for (case, how, dir) in [
+        (SIDES_PUBLISHED, sides_published.to_string(), ""),
+        ("as cloned", "true".to_string(), ""),
+        ("by the extension", PARTIAL_BY_EXTENSION.to_string(), ""),
+        ("diff.relative, from a subdirectory", set("diff.relative true"), "/dir"),
+        ("grafts", grafts, ""),
+        ("merge.renames", set("merge.renames false"), ""),
+        ("binary by attribute", "echo '* -diff' > \"$1/.git/info/attributes\"".to_string(), ""),
+    ] {
+        for filter in ["blob:none", "tree:0"] {
+            let clone = format!("{}/partial", r.outside);
+            let of_filter = format!("--filter={filter}");
+            r.host.git(&r.outside, &["clone", "--quiet", &of_filter, "--no-checkout", &url, "partial"]).unwrap();
+            r.host.check(&["sh", "-c", &how, "_", &clone], None, 60).unwrap();
+            put(&format!("{clone}/dir/x"), "");
+            let which = if case == SIDES_PUBLISHED { Scanned::Unpublished } else { Scanned::SinceBase };
+            let scanned = r.host.scan_secrets(&format!("{clone}{dir}"), &tip, &base, which, &report);
+            assert_eq!(scanned, Ok(vec![]), "{case}, {filter}");
+            std::fs::remove_dir_all(&clone).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_harmless_warning_of_git_s_does_not_stop_a_scan_whatever_language_git_speaks() {
+    let s = Scan::with_real_gitleaks();
+    // As git does over its limit of renames; gitleaks knows the warning by its English text.
+    let english = "exhaustive rename detection was skipped due to too many files.";
+    let warns = format!(
+        "case \"$*\" in *' log '*) if [ \"$LC_ALL\" = C ]; then echo 'warning: {english}' >&2; \
+         else echo 'Warnung: genaue Erkennung' >&2; fi;; esac"
+    );
+    git_after(&s.bin, &warns);
+    let host = Scan::host(&s.bin, &[("LC_ALL", "de_DE.UTF-8"), ("LANGUAGE", "de")]);
+    let commit = s.repo.commit(&[("b.txt", "b\n")], "clean");
+    assert_eq!(s.publish(&host), Ok(commit));
+    let report = format!("{}/leaks-refresh.json", s.run_dir);
+    assert_eq!(host.scan_text(&s.repo.path, "a text\n", s.repo.base(), &report), Ok(vec![]));
+}
+
 /// Rewrites the commit-graph file PATH so that the commit TIP, which has one parent, has SECOND, a commit in the graph
 /// too, as another: `python3 -c SECOND_PARENT PATH TIP SECOND`. The format is gitformat-commit-graph(5)'s.
 const SECOND_PARENT: &str = r#"
@@ -1101,14 +1170,14 @@ open(path, "wb").write(d)
 
 #[test]
 fn a_push_sends_what_was_scanned_whatever_parents_the_clone_gives_the_commit() {
-    for by in ["grafts", "commit-graph"] {
+    for by in ["grafts", "commit-graph", "bitmap"] {
         let s = Scan::with_real_gitleaks();
         let r = &s.repo;
         let commit = r.commit(&[("b.txt", "b\n")], "clean");
         r.git(&["switch", "--quiet", "--orphan", "other"]);
         let other = r.commit(&[("cfg.py", &format!("key = {PLANTED_KEY}\n"))], "never on the branch");
         r.git(&["switch", "--quiet", "main"]);
-        if by == "grafts" {
+        if by != "commit-graph" {
             r.put(".git/info/grafts", &format!("{commit} {} {other}\n", r.base()));
         } else {
             r.git(&["-c", "core.commitGraph=true", "commit-graph", "write", "--reachable"]);
@@ -1116,9 +1185,15 @@ fn a_push_sends_what_was_scanned_whatever_parents_the_clone_gives_the_commit() {
             r.host.check(&["python3", "-c", SECOND_PARENT, &graph, &commit, &other], None, 60).unwrap();
         }
         r.git(&["branch", "--quiet", "-D", "other"]);
-        // git started otherwise takes the other commit for a parent.
-        let log = ["sh", "-c", "git -C \"$1\" log --format=%H main 2>/dev/null", "_", &r.path];
-        assert!(r.host.check(&log, None, 60).unwrap().contains(&other), "{by}");
+        if by == "bitmap" {
+            let repack = "cd \"$1\" && git repack -a -d -q --write-bitmap-index 2>/dev/null && rm .git/info/grafts";
+            r.host.check(&["sh", "-c", repack, "_", &r.path], None, 60).unwrap();
+        }
+        // git started otherwise takes the other commit for one that main reaches.
+        let list = "git -C \"$1\" rev-list $2 --objects main 2>/dev/null";
+        let by_bitmap = if by == "bitmap" { "--use-bitmap-index" } else { "--topo-order" };
+        let reached = r.host.check(&["sh", "-c", list, "_", &r.path, by_bitmap], None, 60).unwrap();
+        assert!(reached.contains(&other), "{by}");
         assert_eq!(s.publish(&r.host), Ok(commit), "{by}");
         let there = r.host.git_run(&s.origin, &["cat-file", "-e", &other], 60).unwrap();
         assert_ne!(there.status, 0, "{by}: the other commit is on origin");

@@ -40,14 +40,15 @@ const SSH_DIR_PREFIX: &str = "octoflow-ssh-";
 /// What ProcessHost adds to a git command of the engine's own, one whose argv starts with git, so that what it says of
 /// the commits' ancestry, and what it pushes, goes by the parents the commits were made with: a variable, as (name,
 /// value), that leaves out the clone's grafts file, by naming one that cannot exist, and options that leave out its
-/// commit-graph, which git takes parents from unchecked, and any gc. A gc under the variable would delete the history
-/// that only the grafts file keeps.
+/// commit-graph and its packs' bitmaps, from which git takes what a commit reaches, unchecked.
 ///
-/// So a git that is to start a gc runs from a script, and gets neither: a fetch (ORIGIN_READ), and what a project's
-/// setup command, a gate's job and an agent start.
+/// A gc under the variable would delete the history that only the grafts file keeps, so the options also keep git from
+/// starting one. They do not reach a `git gc` that a hook of the user's runs itself, which inherits the variable. A fetch
+/// (ORIGIN_READ) starts a gc as git does, and so runs from a script, which adds neither; nor do what a project's setup
+/// command, a gate's job and an agent start get them.
 const TRUE_PARENTS: (&str, &str) = ("GIT_GRAFT_FILE", "/dev/null/grafts");
-const TRUE_PARENTS_OPTIONS: [&str; 6] =
-    ["-c", "core.commitGraph=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+const TRUE_PARENTS_OPTIONS: [&str; 8] =
+    ["-c", "core.commitGraph=false", "-c", "pack.useBitmaps=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
 
 /// argv as ProcessHost runs it, and the variables, each as (name, value), it adds for it to child_env's: those of
 /// TRUE_PARENTS for a git command, none for another.
