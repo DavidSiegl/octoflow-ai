@@ -278,12 +278,28 @@ fn build() -> FixCause {
     FixCause::Checks(vec!["build".into()])
 }
 
-/// A fix round of a run whose state names a worktree made by hand, which holds changes if changed says so.
+/// Set the run's saved worktree to tree by hand, as a refused fix round asks, and have wf go on from that state.
+fn set_saved_worktree(wf: &mut Workflow, tree: &str) {
+    wf.save().unwrap();
+    let mut saved: serde_json::Value = serde_json::from_str(&read(&format!("{}/state.json", wf.state.dir()))).unwrap();
+    saved["worktree"] = tree.into();
+    wf.state = RunState::from_text(&saved.to_string()).unwrap();
+}
+
+/// What a refused fix round answering head says to do about commits of BRANCH that head lacks.
+fn move_back(head: &str) -> String {
+    format!(
+        "if the commits on {BRANCH} that {head}, the pull request's head, lacks are not the run's own, keep them on \
+         another branch and move {BRANCH} back to {head}, "
+    )
+}
+
+/// A fix round of a run whose state names a worktree made by hand, which holds changes if changed says so, and no
+/// commit that the pull request lacks.
 fn is_refused_in_a_worktree_made_by_hand(changed: bool) {
     let p = Project::new();
     let tree = p.made_by_hand();
     p.repo.git(&["push", "--quiet", "origin", BRANCH]);
-    p.repo.host.git(&tree, &["commit", "--quiet", "--allow-empty", "-m", "mine"]).unwrap();
     if changed {
         put(&format!("{tree}/a.txt"), "mine\n");
         put(&format!("{tree}/notes.txt"), "mine\n");
@@ -295,10 +311,10 @@ fn is_refused_in_a_worktree_made_by_hand(changed: bool) {
 
         let error = failure(wf.fix_round(URL, &[]).map(|()| None));
 
-        let state_path = format!("{}/state.json", wf.state.dir());
         let remedy = format!(
-            "check something other than {BRANCH} out there, set \"worktree\" to \"{}\" in {state_path} and resume",
-            p.own()
+            "check something other than {BRANCH} out there, set \"worktree\" to \"{}\" in {}/state.json and resume",
+            p.own(),
+            wf.state.dir()
         );
         assert!(error.contains(&format!("does not work in worktree {tree}, which is not its own")), "{error}");
         assert!(error.contains(&remedy), "{error}");
@@ -307,20 +323,94 @@ fn is_refused_in_a_worktree_made_by_hand(changed: bool) {
         assert!(wf.state.agents.is_empty());
         assert_eq!(wf.state.watch_fixes[0].ended, None);
 
-        // As the error says; the worktree's own commit is not the run's, so it leaves the run's branch.
-        p.repo.host.git(&tree, &["switch", "--quiet", "-c", "mine"]).unwrap();
-        p.repo.git(&["branch", "--quiet", "--force", BRANCH, p.repo.base()]);
-        wf.save().unwrap();
-        let mut saved: serde_json::Value = serde_json::from_str(&read(&state_path)).unwrap();
-        saved["worktree"] = p.own().into();
-        wf.state = RunState::from_text(&saved.to_string()).unwrap();
+        // As the error says.
+        p.repo.host.git(&tree, &["switch", "--quiet", "--detach"]).unwrap();
+        set_saved_worktree(wf, &p.own());
         wf.fix_round(URL, &[]).unwrap();
 
         assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::ChangedNothing));
         let said = format!("fixing on {BRANCH} in worktree {}", p.own());
         assert!(told.lines().contains(&said), "{:?}", told.lines());
-        assert_eq!(p.repo.host.git(&tree, &["status", "--porcelain"]).unwrap(), before.1);
+        assert_eq!(seen(), before);
     });
+}
+
+/// A fix round for cause of a run whose state names a worktree made by hand, whose owner committed there on the run's
+/// branch: refused, and once the human did what the error says, and nothing else, taken to its end from the pull
+/// request's head without that commit. pushed_since says whether the head is a push that the project has not fetched.
+fn leaves_out_a_commit_made_in_the_other_worktree(cause: &FixCause, pushed_since: bool) {
+    let p = Project::new();
+    let tree = p.made_by_hand();
+    let git = |args: &[&str]| p.repo.host.git(&tree, args).unwrap();
+    put(&format!("{tree}/a.txt"), "the change\n");
+    git(&["commit", "--quiet", "--all", "-m", "the change"]);
+    p.repo.git(&["push", "--quiet", "origin", BRANCH]);
+    p.repo.commit(&[("a.txt", "theirs\n")], "moved");
+    p.repo.git(&["push", "--quiet", "origin", "main"]);
+    let mut head = p.branch_commits().1.unwrap();
+    if pushed_since {
+        // From another clone, so that the project has not seen the commit.
+        let clone = format!("{}/clone", p.repo.outside);
+        let origin = p.repo.git(&["remote", "get-url", "origin"]);
+        p.repo.git(&["clone", "--quiet", "--branch", BRANCH, origin.trim(), &clone]);
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "--allow-empty", "-m", "since"];
+        p.repo.host.git(&clone, &commit).unwrap();
+        p.repo.host.git(&clone, &["push", "--quiet", "origin", BRANCH]).unwrap();
+        head = p.branch_commits().1.unwrap();
+        assert!(!p.repo.host.has_commit(&tree, &head).unwrap());
+    }
+    put(&format!("{tree}/private.txt"), "mine\n");
+    git(&["add", "private.txt"]);
+    git(&["commit", "--quiet", "-m", "mine"]);
+    let mine = p.branch_commits().0.unwrap();
+    p.run(&p.repo.path, &tree, |wf, _| {
+        answered(wf, cause.clone(), &head);
+        let error = failure(wf.fix_round(URL, &[]).map(|()| None));
+        let steps = format!("check something other than {BRANCH} out there, {}set \"worktree\" to", move_back(&head));
+        assert!(error.contains(&steps), "{error}");
+        assert_eq!(p.branch_commits(), (Some(mine.clone()), Some(head.clone())));
+
+        // The steps the error gives, in its order.
+        git(&["switch", "--quiet", "--detach"]);
+        p.repo.git(&["branch", "kept", BRANCH]);
+        p.repo.git(&["branch", "--quiet", "--force", BRANCH, &head]);
+        set_saved_worktree(wf, &p.own());
+
+        let conflict = matches!(cause, FixCause::Conflict(_));
+        if conflict {
+            // The merge is made, its conflict left, as the turn's report is written already.
+            let stopped = failure(wf.fix_round(URL, &[]).map(|()| None));
+            assert!(stopped.contains("left conflict markers in a.txt"), "{stopped}");
+        }
+        if !conflict {
+            wf.open_fix_tree(&head).unwrap();
+        }
+        // What the turn makes there.
+        put(&format!("{}/a.txt", p.own()), "fixed\n");
+        wf.fix_round(URL, &[]).unwrap();
+
+        let pushed = p.branch_commits().1.unwrap();
+        assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::Pushed(pushed.clone())));
+        let holds = |commit: &str| p.repo.host.is_ancestor(&p.repo.path, commit, &pushed).unwrap();
+        assert!(holds(&head) && !holds(&mine));
+        assert_eq!(holds(p.repo.git(&["rev-parse", "main"]).trim()), conflict);
+        assert_eq!(p.repo.git(&["show", "kept:private.txt"]), "mine\n");
+    });
+}
+
+#[test]
+fn a_checks_round_resumed_as_told_leaves_out_a_commit_made_in_the_other_worktree() {
+    leaves_out_a_commit_made_in_the_other_worktree(&build(), false);
+}
+
+#[test]
+fn a_conflict_round_resumed_as_told_merges_without_a_commit_made_in_the_other_worktree() {
+    leaves_out_a_commit_made_in_the_other_worktree(&FixCause::Conflict(vec!["a.txt".into()]), false);
+}
+
+#[test]
+fn a_round_resumed_as_told_answers_a_head_the_project_had_not_fetched() {
+    leaves_out_a_commit_made_in_the_other_worktree(&build(), true);
 }
 
 #[test]
@@ -364,7 +454,8 @@ fn a_refused_fix_round_given_up_later_leaves_the_worktree_and_the_branch_as_they
     let before = p.branch_commits();
     p.run(&p.repo.path, &tree, |wf, told| {
         answered(wf, build(), p.repo.base());
-        failure(wf.fix_round(URL, &[]).map(|()| None));
+        let error = failure(wf.fix_round(URL, &[]).map(|()| None));
+        assert!(error.contains(&format!("; {}set \"worktree\" to", move_back(p.repo.base()))), "{error}");
         wf.end_fix_round(FixEnd::Dropped, "the round ended").unwrap();
 
         assert_eq!(p.branch_commits(), before);

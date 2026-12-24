@@ -60,9 +60,16 @@ pub(crate) fn run_worktree(host: &dyn Host, cwd: &str, state: &RunState) -> Resu
 /// Ok when the run of state, of the project at cwd, on host, would work in no worktree but its own: the one at the
 /// run's own place (RunState::own_worktree), whether or not the project or a directory below it that the place is in
 /// is a symbolic link. So neither the path state saved nor the place leads to another worktree; that nothing is there
-/// yet is fine. Errors: one of them does, the error naming that worktree and what the human changes for a resume to
-/// give the run a worktree of its own; git or the shell cannot tell.
-pub(crate) fn check_works_in_own(host: &dyn Host, cwd: &str, state: &RunState) -> Result<(), OrchestratorError> {
+/// yet is fine. head is the full commit id of the pull request's head, which the run is to work from. Errors: one of
+/// them does, the error naming that worktree and what the human does, in order, for a resume to give the run a
+/// worktree of its own at head; for that the run's branch is fetched if this clone lacks head, which fails when origin
+/// cannot be reached; git or the shell cannot tell.
+pub(crate) fn check_works_in_own(
+    host: &dyn Host,
+    cwd: &str,
+    state: &RunState,
+    head: &str,
+) -> Result<(), OrchestratorError> {
     let own = state.own_worktree(cwd);
     let holding = host.physical_dir(&format!("{cwd}/{WORKTREES_DIR}"))?;
     let place = holding.map(|dir| format!("{dir}/{}", state.key()));
@@ -81,14 +88,40 @@ pub(crate) fn check_works_in_own(host: &dyn Host, cwd: &str, state: &RunState) -
     } else {
         return Ok(());
     };
-    // Git checks a branch out in one worktree only.
-    let checked_out = host.checked_out_branches(cwd)?;
-    let held = state.branch.as_ref().filter(|b| checked_out.get(*b).is_some_and(|trees| trees.contains(&there)));
-    let switch = held.map(|branch| format!("check something other than {branch} out there, ")).unwrap_or_default();
+    let mut steps = vec![];
+    if let Some(branch) = &state.branch {
+        // Git checks a branch out in one worktree only, and moves none that is checked out.
+        if host.checked_out_branches(cwd)?.get(branch).is_some_and(|trees| trees.contains(&there)) {
+            steps.push(format!("check something other than {branch} out there"));
+        }
+        // The run would take a commit made there for its own, and push it.
+        if holds_more_than(host, cwd, branch, head)? {
+            steps.push(format!(
+                "if the commits on {branch} that {head}, the pull request's head, lacks are not the run's own, keep \
+                 them on another branch and move {branch} back to {head}"
+            ));
+        }
+    }
+    steps.push(remedy);
     Err(OrchestratorError(format!(
-        "run {} does not work in worktree {there}, which is not its own ({why}); {switch}{remedy} and resume the run",
-        state.run_id
+        "run {} does not work in worktree {there}, which is not its own ({why}); {} and resume the run",
+        state.run_id,
+        steps.join(", ")
     )))
+}
+
+/// Whether the local branch has a commit that head, a full commit id of origin's branch, does not hold; false when
+/// there is no local branch. The branch is fetched first if the clone at cwd lacks head; a head it still lacks, as one
+/// replaced at origin since, counts as holding none of the branch. Errors: git's, and the fetch's.
+fn holds_more_than(host: &dyn Host, cwd: &str, branch: &str, head: &str) -> Result<bool, OrchestratorError> {
+    let Some(at) = host.branch_commit(cwd, branch)? else { return Ok(false) };
+    if !host.has_commit(cwd, head)? {
+        host.fetch(cwd, branch)?;
+        if !host.has_commit(cwd, head)? {
+            return Ok(true);
+        }
+    }
+    Ok(!host.is_ancestor(cwd, &at, head)?)
 }
 
 #[cfg(test)]

@@ -601,7 +601,7 @@ impl<'a> Workflow<'a> {
         let branch =
             s.branch.clone().ok_or_else(|| OrchestratorError("a fix round before the run has a branch".into()))?;
         self.agents.close(&self.state, self.human);
-        check_works_in_own(self.host, &cwd, &self.state)?;
+        check_works_in_own(self.host, &cwd, &self.state, head)?;
         let tree = self.state.own_worktree(&cwd);
         let there = self.host.is_worktree(&cwd, &tree)?;
         if !there || self.state.setup_owed.is_some() {

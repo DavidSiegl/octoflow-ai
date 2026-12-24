@@ -635,11 +635,13 @@ left at another commit to the head it answers, and stops for the human at one wi
 worktree at the run's own place, `.octoflow-ai/worktrees/<key>`, also where the project, `.octoflow-ai` or
 `.octoflow-ai/worktrees` is a symbolic link, though at the end such a one below the project is kept ([Closing a
 run](#closing-a-run)). If `state.json` names another worktree, the round leaves it untouched and the run fails, saying
-what to set `worktree` to. A head a round already answered is not answered twice: the watch waits for the checks of the
-pushed head, and a round that changed nothing fails the run at the next look that still finds the failure. A dropped
-round answered nothing, so a head that fails again gets a round of its own. Every round counts toward
-`--max-watch-fixes`, and `--max-watch-fixes 0` fails the run at the first failure, as a watch did before it had fix
-rounds.
+what to set `worktree` to. Where the run's branch has commits the pull request lacks, as made in that worktree, the
+error also says to keep them on another branch and move the run's branch back to the pull request's head, unless they
+are the run's own, since the next round would push them. A head a round already answered is not answered twice: the
+watch waits for the checks of the pushed head, and a round that changed nothing fails the run at the next look that
+still finds the failure. A dropped round answered nothing, so a head that fails again gets a round of its own. Every
+round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails the run at the first failure, as a watch did
+before it had fix rounds.
 
 **Review rounds.** A run that answers reviews (`--answer-reviews`, saved as `answer_reviews`) reads, at each look at an
 open pull request, its unresolved review threads with a second `Host` operation, `review_threads`: one GraphQL query of
