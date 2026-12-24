@@ -4,6 +4,7 @@
 //! fixture is the connection. A case that needs the workspace's close to fail, or the state saved meanwhile, scripts
 //! the FakeHerdr: its close_error and its before_call.
 
+use std::os::unix::fs::PermissionsExt;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
@@ -1066,29 +1067,28 @@ fn a_run_whose_worktree_s_directory_was_deleted_is_closed_with_the_branch_git_ho
 }
 
 #[test]
-fn a_run_of_a_project_moved_without_a_link_is_closed_once_git_has_its_worktree_again() {
-    let mut p = RealProject::new();
-    let old = p.repo.path.clone();
-    let saved = format!("{old}/{WORKTREES_DIR}/a1b2c3");
-    p.add_worktree(&saved, CLOSE_BRANCH);
-    p.save_run(&old, &saved);
-    p.repo.path = format!("{}/moved", p.repo.outside);
-    let cwd = p.repo.path.as_str();
-    std::fs::rename(&old, cwd).unwrap();
-    let tree = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
+fn a_run_whose_own_place_cannot_be_entered_is_closed_with_the_worktree_it_names_kept() {
+    // .octoflow-ai/worktrees, and the run's own directory in it.
+    for closed_dir in [WORKTREES_DIR.to_string(), format!("{WORKTREES_DIR}/a1b2c3")] {
+        let p = RealProject::new();
+        let cwd = p.repo.path.as_str();
+        let mine = format!("{}/mine", p.repo.outside);
+        p.add_worktree(&mine, CLOSE_BRANCH);
+        p.save_run(cwd, &mine);
+        std::fs::create_dir_all(format!("{cwd}/{WORKTREES_DIR}/a1b2c3")).unwrap();
+        let closed_dir = format!("{cwd}/{closed_dir}");
+        let set_mode = |mode| std::fs::set_permissions(&closed_dir, std::fs::Permissions::from_mode(mode)).unwrap();
 
-    let (refused, _) = p.sweep(cwd, Sweep::Every);
+        set_mode(0o000);
+        let (closed, _) = p.sweep(cwd, Sweep::Every);
+        // So that the project can be deleted.
+        set_mode(0o755);
 
-    let repair = format!("run `git worktree repair {tree}` in {cwd}");
-    assert!(matches!(&refused, Outcome::Skipped(why) if why.contains(&repair)), "{refused:?}");
-    assert_eq!(crate::host::tests::read(&format!("{tree}/new.py")), "new\n");
-
-    p.repo.git(&["worktree", "repair", &tree]);
-    let (closed, _) = p.sweep(cwd, Sweep::Every);
-
-    let done = "workspace already gone; worktree deleted; branch deleted".to_string();
-    assert_eq!(closed, Outcome::Closed { done, discarded: vec!["?? new.py".to_string()] });
-    assert!(!std::path::Path::new(&tree).exists());
+        let why = format!("not the run's own, which goes at {WORKTREES_DIR}/a1b2c3");
+        let done = format!("workspace already gone; worktree kept: {mine} ({why}); branch kept: checked out in {mine}");
+        assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
+        assert_eq!(crate::host::tests::read(&format!("{mine}/new.py")), "new\n");
+    }
 }
 
 #[test]

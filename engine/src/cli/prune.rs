@@ -214,9 +214,7 @@ fn prune_run(
             }
             (fate, kept)
         }
-        RunWorktree::None | RunWorktree::Gone | RunWorktree::Unregistered(_) | RunWorktree::Other { .. } => {
-            (String::new(), None)
-        }
+        RunWorktree::None | RunWorktree::Gone | RunWorktree::Other { .. } => (String::new(), None),
     };
     let (local, local_kept) = prune_local(host, cwd, branch, head, number, checked_out, dry_run).map_err(failed)?;
     (run.remote, run.local, run.worktree) = (remote, local, worktree);

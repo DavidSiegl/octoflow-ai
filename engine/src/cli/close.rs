@@ -101,8 +101,7 @@ enum Decision<'r> {
     /// The run is closed already: its id, and what close recorded then (RunState::closed_line).
     AlreadyClosed { run_id: &'r str, closed: &'r str },
     /// The run must not be closed now, and why, naming it: its state cannot be read (SavedRun::problem), it is the
-    /// desktop app's and the Sweeper's acp is false (refuse_app_run), it failed and git has lost track of its worktree
-    /// (RunWorktree::Unregistered), or it is still running or done but still ending
+    /// desktop app's and the Sweeper's acp is false (refuse_app_run), or it is still running or done but still ending
     /// (RunState::health, as a done run still ending may be deleting its refs itself, Workflow::clean_up_locks),
     /// unless it is the desktop app's and closed alone, not swept (decide's swept), which is stopped first instead.
     Refused(OrchestratorError),
@@ -495,14 +494,7 @@ fn decide<'r>(
     let worktree = match run_worktree(host, cwd, state)? {
         RunWorktree::None => WorktreeFate::None,
         RunWorktree::Gone if failed => WorktreeFate::Gone,
-        RunWorktree::Unregistered(path) if failed => {
-            return Ok(Decision::Refused(OrchestratorError(format!(
-                "the worktree of run {} is at {path}, where git does not have it registered, as after the project was \
-                 moved; run `git worktree repair {path}` in {cwd}, or delete that directory, and close the run again",
-                state.run_id
-            ))));
-        }
-        RunWorktree::Gone | RunWorktree::Unregistered(_) => WorktreeFate::None,
+        RunWorktree::Gone => WorktreeFate::None,
         RunWorktree::Own(path) if failed => {
             let changes = git_status(host, &path)?.lines().map(String::from).collect();
             WorktreeFate::Discarded { path, changes }
