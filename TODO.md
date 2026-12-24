@@ -289,7 +289,7 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   setting and that branch in the submodule: a submodule on another branch or a detached HEAD was refused before a push
   named its commit too (tried with git 2.47.3). Pushing the submodule's commits by hand lets a resume through. What
   would close it: the submodules pushed by a step of their own (`--recurse-submodules=only`) where the config asks for
-  it.
+  it, once the commits it would publish are scanned for secrets, as the run's own are.
 - **A watch's fix round takes local commits the pull request lacks for its own.** Review 601 (F2), 2026-12-24, by
   reading: with the run's branch at C, ahead of the pull request's head A, `Host::add_branch_worktree` keeps C. "In a
   conflict round `conflict_prompt` (`engine/src/workflow/watch.rs`) takes any HEAD other than A for the round's own
