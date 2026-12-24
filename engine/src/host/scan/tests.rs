@@ -1179,6 +1179,34 @@ fn a_scan_of_a_partial_clone_goes_by_no_attributes_and_runs_no_program_the_clone
     }
 }
 
+#[test]
+fn a_change_in_a_partial_clone_is_read_whole_by_real_gitleaks_whatever_git_variables_the_user_exports() {
+    let s = Scan::with_real_gitleaks();
+    let r = &s.repo;
+    let base = r.commit(&[("a.txt", "1\n")], "first");
+    r.commit(&[("a.txt", "2\n")], "second");
+    let tip = r.commit(&[("a.txt", "3\n")], "third");
+    r.git(&["push", "--quiet", "origin", "main"]);
+    r.host.git(&s.origin, &["config", "uploadpack.allowFilter", "true"]).unwrap();
+    let (url, report) = (format!("file://{}", s.origin), format!("{}/leaks-publish.json", s.run_dir));
+    let (clone, grafts) = (format!("{}/partial", r.outside), format!("{}/grafts", r.outside));
+    // By this file the second commit, whose a.txt the scan reads, is not in the range.
+    put(&grafts, &format!("{tip} {base}\n"));
+    let origins_objects = format!("{}/objects", s.origin);
+    for (name, value) in [
+        ("GIT_GRAFT_FILE", grafts.as_str()),
+        ("GIT_ALTERNATE_OBJECT_DIRECTORIES", &origins_objects),
+        ("GIT_ATTR_SOURCE", "none"),
+        ("GIT_NO_LAZY_FETCH", "1"),
+    ] {
+        r.host.git(&r.outside, &["clone", "--quiet", "--filter=blob:none", "--no-checkout", &url, "partial"]).unwrap();
+        let host = ProcessHost::in_environment(environment(None, &[(name, value)]).into_iter(), &Interrupt::new());
+        let scanned = host.scan_secrets(&clone, &tip, &base, Scanned::SinceBase, &report);
+        assert_eq!(scanned, Ok(vec![]), "{name}");
+        std::fs::remove_dir_all(&clone).unwrap();
+    }
+}
+
 /// Makes the executable PROGRAM, which prints a byte that is no UTF-8 and makes the file RAN: `sh -c PUT_PROGRAM _
 /// PROGRAM RAN`.
 const PUT_PROGRAM: &str = r#"printf '#!/bin/sh\nprintf "\\351\\n"\n: > "%s"\n' "$2" > "$1" && chmod +x "$1""#;

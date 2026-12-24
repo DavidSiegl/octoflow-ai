@@ -335,12 +335,17 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   and unchecked", "In (b) that run still races GitHub's immediate merge. A conflict cleared by a change to the base
   rather than the head raises no pull-request event at all." Decided against (the user's ruling, 2026-11-11): a
   ruleset that requires the check on every branch, or one that restricts merges outside `main`.
-- **A partial clone whose origin is a relative path can be refused its scan.** Found by a trial, 2026-12-24, git 2.47.3
-  and 2.36.0: git takes a relative URL (`../origin.git`) from the directory it runs in, and the fetch before a secret scan
-  (`FETCH_MISSING`, `engine/src/host/scan.rs`) runs in the scan's own repository, so that no `.gitattributes` of the
-  working tree reaches it. When the scan needs an object the clone lacks, git fails with "does not appear to be a git
-  repository" and nothing is pushed. `git clone` itself writes an absolute path. An absolute URL in the clone avoids it.
-  What would close it: the script giving git each such URL made absolute from the clone's top level.
+- **A partial clone that reaches origin by a relative path can be refused its scan.** Found by trials, 2026-12-24, and
+  in review 607, round 6: git takes a relative path in the settings of a fetch from the directory it runs in, and the
+  fetch before a secret scan (`FETCH_MISSING`, `engine/src/host/scan.rs`) runs in the scan's own repository, so that
+  no `.gitattributes` of the working tree reaches it. When the scan needs an object the clone lacks, git then fails
+  and nothing is pushed. Tried: a relative URL (`../origin.git`), `core.sshCommand` and `remote.<name>.uploadpack`. By
+  reading, any other program or file such a setting names, in the configuration or in a variable (`GIT_SSH_COMMAND`,
+  `GIT_SSH`, `GIT_ASKPASS`): a key (`ssh -i .git/deploy_key`), `core.askPass`, `credential.helper` and a file it is
+  given, `http.sslCert`, `http.sslKey`, `http.sslCAInfo`, `http.sslCAPath`, `http.cookieFile`, and a URL that
+  `url.<base>.insteadOf` makes relative. Absolute paths in them avoid it; `git clone` itself writes an absolute URL.
+  What would close it: the fetch run at the clone's top level, once git can be kept from the working tree's attributes
+  there; `GIT_ATTR_SOURCE` does it, but git 2.36.0, the oldest `doctor` takes, does not know it.
 - **A commit's message is pushed without a secret scan.** Found in todo/202 (GitHub #1007), 2026-12-22, by reading:
   `gitleaks git` (`Host::scan_secrets`, `engine/src/host/scan.rs`) reads the commits' diffs, not their messages, and the
   run's commit takes its title from the spec or the task (`change_title`, `engine/src/workflow.rs`). A secret there is
