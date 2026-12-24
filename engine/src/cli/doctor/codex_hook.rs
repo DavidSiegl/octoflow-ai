@@ -71,7 +71,9 @@ exit "$status""#
 /// integration adds, in the directory project (a leading ~ meaning the home directory there), or, without one, where
 /// host's commands run. Unmet, with the fix: Codex does not trust the hook, or not as it is now; or its trust cannot
 /// be read, because Codex gives no usable answer in time or lists no such hook. No process of Codex's group is left
-/// once this returns, unless host's connection broke off.
+/// once this returns, with two exceptions. Where host's connection broke off, ASK goes on there and ends Codex by its
+/// own time limit. And where octoflow was started ignoring SIGINT, which ASK's shell then cannot trap, and is
+/// interrupted meanwhile, ASK is killed before it can end Codex, and a Codex that runs on when its stdin closes stays.
 pub(super) fn herdr_hook_trusted(host: &dyn Host, project: Option<&str>) -> Probed {
     trusted_within(host, project, ANSWER_TENTHS)
 }
