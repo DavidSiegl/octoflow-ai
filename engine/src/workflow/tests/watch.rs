@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use super::proofs::{proving_on, Unscanned};
+use super::proofs::{proving_on, reviewing_on, Unscanned};
 use super::pull_request::rounds;
 use super::pull_request::{git_calls, BRANCH, FETCH};
 use super::tree_setup::{give_origin, impostors};
@@ -18,6 +18,7 @@ use crate::interrupt::Interrupt;
 use crate::pipeline::WATCH;
 use crate::quality::Leak;
 use crate::state::{FixCause, FixEnd, WatchFix, WatchStage};
+use crate::test_support::impl_;
 use crate::workflow::watch::{judge, open_questions, Judged};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1737,5 +1738,27 @@ fn on_real_git_a_conflict_round_merges_origins_base_whatever_else_has_its_name()
         assert!(prompt.contains("a.txt"), "{prompt}");
         assert_eq!(repo.git(&["rev-parse", "MERGE_HEAD"]).trim(), moved);
         assert_eq!(wf.state().base.as_deref(), Some(&*moved));
+    });
+}
+
+#[test]
+fn on_real_git_a_round_with_the_gate_is_judged_from_the_commit_of_origins_base_the_change_was_made_on() {
+    let interrupt = Interrupt::new();
+    let repo = Repo::with_host(&[("gate.toml", "strict = true\n")], ProcessHost::local(&interrupt));
+    give_origin(&repo);
+    repo.git(&["switch", "--quiet", "-c", BRANCH]);
+    let head = repo.commit(&[("gate.toml", "strict = false\n")], "the change");
+    // By this file the base holds the change, which holds nothing: git's merge-base is then the change.
+    repo.put(".git/info/grafts", &format!("{} {head}\n{head}\n", repo.base()));
+    let by_the_file = ["sh", "-c", "git -C \"$1\" merge-base \"$2\" \"$3\"", "_", &repo.path, &head, repo.base()];
+    assert_eq!(repo.host.check(&by_the_file, None, 60).unwrap().trim(), head);
+
+    let mut state = RunState::new(RUN_ID, TASK, &repo.path);
+    (state.base_branch, state.branch) = (Some("main".into()), Some(BRANCH.into()));
+    state.quality_gate = crate::state::QualityGate::local();
+    reviewing_on(&Unscanned(&repo.host), &interrupt, &impl_(), state, |wf, _| {
+        wf.claim().unwrap();
+        wf.gate_base_at_merge_base().unwrap();
+        assert_eq!(wf.state().base.as_deref(), Some(repo.base()));
     });
 }

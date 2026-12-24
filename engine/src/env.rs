@@ -8,8 +8,9 @@ use crate::constants::GIT_PATHSPEC_ENV;
 
 /// The variable, as (name, value), that has each git of the engine and of its agents read a commit as it was made,
 /// whatever `git replace` says of it in the clone: so what the engine judges, an agent reviews and a push sends are one
-/// change. child_env sets it; what reaches a process by another way than its parent's environment, as over SSH or in a
-/// herdr pane, is given it there.
+/// change. A commit's parents in the clone's grafts file are another matter, left out only of the engine's own git
+/// commands (host::process::TRUE_PARENTS). child_env sets it; what reaches a process by another way than its parent's
+/// environment, as over SSH or in a herdr pane, is given it there.
 pub(crate) const COMMITS_AS_MADE: (&str, &str) = ("GIT_NO_REPLACE_OBJECTS", "1");
 
 /// The environment for every process the orchestrator starts: its own, without GIT_PATHSPEC_ENV and with

@@ -526,7 +526,9 @@ impl From<PushError> for OrchestratorError {
 /// The machine the agents run on: its files, its clock, its git checkouts, gh and gitleaks, reached locally or over
 /// SSH. Each path is one on that machine; each command runs with the environment child_env gives
 /// (crate::env::child_env), so no process it starts inherits the CI credentials, and a git among them, on either
-/// machine, reads each commit as it was made, whatever `git replace` says of it in the clone.
+/// machine, reads each commit as it was made, whatever `git replace` says of it in the clone. A git command, one whose
+/// argv starts with git, also goes by the parents the commit was made with, whatever the clone's grafts file or
+/// commit-graph says, and starts no gc; a git that a script starts does neither.
 ///
 /// Every error is an [`OrchestratorError`] naming the command, and, over SSH, the target, unless a method says
 /// otherwise. Timeouts are in seconds; a method that names none gives each command [`DEFAULT_TIMEOUT`], and those that
@@ -1141,17 +1143,15 @@ pub trait Host {
     ///
     /// The rules come from base, a commit before the change: its .gitleaks.toml (else gitleaks' defaults), each file
     /// it extends with `[extend] path`, in turn, and its .gitleaksignore (else none), and nothing the change holds, so
-    /// that the change cannot allowlist itself. Every file git diffs as text is diffed with no textconv, whatever
-    /// any tree's .gitattributes says. A change git diffs as binary is left out on purpose, and nothing catches a
-    /// secret in it. git does so when either side of a file's change is binary to git: most often a NUL in its first
-    /// 8000 bytes or a size over core.bigFileThreshold, and also whatever the user's git configuration or attribute
-    /// files ($GIT_DIR/info/attributes, core.attributesFile) say makes a path binary, as `-diff` does. So a text
-    /// file replacing a binary one goes unread too. gitleaks skips such a change before any rule runs, path rules and its own `pkcs12-file` rule
+    /// that the change cannot allowlist itself. The diffs are git's own by default: no setting, attribute, ref or
+    /// graft of the user's or the clone's changes them. A change git diffs as binary is left out on purpose, and nothing
+    /// catches a secret in it. git does so when either side of a file's change has a NUL in its first 8000 bytes or is
+    /// larger than 512 MiB. So a text file replacing a binary one goes unread too. gitleaks skips such a change before any rule runs, path rules and its own `pkcs12-file` rule
     /// included, and the comment check never reads it, so a `.p12` keystore, or a key or `gitleaks:allow` comment in
     /// such a change, goes unreported (TODO.md, "The secret scan does not look inside a change git diffs as binary").
     /// gitleaks honours a `gitleaks:allow` comment silently, so each one an added line holds is a Leak of its own.
     /// gitleaks runs with --redact and writes its JSON report to report_path, a path in the run's directory, beside
-    /// the .gitleaksignore copy, the rules directory and the empty directory it scans from.
+    /// the .gitleaksignore copy, the rules directory and, during the scan, the repository it reads the commits from.
     ///
     /// Errors, failing closed: git cannot read base or the range; base's rules cannot be taken whole from base (a
     /// file in the chain is no TOML, extends what base lacks or what leaves the repository, or is a symbolic link) or

@@ -37,6 +37,27 @@ const SSH_UNSHARED: [&str; 2] = ["ControlMaster=no", "ControlPath=none"];
 /// The name of a control directory: this prefix, then 8 characters of its own, as mkdtemp names one.
 const SSH_DIR_PREFIX: &str = "octoflow-ssh-";
 
+/// What ProcessHost adds to a git command of the engine's own, one whose argv starts with git, so that what it says of
+/// the commits' ancestry, and what it pushes, goes by the parents the commits were made with: a variable, as (name,
+/// value), that leaves out the clone's grafts file, by naming one that cannot exist, and options that leave out its
+/// commit-graph, which git takes parents from unchecked, and any gc. A gc under the variable would delete the history
+/// that only the grafts file keeps.
+///
+/// So a git that is to start a gc runs from a script, and gets neither: a fetch (ORIGIN_READ), and what a project's
+/// setup command, a gate's job and an agent start.
+const TRUE_PARENTS: (&str, &str) = ("GIT_GRAFT_FILE", "/dev/null/grafts");
+const TRUE_PARENTS_OPTIONS: [&str; 6] =
+    ["-c", "core.commitGraph=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
+/// argv as ProcessHost runs it, and the variables, each as (name, value), it adds for it to child_env's: those of
+/// TRUE_PARENTS for a git command, none for another.
+fn with_true_parents<'a>(argv: &[&'a str]) -> (Vec<&'a str>, Vec<(&'static str, &'static str)>) {
+    match argv {
+        ["git", args @ ..] => ([&["git"], &TRUE_PARENTS_OPTIONS[..], args].concat(), vec![TRUE_PARENTS]),
+        _ => (argv.to_vec(), vec![]),
+    }
+}
+
 /// The machine the agents run on, reached by running real processes: this machine, or one over SSH
 /// (`ssh -o BatchMode=yes`), all of whose commands to one target share a single connection (ssh_sharing_options).
 /// A command fails as interrupted when the Interrupt it was given is raised while it runs (run_process).
@@ -127,9 +148,13 @@ impl ProcessHost {
         command: String,
         stdin: Option<&[u8]>,
         timeout: u64,
+        vars: &[(&str, &str)],
     ) -> Result<Exec, ExecError> {
+        let mut env = self.env.to_vec();
+        env.retain(|(k, _)| !vars.iter().any(|(name, _)| k == name));
+        env.extend(vars.iter().map(|(name, value)| (name.into(), value.into())));
         let failed = |why: String| ExecError::Failed(OrchestratorError(format!("{command}: {why}")));
-        match (self.run)(&argv, stdin, Some(Duration::from_secs(timeout)), &self.env) {
+        match (self.run)(&argv, stdin, Some(Duration::from_secs(timeout)), &env) {
             Ok((status, stdout, stderr)) => Ok(Exec { command, status, stdout, stderr }),
             Err(ProcessError::Start(e)) if e.kind() == ErrorKind::NotFound => {
                 Err(ExecError::NotFound(OrchestratorError(format!("{command}: {}", os_error(&e, Some(&argv[0]))))))
@@ -199,17 +224,20 @@ impl Host for ProcessHost {
     }
 
     fn exec(&self, argv: &[&str], stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError> {
+        let (run, vars) = with_true_parents(argv);
         let Some(target) = &self.ssh_target else {
-            return self.exec_here(argv.iter().map(|a| a.to_string()).collect(), command_text(argv), stdin, timeout);
+            let run = run.into_iter().map(String::from).collect();
+            return self.exec_here(run, command_text(argv), stdin, timeout, &vars);
         };
         // The server passes on nothing of ssh's own environment. env, not `NAME=value` before the command, which not
         // every login shell reads.
-        let (name, value) = crate::env::COMMITS_AS_MADE;
-        let setting = format!("{name}={value}");
-        let remote = [&["env", setting.as_str()], argv].concat();
+        let settings = [vec![crate::env::COMMITS_AS_MADE], vars].concat();
+        let settings: Vec<String> = settings.iter().map(|(name, value)| format!("{name}={value}")).collect();
+        let settings: Vec<&str> = settings.iter().map(String::as_str).collect();
+        let remote = [vec!["env"], settings, run].concat();
         let over_ssh = || {
             let command = format!("{} on {target}", command_text(argv));
-            self.exec_here(ssh_argv(target, self.ssh_sharing_options(), &remote), command, stdin, timeout)
+            self.exec_here(ssh_argv(target, self.ssh_sharing_options(), &remote), command, stdin, timeout, &[])
         };
         let exec = over_ssh()?;
         let refused = exec.status == 255 && String::from_utf8_lossy(&exec.stderr).contains(SSH_SESSION_REFUSED);

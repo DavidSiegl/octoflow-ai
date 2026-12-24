@@ -341,7 +341,7 @@ impl<'a> Workflow<'a> {
 
     /// With the gate, the run's base moved to the merge-base of the fix tree's branch and origin's base branch
     /// (set_base), for a round that merges nothing in. Errors: git's or a fetch's; saving fails.
-    fn gate_base_at_merge_base(&mut self) -> Outcome<()> {
+    pub(super) fn gate_base_at_merge_base(&mut self) -> Outcome<()> {
         if !self.state.quality_gate.is_on() {
             return Ok(());
         }

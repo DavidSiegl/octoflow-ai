@@ -214,9 +214,14 @@ impl FakeTools {
             }
             // A ProcessHost's command comes behind env and what it sets for git, which is not what these tools answer.
             let words = shlex_split(&argv[argv.len() - 1]).into_iter();
-            (Some(target), words.skip_while(|w| w == "env" || w.starts_with("GIT_")).collect())
+            (Some(target), words.skip_while(|w| w == "env" || w.starts_with("GIT_")).collect::<Vec<_>>())
         } else {
             (None, argv.to_vec())
+        };
+        // Nor are the options a ProcessHost gives its own git before the command's.
+        let argv = match argv.iter().position(|w| w != "git" && w != "-c" && !w.contains('=')) {
+            Some(at) if argv[0] == "git" => [&argv[..1], &argv[at..]].concat(),
+            _ => argv,
         };
         t.calls.push((target.clone(), argv.clone()));
         t.envs.push(env.to_vec());
