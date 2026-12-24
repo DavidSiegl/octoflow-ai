@@ -37,13 +37,6 @@ const SSH_UNSHARED: [&str; 2] = ["ControlMaster=no", "ControlPath=none"];
 /// The name of a control directory: this prefix, then 8 characters of its own, as mkdtemp names one.
 const SSH_DIR_PREFIX: &str = "octoflow-ssh-";
 
-/// What every command of a ProcessHost gets in its environment, here and over SSH, so that each git among what it
-/// starts, the ones of scripts, gitleaks and the gate too, reads a commit as it was made: without the replacements of
-/// `git replace`, and with its own parents, not those a grafts file gives it. The file named cannot exist, which leaves
-/// the clone's own out without a word; for one that does, if only /dev/null, git prints a hint on standard error,
-/// after which gitleaks reads nothing (scan.rs).
-const COMMITS_AS_MADE: [(&str, &str); 2] = [("GIT_NO_REPLACE_OBJECTS", "1"), ("GIT_GRAFT_FILE", "/dev/null/grafts")];
-
 /// The machine the agents run on, reached by running real processes: this machine, or one over SSH
 /// (`ssh -o BatchMode=yes`), all of whose commands to one target share a single connection (ssh_sharing_options).
 /// A command fails as interrupted when the Interrupt it was given is raised while it runs (run_process).
@@ -56,7 +49,7 @@ pub struct ProcessHost {
     /// The SSH target its commands run on; None for this machine. Never empty.
     ssh_target: Option<String>,
     /// The environment every command it starts gets, the engine's own as child_env gives it
-    /// (crate::env::child_env), without the CI credentials and git's pathspec switches, and COMMITS_AS_MADE.
+    /// (crate::env::child_env), without the CI credentials and git's pathspec switches.
     env: Arc<Vec<(OsString, OsString)>>,
     /// Runs one command, over SSH the ssh that carries it: run_process, stopped by the host's Interrupt.
     run: Arc<RunCommand>,
@@ -76,8 +69,8 @@ pub(crate) type RunCommand = dyn Fn(
     + Sync;
 
 impl ProcessHost {
-    /// A Host that runs its commands on this machine, in the engine's environment as child_env gives it, with
-    /// COMMITS_AS_MADE, each stopped by interrupt.
+    /// A Host that runs its commands on this machine, in the engine's environment as child_env gives it, each
+    /// stopped by interrupt.
     pub fn local(interrupt: &Interrupt) -> ProcessHost {
         ProcessHost::in_environment(std::env::vars_os(), interrupt)
     }
@@ -108,11 +101,9 @@ impl ProcessHost {
             + Sync
             + 'static,
     ) -> ProcessHost {
-        let mut env = crate::env::without_withheld(vars);
-        env.extend(COMMITS_AS_MADE.map(|(name, value)| (name.into(), value.into())));
         ProcessHost {
             ssh_target: None,
-            env: Arc::new(env),
+            env: Arc::new(crate::env::child_env_of(vars)),
             run: Arc::new(run),
             ssh: Arc::new(Mutex::new(SshControl::default())),
         }
@@ -213,9 +204,9 @@ impl Host for ProcessHost {
         };
         // The server passes on nothing of ssh's own environment. env, not `NAME=value` before the command, which not
         // every login shell reads.
-        let settings = COMMITS_AS_MADE.map(|(name, value)| format!("{name}={value}"));
-        let remote: Vec<&str> =
-            std::iter::once("env").chain(settings.iter().map(String::as_str)).chain(argv.iter().copied()).collect();
+        let (name, value) = crate::env::COMMITS_AS_MADE;
+        let setting = format!("{name}={value}");
+        let remote = [&["env", setting.as_str()], argv].concat();
         let over_ssh = || {
             let command = format!("{} on {target}", command_text(argv));
             self.exec_here(ssh_argv(target, self.ssh_sharing_options(), &remote), command, stdin, timeout)

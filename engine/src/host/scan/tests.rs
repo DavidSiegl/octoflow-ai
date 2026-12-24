@@ -10,7 +10,8 @@ use crate::test_support::oracle;
 
 /// The fake gitleaks: writes its argv, its git environment, its working directory and the config and ignore file it
 /// was given beside itself, then acts as the file `mode` says: `commits:<checkout>` commits there, then finds nothing.
-/// It logs how much it read, as gitleaks does: what the range it was given adds.
+/// `fetches:<checkout>` has origin/other there reach all it read, as a fetch would, then finds nothing. It logs how much
+/// it read, as gitleaks does: what the range it was given adds.
 const FAKE_GITLEAKS: &str = r#"#!/usr/bin/env python3
 import json, os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
@@ -45,6 +46,9 @@ if mode.startswith("commits:"):
     at_home = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     subprocess.run(["git", "-C", mode[len("commits:"):], "commit", "--quiet", "--allow-empty", "-m", "meanwhile"],
                    env=at_home, check=True)
+    mode = "clean"
+if mode.startswith("fetches:"):
+    subprocess.run(["git", "-C", mode[len("fetches:"):], "update-ref", "refs/remotes/origin/other", commit], check=True)
     mode = "clean"
 if mode == "clean":
     with open(report, "w") as f:
@@ -172,7 +176,9 @@ fn a_clean_range_is_pushed_after_its_scan() {
     s.push(&commit).unwrap();
     assert!(s.pushed());
     let argv = s.argv();
-    assert!(argv.contains(&format!("--log-opts=--diff-merges=remerge --no-textconv {commit} --not --remotes=origin")));
+    // What origin has is named by its commits, not by its refs, which can move during the scan.
+    let log_opts = argv.iter().find(|a| a.starts_with("--log-opts=")).unwrap();
+    assert!(log_opts.ends_with(&format!(" {commit} ^{}", s.repo.base())), "{log_opts}");
     // Not the working tree: gitleaks would read its .gitleaksignore.
     assert_eq!(argv.last().unwrap(), &format!("{}/gitleaks-source", s.run_dir));
     assert!(argv.contains(&"--redact".to_string()));
@@ -861,18 +867,19 @@ fn a_secret_anywhere_in_a_long_text_is_found_by_real_gitleaks() {
 
 /// What a clone may say of its commits, as say_of_commits has it say, each with the GIT_TRACE of the engine's
 /// environment.
-const SAID_OF_COMMITS: [(&str, &str); 7] = [
+const SAID_OF_COMMITS: [(&str, &str); 8] = [
     ("none", "0"),
     ("replacement", "0"),
     ("grafts", "0"),
     ("grafts without a hint", "0"),
     ("tag", "0"),
+    ("tag of the parent", "0"),
     ("none", "1"),
     ("tag", "1"),
 ];
 
 /// Have s's repository say of commit, main's, what said names: that its parent is another commit, with base's files (a
-/// replacement); that its parent is base (a grafts file); or a tag whose name is its id.
+/// replacement); that its parent is base (a grafts file); or a tag whose name is its id, or its parent's.
 fn say_of_commits(s: &Scan, said: &str, commit: &str) {
     let r = &s.repo;
     match said {
@@ -882,6 +889,10 @@ fn say_of_commits(s: &Scan, said: &str, commit: &str) {
             r.git(&["replace", &format!("{commit}~1"), clean.trim()]);
         }
         "tag" => drop(r.git(&["update-ref", &format!("refs/tags/{commit}"), r.base()])),
+        "tag of the parent" => {
+            let parent = r.git(&["rev-parse", &format!("{commit}~1")]);
+            r.git(&["update-ref", &format!("refs/tags/{}", parent.trim()), r.base()]);
+        }
         "none" => {}
         grafts => {
             r.put(".git/info/grafts", &format!("{commit} {}\n", r.base()));
@@ -921,6 +932,13 @@ fn a_change_without_a_secret_is_published_whatever_the_clone_says_of_its_commits
         let commit = s.repo.commit(&[("b.txt", "c")], "second");
         say_of_commits(&s, case, &commit);
         let host = Scan::host(&s.bin, &[("GIT_TRACE", trace)]);
+        if case.starts_with("grafts") {
+            // The push itself goes by the grafts file, and origin refuses it for want of the first commit.
+            let report = format!("{}/leaks-publish.json", s.run_dir);
+            let scanned = host.refuse_leaks(&s.repo.path, &commit, s.repo.base(), Scanned::Unpublished, &report);
+            assert_eq!(scanned, Ok(()), "{case}");
+            continue;
+        }
         assert_eq!(s.publish(&host), Ok(commit), "{case}, GIT_TRACE={trace}");
         assert_eq!(s.on_origin(), ["refs/heads/main", "refs/heads/x"], "{case}, GIT_TRACE={trace}");
     }
@@ -934,6 +952,68 @@ fn a_key_is_found_by_real_gitleaks_where_git_is_set_to_colour_every_patch() {
     let leak = s.repo.commit(&[("cfg.py", &format!("key = {PLANTED_KEY}\n"))], "leak");
     let Err(PushError::Leaks(found)) = s.publish(&s.repo.host) else { panic!("no leak found") };
     assert_eq!(found.leaks.into_iter().map(|l| l.commit).collect::<Vec<_>>(), [leak]);
+}
+
+#[test]
+fn a_key_only_a_merged_root_commit_holds_is_found_by_real_gitleaks_where_git_is_set_to_show_no_root() {
+    let s = Scan::with_real_gitleaks();
+    let r = &s.repo;
+    r.git(&["config", "log.showRoot", "false"]);
+    r.git(&["switch", "--quiet", "--orphan", "other"]);
+    let leak = r.commit(&[("cfg.py", &format!("key = {PLANTED_KEY}\n"))], "leak");
+    r.commit(&[("cfg.py", "key = env\n")], "out again");
+    r.git(&["switch", "--quiet", "main"]);
+    r.git(&["merge", "--quiet", "--allow-unrelated-histories", "other"]);
+    let Err(PushError::Leaks(found)) = s.publish(&r.host) else { panic!("no leak found") };
+    assert_eq!(found.leaks.into_iter().map(|l| l.commit).collect::<Vec<_>>(), [leak]);
+}
+
+#[test]
+fn a_change_without_a_secret_is_published_whatever_lines_git_is_set_to_show_around_it() {
+    let lines = |changed: &str| -> String {
+        (1..=20).map(|n| if [8, 11].contains(&n) { format!("{changed}\n") } else { format!("{n}\n") }).collect()
+    };
+    for (setting, env) in [
+        (("diff.interHunkContext", "5"), ("GIT_DIFF_OPTS", "")),
+        (("diff.submodule", "diff"), ("GIT_DIFF_OPTS", "")),
+        (("diff.context", "3"), ("GIT_DIFF_OPTS", "--unified=3")),
+    ] {
+        let s = Scan::with_real_gitleaks();
+        let r = &s.repo;
+        r.git(&["config", setting.0, setting.1]);
+        r.commit(&[("lines", &lines("old"))], "first");
+        // A submodule, whose own repository git finds in the clone's.
+        let other = Repo::new(&[("lines", &lines("old"))]);
+        let add = ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &other.path, "sub"];
+        r.git(&add);
+        r.commit(&[], "submodule");
+        let sub = format!("{}/sub", r.path);
+        put(&format!("{sub}/lines"), &lines("new"));
+        let author = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        r.host.git(&sub, &[&author[..], &["commit", "--quiet", "--all", "-m", "moved"]].concat()).unwrap();
+        let commit = r.commit(&[("lines", &lines("new"))], "second");
+        assert_eq!(s.publish(&Scan::host(&s.bin, &[env])), Ok(commit), "{setting:?} {env:?}");
+    }
+}
+
+#[test]
+fn a_change_without_a_secret_is_published_to_an_origin_of_any_form_of_url() {
+    for url in ["org-123@github.com:o/r.git", "me@server:r.git", "git@host_a:o/r.git"] {
+        let s = Scan::with_real_gitleaks();
+        s.repo.git(&["remote", "set-url", "--push", "origin", &s.origin]);
+        s.repo.git(&["remote", "set-url", "origin", url]);
+        let commit = s.repo.commit(&[("b.txt", "b\n")], "clean");
+        assert_eq!(s.publish(&s.repo.host), Ok(commit), "{url}");
+    }
+}
+
+#[test]
+fn a_ref_of_origins_that_moves_during_the_scan_does_not_change_what_is_scanned() {
+    let s = Scan::new();
+    s.mode(&format!("fetches:{}", s.repo.path));
+    let commit = s.repo.commit(&[("b.txt", "b\n")], "clean");
+    s.push(&commit).unwrap();
+    assert!(s.pushed());
 }
 
 #[test]

@@ -526,7 +526,7 @@ impl From<PushError> for OrchestratorError {
 /// The machine the agents run on: its files, its clock, its git checkouts, gh and gitleaks, reached locally or over
 /// SSH. Each path is one on that machine; each command runs with the environment child_env gives
 /// (crate::env::child_env), so no process it starts inherits the CI credentials, and a git among them, on either
-/// machine, reads each commit as it was made, whatever `git replace` or a grafts file in the clone say.
+/// machine, reads each commit as it was made, whatever `git replace` says of it in the clone.
 ///
 /// Every error is an [`OrchestratorError`] naming the command, and, over SSH, the target, unless a method says
 /// otherwise. Timeouts are in seconds; a method that names none gives each command [`DEFAULT_TIMEOUT`], and those that
@@ -1268,11 +1268,13 @@ pub trait Host {
         Ok(())
     }
 
-    /// Delete origin's branch while it is at commit; the lease fails the push if anyone pushed since.
+    /// Delete origin's branch while it is at commit; the lease fails the push if anyone pushed since. It sends nothing,
+    /// no tag either where push.followTags is set.
     fn delete_remote_branch_at(&self, cwd: &str, branch: &str, commit: &str) -> Result<(), OrchestratorError> {
         let git_ref = format!("refs/heads/{branch}");
         let lease = format!("--force-with-lease={git_ref}:{commit}");
-        git_timed(self, cwd, &["push", "--quiet", &lease, REMOTE, "--delete", &git_ref], NETWORK_TIMEOUT).map(drop)
+        let args = ["push", "--quiet", "--no-follow-tags", &lease, REMOTE, "--delete", &git_ref];
+        git_timed(self, cwd, &args, NETWORK_TIMEOUT).map(drop)
     }
 
     /// Drop `origin/<branch>`, which outlives the branch on origin until a fetch prunes it; none is no error.

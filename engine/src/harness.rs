@@ -208,7 +208,8 @@ impl Config {
 pub struct Launch {
     /// Its arguments, after herdr's `--`.
     pub args: Vec<String>,
-    /// The environment variables, as (name, value), its pane's shell exports before it starts (Herdr::export).
+    /// The environment variables, as (name, value), this harness needs beside those every agent gets; its pane's shell
+    /// exports them before it starts (Herdr::export).
     pub env: Vec<(String, String)>,
 }
 

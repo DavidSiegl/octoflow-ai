@@ -359,7 +359,7 @@ pub struct ProcessHerdr {
     /// The herdr machine its commands are forwarded to, as `herdr machine list` names it by label or id; None for
     /// this machine's herdr. Never empty.
     machine: Option<String>,
-    /// The environment its commands run in, without the variables child_env withholds.
+    /// The environment its commands run in, as child_env gives it.
     env: Arc<Vec<(OsString, OsString)>>,
     /// Runs one herdr command.
     run: Arc<RunHerdr>,
@@ -391,7 +391,7 @@ impl ProcessHerdr {
         let interrupt = interrupt.clone();
         ProcessHerdr {
             machine: machine.filter(|m| !m.is_empty()).map(String::from),
-            env: Arc::new(crate::env::without_withheld(vars)),
+            env: Arc::new(crate::env::child_env_of(vars)),
             run: Arc::new(move |argv, env, limit| run_process(argv, None, limit, env, &interrupt)),
             shell_ready: SHELL_READY,
         }

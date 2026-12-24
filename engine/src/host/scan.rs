@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use super::{checked, git_timed, Completed, Host, DEFAULT_TIMEOUT, IN_DIR};
+use super::{checked, Completed, Host, DEFAULT_TIMEOUT, IN_DIR};
 use crate::constants::{GITLEAKS_ALLOW, GITLEAKS_EXTEND_DEPTH, GITLEAKS_INSTALL, GITLEAKS_TIMEOUT, REMOTE};
 use crate::error::{shortened, OrchestratorError};
 use crate::quality::Leak;
@@ -83,22 +83,24 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
         Scanned::Unpublished => format!("--remotes={REMOTE}"),
         Scanned::SinceBase => base.to_string(),
     };
-    let octopus = git_timed(host, cwd, &["rev-list", "--min-parents=3", commit, "--not", &excluded], GITLEAKS_TIMEOUT)?;
-    if let Some(merge) = octopus.split_whitespace().next() {
+    let empty_tree = host.git(cwd, &["hash-object", "-t", "tree", "/dev/null"])?;
+    let git_env = scan_git_env(git_dir.trim(), empty_tree.trim());
+    let range = fixed_range(host, &git_env, &source, commit, &excluded)?;
+    if let Some(merge) = range.octopus {
         let short: String = merge.chars().take(12).collect();
         return Err(OrchestratorError(format!(
             "{failed}: merge {short} has three or more parents, and git shows no diff of what such a merge adds; \
              merge its branches one at a time"
         )));
     }
-    let log_opts = format!("--diff-merges=remerge --no-textconv {commit} --not {excluded}");
-    let empty_tree = host.git(cwd, &["hash-object", "-t", "tree", "/dev/null"])?;
-    let git_env = scan_git_env(git_dir.trim(), empty_tree.trim());
+    let log_opts = format!("{PATCH_OPTS} {}", range.revisions);
     let log_flag = format!("--log-opts={log_opts}");
     let mut argv = vec!["sh", "-c", IN_DIR, "_", &rules];
     argv.extend(git_env.iter().map(String::as_str));
-    argv.extend(["gitleaks", "git", &log_flag, "--redact", "--no-banner", "--no-color", "--exit-code", "1"]);
-    argv.extend(["--report-format", "json", "--report-path", report_path, "--config", &config]);
+    // --platform none: gitleaks logs an error for an origin URL it cannot make links to findings of, such as
+    // `me@server:r.git`, which bytes_read would take for a failed read.
+    argv.extend(["gitleaks", "git", &log_flag, "--platform", "none", "--redact", "--no-banner", "--no-color"]);
+    argv.extend(["--exit-code", "1", "--report-format", "json", "--report-path", report_path, "--config", &config]);
     argv.extend(["--gitleaks-ignore-path", &ignore, &source]);
     let proc = host.run(&argv, None, GITLEAKS_TIMEOUT)?;
     let mut leaks = reported(host, &proc, report_path, &failed)?;
@@ -108,6 +110,51 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
     }
     leaks.extend(allow_comments(&patch)?);
     Ok(leaks)
+}
+
+/// The options with which both reads of a scan, gitleaks' and scanned_patch's, have `git log -p` show every line the
+/// commits add, whatever git's configuration says: the byte check cannot see what both leave out. In order: a merge's
+/// own changes, a file as it is and not as a textconv driver shows it, the files of a commit without parents
+/// (log.showRoot), no lines between two hunks (diff.interHunkContext), which are not added, and a submodule's commit as
+/// one line, always (diff.submodule, diff.ignoreSubmodules, submodule.<name>.ignore).
+const PATCH_OPTS: &str = "--diff-merges=remerge --no-textconv --root --inter-hunk-context=0 --submodule=short \
+                          --ignore-submodules=none";
+
+/// The commits a scan reads, as fixed_range finds them.
+struct FixedRange {
+    /// The arguments that select them for `git log`, separated by spaces: ids alone, unless there are none to read.
+    revisions: String,
+    /// The id of one of them with three or more parents.
+    octopus: Option<String>,
+}
+
+/// The commits reachable from commit but not from excluded, a revision or `--remotes=<remote>`, as they are now: a ref
+/// that moves later, as when another run pushes or the user fetches, does not change what revisions selects. git runs
+/// in source under git_env (scan_git_env).
+fn fixed_range<H: Host + ?Sized>(
+    host: &H,
+    git_env: &[String],
+    source: &str,
+    commit: &str,
+    excluded: &str,
+) -> Result<FixedRange, OrchestratorError> {
+    let mut argv: Vec<&str> = git_env.iter().map(String::as_str).collect();
+    argv.extend(["git", "-C", source, "rev-list", "--topo-order", "--boundary", "--parents"]);
+    argv.extend([commit, "--not", excluded]);
+    let listed = host.check(&argv, None, GITLEAKS_TIMEOUT)?;
+    // A line is a commit's id and its parents'. The commits come first, commit itself before the rest; then, each after
+    // a "-", their parents outside the range, which reach all that excluded takes out of it.
+    let (outside, inside): (Vec<&str>, Vec<&str>) = listed.lines().partition(|line| line.starts_with('-'));
+    let id = |line: &str| line.trim_start_matches('-').split(' ').next().unwrap_or_default().to_string();
+    let octopus = inside.iter().find(|line| line.split(' ').count() > 3).map(|line| id(line));
+    let revisions = match inside.first() {
+        None => format!("{commit} --not {commit}"),
+        Some(tip) => std::iter::once(id(tip))
+            .chain(outside.iter().map(|line| format!("^{}", id(line))))
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    Ok(FixedRange { revisions, octopus })
 }
 
 /// Why a scan that found nothing, or not all, does not judge: what follows the failed of its error.
@@ -338,9 +385,11 @@ const SCAN_GIT_CONFIG: [(&str, &str); 2] = [("core.warnAmbiguousRefs", "false"),
 
 /// git's traces, each of which can go to standard error, where any line makes gitleaks read nothing. Off as "0" and not
 /// unset, which would let trace2's be turned on by git's configuration.
-const GIT_TRACES: [&str; 11] = [
+const GIT_TRACES: [&str; 13] = [
     "GIT_TRACE",
     "GIT_TRACE_FSMONITOR",
+    "GIT_TRACE_PACKET",
+    "GIT_TRACE_PACKFILE",
     "GIT_TRACE_PACK_ACCESS",
     "GIT_TRACE_PERFORMANCE",
     "GIT_TRACE_REFS",
@@ -356,7 +405,13 @@ const GIT_TRACES: [&str; 11] = [
 /// with no tree's attributes, so that no .gitattributes the change commits or the base holds decides how git diffs a
 /// file; git diffs as text every file it takes for text by its content. empty_tree is the repository's empty tree.
 /// $GIT_DIR/info/attributes and core.attributesFile still apply, which only the repository's or the user's own files
-/// set, never a change. SCAN_GIT_CONFIG applies, and GIT_TRACES are off.
+/// set, never a change. SCAN_GIT_CONFIG applies, and GIT_TRACES are off. GIT_DIFF_OPTS, which would
+/// put lines around the added ones into a patch, is unset.
+///
+/// Each commit has its own parents, not those a grafts file gives it. The file GIT_GRAFT_FILE names cannot exist, which
+/// leaves the clone's own out without a word; for one that does, if only /dev/null, git prints a hint on standard error,
+/// after which gitleaks reads nothing. Only the scan's git gets it: a gc that a fetch or a merge starts would delete
+/// the history that only the clone's grafts file keeps.
 ///
 /// GIT_DIR, from a directory outside the working tree, leaves out the working tree's .gitattributes. attr.tree goes in
 /// as GIT_CONFIG_COUNT sets config, so that it reaches the git gitleaks starts and overrides the user's. GIT_WORK_TREE,
@@ -364,8 +419,10 @@ const GIT_TRACES: [&str; 11] = [
 /// tree's attributes back, and are unset.
 fn scan_git_env(git_dir: &str, empty_tree: &str) -> Vec<String> {
     let mut env: Vec<String> =
-        ["env", "-u", "GIT_WORK_TREE", "-u", "GIT_ATTR_SOURCE", "-u", "GIT_CONFIG_PARAMETERS"].map(String::from).into();
-    env.push(format!("GIT_DIR={git_dir}"));
+        ["env", "-u", "GIT_WORK_TREE", "-u", "GIT_ATTR_SOURCE", "-u", "GIT_CONFIG_PARAMETERS", "-u", "GIT_DIFF_OPTS"]
+            .map(String::from)
+            .into();
+    env.extend([format!("GIT_DIR={git_dir}"), "GIT_GRAFT_FILE=/dev/null/grafts".to_string()]);
     env.extend(GIT_TRACES.map(|trace| format!("{trace}=0")));
     let config: Vec<(&str, &str)> = [("attr.tree", empty_tree)].into_iter().chain(SCAN_GIT_CONFIG).collect();
     env.push(format!("GIT_CONFIG_COUNT={}", config.len()));

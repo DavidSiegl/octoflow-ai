@@ -6,6 +6,7 @@ use super::{workspace_label, Agent, Direction, Herdr, HerdrError, Workspaces};
 use crate::agents::{
     Activity, AgentError, AgentLaunch, Agents, LaunchedModel, LimitStanding, RunPlaces, Seen, Started, Waiting,
 };
+use crate::env::COMMITS_AS_MADE;
 use crate::error::OrchestratorError;
 use crate::harness::{harness, Usage};
 use crate::host::Host;
@@ -118,16 +119,15 @@ impl<H: Herdr + ?Sized> Agents for H {
         ))))
     }
 
-    /// herdr's `agent start` passes the agent arguments only, so the environment the harness's launch needs is
-    /// exported in the pane's shell first.
+    /// herdr's `agent start` passes the agent arguments only, and the pane's shell is the herdr server's child, not this
+    /// process's: so COMMITS_AS_MADE and the environment the harness's launch needs are exported in that shell first.
     fn start(&self, run: &RunState, role: &str, launch: &AgentLaunch) -> Result<Started, AgentError> {
         let (name, pane) = (agent_name(run, role), pane(run, role));
         let h = harness(launch.harness)?;
         self.rename_pane(pane, launch.label)?;
         let args = h.launch(launch.permission_mode, launch.model, launch.session, launch.extra_dir);
-        if !args.env.is_empty() {
-            self.export(pane, &args.env)?;
-        }
+        let (variable, value) = COMMITS_AS_MADE;
+        self.export(pane, &[vec![(variable.to_string(), value.to_string())], args.env].concat())?;
         // What the harness said before it gave up is only in the pane.
         let started = self.start_agent(name, pane, h.kind, &args.args).map_err(|e| match e {
             HerdrError::Herdr { code, message } if code == "timeout" => {

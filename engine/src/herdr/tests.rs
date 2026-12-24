@@ -1076,7 +1076,12 @@ fn herdr_does_not_open_a_run_whose_agents_run_over_acp() {
 fn an_agent_that_does_not_come_up_in_time_is_reported_with_its_pane() {
     let herdr = ProcessHerdr::with_runner(None, |argv, _| {
         let late = error("timeout", "timed out waiting for agent startup").into_bytes();
-        Ok(if argv[1..3] == ["agent", "start"] { (1, vec![], late) } else { (0, result("{}").into_bytes(), vec![]) })
+        let at_its_prompt = r#"{"process_info": {"shell_pid": 7, "foreground_process_group_id": 7}}"#;
+        Ok(match argv[1..3].join(" ").as_str() {
+            "agent start" => (1, vec![], late),
+            "pane process-info" => (0, result(at_its_prompt).into_bytes(), vec![]),
+            _ => (0, result("{}").into_bytes(), vec![]),
+        })
     });
     let mut run = RunState::new("20260929-120000-a1b2c3", "a task", "/proj");
     run.agents.insert("build".into(), AgentRecord::new("build-a1b2c3", "w1:p2", "codex"));

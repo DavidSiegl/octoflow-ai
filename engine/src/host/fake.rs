@@ -909,7 +909,9 @@ impl FakeState {
                 self.remote.insert(b.to_string(), commit.to_string());
                 self.tracking.insert(b.to_string());
             }
-            ["push", "--quiet", lease, "origin", "--delete", git_ref] if lease.starts_with("--force-with-lease=") => {
+            ["push", "--quiet", "--no-follow-tags", lease, "origin", "--delete", git_ref]
+                if lease.starts_with("--force-with-lease=") =>
+            {
                 let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
                 let at = self.remote.get(b).map_or("None", String::as_str);
                 if *lease != format!("--force-with-lease={git_ref}:{at}") {
