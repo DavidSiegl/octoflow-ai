@@ -247,6 +247,7 @@
       "workspace_id": "",
       "root_pane": "",
       "base": null,
+      "head_before_turns": "<sha:1>",
       "base_branch": "main",
       "branch": null,
       "pr_url": null,
