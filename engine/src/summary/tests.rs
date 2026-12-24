@@ -244,6 +244,20 @@ fn turn_tokens_sums_the_answers_within_the_turn() {
     assert_eq!((refused, cases.len()), (2, 16));
 }
 
+#[test]
+fn a_turn_with_an_answer_of_unknown_tokens_has_unknown_tokens() {
+    let record = turn("build", "build-1.md", Some(0), Some(3600), |t| {
+        t.insert("session".into(), "s".into());
+    });
+    let from = 1_791_000_000.0;
+    let known = Usage { when: from + 60.0, tokens: Some(Tokens { input: 1, ..Tokens::default() }) };
+    let unknown = |when: f64| Usage { when, tokens: None };
+
+    assert_eq!(turn_tokens(&record, Some(&[unknown(from + 1.0), known.clone()])), Value::from("unknown"));
+    // Another turn's.
+    assert_eq!(turn_tokens(&record, Some(&[unknown(from - 1.0), known]))["input"], 1);
+}
+
 /// approved_run, but the review's harness was not offered opus and ran on sonnet, and the build's was not offered o3
 /// and named none it took instead.
 fn run_with_unoffered_models() -> RunState {

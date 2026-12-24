@@ -131,7 +131,7 @@ only when given `--cwd`.
 | `--machine NAME` | Saved herdr machine to run the agents on. Requires `--cwd`. |
 | `--cwd PATH` | Project directory, on the machine if `--machine` is given. Default: current directory. In a git checkout, the project is the whole checkout: its top level, where its runs are kept and its agents start. |
 | `--max-rounds N` | Review rounds before giving up (default 3). |
-| `--timeout SECONDS` | How long one Builder or Reviewer turn may take (default 1800), not counting time its agent reports waiting on something outside the run; 0 or less for no limit. The interview has no limit. |
+| `--timeout SECONDS` | How long one Builder or Reviewer turn may take (default 1800), not counting time its agent reports waiting on something outside the run or [waits for its usage limit to reset](#usage-limits); 0 or less for no limit. The interview has no limit. |
 | `--agent KIND` | The [harness](#harnesses) every role runs in. Overrides a role's `agent` in the workflow file. |
 | `--role-agent ROLE=KIND` | The harness of one role, by its key, e.g. `review=codex`. Overrides `--agent`; repeatable. |
 | `--permission-mode MODE` | Permission mode for every role, by Claude Code's names; other harnesses get their [equivalent](#harnesses). For a run nobody watches, see [unattended runs](#unattended-runs). |
@@ -206,6 +206,17 @@ once answered. For a run nobody watches, give claude `--permission-mode auto`, w
 approve each action, or `bypassPermissions`, which approves everything and belongs on a sandbox or throwaway
 machine. The table above shows what the other harnesses get; pi and opencode get nothing, so configure them
 directly.
+
+### Usage limits
+
+When a claude agent reaches its subscription's usage limit, the run waits and then has the same session continue; so it
+does for a codex agent of a run the desktop app started. The run waits until the limit resets, where claude says when,
+and otherwise tries again after 5, 10 and 20 minutes and then every 30. You are notified once, and `list`, `show` and
+the app say what the run waits on, such as "claude's usage limit, resets 17:50". A limit that lasts more than 6 hours
+fails the run; resume it once the limit has reset, or with another agent for the role (`--role-agent`), after quitting
+the limited one if it still runs in its herdr pane. In a run the CLI started, only claude agents are waited for; if you
+get one going again yourself in its herdr pane, the wait ends. Agents of other harnesses are waited for in no run.
+[Design](design.md#usage-limits) has the details.
 
 ## Exit status
 

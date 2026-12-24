@@ -2,19 +2,20 @@
 //! RunState.turns.
 
 use super::{How, Outcome, Stopped, Workflow};
-use crate::agents::{Activity, AgentError, AgentLaunch, LaunchedModel, Seen, Waiting};
+use crate::agents::{Activity, AgentError, AgentLaunch, LaunchedModel, LimitStanding, Seen, Waiting};
 use crate::constants::{
-    APPROVE, CHANGES_REQUESTED, HEARTBEAT_SECONDS, POLL_SECONDS, PROMPT_DELIVERY_SECONDS, STALL_SECONDS,
+    APPROVE, CHANGES_REQUESTED, HEARTBEAT_SECONDS, LIMIT_RETRY_SECONDS, LIMIT_TRY_SECONDS, LIMIT_WAIT_SECONDS,
+    POLL_SECONDS, PROMPT_DELIVERY_SECONDS, STALL_SECONDS,
 };
 use crate::error::OrchestratorError;
 use crate::handoff::{parse_blocked, parse_verdict};
-use crate::harness::harness;
+use crate::harness::{harness, UsageLimit};
 use crate::json::Object;
 use crate::paths::{file_name, split_extension};
 use crate::pipeline::QUALITY;
 use crate::prompts::Prompt;
 use crate::state::{AgentRecord, AgentStart, Blocked, RunState, TurnRecord};
-use crate::timestamp::iso_utc;
+use crate::timestamp::{iso_utc, local};
 use serde_json::Value;
 
 /// What a turn does once its agent is ready, before any prompt.
@@ -185,7 +186,7 @@ impl Workflow<'_> {
             self.host.remove(&waiting_path(path))?;
             self.record_wait(&file, None)?;
         }
-        let message = self.prompt_for(how, &file, &t.text, t.fresh_text.as_deref(), path)?;
+        let message = self.prompt_for(role, how, &file, &t.text, t.fresh_text.as_deref(), path)?;
         self.announce(role, how, message.is_some(), &t.announce)?;
         self.human.log(&format!("[{role}] working in {}", self.whereabouts(role)));
         if let Some(message) = message {
@@ -344,14 +345,15 @@ impl Workflow<'_> {
     /// Errors: the agent takes neither prompt, naming what a resume does about it, or exits meanwhile; its backend
     /// fails.
     fn deliver(&mut self, role: &str, path: &str, message: &str) -> Outcome<()> {
+        let sent = self.host.now()?;
         self.prompt(role, message)?;
-        if self.taken(role, path)? {
+        if self.taken(role, path, sent)? {
             return Ok(());
         }
         self.human
             .log(&format!("[{role}] did not take its prompt within {PROMPT_DELIVERY_SECONDS}s; sending it again"));
         self.prompt(role, message)?;
-        if !self.taken(role, path)? {
+        if !self.taken(role, path, sent)? {
             let (label, place) = (self.label(role), self.whereabouts(role));
             return Err(Stopped::Failed(OrchestratorError(format!(
                 "the {label} did not take its prompt to write {path}, sent twice; see {place}, and resume to send it \
@@ -379,10 +381,11 @@ impl Workflow<'_> {
     }
 
     /// Whether the role's agent took the prompt just sent, within PROMPT_DELIVERY_SECONDS: its backend says so
-    /// (Agents::wait_taken), or path, its handoff file, exists.
+    /// (Agents::wait_taken), or path, its handoff file, exists, or the agent was refused at its usage limit since sent,
+    /// the host's time before the prompt: a refusal can be over before the backend looks.
     ///
-    /// Errors: the agent exits without writing path; its backend fails.
-    fn taken(&self, role: &str, path: &str) -> Outcome<bool> {
+    /// Errors: the agent exits without writing path; its backend fails; the state's save fails.
+    fn taken(&mut self, role: &str, path: &str, sent: i64) -> Outcome<bool> {
         // First, for a turn so quick that the agent is done before the wait begins.
         if self.host.read(path)?.is_some() {
             return Ok(true);
@@ -393,10 +396,13 @@ impl Workflow<'_> {
         if self.host.read(path)?.is_some() {
             return Ok(true);
         }
-        if self.agents.find(&self.state, role)?.is_none() {
+        let Some(seen) = self.agents.find(&self.state, role)? else {
             return self.left_by_exited(role, path).map(|_| true);
-        }
-        Ok(false)
+        };
+        // A backend may learn the session only once the agent runs, and herdr's reads a refusal from the session's log.
+        self.note_session(role, &seen)?;
+        let standing = self.agents.usage_limit(&self.state, self.host, role, seen.activity)?;
+        Ok(matches!(standing, LimitStanding::Reached(limit) if limit.refused_at >= sent * 1000))
     }
 
     /// The text of path, the handoff file of role, whose agent was found exited after a look that found no file: the
@@ -451,9 +457,11 @@ impl Workflow<'_> {
         self.prompts.fill(Prompt::RetryVerdictPrompt, &values)
     }
 
-    /// What to prompt an agent that is ready as how says with; None when it only has to be waited for.
+    /// What to prompt the role's agent, ready as how says, with; None when it only has to be waited for. Errors: its
+    /// backend fails; the prompt cannot be filled in.
     fn prompt_for(
         &self,
+        role: &str,
         how: How,
         file: &str,
         text: &str,
@@ -466,7 +474,18 @@ impl Workflow<'_> {
         if self.state.prompted.as_deref() != Some(file) {
             return Ok(Some(text.to_string()));
         }
-        if how == How::Started(AgentStart::Resumed) {
+        let goes_on = match how {
+            How::Started(_) => true,
+            // One that stopped at its usage limit goes on only when prompted, and is waited for if that still holds.
+            How::Alive => match self.agents.find(&self.state, role)? {
+                Some(seen) => {
+                    let standing = self.agents.usage_limit(&self.state, self.host, role, seen.activity)?;
+                    matches!(standing, LimitStanding::Reached(_))
+                }
+                None => false,
+            },
+        };
+        if goes_on {
             return Ok(Some(self.prompts.fill(Prompt::ContinuePrompt, &[("path", path)])?));
         }
         // Alive and already prompted for this file.
@@ -479,46 +498,185 @@ impl Workflow<'_> {
     ///
     /// While the role reports a wait on something outside the run (poll_wait), the turn's clock stands still
     /// (TurnClock), so the timeout counts only the time it works, no stall is told, and an idle agent is open to the
-    /// human's message.
+    /// human's message. So it does while the agent waits for its usage limit to reset (poll_limit), but for the
+    /// message, which would only run into the limit.
     fn await_handoff(&mut self, role: &str, path: &str, t: &Turn) -> Outcome<String> {
-        let (watch_stalls, paced) = (t.watch_stalls, t.announce.waiting());
+        let paced = t.announce.waiting();
         let (label, file) = (self.label(role), file_name(path).to_string());
         let mut clock = TurnClock::new(t.timeout, self.clocks.monotonic());
-        // Since when the agent has shown idle or done without the file; None while it works or waits.
-        let mut quiet_since: Option<f64> = None;
+        let mut stall = StallWatch { watched: t.watch_stalls, quiet_since: None };
         // What the human was last told about this turn.
         let mut told: Option<&'static str> = None;
         // How many polls in a row have found the role's wait standing; 0 for none.
         let mut waiting_polls = 0;
+        // The turn's last wait for a usage limit, standing, tried or over; None before any.
+        let mut limit_wait: Option<LimitWait> = None;
         loop {
             if let Some(out) = self.host.read(path)? {
+                self.end_limit_wait(role, &mut limit_wait);
                 return Ok(out);
             }
             let Some(seen) = self.agents.find(&self.state, role)? else {
-                return self.left_by_exited(role, path);
+                let out = self.left_by_exited(role, path)?;
+                self.end_limit_wait(role, &mut limit_wait);
+                return Ok(out);
             };
             self.note_session(role, &seen)?;
             let now = self.clocks.monotonic();
-            let waiting = self.poll_wait(role, path, &mut waiting_polls)?;
+            let limited = self.poll_limit(role, path, seen.activity, &mut limit_wait, now)?;
+            // A limited agent can neither report a wait nor withdraw one, and the turn's record names one wait at a
+            // time: the limit's, for as long as it stands.
+            let waiting = limited || self.poll_wait(role, path, &mut waiting_polls)?;
             if let Some(timeout) = clock.run_out(now, waiting) {
                 let place = self.whereabouts(role);
                 return Err(Stopped::Failed(OrchestratorError(format!(
                     "the {label} did not write {path} within {timeout}s; see {place}"
                 ))));
             }
-            if waiting || seen.activity != Activity::Idle {
-                quiet_since = None;
-            } else if quiet_since.is_none() {
-                quiet_since = Some(now);
-            }
-            let stalled = watch_stalls && quiet_since.is_some_and(|since| now - since >= STALL_SECONDS as f64);
+            let stalled = stall.stalled(now, !waiting && seen.activity == Activity::Idle);
             // A waiting agent is open to the human all through its wait, as a stalled one is: without a deadline that
             // runs out, a wait never withdrawn has no other way out but the human's message.
-            self.open_to_human(role, seen.activity, paced, stalled || waiting);
+            if !limited {
+                self.open_to_human(role, seen.activity, paced, stalled || waiting);
+            }
             told = self.tell_human(role, seen.activity, stalled, told, &file);
             self.heartbeat()?;
             self.pause(POLL_SECONDS)?;
         }
+    }
+
+    /// Whether the turn that writes path waits, at this poll (now, by Clocks::monotonic), for the usage limit its
+    /// role's agent stopped at to reset: until the time the limit names, or, without one still to come, until each of
+    /// LIMIT_RETRY_SECONDS is over. Then the agent is prompted to continue in its session. The wait, last being the
+    /// turn's last one, stands until the agent gets to work, or has gone LIMIT_TRY_SECONDS without it; one limited
+    /// again before it worked goes on with the same wait. An agent the human gets going before then, in its herdr pane,
+    /// ends the wait too, and is not prompted; one then found at the same refusal, as after a dialog that reached no
+    /// model, takes the wait up as it stood. A limit its harness is still recording is waited on already,
+    /// with nothing to tell yet. The human is told of a wait once, at its start, the turn's record holds it while it
+    /// stands (record_wait; poll_wait closes it), and the log says when it ends (end_limit_wait).
+    ///
+    /// Errors: the limit resets, or the tries have gone on, past LIMIT_WAIT_SECONDS after the wait's start; the agent
+    /// exits or does not take its prompt (deliver); the backend, the host or the state's save fails.
+    fn poll_limit(
+        &mut self,
+        role: &str,
+        path: &str,
+        activity: Activity,
+        last: &mut Option<LimitWait>,
+        now: f64,
+    ) -> Outcome<bool> {
+        let waits = if let Some(wait) = last.as_mut().filter(|w| w.stands_untried()) {
+            self.wait_or_try(role, path, activity, wait)?
+        } else {
+            match self.agents.usage_limit(&self.state, self.host, role, activity)? {
+                LimitStanding::Clear => false,
+                // An idle agent's limit is still being recorded, however long its try took. One at work without a try
+                // in this turn stopped at its limit in the turn before, or at none, and has this one's whole time.
+                LimitStanding::Unsettled => {
+                    activity == Activity::Idle || last.as_ref().is_some_and(|w| w.tried_lately(now))
+                }
+                LimitStanding::Reached(limit) => {
+                    self.wait_for_reset(role, file_name(path), &limit, last, now)?;
+                    true
+                }
+            }
+        };
+        if !waits {
+            self.end_limit_wait(role, last);
+        }
+        Ok(waits)
+    }
+
+    /// Whether wait, which stands untried (LimitWait::stands_untried), goes on for the turn that writes path: not once
+    /// activity shows that the human got the role's agent going, or that it asks them something. When its time has
+    /// come, the agent is prompted to continue in its session, and the wait goes on as a tried one.
+    ///
+    /// Errors: the agent exits or does not take its prompt (deliver); the host's time cannot be read.
+    fn wait_or_try(&mut self, role: &str, path: &str, activity: Activity, wait: &mut LimitWait) -> Outcome<bool> {
+        if matches!(activity, Activity::Working | Activity::Blocked) {
+            return Ok(false);
+        }
+        if self.host.now()? >= wait.until {
+            self.human.log(&format!("[{role}] trying its usage limit again: prompting it to continue"));
+            let message = self.prompts.fill(Prompt::ContinuePrompt, &[("path", path)])?;
+            self.deliver(role, path, &message)?;
+            wait.tried = Some(self.clocks.monotonic());
+        }
+        Ok(true)
+    }
+
+    /// Have the turn that writes file wait until limit, which its role's agent is found stopped at at this poll (now,
+    /// by Clocks::monotonic), resets or is to be tried: in the turn's last wait, last, if that is for the same limit
+    /// (LimitWait::is_for), else in a new one, which last then holds. The turn's record says what it waits on; the
+    /// human is told of a new wait, and the log of one that goes on. Nothing changes while the harness has yet to
+    /// record the last try (LimitWait::awaits_record).
+    ///
+    /// Errors: the wait would outlast LIMIT_WAIT_SECONDS (limit_too_long); the host's time cannot be read; the state's
+    /// save fails.
+    fn wait_for_reset(
+        &mut self,
+        role: &str,
+        file: &str,
+        limit: &UsageLimit,
+        last: &mut Option<LimitWait>,
+        now: f64,
+    ) -> Outcome<()> {
+        let at = self.host.now()?;
+        if last.as_ref().is_some_and(|w| w.awaits_record(limit, now)) {
+            return Ok(());
+        }
+        if last.as_ref().is_some_and(|w| !w.is_for(limit)) {
+            // The wait before, if it still stood at the last poll, ended since: its record is closed here, so that the
+            // new wait's has a start of its own.
+            if last.as_ref().is_some_and(|w| !w.over) {
+                self.record_wait(file, None)?;
+            }
+            self.end_limit_wait(role, last);
+            *last = None;
+        }
+        let goes_on = last.is_some();
+        let Some(wait) = LimitWait::next(last.take(), limit, at) else {
+            return Err(self.limit_too_long(role, limit.resets_at.filter(|reset| *reset > at)));
+        };
+        let when = if limit.resets_at == Some(wait.until) { "resets" } else { "trying again at" };
+        let until = local(wait.until, &self.clocks.zone(), "%H:%M");
+        let what = format!("{}'s usage limit, {when} {until}", self.state.harness(role));
+        self.record_wait(file, Some(&what))?;
+        if goes_on {
+            self.human.log(&format!("[{role}] is still waiting on {what}"));
+        } else {
+            self.ask_human(role, &format!("is waiting on {what}"));
+        }
+        *last = Some(wait);
+        Ok(())
+    }
+
+    /// Log that the role's wait for its usage limit, last being its turn's last one, is over, unless it is already or
+    /// there is none.
+    fn end_limit_wait(&self, role: &str, last: &mut Option<LimitWait>) {
+        if let Some(wait) = last.as_mut().filter(|w| !w.over) {
+            wait.over = true;
+            self.human.log(&format!("[{role}] its wait for the usage limit is over"));
+        }
+    }
+
+    /// The end of a run whose role's agent is at a usage limit that LIMIT_WAIT_SECONDS do not outlast: resets_at is
+    /// its reset, in seconds since the epoch, None when no reset still to come is known.
+    fn limit_too_long(&self, role: &str, resets_at: Option<i64>) -> Stopped {
+        let hours = LIMIT_WAIT_SECONDS / 3600;
+        let why = match resets_at {
+            Some(at) => {
+                let at = local(at, &self.clocks.zone(), "%Y-%m-%d %H:%M");
+                format!("which resets at {at}, later than the {hours} hours a run waits")
+            }
+            None => format!("which did not reset in the {hours} hours a run waits"),
+        };
+        let (label, harness, place) = (self.label(role), self.state.harness(role), self.whereabouts(role));
+        // An agent still running keeps its harness on a resume.
+        Stopped::Failed(OrchestratorError(format!(
+            "the {label} stopped at {harness}'s usage limit, {why}; a resume continues the run, and one with \
+             --role-agent {role}=HARNESS continues it with another agent once this {harness} has quit; see {place}"
+        )))
     }
 
     /// Whether the role's wait on something outside the run stands at this poll (waiting_on), polls counting the polls
@@ -932,8 +1090,74 @@ fn blocked_path(path: &str, k: u32) -> String {
     format!("{stem}.blocked-{k}{ext}")
 }
 
+/// A turn's wait for the usage limit its agent stopped at to reset (Workflow::poll_limit). Its times but tried are
+/// the host's, in seconds since the epoch.
+struct LimitWait {
+    /// The refusal it waits after, the last one found (UsageLimit::refused_at).
+    refused_at: i64,
+    /// When the wait started, which the tries that found the limit standing do not change.
+    started: i64,
+    /// When the agent is prompted to continue: the limit's reset, or a time chosen for want of one.
+    until: i64,
+    /// How many times in this wait until was chosen for want of a reset.
+    chosen: usize,
+    /// When the agent was prompted at until, by Clocks::monotonic; None before.
+    tried: Option<f64>,
+    /// True once the turn no longer waits: its file is written, or its agent got to work, on a try or on the human's
+    /// word, or went LIMIT_TRY_SECONDS after a try without it. A limit then found still standing takes the wait up
+    /// again.
+    over: bool,
+}
+
+impl LimitWait {
+    /// Whether it still waits for its time to come, the agent not prompted since.
+    fn stands_untried(&self) -> bool {
+        self.tried.is_none() && !self.over
+    }
+
+    /// Whether the agent was prompted at its time less than LIMIT_TRY_SECONDS before now, by Clocks::monotonic: too
+    /// lately for an agent that shows no work to count as one that hangs.
+    fn tried_lately(&self, now: f64) -> bool {
+        self.tried.is_some_and(|tried| now - tried < LIMIT_TRY_SECONDS as f64)
+    }
+
+    /// Whether limit, found at now (by Clocks::monotonic), is the refusal from before the last try, whose answer the
+    /// harness may have yet to record.
+    fn awaits_record(&self, limit: &UsageLimit, now: f64) -> bool {
+        self.refused_at == limit.refused_at && self.tried_lately(now)
+    }
+
+    /// Whether limit is the one it waits for: found at the same refusal, or at a later one of an agent that has not
+    /// worked in between.
+    fn is_for(&self, limit: &UsageLimit) -> bool {
+        self.refused_at == limit.refused_at || !limit.worked
+    }
+
+    /// The wait for limit, found at now: earlier, a wait for the same limit (is_for), going on, or a new one for None.
+    /// One found again at its refusal without a try since, as after a dialog that reached no model, is taken up as it
+    /// stood. None when the wait would last longer than LIMIT_WAIT_SECONDS from its start: the limit resets later, or
+    /// names no reset still to come at the wait's end.
+    fn next(earlier: Option<LimitWait>, limit: &UsageLimit, now: i64) -> Option<LimitWait> {
+        let earlier = match earlier {
+            Some(wait) if wait.refused_at == limit.refused_at && wait.tried.is_none() => {
+                return Some(LimitWait { over: false, ..wait });
+            }
+            earlier => earlier,
+        };
+        let new = LimitWait { refused_at: 0, started: now, until: now, chosen: 0, tried: None, over: false };
+        let wait = LimitWait { refused_at: limit.refused_at, tried: None, over: false, ..earlier.unwrap_or(new) };
+        let end = wait.started + LIMIT_WAIT_SECONDS;
+        if let Some(reset) = limit.resets_at.filter(|reset| *reset > now) {
+            return (reset <= end).then_some(LimitWait { until: reset, ..wait });
+        }
+        let seconds = LIMIT_RETRY_SECONDS[wait.chosen.min(LIMIT_RETRY_SECONDS.len() - 1)];
+        let until = (now + seconds).min(end);
+        (now < end).then_some(LimitWait { until, chosen: wait.chosen + 1, ..wait })
+    }
+}
+
 /// A turn's time limit, read by Clocks::monotonic, which stands still while its role reports a wait on something
-/// outside the run (Workflow::await_handoff).
+/// outside the run, or waits for its usage limit to reset (Workflow::await_handoff).
 struct TurnClock {
     /// The seconds the turn may take; None for no limit.
     timeout: Option<u64>,
@@ -958,6 +1182,23 @@ impl TurnClock {
         }
         self.last_poll = now;
         self.timeout.filter(|_| self.deadline.is_some_and(|d| now > d))
+    }
+}
+
+/// Whether a turn's agent has stalled: gone STALL_SECONDS quiet, that is, idle without its handoff file while the turn
+/// waits on nothing (Workflow::await_handoff).
+struct StallWatch {
+    /// False for a turn whose agent never counts as stalled (Turn::watch_stalls).
+    watched: bool,
+    /// Since when each poll has found the agent quiet, by Clocks::monotonic; None when the last one did not.
+    quiet_since: Option<f64>,
+}
+
+impl StallWatch {
+    /// Poll at now, with quiet saying whether the agent was found quiet at this poll: whether it has stalled.
+    fn stalled(&mut self, now: f64, quiet: bool) -> bool {
+        self.quiet_since = if quiet { self.quiet_since.or(Some(now)) } else { None };
+        self.watched && self.quiet_since.is_some_and(|since| now - since >= STALL_SECONDS as f64)
     }
 }
 

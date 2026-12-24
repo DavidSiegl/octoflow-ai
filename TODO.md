@@ -58,6 +58,12 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   in the first fix round is a dependency the spec does not name, which fails the gate and asks the Builder to take it
   out. The base is taken there because it follows origin's base branch as that is merged in, which `start_commit` does
   not. What would close it: a point for the fix rounds that leaves out both those commits and what a merge brought in.
+- **A resume can take a usage limit's old refusal for a new one.** Review 596, round 2, by reading: "`await_handoff`
+  starts with no wait, so after a resume's prompt the old refusal, if still the log's last line at the first idle poll,
+  starts a wait of its own (5 minutes, or a failure if its reset is over 6 hours off). The window is short: it needs the
+  agent idle again before claude has logged the prompt." What would close it: `await_handoff`
+  (`engine/src/workflow/turn.rs`) told of the refusal that `prompt_for` prompted the agent past, so that `poll_limit`
+  knows it (`UsageLimit::refused_at`) as it knows a try's.
 - **An upload follows a link above `attachments/`.** Found by reading, 2026-12-22 (`.scratch/todo/issues/210`): `save`
   (`engine/src/serve/attachments.rs`) opens `<run>/attachments` with `O_NOFOLLOW`, which holds for the last component
   only, so a link at `.octoflow-ai`, `runs` or the run's directory is followed. An agent that can write there can make

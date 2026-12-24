@@ -516,6 +516,27 @@ fn quality_round_only_in_the_quality_loop_or_gated_step() {
 }
 
 #[test]
+fn a_running_run_says_last_what_its_turn_waits_on_outside_the_run() {
+    let on = "claude's usage limit, resets 17:50";
+    let wait = json(&format!(r#"{{"on": "{on}", "since": "2026-09-30T07:00:10Z"}}"#));
+    let turn = with(open_turn("build", "build"), &[("waiting_on", wait)]);
+    let waiting = with(mine(), &[("turns", Value::Array(vec![turn.clone()]))]);
+    let outcome = |state: &Value, age: u64, alive: bool| run_outcome(&typed(state, age, alive, &[]));
+
+    let words = outcome(&waiting, 40, true);
+    assert!(words.starts_with("running: ") && words.ends_with(&format!("; waiting on {on}")), "{words}");
+    let blocked = with(waiting.clone(), &[("blocked", block())]);
+    assert_eq!(outcome(&blocked, 40, true), format!("blocked: {QUESTION}; waiting on {on}"));
+
+    // Nothing waits in a run nothing drives, nor in a turn that has ended.
+    let stale = outcome(&waiting, 1_000_000, false);
+    assert!(stale.starts_with("stale: ") && !stale.contains(on), "{stale}");
+    let ended = with(turn, &[("ended_at", "2026-09-30T07:01:00Z".into())]);
+    let ended = outcome(&with(mine(), &[("turns", Value::Array(vec![ended]))]), 40, true);
+    assert!(!ended.contains(on), "{ended}");
+}
+
+#[test]
 fn blocked_waits_for_the_answer() {
     let state = with(
         mine(),

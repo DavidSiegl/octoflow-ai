@@ -289,8 +289,10 @@ fn every_session_log_reads_as_harness_json_records() {
             continue;
         }
         let usage = harness(kind.as_str().unwrap()).unwrap().session_usage(&unhex(log.as_str().unwrap()));
-        let usage: Vec<Value> =
-            usage.into_iter().map(|u| Value::Array(vec![Value::from(u.when), u.tokens.to_json()])).collect();
+        let usage: Vec<Value> = usage
+            .into_iter()
+            .map(|u| Value::Array(vec![Value::from(u.when), u.tokens.expect("its tokens").to_json()]))
+            .collect();
         assert_eq!(&Value::Array(usage), expected, "{} {}", kind, name);
     }
 }
@@ -314,11 +316,135 @@ fn a_time_is_read_only_with_its_offset() {
     ];
     let log: Vec<String> = times.iter().zip(1..).map(|(at, n)| line(n, at)).collect();
     let usage = harness("claude").unwrap().session_usage((log.join("\n") + "\n").as_bytes());
-    let read: Vec<(f64, i64)> = usage.iter().map(|u| (u.when, u.tokens.input)).collect();
+    let read: Vec<(f64, i64)> = usage.iter().map(|u| (u.when, u.tokens.expect("its tokens").input)).collect();
     // Hour 24 and a time without an offset are not read; the line is skipped.
     let want = [(1_791_000_001.0, 1), (1_791_000_002.0, 2), (1_790_992_803.0, 3), (1_791_000_007.123456, 4)];
     assert_eq!(read[..4], want);
     assert_eq!(read[4..], [(1_791_000_009.0, 5), (1_791_000_013.0, 7)]);
+}
+
+/// A line of a Claude Code session log that records a rate limit at `at`, as Claude Code 2.1.352 writes it, trimmed,
+/// but for the fields given, a JSON object's, which take the place of its own.
+fn limit_line(at: &str, fields: Value) -> String {
+    let mut line = serde_json::json!({
+        "type": "assistant", "timestamp": at, "isSidechain": false, "error": "rate_limit",
+        "apiError": "usage_limit_reached", "isApiErrorMessage": true, "apiErrorStatus": 429,
+        "quotaLimits": {"status": "rejected", "resetsAt": 1_791_003_600, "rateLimitType": "five_hour"},
+        "message": {"model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": "You've hit"}]},
+    });
+    line.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+    line.to_string()
+}
+
+#[test]
+fn a_limit_logged_in_the_millisecond_its_prompt_was_sent_is_that_prompt_s() {
+    // The log cuts a time to the millisecond, so this one reads as before a prompt sent within it.
+    let log = limit_line("2026-10-03T04:00:01.834Z", serde_json::json!({}));
+    let since = |sent: f64| harness("claude").unwrap().rate_limit(log.as_bytes(), sent).is_some();
+
+    assert!(since(1_791_000_001.834_9));
+    assert!(since(1_791_000_001.834));
+    assert!(!since(1_791_000_001.835));
+}
+
+#[test]
+fn a_claude_log_s_last_limit_since_a_time_is_read_with_its_reset() {
+    let claude = harness("claude").unwrap();
+    // 2026-10-03T04:00:00Z is 1_791_000_000.
+    let read = |lines: &[String]| claude.rate_limit((lines.join("\n") + "\n").as_bytes(), 1_791_000_000.0);
+    let limit = |fields: Value| limit_line("2026-10-03T04:00:01.500Z", fields);
+    let known = RateLimit { of_subscription: true, resets_at: Some(1_791_003_600), logged_at: 1_791_000_001_500 };
+
+    assert_eq!(read(&[limit(serde_json::json!({}))]), Some(known));
+    let later = limit(serde_json::json!({"quotaLimits": {"resetsAt": 1_791_007_200}}));
+    let last = Some(RateLimit { resets_at: Some(1_791_007_200), ..known });
+    assert_eq!(read(&[limit(serde_json::json!({})), later, "{\"cut".to_string()]), last);
+    let no_reset = Some(RateLimit { resets_at: None, ..known });
+    assert_eq!(read(&[limit(serde_json::json!({"quotaLimits": null}))]), no_reset);
+    let other = Some(RateLimit { of_subscription: false, resets_at: None, ..known });
+    assert_eq!(read(&[limit(serde_json::json!({"apiError": "overloaded", "quotaLimits": null}))]), other);
+
+    assert_eq!(read(&[limit_line("2026-10-03T03:59:59.900Z", serde_json::json!({}))]), None, "an earlier prompt's");
+    assert_eq!(read(&[limit(serde_json::json!({"isSidechain": true}))]), None, "a subagent's");
+    assert_eq!(read(&[limit(serde_json::json!({"error": "server_error"}))]), None);
+    assert_eq!(read(&[limit(serde_json::json!({"type": "user"}))]), None);
+    assert_eq!(read(&[]), None);
+    let log = limit(serde_json::json!({}));
+    assert_eq!(harness("codex").unwrap().rate_limit(log.as_bytes(), 0.0), None);
+    assert_eq!(harness("pi").unwrap().rate_limit(log.as_bytes(), 0.0), None);
+}
+
+/// A line of a Claude Code session log of kind type, `user` or `assistant`, but for the fields given, as limit_line's.
+fn said(kind: &str, fields: Value) -> String {
+    let mut line = serde_json::json!({
+        "type": kind, "timestamp": "2026-10-03T04:00:00.000Z", "isSidechain": false,
+        "message": {"id": "m1", "model": "claude-opus-5-6", "role": kind,
+            "usage": {"input_tokens": 1, "output_tokens": 2}},
+    });
+    line.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+    line.to_string()
+}
+
+#[test]
+fn a_claude_session_stands_at_a_usage_limit_only_while_its_log_ends_with_one() {
+    let none = || serde_json::json!({});
+    let limit = |fields: Value| limit_line("2026-10-03T04:00:01.500Z", fields);
+    let (prompt, answer) = (said("user", none()), said("assistant", none()));
+    let standing = |lines: &[&String]| {
+        let log: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        harness("claude").unwrap().standing_limit(log.as_bytes())
+    };
+    let found =
+        |resets_at: Option<i64>, worked: bool| Some(UsageLimit { resets_at, refused_at: 1_791_000_001_500, worked });
+    let reset = Some(1_791_003_600);
+
+    // Claude Code's bookkeeping goes on after the limit, and a line may be only half written.
+    let (kept, cut) = (r#"{"type":"last-prompt"}"#.to_string(), "{\"type".to_string());
+    assert_eq!(standing(&[&prompt, &answer, &prompt, &limit(none()), &kept, &cut]), found(reset, true));
+    assert_eq!(standing(&[&limit(none())]), found(reset, true), "the first prompt's");
+    let unnamed = limit(serde_json::json!({"quotaLimits": null}));
+    assert_eq!(standing(&[&prompt, &unnamed]), found(None, true));
+
+    // Tried again: an error of another kind on the way is no work.
+    let error = said("assistant", serde_json::json!({"error": "server_error", "message": {"model": "<synthetic>"}}));
+    assert_eq!(standing(&[&answer, &limit(none()), &prompt, &limit(none())]), found(reset, false));
+    assert_eq!(standing(&[&limit(none()), &prompt, &error, &prompt, &limit(none())]), found(reset, false));
+    assert_eq!(standing(&[&limit(none()), &prompt, &answer, &limit(none())]), found(reset, true));
+
+    assert_eq!(standing(&[&limit(none()), &prompt]), None, "before the latest prompt");
+    assert_eq!(standing(&[&limit(none()), &answer]), None, "worked on since");
+    let of_subagent = limit(serde_json::json!({"isSidechain": true}));
+    assert_eq!(standing(&[&prompt, &answer, &of_subagent]), None, "a subagent's");
+    assert_eq!(standing(&[&prompt, &limit(none()), &of_subagent]), found(reset, true), "a subagent's after its own");
+    for local in ["<command-name>/model</command-name>", "<local-command-caveat>Caveat"] {
+        for content in [serde_json::json!(local), serde_json::json!([{"type": "text", "text": local}])] {
+            let command = said("user", serde_json::json!({"message": {"role": "user", "content": content}}));
+            assert_eq!(standing(&[&prompt, &limit(none()), &command]), found(reset, true), "{command}");
+        }
+    }
+    let skill = serde_json::json!({"message": {"content": "<command-message>lead</command-message>"}});
+    assert_eq!(standing(&[&limit(none()), &said("user", skill)]), None, "a skill's command is a prompt");
+    let other = limit(serde_json::json!({"apiError": "overloaded"}));
+    assert_eq!(standing(&[&prompt, &other]), None, "a 429 that is no usage limit");
+    assert_eq!(standing(&[&limit(none()), &prompt, &other]), None, "nor one after a usage limit");
+    assert_eq!(standing(&[]), None);
+
+    for other in ["codex", "pi", "agy", "opencode"] {
+        assert!(!harness(other).unwrap().logs_limits(), "{other}");
+        assert_eq!(harness(other).unwrap().standing_limit(limit(none()).as_bytes()), None, "{other}");
+    }
+}
+
+#[test]
+fn a_limit_s_line_is_no_answer_of_the_model() {
+    let usage = serde_json::json!({"message": {"id": "synthetic", "model": "<synthetic>", "role": "assistant",
+        "usage": {"input_tokens": 0, "output_tokens": 0}}});
+    let log = [said("assistant", serde_json::json!({})), limit_line("2026-10-03T04:00:01.500Z", usage)].join("\n");
+
+    let counted = harness("claude").unwrap().session_usage(log.as_bytes());
+
+    let tokens: Vec<Tokens> = counted.iter().map(|u| u.tokens.expect("its tokens")).collect();
+    assert_eq!(tokens, [Tokens { input: 1, output: 2, cache_read: 0, cache_write: 0 }]);
 }
 
 #[test]

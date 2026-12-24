@@ -83,8 +83,9 @@ and model of its agent (none for a quality analysis, whose role is `quality`), w
 waited for your answer to a permission it asked for, as its role's journal records the waits. How a wait is measured
 is `acp::waited_seconds`'s doc (engine/src/acp.rs), and when the field is absent, a herdr run's turn among them,
 `TurnRecord::waited_seconds`'s (engine/src/state.rs). Apart from those, `outside_wait_seconds` counts the seconds the
-agent reported waiting on something outside the run (its handoff file's `.waiting` file), and while such a wait
-stands, `waiting_on` holds what it waits on and since when, which the desktop app shows on the running turn;
+agent reported waiting on something outside the run (its handoff file's `.waiting` file) or waited for its [usage
+limit](#usage-limits) to reset, and while such a wait stands, `waiting_on` holds what it waits on and since when,
+which the desktop app shows on the running turn, and `list` and `show` after the run's health;
 `TurnRecord::outside_wait_seconds`'s doc says when a wait starts and ends. The two are measured apart, so a permission
 asked while the agent reported such a wait counts in both.
 
@@ -160,7 +161,7 @@ harness records, as of November 2026:
 
 | Harness | Token record the orchestrator reads | |
 | --- | --- | --- |
-| `claude` | `~/.claude/projects/<project>/<session>.jsonl`: each answer's `message.usage`, on every line of the answer, counted once by `message.id` | read |
+| `claude` | `~/.claude/projects/<project>/<session>.jsonl`, or the same under `CLAUDE_CONFIG_DIR`, looked in first where the orchestrator has it set: each answer's `message.usage`, on every line of the answer, counted once by `message.id` | read |
 | `pi` | `~/.pi/agent/sessions/<project>/<time>_<session>.jsonl`: `message.usage` of each assistant message | read |
 | `agy` | `~/.gemini/antigravity-cli/conversations/<session>.db`: SQLite rows of protobuf with no published schema | `unknown` |
 | `codex` | `~/.codex/sessions/`, `token_count` events in each rollout file; not installed where this was checked | `unknown` |
@@ -168,7 +169,8 @@ harness records, as of November 2026:
 
 A turn's session is the agent's when its prompt went out; a turn whose agent ended in another session, after a
 restart, has `"unknown"` tokens, since part of its work is in a log that is not its session's. The answer that an
-agent gives after writing its handoff file, if any, counts for no turn.
+agent gives after writing its handoff file, if any, counts for no turn. The line claude logs when it stops at a [usage
+limit](#usage-limits), or is refused for too many requests otherwise, is no answer of the model and is not counted.
 
 An ACP run (one the app starts over the [Agent Client Protocol](https://agentclientprotocol.com)) reads no session log:
 its tokens are the `usage` each `session/prompt` response carries (`inputTokens`, `outputTokens`, `cachedReadTokens`,
@@ -180,8 +182,9 @@ the wait short. A run interrupted by a Ctrl-C or the app's stop, or one that fai
 (publishing, say), cancels what its agents have pending at once and gives them `KILL_SETTLE_MS` (2 seconds) to answer
 before it is released and they are killed; a second Ctrl-C does not cut that short. A run another orchestrator took over
 records nothing more: its agents are killed with their prompts pending. A session no response gave a `usage` for has
-`"unknown"` tokens. ACP's `usage_update` notification is not read: it carries the context window and a cost, not the
-four kinds.
+`"unknown"` tokens, and so has a turn whose agent stopped at a [usage limit](#usage-limits) in it, since the error it
+answers then does not say what the prompt used. ACP's `usage_update` notification is not read: it carries the context
+window and a cost, not the four kinds.
 
 An ACP run also keeps, in its run directory, each role's journal `<role>.events.jsonl`: every session the role ran, each
 prompt, ACP's session updates verbatim, each permission asked (numbered by the journal) and its answer, each turn's end
@@ -837,6 +840,8 @@ orchestrator polls for the file, and sends a herdr notification when a role:
   decision from you;
 - reports that it **waits** on something outside the run, once at the start of each wait: "Builder is waiting on
   <what>";
+- stops at its harness's **usage limit**, once at the start of each wait for it: "Builder is waiting on claude's
+  usage limit, resets 17:50" ([Usage limits](#usage-limits));
 - answers one or more **review threads with a question** in a review round of the watch (`--answer-reviews`), once
   the round ends: `Builder asks in 2 review threads of <pull request URL>`
   ([Watching the pull request](#watching-the-pull-request)).
@@ -878,9 +883,48 @@ that instead: it writes what it waits on to its file's waiting file, `<stem>.wai
 deletes the file when it goes back to work. While the file is there, the turn's `--timeout` stands still, so it counts
 only the time the agent works, and no idle notice is sent; you are told "Builder is waiting on <what>" once as each
 wait starts. A resume that finds the file still there waits as well. The orchestrator deletes a waiting file left
-behind once the turn's file is written. An agent that exits while it waits still fails the run. The wait is in the
-run's log only: `summary.md`'s turn table, `list`, `show` and the desktop app count a turn's time as before, waits
-included.
+behind once the turn's file is written. An agent that exits while it waits still fails the run. While the wait stands,
+`list`, `show` and the desktop app say what it is on; a turn's time counts its waits, which `summary.md`'s turn table
+also gives apart.
+
+### Usage limits
+
+An agent that stops because its subscription's usage limit is reached does not end its turn: the run waits, and then
+prompts the same session to continue (`CONTINUE_PROMPT`). That holds for claude in every run, and for codex in a run
+over ACP, which the desktop app starts. Every agent turn waits so, the interview, a blocked turn and a fix round of the
+watch included. A codex agent in herdr, which the CLI's runs use, and an agy, opencode or pi agent in any run, do not:
+there, a limit ends or stalls the turn as any other stop does.
+
+- **How a limit is told over ACP.** By fields of the error the agent answers its prompt with, never by its message:
+  claude's adapter names a `rate_limit`, codex's `usageLimitExceeded`. claude's is any refusal for too many requests,
+  so its session log decides: a line there that names another limit than the subscription's ends the turn, as any
+  other error does. The log is looked for where [Token usage](#token-usage) says; when it is not there, cannot be read
+  or has no line of the limit within 5 seconds, the refusal is taken for the usage limit, with no reset known.
+- **How a limit is told in herdr.** herdr shows a limited agent as idle, like any other that stopped. So while a claude
+  agent is idle without its handoff file, the run looks at the end of its session log, on the machine the agents run on:
+  a log that ends with the subscription's limit, with no prompt or answer of the session's own agent after it
+  (`Harness::standing_limit`), starts the wait. A log that is not there or cannot be read starts none, and the turn goes
+  on as for any idle agent. A working agent's log is not read.
+- **How long it waits.** Until the reset that claude's session log names. codex names none, and claude's log may hold
+  none or one already past: the run then tries again after 5, 10 and 20 minutes, and every 30 minutes from then on.
+- **The cap** is 6 hours a wait. A limit that resets later fails the run at once, and one still standing after 6 hours
+  of tries fails it then. The error names the harness and the reset, if known. A resume continues the run in the same
+  session, and one with `--role-agent ROLE=HARNESS` in another agent. In herdr the limited agent still runs in its pane
+  after the failure, and an agent still running keeps its harness: quit it there before such a resume.
+- **One wait or two.** An agent limited again before it got to work, that is, before a tool call, a thought or an
+  answered prompt, goes on with the same wait, of which you are told once. One that worked in between starts a new wait.
+  The wait, its tries included, lasts until the agent gets to work. An agent that neither works nor stops for 2 minutes
+  after a try (`LIMIT_TRY_SECONDS`) is no longer waited for, so that one that hangs still times out. In herdr, the wait
+  goes on for those 2 minutes while the agent works on a try, as its log would have to be read to tell that it does. An
+  agent you get going yourself in its herdr pane ends the wait, and is not prompted at the reset; if all you did there
+  reached no model, such as closing a dialog, the wait goes on as it stood. The log says when the
+  wait ends.
+- **Meanwhile** the turn's `--timeout` stands still, no idle notice is sent, and the agent takes no message, which the
+  limit would refuse. `list`, `show` and the app say "waiting on claude's usage limit, resets 17:50", or "codex's usage
+  limit, trying again at 17:50", in the local time of the machine the orchestrator runs on.
+
+A run stopped in the wait has nothing more to save: its resume prompts the session, in herdr also where its agent still
+runs at the limit, and waits again if the limit still holds.
 
 ## Running the agents on another machine
 

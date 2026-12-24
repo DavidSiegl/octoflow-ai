@@ -1452,13 +1452,44 @@ fn session_log_finds_the_file_under_home() {
     let home = TempDir::new();
     put(&home.join(".claude/projects/-proj/abc-123.jsonl"), "log\n");
     put(&home.join(".pi/agent/sessions/x/2026_s-1.jsonl"), "pi\n");
-    let host = ProcessHost::in_environment(environment(None, &[("HOME", &home.path())]).into_iter(), &Interrupt::new());
-    assert_eq!(host.session_log("claude", "abc-123").unwrap().as_deref(), Some(&b"log\n"[..]));
-    assert_eq!(host.session_log("pi", "s-1").unwrap().as_deref(), Some(&b"pi\n"[..]));
-    assert_eq!(host.session_log("claude", "other").unwrap(), None);
-    assert_eq!(host.session_log("claude", "*").unwrap(), None);
-    assert_eq!(host.session_log("claude", "").unwrap(), None);
-    assert_eq!(host.session_log("codex", "abc-123").unwrap(), None);
+    let host = ProcessHost::in_environment(
+        environment(None, &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", "")]).into_iter(),
+        &Interrupt::new(),
+    );
+    assert_eq!(host.session_log("claude", "abc-123", None).unwrap().as_deref(), Some(&b"log\n"[..]));
+    assert_eq!(host.session_log("pi", "s-1", None).unwrap().as_deref(), Some(&b"pi\n"[..]));
+    assert_eq!(host.session_log("claude", "other", None).unwrap(), None);
+    assert_eq!(host.session_log("claude", "*", None).unwrap(), None);
+    assert_eq!(host.session_log("claude", "", None).unwrap(), None);
+    assert_eq!(host.session_log("codex", "abc-123", None).unwrap(), None);
+}
+
+#[test]
+fn session_log_given_lines_reads_only_the_file_s_last_ones() {
+    let home = TempDir::new();
+    put(&home.join(".claude/projects/-proj/abc-123.jsonl"), "one\ntwo\nthree\n");
+    let env = environment(None, &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", "")]);
+    let host = ProcessHost::in_environment(env.into_iter(), &Interrupt::new());
+
+    assert_eq!(host.session_log("claude", "abc-123", Some(2)).unwrap().as_deref(), Some(&b"two\nthree\n"[..]));
+    assert_eq!(host.session_log("claude", "abc-123", Some(9)).unwrap().as_deref(), Some(&b"one\ntwo\nthree\n"[..]));
+    assert_eq!(host.session_log("claude", "other", Some(2)).unwrap(), None);
+}
+
+#[test]
+fn session_log_finds_claude_s_file_under_its_config_dir_else_under_home() {
+    let (home, config) = (TempDir::new(), TempDir::new());
+    let config = config.join("a dir");
+    put(&home.join(".claude/projects/-proj/abc-123.jsonl"), "home\n");
+    put(&format!("{config}/projects/-proj/abc-123.jsonl"), "config\n");
+    let log = |dir: &str| {
+        let env = environment(None, &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", dir)]);
+        ProcessHost::in_environment(env.into_iter(), &Interrupt::new()).session_log("claude", "abc-123", None).unwrap()
+    };
+    assert_eq!(log(&config).as_deref(), Some(&b"config\n"[..]));
+    assert_eq!(log("").as_deref(), Some(&b"home\n"[..]));
+    // Set for the orchestrator but not for the agent, as in a run in herdr.
+    assert_eq!(log(&format!("{config}/other")).as_deref(), Some(&b"home\n"[..]));
 }
 
 #[test]
@@ -1469,10 +1500,10 @@ fn a_session_log_removed_between_its_test_and_its_read_is_missing() {
     let bin = TempDir::new();
     tool_that_loses(&bin.path(), "cat", ".claude/projects/-proj/abc-123.jsonl");
     let host = ProcessHost::in_environment(
-        environment(Some(&bin.path()), &[("HOME", &home.path())]).into_iter(),
+        environment(Some(&bin.path()), &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", "")]).into_iter(),
         &Interrupt::new(),
     );
-    assert_eq!(host.session_log("claude", "abc-123").unwrap(), None);
+    assert_eq!(host.session_log("claude", "abc-123", None).unwrap(), None);
 }
 
 #[test]
