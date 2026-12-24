@@ -280,6 +280,7 @@ fn fixing(tree: bool) -> Fixture {
         WatchedPr::Open { head: head.into(), checks: vec![check(CheckOutcome::Failed)], conflicting: None },
         WatchedPr::Merged { commit: "beef".into(), merged_at: 0, checks: vec![check(CheckOutcome::Passed)] },
     ];
+    f.host.state().forked = true;
     f.host.state().watched.insert(url.into(), looks.into_iter().map(Ok).collect());
     f
 }

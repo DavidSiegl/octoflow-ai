@@ -30,7 +30,7 @@ fn approved_change_becomes_a_pull_request() {
     let f = Fixture::new(rounds(&[APPROVE]));
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
-    assert!(calls.contains(&strings(&["switch", "-c", BRANCH])));
+    assert!(calls.contains(&strings(&["switch", "-c", BRANCH, BASE_COMMIT])));
     let commit = calls.iter().find(|c| c[0] == "commit").unwrap();
     let m = commit.iter().position(|a| a == "-m").unwrap();
     assert_eq!(commit[m + 1], "Add a token-bucket rate limiter");
@@ -210,9 +210,9 @@ fn an_approved_run_that_changed_nothing_tracked_opens_no_pull_request_and_leaves
         (text(&saved, "phase"), text(&saved, "error"), text(&saved, "branch"), saved.get("nothing_to_publish")),
         (Some("done".into()), None, None, Some(&Value::Bool(true)))
     );
-    let said = "nothing tracked changed since the base, so there was nothing to publish";
+    let said = "the run changed nothing git tracks, so there was nothing to publish";
     assert!(f.told.lines().iter().any(|l| l.contains(said)), "{:?}", f.told.lines());
-    assert!(summary.contains("- **Pull request:** none: nothing tracked changed"), "{summary}");
+    assert!(summary.contains("- **Pull request:** none: the run changed nothing git tracks"), "{summary}");
     assert!(f.herdr.state().calls.contains(&Call::Close { workspace: "w1".into() }));
 }
 
@@ -389,7 +389,7 @@ fn base_is_fast_forwarded_again_before_branching() {
     let mut wf = f.workflow(RunSettings::default());
     assert_eq!(wf.run(), verdict(APPROVE));
     let calls = git_calls(&f);
-    let switch = position(&calls, &["switch", "-c", BRANCH]);
+    let switch = position(&calls, &["switch", "-c", BRANCH, UPSTREAM_COMMIT]);
     let before = [strings(FETCH), strings(FETCHED), strings(&[FAST_FORWARD, &[UPSTREAM_COMMIT]].concat())];
     assert_eq!(calls[switch - 3..switch], before);
     assert_eq!(wf.state().base.as_deref(), Some(UPSTREAM_COMMIT));
@@ -401,7 +401,7 @@ fn switching_away_from_the_base_during_the_interview_is_refused() {
     let spec = after(|h| h.branch = "wip".into(), spec_turn());
     let f = Fixture::new(script(Some(spec), None, None, APPROVE));
     assert!(failure(f.workflow(RunSettings::default()).run()).contains("is on wip, not main"));
-    assert!(!git_calls(&f).contains(&strings(&["switch", "-c", BRANCH])));
+    assert!(!git_calls(&f).iter().any(|c| c[0] == "switch"));
 }
 
 #[test]

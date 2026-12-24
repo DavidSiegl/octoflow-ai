@@ -528,6 +528,7 @@ impl<'a> Workflow<'a> {
             self.check_worktree()?;
         }
         self.check_branch()?;
+        self.take_owed_base()?;
         // gitleaks and the gate's tools may have gone since the run last started.
         self.check_gitleaks()?;
         if self.gate_ahead() {
@@ -550,7 +551,17 @@ impl<'a> Workflow<'a> {
         if self.state.pull_request && self.state.worktree.is_none() {
             self.check_repo()?;
         }
+        self.note_head_before_turns()?;
         self.set_up_tree()
+    }
+
+    /// Take where HEAD is as RunState::head_before_turns, unless the run has had a turn or has it already. Not saved
+    /// here: the run is saved again before it starts any agent, or as it fails. Errors: git's.
+    fn note_head_before_turns(&mut self) -> Result<(), OrchestratorError> {
+        if self.state.head_before_turns.is_none() && self.state.turns.is_empty() {
+            self.state.head_before_turns = self.host.git_head(self.state.work_dir())?;
+        }
+        Ok(())
     }
 
     /// Fail before the interview if the quality gate could not judge the run's change: cwd has no commit, a run in it
@@ -583,12 +594,11 @@ impl<'a> Workflow<'a> {
                 "{cwd} is not a git repository with a commit, which --worktree needs"
             ))));
         }
-        let branch = self.host.git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
-        if branch == "HEAD" {
+        let Some(branch) = self.host.checked_out_branch(&cwd)? else {
             return Err(Stopped::Failed(OrchestratorError(format!(
                 "{cwd} is on a detached HEAD; --worktree bases the run on the checked-out branch, so check one out"
             ))));
-        }
+        };
         if !self.host.has_origin(&cwd)? {
             return Err(Stopped::Failed(OrchestratorError(format!(
                 "--worktree starts the run from {REMOTE}'s branch, and {cwd} has no {REMOTE}"
@@ -847,12 +857,11 @@ impl<'a> Workflow<'a> {
         if self.host.git_head(&cwd)?.is_none() {
             return Err(OrchestratorError(format!("{cwd} is not a git repository with a commit; pass --no-pr")));
         }
-        let branch = self.host.git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
-        if branch == "HEAD" {
+        let Some(branch) = self.host.checked_out_branch(&cwd)? else {
             return Err(OrchestratorError(format!(
                 "{cwd} is on a detached HEAD; check out the branch the pull request targets"
             )));
-        }
+        };
         self.check_origin_on_github()?;
         let taken = self.base_to_take(&branch)?;
         self.require_clean()?;
@@ -1067,24 +1076,15 @@ impl<'a> Workflow<'a> {
             Some(b) if self.will_push() => b,
             _ => return Ok(()),
         };
-        let current = self.host.git(s.work_dir(), &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
-        // A detached HEAD reads as "HEAD", so it never matches.
-        if &current != branch {
+        let current = self.host.checked_out_branch(s.work_dir())?;
+        if current.as_ref() != Some(branch) {
             return Err(OrchestratorError(format!(
-                "{} is on {current}, not {branch}, which holds this run's change; check out {branch} and resume",
-                s.work_dir()
+                "{} is on {}, not {branch}, which holds this run's change; check out {branch} and resume",
+                s.work_dir(),
+                current.as_deref().unwrap_or("HEAD")
             )));
         }
         Ok(())
-    }
-
-    /// Whether the run's work dir holds nothing git tracks that differs from the run's base: no change git status
-    /// shows, ignored files aside, and HEAD still at base. False for a run without a base yet.
-    fn tracked_unchanged(&self) -> Result<bool, OrchestratorError> {
-        let work_dir = self.state.work_dir();
-        Ok(git_status(self.host, work_dir)?.trim().is_empty()
-            && self.state.base.is_some()
-            && self.host.git_head(work_dir)? == self.state.base)
     }
 
     /// Fail if the working tree has uncommitted changes: the commit takes every change in it, so it must hold only
@@ -1198,11 +1198,12 @@ impl<'a> Workflow<'a> {
         // Only the round's first report is spared the gate: from quality round 1 on, the round's quality files are the
         // gate's record of it, and the report the next step reads is numbered by quality_round (Step::last_path).
         let gate_on = self.state.quality_gate.is_on();
-        let unjudgeable = step.quality_gated && gate_on && self.state.quality_round == 0 && self.tracked_unchanged()?;
+        let unjudgeable =
+            step.quality_gated && gate_on && self.state.quality_round == 0 && self.view().tracked_unchanged()?;
         if unjudgeable {
             self.human.log(&format!(
-                "[quality] round {n}: nothing tracked changed since the base, so there is nothing to judge; skipping \
-                 the quality step"
+                "[quality] round {n}: the run changed nothing git tracks, so there is nothing to judge; skipping the \
+                 quality step"
             ));
         } else if step.quality_gated && (gate_on || self.state.quality_round > 0) {
             // The report goes to the next quality round. A round whose gate resume turned off since its last quality
@@ -1266,17 +1267,49 @@ impl<'a> Workflow<'a> {
     /// Make step the current one, in round n, and save that; the first editing step starts round 1.
     fn goto(&mut self, step: &Step, mut n: u32) -> Outcome<()> {
         if n == 0 && step.edits {
-            if self.state.pull_request {
-                self.switch_to_branch()?;
-            }
             // Here, before the first editing step and after the base branch was fast-forwarded: every later step,
-            // resumed or not, diffs against this base, even if the human commits the Builder's work meanwhile. Only a
-            // watch's fix round moves it later (watch.rs, fix_round).
-            self.state.base = self.host.git_head(self.state.work_dir())?;
+            // resumed or not, diffs against this base, even if the human commits the Builder's work meanwhile.
+            let start = match self.state.pull_request {
+                true => Some(self.switch_to_branch()?),
+                false => self.host.git_head(self.state.work_dir())?,
+            };
+            self.state.base = start.as_deref().map(|start| self.base_of_work_from(start)).transpose()?;
+            self.state.start_commit = start;
             n = 1;
         }
         self.state.phase = step.id.clone();
         self.state.round = n;
+        self.save()
+    }
+
+    /// What a run whose own work starts from the commit start is judged against (RunState::base): start itself, or with
+    /// the gate, for a run that is to push, the newest commit of origin's base branch start holds. The commits between
+    /// the two are published with the change, so they are judged as part of it, and the human is told of them. Errors:
+    /// git's or a fetch's.
+    fn base_of_work_from(&self, start: &str) -> Outcome<String> {
+        if !(self.state.pull_request && self.state.quality_gate.is_on()) {
+            return Ok(start.to_string());
+        }
+        let base = self.merge_base_with_origin(self.state.work_dir(), start)?;
+        if base != start {
+            self.human.log(&format!(
+                "the run starts from commits {REMOTE}'s base branch lacks: they are judged and published with its \
+                 change, and the quality gate reads its settings from {base}, which {REMOTE} has"
+            ));
+        }
+        Ok(base)
+    }
+
+    /// Take the base the run is owed (RunState::base_owed), if any, and save it. Errors: base_of_work_from's, which
+    /// leave it to the next resume, with the base as it was; saving fails.
+    fn take_owed_base(&mut self) -> Outcome<()> {
+        if !self.state.base_owed {
+            return Ok(());
+        }
+        if let Some(start) = self.state.work_start() {
+            self.state.base = Some(self.base_of_work_from(start)?);
+        }
+        self.state.base_owed = false;
         self.save()
     }
 
@@ -1303,46 +1336,100 @@ impl<'a> Workflow<'a> {
         self.turn(turn)
     }
 
-    /// Before the first editing step: create the run's branch from the base branch, brought up to origin's, unless
-    /// the checkout is on it already. A worktree this moves to a later base is set up again, as that base asks
-    /// (set_up_tree); one whose setup fails there is on the branch already, and a resume sets it up before any agent.
-    fn switch_to_branch(&mut self) -> Outcome<()> {
+    /// The commit HEAD is at in the directory dir. Errors: git's; dir has none.
+    fn head_commit(&self, dir: &str) -> Result<String, OrchestratorError> {
+        self.host
+            .git_head(dir)?
+            .ok_or_else(|| OrchestratorError(format!("{dir} is not a git repository with a commit")))
+    }
+
+    /// Before the first editing step: create the run's branch from the base branch, brought up to origin's, unless an
+    /// earlier orchestrator of the run did and the checkout is on it. Returns the commit the branch was made at. A
+    /// worktree this moves to a later base is set up again, as that base asks (set_up_tree); one whose setup fails
+    /// there is on the branch already, and a resume sets it up before any agent.
+    ///
+    /// Errors: there is a branch of that name which the run did not make, or which it did and HEAD is not on; there is
+    /// none, and HEAD is not on the base branch, or in a worktree not detached; there are uncommitted changes; the base
+    /// cannot be brought up to origin's; git's; saving fails.
+    fn switch_to_branch(&mut self) -> Outcome<String> {
         let pipeline = Rc::clone(&self.pipeline);
         let spec = self.last_text(pipeline.contract(), 0)?;
         let title = spec_title(&spec).filter(|t| !t.is_empty()).unwrap_or_else(|| self.state.task.clone());
         let branch = branch_name(&title, &self.state.run_id);
-        self.state.branch = Some(branch.clone());
         let (cwd, work_dir) = (self.state.cwd.clone(), self.state.work_dir().to_string());
-        // Already there when an earlier orchestrator stopped between the switch and saving the next phase.
-        let current = self.host.git(&work_dir, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
-        if current != branch {
-            // Checked again: the human may have touched the tree during the interview.
-            self.require_clean()?;
-            // Again, because the interview can take hours: the branch starts from origin's latest base.
-            let base_branch = self.base_branch()?;
-            if self.state.worktree.is_some() {
-                // From origin's base itself: the worktree's detached HEAD is where it was before the interview, and
-                // the project's own base branch is the human's.
-                let base = self.fetch(&base_branch)?;
-                if !self.host.is_ancestor(&work_dir, &base, "HEAD")? {
-                    // The base moved on, so what the tree was set up for may be out of date.
-                    self.owe_setup(&base)?;
-                }
-                self.host.git(&work_dir, &["switch", "-c", &branch, &base])?;
-                self.set_up_tree()?;
-            } else {
-                if current != base_branch {
-                    return Err(Stopped::Failed(OrchestratorError(format!(
-                        "{cwd} is on {current}, not {base_branch}, which the pull request targets; check out \
-                         {base_branch} and resume"
-                    ))));
-                }
-                self.reaching_origin(|| self.host.fast_forward(&cwd, &base_branch))?;
-                self.host.git(&cwd, &["switch", "-c", &branch])?;
+        let current = self.host.checked_out_branch(&work_dir)?;
+        if self.host.branch_commit(&cwd, &branch)?.is_some() {
+            return self.go_on_from_branch(&branch, current.as_deref());
+        }
+        // Checked again: the human may have touched the tree during the interview.
+        self.require_clean()?;
+        // Again, because the interview can take hours: the branch starts from origin's latest base.
+        let base_branch = self.base_branch()?;
+        let start = if self.state.worktree.is_some() {
+            if let Some(current) = current {
+                return Err(Stopped::Failed(OrchestratorError(format!(
+                    "{work_dir} is on {current}, not on the detached HEAD the run made it with; run `git switch \
+                     --detach` there and resume"
+                ))));
             }
+            // From origin's base itself: the worktree's detached HEAD is where it was before the interview, and
+            // the project's own base branch is the human's.
+            let base = self.fetch(&base_branch)?;
+            if !self.host.is_ancestor(&work_dir, &base, "HEAD")? {
+                // The base moved on, so what the tree was set up for may be out of date.
+                self.owe_setup(&base)?;
+            }
+            base
+        } else {
+            if current.as_ref() != Some(&base_branch) {
+                return Err(Stopped::Failed(OrchestratorError(format!(
+                    "{cwd} is on {}, not {base_branch}, which the pull request targets; check out {base_branch} and \
+                     resume",
+                    current.as_deref().unwrap_or("HEAD")
+                ))));
+            }
+            self.reaching_origin(|| self.host.fast_forward(&cwd, &base_branch))?;
+            self.head_commit(&cwd)?
+        };
+        // Saved before the switch, so that a resume knows the branch for the run's own.
+        (self.state.branch, self.state.start_commit) = (Some(branch.clone()), Some(start.clone()));
+        self.save()?;
+        self.host.git(&work_dir, &["switch", "-c", &branch, &start])?;
+        if self.state.worktree.is_some() {
+            self.set_up_tree()?;
         }
         self.human.log(&format!("building on branch {branch}"));
-        Ok(())
+        Ok(start)
+    }
+
+    /// Go on from branch, the run's branch by its name, which exists already: only if the run made it itself and its
+    /// work dir is on it. current is the branch checked out there, None for a HEAD on no branch. Returns the commit the
+    /// run's work starts from, which is HEAD's in a run saved without its start commit.
+    ///
+    /// Errors: the run did not make the branch, or HEAD is not on it, each saying what to do before a resume; git's.
+    fn go_on_from_branch(&self, branch: &str, current: Option<&str>) -> Outcome<String> {
+        let work_dir = self.state.work_dir();
+        if self.state.branch.as_deref() != Some(branch) {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "there is a branch {branch} already, which this run did not make: it makes that branch itself, \
+                 from the latest {}; look at what is on it, switch {work_dir} off it, delete or rename it, and \
+                 resume",
+                self.base_branch()?
+            ))));
+        }
+        // An earlier orchestrator stopped between the switch and saving the next phase.
+        if current != Some(branch) {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "{work_dir} is on {}, not {branch}, which this run made for its change; check out {branch} there \
+                 and resume",
+                current.unwrap_or("HEAD")
+            ))));
+        }
+        self.human.log(&format!("building on branch {branch}"));
+        match self.state.start_commit.clone() {
+            Some(start) => Ok(start),
+            None => Ok(self.head_commit(work_dir)?),
+        }
     }
 
     /// Commit the change, merge the latest base into it, push its branch and open a pull request for it. With
@@ -1526,7 +1613,7 @@ impl<'a> Workflow<'a> {
     /// as RunState::nothing_to_publish when it does. Errors: the run changed nothing and did not succeed
     /// (RunState::succeeded), so its failure is the Builder's; saving fails.
     fn found_nothing_to_publish(&mut self, branch: &str) -> Outcome<bool> {
-        if !self.tracked_unchanged()? {
+        if !self.view().tracked_unchanged()? {
             return Ok(false);
         }
         if !self.state.succeeded() {
@@ -1612,7 +1699,7 @@ impl<'a> Workflow<'a> {
         self.state.branch = None;
         self.save()?;
         self.human.log(&format!(
-            "nothing tracked changed since the base, so there was nothing to publish: no pull request, and branch \
+            "the run changed nothing git tracks, so there was nothing to publish: no pull request, and branch \
              {branch} deleted{worktree_fate}"
         ));
         Ok(())

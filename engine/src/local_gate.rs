@@ -317,7 +317,8 @@ const FIRST_WITH_INIT: (u64, u64) = (0, 28);
 /// files it finds there, and for Rust a `.config/nextest.toml`. Every file is written only where nothing is at its
 /// path, a file already there being kept, even one made while set_up runs. Without a pin each run is judged by the
 /// release built into the octoflow that started its first quality round (BUILT_IN_PIN, RunState::built_in_gate_pin).
-/// Nothing is committed: a run's gate reads the files from the run's base commit, so they count once committed. cwd
+/// Nothing is committed: a run's gate reads the files from the run's base commit (RunState::base), so they count once
+/// committed, and for a run that is to push its branch once origin's base branch has them. cwd
 /// may start with ~, host's home.
 ///
 /// The release is fetched into the host's gate cache and checked against its sha256 as a run's job does (the module's
@@ -446,7 +447,8 @@ pub enum ProjectRelease {
 }
 
 /// The octoflow-gate release that judges a run of the project whose checkout's top level is top on host, as its
-/// ci/gate.pin there reads now; a run reads it from its base commit, so an edit counts once committed. Errors: the
+/// ci/gate.pin there reads now; a run reads it from its base commit, so an edit counts once committed, and for a run
+/// that is to push its branch once origin's base branch has it. Errors: the
 /// pin cannot be read.
 pub fn project_release(host: &dyn Host, top: &str) -> Result<ProjectRelease, OrchestratorError> {
     let Some(pin) = host.read(&format!("{top}/{PIN_PATH}"))? else {

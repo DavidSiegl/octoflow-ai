@@ -57,7 +57,7 @@ that started its first quality round, so updating octoflow updates the gate for 
 # Check what a run needs and print a fix for each missing piece; exits 1 if any is missing
 octoflow doctor --machine <machine> --cwd ~/GitHub/myproject
 
-# The same, then add the files --quality-gate local reads where they are missing; commit them yourself
+# The same, then add the files --quality-gate local reads where they are missing; commit and push them yourself
 octoflow doctor --cwd ~/GitHub/myproject --setup-gate
 
 # The same, and pin the project to one octoflow-gate release regardless of octoflow updates

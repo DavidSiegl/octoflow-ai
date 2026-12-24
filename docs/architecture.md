@@ -102,9 +102,13 @@ Then `walk` takes the steps in order, in `work_dir`:
   (`workflow/step_prompt.rs`): a read of the run's state, workflow, prompts and files, through `placeholder` and the
   quality, locks and proofs notes, that needs no Workflow. A human-paced step, the default's `spec`, has no timeout or stall notice and focuses its pane.
 - `goto` makes the next step current and saves it. Before the first editing step, the default's `build`,
-  `switch_to_branch` fast-forwards the base branch again and creates the branch (in a worktree run, from
-  `origin`'s base branch fetched again, without touching the checkout), `base` is taken from HEAD and round 1
-  starts.
+  `switch_to_branch` fast-forwards the base branch again, saves the branch's name and `start_commit`, the commit it
+  starts from, and creates it (in a worktree run, from `origin`'s base branch fetched again, without touching the
+  checkout); a branch of that name the run did not save is an error, and so is HEAD on any other ref. Then round 1
+  starts. `base`, which the change is judged against, is that commit too, except in a run with the gate that is to push:
+  there it is the newest commit of `origin`'s base branch that HEAD holds (`base_of_work_from`). What tells the run's
+  own work, `tracked_unchanged`, the locked files and `close`, goes by `start_commit`; what the orchestrator's checks
+  and the Reviewer hold against the spec, by `RunView::earlier_commits` too.
 - `quality`, after each turn of the quality-gated step when the gate is on: `quality` writes `quality-N-Q.md`.
   `judged_snapshot` commits a snapshot of the change, has gitleaks scan what it adds to the base, and has the
   local gate (`local_gate::start`) judge it; a resume judges a new snapshot. The round's quality file is the

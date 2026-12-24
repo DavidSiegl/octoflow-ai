@@ -350,7 +350,7 @@ fn a_clean_worktree_lists_nothing_to_discard() {
 
 #[test]
 fn branch_with_commits_beyond_base_is_kept() {
-    for (n, why) in [(1, "1 commit beyond base"), (3, "3 commits beyond base")] {
+    for (n, why) in [(1, "1 commit beyond the run's start"), (3, "3 commits beyond the run's start")] {
         let c = Close::new();
         c.add(0, true, &[]);
         c.cli.f.host.state().ahead.insert(CLOSE_BRANCH.into(), n);
@@ -852,6 +852,35 @@ fn close_on_real_git() {
     assert_eq!(saved.get("closed"), Some(&Value::from(closed.as_str())));
     assert_eq!(repo.host.mtime(&path).unwrap(), 1_000_000_000);
     assert!(cli.f.herdr.state().calls.is_empty());
+}
+
+#[test]
+fn on_real_git_a_branch_at_the_commit_the_runs_work_started_from_has_none_of_its_own() {
+    // The base is a commit further back: the checkout held one origin's base branch lacked.
+    let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
+    let start = repo.commit(&[("app.py", "unpushed\n")], "unpushed");
+    let mut state = RunState::new(CLOSE_ID, "x", &repo.path);
+    (state.phase, state.round, state.error) = ("build".into(), 1, Some("interrupted".into()));
+    (state.base, state.start_commit) = (repo.base.clone(), Some(start.clone()));
+    state.branch = Some(CLOSE_BRANCH.into());
+    repo.git(&["branch", "--quiet", CLOSE_BRANCH]);
+    let mut cli = Cli::new();
+    cli.f.pid_alive = Box::new(|_| false);
+    let close = |state: &RunState| {
+        repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
+        cli.with(|world| {
+            close_run(&Sweeper { host: &repo.host, ..Sweeper::of(world) }, world.places, &repo.path, "a1b2c3", false)
+        })
+        .unwrap()
+    };
+
+    // An in-place run's branch is the human's to sort out, whatever is on it.
+    assert_eq!(close(&state), "workspace already gone");
+    assert_eq!(repo.host.branch_commit(&repo.path, CLOSE_BRANCH).unwrap(), Some(start));
+
+    state.worktree = Some(format!("{}/{WORKTREES_DIR}/a1b2c3", repo.path));
+    assert_eq!(close(&state), "workspace already gone; worktree already gone; branch deleted");
+    assert_eq!(repo.host.branch_commit(&repo.path, CLOSE_BRANCH).unwrap(), None);
 }
 
 // -- close --all ----------------------------------------------------------------------------------------------------

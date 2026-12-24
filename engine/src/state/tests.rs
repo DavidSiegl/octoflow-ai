@@ -595,7 +595,7 @@ fn a_roles_harness_is_its_agents_then_its_next_agents_then_the_default() {
 #[test]
 fn a_saved_commit_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_and_field() {
     let upper = "A".repeat(40);
-    for field in ["base", "merged_base", "setup_owed"] {
+    for field in ["base", "start_commit", "head_before_turns", "merged_base", "setup_owed"] {
         for text in ["--output=/p/written", "abc123", "main", "HEAD", "", upper.as_str()] {
             let saved = saved_object(&[(field, Some(&Value::from(text).to_string()))]);
             let run = read_saved(0, &saved);
@@ -603,7 +603,9 @@ fn a_saved_commit_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_
             assert_eq!(run.problem(), Some(problem.as_str()));
             assert_eq!(run.state().unwrap_err().0, problem);
             let shown = run.shown();
-            assert_eq!((&shown.base, &shown.merged_base, &shown.setup_owed), (&None, &None, &None), "{field} {text:?}");
+            let commits =
+                [&shown.base, &shown.start_commit, &shown.head_before_turns, &shown.merged_base, &shown.setup_owed];
+            assert_eq!(commits, [&None; 5], "{field} {text:?}");
         }
     }
 }
@@ -611,14 +613,18 @@ fn a_saved_commit_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_
 #[test]
 fn a_saved_commit_that_is_null_missing_or_a_full_commit_id_reads() {
     let (sha1, sha256) = ("a1".repeat(20), "b2".repeat(32));
-    for field in ["base", "merged_base", "setup_owed"] {
+    for field in ["base", "start_commit", "head_before_turns", "merged_base", "setup_owed"] {
         for id in [&sha1, &sha256] {
             let state = RunState::from_text(&saved_with(&[(field, Some(&format!("{id:?}")))])).unwrap();
-            assert_eq!(state.base.or(state.merged_base).or(state.setup_owed).as_ref(), Some(id), "{field}");
+            let read = state.base.or(state.start_commit).or(state.head_before_turns);
+            let read = read.or(state.merged_base).or(state.setup_owed);
+            assert_eq!(read.as_ref(), Some(id), "{field}");
         }
         for none in [Some("null"), None] {
             let state = RunState::from_text(&saved_with(&[(field, none)])).unwrap();
-            assert_eq!((state.base, state.merged_base, state.setup_owed), (None, None, None), "{field} {none:?}");
+            let commits =
+                [state.base, state.start_commit, state.head_before_turns, state.merged_base, state.setup_owed];
+            assert_eq!(commits, [const { None::<String> }; 5], "{field} {none:?}");
         }
     }
 }

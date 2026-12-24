@@ -203,7 +203,7 @@ export interface RunRecord {
   branch: string | null;
   worktree: string | null;
   pr: { url: string; state: string | null; error: string | null } | null;
-  /** Whether the run succeeded with nothing tracked changed since its base, and so opened no pull request. */
+  /** Whether the run succeeded without changing anything git tracks, and so opened no pull request. */
   nothing_to_publish: boolean;
   /** How far a run is that `resume --no-pr` has end with its branch pushed and no pull request: "asked" until publish
    * pushes the branch, and for good when nothing_to_publish, then "pushed"; null for every other run. */
@@ -687,8 +687,9 @@ export class Api {
   /** Write, at the top level of the project's checkout where its agents run, what `--quality-gate local` reads,
    * where it is missing: a starter gate.toml, which `gate init` of the gate release that judges the project writes,
    * guessing its test commands from the project's kind, and no ci/gate.pin, so the project follows the gate release built into octoflow. Nothing is committed, and a run's gate
-   * reads it from its base commit. Rejects with the server's error message, status 502 for a project it cannot reach
-   * or a setup that fails, as for a directory in no git checkout. */
+   * reads it from its base commit, which for a run that is to push is one origin's base branch holds. Rejects with
+   * the server's error message, status 502 for a project it cannot reach or a setup that fails, as for a directory in
+   * no git checkout. */
   async setUpGate(project: Project): Promise<GateSetupReport> {
     const body = (await this.json(this.url("/setup/gate", project, {}), { method: "POST" })) as Partial<GateSetupReport>;
     if (!Array.isArray(body.files)) {

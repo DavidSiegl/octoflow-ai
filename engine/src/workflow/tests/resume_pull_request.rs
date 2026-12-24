@@ -11,7 +11,7 @@ use crate::host::GIT_STATUS_ARGS;
 use crate::state::{PushOnly, BRANCH_PUSHED_ONLY};
 use crate::test_support::herdr_server;
 
-const ON_BRANCH: &[&str] = &["rev-parse", "--abbrev-ref", "HEAD"];
+const ON_BRANCH: &[&str] = &["symbolic-ref", "--quiet", "HEAD"];
 /// The git commands that would change the tree, the branch or origin.
 const MUTATING: &[&str] = &["add", "commit", "merge", "push", "switch"];
 
@@ -80,9 +80,11 @@ fn resumed_review_ends_in_a_pull_request() {
 
 #[test]
 fn spec_resumed_after_switching_keeps_the_base_branch() {
-    // The earlier orchestrator stopped between `git switch -c` and saving the build phase.
+    // The earlier orchestrator stopped between `git switch -c`, before which it saved the branch and where it starts,
+    // and saving the build phase.
     let mut state = saved_run("spec", 0, &["spec"]);
     state.pull_request = true;
+    (state.branch, state.start_commit) = (Some(BRANCH.into()), Some(BASE_COMMIT.into()));
     state.base_branch = Some("main".into());
     let f = Fixture::resume(
         host_on(BASE_COMMIT, BRANCH),
@@ -94,7 +96,7 @@ fn spec_resumed_after_switching_keeps_the_base_branch() {
     f.put(&f.state.spec_path(), "# Add a token-bucket rate limiter\n");
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
-    assert_eq!(count(&calls, &["switch", "-c", BRANCH]), 0);
+    assert_eq!(count(&calls, &["switch", "-c", BRANCH, BASE_COMMIT]), 0);
     assert_eq!(f.host.state().prs[0].base, "main");
     // Neither before the interview nor before branching: the only fetch is the one at publish.
     assert_eq!(count(&calls, FAST_FORWARD), 0);

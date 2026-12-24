@@ -516,11 +516,11 @@ fn branch_fate<'r>(
     if host.branch_commit(cwd, branch)?.is_none() {
         return Ok(None);
     }
-    let fate = match state.base.as_deref() {
+    let fate = match state.work_start() {
         None => BranchFate::Kept("the run has no base to compare it with".to_string()),
-        Some(base) => match host.commits_beyond(cwd, base, branch)? {
+        Some(start) => match host.commits_beyond(cwd, start, branch)? {
             0 => BranchFate::Deleted,
-            n => BranchFate::Kept(format!("{n} commit{} beyond base", if n == 1 { "" } else { "s" })),
+            n => BranchFate::Kept(format!("{n} commit{} beyond the run's start", if n == 1 { "" } else { "s" })),
         },
     };
     Ok(Some((branch, fate)))
