@@ -13,6 +13,8 @@ use crate::local_gate::{self, ProjectRelease};
 use std::cmp::Ordering;
 use std::ffi::OsString;
 
+mod codex_hook;
+
 /// The oldest herdr a run works with, by the numbers its --version prints.
 pub const HERDR_MIN_VERSION: [u64; 2] = [0, 9];
 /// The oldest git a run works with, by the numbers its --version prints.
@@ -161,8 +163,9 @@ pub(super) fn doctor_command(
 
 /// A Check of each thing a run needs, in this order: herdr, reaching herdr, with herdr's machine herdr on that machine,
 /// the shell herdr's panes start (crate::herdr::pane_shell), each harness's CLI, offering the flags a run may start it
-/// with (takes_its_flags), and herdr integration, git, gh, gitleaks, with cwd the project's git checkout, its
-/// origin and whether that is on GitHub, and the local quality gate, with the release that judges the project.
+/// with (takes_its_flags), and herdr integration, and after Codex's, where it has both, whether it trusts the hook the
+/// integration adds (codex_hook), then git, gh, gitleaks, with cwd the project's git checkout, its origin and whether
+/// that is on GitHub, and the local quality gate, with the release that judges the project.
 ///
 /// host runs commands on this machine, where the orchestrator runs and whose herdr a run drives. Without a machine the
 /// agents run here too, and herdr is reached from a herdr pane, which in_herdr_pane says this process is in. With one,
@@ -171,9 +174,10 @@ pub(super) fn doctor_command(
 /// run, a leading ~ meaning the home directory there, as for a run; without it the project is not checked.
 ///
 /// Only reads: it installs, logs in and writes nothing, but for the local quality gate's cache directory, which the
-/// check of the gate makes as a run's preflight does. A check that fails, or cannot run or times out, has ok false
-/// and the error as its detail. A check that needs an earlier one that failed is skipped: ok false, with a detail
-/// naming that one. So one failure does not stop the rest, and nothing is an error.
+/// check of the gate makes as a run's preflight does, and what Codex writes of its own when it is asked about the hook.
+/// A check that fails, or cannot run or times out, has ok false and the error as its detail. A check that needs an
+/// earlier one that failed is skipped: ok false, with a detail naming that one. So one failure does not stop the rest,
+/// and nothing is an error.
 pub fn check_setup(host: &ProcessHost, herdr: &ProcessHerdr, cwd: Option<&str>, in_herdr_pane: bool) -> Vec<Check> {
     let mut checks: Vec<Check> = Vec::new();
     let install_herdr =
@@ -203,15 +207,25 @@ pub fn check_setup(host: &ProcessHost, herdr: &ProcessHerdr, cwd: Option<&str>, 
         let Harness { kind, integration, .. } = h;
         let (level, note) = harness_level(kind);
         let fix = format!("install the {kind} CLI where the agents run");
+        // Whether the CLI is there, also when its check fails for a flag.
+        let mut installed = false;
         check(&mut checks, &format!("{kind} CLI"), level, &fix, on_machine.as_ref(), &note, &mut || {
             let path = on_path(agents, kind)?;
+            installed = true;
             takes_its_flags(agents, h)?;
             Ok(path)
         });
         let fix = format!("herdr integration install {integration}");
-        check(&mut checks, &format!("{kind} integration"), level, &fix, Some(&found), &note, &mut || {
-            integrations.current(integration)
-        });
+        let integrated =
+            check(&mut checks, &format!("{kind} integration"), level, &fix, Some(&found), &note, &mut || {
+                integrations.current(integration)
+            });
+        // Of the harnesses, only Codex asks about a hook, and herdr reports it idle while it does.
+        if *kind == "codex" && installed && integrated.ok {
+            check(&mut checks, "codex hook", level, "", None, &note, &mut || {
+                codex_hook::herdr_hook_trusted(agents, cwd)
+            });
+        }
     }
     check_tools(&mut checks, agents, on_machine.as_ref(), cwd);
     checks
