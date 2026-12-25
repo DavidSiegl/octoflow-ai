@@ -427,9 +427,11 @@ pub struct WatchFix {
     /// when not empty.
     #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
     pub known_off_branch: BTreeSet<String>,
-    /// The commits the round made off the run's branch and then went on without, by full id, as the human left them
-    /// out. They do not stop it by themselves, but are asked for again with a commit made on top of them
-    /// (Workflow::left_off). Saved only when not empty.
+    /// The commits the round made off the run's branch, by full id, that the human was told of when they left at
+    /// least one of them out: all of those, also one they took over then (TODO.md, "A commit taken over with a
+    /// conflict resolved can be asked for again"). They do not stop the round by themselves, but those the run's
+    /// branch lacks are asked for again with a commit made on top of them (Workflow::left_off). Saved only when not
+    /// empty.
     #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
     pub went_without: BTreeSet<String>,
     /// The fields of the record this engine does not know, as read, written after its own.
