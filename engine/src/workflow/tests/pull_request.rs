@@ -461,7 +461,7 @@ fn base_already_merged_is_not_merged_again() {
     let push = position_of_push(&calls, &commit_on(BASE_COMMIT));
     // Publish finds the base in HEAD, so it has no merged base to save (Host::merge_upstream); the merge asks whether
     // one is already in progress, as a fix round's resume needs (Host::start_merge), then finds the base in HEAD too;
-    // then the branch's commit is read, for the secret scan before the push.
+    // then origin is asked what it has and the branch's commit is read, for the secret scan before the push.
     let branch_ref = format!("refs/heads/{BRANCH}");
     let before = [
         strings(FETCH),
@@ -469,9 +469,10 @@ fn base_already_merged_is_not_merged_again() {
         strings(&["merge-base", "--is-ancestor", BASE_COMMIT, "HEAD"]),
         strings(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]),
         strings(&["merge-base", "--is-ancestor", BASE_COMMIT, "HEAD"]),
+        strings(&["ls-remote", "--heads", "--tags", "origin"]),
         strings(&["rev-parse", "--verify", &branch_ref]),
     ];
-    assert_eq!(calls[push - 6..push], before);
+    assert_eq!(calls[push - 7..push], before);
     assert_eq!(f.saved().get("merged_base"), None);
     assert!(!calls.iter().any(|c| c.starts_with(&strings(MERGE))));
 }
