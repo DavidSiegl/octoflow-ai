@@ -486,7 +486,9 @@ fn a_fix_round_does_not_work_in_a_worktree_that_the_run_s_own_place_is_a_link_to
     p.run(&p.repo.path, &p.own(), |wf, _| {
         answered(wf, build(), p.repo.base());
         let error = failure(wf.fix_round(URL, &[]).map(|()| None));
-        assert!(error.contains("out there, remove that link and resume the run"), "{error}");
+        let repair =
+            format!("out there, remove that link, run `git worktree repair {tree}` in {} and resume", p.repo.path);
+        assert!(error.contains(&repair), "{error}");
 
         p.repo.host.git(&tree, &["switch", "--quiet", "-c", "mine"]).unwrap();
         std::fs::remove_file(p.own()).unwrap();
@@ -502,6 +504,8 @@ enum Commits {
     OnABranchOfTheRuns,
     /// Detached at the run's base, so that neither holds the other's commits.
     BesideTheRuns,
+    /// On the run's branch, which it gave another name.
+    OnTheRunsRenamed,
 }
 
 /// A fix round for cause, whose role reports T1 fixed after it committed fixed.txt off the run's branch: it stops with
@@ -522,6 +526,7 @@ fn an_off_branch_round(cause: &FixCause, commits: Commits) {
         match commits {
             Commits::OnABranchOfTheRuns => git(&["switch", "--quiet", "-c", "try-fix"]),
             Commits::BesideTheRuns => git(&["switch", "--quiet", "--detach", p.repo.base()]),
+            Commits::OnTheRunsRenamed => git(&["branch", "-m", "try-fix"]),
         };
         put(&format!("{}/fixed.txt", p.own()), "fixed\n");
         git(&["add", "fixed.txt"]);
@@ -531,23 +536,29 @@ fn an_off_branch_round(cause: &FixCause, commits: Commits) {
         let error = failure(wf.fix_round(URL, &[asked()]).map(|()| None));
 
         let take_over = match commits {
-            Commits::OnABranchOfTheRuns => format!("`git merge --ff-only {at}`"),
             Commits::BesideTheRuns => "`git cherry-pick` of each".to_string(),
+            _ => format!("`git merge --ff-only {at}`"),
         };
+        let renamed = commits == Commits::OnTheRunsRenamed;
+        let make_again = format!("make {BRANCH}, which is gone, again by `git branch {BRANCH} {head}`, ");
         let steps = format!(
-            "check {BRANCH} out there, take over the commits there that {BRANCH} lacks (`git log {BRANCH}..{at}`) if \
-             they are the fix round's, by {take_over}, and resume the run"
+            "the run's branch; {}check {BRANCH} out there, take over the commits there that {BRANCH} lacks (`git log \
+             {BRANCH}..{at}`) if they are the fix round's, by {take_over}, and resume the run",
+            if renamed { &make_again } else { "" }
         );
         assert!(error.ends_with(&steps), "{error}");
-        assert_eq!(p.branch_commits(), (Some(head.clone()), Some(head.clone())));
+        assert_eq!(p.branch_commits(), ((!renamed).then(|| head.clone()), Some(head.clone())));
         assert!(wf.state.watch_fixes[0].replies.is_empty());
 
         // The steps the error gives.
+        if renamed {
+            p.repo.git(&["branch", BRANCH, &head]);
+        }
         git(&["switch", "--quiet", BRANCH]);
         assert_eq!(git(&["log", "--format=%H", &format!("{BRANCH}..{at}")]).trim(), at);
         match commits {
-            Commits::OnABranchOfTheRuns => git(&["merge", "--quiet", "--ff-only", &at]),
             Commits::BesideTheRuns => git(&["cherry-pick", &at]),
+            _ => git(&["merge", "--quiet", "--ff-only", &at]),
         };
         wf.fix_round(URL, &[asked()]).unwrap();
 
@@ -563,6 +574,7 @@ fn an_off_branch_round(cause: &FixCause, commits: Commits) {
 fn a_checks_round_whose_role_committed_off_the_run_s_branch_pushes_its_work_once_resumed_as_told() {
     an_off_branch_round(&build(), Commits::OnABranchOfTheRuns);
     an_off_branch_round(&build(), Commits::BesideTheRuns);
+    an_off_branch_round(&build(), Commits::OnTheRunsRenamed);
 }
 
 #[test]
@@ -585,6 +597,26 @@ fn a_round_given_up_says_which_commit_it_moved_the_run_s_branch_back_from() {
         assert_eq!(p.branch_commits().0.as_deref(), Some(p.repo.base()));
         let from = p.repo.git(&["rev-parse", &format!("{BRANCH}@{{1}}")]);
         let said = format!("moved {BRANCH} back from {} to {}", from.trim(), p.repo.base());
+        assert!(told.lines().contains(&said), "{:?}", told.lines());
+    });
+}
+
+#[test]
+fn a_round_given_up_moves_back_no_branch_that_the_run_did_not_make() {
+    let p = Project::new();
+    p.repo.git(&["branch", "mine"]);
+    p.repo.git(&["switch", "--quiet", "mine"]);
+    let at = p.repo.commit(&[("a.txt", "mine\n")], "mine");
+    p.repo.git(&["switch", "--quiet", "main"]);
+    // No worktree is there, so that git would let the branch be moved.
+    p.run(&p.repo.path, &p.own(), |wf, told| {
+        wf.state.branch = Some("mine".into());
+        wf.state.watch_fixes = vec![round(p.repo.base(), None)];
+
+        wf.end_fix_round(FixEnd::Dropped, "the round ended").unwrap();
+
+        assert_eq!(p.repo.git(&["rev-parse", "mine"]).trim(), at);
+        let said = format!("mine stays at {at}, not moved back to {}, as the run did not make it", p.repo.base());
         assert!(told.lines().contains(&said), "{:?}", told.lines());
     });
 }

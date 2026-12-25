@@ -6,7 +6,7 @@
 
 use crate::constants::{STATE_FILE, WORKTREES_DIR};
 use crate::error::OrchestratorError;
-use crate::host::Host;
+use crate::host::{shlex_quote, Host};
 use crate::state::RunState;
 
 /// What is at the worktree a run saved (RunState::worktree). A path here is the worktree's as Host::worktree_at gives
@@ -94,7 +94,10 @@ pub(crate) fn refused_worktree(
         None => None,
     };
     let (there, why, remedy) = if let Some(there) = at_place.filter(is_other) {
-        (there, format!("{own} is a symbolic link to it"), "remove that link".to_string())
+        // Git has a worktree that was moved without it, a link left in its place, registered at that place still, and
+        // makes no other there while it does.
+        let remedy = format!("remove that link, run `git worktree repair {}` in {cwd}", shlex_quote(&there));
+        (there, format!("{own} is a symbolic link to it"), remedy)
     } else if let Some(there) = at_saved {
         let state_path = format!("{}/{STATE_FILE}", state.dir());
         (there, format!("that goes at {own}"), format!("set \"worktree\" to \"{own}\" in {state_path}"))
@@ -131,15 +134,16 @@ pub(crate) fn refused_worktree(
     steps.push(remedy);
     if let (Work::Steps, false) = (work, own_there) {
         let checkout = match (branch, from) {
-            (Some(branch), _) => Some(branch.to_string()),
+            (Some(branch), _) => Some(shlex_quote(branch)),
             (None, Some((start, _))) if state.round > 0 => Some(format!("--detach {start}")),
             // Round 0 makes it.
             _ => None,
         };
         if let Some(checkout) = checkout {
             steps.push(format!(
-                "make the run's own worktree by `git worktree add {own} {checkout}` in {cwd}, bring over what in {there} \
-                 is the run's change"
+                "make the run's own worktree by `git worktree add {} {checkout}` in {cwd}, bring over what in {there} \
+                 is the run's change",
+                shlex_quote(&own)
             ));
         }
     }

@@ -87,7 +87,8 @@ fn a_run_works_only_in_the_worktree_at_its_own_place() {
     std::os::unix::fs::symlink(&mine, &own).unwrap();
     for worktree in [None, Some(own.as_str())] {
         let error = check(worktree).unwrap();
-        assert!(error.contains(&format!("({own} is a symbolic link to it); remove that link and resume")), "{error}");
+        let remedy = format!("remove that link, run `git worktree repair {mine}` in {cwd} and resume");
+        assert!(error.contains(&format!("({own} is a symbolic link to it); {remedy}")), "{error}");
     }
     std::fs::remove_file(&own).unwrap();
     repo.git(&["worktree", "add", "--quiet", "--detach", &own]);

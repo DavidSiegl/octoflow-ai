@@ -34,6 +34,8 @@ enum Led {
     Moved,
     /// It was moved so, and a symbolic link to it is at the run's own place, which the state names.
     Linked,
+    /// As Linked, but it was moved by `mv`, so that git has it registered at the run's own place still.
+    Renamed,
     /// The run's own is in its place; the state names one made by hand on a branch of its own.
     ByHand,
 }
@@ -86,6 +88,9 @@ fn rest(step: Step) -> Script {
     script
 }
 
+/// What the human does about the commits on the run's branch, which it is given, that its start lacks.
+type MoveBack = dyn Fn(&Astray, &str);
+
 /// A stopped run whose state leads to another worktree.
 struct Astray {
     bench: Bench,
@@ -102,10 +107,12 @@ impl Astray {
         let (own, other) = (state.own_worktree(&repo.path), format!("{}/other", repo.outside));
         if led == Led::ByHand {
             repo.git(&["worktree", "add", "--quiet", "-b", "theirs", &other]);
+        } else if led == Led::Renamed {
+            std::fs::rename(&own, &other).unwrap();
         } else {
             repo.git(&["worktree", "move", &own, &other]);
         }
-        if led == Led::Linked {
+        if matches!(led, Led::Linked | Led::Renamed) {
             std::os::unix::fs::symlink(&other, &own).unwrap();
         } else {
             state.worktree = Some(other.clone());
@@ -149,8 +156,14 @@ impl Astray {
 
     /// Do what error says, in its order: move_back is what the human does about the commits on the run's branch, asked
     /// for when it is Some; bring_over names the files in the other worktree that are the run's change.
-    fn do_as_told(&mut self, error: &str, move_back: Option<&dyn Fn(&Astray, &str)>, bring_over: &[&str]) {
+    fn do_as_told(&mut self, error: &str, move_back: Option<&MoveBack>, bring_over: &[&str]) {
         let branch = self.state.branch.clone();
+        // The error's command that starts so, as pasted into a shell in the project.
+        let paste = |start: &str| {
+            let command = error.split('`').find(|quoted| quoted.starts_with(start)).unwrap();
+            let there = format!("cd '{}' && {command} 2>&1", self.bench.repo.path);
+            self.bench.repo.host.check(&["sh", "-c", &there], None, 60).unwrap();
+        };
         let mut rest = error;
         let mut told = |step: &str| match rest.split_once(step) {
             Some((_, after)) => {
@@ -172,16 +185,16 @@ impl Astray {
         }
         if told("remove that link") {
             std::fs::remove_file(self.own()).unwrap();
+            paste("git worktree repair ");
         } else {
             let state_json = format!("{}/state.json", self.state.dir());
             assert!(told(&format!("set \"worktree\" to \"{}\" in {state_json}", self.own())), "{error}");
-            self.state.worktree = Some(self.own());
+            self.state.worktree = Some(self.state.own_worktree(&self.bench.repo.path));
         }
         if told("make the run's own worktree by `") {
-            let (command, _) = rest.split_once('`').unwrap();
             let cwd = &self.bench.repo.path;
             assert!(rest.contains(&format!("in {cwd}, bring over what in {} is the run's change", self.other)));
-            self.bench.repo.host.check(&["sh", "-c", &format!("cd '{cwd}' && {command} 2>&1")], None, 60).unwrap();
+            paste("git worktree add ");
             for name in bring_over {
                 put(&format!("{}/{name}", self.own()), &read(&format!("{}/{name}", self.other)));
             }
@@ -204,7 +217,7 @@ impl Astray {
 /// A run stopped at step is refused each worktree that its state leads to and that is not its own, clean or holding a
 /// file more, and goes on as told.
 fn goes_on_as_told(step: Step) {
-    for (led, changed) in [(Led::Moved, false), (Led::Linked, true), (Led::ByHand, true)] {
+    for (led, changed) in [(Led::Moved, false), (Led::Linked, true), (Led::Renamed, true), (Led::ByHand, true)] {
         let mut a = Astray::new(step, led);
         if changed {
             put(&format!("{}/notes.txt", a.other), "theirs\n");
@@ -212,7 +225,7 @@ fn goes_on_as_told(step: Step) {
         let error = a.refused();
         // The commit of a run that stopped at its push is its own, and stays.
         let own_commit = |_: &Astray, _: &str| {};
-        let move_back: Option<&dyn Fn(&Astray, &str)> = if step == Step::Publish { Some(&own_commit) } else { None };
+        let move_back: Option<&MoveBack> = if step == Step::Publish { Some(&own_commit) } else { None };
         a.do_as_told(&error, move_back, if step == Step::Review { &["mine.txt"] } else { &[] });
         let holds = a.other_holds();
 
@@ -243,6 +256,31 @@ fn a_run_resumed_at_its_push_works_in_no_worktree_but_its_own_and_goes_on_as_tol
 }
 
 #[test]
+fn a_run_saved_as_published_or_with_nothing_to_publish_takes_a_step_in_no_worktree_but_its_own() {
+    for published in [true, false] {
+        let mut a = Astray::new(Step::Review, Led::ByHand);
+        if published {
+            a.state.pr_url = Some("https://github.com/o/r/pull/1".into());
+        } else {
+            a.state.nothing_to_publish = true;
+        }
+        a.refused();
+    }
+}
+
+#[test]
+fn a_run_goes_on_as_told_whatever_a_shell_makes_of_its_branch_s_name() {
+    let mut a = Astray::new(Step::Build, Led::Moved);
+    let (made, named) = (a.state.branch.clone().unwrap(), "orchestrator/x;false&'y-a1b2c3");
+    a.bench.repo.git(&["branch", "-m", &made, named]);
+    a.state.branch = Some(named.into());
+    let error = a.refused();
+    a.do_as_told(&error, None, &[]);
+
+    assert_eq!(a.finish(Step::Build), ["mine.txt"]);
+}
+
+#[test]
 fn a_run_resumed_as_told_leaves_out_a_commit_made_on_its_branch_in_the_other_worktree() {
     for step in [Step::Build, Step::Review] {
         let mut a = Astray::new(step, Led::Moved);
@@ -262,8 +300,8 @@ fn a_run_resumed_as_told_leaves_out_a_commit_made_on_its_branch_in_the_other_wor
     }
 }
 
-/// A run goes on, from the interview, where it makes its worktree, and from the review, in its own worktree with link, a directory of the project's, or "" for the project
-/// itself, a symbolic link.
+/// A run goes on, from the interview, where it makes its worktree, and from the review, in its own worktree with link,
+/// a directory of the project's, or "" for the project itself, a symbolic link.
 fn goes_on_behind_a_link(link: &str) {
     for step in [Step::Spec, Step::Review] {
         let (bench, _) = project();

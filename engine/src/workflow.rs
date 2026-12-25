@@ -683,20 +683,24 @@ impl<'a> Workflow<'a> {
 
     /// The path of the run's own worktree (RunState::own_worktree), whether or not it is made yet, for the run to do
     /// work there, and in no other. Errors: the run is refused another one, which stays untouched (refused_worktree);
-    /// its agents are then closed, as one that was started there would go on there after a resume. git's or a fetch's.
+    /// its agents are then closed, as one that was started there would go on there after a resume, or where this
+    /// orchestrator runs in their place, the error has the human close it. git's or a fetch's.
     fn own_worktree_for(&self, work: Work) -> Outcome<String> {
         let s = &self.state;
         if let Some(refusal) = refused_worktree(self.host, &s.cwd, s, work, |branch| self.fetch(branch))? {
-            self.agents.close(s, self.human);
-            return Err(refusal.into());
+            let Some(place) = self.agents.close_unless_inside(s, self.human) else { return Err(refusal.into()) };
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "{refusal}, from outside {place}: close that first, as the run's agents in it may still work in the \
+                 other worktree"
+            ))));
         }
         Ok(s.own_worktree(&s.cwd))
     }
 
-    /// Whether the run has no work left in the worktree its steps used: origin has the change (RunState::published), or
-    /// the run has none (RunState::nothing_to_publish).
+    /// Whether the run has no work left in the worktree its steps used: they are over, and origin has the change
+    /// (RunState::published) or the run has none (RunState::nothing_to_publish).
     fn done_with_worktree(&self) -> bool {
-        self.state.published() || self.state.nothing_to_publish
+        past_the_steps(&self.state.phase) && (self.state.published() || self.state.nothing_to_publish)
     }
 
     /// Fail if the run's worktree, which holds its change, is gone, unless the run is done with it.
@@ -797,12 +801,13 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
-    /// Close the place of a run that just failed, if it launched no agent (Agents::close_unused). Before the release,
+    /// Close the place of a run that just failed, if it launched no agent: it shows nothing of what happened, and a
+    /// resume opens another. Not one this orchestrator runs in (Agents::close_unless_inside). Before the release,
     /// once a save has shown the run to be this orchestrator's still: another that resumes it keeps its place, and may
     /// have agents there. A save that fails leaves the place for `close`, and the release after it logs why.
     fn close_unused_place(&mut self) {
         if self.state.agents.is_empty() && self.save().is_ok() {
-            self.agents.close_unused(&self.state, self.human);
+            self.agents.close_unless_inside(&self.state, self.human);
         }
     }
 

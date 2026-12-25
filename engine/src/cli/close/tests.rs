@@ -1713,6 +1713,9 @@ fn the_refs_two_runs_of_one_key_share_go_with_the_last_of_them_to_be_closed() {
     let (preview, _) = p.close(CLOSE_ID, true);
     let (closed, out) = p.close(CLOSE_ID, false);
 
+    // The branch's name does not tell whose it is either, so it stays, whichever run is closed.
+    let branch = format!("keep branch {CLOSE_BRANCH}: run {other} has the same key, so it may be that run's");
+    assert!(preview.contains(&branch), "{preview}");
     assert!(preview.ends_with(&format!("keep the refs under {prefix}: {why}")), "{preview}");
     assert!(closed.ends_with(&format!("refs kept: {why}")), "{closed}");
     assert!(out.contains(&format!("kept the refs under {prefix}: {why}\n")), "{out}");
@@ -1721,5 +1724,37 @@ fn the_refs_two_runs_of_one_key_share_go_with_the_last_of_them_to_be_closed() {
     let (closed, _) = p.close(other, false);
 
     assert!(closed.ends_with("refs deleted"), "{closed}");
+    assert!(p.refs().is_empty());
+    assert!(p.has_branch());
+}
+
+#[test]
+fn a_sweep_closes_both_runs_of_one_key_as_its_preview_says() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let (other, gone) = ("20261111-111111-a1b2c3", format!("{cwd}/{WORKTREES_DIR}/a1b2c3"));
+    p.save_run(cwd, &gone);
+    p.save_run_as(other, "orchestrator/y-a1b2c3", cwd, &gone);
+    p.repo.git(&["update-ref", &RunState::new(CLOSE_ID, "x", cwd).lock_ref("tests"), p.repo.base()]);
+    let mut cli = Cli::new();
+    cli.f.pid_alive = Box::new(|_| false);
+    let sweep = |sweep| {
+        cli.with(|world| close_all(&Sweeper { host: &p.repo.host, ..Sweeper::of(world) }, world.places, cwd, sweep))
+            .unwrap()
+    };
+    let ends = |runs: &[RunClosed], ends: [&str; 2]| {
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        for (run, end) in runs.iter().zip(ends) {
+            assert!(matches!(&run.outcome, Outcome::Closed { done, .. } if done.ends_with(end)), "{run:?}");
+        }
+    };
+    let why = format!("run {other}, which is not closed, has the same key");
+    let prefix = refs_prefix(CLOSE_ID);
+
+    let preview = sweep(Sweep::DryRun);
+    ends(&preview, [&format!("keep the refs under {prefix}: {why}"), &format!("delete the refs under {prefix}")]);
+    assert_eq!(p.refs().len(), 1);
+
+    ends(&sweep(Sweep::Given(&preview)), [&format!("refs kept: {why}"), "refs deleted"]);
     assert!(p.refs().is_empty());
 }

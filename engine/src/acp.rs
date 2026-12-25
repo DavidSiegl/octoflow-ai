@@ -300,8 +300,11 @@ impl Agents for AcpAgents<'_> {
         }
     }
 
-    /// Nothing: the run's place is its agents, and it launched none.
-    fn close_unused(&self, _run: &RunState, _human: &dyn Human) {}
+    /// No orchestrator runs in an agent of its own.
+    fn close_unless_inside(&self, run: &RunState, human: &dyn Human) -> Option<String> {
+        self.close(run, human);
+        None
+    }
 
     /// The record names the agent `<role>-<run key>`, as herdr's, and places it nowhere. The role's journal is opened
     /// first (journal), so that a saved record never lists an agent whose conversation the app cannot read.

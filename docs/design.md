@@ -465,10 +465,11 @@ keeps the second for the Changes tab, but a closed run is never resumed, and wit
 `state.json`'s `locked` is empty, as a round's snapshot always is, or when the run's first lock failed after making
 it, so `close` looks for them whatever `locked` says. Two runs of one key, the random end of their ids, keep their refs
 under the same names, which do not tell whose each is, so they stay, and `close` says so, until the last of these runs
-is closed. A run that locked nothing in a directory that is not a git repository with a commit, such
-as a `--no-pr` run's, has none, and `close` runs no git command for them. A run that locked files where git now
-refuses the repository, such as a checkout of dubious ownership, is not closed: `close` fails, naming the refs, and
-closes it once git reads the repository again. What happens to the files depends on whose they are:
+is closed; a `close --all --dry-run` counts the runs before each as closed, as they will be. A run that locked nothing
+in a directory that is not a git repository with a commit, such as a `--no-pr` run's, has none, and `close` runs no git
+command for them. A run that locked files where git now refuses the repository, such as a checkout of dubious ownership,
+is not closed: `close` fails, naming the refs, and closes it once git reads the repository again. What happens to the
+files depends on whose they are:
 
 - **A failed or stale `--worktree` run**: its own worktree is removed with `git worktree remove --force` after `close`
   lists the files `git status --porcelain --untracked-files=all` shows, which go with it. The run's own is the one at
@@ -623,34 +624,37 @@ committed on top, scanned for secrets from the head the round started from, and 
 the round checks what its turns left, as a role may break its prompt's rules: a tree no longer on the run's branch, or
 files staged for the push holding conflict markers stops the run in phase `watch` for the human to put right. For a
 tree off the branch whose HEAD has commits the branch lacks, the error also says how to take them over, by a
-fast-forward or a cherry-pick: a resume finds the round's report written, takes no second turn, and pushes what the
-branch holds. A marker line is one that none of the commits the round could take it from has at that place: the round's
-head, the base's commit, a merge in progress's other side, and what each merge the round committed brought in, its
-parents but the first, which is the round's own. A secret found stops it there too, the error saying to amend the
-round's one commit, as a reset, publish's advice, would undo a conflict round's merge. The fix turns are the run's
-turns, in its summary and metrics.
+fast-forward or a cherry-pick, and for a branch that is gone, as when the role renamed it, how to make it again: a
+resume finds the round's report written, takes no second turn, and pushes what the branch holds. A marker line is one
+that none of the commits the round could take it from has at that place: the round's head, the base's commit, a merge in
+progress's other side, and what each merge the round committed brought in, its parents but the first, which is the
+round's own. A secret found stops it there too, the error saying to amend the round's one commit, as a reset, publish's
+advice, would undo a conflict round's merge. The fix turns are the run's turns, in its summary and metrics.
 
 `state.json` records each round as it starts (`watch_fixes`: the head it answers, its cause, and once it ends how: the
 commit it pushed, changed nothing, or dropped), so a resume finishes a round under way while the pull request is still
 open at that head, each part taken again only if not done yet: its files not written, its merge not made or not
 committed. A pull request merged, closed or pushed to since drops the round: its worktree is removed, never forced, and
-the run's branch moved back to the head the round answered, so a commit it never pushed cannot leave the branch
-diverged from `origin`'s; the log names the commit it was at. A worktree holding changes stays, since it may hold a
-resolution the human was sent to finish, and the branch then stays too, which the log says if it is not at that head; a
-later round resets a clean tree left at another commit to the head it answers, and stops for the human at one with
-changes.
+the run's branch, if it is one the run made, moved back to the head the round answered, so a commit it never pushed
+cannot leave the branch diverged from `origin`'s; the log names the commit it was at. A worktree holding changes stays,
+since it may hold a resolution the human was sent to finish, and the branch then stays too, which the log says if it is
+not at that head; a later round resets a clean tree left at another commit to the head it answers, and stops for the
+human at one with changes.
 
 **Where a run works.** A `--worktree` run's steps, its publishing and every run's fix rounds work only in the
 worktree at the run's own place, `.octoflow-ai/worktrees/<key>`, also where the project, `.octoflow-ai` or
 `.octoflow-ai/worktrees` is a symbolic link, though at the end such a one below the project is kept ([Closing a
 run](#closing-a-run)). If `state.json` names another worktree, or a link at the place itself leads to one, the run
 leaves it untouched, starts no role and fails (`refused_worktree` in `run_worktree.rs`), saying what to set `worktree`
-to or to remove the link. Where the run's branch has commits that the pull request's head, or for a step the commit its
-work starts from, lacks, as made in that worktree, the error also says to keep them on another branch and move the
-run's branch back there, unless they are the run's own, since the run would push them. A fix round makes its worktree
-when there is none; a step from round 1 on expects the run's change in it, so where nothing is at the run's own place
-the error gives the `git worktree add` that makes it and says to bring the change over. A run whose change is
-published, or that has none, does no more work there, and ends as [Closing a run](#closing-a-run) tells its worktree.
+to or to remove the link, and to have git take note of where that worktree is (`git worktree repair`), since one moved
+by `mv` is still registered at the old place. The run's agents are closed too, unless the resume was typed in their
+herdr workspace, which the error then asks to close. Where the run's branch has commits that the pull request's head, or
+for a step the commit its work starts from, lacks, as made in that worktree, the error also says to keep them on another
+branch and move the run's branch back there, unless they are the run's own, since the run would push them. A fix round
+makes its worktree when there is none; a step from round 1 on expects the run's change in it, so where nothing is at the
+run's own place the error gives the `git worktree add` that makes it and says to bring the change over. A run past its
+steps whose change is published, or that has none, does no more work there, and ends as [Closing a run](#closing-a-run)
+tells its worktree.
 
 A head a round already answered is not answered twice: the
 watch waits for the checks of the pushed head, and a round that changed nothing fails the run at the next look that

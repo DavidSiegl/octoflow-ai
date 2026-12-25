@@ -2,6 +2,7 @@
 
 use super::sweep::{Step, Sweep, Sweeper, Swept};
 use super::{record_in_state, refuse_app_run, Connected};
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use serde::de::Error as _;
@@ -211,7 +212,7 @@ pub fn close_run(
     dry_run: bool,
 ) -> Result<String, OrchestratorError> {
     let run = world.find(cwd, run_ref)?;
-    match decide(world, places, cwd, &run, false)? {
+    match decide(world, places, cwd, &run, None)? {
         Decision::AlreadyClosed { run_id, closed } => {
             world.say(&format!("run {run_id} is already closed: {closed}"));
             Ok(closed.to_string())
@@ -251,7 +252,7 @@ pub fn close_all(
     cwd: &str,
     sweep: Sweep<RunClosed>,
 ) -> Result<Vec<RunClosed>, OrchestratorError> {
-    world.sweep(cwd, sweep, &Closing { world, places, cwd })
+    world.sweep(cwd, sweep, &Closing { world, places, cwd, to_close: RefCell::default() })
 }
 
 /// close_all's step: close's decision and action for one run, and its wording.
@@ -262,6 +263,9 @@ struct Closing<'c> {
     places: &'c dyn RunPlaces,
     /// The project's directory.
     cwd: &'c str,
+    /// The runs that a dry run said so far it would close, by id: the sweep it previews will have closed them by the
+    /// turn of each run after them. Empty when the sweep is no dry run, as those are closed.
+    to_close: RefCell<Vec<String>>,
 }
 
 impl Step for Closing<'_> {
@@ -277,8 +281,13 @@ impl Step for Closing<'_> {
             Outcome::Closed { done, discarded } => Some((done.as_str(), &discarded[..])),
             _ => None,
         });
-        sweep_run(self.world, self.places, self.cwd, run, dry_run, previewed)
-            .unwrap_or_else(|e| Outcome::Failed { error: e.to_string(), discarded: vec![] })
+        let mut to_close = self.to_close.borrow_mut();
+        let outcome = sweep_run(self.world, self.places, self.cwd, run, &to_close, dry_run, previewed)
+            .unwrap_or_else(|e| Outcome::Failed { error: e.to_string(), discarded: vec![] });
+        if dry_run && matches!(outcome, Outcome::Closed { .. }) {
+            to_close.push(run.shown().run_id.clone());
+        }
+        outcome
     }
 
     fn gone(&self, run_id: &str) -> Outcome {
@@ -423,19 +432,20 @@ fn gone(world: &Sweeper, cwd: &str, run_id: &str) -> Outcome {
 }
 
 /// Close run, of the project at cwd, as close_all's sweep hands it (Sweeper::sweep), or with dry_run say what closing
-/// it would do. With previewed, the done and discarded a dry run gave, a run whose plan no longer has that same done
-/// and discarded is skipped (close_all says how closely they are compared). A close that fails is Outcome::Failed.
-/// Errors: its agents' backend or git cannot tell what is there.
+/// it would do once the runs to_close are closed (Closing::to_close). With previewed, the done and discarded a dry run
+/// gave, a run whose plan no longer has that same done and discarded is skipped (close_all says how closely they are
+/// compared). A close that fails is Outcome::Failed. Errors: its agents' backend or git cannot tell what is there.
 fn sweep_run(
     world: &Sweeper,
     places: &dyn RunPlaces,
     cwd: &str,
     run: &SavedRun,
+    to_close: &[String],
     dry_run: bool,
     previewed: Option<Preview>,
 ) -> Result<Outcome, OrchestratorError> {
     let run_id = &run.shown().run_id;
-    Ok(match decide(world, places, cwd, run, true)? {
+    Ok(match decide(world, places, cwd, run, Some(to_close))? {
         Decision::AlreadyClosed { closed, .. } => Outcome::AlreadyClosed(closed.to_string()),
         Decision::Refused(why) => Outcome::Skipped(why.to_string()),
         Decision::Close(plan) => {
@@ -454,15 +464,15 @@ fn sweep_run(
 }
 
 /// What closing run, of the project at cwd, would do now, as world's host and the run's agents' backend find it;
-/// changes nothing. swept is true when a sweep (close_all) asks rather than close_run of this run alone: a running run
-/// of the desktop app's is then Decision::Refused like any running run, where alone it is planned to be stopped first
-/// (Plan::stop). Errors: the backend or git cannot tell what is there.
+/// changes nothing. to_close is Closing::to_close when a sweep (close_all) asks, None when close_run of this run alone
+/// does: a running run of the desktop app's is Decision::Refused in a sweep like any running run, where alone it is
+/// planned to be stopped first (Plan::stop). Errors: the backend or git cannot tell what is there.
 fn decide<'r>(
     world: &Sweeper,
     places: &'r dyn RunPlaces,
     cwd: &str,
     run: &'r SavedRun,
-    swept: bool,
+    to_close: Option<&[String]>,
 ) -> Result<Decision<'r>, OrchestratorError> {
     let host = world.host;
     let state = match run.state() {
@@ -478,7 +488,7 @@ fn decide<'r>(
     // refuse_app_run passed an app-managed run already, which alone can be stopped from here. A run to stop is planned
     // as it will be once released: interrupted, and so failed unless done.
     let (stop, failed) = match run.condition(world.machine) {
-        Condition::Running { ending, .. } if state.app_managed() && !swept => (true, !ending),
+        Condition::Running { ending, .. } if state.app_managed() && to_close.is_none() => (true, !ending),
         Condition::Running { why, .. } => {
             return Ok(Decision::Refused(OrchestratorError(format!(
                 "run {} is still running ({why}); stop it before closing it",
@@ -510,12 +520,13 @@ fn decide<'r>(
         WorktreeFate::NotOwn { .. } | WorktreeFate::Gone => branch_fate(host, cwd, state, None)?,
         WorktreeFate::Discarded { path, .. } => branch_fate(host, cwd, state, Some(path))?,
     };
-    let refs = refs_fate(host, cwd, state)?;
+    let refs = refs_fate(host, cwd, state, to_close.unwrap_or_default())?;
     Ok(Decision::Close(Plan { state, places, stop, place, worktree, branch, refs }))
 }
 
-/// What close does to the refs of the run of state, of the project at cwd. Errors: git or the shell cannot tell.
-fn refs_fate(host: &dyn Host, cwd: &str, state: &RunState) -> Result<RefsFate, OrchestratorError> {
+/// What close does to the refs of the run of state, of the project at cwd, once the runs to_close are closed. Errors:
+/// git or the shell cannot tell.
+fn refs_fate(host: &dyn Host, cwd: &str, state: &RunState, to_close: &[String]) -> Result<RefsFate, OrchestratorError> {
     // A run that locked nothing, in a cwd that is no git repository with a commit, such as a --no-pr run's, has no
     // refs, round snapshots included, and no git command runs for them.
     if state.locked.is_empty() {
@@ -528,7 +539,7 @@ fn refs_fate(host: &dyn Host, cwd: &str, state: &RunState) -> Result<RefsFate, O
     }
     for other in host.other_runs_with_key(cwd, &state.run_id)? {
         // One whose state is not there to read may need them too.
-        if host.run_state(cwd, &other)?.is_none_or(|run| !run.shown().is_closed()) {
+        if !to_close.contains(&other) && host.run_state(cwd, &other)?.is_none_or(|run| !run.shown().is_closed()) {
             return Ok(RefsFate::Kept(other));
         }
     }

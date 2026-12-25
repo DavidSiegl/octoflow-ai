@@ -67,16 +67,18 @@ impl<H: Herdr + ?Sized> Agents for H {
 
     /// The orchestrator's own workspace is told by its id alone: one of the same id in another server is left open too,
     /// which costs only a stray workspace.
-    fn close_unused(&self, run: &RunState, human: &dyn Human) {
+    fn close_unless_inside(&self, run: &RunState, human: &dyn Human) -> Option<String> {
         if self.own_workspace().is_some_and(|own| own == run.workspace_id) {
-            human.log(&format!("leaving herdr workspace {} open, as this orchestrator runs in it", run.workspace_id));
-            return;
+            let place = format!("herdr workspace {}", run.workspace_id);
+            human.log(&format!("leaving {place} open, as this orchestrator runs in it"));
+            return Some(place);
         }
         // A resume that failed again finds the workspace its run saved closed already. One that cannot be looked up is
         // closed all the same, which logs why it cannot be.
         if !matches!(self.place(run), Ok(None)) {
             self.close(run, human);
         }
+        None
     }
 
     /// The layout: the first role of order in the root pane, the second to the right of it, each further one below
