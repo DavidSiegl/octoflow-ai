@@ -638,11 +638,14 @@ impl FakeState {
         self.commit_head();
     }
 
-    /// HEAD moved on by a commit.
+    /// HEAD moved on by a commit, which holds the one it was made on and all that one held.
     fn commit_head(&mut self) {
-        if let Some(head) = &mut self.head {
-            *head = commit_on(head);
-        }
+        let Some(parent) = self.head.take() else { return };
+        let made = commit_on(&parent);
+        let held: Vec<String> =
+            self.ancestors.iter().filter(|(_, of)| *of == parent).map(|(commit, _)| commit.clone()).collect();
+        self.ancestors.extend(held.into_iter().chain([parent]).map(|commit| (commit, made.clone())));
+        self.head = Some(made);
     }
 
     /// A git command, played on what the state holds.
