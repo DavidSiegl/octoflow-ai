@@ -186,7 +186,7 @@ fn no_error_of_a_push_holds_a_login_of_where_it_goes() {
             repo.git(&["config", name, value]);
             let errors = errors_of_reaching_origin(&repo);
             for (doing, e) in errors.iter().filter(|(doing, _)| ["push", "delete"].contains(doing)) {
-                assert_without_a_login(e, said, &format!("{name}, {doing}"));
+                assert_without_a_login(e, said, &format!("{url}, {name}, {doing}"));
             }
         }
     }
@@ -436,6 +436,134 @@ fn no_error_of_a_fetch_that_goes_on_to_a_clone_in_the_checkout_holds_a_login() {
     assert_without_a_login(&project.fetch_a_change("m\n"), "could not read Password", "a clone in the checkout");
 }
 
+/// Half of the submodule's removal by hand: its directory is still there, and HEAD alone still has the rest.
+#[test]
+fn no_error_of_a_fetch_amid_a_submodules_removal_holds_a_login() {
+    let project = WithSubmodule::new();
+    let lib = format!("{}/lib", project.clone);
+    // As `git submodule add` leaves a clone that was there before: with its repository in it.
+    std::fs::remove_file(format!("{lib}/.git")).unwrap();
+    std::fs::rename(format!("{}/.git/modules/lib", project.clone), format!("{lib}/.git")).unwrap();
+    std::fs::remove_dir(format!("{}/.git/modules", project.clone)).unwrap();
+    project.git(&["config", "--file", "lib/.git/config", "--unset", "core.worktree"]);
+    project.git(&["rm", "--quiet", "--cached", "lib", ".gitmodules"]);
+    std::fs::remove_file(format!("{}/.gitmodules", project.clone)).unwrap();
+    assert_without_a_login(&project.fetch_a_change("m\n"), "could not read Password", "amid the removal");
+}
+
+/// A repository with a clone at lib, whose origin refuses its login, and that no .gitmodules names; its own origin takes
+/// what is pushed.
+fn with_a_clone_at_lib() -> (TempDir, Repo) {
+    let (bin, repo) = refused("/nowhere");
+    let origin = format!("{}/origin.git", repo.outside);
+    repo.git(&["init", "--quiet", "--bare", "-b", "main", &origin]);
+    repo.git(&["remote", "set-url", "origin", &origin]);
+    repo.git(&["push", "--quiet", REMOTE, "main"]);
+    let library = Repo::new(&[("l.txt", "l\n")]);
+    repo.git(&["clone", "--quiet", &library.path, "lib"]);
+    let lib = format!("{}/lib", repo.path);
+    let refusing = format!("http://t0ken@{}/lib.git", refusing_server());
+    for args in
+        [&["remote", "set-url", "origin", &refusing][..], &["config", "user.name", "t"], &["config", "user.email", "t"]]
+    {
+        repo.host.git(&lib, args).unwrap();
+    }
+    put(&format!("{lib}/l.txt"), "m\n");
+    repo.host.git(&lib, &["commit", "--quiet", "--all", "-m", "a change that its origin lacks"]).unwrap();
+    (bin, repo)
+}
+
+/// git goes on by the commits it pushes: neither the checkout nor the index shows the submodule, nor, in the end, a ref.
+#[test]
+fn no_error_of_a_push_that_goes_on_to_a_submodule_holds_a_login() {
+    for (name, value) in [("push.recurseSubmodules", "on-demand"), ("submodule.recurse", "true")] {
+        let (_bin, repo) = with_a_clone_at_lib();
+        repo.git(&["config", name, value]);
+        repo.git(&["switch", "--quiet", "--create", "work"]);
+        // git goes on by a branch's name only where the submodule has one of that name.
+        repo.git(&["-C", "lib", "branch", "work"]);
+        repo.commit(&[], "a submodule");
+        repo.git(&["rm", "--quiet", "--cached", "lib"]);
+        repo.git(&["commit", "--quiet", "-m", "without it"]);
+        let push = |to: &str, src: &str| {
+            let refspec = format!("{src}:refs/heads/work");
+            repo.host.git(&repo.path, &["push", "--quiet", to, &refspec]).unwrap_err().0
+        };
+        assert_without_a_login(&push(REMOTE, "work"), "could not read Password", name);
+        // And by a commit only where it pushes to a URL.
+        let commit = format!("{}^{{commit}}", repo.git(&["rev-parse", "HEAD"]).trim());
+        repo.git(&["switch", "--quiet", "main"]);
+        repo.git(&["branch", "--quiet", "-D", "work"]);
+        let origin = format!("{}/origin.git", repo.outside);
+        assert_without_a_login(&push(&origin, &commit), "could not read Password", &format!("{name}, on no ref"));
+    }
+}
+
+/// The submodule is in the index alone, in no commit.
+#[test]
+fn no_error_of_a_fetch_that_goes_on_by_the_index_holds_a_login() {
+    let (_bin, repo) = with_a_clone_at_lib();
+    repo.git(&["add", "lib"]);
+    repo.git(&["config", "fetch.recurseSubmodules", "true"]);
+    let e = repo.host.fetch(&repo.path, "main").unwrap_err().0;
+    assert_without_a_login(&e, "could not read Password", "in the index");
+}
+
+/// In each clone the submodule is in one place alone that the look must not miss; the commits are on a branch that is
+/// not checked out.
+#[test]
+fn a_submodule_is_found_wherever_the_clone_has_one() {
+    let new = || {
+        let repo = Repo::new(&[("sub/a.txt", "a\n")]);
+        repo.commit(
+            &[(".gitmodules", "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib\n\tignore = all\n")],
+            "ignored",
+        );
+        assert!(!has_submodules(&repo.host, &repo.path, &[]), "none yet");
+        repo
+    };
+    let add = |repo: &Repo| repo.git(&["update-index", "--add", "--cacheinfo", "160000", repo.base(), "lib"]);
+    let commit = |repo: &Repo, message: &str| repo.git(&["commit", "--quiet", "--allow-empty", "-m", message]);
+
+    let repo = new();
+    add(&repo);
+    assert!(has_submodules(&repo.host, &format!("{}/sub", repo.path), &[]), "in the index, seen from a subdirectory");
+
+    let repo = new();
+    repo.git(&["switch", "--quiet", "--orphan", "other"]);
+    add(&repo);
+    commit(&repo, "the first");
+    repo.git(&["switch", "--quiet", "main"]);
+    assert!(has_submodules(&repo.host, &repo.path, &[]), "in a first commit");
+
+    let repo = new();
+    repo.git(&["switch", "--quiet", "--create", "other"]);
+    commit(&repo, "one side");
+    repo.git(&["switch", "--quiet", "main"]);
+    commit(&repo, "the other side");
+    repo.git(&["switch", "--quiet", "other"]);
+    repo.git(&["merge", "--quiet", "--no-commit", "--no-ff", "main"]);
+    add(&repo);
+    commit(&repo, "the merge");
+    repo.git(&["switch", "--quiet", "main"]);
+    assert!(has_submodules(&repo.host, &repo.path, &[]), "in a merge, and in neither of its parents");
+}
+
+/// Its trees are origin's to give, which the look does not ask, so it cannot tell.
+#[test]
+fn a_look_for_submodules_reaches_no_origin() {
+    let source = Repo::new(&[("a.txt", "a\n")]);
+    source.git(&["config", "uploadpack.allowFilter", "true"]);
+    let clone = format!("{}/clone", source.outside);
+    let url = format!("file://{}", source.path);
+    source.git(&["clone", "--quiet", "--no-checkout", "--filter=tree:0", &url, &clone]);
+    let lacking = || source.host.git(&clone, &["rev-list", "--objects", "--all", "--missing=print"]).unwrap();
+    let before = lacking();
+    assert!(before.contains('?'), "{before}");
+    assert!(has_submodules(&source.host, &clone, &[]));
+    assert_eq!(lacking(), before);
+}
+
 #[test]
 fn a_git_that_goes_on_to_no_submodule_says_why_it_was_refused() {
     let project = WithSubmodule::new();
@@ -456,11 +584,17 @@ fn a_git_that_goes_on_to_no_submodule_says_why_it_was_refused() {
 
 /// `clone --recurse-submodules` sets submodule.active in a project without a submodule too.
 #[test]
-fn a_fetch_in_a_project_without_a_submodule_says_why_it_was_refused() {
+fn a_project_that_never_had_a_submodule_is_told_why_it_was_refused() {
     let (_bin, repo) = refused("/nowhere");
-    repo.git(&["config", "submodule.active", "."]);
-    let e = repo.host.fetch(&repo.path, "main").unwrap_err().0;
-    assert!(e.contains("'/nowhere' does not appear to be a git repository") && !e.contains("left out"), "{e}");
+    for (name, value) in
+        [("submodule.active", "."), ("submodule.recurse", "true"), ("push.recurseSubmodules", "on-demand")]
+    {
+        repo.git(&["config", name, value]);
+    }
+    let push = repo.host.git(&repo.path, &["push", "--quiet", REMOTE, "HEAD:refs/heads/x"]);
+    for e in [repo.host.fetch(&repo.path, "main").unwrap_err().0, push.unwrap_err().0] {
+        assert!(e.contains("'/nowhere' does not appear to be a git repository") && !e.contains("left out"), "{e}");
+    }
 }
 
 /// git stops before it reads a URL, and says what to do.

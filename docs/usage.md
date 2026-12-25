@@ -321,8 +321,8 @@ and names the command to run by hand to see it. So does an error of the lookup o
 
 - where a `url.<base>.insteadOf` or `pushInsteadOf` setting has a login, whichever URL it is for, or, in a partial
   clone, the URL of another remote it fetches from;
-- for a fetch in a project with submodules, whose own URLs the run does not look at, and for a push there when
-  `push.recurseSubmodules` or `submodule.recurse` is set;
+- for a fetch in a project that has a submodule, whose own URLs the run does not look at, or has had one in any commit of
+  the clone, and for a push there when `push.recurseSubmodules` or `submodule.recurse` is set;
 - for any git command where git's settings cannot be read, as when the machine a run works on cannot be reached.
 
 An ssh user name without a password, as in `git@github.com`, leaves nothing out. Where git's settings can be read,

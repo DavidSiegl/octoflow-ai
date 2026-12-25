@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use super::origin_urls::SUBMODULES_OR_INDEX;
+use super::origin_urls::NO_SUBMODULE;
 use super::{
     ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, Issue, ListedIssue, PutBack, RestoreError,
     ReviewThread, RunFileText, Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
@@ -973,8 +973,8 @@ impl Host for FakeHost {
         // Played as git: a read of origin, git in a script (Host::fetch and the ls-remotes), and the git commands
         // that read their standard input or tell what may be shown of a failure (origin_urls::hiding_logins).
         // No checkout has a submodule.
-        if let ["sh", "-c", SUBMODULES_OR_INDEX, ..] = argv {
-            return Ok(Exec { command: argv.join(" "), status: 0, stdout: vec![], stderr: vec![] });
+        if let ["sh", "-c", NO_SUBMODULE, ..] = argv {
+            return Ok(Exec { command: argv.join(" "), status: 0, stdout: b"none\n".to_vec(), stderr: vec![] });
         }
         let git = match argv {
             ["sh", "-c", ORIGIN_READ, "_", cwd, args @ ..] => Some((*cwd, args)),

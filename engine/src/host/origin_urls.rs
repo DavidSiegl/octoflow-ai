@@ -32,7 +32,7 @@ struct Hidden {
 /// proc, argv run on host, a git in cwd or a script that runs git there, with its standard error as it may be shown and
 /// saved: where it failed and may have shown a login (hidden), known_words's and a sentence that names argv as what to
 /// run by hand for the rest. A failure keeps git's words where git read its settings and origin's URLs, none that it may
-/// use has a login, and it went on to no submodule; and where the command can have named no URL.
+/// use has a login, and it cannot have gone on to a submodule; and where the command can have named no URL.
 pub(crate) fn hiding_logins<H: Host + ?Sized, T>(
     host: &H,
     cwd: &str,
@@ -86,8 +86,8 @@ fn with_known_words<H: Host + ?Sized, T>(host: &H, argv: &[&str], proc: Complete
 /// What not to show of a failed git, run in cwd with args; None when its words can show no login.
 fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden> {
     let pairs = args.as_chunks::<2>().0.iter().take_while(|pair| pair[0] == "-c").count();
-    let (given, command) = args.split_at(2 * pairs);
-    let command = command.first().copied().unwrap_or_default();
+    let (given, args) = args.split_at(2 * pairs);
+    let command = args.first().copied().unwrap_or_default();
     let reaching = REACHING.contains(&command);
     let Ok(settings) = Settings::read(host, cwd, given) else {
         return Some(Hidden { why: URLS_UNREAD, origin_shown: false });
@@ -105,7 +105,7 @@ fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden
             return None;
         }
         URLS_UNREAD
-    } else if settings.go_on_to_submodules(command) && has_submodules(host, cwd) {
+    } else if settings.may_go_on_to_submodules(command) && has_submodules(host, cwd, &sent(command, args)) {
         HAS_SUBMODULES
     } else {
         return None;
@@ -138,22 +138,34 @@ fn opens_no_repository<H: Host + ?Sized>(host: &H, cwd: &str) -> bool {
     proc.is_ok_and(|proc| proc.status == NO_REPOSITORY)
 }
 
-/// Prints `submodules` when the checkout $1 is in has what git goes on to submodules by, a .gitmodules or a repository
-/// of one in its git directory, though what is checked out may have none; else its index, as `ls-files --stage` does,
-/// for the submodules there.
-pub(super) const SUBMODULES_OR_INDEX: &str = r#"cd -- "$1" && top=$(git rev-parse --show-toplevel) && cd -- "$top" &&
-modules=$(git rev-parse --git-path modules) || exit 1
-if [ -e .gitmodules ] || [ -e "$modules" ]; then echo submodules; else git ls-files --stage; fi"#;
+/// Prints `none` when no submodule is in the index of the checkout $1 is in, nor in any commit that a ref, a HEAD or one
+/// of the revisions after $1 reaches. What git goes on to a submodule by is its entry there, of mode 160000, in the
+/// index or in a commit it fetches or pushes; it needs no .gitmodules for it, and what is checked out may show nothing.
+///
+/// Anything else it prints or exits with leaves the question open, as in a clone that lacks trees, which are not fetched
+/// for it. A merge is compared with its first parent alone: what it has from another is in a commit of that one's.
+pub(super) const NO_SUBMODULE: &str = r#"cd -- "$1" && shift || exit 1
+export GIT_NO_LAZY_FETCH=1
+commits=$(git rev-list --all "$@") || exit 1
+{ git ls-files --stage :/ && printf '%s\n' "$commits" |
+  git diff-tree --stdin --no-commit-id --root -r --raw --no-renames --diff-merges=first-parent \
+    --ignore-submodules=none || echo failed
+} | grep -qE '^(:[0-7]+ )?:?160000 |^failed$'
+[ $? -eq 1 ] && echo none"#;
 
-/// Whether the checkout cwd is in has a submodule that a git there may go on to, or may have one.
-fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str) -> bool {
-    const GITLINK: &[u8] = b"160000 ";
-    match host.run_verbatim(&["sh", "-c", SUBMODULES_OR_INDEX, "_", cwd], None, DEFAULT_TIMEOUT) {
-        Ok(proc) if proc.status == 0 => {
-            proc.stdout.split(|&b| b == b'\n').any(|line| line == b"submodules" || line.starts_with(GITLINK))
-        }
-        _ => true,
-    }
+/// Whether the project of the checkout cwd is in has a submodule that a git there may go on to, or may have one: now, or
+/// in any commit of the clone or of those that sent, revisions, reach.
+fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str, sent: &[&str]) -> bool {
+    let argv = [&["sh", "-c", NO_SUBMODULE, "_", cwd], sent].concat();
+    !host.run_verbatim(&argv, None, DEFAULT_TIMEOUT).is_ok_and(|proc| proc.status == 0 && proc.stdout == b"none\n")
+}
+
+/// What a push with args sends: the source of each of its refspecs that has one. No fetch's, whose sources are names of
+/// origin's: what a fetch brought is in the refs it wrote before it went on.
+fn sent<'a>(command: &str, args: &[&'a str]) -> Vec<&'a str> {
+    let refspecs = args.iter().filter(|arg| command == "push" && !arg.starts_with('-'));
+    let sources = refspecs.filter_map(|refspec| refspec.split_once(':')).map(|(src, _)| src.trim_start_matches('+'));
+    sources.filter(|src| !src.is_empty()).collect()
 }
 
 /// That git did not tell what was asked of it.
@@ -193,11 +205,11 @@ impl Settings {
         self.rewrites().any(|(_, start)| start.is_none())
     }
 
-    /// Whether git's command goes on to the submodules of a project that has some: a fetch, unless told not to, and a
-    /// push only when told to.
-    fn go_on_to_submodules(&self, command: &str) -> bool {
-        let told = || self.0.iter().any(|(name, _)| name == "push.recursesubmodules" || name == "submodule.recurse");
-        command == "fetch" || command == "push" && told()
+    /// Whether git's command may go on to the submodules of a project that has some: any fetch, though
+    /// fetch.recurseSubmodules may tell it not to, and a push where a setting that can tell it to is there, at any value.
+    fn may_go_on_to_submodules(&self, command: &str) -> bool {
+        let set = || self.0.iter().any(|(name, _)| name == "push.recursesubmodules" || name == "submodule.recurse");
+        command == "fetch" || command == "push" && set()
     }
 
     /// These, with url for origin's.
