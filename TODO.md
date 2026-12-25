@@ -299,6 +299,16 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   branch, so a commit landing between the two is pushed while the round records the earlier one. What would close it: a
   round that starts only from A, or tells C apart from its own commit, and records the commit `Host::push_branch`
   returns.
+- **A run that ends after a fix round logs that it could not close its workspace.** Seen on herdr 0.9.1, 2026-12-25
+  (todo/218): `Workflow::end_fix_round` (`engine/src/workflow/watch.rs`) closes the round's workspace and leaves its id
+  in the state, so `end_done_run` (`engine/src/workflow.rs`) closes it again, and the log says "could not close herdr
+  workspace w4: herdr workspace_not_found: workspace w4 not found". Nothing is left open. What would close it:
+  `Agents::vacate` forgetting the place it closed too, as it does one it leaves open.
+- **A run resumed in its own workspace closes that at its end.** By reading, 2026-12-25 (todo/218): `end_done_run`
+  (`engine/src/workflow.rs`) calls `Agents::close`, which does not ask whether the orchestrator runs there. When no fix
+  round came between, the terminal the resume was typed in goes before the last line, the verdict with the pull
+  request's URL, is printed; the notification has told of the end by then. What would close it: the end leaving such a
+  workspace open, as a fix round does (`Agents::vacate`).
 - **A commit taken over with a conflict resolved can be asked for again.** In a watch's fix round whose role commits
   off the run's branch, the human may cherry-pick one of the commits, resolving a conflict, and leave another out. If
   the turn taken again then commits on top of them, the round asks for all of them. Once the human has cherry-picked

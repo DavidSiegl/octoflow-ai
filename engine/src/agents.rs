@@ -179,6 +179,12 @@ pub trait Agents: RunPlaces {
     /// which human is told in a log line too; None otherwise.
     fn close_unless_inside(&self, run: &RunState, human: &dyn Human) -> Option<String>;
 
+    /// End the run's agents where they run, for the run to go on in another place or in none: close their place, as
+    /// close does, unless this orchestrator itself runs in it. Then the place stays open, which human is told in a log
+    /// line, only the agents in it end, and run forgets it, so that open has a new one and no later close ends the
+    /// orchestrator. Returns whether run changed, to be saved. A failure to end them is only logged, as close's.
+    fn vacate(&self, run: &mut RunState, human: &dyn Human) -> bool;
+
     /// The record of the role's next agent, which the caller fills in and saves before Agents::start starts it: in
     /// harness, and placed where it will run (herdr: its name and pane, the role's old pane if it survives, else a new
     /// one laid out by order; ACP: nowhere, its role's journal opened, so that the saved record never lists an agent

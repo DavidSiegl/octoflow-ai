@@ -453,10 +453,17 @@ from its pull request: with the pull request's "Restore branch" button, or with
 
 ## Closing a run
 
-A run that opens a pull request closes its workspace and removes its worktree itself. A failed or stale run, and
-a `--no-pr` one, leave them, and `close` cleans up after one of them; only a run that fails, not one interrupted,
-before it launched an agent closes its workspace itself, whose panes are still empty, unless the command that failed was
-typed in that workspace, whose closing would end it before it printed why. `close` refuses a run that is
+A run that opens a pull request closes its workspace and removes its worktree itself. A failed or stale run, and a
+`--no-pr` one, leave them, and `close` cleans up after one of them; only a run that fails, not one interrupted, before
+it launched an agent closes its workspace itself, whose panes are still empty, unless the command that failed was typed
+in that workspace, whose closing would end it before it printed why. A fix round, which closes the run's workspace as it
+starts and the one it opened as it ends ([Watching the pull request](#watching-the-pull-request)), leaves such a
+workspace open too, and the log says so (`Agents::vacate`). It closes only the panes of the run's agents there, but for
+the one the command runs in, since an agent that went on would be found by its name and given the round's turn, and
+works in a workspace of its own. The one left open is the human's from then on: neither the run's end nor `close` closes
+it.
+
+`close` refuses a run that is
 `running`, or saved as `done` while its orchestrator is still ending it, since an orchestrator still drives it. Every
 run it accepts loses its herdr workspace, and its local refs under `refs/orchestrator/<run id>/`, which hold the commits
 of the files its locking steps locked and its rounds' snapshots: a run that ends `done` deletes the first itself and
@@ -610,7 +617,7 @@ worktree, or for a run in the project's checkout `.octoflow-ai/worktrees/<key>`,
 then on. The human's checkout is never touched, so a run in phase `watch` still does not stop another run from
 starting there; the alternative, counting a watching run as live in its checkout while it may still fix, would hold
 the checkout for as long as a review takes. The run's agents are closed and opened again in the tree, and closed at
-the end of the round.
+the end of the round, but not a herdr workspace the resume was typed in ([Closing a run](#closing-a-run)).
 
 For failed checks, the last editing step's role gets `CI_FIX_PROMPT` and `watch-fix-<k>-checks.md`, which lists each
 failed check with its URL, its CI's description and, for a GitHub Actions job, the end of `gh run view --log-failed`;

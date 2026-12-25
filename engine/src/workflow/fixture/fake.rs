@@ -134,6 +134,9 @@ impl Agents for FakeAgents {
     fn close_unless_inside(&self, run: &RunState, human: &dyn Human) -> Option<String> {
         self.herdr.close_unless_inside(run, human)
     }
+    fn vacate(&self, run: &mut RunState, human: &dyn Human) -> bool {
+        self.herdr.vacate(run, human)
+    }
     fn next_record(&self, run: &RunState, role: &str, order: &[String], kind: &str) -> Result<AgentRecord, AgentError> {
         self.herdr.next_record(run, role, order, kind)
     }

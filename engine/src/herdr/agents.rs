@@ -65,12 +65,8 @@ impl<H: Herdr + ?Sized> Agents for H {
         }
     }
 
-    /// The orchestrator's own workspace is told by its id alone: one of the same id in another server is left open too,
-    /// which costs only a stray workspace.
     fn close_unless_inside(&self, run: &RunState, human: &dyn Human) -> Option<String> {
-        if self.own_workspace().is_some_and(|own| own == run.workspace_id) {
-            let place = format!("herdr workspace {}", run.workspace_id);
-            human.log(&format!("leaving {place} open, as this orchestrator runs in it"));
+        if let Some(place) = left_open_around_us(self, run, human) {
             return Some(place);
         }
         // A resume that failed again finds the workspace its run saved closed already. One that cannot be looked up is
@@ -79,6 +75,29 @@ impl<H: Herdr + ?Sized> Agents for H {
             self.close(run, human);
         }
         None
+    }
+
+    /// In the workspace left open, the agents' panes are closed, but for the one the orchestrator runs in, whose agent
+    /// has exited to give it the shell. An agent left running there would keep its name, by which herdr finds the
+    /// role's agent in the whole server, and so be given the turns meant for the new workspace.
+    fn vacate(&self, run: &mut RunState, human: &dyn Human) -> bool {
+        if left_open_around_us(self, run, human).is_none() {
+            self.close(run, human);
+            return false;
+        }
+        let own = self.own_pane();
+        for agent in run.agents.values_mut() {
+            let pane = std::mem::take(&mut agent.pane);
+            if pane.is_empty() || own.as_ref() == Some(&pane) {
+                continue;
+            }
+            if let Err(e) = self.close_pane(&pane, run.herdr_server.as_ref()) {
+                human.log(&format!("could not close pane {pane} of {}: {e}", agent.name));
+            }
+        }
+        run.workspace_id.clear();
+        run.root_pane.clear();
+        true
     }
 
     /// The layout: the first role of order in the root pane, the second to the right of it, each further one below
@@ -247,6 +266,18 @@ impl<W: Workspaces + ?Sized> RunPlaces for W {
         }
         Ok(self.close_workspace(&run.workspace_id, run.herdr_server.as_ref())?)
     }
+}
+
+/// The run's workspace, as "herdr workspace w1", when this orchestrator runs in it, so that closing it would end the
+/// orchestrator; human is then told in a log line that it stays open. None otherwise.
+///
+/// It is told by its id alone: one of the same id in another server is taken for it too, which costs only a stray
+/// workspace.
+fn left_open_around_us<H: Herdr + ?Sized>(herdr: &H, run: &RunState, human: &dyn Human) -> Option<String> {
+    herdr.own_workspace().filter(|own| *own == run.workspace_id)?;
+    let place = format!("herdr workspace {}", run.workspace_id);
+    human.log(&format!("leaving {place} open, as this orchestrator runs in it"));
+    Some(place)
 }
 
 /// Whether the run resumes in the workspace it saved: true when that workspace still exists in the herdr server the run

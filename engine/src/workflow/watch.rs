@@ -573,6 +573,14 @@ impl<'a> Workflow<'a> {
         self.end_fix_round(FixEnd::Pushed(pushed), &said)
     }
 
+    /// Agents::vacate for a fix round, its start or its end, the run saved when that changed it.
+    fn vacate(&mut self) -> Outcome<()> {
+        if self.agents.vacate(&mut self.state, self.human) {
+            self.save()?;
+        }
+        Ok(())
+    }
+
     /// RunState::base set to base, the commit the quality gate judges the change from, saved when it changed.
     fn set_base(&mut self, base: &str) -> Outcome<()> {
         if self.state.base.as_deref() != Some(base) {
@@ -583,15 +591,16 @@ impl<'a> Workflow<'a> {
     }
 
     /// End the last fix round as end says (WatchFix::ended), record and log it as said, and leave the stage, which the
-    /// next look sets again; close the agents and leave the round's worktree (leave_worktree). One that stays, as one
-    /// holding changes, may hold a resolution the human was sent to finish, and a later round's open_fix_tree meets
-    /// it. A round dropped whose worktree is gone moves the run's branch, if the run made it (is_branch_of), back to
-    /// the head it answered, so a commit it made and never pushed does not leave the branch diverged from origin's. The
-    /// log names the commit the branch was at, if another, when it is moved, when git refuses to, and when it is left
-    /// there; a review round that pushed already leaves the branch, as origin has its commit. The round still counts
-    /// toward max_watch_fixes. A review round that posted questions (WatchFix::questions) notifies the human of them,
-    /// "Builder asks in 2 review threads of <url>", however it ends, once its end is saved. Errors: saving fails; the
-    /// workflow has no editing step to name (fix_step); git cannot tell where the branch is.
+    /// next look sets again; close the agents (Agents::vacate) and leave the round's worktree (leave_worktree). One
+    /// that stays, as one holding changes, may hold a resolution the human was sent to finish, and a later round's
+    /// open_fix_tree meets it. A round dropped whose worktree is gone moves the run's branch, if the run made it
+    /// (is_branch_of), back to the head it answered, so a commit it made and never pushed does not leave the branch
+    /// diverged from origin's. The log names the commit the branch was at, if another, when it is moved, when git
+    /// refuses to, and when it is left there; a review round that pushed already leaves the branch, as origin has its
+    /// commit. The round still counts toward max_watch_fixes. A review round that posted questions
+    /// (WatchFix::questions) notifies the human of them, "Builder asks in 2 review threads of <url>", however it ends,
+    /// once its end is saved. Errors: saving fails; the workflow has no editing step to name (fix_step); git cannot
+    /// tell where the branch is.
     pub(super) fn end_fix_round(&mut self, end: FixEnd, said: &str) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
         let dropped = end == FixEnd::Dropped && self.state.watch_fixes[k - 1].pushed.is_none();
@@ -607,7 +616,7 @@ impl<'a> Workflow<'a> {
             let label = self.label(&self.fix_role()?);
             self.human.notify(&format!("{label} asks in {} of {url}", review_threads_words(asked)), &self.state.task);
         }
-        self.agents.close(&self.state, self.human);
+        self.vacate()?;
         let tree_gone = self.leave_worktree();
         let s = &self.state;
         if let (true, Some(branch)) = (dropped, s.branch.as_deref()) {
@@ -633,20 +642,20 @@ impl<'a> Workflow<'a> {
     /// that the run's git steps, gate snapshots and agents all go there and the checkout stays the human's. One still
     /// there is taken as it is while its HEAD is head, the pull request's head the round answers, or holds it, as the
     /// round's own work an earlier orchestrator left; at any other commit, as an earlier round left it, it is reset to
-    /// head. The agents are closed first, since they ran wherever the run worked before, and opened again in the tree,
-    /// once it is set up (set_up_tree), which a tree made here is, and one still there only if an earlier orchestrator
-    /// left its setup unfinished. Errors: the run saved a worktree that is not its own, which stays untouched
-    /// (own_worktree_for); the setup's; git's; origin cannot be reached, or its URLs are no longer the run's
-    /// (reaching_origin); a tree left at another commit that holds changes, which the error asks the human to discard;
-    /// a tree not on the run's branch, as the human may have switched it, which the error asks them to switch back;
-    /// settle_left_out's.
+    /// head. The agents are closed first (Agents::vacate), since they ran wherever the run worked before, and opened
+    /// again in the tree, once it is set up (set_up_tree), which a tree made here is, and one still there only if an
+    /// earlier orchestrator left its setup unfinished. Errors: the run saved a worktree that is not its own, which
+    /// stays untouched (own_worktree_for); the setup's; git's; origin cannot be reached, or its URLs are no longer the
+    /// run's (reaching_origin); a tree left at another commit that holds changes, which the error asks the human to
+    /// discard; a tree not on the run's branch, as the human may have switched it, which the error asks them to switch
+    /// back; settle_left_out's.
     pub(super) fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
         let s = &self.state;
         let cwd = s.cwd.clone();
         let branch =
             s.branch.clone().ok_or_else(|| OrchestratorError("a fix round before the run has a branch".into()))?;
         let tree = self.own_worktree_for(Work::FixRound { head })?;
-        self.agents.close(&self.state, self.human);
+        self.vacate()?;
         let there = self.host.is_worktree(&cwd, &tree)?;
         // One the human made that no setup was tried in yet is taken up as theirs (set_up_tree).
         if !there || (self.state.setup_owed.is_some() && !self.state.tree_by_hand) {

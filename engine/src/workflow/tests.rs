@@ -23,6 +23,7 @@ use serde_json::Value;
 mod blocked;
 mod crash_resume;
 mod default_prompts;
+mod fix_round_workspace;
 mod gate_switch;
 mod gone_base;
 mod harnesses;

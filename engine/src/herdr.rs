@@ -111,6 +111,9 @@ pub const HERDR_SESSION: &str = "HERDR_SESSION";
 /// The variable herdr sets in every pane it starts to the id of the pane's workspace.
 const HERDR_WORKSPACE_ID: &str = "HERDR_WORKSPACE_ID";
 
+/// The variable herdr sets in every pane it starts to the pane's id.
+const HERDR_PANE_ID: &str = "HERDR_PANE_ID";
+
 /// Which of this machine's herdr servers the herdr CLI reaches, as the two variables of its environment that pick it,
 /// HERDR_SOCKET_PATH and HERDR_SESSION, each as it was set or unset. herdr's own `--session` flag, which wins over
 /// both, is never given. state.json holds it as {"HERDR_SOCKET_PATH": ..., "HERDR_SESSION": ...}, each a string, or
@@ -235,6 +238,10 @@ pub trait Herdr: Workspaces {
     /// Whether the pane is still there (herdr's pane_not_found is false).
     fn pane_exists(&self, pane: &str) -> Result<bool, HerdrError>;
 
+    /// Close the pane in server, taken as Workspaces takes it, with what runs in it; one that is gone already is no
+    /// error (herdr's pane_not_found). The last pane of a workspace takes the workspace with it.
+    fn close_pane(&self, pane: &str, server: Option<&HerdrServer>) -> Result<(), HerdrError>;
+
     /// Bring the agent's pane to the front.
     fn focus(&self, name: &str) -> Result<(), HerdrError>;
 
@@ -253,6 +260,9 @@ pub trait Herdr: Workspaces {
     /// The workspace of the pane this process runs in, whose closing would end the process, without asking herdr. None
     /// outside a herdr pane, and when the commands are forwarded to a herdr machine, whose workspaces are others.
     fn own_workspace(&self) -> Option<String>;
+
+    /// The pane this process runs in, without asking herdr. None where own_workspace is.
+    fn own_pane(&self) -> Option<String>;
 }
 
 /// A run's herdr workspace, by its id and the server of this machine it is in: what close tells and closes after the
@@ -429,6 +439,16 @@ impl ProcessHerdr {
     /// This herdr, its commands reaching server whatever server its own environment picks.
     fn in_server(&self, server: &HerdrServer) -> ProcessHerdr {
         ProcessHerdr { env: Arc::new(server.select(&self.env)), ..self.clone() }
+    }
+
+    /// The id that variable, one herdr sets in every pane it starts, holds in this process's environment. None when it
+    /// is unset, and when the commands are forwarded to a machine, whose ids are others.
+    fn own_place(&self, variable: &str) -> Option<String> {
+        if self.machine.is_some() {
+            return None;
+        }
+        let (_, id) = self.env.iter().rev().find(|(k, _)| k == variable)?;
+        id.to_str().map(String::from)
     }
 
     /// The herdr machine the commands are forwarded to; None for this machine's herdr.
@@ -742,6 +762,10 @@ impl Herdr for ProcessHerdr {
         Ok(unless_code("pane_not_found", self.call(&["pane", "get", pane]))?.is_some())
     }
 
+    fn close_pane(&self, pane: &str, server: Option<&HerdrServer>) -> Result<(), HerdrError> {
+        unless_code("pane_not_found", self.reaching_server(server).call(&["pane", "close", pane])).map(drop)
+    }
+
     fn focus(&self, name: &str) -> Result<(), HerdrError> {
         self.call(&["agent", "focus", name]).map(drop)
     }
@@ -761,11 +785,11 @@ impl Herdr for ProcessHerdr {
     }
 
     fn own_workspace(&self) -> Option<String> {
-        if self.machine.is_some() {
-            return None;
-        }
-        let (_, workspace) = self.env.iter().rev().find(|(k, _)| k == HERDR_WORKSPACE_ID)?;
-        workspace.to_str().map(String::from)
+        self.own_place(HERDR_WORKSPACE_ID)
+    }
+
+    fn own_pane(&self) -> Option<String> {
+        self.own_place(HERDR_PANE_ID)
     }
 }
 

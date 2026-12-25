@@ -306,6 +306,12 @@ impl Agents for AcpAgents<'_> {
         None
     }
 
+    /// Always as close, for the reason close_unless_inside is.
+    fn vacate(&self, run: &mut RunState, human: &dyn Human) -> bool {
+        self.close(run, human);
+        false
+    }
+
     /// The record names the agent `<role>-<run key>`, as herdr's, and places it nowhere. The role's journal is opened
     /// first (journal), so that a saved record never lists an agent whose conversation the app cannot read.
     /// Errors: the journal cannot be read, created or begun.
