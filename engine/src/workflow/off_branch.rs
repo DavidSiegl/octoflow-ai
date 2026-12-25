@@ -234,10 +234,9 @@ impl Workflow<'_> {
 
     /// What the fix round under way left off branch, the run's, which is at the commit holds, or is to be made there
     /// where it is gone: each other branch, or a detached HEAD, that has a commit made in tree, the round's worktree,
-    /// which branch lacks. A branch that was only looked at has commits
-    /// branch lacks too, but none made there. Not what WatchFix::known_off_branch names or holds, and what
-    /// WatchFix::went_without names only with a commit that is new since, whose work may rest on it. None where nothing
-    /// is left. Errors: git's.
+    /// which branch lacks. A branch that was only looked at has commits branch lacks too, but none made there. Not what
+    /// WatchFix::known_off_branch names or holds, and what WatchFix::went_without names only with a commit that is new
+    /// since, whose work may rest on it. None where nothing is left. Errors: git's.
     fn left_off(&self, tree: &str, branch: &str, holds: &str) -> Result<Option<LeftOut>, OrchestratorError> {
         let Some(fix) = self.state.watch_fixes.last() else { return Ok(None) };
         let (known, without) = (&fix.known_off_branch, &fix.went_without);

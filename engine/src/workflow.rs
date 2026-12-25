@@ -22,7 +22,8 @@ use crate::git_names::is_branch_name;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
 use crate::host::{
-    git_status, holds_nothing, tracking_ref, Host, LeaksFound, Published, PushError, Scanned, GATE_SCANS, PUSH_SCANS,
+    git_status, holds_nothing, shlex_quote, tracking_ref, Host, LeaksFound, Published, PushError, Scanned, GATE_SCANS,
+    PUSH_SCANS,
 };
 use crate::host_job::{self, StartError};
 use crate::human::Human;
@@ -37,7 +38,8 @@ use crate::project_dir::{checkout_runs, CheckoutRun};
 use crate::prompts::Prompts;
 use crate::proofs::PROOF_TIMEOUT;
 use crate::pull_request::{
-    branch_name, commit_note, commit_title, pr_body, provenance, spec_title, uncut_pr_body, GateEvidence, QualityFile,
+    branch_name, commit_note, commit_title, is_branch_of, pr_body, provenance, spec_title, uncut_pr_body, GateEvidence,
+    QualityFile,
 };
 use crate::quality::parse_gate;
 use crate::run_branch::{branch_fate, BranchFate};
@@ -1905,21 +1907,33 @@ impl<'a> Workflow<'a> {
     /// base that is a rewrite of the run's own commits, for a fix round an amend of its one. A commit base reaches is
     /// in none of those, so a rewrite of them leaves it: the run's commits have to go on another one, or it to origin.
     /// For a fix round it means that the pull request's branch no longer has base, whatever else was found: a resume
-    /// drops such a round (take_up_left_round), so nothing done to its commit gets that pushed.
+    /// drops such a round (take_up_left_round), so nothing done to its commit gets that pushed. What becomes of branch
+    /// then is end_fix_round's.
     fn after_a_leak(&self, leaks: &LeaksFound, base: &str, branch: &str) -> String {
         let (s, wd) = (&self.state, self.state.work_dir());
         // One that git cannot place is told of as the run's own, as most are, rather than lose what was found.
         let is_below = |commit: &&str| self.host.is_ancestor(wd, commit, base).unwrap_or(false);
         let commits: BTreeSet<&str> = leaks.leaks.iter().map(|leak| leak.commit.as_str()).collect();
         let (below, own): (Vec<&str>, Vec<&str>) = commits.into_iter().partition(is_below);
+        let quoted = shlex_quote(branch);
         let mut told = leaks.to_string();
         if s.phase == WATCH && !below.is_empty() {
+            let branch_fate_told = if is_branch_of(branch, &s.run_id) {
+                format!(
+                    "and, once its worktree is removed, moves {branch} back to {base}, without what the round \
+                     committed. To keep that, first give it"
+                )
+            } else {
+                format!(
+                    "and leaves {branch}, which the run did not make, where it is, with what the round committed. A \
+                     later fix round may still move it; to keep what it has, first give that"
+                )
+            };
             told += &format!(
                 "\nThe fix round started on {base}, whose history has {}, and no branch or tag of {REMOTE}'s that the \
                  scan knew of has that any more: the pull request's branch was rewritten or deleted since. Revoke the \
-                 secret. Unless the pull request is open at {base} again, resuming the run drops the fix round and \
-                 moves {branch} back to {base}, without what the round committed. To keep that, first give it a branch \
-                 of its own, with `git branch <name> {branch}` in {wd}.",
+                 secret. Unless the pull request is open at {base} again, resuming the run drops the fix round \
+                 {branch_fate_told} a branch of its own, with `git branch <name> {quoted}` in {wd}.",
                 below.join(", ")
             );
             return told;
@@ -1947,7 +1961,7 @@ impl<'a> Workflow<'a> {
                 "\nThe run's own commits are made on top of {}, so rewriting them does not take the secret out of it, \
                  and no branch or tag of {REMOTE}'s that the scan knew of has it. Revoke the secret. Then either put \
                  the run's commits on a commit of {REMOTE}'s without it, with `git rebase --onto <commit> {base} \
-                 {branch}` in {wd}, or push it to a branch of {REMOTE}'s yourself, and resume the run: it stays in \
+                 {quoted}` in {wd}, or push it to a branch of {REMOTE}'s yourself, and resume the run: it stays in \
                  phase {} and pushes again.",
                 below.join(", "),
                 s.phase
