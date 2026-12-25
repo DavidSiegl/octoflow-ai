@@ -21,7 +21,9 @@ use crate::error::OrchestratorError;
 use crate::git_names::is_branch_name;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
-use crate::host::{git_status, holds_nothing, tracking_ref, Host, PushError, Scanned};
+use crate::host::{
+    git_status, holds_nothing, tracking_ref, Host, Published, PushError, Scanned, GATE_SCANS, PUSH_SCANS,
+};
 use crate::host_job::{self, StartError};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
@@ -1130,9 +1132,9 @@ impl<'a> Workflow<'a> {
     /// which it asked for with its pull request.
     fn check_gitleaks(&self) -> Result<(), OrchestratorError> {
         if self.will_push() {
-            self.host.check_gitleaks(Scanned::Unpublished)
+            self.host.check_gitleaks(PUSH_SCANS)
         } else if self.gate_ahead() {
-            self.host.check_gitleaks(Scanned::SinceBase)
+            self.host.check_gitleaks(GATE_SCANS)
         } else {
             Ok(())
         }
@@ -1588,9 +1590,10 @@ impl<'a> Workflow<'a> {
             let leaks = self.state.leaks_path("publish");
             let base = self.state.base.clone();
             let base = base.ok_or_else(|| OrchestratorError("a publish before the run has a base".into()))?;
+            let published = self.published()?;
             // Scanned before the merge too, so that rewriting the run's commits never has to undo a merge.
             self.rewrite_on_leak(&base, |host, base, branch| {
-                host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished, &leaks)
+                host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished(&published), &leaks)
             })?;
             if self.state.opens_pull_request() {
                 // A conflict is left to the human: the branch is pushed without the merge and the pull request says
@@ -1829,16 +1832,27 @@ impl<'a> Workflow<'a> {
         Ok(kept)
     }
 
+    /// What origin has now, for a scan of the run's branch and its push (Host::published), asked again through a short
+    /// outage of origin (reaching_origin). Errors: origin still cannot be asked, or its URLs are not the run's; the run
+    /// has no branch, or no URLs of origin's (hold_origin).
+    fn published(&self) -> Result<Published, OrchestratorError> {
+        let s = &self.state;
+        let (Some(branch), Some(origin)) = (&s.branch, &s.origin_urls) else {
+            return Err(OrchestratorError(format!("a push before the run has a branch and {REMOTE}'s URLs")));
+        };
+        self.reaching_origin(|| self.host.published(&s.cwd, &format!("refs/heads/{branch}"), origin))
+            .map_err(|e| OrchestratorError(format!("nothing was pushed: {e}")))
+    }
+
     /// Push the run's branch from wd, the run's work directory or a fix round's worktree, once the scan of its commits
     /// beyond base finds no secret (Host::push_branch), and have it track origin's branch; leaks_path is where the
     /// scan's report goes. A branch that is at another commit after the push is logged, since what it got meanwhile is
     /// not on origin. A failure to track, or to read that commit, is only logged too: origin has the branch by then.
-    /// Errors: as rewrite_on_leak, nothing pushed; origin's URLs are not the run's, or it has none (hold_origin).
+    /// Errors: as rewrite_on_leak and published, nothing pushed; origin's URLs are not the run's.
     fn push_branch(&self, wd: &str, base: &str, leaks_path: &str) -> Result<(), OrchestratorError> {
-        let origin = self.state.origin_urls.as_ref();
-        let origin = origin.ok_or_else(|| OrchestratorError(format!("a push before the run has {REMOTE}'s URLs")))?;
+        let published = self.published()?;
         self.rewrite_on_leak(base, |host, base, branch| {
-            let pushed = host.push_branch(wd, &self.state.cwd, branch, base, leaks_path, origin)?;
+            let pushed = host.push_branch(wd, &self.state.cwd, branch, base, leaks_path, &published)?;
             if let Err(e) = host.track_origin_branch(wd, branch) {
                 self.human.log(&format!("pushed {branch}, but could not set its upstream to {REMOTE}'s branch: {e}"));
             }

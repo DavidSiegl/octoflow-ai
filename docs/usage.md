@@ -40,7 +40,11 @@ that started its first quality round, so updating octoflow updates the gate for 
 - For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.24+ and git 2.36+. Every
   push, every pull request's title and description, and every reply `--answer-reviews` posts, is first scanned for
   secrets with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a finding, or when gitleaks did not
-  read all of it. The commits are scanned as they were made: `git replace` and `.git/info/grafts` do not count. A git
+  read all of it. A push is scanned for the commits that are on no branch or tag of `origin`'s, which the run asks
+  `origin` for right before the scan; where it needs to know what is below a branch your clone does not have yet, it
+  fetches that branch's commits, and changes none of your refs. So a commit that only a since deleted or rewritten
+  branch of `origin`'s had is scanned again, and nothing is pushed while `origin` cannot be asked. The commits are
+  scanned as they were made: `git replace` and `.git/info/grafts` do not count. A git
   hook of yours that runs `git gc` during a run can delete history that only `.git/info/grafts` keeps. With gitleaks
   8.24, a scan of commits among which `.gitleaks.toml` allowlists one by its id stops the run with "it did not read
   all of it", since 8.24 leaves that commit out of what it says it read; gitleaks 8.25 or newer counts it. A

@@ -38,6 +38,7 @@ mod other_runs_branch;
 mod other_workflows;
 mod prompt_delivery;
 mod proofs;
+mod published_history;
 mod pull_request;
 mod quality_gate;
 mod quality_resume;

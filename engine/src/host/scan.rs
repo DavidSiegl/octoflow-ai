@@ -4,8 +4,9 @@
 
 use std::fmt;
 
-use super::{checked, checked_git, git_argv, git_test, git_timed, Completed, Host, DEFAULT_TIMEOUT};
-use crate::constants::{GITLEAKS_ALLOW, GITLEAKS_EXTEND_DEPTH, GITLEAKS_INSTALL, GITLEAKS_TIMEOUT, REMOTE};
+use super::published::{not_reached_by, Published};
+use super::{checked, checked_git, git_argv, git_test, git_with_stdin, Completed, Host, DEFAULT_TIMEOUT};
+use crate::constants::{GITLEAKS_ALLOW, GITLEAKS_EXTEND_DEPTH, GITLEAKS_INSTALL, GITLEAKS_TIMEOUT};
 use crate::error::{shortened, OrchestratorError};
 use crate::quality::Leak;
 use serde_json::Value;
@@ -35,24 +36,20 @@ impl fmt::Display for LeaksFound {
     }
 }
 
+/// Why a run that pushes needs gitleaks, for Host::check_gitleaks: a clause that opens its error.
+pub const PUSH_SCANS: &str = "this run pushes, and every push is scanned for secrets first";
+/// PUSH_SCANS for a run that is gated and does not push.
+pub const GATE_SCANS: &str = "the quality gate scans each snapshot for secrets before it judges it";
+
 /// Which of the commits reachable from the one scanned a secret scan reads (Host::scan_secrets).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scanned {
-    /// Those no origin ref reaches: what a push of the commit would publish.
-    Unpublished,
+pub enum Scanned<'p> {
+    /// Those origin does not have, by what it said (Host::published): what a push of the commit would publish. What only
+    /// a branch since deleted or rewritten there had is among them.
+    Unpublished(&'p Published),
     /// Those the run's base does not reach: the change alone, for a snapshot judged where it is, which publishes
     /// nothing, so the commits below the base, the human's, are none of its concern.
     SinceBase,
-}
-
-impl Scanned {
-    /// Why a run whose scans read these commits needs gitleaks, as a clause that opens an error.
-    pub(super) fn why_gitleaks(self) -> &'static str {
-        match self {
-            Scanned::Unpublished => "this run pushes, and every push is scanned for secrets first",
-            Scanned::SinceBase => "the quality gate scans each snapshot for secrets before it judges it",
-        }
-    }
 }
 
 /// Host::scan_secrets, which says what it does.
@@ -61,21 +58,21 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
     cwd: &str,
     commit: &str,
     base: &str,
-    scanned: Scanned,
+    scanned: Scanned<'_>,
     report_path: &str,
 ) -> Result<Vec<Leak>, OrchestratorError> {
     let pushed = |e: OrchestratorError| OrchestratorError(format!("nothing was pushed: {e}"));
     let BaseRules { directory: rules, config, ignore } = write_base_rules(host, cwd, base, report_path, pushed)?;
     let on = host.ssh_target().map(|t| format!(" on {t}")).unwrap_or_default();
     let failed = match scanned {
-        Scanned::Unpublished => {
+        Scanned::Unpublished(_) => {
             format!("gitleaks could not scan what the push would publish{on}, so nothing was pushed")
         }
         Scanned::SinceBase => format!("gitleaks could not scan the change{on}, so nothing judged it"),
     };
     let excluded = match scanned {
-        Scanned::Unpublished => format!("--remotes={REMOTE}"),
-        Scanned::SinceBase => base.to_string(),
+        Scanned::Unpublished(published) => not_reached_by(&published.tips),
+        Scanned::SinceBase => not_reached_by([&base.to_string()]),
     };
     let range = fixed_range(host, cwd, commit, &excluded)?;
     if let Some(merge) = range.octopus {
@@ -214,17 +211,17 @@ struct FixedRange {
     octopus: Option<String>,
 }
 
-/// The commits of cwd's repository reachable from commit but not from excluded, a revision or `--remotes=<remote>`, as
-/// they are now: a ref that moves later, as when another run pushes or the user fetches, does not change what revisions
-/// selects.
+/// The commits of cwd's repository reachable from commit but not from excluded, revisions as not_reached_by writes them,
+/// as they are now: a ref that moves later, as when another run pushes or the user fetches, does not change what
+/// revisions selects.
 fn fixed_range<H: Host + ?Sized>(
     host: &H,
     cwd: &str,
     commit: &str,
     excluded: &str,
 ) -> Result<FixedRange, OrchestratorError> {
-    let args = ["rev-list", "--topo-order", "--boundary", "--parents", commit, "--not", excluded];
-    let listed = git_timed(host, cwd, &args, GITLEAKS_TIMEOUT)?;
+    let args = ["rev-list", "--topo-order", "--boundary", "--parents", commit, "--stdin"];
+    let listed = git_with_stdin(host, cwd, &args, excluded, GITLEAKS_TIMEOUT)?;
     // A line is a commit's id and its parents'. The commits come first, commit itself before the rest; then, each after
     // a "-", their parents outside the range, which reach all that excluded takes out of it.
     let (outside, inside): (Vec<&str>, Vec<&str>) = listed.lines().partition(|line| line.starts_with('-'));
@@ -711,4 +708,4 @@ fn split_bytes<'a>(bytes: &'a [u8], separator: &[u8]) -> Vec<&'a [u8]> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::host) mod tests;

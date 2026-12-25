@@ -21,6 +21,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod origin_urls;
 mod process;
+mod published;
 mod saved_runs;
 mod scan;
 
@@ -31,9 +32,10 @@ pub(crate) use process::{
     kill_group, own_group, run_process, spawn_detached, start_time, unblock_signals, Detached, ProcessError,
     INTERRUPT_GRACE_MS,
 };
+pub use published::Published;
 pub use saved_runs::RunScope;
 pub(crate) use saved_runs::{run_dirs_not_utf8_in, run_states_in};
-pub use scan::{LeaksFound, Scanned};
+pub use scan::{LeaksFound, Scanned, GATE_SCANS, PUSH_SCANS};
 
 use crate::quality::Leak;
 use crate::state::SavedRun;
@@ -736,7 +738,7 @@ pub trait Host {
         // Both refs by their full names, so that the branch is what is fetched, and is stored, whatever tags origin has
         // and whatever fetch refspec the clone is configured with. With a destination named, git would bring tags too.
         let refspec = format!("+refs/heads/{branch}:{tracked}");
-        origin_read(self, cwd, &["fetch", "--quiet", "--no-tags", REMOTE, &refspec])
+        origin_read(self, cwd, &["fetch", "--quiet", "--no-tags", REMOTE, &refspec], None)
             .map_err(|e| OrchestratorError(format!("could not fetch {branch} from {REMOTE}: {e}")))?;
         Ok(self.git(cwd, &["rev-parse", "--verify", &format!("{tracked}^{{commit}}")])?.trim().to_string())
     }
@@ -1067,10 +1069,11 @@ pub trait Host {
     /// takes them. A commit the branch gets after the call began stays local, and so does every tag, whatever
     /// push.followTags says. The branch's upstream is left as it is (track_origin_branch). The push, and so a pre-push
     /// hook, which is given `<commit id>^{commit}` as the local ref's name, runs in cwd; checkout, cwd itself or the
-    /// checkout cwd is a worktree of, is where a relative origin URL is resolved. origin is what origin_urls must give
-    /// in cwd once the scan is done, right before the push. Errors: PushError::Leaks with what the scan found, or
-    /// PushError::Failed when it cannot judge, origin's URLs are others (OriginUrls::changed_to) or the push fails, as
-    /// one that is no fast-forward does; nothing is pushed then.
+    /// checkout cwd is a worktree of, is where a relative origin URL is resolved. published is what origin has, asked
+    /// just before; the URLs it was asked at are what origin_urls must give in cwd once the scan is done, right before
+    /// the push. Errors: PushError::Leaks with what the scan found, or PushError::Failed when it cannot judge, origin's
+    /// URLs are others (OriginUrls::changed_to) or the push fails, as one that is no fast-forward does; nothing is
+    /// pushed then.
     fn push_branch(
         &self,
         cwd: &str,
@@ -1078,11 +1081,12 @@ pub trait Host {
         branch: &str,
         base: &str,
         report_path: &str,
-        origin: &OriginUrls,
+        published: &Published,
     ) -> Result<String, PushError> {
+        let origin = &published.urls;
         let commit = self.git(cwd, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
         let commit = commit.trim();
-        self.refuse_leaks(cwd, commit, base, Scanned::Unpublished, report_path)?;
+        self.refuse_leaks(cwd, commit, base, Scanned::Unpublished(published), report_path)?;
         let push_url = if cwd == checkout { None } else { worktree_push_setting(self, origin, checkout)? };
         // `^{commit}` has git read the id as the commit's: a bare one it first looks up as the name of a ref.
         let refspec = format!("{commit}^{{commit}}:refs/heads/{branch}");
@@ -1108,18 +1112,31 @@ pub trait Host {
         }
     }
 
-    /// Check that gitleaks can run here, for a run whose secret scans read scanned's commits.
-    ///
-    /// Errors, when it cannot (gitleaks_problem), as "<why the run needs gitleaks>, but <problem>: <how to install
-    /// it>", the reason being scanned's: the pushes for Scanned::Unpublished, the gate's snapshots for SinceBase.
-    fn check_gitleaks(&self, scanned: Scanned) -> Result<(), OrchestratorError> {
+    /// Check that gitleaks can run here, for a run that needs it for what needed_for says, PUSH_SCANS or GATE_SCANS.
+    /// Errors, when it cannot (gitleaks_problem), as "<needed_for>, but <problem>: <how to install it>".
+    fn check_gitleaks(&self, needed_for: &str) -> Result<(), OrchestratorError> {
         match self.gitleaks_problem() {
             Some(problem) => {
-                let why = scanned.why_gitleaks();
-                Err(OrchestratorError(format!("{why}, but {problem}: {}", crate::constants::GITLEAKS_INSTALL)))
+                Err(OrchestratorError(format!("{needed_for}, but {problem}: {}", crate::constants::GITLEAKS_INSTALL)))
             }
             None => Ok(()),
         }
+    }
+
+    /// What origin has now, for a scan and a push of commit, a revision of cwd's repository. cwd is the project's
+    /// checkout, where a relative URL of origin's resolves, and origin the URLs it has there, which the caller has just
+    /// checked.
+    ///
+    /// Only what origin answers counts, not what the clone's refs say it has. Where those say it had some of commit's
+    /// history that no branch or tag here accounts for, the branches of origin's that the clone lacks are fetched to
+    /// find it, without a change to any ref. What origin has but is not found so, as below a tag the clone lacks, is
+    /// taken for unpublished, and scanned.
+    ///
+    /// Errors: origin cannot be asked or a fetch from it fails, which crate::workflow::reaching_origin can wait out; git
+    /// cannot read commit.
+    fn published(&self, cwd: &str, commit: &str, origin: &OriginUrls) -> Result<Published, OrchestratorError> {
+        published::read_published(self, cwd, commit, origin)
+            .map_err(|e| OrchestratorError(format!("could not read which commits {REMOTE} has: {e}")))
     }
 
     /// PushError::Leaks when scan_secrets finds any in the scanned commits reachable from commit, and
@@ -1130,7 +1147,7 @@ pub trait Host {
         cwd: &str,
         commit: &str,
         base: &str,
-        scanned: Scanned,
+        scanned: Scanned<'_>,
         report_path: &str,
     ) -> Result<(), PushError> {
         let leaks = self.scan_secrets(cwd, commit, base, scanned, report_path)?;
@@ -1141,11 +1158,9 @@ pub trait Host {
     }
 
     /// The secrets gitleaks finds, and the `gitleaks:allow` comments added, in the scanned commits reachable from
-    /// commit: for Scanned::Unpublished, those a push of it would publish, reachable from no origin ref; for
-    /// Scanned::SinceBase, those base does not reach. A merge's own content is what it adds beyond git's
-    /// automatic merge of its parents (git's remerge diff), and a range holding a merge of three or more parents, of
-    /// which git gives no such diff, is refused. For Scanned::Unpublished, a remote-tracking ref for a branch origin
-    /// has since deleted or rewritten narrows the range: what only it reaches was public once, and is not scanned again.
+    /// commit: those that scanned names. A merge's own content is what it adds beyond git's automatic merge of its
+    /// parents (git's remerge diff), and a range holding a merge of three or more parents, of which git gives no such
+    /// diff, is refused.
     ///
     /// The rules come from base, a commit before the change: its .gitleaks.toml (else gitleaks' defaults), each file
     /// it extends with `[extend] path`, in turn, and its .gitleaksignore (else none), and nothing the change holds, so
@@ -1171,7 +1186,7 @@ pub trait Host {
         cwd: &str,
         commit: &str,
         base: &str,
-        scanned: Scanned,
+        scanned: Scanned<'_>,
         report_path: &str,
     ) -> Result<Vec<Leak>, OrchestratorError> {
         scan::scan_secrets(self, cwd, commit, base, scanned, report_path)
@@ -1226,7 +1241,7 @@ pub trait Host {
     /// The commit origin's branch is at; None when origin has no such branch.
     fn remote_branch_commit(&self, cwd: &str, branch: &str) -> Result<Option<String>, OrchestratorError> {
         let git_ref = format!("refs/heads/{branch}");
-        let out = origin_read(self, cwd, &["ls-remote", REMOTE, &git_ref])?;
+        let out = origin_read(self, cwd, &["ls-remote", REMOTE, &git_ref], None)?;
         // ls-remote matches its pattern against the end of each ref's name, so the exact name is picked out.
         Ok(out.lines().find_map(|line| {
             let (commit, name) = line.split_once('\t').unwrap_or((line, ""));
@@ -1237,7 +1252,7 @@ pub trait Host {
     /// origin's default branch, the one its HEAD names, as origin answers now. Errors: origin cannot be asked, or its
     /// HEAD names no branch, as for an empty origin.
     fn origin_default_branch(&self, cwd: &str) -> Result<String, OrchestratorError> {
-        let out = origin_read(self, cwd, &["ls-remote", "--symref", REMOTE, "HEAD"])?;
+        let out = origin_read(self, cwd, &["ls-remote", "--symref", REMOTE, "HEAD"], None)?;
         // A symref's line is `ref: refs/heads/<branch>\tHEAD`; the line after it is the commit's.
         let named = out.lines().find_map(|line| line.strip_prefix("ref: ")?.strip_suffix("\tHEAD"));
         match named.and_then(|r| r.strip_prefix("refs/heads/")) {
@@ -2027,14 +2042,31 @@ fn git_timed<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str], timeout: u64)
     checked(host, &git_argv(cwd, args), host.git_run(cwd, args, timeout)?)
 }
 
+/// git_timed for a command that reads stdin on its standard input.
+fn git_with_stdin<H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    args: &[&str],
+    stdin: &str,
+    timeout: u64,
+) -> Result<String, OrchestratorError> {
+    let argv = git_argv(cwd, args);
+    checked_git(host, cwd, &argv, host.run(&argv, Some(stdin), timeout)?)
+}
+
 /// Host::git for a command that reads origin, run through ORIGIN_READ with NETWORK_TIMEOUT. Its failure names the git
 /// command, not the script, when git fails and when it runs past NETWORK_TIMEOUT (ORIGIN_SILENT); one that cannot be
-/// started names the script.
-fn origin_read<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<String, OrchestratorError> {
+/// started names the script. stdin is what git reads on its standard input, if anything.
+fn origin_read<H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> Result<String, OrchestratorError> {
     let git = git_argv(cwd, args);
     let mut argv = vec!["sh", "-c", ORIGIN_READ, "_", cwd];
     argv.extend(args);
-    let exec = host.exec(&argv, None, NETWORK_TIMEOUT).map_err(|e| match e {
+    let exec = host.exec(&argv, stdin.map(str::as_bytes), NETWORK_TIMEOUT).map_err(|e| match e {
         ExecError::TimedOut(_) => {
             OrchestratorError(format!("{}: {ORIGIN_SILENT} {NETWORK_TIMEOUT} seconds", shlex_join(&git)))
         }

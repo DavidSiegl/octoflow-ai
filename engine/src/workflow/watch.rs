@@ -12,7 +12,7 @@ use super::{turn, Outcome, Stopped, Workflow};
 use crate::constants::REMOTE;
 use crate::error::OrchestratorError;
 use crate::host::{
-    git_status, Check, CheckOutcome, FailedCheck, GhError, ReviewThread, Scanned, WatchedPr, FAILED_LOG_LINES,
+    git_status, Check, CheckOutcome, FailedCheck, GhError, ReviewThread, WatchedPr, FAILED_LOG_LINES, PUSH_SCANS,
 };
 use crate::json::Object;
 use crate::local_gate;
@@ -236,7 +236,7 @@ impl<'a> Workflow<'a> {
             return self.end_fix_round(FixEnd::Dropped, &said);
         }
         // As check_start would for a run with work ahead, which it does not take for a watch.
-        self.host.check_gitleaks(Scanned::Unpublished)?;
+        self.host.check_gitleaks(PUSH_SCANS)?;
         if self.state.quality_gate.is_on() {
             local_gate::preflight(self.host)?;
         }

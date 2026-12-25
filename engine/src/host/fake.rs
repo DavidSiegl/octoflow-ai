@@ -10,12 +10,13 @@ use indexmap::IndexMap;
 
 use super::origin_urls::ANY_SUBMODULE;
 use super::{
-    ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, Issue, ListedIssue, PutBack, RestoreError,
-    ReviewThread, RunFileText, Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
+    origin_read, ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, Issue, ListedIssue, Published,
+    PutBack, RestoreError, ReviewThread, RunFileText, Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
 };
 use crate::constants::{RUNS_DIR, WORKTREES_DIR};
 use crate::error::OrchestratorError;
 use crate::host::tests::FAKE_TOKEN;
+use crate::origin_urls::OriginUrls;
 use crate::quality::Leak;
 use crate::state::{run_key, SavedRun};
 use serde_json::Value;
@@ -50,7 +51,8 @@ pub(crate) fn commit_on(parent: &str) -> String {
 pub(crate) struct Scan {
     pub commit: String,
     pub base: String,
-    pub scanned: Scanned,
+    /// What Scanned::Unpublished held; None for Scanned::SinceBase.
+    pub published: Option<Published>,
     pub report_path: String,
 }
 
@@ -942,13 +944,16 @@ impl FakeState {
         ok("")
     }
 
-    /// `git ls-remote` of origin's one branch a ref names, nothing when remote has none, or of the branch origin's HEAD
+    /// `git ls-remote` of all origin's branches, of the one a ref names, nothing when remote has none, or of the branch origin's HEAD
     /// names (origin_head); it fails with list_remote_error when that is set.
     fn git_ls_remote(&mut self, args: &[&str]) -> Completed {
         if let Some(error) = self.list_remote_error.as_deref().filter(|_| fails(&mut self.list_remote_failures_left)) {
             return Completed::new(128, "", error);
         }
         match args {
+            ["ls-remote", "--heads", "--tags", "origin"] => {
+                ok(&self.remote.iter().map(|(b, c)| format!("{c}\trefs/heads/{b}\n")).collect::<String>())
+            }
             ["ls-remote", "origin", git_ref] => {
                 let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
                 ok(&self.remote.get(b).map(|c| format!("{c}\t{git_ref}\n")).unwrap_or_default())
@@ -1326,19 +1331,29 @@ impl Host for FakeHost {
         self.state().gitleaks_missing.then(|| "gitleaks cannot be started (not found)".to_string())
     }
 
+    /// What remote holds, as `ls-remote` lists it: this clone has each commit.
+    fn published(&self, cwd: &str, _commit: &str, origin: &OriginUrls) -> Result<Published, OrchestratorError> {
+        let listed = origin_read(self, cwd, &["ls-remote", "--heads", "--tags", "origin"], None)?;
+        let tips = listed.lines().filter_map(|line| Some(line.split_once('\t')?.0.to_string())).collect();
+        Ok(Published { urls: origin.clone(), tips })
+    }
+
     fn scan_secrets(
         &self,
         _cwd: &str,
         commit: &str,
         base: &str,
-        scanned: Scanned,
+        scanned: Scanned<'_>,
         report_path: &str,
     ) -> Result<Vec<Leak>, OrchestratorError> {
         let mut s = self.state();
         s.scans.push(Scan {
             commit: commit.to_string(),
             base: base.to_string(),
-            scanned,
+            published: match scanned {
+                Scanned::Unpublished(published) => Some(published.clone()),
+                Scanned::SinceBase => None,
+            },
             report_path: report_path.to_string(),
         });
         if !s.leaks.is_empty() {

@@ -5,3 +5,8 @@ Level: patch
   `url.<base>` setting has a password or an HTTP user name, where git's settings cannot be read, and for a fetch, or
   a push that may go on to submodules, in a project that has or once had one. docs/usage.md, "When `origin`'s URLs
   change", has the details.
+- The secret scan before a push reads the commits that no branch or tag of `origin`'s has, as `origin` says right before
+  the scan, and no longer goes by the clone's last fetch. A commit that only a since deleted or rewritten branch of
+  `origin`'s had is scanned again, so a secret in it now stops the push. Where the clone lacks a branch it needs for
+  that, the run fetches its commits without changing a ref. While `origin` cannot be asked, nothing is pushed; a short
+  outage is waited out.
