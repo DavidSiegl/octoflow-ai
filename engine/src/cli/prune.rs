@@ -11,9 +11,10 @@ use crate::constants::{BRANCH_PREFIX, CLOSED_BRANCH_GRACE};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, GhError, Host, PullRequest};
 use crate::host_job;
+use crate::origin_failure::origin_unreachable;
 use crate::run_worktree::{run_worktree, RunWorktree};
 use crate::state::{RunState, SavedRun};
-use crate::workflow::{origin_unreachable, reaching_origin, Collaborators};
+use crate::workflow::{reaching_origin, Collaborators};
 
 /// A run's branch_cleanup once both sides of its branch are gone.
 pub const BRANCH_DELETED: &str = "deleted";

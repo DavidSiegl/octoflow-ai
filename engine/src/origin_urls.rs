@@ -1,5 +1,5 @@
-//! What a run saves of the URLs git reaches origin by, how two such records are compared, and what of a URL is shown,
-//! also where git quotes one (without_logins). Asking git for the URLs is the host's (crate::host::Host::origin_urls).
+//! What a run saves of the URLs git reaches origin by, how two such records are compared, what of a URL is shown, and
+//! whether one may hold a login. Asking git for the URLs is the host's (crate::host::Host::origin_urls).
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -7,15 +7,9 @@ use sha2::{Digest, Sha256};
 use crate::constants::REMOTE;
 use crate::error::OrchestratorError;
 
-mod quoted;
-
-pub use quoted::without_logins;
-
 /// What starts the text kept of a URL that is not to be shown (kept); a sha256 in hex follows. A URL that starts with
 /// it itself is kept that way too, so no URL passes for the digest of another.
 const NOT_SHOWN: &str = "URL not shown: ";
-/// What the human is shown in place of such a URL.
-const HIDDEN: &str = "a URL that is not shown, as it may hold a login";
 
 /// Every URL git fetches from origin by and pushes to it by, in git's order, after what `url.<base>.insteadOf` and
 /// `pushInsteadOf` make of them; each as kept gives it, so that it can be saved, and so that two that differ in the
@@ -85,10 +79,35 @@ pub fn url_shown(url: &str) -> String {
     kept_shown(&kept(url))
 }
 
+/// Whether url, a git remote's or the start of one, holds a password or an HTTP user name, or may. An ssh user name
+/// without a password is none, so that one whose user name is `git`, which forges give everyone, holds none whatever
+/// `@` its path has.
+pub fn may_hold_login(url: &str) -> bool {
+    let kept = kept(url);
+    // Without `git@`, so that the colons of an IPv6 host are no port's.
+    let of_git_alone = || ssh_login(url) == Some("git") && port_is_none_or_number(&url.replacen("git@", "", 1));
+    if kept == url || of_git_alone() {
+        return false;
+    }
+    // Where kept has cut a login: an ssh one is a secret with a password alone.
+    kept.starts_with(NOT_SHOWN) || ssh_login(url).is_none_or(|login| login.contains(':'))
+}
+
+/// What stands before the last `@` that may end a login in url, one that git has ssh reach; None for any other url, and
+/// where there is none.
+fn ssh_login(url: &str) -> Option<&str> {
+    let before_path = match url.split_once("://") {
+        Some(("ssh" | "git+ssh" | "ssh+git", address)) => address.split('/').next(),
+        None if is_host_and_path(url) => url.split(':').next(),
+        _ => None,
+    };
+    before_path?.rsplit_once('@').map(|(login, _)| login)
+}
+
 /// What url_shown gives for the URL that kept gave url for.
 fn kept_shown(url: &str) -> String {
     match url.starts_with(NOT_SHOWN) {
-        true => HIDDEN.to_string(),
+        true => "a URL that is not shown, as it may hold a login".to_string(),
         false => url.escape_debug().to_string(),
     }
 }

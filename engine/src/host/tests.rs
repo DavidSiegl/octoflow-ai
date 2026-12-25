@@ -497,10 +497,14 @@ fn github_repository_passes_no_credential_in_a_commands_arguments() {
 fn github_repository_shows_no_login_that_gh_quotes() {
     let ssh = FakeSsh::new(&[]);
     for (status, url) in [(1, "https://user:s3cret/r.git"), (4, "https://s3cret@github.com/o/r.git")] {
-        let gh = format!("#!/bin/sh\necho \"gh: no answer from $(git config remote.origin.url)\" >&2; exit {status}\n");
+        let gh =
+            format!("#!/bin/sh\necho \"error connecting to $(git config remote.origin.url)\" >&2; exit {status}\n");
         tool(&ssh.dir.join("bin"), "gh", &gh);
         let e = OrchestratorError::from(ssh.host.github_repository(url).unwrap_err()).0;
-        assert!(e.contains("gh: no answer from ") && !e.contains("s3cret"), "{e}");
+        assert!(
+            e.contains("error connecting to; ") && e.contains("the rest is left out") && !e.contains("s3cret"),
+            "{e}"
+        );
     }
 }
 

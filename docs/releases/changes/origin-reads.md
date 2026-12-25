@@ -1,5 +1,6 @@
 Level: patch
 
-- An error of git, ssh or gh about `origin` shows its URLs as the engine's other messages do: without passwords and HTTP
-  user names, and with words in place of a URL in which it is not clear which part is the login. The rest of the error
-  is as before, and so is an ssh user name without a password, as in `git@github.com`.
+- Where a URL of `origin`'s, or one in a `url.<base>` setting of git's, has a password or an HTTP user name, an error of
+  git or gh shows the words that say what is wrong, such as `could not read Password`, and says that the rest is left out
+  and to run the command by hand to see it. Other errors are as before, also with an ssh user name alone, as in
+  `git@github.com`.

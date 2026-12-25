@@ -6,7 +6,8 @@ use std::cell::RefCell;
 use super::*;
 use crate::error::OrchestratorError;
 use crate::host::fake::commit_on;
-use crate::host::{GhError, ORIGIN_LOOKUP_FAILED};
+use crate::host::GhError;
+use crate::origin_failure::ORIGIN_LOOKUP_FAILED;
 
 /// The default run with one review round per verdict, each Builder turn changing /proj/limiter.py.
 pub(super) fn rounds(verdicts: &[&str]) -> Script {

@@ -13,7 +13,8 @@ use crate::error::{path_text, OrchestratorError};
 use crate::git_names::{is_branch_name, is_commit_id};
 use crate::harness::{harness, SessionLog};
 use crate::json::ValueExt;
-use crate::origin_urls::{without_logins, OriginUrls};
+use crate::origin_failure::{ORIGIN_LOOKUP_FAILED, ORIGIN_SILENT};
+use crate::origin_urls::OriginUrls;
 use crate::paths::file_name;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -23,7 +24,8 @@ mod process;
 mod saved_runs;
 mod scan;
 
-use origin_urls::{hiding_logins, read_origin_urls, worktree_push_setting};
+pub(crate) use origin_urls::hiding_logins;
+use origin_urls::{hiding_logins_of, read_origin_urls, worktree_push_setting};
 pub use process::ProcessHost;
 pub(crate) use process::{
     kill_group, own_group, run_process, spawn_detached, start_time, unblock_signals, Detached, ProcessError,
@@ -93,14 +95,6 @@ git init --quiet "$d" && cd -- "$d" && gh repo view --json url"#;
 /// What gh says when it has its answer about REMOTE_REPOSITORY's remote and the answer is that there is no repository:
 /// the remote's URL names no host gh knows, or no repository gh's login can see there.
 const NO_REPOSITORY: [&str; 2] = ["none of the git remotes configured", "Could not resolve to a Repository"];
-/// What the error of a lookup of origin's repository (Host::github_repository) starts with when a later one may
-/// succeed: crate::workflow::origin_unreachable tries it again. No other command's error says it.
-pub const ORIGIN_LOOKUP_FAILED: &str = "gh could not look up origin";
-/// What the error of a read of origin (ORIGIN_READ) says, after the git command and before NETWORK_TIMEOUT, when the
-/// host killed it for running past that: crate::workflow::origin_unreachable tries it again. No other command's error
-/// says it.
-pub const ORIGIN_SILENT: &str = "origin did not answer within";
-
 /// sh, run once `cd` into the directory at $p has failed: exits with MISSING_FILE_STATUS when nothing is there, with
 /// NOT_A_DIRECTORY_STATUS when it is no directory, and with 1 when the directory cannot be entered or whether it is
 /// there cannot be told. A path that cannot be looked up fails [ -e ] as one that is not there does. It is missing only
@@ -716,10 +710,11 @@ pub trait Host {
     }
 
     /// A git command in cwd whose failure the caller interprets, git using exit status 1 for answers such as "no";
-    /// as run runs it, but for the logins of origin's URLs, which a failure's standard error does not hold
-    /// (crate::origin_urls::without_logins).
+    /// as run runs it, but for a failure's standard error, which is without what may show a login
+    /// (origin_urls::hiding_logins).
     fn git_run(&self, cwd: &str, args: &[&str], timeout: u64) -> Result<Completed, OrchestratorError> {
-        Ok(hiding_logins(self, cwd, self.run(&git_argv(cwd, args), None, timeout)?))
+        let argv = git_argv(cwd, args);
+        Ok(hiding_logins(self, cwd, &argv, self.run(&argv, None, timeout)?))
     }
 
     /// git_run, with the output verbatim, as run_verbatim gives it.
@@ -729,7 +724,8 @@ pub trait Host {
         args: &[&str],
         timeout: u64,
     ) -> Result<Completed<Vec<u8>>, OrchestratorError> {
-        Ok(hiding_logins(self, cwd, self.run_verbatim(&git_argv(cwd, args), None, timeout)?))
+        let argv = git_argv(cwd, args);
+        Ok(hiding_logins(self, cwd, &argv, self.run_verbatim(&argv, None, timeout)?))
     }
 
     /// Fetch the branch from origin into its remote-tracking ref (tracking_ref) and return the commit it is at. Use
@@ -799,9 +795,12 @@ pub trait Host {
         // remote-tracking ref. What merge.log adds is in it by then, so the merge is not to add that again; the
         // comments that come with it, meant for an editor, are stripped, as `git merge -m` would keep them.
         let merged = format!("{upstream}\t\tremote-tracking branch '{REMOTE}/{branch}' of .\n");
-        let message = self.check(&git_argv(cwd, &["fmt-merge-msg"]), Some(merged.as_str()), DEFAULT_TIMEOUT)?;
-        let strip = git_argv(cwd, &["stripspace", "--strip-comments"]);
-        let message = self.check(&strip, Some(message.as_str()), DEFAULT_TIMEOUT)?;
+        let from_stdin = |args: &[&str], text: &str| {
+            let argv = git_argv(cwd, args);
+            checked_git(self, cwd, &argv, self.run(&argv, Some(text), DEFAULT_TIMEOUT)?)
+        };
+        let message = from_stdin(&["fmt-merge-msg"], &merged)?;
+        let message = from_stdin(&["stripspace", "--strip-comments"], &message)?;
         let args = ["merge", "--no-log", "--quiet", "-m", message.trim_end(), upstream];
         let merge = self.git_run(cwd, &args, DEFAULT_TIMEOUT)?;
         if merge.status == 0 {
@@ -1025,7 +1024,7 @@ pub trait Host {
                           GIT_INDEX_FILE=$d/index git checkout-index -f -z --stdin";
             let listed: String = kept.iter().map(|p| format!("{p}\0")).collect();
             let argv = ["sh", "-c", script, "_", top, git_ref];
-            checked(self, &argv, hiding_logins(self, top, self.run(&argv, Some(&listed), DEFAULT_TIMEOUT)?))?;
+            checked_git(self, top, &argv, self.run(&argv, Some(&listed), DEFAULT_TIMEOUT)?)?;
         }
         Ok(())
     }
@@ -1517,12 +1516,10 @@ pub trait Host {
     /// The page, https://HOST/OWNER/REPO, of the GitHub repository that gh finds at origin_url, origin's URL as `git
     /// remote get-url` gives it; None when there is none gh knows of, as for a path, another forge's URL or a
     /// repository gh's login cannot see. Asks GitHub. No error shows a login in origin_url
-    /// (crate::origin_urls::without_logins). Errors: GhError::Unusable when gh is missing or logged out;
+    /// (origin_urls::hiding_logins_of). Errors: GhError::Unusable when gh is missing or logged out;
     /// GhError::Failed, starting with ORIGIN_LOOKUP_FAILED, when gh gave no answer, as while GitHub cannot be reached.
     fn github_repository(&self, origin_url: &str) -> Result<Option<String>, GhError> {
-        let shown = |e: OrchestratorError| without_logins(&e.0, &[origin_url.to_string()]);
-        let failed =
-            |e: OrchestratorError| GhError::Failed(OrchestratorError(format!("{ORIGIN_LOOKUP_FAILED}: {}", shown(e))));
+        let failed = |e: OrchestratorError| GhError::Failed(OrchestratorError(format!("{ORIGIN_LOOKUP_FAILED}: {e}")));
         let argv = ["gh", "repo", "view", "--json", "url"];
         let exec = self
             .exec(&["sh", "-c", REMOTE_REPOSITORY], Some(format!("{origin_url}\n").as_bytes()), NETWORK_TIMEOUT)
@@ -1538,6 +1535,7 @@ pub trait Host {
         if proc.status != 0 && NO_REPOSITORY.iter().any(|said| proc.stderr.contains(said)) {
             return Ok(None);
         }
+        let proc = hiding_logins_of(self, origin_url, proc);
         let answered = || {
             let (reply, out) = parsed_json(gh_printed(self, &argv, proc)?, "gh repo view")?;
             text(&reply, "url").map(String::from).map_err(|why| {
@@ -1546,7 +1544,7 @@ pub trait Host {
         };
         answered().map(Some).map_err(|e| match e {
             GhError::Failed(e) => failed(e),
-            GhError::Unusable(e) => GhError::Unusable(OrchestratorError(shown(e))),
+            unusable => unusable,
         })
     }
 
@@ -1967,6 +1965,17 @@ pub fn checked<H: Host + ?Sized, T>(host: &H, argv: &[&str], proc: Completed<T>)
     Err(OrchestratorError(format!("{} failed{on}: {}", command_text(argv), proc.stderr.trim())))
 }
 
+/// checked for a git run in cwd, or a script argv's that runs git there: its error is without what may show a login
+/// (origin_urls::hiding_logins).
+pub(crate) fn checked_git<H: Host + ?Sized, T>(
+    host: &H,
+    cwd: &str,
+    argv: &[&str],
+    proc: Completed<T>,
+) -> Result<T, OrchestratorError> {
+    checked(host, argv, hiding_logins(host, cwd, argv, proc))
+}
+
 /// text with each "\r\n" and each lone "\r" made "\n": how the engine reads what a program printed (Host::run,
 /// herdr) and a prompt file, so that what splits it into lines has one line end to split at, and a progress bar's
 /// updates, each ended by a lone "\r", are lines of their own.
@@ -2031,7 +2040,7 @@ fn origin_read<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<S
         }
         e => e.into(),
     })?;
-    checked(host, &git, hiding_logins(host, cwd, decoded(exec)?))
+    checked_git(host, cwd, &git, decoded(exec)?)
 }
 
 /// Whether a yes-or-no git command answers yes: status 0 is yes, 1 is no. Errors: any other status.
@@ -2132,7 +2141,7 @@ fn working_tree<H: Host + ?Sized>(host: &H, cwd: &str) -> Result<String, Orchest
     // rewrites it, and which goes whole on exit, with the index.lock a git killed mid-write leaves beside the copy.
     // No index to copy: a repository whose index was never written, from which git starts the copy afresh.
     let argv = ["sh", "-c", script, "_", cwd];
-    Ok(checked(host, &argv, hiding_logins(host, cwd, host.run(&argv, None, DEFAULT_TIMEOUT)?))?.trim().to_string())
+    Ok(checked_git(host, cwd, &argv, host.run(&argv, None, DEFAULT_TIMEOUT)?)?.trim().to_string())
 }
 
 /// The top level of the working tree cwd is in, an absolute path, every symbolic link in it resolved. Errors: cwd is in
@@ -2152,7 +2161,7 @@ pub(crate) fn sh_over_paths<H: Host + ?Sized, S: AsRef<[u8]>>(
 ) -> Result<Vec<u8>, OrchestratorError> {
     let listed: Vec<u8> = paths.iter().flat_map(|p| [p.as_ref(), b"\0"].concat()).collect();
     let argv = ["sh", "-c", script, "_", top];
-    checked(host, &argv, host.run_verbatim(&argv, Some(&listed), DEFAULT_TIMEOUT)?)
+    checked_git(host, top, &argv, host.run_verbatim(&argv, Some(&listed), DEFAULT_TIMEOUT)?)
 }
 
 /// Clean each of dirs, directories under top that ref lacks, as Host::restore's doc says of such a directory. held is

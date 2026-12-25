@@ -5,9 +5,11 @@
 //! tests, origin_changed.rs).
 
 use super::*;
-use crate::host::tests::{host_refused_by_ssh, refusing_server, Repo};
-use crate::host::Scanned;
+use crate::host::tests::{host_refused_by_ssh, host_with_tools, put, refusing_server, tool, Repo};
+use crate::host::{sh_over_paths, ProcessHost, Scanned};
+use crate::origin_failure::origin_unreachable;
 use crate::test_support::TempDir;
+use crate::worktree_include::listed_files;
 
 /// A repository whose origin is at url.
 fn with_origin(url: &str) -> Repo {
@@ -89,8 +91,16 @@ fn a_repository_without_an_origin_has_no_urls_and_a_directory_without_one_is_an_
     assert!(repo.host.origin_urls(&repo.outside).is_err());
 }
 
-/// The logins that no error may hold, a piece of a password included.
-const SECRETS: [&str; 3] = ["t0ken", "s3cret", "p@ss"];
+/// What no error may hold: logins and pieces of them. The end of `p@ss`, which git takes for part of the host, and
+/// localhost, which stands in with_logins for the start of a login that git, curl or ssh takes for the host.
+const SECRETS: [&str; 6] = ["t0ken", "s3cret", "ss@", "localhost", "cret@", "aaaaaaaa"];
+
+/// Assert that e, the error of case, says why, said, and holds none of SECRETS.
+fn assert_without_a_login(e: &str, said: &str, case: &str) {
+    assert!(SECRETS.iter().all(|secret| !e.contains(secret)), "{case}: {e}");
+    assert!(e.contains(said), "{case}: {e}");
+    assert!(e.contains("is left out, as it may show a login"), "{case}: {e}");
+}
 
 /// Every error of the Host's own calls that reach origin, in repo, each with what it was doing.
 fn errors_of_reaching_origin(repo: &Repo) -> Vec<(&'static str, String)> {
@@ -104,11 +114,10 @@ fn errors_of_reaching_origin(repo: &Repo) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Assert that every call that reaches origin fails in repo saying why, said, and naming none of SECRETS.
+/// assert_without_a_login for every call that reaches origin in repo.
 fn assert_refused_without_a_login(repo: &Repo, said: &str, case: &str) {
     for (doing, e) in errors_of_reaching_origin(repo) {
-        assert!(e.contains(said), "{case}, {doing}: {e}");
-        assert!(SECRETS.iter().all(|secret| !e.contains(secret)), "{case}, {doing}: {e}");
+        assert_without_a_login(&e, said, &format!("{case}, {doing}"));
     }
 }
 
@@ -120,21 +129,31 @@ fn refused(url: &str) -> (TempDir, Repo) {
     (bin, repo)
 }
 
-/// URLs with a login, each beside what git still says is wrong.
+/// URLs with a login, each beside what the error still says is wrong.
 fn with_logins() -> Vec<(String, &'static str)> {
     let server = refusing_server();
-    let no_port = "unable to access 'a URL that is not shown, as it may hold a login'";
-    let denied = "h.example: Permission denied";
-    let mut cases = vec![(format!("http://t0ken@{server}/o/r.git"), "could not read Password for 'http://127.0.0.1")];
+    let port = server.rsplit(':').next().expect("a port");
+    let (no_password, no_user, failed) = ("could not read Password", "could not read Username", "unable to access");
+    let denied = "Permission denied; the rest";
+    let mut cases = vec![
+        (format!("http://t0ken@{server}/o/r.git"), no_password),
+        (format!("http://u:p@ss@{server}/r.git"), failed),
+        (format!("http://localhost:{port}/cret@h/r.git"), no_user),
+    ];
     cases.extend(
         [
-            ("https://user:s3cret/r.git", no_port),
-            ("https://user:s3cret/r@x.git", no_port),
-            ("https://user:s3cret/x@127.0.0.1/r.git", no_port),
+            ("https://user:s3cret/r.git", failed),
+            ("https://user:s3cret/r@x.git", failed),
+            ("https://user:s3cret/x@127.0.0.1/r.git", failed),
+            ("http://localhost:1?t0ken@127.0.0.1/r.git", failed),
+            ("http://localhost:1#t0ken@127.0.0.1/r.git", failed),
+            ("http://localhost:1/cret@h.example/r.git\r", failed),
             ("ssh://user:s3cret@h.example/r.git", denied),
             ("ssh://user:p@ss@h.example/r.git", denied),
-            ("git://user:s3cret@127.0.0.1:1/r.git", "127.0.0.1"),
-            ("ssh://user:s3cret/r.git", "a URL that is not shown, as it may hold a login: Permission denied"),
+            ("ssh://user:s3cret/r.git", denied),
+            ("ssh://localhost/cret@h.example/r.git", denied),
+            ("git://user:s3cret@127.0.0.1:1/r.git", "what it said"),
+            ("git://localhost:1/cret@h.example/r.git", "Connection refused"),
         ]
         .map(|(url, said)| (url.to_string(), said)),
     );
@@ -166,49 +185,184 @@ fn no_error_of_a_push_holds_a_login_of_where_it_goes() {
             repo.git(&["config", name, value]);
             let errors = errors_of_reaching_origin(&repo);
             for (doing, e) in errors.iter().filter(|(doing, _)| ["push", "delete"].contains(doing)) {
-                assert!(e.contains(said), "{name}, {doing}: {e}");
-                assert!(SECRETS.iter().all(|secret| !e.contains(secret)), "{name}, {doing}: {e}");
+                assert_without_a_login(e, said, &format!("{name}, {doing}"));
             }
         }
     }
 }
 
-/// Any git of a partial clone fetches what it lacks, the one before a scan (FETCH_MISSING) included.
+/// The start and the rest of a login may stand on either side of what a `url.<base>` setting puts together.
 #[test]
-fn no_error_of_a_partial_clones_fetch_holds_a_login() {
+fn no_error_holds_a_login_that_a_setting_and_the_url_make_together() {
+    let (_bin, repo) = refused("short:s3cret@h.example/r.git");
+    repo.git(&["config", "url.ssh://user:.insteadOf", "short:"]);
+    assert_refused_without_a_login(&repo, "Permission denied", "ssh");
+}
+
+/// OpenSSH cuts a long host name short and writes a byte outside ASCII in octal; the ssh here does as it does.
+#[test]
+fn no_error_holds_a_login_that_ssh_writes_in_a_form_of_its_own() {
+    let long = format!("ssh://user:{}/r.git", "a".repeat(180));
+    let ssh = "#!/bin/sh\n[ \"$1\" = -G ] && exit 1\nwhile [ $# -gt 2 ]; do shift; done\n\
+               host=$(printf %.95s \"$1\" | LC_ALL=C sed 's/\\xe4/\\\\344/g')\n\
+               printf 'ssh: Could not resolve hostname %s: Name or service not known\\n' \"$host\" >&2\nexit 255\n";
+    for url in [long.as_bytes(), b"ssh://user:s\xe4cret/r.git"] {
+        let bin = TempDir::new();
+        let repo = Repo::with_host(&[("a.txt", "a\n")], host_refused_by_ssh(&bin.path()));
+        tool(&bin.path(), "ssh", ssh);
+        let config = format!("{}/.git/config", repo.path);
+        let settings = [&std::fs::read(&config).unwrap(), &b"[remote \"origin\"]\n\turl = "[..], url, b"\n"].concat();
+        std::fs::write(&config, settings).unwrap();
+        for (doing, e) in errors_of_reaching_origin(&repo) {
+            assert_without_a_login(&e, "Could not resolve host; the rest", doing);
+            assert!(!e.contains("344"), "{doing}: {e}");
+        }
+    }
+}
+
+/// A push from a linked worktree of a checkout with a relative origin has its URL from `-c`, which insteadOf rewrites.
+#[test]
+fn no_error_of_a_push_from_a_worktree_holds_a_login() {
+    let (_bin, repo) = refused("../x.git");
+    let url = format!("http://t0ken@{}/x.git", refusing_server());
+    repo.git(&["config", &format!("url.{url}.insteadOf"), &format!("{}/../x.git", repo.path)]);
+    let worktree = format!("{}/worktree", repo.outside);
+    repo.git(&["worktree", "add", "--quiet", "--detach", &worktree]);
+    let relative = ["../x.git".to_string()];
+    let origin = OriginUrls::new(&relative, &relative);
+    let setting = worktree_push_setting(&repo.host, &origin, &repo.path).unwrap().expect("a relative URL");
+    let e = repo.host.git(&worktree, &["-c", &setting, "push", REMOTE, "HEAD:refs/heads/x"]).unwrap_err();
+    assert_without_a_login(&e.0, "could not read Password", "push");
+}
+
+/// Settings with which git names a URL in words of its own, or none of its commands runs.
+#[test]
+fn no_error_holds_a_login_that_git_complains_of() {
+    let url = format!("http://t0ken:s3cret@{}/r.git", refusing_server());
+    for (judged, said) in [("warn", "uses plaintext credentials"), ("die", "uses plaintext credentials")] {
+        let (_bin, repo) = refused(&url);
+        repo.git(&["config", "transfer.credentialsInUrl", judged]);
+        assert_refused_without_a_login(&repo, said, judged);
+        if judged == "die" {
+            assert_without_a_login(&repo.host.origin_urls(&repo.path).unwrap_err().0, said, "reading the URLs");
+        }
+    }
     let (_bin, repo) = refused("/nowhere");
-    let source = Repo::new(&[("a.txt", "a\n")]);
+    put(&format!("{}/.git/config", repo.path), "[url \"https://t0ken@h.example/\"]\n\tinsteadOf\n");
+    assert_refused_without_a_login(&repo, "missing value for", "no value");
+    let e = repo.host.origin_urls(&repo.path).unwrap_err();
+    assert_without_a_login(&e.0, "missing value for", "reading the URLs");
+}
+
+/// A clone without its files' contents of a repository with a.txt, changed once, and d/.gitignore; its origin, set
+/// after it was made, refuses the login. It has checked out a.txt alone. Its path, and its first commit.
+fn partial_clone(repo: &Repo) -> (String, String) {
+    let source = Repo::new(&[("a.txt", "a\n"), ("d/.gitignore", "x\n")]);
     source.commit(&[("a.txt", "b\n")], "change");
     source.git(&["config", "uploadpack.allowFilter", "true"]);
     let clone = format!("{}/partial", repo.outside);
     let url = format!("file://{}", source.path);
     let args = ["clone", "--quiet", "--no-checkout", "--filter=blob:none", &url, &clone];
     repo.host.git(&repo.outside, &args).unwrap();
-    repo.host
-        .git(&clone, &["remote", "set-url", "origin", &format!("http://t0ken@{}/r.git", refusing_server())])
-        .unwrap();
-    let paths = ["a.txt".to_string()];
-    let report = format!("{}/report.json", repo.outside);
-    for e in [
-        repo.host.scan_secrets(&clone, "HEAD", source.base(), Scanned::SinceBase, &report).unwrap_err(),
-        repo.host.git(&clone, &["show", "HEAD:a.txt"]).unwrap_err(),
-        repo.host.git_verbatim(&clone, &["show", "HEAD:a.txt"]).unwrap_err(),
-        repo.host.restore(&clone, "HEAD", &paths).unwrap_err(),
+    let origin = format!("http://t0ken@{}/r.git", refusing_server());
+    for args in [
+        &["sparse-checkout", "set", "--no-cone", "/a.txt"][..],
+        &["checkout", "--quiet"],
+        &["remote", "set-url", "origin", &origin],
     ] {
-        assert!(e.0.contains("could not read Password for 'http://127.0.0.1"), "{e}");
-        assert!(!e.0.contains("t0ken"), "{e}");
+        repo.host.git(&clone, args).unwrap();
+    }
+    (clone, source.base().to_string())
+}
+
+/// Any git of a partial clone fetches what it lacks, one in a script and the one before a scan (FETCH_MISSING) too.
+#[test]
+fn no_error_of_a_partial_clones_fetch_holds_a_login() {
+    let (_bin, repo) = refused("/nowhere");
+    let (clone, base) = partial_clone(&repo);
+    put(&format!("{clone}/d/new"), "new\n");
+    let report = format!("{}/report.json", repo.outside);
+    let lacked = "HEAD~:a.txt";
+    let over_paths = r#"cd -- "$1" && xargs -0 git clean -fdq --"#;
+    for (doing, e) in [
+        ("scan", repo.host.scan_secrets(&clone, "HEAD", &base, Scanned::SinceBase, &report).unwrap_err()),
+        ("show", repo.host.git(&clone, &["show", lacked]).unwrap_err()),
+        ("show, verbatim", repo.host.git_verbatim(&clone, &["show", lacked]).unwrap_err()),
+        ("restore", repo.host.restore(&clone, "HEAD~", &["a.txt".to_string()]).unwrap_err()),
+        ("clean", sh_over_paths(&repo.host, &clone, over_paths, &["d/new"]).unwrap_err()),
+        ("include", listed_files(&repo.host, &clone, b"new\n", "HEAD").map(|_| ()).unwrap_err()),
+    ] {
+        assert_without_a_login(&e.0, "could not read Password", doing);
     }
 }
 
+/// A Host whose git fails with said, but lists the settings as the real one does, unless settings_read is false. The
+/// TempDir holds that git.
+fn host_whose_git_says(said: &str, settings_read: bool) -> (TempDir, ProcessHost) {
+    let found = std::process::Command::new("sh").args(["-c", "command -v git"]).output().expect("sh");
+    let git = String::from_utf8(found.stdout).expect("git's path");
+    let list = if settings_read { format!("exec {} \"$@\"", git.trim()) } else { "exit 128".to_string() };
+    let bin = TempDir::new();
+    let script =
+        format!("#!/bin/sh\ncase \" $* \" in *' config --null --list '*) {list};; esac\necho '{said}' >&2\nexit 128\n");
+    tool(&bin.path(), "git", &script);
+    let host = host_with_tools(&bin.path());
+    (bin, host)
+}
+
 #[test]
-fn an_error_of_an_origin_without_a_secret_is_gits_own() {
+fn nothing_of_words_nobody_knows_is_shown_where_a_url_has_a_login() {
+    let repo = with_origin("https://user:s3cret@h.example/r.git");
+    let (_bin, host) = host_whose_git_says("quux terc3s plugh 73:33:63", true);
+    let e = host.fetch(&repo.path, "main").unwrap_err().0;
+    let shown =
+        "failed: what it said is left out, as it may show a login: git's settings have a URL that holds one, or \
+                 may. Run the command by hand to see it";
+    assert!(e.ends_with(shown), "{e}");
+}
+
+#[test]
+fn an_outage_is_told_where_the_urls_cannot_be_read() {
+    let repo = with_origin("https://user:s3cret@h.example/r.git");
+    for (said, outage) in [
+        ("fatal: unable to access s3cret: Could not resolve host: s3cret", true),
+        ("fatal: unable to access s3cret: The requested URL returned error: 403", false),
+    ] {
+        let (_bin, host) = host_whose_git_says(said, false);
+        let e = host.fetch(&repo.path, "main").unwrap_err();
+        assert_without_a_login(&e.0, "could not be read", said);
+        assert_eq!(origin_unreachable(&e), outage, "{e}");
+    }
+}
+
+/// ssh's own exit status, 255, tells nothing of who wrote: the git there may have, before the connection dropped.
+#[test]
+fn no_error_of_a_connection_that_drops_holds_a_login() {
+    let bin = TempDir::new();
+    tool(&bin.path(), "ssh", "#!/bin/sh\necho 'fatal: unable to access http://t0ken@h/' >&2\nexit 255\n");
+    let host = host_with_tools(&bin.path()).over_ssh("remote-host");
+    let e = host.git(&bin.path(), &["fetch", REMOTE]).unwrap_err();
+    assert_without_a_login(&e.0, "unable to access", "fetch");
+}
+
+#[test]
+fn an_error_where_no_url_has_a_login_is_gits_own() {
     let server = refusing_server();
     for (url, said) in [
         ("git@h.example:o/r.git", "git@h.example: Permission denied (publickey,password).\nfatal: Could not read"),
         ("ssh://git@h.example/o/r@2.git", "git@h.example: Permission denied (publickey,password).\nfatal: Could"),
+        ("ssh://me@h.example/r.git", "me@h.example: Permission denied (publickey,password).\nfatal: Could"),
         (&format!("http://{server}/r.git"), &format!("could not read Username for 'http://{server}'")),
     ] {
         let (_bin, repo) = refused(url);
+        repo.git(&["config", "url.git@h.example:.insteadOf", "https://h.example/"]);
         assert!(repo.host.fetch(&repo.path, "main").unwrap_err().0.contains(said), "{url}");
     }
+}
+
+#[test]
+fn an_error_of_a_git_that_names_no_url_is_gits_own() {
+    let (_bin, repo) = refused("https://user:s3cret@h.example/r.git");
+    let e = repo.host.git(&repo.path, &["rev-parse", "--verify", "gone"]).unwrap_err();
+    assert!(e.0.ends_with("fatal: Needed a single revision"), "{e}");
 }

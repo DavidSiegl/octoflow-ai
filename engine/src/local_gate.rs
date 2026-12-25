@@ -14,7 +14,7 @@
 
 use crate::constants::NETWORK_TIMEOUT;
 use crate::error::OrchestratorError;
-use crate::host::{last_lines, shell_path, Host, DEFAULT_TIMEOUT};
+use crate::host::{hiding_logins, last_lines, shell_path, Completed, Host, DEFAULT_TIMEOUT};
 use crate::host_job::{self, HostJob, StartError};
 use crate::interrupt::Interrupt;
 use crate::quality::read_unjudged;
@@ -342,7 +342,9 @@ pub fn set_up(host: &dyn Host, cwd: &str, pin: Option<&str>) -> Result<SetUpRepo
     }
     let (word, arg) = shell_path(cwd);
     let look = format!("cd -- {word} && {TOP_AND_PIN}");
-    let looked = set_up_step(host, &["sh", "-c", &look, "_", arg, PIN_PATH], &format!("looking at {cwd}"))?;
+    let argv = ["sh", "-c", &look, "_", arg, PIN_PATH];
+    let looked = hiding_logins(host, cwd, &argv, host.run(&argv, None, DEFAULT_TIMEOUT)?);
+    let looked = printed_by_step(looked, &format!("looking at {cwd}"))?;
     let unread = || OrchestratorError(format!("looking at {cwd}: the look printed {looked:?}"));
     let (top, there) = looked.split_once('\0').ok_or_else(unread)?;
     let there = match there {
@@ -425,7 +427,7 @@ fn release_sha256(host: &dyn Host, version: &str) -> Result<String, Orchestrator
     }
     let url = format!("{}.sha256", RELEASE_URL.replace("{v}", version));
     let curl = ["curl", "-fsSL", "--connect-timeout", "30", "--", &url];
-    let asset = set_up_step(host, &curl, &format!("fetching {url}"))?;
+    let asset = printed_by_step(host.run(&curl, None, DEFAULT_TIMEOUT)?, &format!("fetching {url}"))?;
     let sha256 = asset.split_whitespace().next().unwrap_or("");
     match is_sha256(sha256) {
         true => Ok(sha256.to_string()),
@@ -473,10 +475,9 @@ fn release_order(a: &str, b: &str) -> Option<std::cmp::Ordering> {
     Some(numbers(a)?.cmp(&numbers(b)?))
 }
 
-/// The standard output of argv on host, a step of set_up. Errors: it exits non-zero, said as doing, then its standard
+/// The standard output of done, a step of set_up that ran. Errors: it exited non-zero, said as doing, then its standard
 /// error.
-fn set_up_step(host: &dyn Host, argv: &[&str], doing: &str) -> Result<String, OrchestratorError> {
-    let done = host.run(argv, None, DEFAULT_TIMEOUT)?;
+fn printed_by_step(done: Completed, doing: &str) -> Result<String, OrchestratorError> {
     match done.status {
         0 => Ok(done.stdout),
         _ => Err(OrchestratorError(format!("{doing}: {}", done.stderr.trim()))),

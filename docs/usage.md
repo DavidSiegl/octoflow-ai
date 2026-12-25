@@ -314,10 +314,12 @@ name. A login typed where git reads none cannot always be told from a host, and 
 Paths and `file://` URLs, in which git reads no login, are always shown. A run that an earlier release started takes the
 URLs `origin` has when you first resume it.
 
-What git, ssh or gh says when `origin` cannot be reached is shown and saved the same way, whether or not the run pushes:
-without passwords and HTTP user names, and with "a URL that is not shown, as it may hold a login" in place of a URL, or
-a part of one, that may hold one. An ssh user name stays in it, as in `git@github.com: Permission denied (publickey)`,
-unless a password is with it.
+When git or gh fails where one of these URLs has a password or an HTTP user name, or may have one, the error shows and
+saves only the words the run knows, such as `could not read Password` or `unable to access`, and says that it leaves out
+the rest: run the command it names by hand to see that. The same goes for a login in any `url.<base>.insteadOf` or
+`pushInsteadOf` setting, and for settings git cannot read. An ssh user name without a password, as in `git@github.com`,
+leaves nothing out, and neither does a git command that needs no URL, but for one in a partial clone, or where
+`transfer.credentialsInUrl` is set or such a setting has no value.
 
 ### Worktree runs
 

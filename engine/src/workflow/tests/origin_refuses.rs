@@ -1,5 +1,5 @@
 //! A run whose origin refuses the login in its URL, on real git: what the run says and saves of it; and that what is
-//! hidden of a URL changes neither what is taken for an outage nor the advice after one.
+//! left out of an error changes neither what is taken for an outage nor the advice after one.
 //!
 //! Not here: each way a URL holds a login, and each call that reaches origin (crate::host::origin_urls' tests).
 
@@ -8,15 +8,24 @@ use super::*;
 use crate::host::fake::FakeClock;
 use crate::host::tests::{host_refused_by_ssh, put, refusing_server};
 use crate::interrupt::Interrupt;
-use crate::origin_urls::without_logins;
+use crate::local_gate::tests::Bench;
+use crate::origin_failure::known_words;
 use crate::pipeline::DEFAULT_WORKFLOW;
 use crate::test_support::TempDir;
 use crate::workflow::reaching_origin;
 
-/// Assert that message, of the run of state, says that origin refused the login, and that neither it nor any file in
-/// the run's directory holds the token.
-fn assert_told_without_the_token(message: &str, state: &RunState) {
-    assert!(message.contains("could not read Password for 'http://127.0.0.1"), "{message}");
+/// Logins of an origin that refuses each, with what transfer.credentialsInUrl is set to, by which git complains of a
+/// password in a URL in words that name the user, and what the error says is wrong.
+const LOGINS: [(&str, &str, &str); 3] = [
+    ("t0ken", "allow", "could not read Password"),
+    ("t0ken:pass", "warn", "Authentication failed"),
+    ("t0ken:pass", "die", "uses plaintext credentials"),
+];
+
+/// Assert that message, of the run of state, says what is wrong, said, and that neither it nor any file in the run's
+/// directory holds the token.
+fn assert_told_without_the_token(message: &str, said: &str, state: &RunState) {
+    assert!(message.contains(said), "{message}");
     assert!(!message.contains("t0ken"), "{message}");
     let mut dirs = vec![std::path::PathBuf::from(state.dir())];
     let mut files = 0;
@@ -35,40 +44,56 @@ fn assert_told_without_the_token(message: &str, state: &RunState) {
     assert!(files > 0);
 }
 
-#[test]
-fn a_run_whose_fetch_is_refused_shows_and_saves_no_token_nor_does_its_resume() {
+/// A project whose origin, or push URL of it with push, has login, with credentials_in_url set (LOGINS). The TempDir
+/// holds its host's ssh.
+fn project_refused(login: &str, credentials_in_url: &str, push: bool) -> (TempDir, Bench) {
     let (mut bench, _) = project();
     let bin = TempDir::new();
     bench.repo.host = host_refused_by_ssh(&bin.path());
-    let repo = &bench.repo;
-    repo.git(&["remote", "set-url", "origin", &format!("http://t0ken@{}/o/r.git", refusing_server())]);
-    let script: Script = vec![("spec", vec![speccing(|_| {})])];
+    let url = format!("http://{login}@{}/o/r.git", refusing_server());
+    let set_url = if push {
+        &["remote", "set-url", "--push", "origin", &url][..]
+    } else {
+        &["remote", "set-url", "origin", &url]
+    };
+    bench.repo.git(set_url);
+    bench.repo.git(&["config", "transfer.credentialsInUrl", credentials_in_url]);
+    (bin, bench)
+}
 
-    let (outcome, state) = run(repo, new_run_in(repo, false), &DEFAULT_WORKFLOW, script);
-    assert_told_without_the_token(&failure(outcome), &state);
+#[test]
+fn a_run_whose_fetch_is_refused_shows_and_saves_no_token_nor_does_its_resume() {
+    for (login, credentials_in_url, said) in LOGINS {
+        let (_bin, bench) = project_refused(login, credentials_in_url, false);
+        let repo = &bench.repo;
+        let script: Script = vec![("spec", vec![speccing(|_| {})])];
 
-    let (outcome, state) = run(repo, state, &DEFAULT_WORKFLOW, vec![]);
-    assert_told_without_the_token(&failure(outcome), &state);
+        let (outcome, state) = run(repo, new_run_in(repo, false), &DEFAULT_WORKFLOW, script);
+        assert_told_without_the_token(&failure(outcome), said, &state);
+
+        let (outcome, state) = run(repo, state, &DEFAULT_WORKFLOW, vec![]);
+        assert_told_without_the_token(&failure(outcome), said, &state);
+    }
 }
 
 #[test]
 fn a_run_whose_push_is_refused_shows_and_saves_no_token() {
-    let (mut bench, _) = project();
-    let bin = TempDir::new();
-    bench.repo.host = host_refused_by_ssh(&bin.path());
-    let repo = &bench.repo;
-    let url = format!("http://t0ken@{}/o/r.git", refusing_server());
-    repo.git(&["remote", "set-url", "--push", "origin", &url]);
-    let script: Script = vec![
-        ("spec", vec![speccing(|_| {})]),
-        ("build", vec![building(|cwd| put(&format!("{cwd}/mine.txt"), "mine\n"))]),
-        ("review", vec![approving()]),
-    ];
+    // git complains of no push URL, so that "die" is as "warn" here.
+    for (login, credentials_in_url, said) in &LOGINS[..2] {
+        let (_bin, bench) = project_refused(login, credentials_in_url, true);
+        let repo = &bench.repo;
+        let script: Script = vec![
+            ("spec", vec![speccing(|_| {})]),
+            ("build", vec![building(|cwd| put(&format!("{cwd}/mine.txt"), "mine\n"))]),
+            ("review", vec![approving()]),
+        ];
 
-    let (outcome, state) = run(repo, new_run_in(repo, false), &DEFAULT_WORKFLOW, script);
+        let (outcome, state) = run(repo, new_run_in(repo, false), &DEFAULT_WORKFLOW, script);
 
-    assert_eq!(state.phase, "publish");
-    assert_told_without_the_token(&failure(outcome), &state);
+        let message = failure(outcome);
+        assert_eq!(state.phase, "publish");
+        assert_told_without_the_token(&message, said, &state);
+    }
 }
 
 /// The error of a run that tried to reach origin until it gave up, or failed at once, each try failing with said.
@@ -79,28 +104,16 @@ fn told_after_every_try(said: &str) -> String {
 }
 
 #[test]
-fn an_error_with_a_hidden_login_is_waited_out_and_advised_on_as_the_one_git_wrote() {
-    for (url, said) in [
-        ("https://user:p@ss@github.com/o/r.git", "fatal: unable to access 'https://ss@github.com/o/r.git/': timed out"),
-        ("https://github.com:o/r.git", "fatal: unable to access 'https://github.com:o/r.git/': URL rejected"),
-        ("https://user:s3/cret@github.com/r", "fatal: unable to access 'https://user:s3/cret@github.com/r/': rejected"),
-        ("https://user:s3cret/r.git", "fatal: unable to access 'https://user:s3cret/r.git/': URL rejected"),
-        ("https://github.com/o/r@2.git", "unable to access 'https://github.com/o/r@2.git/': returned error: 502"),
-        (
-            "https://github.com/o/r@2.git",
-            "unable to access 'https://github.com/o/r@2.git/': The requested URL returned error: 403",
-        ),
-        (
-            "ssh://user:s3cret@github.com/o/r.git",
-            "user:s3cret@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
-        ),
-        (
-            "git@github.com:o/r@2.git",
-            "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
-        ),
+fn an_error_with_words_left_out_is_waited_out_and_advised_on_as_the_one_git_wrote() {
+    for said in [
+        "fatal: unable to access 'https://ss@github.com/o/r.git/': timed out",
+        "fatal: unable to access 'https://user:s3cret/r.git/': URL rejected",
+        "unable to access 'https://github.com/o/r@2.git/': The requested URL returned error: 403",
+        "user:s3cret@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+        "fatal: couldn't find remote ref main",
     ] {
-        let shown = without_logins(said, &[url.to_string()]);
+        let shown = known_words(said, "a URL has one");
         let advice = |told: String, error: &str| told.strip_prefix(error).expect("the error first").to_string();
-        assert_eq!(advice(told_after_every_try(&shown), &shown), advice(told_after_every_try(said), said), "{url}");
+        assert_eq!(advice(told_after_every_try(&shown), &shown), advice(told_after_every_try(said), said), "{said}");
     }
 }
