@@ -834,6 +834,7 @@ fn in_a_worktree(body: impl FnOnce(&mut crate::workflow::Workflow, &InAWorktree)
     let mut state = RunState::new(RUN_ID, TASK, &repo.path);
     (state.base, state.base_branch, state.branch) = (repo.base.clone(), Some("main".into()), Some(BRANCH.into()));
     (state.pull_request, state.worktree) = (true, Some(worktree.clone()));
+    state.origin_urls = repo.host.origin_urls(&repo.path).unwrap();
     state.verdict = Some(crate::constants::CHANGES_REQUESTED.into());
     proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, told| {
         wf.claim().unwrap();

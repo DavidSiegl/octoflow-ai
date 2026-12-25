@@ -25,5 +25,9 @@ Level: patch
   the commits by git's defaults, whatever your git settings, attribute files and environment say. So
   `core.bigFileThreshold` and `-diff` no longer keep a file out of it. What git treats as binary by its content, or
   for being larger than 512 MiB, is still not scanned.
+- A run now keeps to the URLs `origin` had when it started. When its fetch or push URLs change while it runs or before a
+  resume, also by git's `insteadOf` or `pushInsteadOf`, it stops before the next fetch or push, names the saved URLs and
+  the present ones, and goes on with `resume` once they are set back. User names and passwords in the URLs are neither
+  saved nor shown. A run started by an earlier release takes the URLs of its next resume.
 - A run's push sends the run's branch alone, also where git's `push.followTags` is set, and `prune`'s deletion of a
   branch on origin sends no tag either.

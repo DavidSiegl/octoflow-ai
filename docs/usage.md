@@ -250,7 +250,8 @@ spec or ticket needs you (it or its blockers cannot be read, its blockers form a
    interview. A fetch that cannot reach `origin`, or that `origin` refuses, is retried three times, 5, 20 and 60 s
    apart. A `--worktree` run checks out `origin`'s branch in its own worktree instead. A run that will open a pull
    request first deletes the branches of earlier runs whose pull request is done, as `prune` does, except the
-   branch checked out.
+   branch checked out. The run keeps to the URLs `origin` has when it starts: see
+   [When `origin`'s URLs change](#when-origins-urls-change).
 2. **Spec Collector.** A notification tells you it is waiting. Answer its questions in its pane; once you approve
    the spec, it writes `spec.md`. With `--spec`, there is no interview.
 3. **Builder.** The run fast-forwards the base branch again and creates `orchestrator/<spec title>-<id>` from it.
@@ -292,6 +293,16 @@ keep its locked files, and `close --all` does so for every run that is not runni
 ([Closing a run](design.md#closing-a-run)). `forget` then deletes a closed run's directory, keeping its line in
 `metrics`. `list` marks a run `stale` after ten minutes without a heartbeat, unless its orchestrator is still running on
 this machine ([Stale runs](design.md#stale-runs)).
+
+### When `origin`'s URLs change
+
+A run that pushes, or works in a worktree, saves the URLs git fetches from and pushes to `origin` by, as
+`git remote -v` shows them in the project, before its first turn. It compares them before each later fetch and push,
+also after a `resume` and in the fix rounds of `--watch-pr`, and stops when they are others: a changed fetch or push
+URL, a second one, or an `insteadOf` or `pushInsteadOf` setting that applies to them. The error names the saved URLs and
+the present ones. To go on, set them back and `resume` the run; to use the new ones, start a new run. A user name or
+password in a URL is neither saved nor shown, and changing only that stops nothing. A run that an earlier release
+started takes the URLs `origin` has when you first resume it.
 
 ### Worktree runs
 

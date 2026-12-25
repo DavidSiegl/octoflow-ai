@@ -138,6 +138,7 @@ fn a_relative_origin_url_is_fetched_from_and_pushed_to_as_the_checkout_resolves_
     let worktree = format!("{}/{}/a1b2c3", repo.path, crate::constants::WORKTREES_DIR);
     let mut state = RunState::new(RUN_ID, TASK, &repo.path);
     (state.base, state.pull_request, state.worktree) = (repo.base.clone(), true, Some(worktree.clone()));
+    state.origin_urls = repo.host.origin_urls(&repo.path).unwrap();
     state.verdict = Some(APPROVE.into());
     // Moves origin's base on and drops the checkout's ref of it, so that only a fetch brings it to the run's branch.
     let move_base = |text: &str| {
@@ -177,6 +178,7 @@ fn a_run_on_main_beside_a_tag_named_main_publishes_against_main() {
         repo.git(&["remote", "add", "origin", &origin]);
         let mut state = RunState::new(RUN_ID, TASK, &repo.path);
         (state.base, state.pull_request) = (Some(base.clone()), true);
+        state.origin_urls = repo.host.origin_urls(&repo.path).unwrap();
         state.worktree = in_worktree.then(|| format!("{}/{}/a1b2c3", repo.path, crate::constants::WORKTREES_DIR));
         state.verdict = Some(APPROVE.into());
         proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, _| {
@@ -220,6 +222,7 @@ fn a_pushed_branch_tracks_origin_s_after_the_first_push_and_a_later_one() {
         repo.git(&["config", "push.followTags", "true"]);
         let mut state = RunState::new(RUN_ID, TASK, &repo.path);
         (state.base, state.branch) = (repo.base.clone(), Some(RUN_BRANCH.into()));
+        state.origin_urls = repo.host.origin_urls(&repo.path).unwrap();
         let mut wd = repo.path.clone();
         if in_worktree {
             wd = format!("{}/{}/a1b2c3", repo.path, crate::constants::WORKTREES_DIR);
@@ -273,6 +276,7 @@ fn a_commit_the_branch_gets_during_the_push_is_told_as_local() {
     repo.git(&["config", "remote.origin.receivepack", &format!("{bin}/receive")]);
     let mut state = RunState::new(RUN_ID, TASK, &repo.path);
     (state.base, state.branch) = (repo.base.clone(), Some(RUN_BRANCH.into()));
+    state.origin_urls = repo.host.origin_urls(&repo.path).unwrap();
     proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, told| {
         wf.push_branch(&repo.path, repo.base(), "leaks.json").unwrap();
         assert_eq!(repo.host.remote_branch_commit(&repo.path, RUN_BRANCH).unwrap().as_ref(), Some(&commit));
@@ -306,6 +310,7 @@ fn a_pushed_branch_whose_upstream_cannot_be_set_is_pushed_and_the_failure_logged
     repo.put(".git/config.lock", "");
     let mut state = RunState::new(RUN_ID, TASK, &repo.path);
     (state.base, state.branch) = (repo.base.clone(), Some(RUN_BRANCH.into()));
+    state.origin_urls = repo.host.origin_urls(&repo.path).unwrap();
     proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, told| {
         wf.push_branch(&repo.path, repo.base(), "leaks.json").unwrap();
         assert_eq!(repo.host.remote_branch_commit(&repo.path, RUN_BRANCH).unwrap(), Some(commit));

@@ -61,7 +61,7 @@ impl Clocks for ShortSleeps {
 
 /// A project whose checkout is on main, pinning the stub gate, which fails every change, with MERGED's settings on
 /// origin's main too; the commit both hold.
-fn project() -> (Bench, String) {
+pub(super) fn project() -> (Bench, String) {
     let bench = Bench::pinned();
     let merged = bench.repo.commit(&MERGED, "settings");
     put(&bench.dir.join("exit"), "1");
@@ -71,7 +71,7 @@ fn project() -> (Bench, String) {
 
 /// A new run in repo's checkout that opens a pull request, with the local gate when gated, of one quality round,
 /// so that it goes on to the review whatever the gate says.
-fn new_run_in(repo: &Repo, gated: bool) -> RunState {
+pub(super) fn new_run_in(repo: &Repo, gated: bool) -> RunState {
     let mut state = RunState::new(RUN_ID, TASK, &repo.path);
     state.max_quality_rounds = 1;
     if gated {
@@ -84,24 +84,30 @@ fn new_run_in(repo: &Repo, gated: bool) -> RunState {
 /// host, so they write to the checkout themselves.
 fn with_collaborators<T>(repo: &Repo, state: &RunState, script: Script, body: impl FnOnce(&Collaborators) -> T) -> T {
     let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), script);
-    with_herdr(repo, &herdr, body)
+    with_herdr(repo, &herdr, &Interrupt::new(), body)
 }
 
-/// with_collaborators, with herdr as the agents.
-fn with_herdr<T>(repo: &Repo, herdr: &FakeHerdr, body: impl FnOnce(&Collaborators) -> T) -> T {
+/// with_collaborators, with herdr as the agents and interrupt as the human's Ctrl-C, which stops repo's own commands
+/// only when its host was made with it.
+pub(super) fn with_herdr<T>(
+    repo: &Repo,
+    herdr: &FakeHerdr,
+    interrupt: &Interrupt,
+    body: impl FnOnce(&Collaborators) -> T,
+) -> T {
     body(&Collaborators {
         host: &Unscanned(&repo.host),
         agents: herdr,
         clocks: &ShortSleeps::default(),
         human: &Told::default(),
-        interrupt: &Interrupt::new(),
+        interrupt,
         machine: crate::runs::ThisMachine::new("here", &crate::runs::pid_alive, &|_| None),
         indexes: &PackageIndexes::with_pypi(FakePyPI::from_json(Default::default())),
     })
 }
 
 /// Run state of pipeline to its end or failure: what it came to, and the run as it is saved then.
-fn run(
+pub(super) fn run(
     repo: &Repo,
     state: RunState,
     pipeline: &Pipeline,
@@ -124,14 +130,14 @@ fn run_on(
         ..RunSettings::default()
     };
     let path = format!("{}/state.json", state.dir());
-    let outcome = with_herdr(repo, herdr, |with| {
+    let outcome = with_herdr(repo, herdr, &Interrupt::new(), |with| {
         crate::workflow::Workflow::new(*with, state, settings).expect("the settings are the run's").run()
     });
     (outcome, RunState::from_text(&read(&path)).expect("a saved run"))
 }
 
 /// A turn that writes report to the file path_of names, once work has been done in the work dir.
-fn working(
+pub(super) fn working(
     path_of: impl Fn(&RunState) -> String + 'static,
     report: &'static str,
     work: impl Fn(&str) + 'static,
@@ -143,15 +149,15 @@ fn working(
     })
 }
 
-fn speccing(work: impl Fn(&str) + 'static) -> Turn {
+pub(super) fn speccing(work: impl Fn(&str) + 'static) -> Turn {
     working(RunState::spec_path, SPEC, work)
 }
 
-fn building(work: impl Fn(&str) + 'static) -> Turn {
+pub(super) fn building(work: impl Fn(&str) + 'static) -> Turn {
     working(|s| s.build_path(1), "report 1", work)
 }
 
-fn approving() -> Turn {
+pub(super) fn approving() -> Turn {
     working(|s| s.review_path(1), "VERDICT: APPROVE\n", |_| {})
 }
 
@@ -166,7 +172,7 @@ fn commit_unpushed(cwd: &str) {
 }
 
 /// The checkout's HEAD.
-fn head(repo: &Repo) -> String {
+pub(super) fn head(repo: &Repo) -> String {
     repo.host.git_head(&repo.path).unwrap().expect("a commit")
 }
 
@@ -260,7 +266,7 @@ fn stopped_in_the_build(bench: &Bench, gated: bool) -> RunState {
 }
 
 /// Resume state to the review's approval, its Builder adding mine.txt.
-fn finish(repo: &Repo, state: RunState) -> RunState {
+pub(super) fn finish(repo: &Repo, state: RunState) -> RunState {
     let script: Script =
         vec![("build", vec![building(|cwd| put(&format!("{cwd}/mine.txt"), "mine\n"))]), ("review", vec![approving()])];
     let (outcome, state) = run(repo, state, &DEFAULT_WORKFLOW, script);
@@ -393,7 +399,7 @@ fn runs_branch() -> String {
 }
 
 /// A new gated run in repo, in a worktree of its own when in_worktree.
-fn new_gated_run(repo: &Repo, in_worktree: bool) -> RunState {
+pub(super) fn new_gated_run(repo: &Repo, in_worktree: bool) -> RunState {
     let mut state = new_run_in(repo, true);
     if in_worktree {
         state.worktree = Some(format!("{}/worktrees/{RUN_ID}", repo.path));
@@ -579,7 +585,7 @@ fn manifest(packages: &str) -> String {
 }
 
 /// Commit files in the checkout at cwd, by name and text, on the branch it is on.
-fn commit_files(cwd: &str, files: &[(&str, &str)]) {
+pub(super) fn commit_files(cwd: &str, files: &[(&str, &str)]) {
     let host = ProcessHost::local(&Interrupt::new());
     for (name, text) in files {
         put(&format!("{cwd}/{name}"), text);
@@ -766,7 +772,11 @@ fn a_gated_worktree_run_is_judged_from_origins_newest_commit() {
 }
 
 /// run, for a run that opens no pull request, of the default workflow.
-fn run_unpublished(repo: &Repo, state: RunState, script: Script) -> (Result<Option<String>, Stopped>, RunState) {
+pub(super) fn run_unpublished(
+    repo: &Repo,
+    state: RunState,
+    script: Script,
+) -> (Result<Option<String>, Stopped>, RunState) {
     let settings = RunSettings { max_quality_rounds: 1, ..no_pr() };
     let path = format!("{}/state.json", state.dir());
     let outcome = with_collaborators(repo, &state, script, |with| {
@@ -776,7 +786,7 @@ fn run_unpublished(repo: &Repo, state: RunState, script: Script) -> (Result<Opti
 }
 
 /// A run that opens no pull request, resumed from state, to the review's approval, its Builder adding mine.txt.
-fn finish_unpublished(repo: &Repo, state: RunState) -> RunState {
+pub(super) fn finish_unpublished(repo: &Repo, state: RunState) -> RunState {
     let script: Script =
         vec![("build", vec![building(|cwd| put(&format!("{cwd}/mine.txt"), "mine\n"))]), ("review", vec![approving()])];
     let (outcome, state) = run_unpublished(repo, state, script);
@@ -885,7 +895,7 @@ fn a_run_that_is_not_to_push_leaves_out_the_commits_there_before_it() {
 
 /// The run of state, which opens no pull request, failed in an interview that did work and left an empty spec, which is
 /// then deleted.
-fn failed_in_the_interview(repo: &Repo, state: RunState, work: impl Fn(&str) + 'static) -> RunState {
+pub(super) fn failed_in_the_interview(repo: &Repo, state: RunState, work: impl Fn(&str) + 'static) -> RunState {
     let script: Script = vec![("spec", vec![working(RunState::spec_path, "", work)])];
     let (outcome, state) = run_unpublished(repo, state, script);
     assert!(failure(outcome).contains("empty"));

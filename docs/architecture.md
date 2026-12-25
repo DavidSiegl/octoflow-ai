@@ -73,7 +73,9 @@ spec ──▶ build ⇄ review ──▶ publish ──▶ done
 That is the default workflow's; in general a run's `phase` is the id of its current step, or `quality`, `publish`,
 `watch` (with --watch-pr) or `done`. `Workflow::run` starts from the saved `phase` and `round`; a new run is a resume
 from the first step. Before anything else, `check_start` checks that the run can finish: `check_alone` refuses a run in
-the checkout while another one there is live (a worktree run neither refuses nor counts); in round 0 (before its first
+the checkout while another one there is live (a worktree run neither refuses nor counts); `hold_origin` saves
+`origin`'s URLs in the state (`origin_urls`, a `host::OriginUrls`) until the first agent is launched, and from then on
+refuses a run whose `origin` has others, a watching one too; in round 0 (before its first
 editing step), a worktree run's `open_worktree` checks for a branch and an `origin`, fetches the base branch and adds
 the worktree at `origin`'s (or finds it from before), a run that opens a pull request checks by
 `check_origin_on_github`, before anything is fetched or a worktree made, that `gh` finds a GitHub repository at `origin`
@@ -95,7 +97,9 @@ from then on, never by the short name `origin/<branch>`, which a tag or a local 
 run runs in the project's checkout, where a relative `origin` URL resolves, and goes, as `gh`'s lookup of `origin`
 does, through `reaching_origin` (`workflow/origin.rs`), which waits out a short outage of `origin`; each read of
 `origin` by git runs under `ORIGIN_READ` (`host.rs`), whose git and ssh limits end a stalled try in an error
-`reaching_origin` tries again on, as it does the host's kill of a try at `NETWORK_TIMEOUT`.
+`reaching_origin` tries again on, as it does the host's kill of a try at `NETWORK_TIMEOUT`. `Workflow::reaching_origin`
+compares `origin`'s URLs with the saved ones before each try, `Host::push_branch` between its secret scan and the push,
+and a watch before each look at its pull request.
 Then `walk` takes the steps in order, in `work_dir`:
 
 - Each step's turn is `take_turn` and `step_turn`, prompted with `RunView::step_prompt`'s texts

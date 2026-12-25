@@ -74,11 +74,18 @@ impl<'a> Workflow<'a> {
     /// poll; review threads gh fails to read are logged and the look judged without them, but an unfinished review
     /// round whose threads file (watch-fix-<k>-threads.md) is not written yet waits for a look that reads them.
     ///
-    /// Errors: the run fails as judge says, or gh cannot be used (GhError::Unusable: gh missing or logged out, a URL
-    /// gh cannot be asked about); reading an unfinished review round's threads file fails; fix_round's and
+    /// Errors: origin's URLs are no longer the run's (origin_change), checked before each look, which may fetch; the
+    /// run fails as judge says, or gh cannot be used (GhError::Unusable: gh missing or logged out, a URL gh cannot be
+    /// asked about); reading an unfinished review round's threads file fails; fix_round's and
     /// end_fix_round's; saving fails.
     fn look(&mut self, url: &str, base: &str) -> Outcome<bool> {
-        let pr = match self.host.watched_pr(&self.state.cwd, url) {
+        let looked = match self.origin_change() {
+            Ok(Some(changed)) => return Err(Stopped::Failed(changed)),
+            Ok(None) => self.host.watched_pr(&self.state.cwd, url),
+            // As when gh fails: the project's machine may be out of reach for a while.
+            Err(e) => Err(GhError::Failed(e)),
+        };
+        let pr = match looked {
             Ok(pr) => pr,
             Err(GhError::Unusable(e)) => {
                 return Err(Stopped::Failed(OrchestratorError(format!("cannot watch {url}: {e}"))));

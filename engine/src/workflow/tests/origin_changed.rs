@@ -1,0 +1,244 @@
+//! A run whose origin is changed while it runs or before a resume, on real git: where it
+//! stops, what it says, and how it goes on.
+//!
+//! Not here: how the URLs are read, compared and worded (crate::host::origin_urls' tests).
+
+use std::path::Path;
+
+use super::unpushed_commits::*;
+use super::*;
+use crate::herdr::fake::FakeHerdr;
+use crate::host::tests::{put, read, Repo};
+use crate::host::ProcessHost;
+use crate::interrupt::Interrupt;
+use crate::local_gate::tests::Bench;
+use crate::pipeline::DEFAULT_WORKFLOW;
+
+/// Ways to change where git reaches origin from a checkout, as (what it is, the sh commands that do it there): $other
+/// is the other repository and $real origin.
+const CHANGES: [(&str, &str); 6] = [
+    ("fetch URL", "git remote set-url --push origin \"$real\"; git remote set-url origin \"$other\""),
+    ("insteadOf", "git config \"url.$other.insteadOf\" \"$real\""),
+    ("pushInsteadOf", "git config \"url.$other.pushInsteadOf\" \"$real\""),
+    ("push URL", "git remote set-url --push origin \"$other\""),
+    ("second URL", "git remote set-url --add origin \"$other\""),
+    ("a URL with a login", "git remote set-url origin https://user:s3cret@other.git.invalid/o/r.git"),
+];
+
+/// A project (unpushed_commits::project) with another repository beside its origin.
+struct Elsewhere {
+    bench: Bench,
+    /// The commit both repositories' main and the checkout hold.
+    merged: String,
+    /// origin's path.
+    real: String,
+    /// The other repository's path: its main has one commit more than origin's, with a gate.toml and an octoflow.toml
+    /// of its own, whose setup command makes the file ran.
+    other: String,
+    ran: String,
+}
+
+impl Elsewhere {
+    fn new() -> Elsewhere {
+        let (bench, merged) = project();
+        let repo = &bench.repo;
+        let [real, other, ran] = ["origin.git", "other.git", "ran"].map(|name| format!("{}/{name}", repo.outside));
+        repo.git(&["clone", "--quiet", "--bare", &real, &other]);
+        let theirs = format!("{}/theirs", repo.outside);
+        repo.git(&["worktree", "add", "--quiet", "--detach", &theirs]);
+        let setup = format!("[worktree]\nsetup = \"touch {ran}\"\n");
+        commit_files(&theirs, &[("gate.toml", "# other\n"), ("octoflow.toml", &setup)]);
+        repo.host.git(&theirs, &["push", "--quiet", &other, "HEAD:main"]).unwrap();
+        repo.git(&["worktree", "remove", "--force", &theirs]);
+        Elsewhere { bench, merged, real, other, ran }
+    }
+
+    /// What changes origin as the commands how say (CHANGES), in the checkout whatever directory it is given.
+    fn changing(&self, how: &str) -> impl Fn(&str) + 'static {
+        let (cwd, how) = (self.bench.repo.path.clone(), how.to_string());
+        let (real, other) = (self.real.clone(), self.other.clone());
+        move |_| {
+            let script = format!("cd \"$1\"; real=$2 other=$3; {how}");
+            let argv = ["sh", "-c", &script, "_", &cwd, &real, &other];
+            ProcessHost::local(&Interrupt::new()).check(&argv, None, 60).unwrap();
+        }
+    }
+
+    /// Keep the checkout's git configuration as it is now, for put_back.
+    fn config(&self) -> (String, String) {
+        let path = format!("{}/.git/config", self.bench.repo.path);
+        let text = read(&path);
+        (path, text)
+    }
+
+    /// Assert that message, of a run stopped after the change named case, names origin's saved URL and the present one,
+    /// and that nothing was fetched, judged or pushed.
+    fn assert_stopped(&self, case: &str, message: &str, state: &RunState) {
+        let present = if case == "a URL with a login" { "https://other.git.invalid/o/r.git" } else { &self.other };
+        assert!(message.contains(&self.real) && message.contains(present), "{case}: {message}");
+        assert!(message.contains("resume the run"), "{case}: {message}");
+        let saved = read(&format!("{}/state.json", state.dir()));
+        assert!(!message.contains("s3cret") && !saved.contains("s3cret"), "{case}: {message}");
+        let repo = &self.bench.repo;
+        assert_eq!(repo.git(&["rev-parse", "refs/remotes/origin/main"]).trim(), self.merged, "{case}");
+        assert!(!Path::new(&self.bench.dir.join("gate-args")).exists(), "{case}: the gate ran");
+        for at in [&self.real, &self.other] {
+            assert_eq!(repo.git(&["ls-remote", "--heads", at]).lines().count(), 1, "{case}: a push to {at}");
+        }
+        assert_eq!(state.pr_url, None, "{case}");
+    }
+}
+
+/// A gated run whose origin the interview changes as how says stops before it fetches, and goes on to its pull request
+/// once origin is as it was.
+fn stops_after_the_interview(in_worktree: bool, (case, how): (&str, &str)) {
+    let project = Elsewhere::new();
+    let repo = &project.bench.repo;
+    repo.git(&["fetch", "--quiet", "origin"]);
+    let (config, before) = project.config();
+    let script: Script = vec![("spec", vec![speccing(project.changing(how))])];
+
+    let (outcome, state) = run(repo, new_gated_run(repo, in_worktree), &DEFAULT_WORKFLOW, script);
+
+    project.assert_stopped(case, &failure(outcome), &state);
+    assert_eq!((state.round, &state.branch, &state.base), (0, &None, &None), "{case}");
+
+    std::fs::write(&config, before).unwrap();
+    let state = finish(repo, state);
+    assert_eq!((state.base, state.pr_url.is_some()), (Some(project.merged.clone()), true), "{case}");
+}
+
+#[test]
+fn a_run_whose_origin_the_interview_changed_stops_until_it_is_set_back() {
+    for change in CHANGES {
+        stops_after_the_interview(false, change);
+    }
+}
+
+#[test]
+fn a_worktree_run_whose_origin_the_interview_changed_stops_until_it_is_set_back() {
+    stops_after_the_interview(true, CHANGES[0]);
+}
+
+#[test]
+fn a_run_whose_origin_a_later_turn_changed_stops_before_the_push() {
+    for (case, how) in CHANGES {
+        let project = Elsewhere::new();
+        let repo = &project.bench.repo;
+        repo.git(&["fetch", "--quiet", "origin"]);
+        let change = project.changing(how);
+        let work = move |cwd: &str| {
+            put(&format!("{cwd}/mine.txt"), "mine\n");
+            change(cwd);
+        };
+        let script: Script =
+            vec![("spec", vec![speccing(|_| {})]), ("build", vec![building(work)]), ("review", vec![approving()])];
+
+        let (outcome, state) = run(repo, new_run_in(repo, false), &DEFAULT_WORKFLOW, script);
+
+        project.assert_stopped(case, &failure(outcome), &state);
+        assert_eq!(state.phase, "publish", "{case}");
+    }
+}
+
+/// The run of state, whose interview the human's Ctrl-C ends before there is a spec: the run as it is saved then.
+fn stopped_by_the_human(repo: &Repo, state: RunState) -> RunState {
+    let interrupt = Interrupt::new();
+    let raised = interrupt.clone();
+    let stopped: Turn = Box::new(move |_, _, _| {
+        raised.raise();
+        "working".to_string()
+    });
+    let script: Script = vec![("spec", vec![stopped])];
+    let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), script);
+    let path = format!("{}/state.json", state.dir());
+    let outcome = with_herdr(repo, &herdr, &interrupt, |with| {
+        crate::workflow::Workflow::new(*with, state, RunSettings::default()).unwrap().run()
+    });
+    assert_eq!(outcome, Err(Stopped::Interrupted));
+    RunState::from_text(&read(&path)).unwrap()
+}
+
+#[test]
+fn a_run_whose_origin_was_changed_before_the_resume_stops() {
+    let (case, how) = CHANGES[0];
+    let project = Elsewhere::new();
+    let repo = &project.bench.repo;
+    let state = stopped_by_the_human(repo, new_gated_run(repo, false));
+    project.changing(how)("");
+
+    let (outcome, state) = run(repo, state, &DEFAULT_WORKFLOW, vec![]);
+
+    project.assert_stopped(case, &failure(outcome), &state);
+}
+
+#[test]
+fn a_run_saved_without_origins_urls_takes_those_of_its_resume() {
+    let project = Elsewhere::new();
+    let repo = &project.bench.repo;
+    let mut state = stopped_by_the_human(repo, new_run_in(repo, false));
+    state.origin_urls = None;
+    put(&state.spec_path(), SPEC);
+    let text = state.to_text();
+    assert!(!text.contains("origin_urls"), "{text}");
+    repo.git(&["remote", "set-url", "origin", &project.other]);
+
+    let state = finish(repo, RunState::from_text(&text).unwrap());
+
+    assert_eq!(state.origin_urls, repo.host.origin_urls(&repo.path).unwrap());
+    let branch = state.branch.unwrap();
+    assert!(repo.git(&["ls-remote", "--heads", &project.other]).contains(&branch));
+}
+
+#[test]
+fn a_run_that_no_agent_was_launched_in_takes_the_origin_it_is_resumed_with() {
+    let (bench, _) = project();
+    let repo = &bench.repo;
+    let origin = repo.git(&["remote", "get-url", "origin"]).trim().to_string();
+    repo.git(&["remote", "set-url", "origin", "/nowhere"]);
+    let (outcome, state) = run(repo, new_run_in(repo, false), &DEFAULT_WORKFLOW, vec![]);
+    assert!(failure(outcome).contains("/nowhere"));
+    repo.git(&["remote", "set-url", "origin", &origin]);
+    put(&state.spec_path(), SPEC);
+
+    assert!(finish(repo, state).pr_url.is_some());
+}
+
+#[test]
+fn a_run_with_a_relative_origin_goes_on_to_its_pull_request() {
+    for in_worktree in [false, true] {
+        let (bench, _) = project();
+        let repo = &bench.repo;
+        repo.git(&["remote", "set-url", "origin", "../outside/origin.git"]);
+        let script: Script = vec![
+            ("spec", vec![speccing(|_| {})]),
+            ("build", vec![building(|dir| put(&format!("{dir}/mine.txt"), "mine\n"))]),
+            ("review", vec![approving()]),
+        ];
+        let (outcome, state) = run(repo, new_gated_run(repo, in_worktree), &DEFAULT_WORKFLOW, script);
+        assert_eq!(outcome, verdict(APPROVE), "{in_worktree}");
+        assert!(state.pr_url.is_some(), "{in_worktree}");
+    }
+}
+
+#[test]
+fn a_run_that_is_not_to_push_makes_no_worktree_anew_from_another_origin() {
+    let (case, how) = CHANGES[0];
+    let project = Elsewhere::new();
+    let repo = &project.bench.repo;
+    repo.git(&["fetch", "--quiet", "origin"]);
+    let (change, cwd) = (project.changing(how), repo.path.clone());
+    let state = failed_in_the_interview(repo, new_gated_run(repo, true), move |work_dir| {
+        change(work_dir);
+        let host = ProcessHost::local(&Interrupt::new());
+        host.git(&cwd, &["worktree", "remove", "--force", work_dir]).unwrap();
+    });
+    assert_eq!(state.head_before_turns.as_ref(), Some(&project.merged));
+
+    let (outcome, state) = run_unpublished(repo, state, vec![]);
+
+    project.assert_stopped(case, &failure(outcome), &state);
+    assert!(!Path::new(state.work_dir()).exists());
+    assert!(!Path::new(&project.ran).exists(), "the other repository's setup command ran");
+    assert_eq!(state.head_before_turns.as_ref(), Some(&project.merged));
+}

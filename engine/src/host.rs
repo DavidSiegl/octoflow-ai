@@ -17,10 +17,12 @@ use crate::paths::file_name;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+mod origin_urls;
 mod process;
 mod saved_runs;
 mod scan;
 
+pub use origin_urls::OriginUrls;
 pub use process::ProcessHost;
 pub(crate) use process::{
     kill_group, own_group, run_process, spawn_detached, start_time, unblock_signals, Detached, ProcessError,
@@ -1062,9 +1064,10 @@ pub trait Host {
     /// takes them. A commit the branch gets after the call began stays local, and so does every tag, whatever
     /// push.followTags says. The branch's upstream is left as it is (track_origin_branch). The push, and so a pre-push
     /// hook, which is given `<commit id>^{commit}` as the local ref's name, runs in cwd; checkout, cwd itself or the
-    /// checkout cwd is a worktree of, is where a relative origin URL is resolved. Errors: PushError::Leaks with what the
-    /// scan found, or PushError::Failed when it cannot judge or the push fails, as one that is no fast-forward does;
-    /// nothing is pushed then.
+    /// checkout cwd is a worktree of, is where a relative origin URL is resolved. origin is what origin_urls must give
+    /// in cwd once the scan is done, right before the push. Errors: PushError::Leaks with what the scan found, or
+    /// PushError::Failed when it cannot judge, origin's URLs are others (OriginUrls::changed_to) or the push fails, as
+    /// one that is no fast-forward does; nothing is pushed then.
     fn push_branch(
         &self,
         cwd: &str,
@@ -1072,6 +1075,7 @@ pub trait Host {
         branch: &str,
         base: &str,
         report_path: &str,
+        origin: &OriginUrls,
     ) -> Result<String, PushError> {
         let commit = self.git(cwd, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
         let commit = commit.trim();
@@ -1085,6 +1089,9 @@ pub trait Host {
         let refspec = format!("{commit}^{{commit}}:refs/heads/{branch}");
         let mut args: Vec<&str> = push_url.iter().flat_map(|setting| ["-c", setting.as_str()]).collect();
         args.extend(["push", "--quiet", "--no-follow-tags", REMOTE, &refspec]);
+        if let Some(changed) = origin.changed_to(self.origin_urls(cwd)?.as_ref(), cwd) {
+            return Err(PushError::Failed(changed));
+        }
         git_timed(self, cwd, &args, NETWORK_TIMEOUT)?;
         Ok(commit.to_string())
     }
@@ -1352,6 +1359,13 @@ pub trait Host {
     /// none, as outside a repository. Errors: git cannot be run, or runs out of time (run's).
     fn has_origin(&self, cwd: &str) -> Result<bool, OrchestratorError> {
         Ok(self.git_run(cwd, &["remote", "get-url", REMOTE], DEFAULT_TIMEOUT)?.status == 0)
+    }
+
+    /// The URLs git reaches origin by in cwd, a directory of a repository, now; None when that has no remote named
+    /// origin. A linked worktree can have others than its checkout (git's extensions.worktreeConfig). Errors: git
+    /// fails.
+    fn origin_urls(&self, cwd: &str) -> Result<Option<OriginUrls>, OrchestratorError> {
+        OriginUrls::read(self, cwd)
     }
 
     /// The path of the directory at path without symbolic links; None when no directory is there. Errors: there is one

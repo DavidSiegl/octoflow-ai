@@ -11,6 +11,7 @@ use crate::constants::{
 use crate::error::OrchestratorError;
 use crate::git_names::{is_branch_name, is_commit_id};
 use crate::herdr::HerdrServer;
+use crate::host::OriginUrls;
 use crate::json::Object;
 use crate::pipeline::{Pipeline, DONE, QUALITY};
 use crate::prompts::{saved_prompts, Prompts};
@@ -60,12 +61,12 @@ pub enum PushOnly {
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier release
 /// lacks, nothing_to_publish, base_owed, watch_pr and answer_reviews, saved only when true, start_commit,
-/// head_before_turns, merged_base, push_only, issue, watch and setup_owed, saved only when set, and review_bots,
-/// open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a missing Option is None.
-/// The engine's own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored, ProofRun,
-/// SourceIssue), each keeping the keys it does not know, so a record a later release wrote is written back as it was
-/// read, and one that does not read as its type makes the whole state unreadable (from_saved). ci, a dropped Jenkins
-/// build, and workflow_definition, which crate::workflow_file reads, stay JSON.
+/// head_before_turns, origin_urls, merged_base, push_only, issue, watch and setup_owed, saved only when set, and
+/// review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a missing
+/// Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored,
+/// ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later release wrote is written back as
+/// it was read, and one that does not read as its type makes the whole state unreadable (from_saved). ci, a dropped
+/// Jenkins build, and workflow_definition, which crate::workflow_file reads, stay JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     pub run_id: String,
@@ -121,6 +122,12 @@ pub struct RunState {
     /// field started. A full commit id, held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub head_before_turns: Option<String>,
+    /// Origin's URLs in the project's checkout, by which the run reaches origin and no others (Workflow::hold_origin):
+    /// those of its last start before it launched any agent. None for a run with neither pull_request nor a worktree,
+    /// which reaches none, and until a resume takes those of its own time in a run saved before this field.
+    /// Saved only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_urls: Option<OriginUrls>,
     /// The branch of origin's that the run starts from and its pull request targets, recorded before the first turn;
     /// None before that, and for a run that opens no pull request and has no worktree. A name git takes for a branch,
     /// never empty: a state.json with any other text here does not read (optional_branch_name), so it can go to git
@@ -1073,6 +1080,7 @@ impl RunState {
             base_owed: false,
             start_commit: None,
             head_before_turns: None,
+            origin_urls: None,
             base_branch: None,
             merged_base: None,
             branch: None,
@@ -1698,8 +1706,8 @@ fn blank_fields() -> Object {
         unreachable!("a run state is an object")
     };
     // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, push_only,
-    // base_owed, start_commit, head_before_turns, merged_base, issue, watch_pr, answer_reviews, review_bots, watch,
-    // open_questions, max_watch_fixes, watch_fixes and setup_owed.
+    // base_owed, start_commit, head_before_turns, origin_urls, merged_base, issue, watch_pr, answer_reviews,
+    // review_bots, watch, open_questions, max_watch_fixes, watch_fixes and setup_owed.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
     fields.insert("push_only".into(), Value::Null);
@@ -1707,6 +1715,7 @@ fn blank_fields() -> Object {
     fields.insert("base_owed".into(), Value::Bool(false));
     fields.insert("start_commit".into(), Value::Null);
     fields.insert("head_before_turns".into(), Value::Null);
+    fields.insert("origin_urls".into(), Value::Null);
     fields.insert("merged_base".into(), Value::Null);
     fields.insert("watch_pr".into(), Value::Bool(false));
     fields.insert("answer_reviews".into(), Value::Bool(false));

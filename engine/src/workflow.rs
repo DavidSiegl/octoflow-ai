@@ -517,9 +517,10 @@ impl<'a> Workflow<'a> {
     fn check_start(&mut self) -> Outcome<()> {
         // A watch reads the pull request alone: it needs neither the working tree nor the tools the steps did.
         if self.state.phase == WATCH {
-            return Ok(());
+            return self.hold_origin();
         }
         self.check_alone()?;
+        self.hold_origin()?;
         // Round 0: the run has not reached its first editing step, so it has no base or branch yet.
         if self.state.round == 0 {
             return self.check_before_interview();
@@ -535,6 +536,44 @@ impl<'a> Workflow<'a> {
             local_gate::preflight(self.host)?;
         }
         Ok(())
+    }
+
+    /// Hold a run that is still to reach origin to origin's URLs (RunState::origin_urls): take the ones of now for the
+    /// run's while no agent was launched that could have changed them, so that a start refused for origin's URL can be
+    /// made again with another, or when the run has none saved; else check that they are still the run's. Whatever
+    /// reaches origin later checks them again (reaching_origin, Host::push_branch). A project without a commit or an
+    /// origin is left to the checks that refuse it. Errors: they are others (OriginUrls::changed_to); git's; saving
+    /// fails.
+    fn hold_origin(&mut self) -> Outcome<()> {
+        let s = &self.state;
+        let makes_worktree = s.worktree.is_some() && s.round == 0;
+        let reaches_origin = self.will_push() || s.watch_pr || makes_worktree;
+        if !reaches_origin || self.host.git_head(&s.cwd)?.is_none() {
+            return Ok(());
+        }
+        let launched = !s.agents.is_empty() || !s.turns.is_empty();
+        if launched && s.origin_urls.is_some() {
+            return Ok(self.require_origin()?);
+        }
+        self.state.origin_urls = self.host.origin_urls(&s.cwd)?;
+        // Before the first agent, the run is saved again in any case.
+        if launched {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// The error that origin's URLs in the project's checkout are no longer the run's (OriginUrls::changed_to); None
+    /// while they are, and for a run that has none saved. Errors: git's.
+    fn origin_change(&self) -> Result<Option<OrchestratorError>, OrchestratorError> {
+        let cwd = &self.state.cwd;
+        let Some(saved) = &self.state.origin_urls else { return Ok(None) };
+        Ok(saved.changed_to(self.host.origin_urls(cwd)?.as_ref(), cwd))
+    }
+
+    /// Fail if origin's URLs are no longer the run's, as origin_change says. Errors: git's too.
+    fn require_origin(&self) -> Result<(), OrchestratorError> {
+        self.origin_change()?.map_or(Ok(()), Err)
     }
 
     /// Open the run's worktree, if it has one, and fail if the run could not push what it makes, run its quality
@@ -1116,10 +1155,17 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
-    /// reach, a call of the host's that reaches origin, tried again through a short outage of origin, as
-    /// origin::reaching_origin tries it.
-    fn reaching_origin<T>(&self, reach: impl FnMut() -> Result<T, OrchestratorError>) -> Result<T, OrchestratorError> {
-        origin::reaching_origin(self.clocks, self.human, self.interrupt, reach)
+    /// reach, a call of the host's that reaches origin from the project's checkout, tried again through a short outage
+    /// of origin, as origin::reaching_origin tries it; before each try, origin's URLs are checked to be the run's.
+    /// Errors: they are not (require_origin); else as origin::reaching_origin's.
+    fn reaching_origin<T>(
+        &self,
+        mut reach: impl FnMut() -> Result<T, OrchestratorError>,
+    ) -> Result<T, OrchestratorError> {
+        origin::reaching_origin(self.clocks, self.human, self.interrupt, || {
+            self.require_origin()?;
+            reach()
+        })
     }
 
     /// Host::fetch of origin's branch for the run, tried again through a short outage of origin: the
@@ -1753,10 +1799,12 @@ impl<'a> Workflow<'a> {
     /// beyond base finds no secret (Host::push_branch), and have it track origin's branch; leaks_path is where the
     /// scan's report goes. A branch that is at another commit after the push is logged, since what it got meanwhile is
     /// not on origin. A failure to track, or to read that commit, is only logged too: origin has the branch by then.
-    /// Errors: as rewrite_on_leak, nothing pushed.
+    /// Errors: as rewrite_on_leak, nothing pushed; origin's URLs are not the run's, or it has none (hold_origin).
     fn push_branch(&self, wd: &str, base: &str, leaks_path: &str) -> Result<(), OrchestratorError> {
+        let origin = self.state.origin_urls.as_ref();
+        let origin = origin.ok_or_else(|| OrchestratorError(format!("a push before the run has {REMOTE}'s URLs")))?;
         self.rewrite_on_leak(base, |host, base, branch| {
-            let pushed = host.push_branch(wd, &self.state.cwd, branch, base, leaks_path)?;
+            let pushed = host.push_branch(wd, &self.state.cwd, branch, base, leaks_path, origin)?;
             if let Err(e) = host.track_origin_branch(wd, branch) {
                 self.human.log(&format!("pushed {branch}, but could not set its upstream to {REMOTE}'s branch: {e}"));
             }

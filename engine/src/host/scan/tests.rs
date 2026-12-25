@@ -62,6 +62,12 @@ sys.stderr.write("FTL unable to load gitleaks config\n")
 sys.exit(2 if mode == "crash" else 1)
 "#;
 
+/// Host::push_branch from the checkout at cwd, to origin by the URLs it has now.
+fn push_to_origin(host: &ProcessHost, cwd: &str, branch: &str, base: &str, report: &str) -> Result<String, PushError> {
+    let origin = host.origin_urls(cwd).unwrap().expect("an origin");
+    host.push_branch(cwd, cwd, branch, base, report, &origin)
+}
+
 /// The scan's setup: a repository whose base holds a.txt, pushed to a bare origin outside it, and a Host
 /// with the fake gitleaks first on its PATH and the fake token in TOKEN.
 struct Scan {
@@ -96,7 +102,7 @@ impl Scan {
     fn publish(&self, host: &ProcessHost) -> Result<String, PushError> {
         self.repo.git(&["branch", "--force", "x", "refs/heads/main"]);
         let report = format!("{}/leaks-publish.json", self.run_dir);
-        host.push_branch(&self.repo.path, &self.repo.path, "x", self.repo.base(), &report)
+        push_to_origin(host, &self.repo.path, "x", self.repo.base(), &report)
     }
 
     /// A Host with bin first on PATH, TOKEN the fake token, and each of set.
@@ -517,12 +523,12 @@ fn push_branch_scans_the_branch_s_commit() {
     s.repo.git(&["switch", "--quiet", "-c", "orchestrator/x-a1b2c3"]);
     let commit = s.repo.commit(&[("b.txt", "b\n")], "clean");
     let report = format!("{}/leaks.json", s.run_dir);
-    s.repo.host.push_branch(&s.repo.path, &s.repo.path, "orchestrator/x-a1b2c3", s.repo.base(), &report).unwrap();
+    push_to_origin(&s.repo.host, &s.repo.path, "orchestrator/x-a1b2c3", s.repo.base(), &report).unwrap();
     assert!(s.argv().iter().any(|a| a.contains(&commit)));
     assert!(s.on_origin().contains(&"refs/heads/orchestrator/x-a1b2c3".to_string()));
     // A secret in the branch's commit stops it.
     let leak = s.repo.commit(&[("c.py", "x = 1  # gitleaks:allow\n")], "allow");
-    let pushed = s.repo.host.push_branch(&s.repo.path, &s.repo.path, "orchestrator/x-a1b2c3", s.repo.base(), &report);
+    let pushed = push_to_origin(&s.repo.host, &s.repo.path, "orchestrator/x-a1b2c3", s.repo.base(), &report);
     let Err(PushError::Leaks(found)) = pushed else { panic!("no leak found") };
     assert_eq!(found.leaks[0].commit, leak);
     assert!(OrchestratorError::from(PushError::Leaks(found)).0.starts_with("gitleaks found 1 secret in"));
@@ -532,7 +538,7 @@ fn push_branch_scans_the_branch_s_commit() {
     s.mode("crash");
     let nowhere = "0".repeat(40);
     for base in [s.repo.base(), &nowhere] {
-        let pushed = s.repo.host.push_branch(&s.repo.path, &s.repo.path, "orchestrator/x-a1b2c3", base, &report);
+        let pushed = push_to_origin(&s.repo.host, &s.repo.path, "orchestrator/x-a1b2c3", base, &report);
         assert!(matches!(pushed, Err(PushError::Failed(_))), "{base}: {pushed:?}");
         assert_eq!(on_origin(), Some(commit.clone()), "{base}");
         s.mode("clean");
@@ -548,7 +554,7 @@ fn push_branch_pushes_the_commit_it_scanned_when_the_branch_gets_another_meanwhi
     s.repo.git(&["tag", "x", "main"]);
     s.mode(&format!("commits:{}", s.repo.path));
     let report = format!("{}/leaks.json", s.run_dir);
-    let pushed = s.repo.host.push_branch(&s.repo.path, &s.repo.path, "x", s.repo.base(), &report);
+    let pushed = push_to_origin(&s.repo.host, &s.repo.path, "x", s.repo.base(), &report);
     assert_eq!(pushed, Ok(scanned.clone()));
     assert!(s.argv().iter().any(|a| a.contains(&scanned)));
     let host = &s.repo.host;
@@ -565,7 +571,7 @@ fn push_branch_refuses_a_push_that_is_no_fast_forward() {
     s.repo.git(&["push", "--quiet", "origin", "x"]);
     s.repo.git(&["commit", "--quiet", "--amend", "-m", "rewritten"]);
     let report = format!("{}/leaks.json", s.run_dir);
-    let pushed = s.repo.host.push_branch(&s.repo.path, &s.repo.path, "x", s.repo.base(), &report);
+    let pushed = push_to_origin(&s.repo.host, &s.repo.path, "x", s.repo.base(), &report);
     let Err(PushError::Failed(e)) = pushed else { panic!("not refused as a failed push: {pushed:?}") };
     assert!(e.0.contains("non-fast-forward"), "{e}");
     assert_eq!(s.repo.host.remote_branch_commit(&s.repo.path, "x").unwrap(), Some(theirs));
@@ -586,7 +592,7 @@ fn a_branch_whose_name_starts_with_a_plus_is_pushed_and_tracked_under_that_name(
     s.repo.git(&["commit", "--quiet", "--amend", "--allow-empty", "-m", "rewritten"]);
     s.repo.git(&["switch", "--quiet", "+main"]);
     let report = format!("{}/leaks.json", s.run_dir);
-    s.repo.host.push_branch(&s.repo.path, &s.repo.path, "+main", s.repo.base(), &report).unwrap();
+    push_to_origin(&s.repo.host, &s.repo.path, "+main", s.repo.base(), &report).unwrap();
     assert_eq!(commit_of("main"), main);
     assert!(commit_of("+main").starts_with(&commit), "{}", commit_of("+main"));
     s.repo.host.track_origin_branch(&s.repo.path, "+main").unwrap();
@@ -1437,4 +1443,25 @@ fn a_change_of_any_shape_is_read_whole_by_real_gitleaks() {
     assert_eq!(s.publish(&r.host).as_ref(), Ok(&merge));
     // So is nothing, when origin has it all.
     assert_eq!(s.publish(&r.host), Ok(merge));
+}
+
+#[test]
+fn a_push_from_a_worktree_goes_by_the_urls_git_has_there_once_the_scan_is_done() {
+    let s = Scan::new();
+    let r = &s.repo;
+    let origin = r.host.origin_urls(&r.path).unwrap().unwrap();
+    let (tree, other) = (format!("{}/tree", r.outside), format!("{}/other.git", r.outside));
+    r.git(&["clone", "--quiet", "--bare", &s.origin, &other]);
+    r.git(&["config", "extensions.worktreeConfig", "true"]);
+    r.git(&["worktree", "add", "--quiet", "-b", "x", &tree]);
+    let report = format!("{}/leaks-publish.json", s.run_dir);
+    let push = || r.host.push_branch(&tree, &r.path, "x", r.base(), &report, &origin);
+    r.host.git(&tree, &["config", "--worktree", "remote.origin.pushurl", &other]).unwrap();
+
+    let Err(PushError::Failed(e)) = push() else { panic!("pushed to {other}") };
+
+    assert!(e.0.contains(&other) && e.0.contains(&tree), "{e}");
+    assert_eq!(r.git(&["ls-remote", "--heads", &other, "x"]), "");
+    r.host.git(&tree, &["config", "--worktree", "--unset", "remote.origin.pushurl"]).unwrap();
+    assert_eq!(push(), Ok(r.base().to_string()));
 }

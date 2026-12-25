@@ -17,8 +17,12 @@ pub(super) fn rounds(verdicts: &[&str]) -> Script {
 
 pub(super) const BRANCH: &str = "orchestrator/add-a-token-bucket-rate-limiter-a1b2c3";
 
+/// The git commands f's run started, in order, but for its looks at origin's URLs, which it takes again and again
+/// (Host::origin_urls).
 pub(super) fn git_calls(f: &Fixture) -> Vec<Vec<String>> {
-    f.host.state().git_calls.clone()
+    let looks = [strings(&["remote", "get-url", "--all"]), strings(&["remote", "get-url", "--push", "--all"])];
+    let calls = f.host.state().git_calls.clone();
+    calls.into_iter().filter(|call| !looks.iter().any(|look| call.starts_with(look))).collect()
 }
 
 fn position(calls: &[Vec<String>], start: &[&str]) -> usize {

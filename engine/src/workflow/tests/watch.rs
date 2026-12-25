@@ -539,6 +539,52 @@ fn a_resume_mid_fix_finishes_the_round_while_the_head_is_the_one_it_answers() {
     assert_eq!(f.saved()["watch_fixes"][0]["ended"], serde_json::json!({"pushed": FIXED}));
 }
 
+/// Another URL for origin than FakeHost's.
+const OTHER_ORIGIN: &str = "git@github.com:other/r.git";
+
+/// Assert that f's run failed as message for an origin that is now at OTHER_ORIGIN, in phase watch, and pushed nothing.
+fn assert_stopped_for_origin(f: &Fixture, message: &str) {
+    let urls = "github.com:other/r.git; when the run started: github.com:o/r.git";
+    assert!(message.contains(urls), "{message}");
+    assert_eq!(text(&f.saved(), "phase"), Some(WATCH.into()));
+}
+
+#[test]
+fn a_watch_stops_at_the_look_after_origin_was_changed() {
+    let f = watching(vec![Ok(open(CheckOutcome::Pending)), Ok(merged(0, Some(CheckOutcome::Passed)))]);
+    let host = Rc::clone(&f.host);
+    f.clock.hook(move |_| host.state().origin_url = OTHER_ORIGIN.into());
+
+    let message = failure(f.workflow(RunSettings::default()).run());
+
+    assert_stopped_for_origin(&f, &message);
+    assert_eq!(f.host.state().watch_calls.len(), 1);
+}
+
+#[test]
+fn a_fix_round_whose_turn_changed_origin_pushes_nothing_and_no_resume_does_until_it_is_set_back() {
+    let answers = vec![Ok(open(CheckOutcome::Failed)), Ok(merged(0, Some(CheckOutcome::Passed)))];
+    let mut f = mid_fix(FixCause::Checks(vec!["build".into()]), answers, false);
+    f.state.origin_urls = f.host.origin_urls("/proj").unwrap();
+    f.put(&format!("{}/watch-fix-1-checks.md", f.state.dir()), "# Failed checks");
+    let (mut fixes, host) = (fix_turn(&f, 1), Rc::clone(&f.host));
+    let changing: Turn = Box::new(move |prompt, state, at| {
+        host.state().origin_url = OTHER_ORIGIN.into();
+        fixes(prompt, state, at)
+    });
+    f.play("build", vec![changing]);
+
+    let message = failure(f.workflow(f.as_saved()).run());
+    assert_stopped_for_origin(&f, &message);
+    assert!(pushes(&f).is_empty());
+
+    f.state = RunState::from_saved(&f.saved()).unwrap();
+    let looks = f.host.state().watch_calls.len();
+    let message = failure(f.workflow(f.as_saved()).run());
+    assert_stopped_for_origin(&f, &message);
+    assert_eq!(f.host.state().watch_calls.len(), looks);
+}
+
 #[test]
 fn a_resume_mid_fix_of_a_pull_request_merged_since_gives_the_round_up() {
     let f = mid_fix(FixCause::Checks(vec!["build".into()]), vec![Ok(merged(0, Some(CheckOutcome::Passed)))], true);
