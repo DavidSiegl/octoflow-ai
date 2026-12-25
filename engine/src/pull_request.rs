@@ -4,7 +4,7 @@
 use crate::constants::{APPROVE, BRANCH_PREFIX, FINISHED, PR_SECTION_LIMIT, QUALITY_GATE_FAILED};
 use crate::handoff::parse_verdict;
 use crate::quality::parse_gate;
-use crate::state::{judged_by_several, RunState, StepVerdict};
+use crate::state::{judged_by_several, run_key, RunState, StepVerdict};
 use crate::summary::turns_table;
 
 /// The `# ` heading on the spec's first non-blank line, without the blanks around it; None when that line is no
@@ -49,12 +49,19 @@ pub fn branch_name(title: &str, run_id: &str) -> String {
     }
     let slug: String = slug.chars().take(40).collect();
     let slug = slug.trim_matches('-');
-    let key = run_id.rsplit('-').next().unwrap_or(run_id);
+    let key = run_key(run_id);
     if slug.is_empty() {
         format!("{BRANCH_PREFIX}{key}")
     } else {
         format!("{BRANCH_PREFIX}{slug}-{key}")
     }
+}
+
+/// Whether branch has a name branch_name gives the run of run_id, for some title.
+pub fn is_branch_of(branch: &str, run_id: &str) -> bool {
+    let key = run_key(run_id);
+    let slug = branch.strip_prefix(BRANCH_PREFIX).and_then(|name| name.strip_suffix(key));
+    slug.is_some_and(|slug| slug.is_empty() || slug.ends_with('-'))
 }
 
 /// The verdict of a run that publishes, which has one by then (Workflow::walk_to_the_end).

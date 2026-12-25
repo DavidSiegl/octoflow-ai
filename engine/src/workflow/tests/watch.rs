@@ -65,6 +65,9 @@ pub(super) fn round(head: &str, ended: Option<FixEnd>) -> WatchFix {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
+        left_out: None,
+        known_off_branch: BTreeSet::new(),
+        went_without: BTreeSet::new(),
         unknown: Object::new(),
     }
 }
@@ -595,13 +598,17 @@ fn a_fix_round_whose_turn_changed_origin_pushes_nothing_and_no_resume_does_until
 #[test]
 fn a_resume_mid_fix_of_a_pull_request_merged_since_gives_the_round_up() {
     let f = mid_fix(FixCause::Checks(vec!["build".into()]), vec![Ok(merged(0, Some(CheckOutcome::Passed)))], true);
+    // A commit the round made and never pushed.
+    f.host.state().branches.insert(BRANCH.into(), FIXED.into());
     // No turn is played: one would fail the run.
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     assert!(pushes(&f).is_empty());
     let (tree, calls) = (fix_tree(&f), git_calls(&f));
     assert!(calls.contains(&strings(&["worktree", "remove", &tree])), "{calls:?}");
-    // A commit the round made and never pushed is not left on the branch.
+    // It is not left on the branch, and the log says where it is.
     assert!(calls.contains(&strings(&["branch", "--quiet", "--force", BRANCH, PUBLISHED])), "{calls:?}");
+    let moved = format!("moved {BRANCH} back from {FIXED} to {PUBLISHED}");
+    assert!(f.told.lines().contains(&moved), "{:?}", f.told.lines());
     assert!(f.told.lines().contains(&format!("gave up fix round 1: {URL} is no longer open at {PUBLISHED}")));
     let saved = f.saved();
     assert_eq!(saved["watch_fixes"][0]["ended"], "dropped");
@@ -911,7 +918,10 @@ fn a_role_that_left_the_runs_branch_in_its_turn_stops_the_run_unpushed() {
     f.play(
         "build",
         vec![Box::new(move |prompt, state, h| {
-            host.state().worktrees.insert(switched.clone(), "try-fix".into());
+            let mut fake = host.state();
+            fake.worktrees.insert(switched.clone(), "try-fix".into());
+            fake.branches.insert(BRANCH.into(), PUBLISHED.into());
+            drop(fake);
             turn(prompt, state, h)
         })],
     );
@@ -928,8 +938,13 @@ fn a_role_that_left_the_runs_branch_in_its_turn_stops_the_run_unpushed() {
 fn a_worktree_switched_off_the_runs_branch_stops_the_run_for_the_human() {
     let f = mid_fix(FixCause::Checks(vec!["build".into()]), vec![Ok(open(CheckOutcome::Failed))], true);
     let tree = fix_tree(&f);
-    f.host.state().worktrees.insert(tree.clone(), "other".into());
-    f.host.state().head = Some("stale".into());
+    let mut fake = f.host.state();
+    fake.worktrees.insert(tree.clone(), "other".into());
+    fake.branches.insert(BRANCH.into(), PUBLISHED.into());
+    // An older commit, which the run's branch holds.
+    fake.head = Some("stale".into());
+    fake.ancestors.insert(("stale".into(), PUBLISHED.into()));
+    drop(fake);
     let failed = f.workflow(f.as_saved()).run().unwrap_err();
     assert_eq!(
         failed.to_string(),
@@ -1034,7 +1049,7 @@ fn thread(id: &str, comments: &[(&str, &str)], writer: bool) -> ReviewThread {
 }
 
 /// The owner's thread T1, waiting for an answer.
-fn asked() -> ReviewThread {
+pub(super) fn asked() -> ReviewThread {
     thread("T1", &[("c1", "owner")], true)
 }
 

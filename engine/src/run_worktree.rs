@@ -1,12 +1,12 @@
 //! Which worktree a run's saved state leads to, and whether it is the run's own: to remove, the one rule by which
 //! close, prune, a run's end and a fix round's end tell a worktree they may remove from one that is another run's or
-//! the human's (run_worktree); and to work in (check_works_in_own). A worktree reached through a link below the
+//! the human's (run_worktree); and to work in (refused_worktree). A worktree reached through a link below the
 //! project, or at a place two runs share, is the run's to work in, but may hold what is not the run's, so it is not
 //! removed.
 
 use crate::constants::{STATE_FILE, WORKTREES_DIR};
 use crate::error::OrchestratorError;
-use crate::host::Host;
+use crate::host::{shlex_quote, Host};
 use crate::state::RunState;
 
 /// What is at the worktree a run saved (RunState::worktree). A path here is the worktree's as Host::worktree_at gives
@@ -57,64 +57,141 @@ pub(crate) fn run_worktree(host: &dyn Host, cwd: &str, state: &RunState) -> Resu
     Ok(RunWorktree::Own(there))
 }
 
-/// Ok when the run of state, of the project at cwd, on host, would work in no worktree but its own: the one at the
-/// run's own place (RunState::own_worktree), whether or not the project or a directory below it that the place is in
-/// is a symbolic link. So neither the path state saved nor the place leads to another worktree; that nothing is there
-/// yet is fine. head is the full commit id of the pull request's head, which the run is to work from. Errors: one of
-/// them does, the error naming that worktree and what the human does, in order, for a resume to give the run a
-/// worktree of its own at head; for that the run's branch is fetched if this clone lacks head, by fetch, the way the
-/// run fetches a branch of origin's into this clone, whose error is passed on; git or the shell cannot tell.
-pub(crate) fn check_works_in_own(
+/// What a run is about to do in its worktree, and so what it goes on from there.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Work<'a> {
+    /// Its steps, or publishing what they made, on from where its work starts (RunState::work_start). Round 0 makes the
+    /// worktree if there is none; from round 1 on it holds the run's change, and nothing makes it again.
+    Steps,
+    /// A fix round answering head, the full commit id of the pull request's head, which makes the worktree there if
+    /// there is none.
+    FixRound { head: &'a str },
+}
+
+/// Why a run does not work where its saved state leads, as the human is told it, with what they do about it.
+#[derive(Clone, Debug)]
+pub(crate) struct Refusal {
+    pub(crate) error: OrchestratorError,
+    /// Whether the error has the human make the run's own worktree, which nothing has set up then.
+    pub(crate) tree_by_hand: bool,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+/// Why the run of state, of the project at cwd, on host, must not do work: it would do it in a worktree that is not its
+/// own. None when it would work at the run's own place (RunState::own_worktree), whether or not the project or a
+/// directory below it that the place is in is a symbolic link: neither the path state saved nor the place leads to
+/// another worktree; that nothing is there yet is fine. The refusal names that worktree and what the human does, in
+/// order, for a resume to go on with work in a worktree of the run's own; for that the run's branch is fetched if this
+/// clone lacks the commit work goes on from, by fetch, the way the run fetches a branch of origin's into this clone.
+/// Errors: fetch's; git or the shell cannot tell.
+pub(crate) fn refused_worktree(
     host: &dyn Host,
     cwd: &str,
     state: &RunState,
-    head: &str,
+    work: Work,
     fetch: impl Fn(&str) -> Result<String, OrchestratorError>,
-) -> Result<(), OrchestratorError> {
+) -> Result<Option<Refusal>, OrchestratorError> {
     let own = state.own_worktree(cwd);
     let holding = host.physical_dir(&format!("{cwd}/{WORKTREES_DIR}"))?;
     let place = holding.map(|dir| format!("{dir}/{}", state.key()));
     let is_other = |there: &String| place.as_ref() != Some(there);
     // The place itself is looked at too, as it may be a link.
-    let at_place = host.worktree_at(cwd, &own)?.filter(is_other);
+    let at_place = host.worktree_at(cwd, &own)?;
+    let own_there = at_place.as_ref().is_some_and(|there| !is_other(there));
     let at_saved = match state.worktree.as_deref().filter(|saved| *saved != own) {
         Some(saved) => host.worktree_at(cwd, saved)?.filter(is_other),
         None => None,
     };
-    let (there, why, remedy) = if let Some(there) = at_place {
-        (there, format!("{own} is a symbolic link to it"), "remove that link".to_string())
+    let (there, why, remedy) = if let Some(there) = at_place.filter(is_other) {
+        // Git has a worktree that was moved without it, a link left in its place, registered at that place still, and
+        // makes no other there while it does.
+        let remedy = format!("remove that link, run `git worktree repair {}` in {cwd}", shlex_quote(&there));
+        (there, format!("{own} is a symbolic link to it"), remedy)
     } else if let Some(there) = at_saved {
         let state_path = format!("{}/{STATE_FILE}", state.dir());
         (there, format!("that goes at {own}"), format!("set \"worktree\" to \"{own}\" in {state_path}"))
     } else {
-        return Ok(());
+        return Ok(None);
     };
-    let mut steps = vec![];
-    if let Some(branch) = &state.branch {
-        // Git checks a branch out in one worktree only, and moves none that is checked out.
-        if host.checked_out_branches(cwd)?.get(branch).is_some_and(|trees| trees.contains(&there)) {
-            steps.push(format!("check something other than {branch} out there"));
+    let from = match work {
+        Work::FixRound { head } => Some((head, "the pull request's head")),
+        // A run stopped as it made its branch has no base yet, which work_start asks for.
+        Work::Steps => {
+            state.start_commit.as_deref().or(state.work_start()).map(|start| (start, "where the run's work starts"))
         }
-        // The run would take a commit made there for its own, and push it.
-        if holds_more_than(host, cwd, branch, head, fetch)? {
+    };
+    let branch = match state.branch.as_deref() {
+        Some(branch) if host.branch_commit(cwd, branch)?.is_some() => Some(branch),
+        _ => None,
+    };
+    let mut steps = match branch {
+        Some(branch) => branch_steps(host, cwd, branch, &there, from, fetch)?,
+        None => vec![],
+    };
+    steps.push(remedy);
+    let mut tree_by_hand = false;
+    if let (Work::Steps, false) = (work, own_there) {
+        let checkout = match (branch, from) {
+            (Some(branch), _) => Some(shlex_quote(branch)),
+            (None, Some((start, _))) if state.round > 0 => Some(format!("--detach {start}")),
+            // Round 0 makes it.
+            _ => None,
+        };
+        if let Some(checkout) = checkout {
+            tree_by_hand = true;
             steps.push(format!(
-                "if the commits on {branch} that {head}, the pull request's head, lacks are not the run's own, keep \
-                 them on another branch and move {branch} back to {head}"
+                "make the run's own worktree by `git worktree add {} {checkout}` in {cwd}, bring over what in {there} \
+                 is the run's change",
+                shlex_quote(&own)
             ));
         }
     }
-    steps.push(remedy);
-    Err(OrchestratorError(format!(
+    let error = OrchestratorError(format!(
         "run {} does not work in worktree {there}, which is not its own ({why}); {} and resume the run",
         state.run_id,
         steps.join(", ")
-    )))
+    ));
+    Ok(Some(Refusal { error, tree_by_hand }))
 }
 
-/// Whether the local branch has a commit that head, a full commit id of origin's branch, does not hold; false when
-/// there is no local branch. The branch is fetched first, by fetch as check_works_in_own is given it, if the clone at
-/// cwd lacks head; a head it still lacks, as one replaced at origin since, counts as holding none of the branch.
-/// Errors: git's, and the fetch's.
+/// What the human does first about branch, the run's local one, when the run is refused the worktree there, as steps of
+/// refused_worktree's error, in order: check something else out there where it has branch checked out, and keep commits
+/// that are not the run's off branch, where it has any beyond from, the commit the run goes on from and what that is.
+/// Empty when there is nothing to do. fetch and the errors are as refused_worktree's.
+fn branch_steps(
+    host: &dyn Host,
+    cwd: &str,
+    branch: &str,
+    there: &str,
+    from: Option<(&str, &str)>,
+    fetch: impl Fn(&str) -> Result<String, OrchestratorError>,
+) -> Result<Vec<String>, OrchestratorError> {
+    let mut steps = vec![];
+    // Git checks a branch out in one worktree only, and moves none that is checked out.
+    if host.checked_out_branches(cwd)?.get(branch).is_some_and(|trees| trees.iter().any(|tree| tree == there)) {
+        steps.push(format!("check something other than {branch} out there"));
+    }
+    // The run would take a commit made there for its own, and push it.
+    if let Some((commit, what)) = from {
+        if holds_more_than(host, cwd, branch, commit, fetch)? {
+            steps.push(format!(
+                "if the commits on {branch} that {commit}, {what}, lacks are not the run's own, keep them on another \
+                 branch and move {branch} back to {commit}"
+            ));
+        }
+    }
+    Ok(steps)
+}
+
+/// Whether the local branch has a commit that head, a full commit id, does not hold; false when there is no local
+/// branch. The branch is fetched first, by fetch as refused_worktree is given it, if the clone at cwd lacks head; a
+/// head it still lacks, as one replaced at origin since, counts as holding none of the branch. Errors: git's, and the
+/// fetch's.
 fn holds_more_than(
     host: &dyn Host,
     cwd: &str,

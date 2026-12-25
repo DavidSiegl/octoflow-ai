@@ -440,7 +440,7 @@ fn a_worktree_run_whose_relative_origin_was_redirected_by_its_absolute_path_stop
     let script: Script =
         vec![("spec", vec![speccing(|_| {})]), ("build", vec![building(work)]), ("review", vec![approving()])];
     let mut state = new_run_in(repo, false);
-    state.worktree = Some(format!("{}/worktrees/{RUN_ID}", repo.path));
+    state.worktree = Some(state.own_worktree(&repo.path));
 
     let (outcome, state) = run(repo, state, &DEFAULT_WORKFLOW, script);
 
@@ -470,7 +470,7 @@ fn a_worktree_run_commits_its_own_files_whatever_repository_git_s_variables_name
     let script: Script =
         vec![("spec", vec![speccing(|_| {})]), ("build", vec![building(work)]), ("review", vec![approving()])];
     let mut state = new_run_in(repo, false);
-    state.worktree = Some(format!("{}/worktrees/{RUN_ID}", repo.path));
+    state.worktree = Some(state.own_worktree(&repo.path));
 
     let (outcome, state) = run(repo, state, &DEFAULT_WORKFLOW, script);
 

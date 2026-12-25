@@ -7,6 +7,7 @@
 use std::cell::Cell;
 
 use super::proofs::Unscanned;
+use super::pull_request::BRANCH;
 use super::tree_setup::give_origin;
 use super::unpushed_commits::{approving, building, speccing};
 use super::*;
@@ -24,8 +25,6 @@ use crate::workflow::Collaborators;
 /// A key that gitleaks' default rules find.
 const PLANTED_KEY: &str = concat!("AKIA", "QX3TNM7P", "ZB4RKWLE");
 const URL: &str = "https://github.com/o/r/pull/1";
-/// The branch of a run that watches its pull request (watching).
-const BRANCH: &str = "orchestrator/a1b2c3-rate";
 
 /// The repository's Host with its scans, but for what it asks of GitHub, where its pull request 1 is opened (Unscanned)
 /// and, at the first look of a run that watches it, has a failed check at the head that failing names. A later look,
@@ -191,46 +190,73 @@ fn a_key_of_a_fix_round_is_found_whatever_ref_of_origins_the_clone_has_at_its_co
     }
 }
 
+/// A fix round of a run whose branch is branch ends for a key in the history it started on, as origin's branch was
+/// rewritten meanwhile; the fix has a key too when fix_holds_a_key. The human keeps the round's commit as the error
+/// says, on the branch kept, and resumes, which drops the round. Returns the error, and the commits branch was at as
+/// the round started, once it had ended, and after the resume.
+fn dropped_after_a_rewrite(branch: &'static str, fix_holds_a_key: bool) -> (String, [String; 3]) {
+    let repo = project(false);
+    repo.git(&["switch", "--quiet", "-c", branch]);
+    repo.commit(&[("old.py", &format!("key = {PLANTED_KEY}\n"))], "an old key");
+    repo.git(&["rm", "--quiet", "old.py"]);
+    repo.git(&["commit", "--quiet", "-m", "revoked"]);
+    let commit_of = |name: &str| repo.git(&["rev-parse", name]).trim().to_string();
+    let head = commit_of(branch);
+    repo.git(&["push", "--quiet", "origin", branch]);
+    repo.git(&["switch", "--quiet", "main"]);
+    let rewritten = commit_of("main");
+    let (origin, to) = (format!("{}/origin.git", repo.outside), rewritten.clone());
+    let fix: Turn = Box::new(move |_, state, _| {
+        let host = ProcessHost::local(&Interrupt::new());
+        host.git(&origin, &["update-ref", &format!("refs/heads/{branch}"), &to]).unwrap();
+        let fixed = if fix_holds_a_key { format!("key = {PLANTED_KEY}\n") } else { "fixed\n".to_string() };
+        put(&format!("{}/fix.py", state.own_worktree(&state.cwd)), &fixed);
+        put(&format!("{}/watch-fix-1.md", state.dir()), "fixed");
+        "done".to_string()
+    });
+    // One round, so that the resume's look at the new head ends the run rather than takes another.
+    let state = RunState { max_watch_fixes: 1, branch: Some(branch.into()), ..watching(&repo) };
+
+    let ended = run(&repo, state, vec![("build", vec![fix])], &head);
+
+    let e = failure(ended.outcome);
+    assert!(e.contains("old.py") && e.contains("branch was rewritten or deleted since"), "{e}");
+    assert_eq!(e.contains("fix.py"), fix_holds_a_key, "{e}");
+    assert!(!e.contains("git rebase") && !e.contains("--amend") && !e.contains("pushes again"), "{e}");
+    let fixed = commit_of(branch);
+    // As pasted into a shell, with a name filled in.
+    let keep =
+        e.split('`').find(|quoted| quoted.starts_with("git branch ")).expect("a command").replace("<name>", "kept");
+    repo.host.check(&["sh", "-c", &format!("cd '{}' && {keep}", repo.path)], None, 60).unwrap();
+    let ended = run(&repo, ended.state, vec![], &rewritten);
+    failure(ended.outcome);
+    assert_eq!(ended.state.watch_fixes.len(), 1, "{:?}", ended.told);
+    assert_eq!(ended.state.watch_fixes[0].ended, Some(FixEnd::Dropped), "{:?}", ended.told);
+    assert_eq!(repo.git(&["diff", "--name-only", &head, "kept"]).trim(), "fix.py");
+    let resumed = commit_of(branch);
+    (e, [head, fixed, resumed])
+}
+
 #[test]
 fn a_fix_round_whose_branch_was_rewritten_on_origin_ends_with_advice_that_keeps_the_fix_a_resume_drops() {
     for fix_holds_a_key in [false, true] {
-        let repo = project(false);
-        repo.git(&["switch", "--quiet", "-c", BRANCH]);
-        repo.commit(&[("old.py", &format!("key = {PLANTED_KEY}\n"))], "an old key");
-        repo.git(&["rm", "--quiet", "old.py"]);
-        repo.git(&["commit", "--quiet", "-m", "revoked"]);
-        let head = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
-        repo.git(&["push", "--quiet", "origin", BRANCH]);
-        repo.git(&["switch", "--quiet", "main"]);
-        let rewritten = repo.git(&["rev-parse", "main"]).trim().to_string();
-        let (origin, to) = (format!("{}/origin.git", repo.outside), rewritten.clone());
-        let fix: Turn = Box::new(move |_, state, _| {
-            let host = ProcessHost::local(&Interrupt::new());
-            host.git(&origin, &["update-ref", &format!("refs/heads/{BRANCH}"), &to]).unwrap();
-            let fixed = if fix_holds_a_key { format!("key = {PLANTED_KEY}\n") } else { "fixed\n".to_string() };
-            put(&format!("{}/fix.py", state.own_worktree(&state.cwd)), &fixed);
-            put(&format!("{}/watch-fix-1.md", state.dir()), "fixed");
-            "done".to_string()
-        });
-        // One round, so that the resume's look at the new head ends the run rather than takes another.
-        let state = RunState { max_watch_fixes: 1, ..watching(&repo) };
-
-        let ended = run(&repo, state, vec![("build", vec![fix])], &head);
-
-        let e = failure(ended.outcome);
-        assert!(e.contains("old.py") && e.contains("branch was rewritten or deleted since"), "{e}");
-        assert_eq!(e.contains("fix.py"), fix_holds_a_key, "{e}");
+        let (e, [head, _, resumed]) = dropped_after_a_rewrite(BRANCH, fix_holds_a_key);
         assert!(e.contains(&format!("moves {BRANCH} back to {head}")), "{e}");
         assert!(e.contains(&format!("`git branch <name> {BRANCH}`")), "{e}");
-        assert!(!e.contains("git rebase") && !e.contains("--amend") && !e.contains("pushes again"), "{e}");
-        repo.git(&["branch", "kept", BRANCH]);
-        let ended = run(&repo, ended.state, vec![], &rewritten);
-        failure(ended.outcome);
-        assert_eq!(ended.state.watch_fixes.len(), 1, "{:?}", ended.told);
-        assert_eq!(ended.state.watch_fixes[0].ended, Some(FixEnd::Dropped), "{:?}", ended.told);
-        assert_eq!(repo.git(&["rev-parse", BRANCH]).trim(), head);
-        assert_eq!(repo.git(&["diff", "--name-only", &head, "kept"]).trim(), "fix.py");
+        assert_eq!(resumed, head);
     }
+}
+
+#[test]
+fn a_fix_round_on_a_branch_the_run_did_not_make_ends_with_the_word_that_a_resume_leaves_that_branch() {
+    // A name a shell would take apart.
+    let branch = "mine;rate";
+    let (e, [head, fixed, resumed]) = dropped_after_a_rewrite(branch, false);
+    assert!(e.contains(&format!("leaves {branch}, which the run did not make, where it is")), "{e}");
+    assert!(!e.contains(" back to "), "{e}");
+    assert!(e.contains("`git branch <name> 'mine;rate'`"), "{e}");
+    assert_ne!(fixed, head);
+    assert_eq!(resumed, fixed);
 }
 
 #[test]

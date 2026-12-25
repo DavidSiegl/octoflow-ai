@@ -1032,7 +1032,7 @@ pub trait Host {
     }
 
     /// The full names of the local refs of cwd's repository whose name starts with prefix, such as
-    /// `refs/orchestrator/<key>/`, in git's order; none is no error. Errors: git fails, cwd outside a repository git
+    /// `refs/orchestrator/<run id>/`, in git's order; none is no error. Errors: git fails, cwd outside a repository git
     /// will read included.
     fn refs(&self, cwd: &str, prefix: &str) -> Result<Vec<String>, OrchestratorError> {
         let listed = self.git(cwd, &["for-each-ref", "--format=%(refname)", prefix])?;

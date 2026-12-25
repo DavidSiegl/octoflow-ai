@@ -12,7 +12,8 @@ use crate::json::Object;
 use crate::paths::{file_name, split_extension};
 use crate::pipeline::Step;
 use crate::prompts::Prompt;
-use crate::state::{locks_prefix, Restored};
+use crate::run_refs::shared_with;
+use crate::state::Restored;
 
 impl Workflow<'_> {
     /// After the editing step's turn in round n: restore the files other steps locked that the turn changed, then lock
@@ -75,15 +76,23 @@ impl Workflow<'_> {
         Ok(Some(record))
     }
 
-    /// At the run's end in done, delete the refs of its locked files; a failure is only logged. Its rounds' snapshots
-    /// stay, for the Changes tab, until the run is closed (crate::state::refs_prefix).
+    /// At the run's end in done, delete the refs of its locked files, unless another run shares them (shared_with),
+    /// which is logged; a failure is only logged too. Its rounds' snapshots stay, for the Changes tab, until the run is
+    /// closed (RunState::refs_prefix).
     pub(super) fn clean_up_locks(&self) {
         let s = &self.state;
         if s.locked.is_empty() {
             return;
         }
-        let prefix = locks_prefix(&s.run_id);
-        if let Err(e) = self.host.delete_refs(&s.cwd, &prefix) {
+        let prefix = s.locks_prefix();
+        let deleted = shared_with(self.host, &s.cwd, s, &[]).and_then(|shared| match shared {
+            Some(why) => {
+                self.human.log(&format!("kept the refs under {prefix}: {why}"));
+                Ok(())
+            }
+            None => self.host.delete_refs(&s.cwd, &prefix).map(drop),
+        });
+        if let Err(e) = deleted {
             self.human.log(&format!("could not delete the refs under {prefix}: {e}"));
         }
     }

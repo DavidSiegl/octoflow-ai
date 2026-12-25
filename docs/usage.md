@@ -276,9 +276,10 @@ spec or ticket needs you (it or its blockers cannot be read, its blockers form a
    ([Deleting run branches](design.md#deleting-run-branches)). An approved run whose changes are all in files
    git ignores opens no pull request: it checks out the base branch again and deletes its branch. A `--worktree` run
    keeps its worktree, detached, if it holds any file besides the engine's own (ignored files included), and
-   removes it otherwise; a worktree that is not the run's own ([Worktree runs](#worktree-runs)) stays as it is, and so
-   does the branch while it is checked out there. Its summary, `show`, `list --json`'s `nothing_to_publish` and the
-   app's run view say there was nothing to publish.
+   removes it otherwise; a worktree that is not the run's own ([Worktree runs](#worktree-runs)) stays as it is. The
+   branch stays too, and the log says why, if the run did not make it, a commit was made on it since, another worktree
+   has it checked out or a second run of the project has the same key. Its summary, `show`, `list --json`'s
+   `nothing_to_publish` and the app's run view say there was nothing to publish.
 7. **Summary.** When the run ends, it writes `summary.md`, which the pull request also gets: the outcome, the pull
    request, each role's harness and model, and a table of turns with their durations. A finished run also writes
    `metrics.json`, which `metrics` prints
@@ -351,10 +352,13 @@ The worktree is removed once the pull request is open, or the branch pushed by `
 prints. `close` removes a failed run's worktree, discarding its changes, but keeps a finished `--no-pr` run's, which
 holds the change. The run and `close` remove only the run's own, `.octoflow-ai/worktrees/<key>` in the project, and say
 so when they keep one: another worktree that the run's saved state names, one reached because `.octoflow-ai` or
-`.octoflow-ai/worktrees` is a symbolic link, or one whose key a second run of the project has too. A fix round works
-only at the run's own place, which may be reached through such a link; if the saved state names another worktree, the
-run fails and says how to go on. A `--worktree` run whose worktree is gone can be resumed only if its pull request is
-already open or its branch was pushed by `resume --no-pr`.
+`.octoflow-ai/worktrees` is a symbolic link, or one whose key a second run of the project has too. The run works, in its
+steps and in a fix round, only at its own place, which may be reached through such a link; if the saved state names
+another worktree, or the place is a link to one, the run fails before it starts a role or changes anything there, and
+says how to go on. `close` deletes a failed run's branch only if the run made it (its name ends with the run's key) and
+it has no commits of its own, and keeps the refs of a run whose key another run has until that one is closed too. A
+`--worktree` run whose worktree is gone can be resumed only if its pull request is already open or its branch was pushed
+by `resume --no-pr`.
 
 If the worktree could not be removed because it had changes, it stays, with the run's branch checked out. Once the pull
 request is merged, or has been closed for 14 days, `prune` removes it, if it is the run's own, as `close` tells it, and
@@ -385,13 +389,16 @@ says which command runs and how long it took. What it prints goes to `setup/job-
 
 - **Who decides what runs.** The command runs as you, with no sandbox and without asking you, as the test commands in
   `gate.toml` do. It is read from a commit of the base branch on `origin`, so whoever can merge to that branch decides
-  it: the commit the worktree starts from, or for a fix, the newest one the pull request's branch holds. An
+  it: the commit the worktree starts from, or for a fix, the newest one the pull request's branch holds. For a
+  worktree you made yourself, as an error of the run told you to, it is the newest one that worktree's HEAD holds. An
   `octoflow.toml` uncommitted in your checkout, committed there but not merged, or edited by the run's own change does
   not count.
 - **What the command runs in turn.** For a fix, the worktree holds the pull request's branch, not the base. Whatever the
   command takes from the worktree, such as the install scripts `npm ci` runs or a Makefile's targets, is that branch's
   code, which nobody has reviewed yet: written by the run's agents, or by anyone who can push to the branch. With
-  `--watch-pr`, one failing check is enough for it to run as you, unasked.
+  `--watch-pr`, one failing check is enough for it to run as you, unasked. A worktree you made yourself, as an error of
+  the run told you to, holds the run's branch and what you brought over, so there the `resume` runs the command on the
+  run's own change, which its agents wrote and nobody may have reviewed yet.
 - **It may run more than once in a worktree**: after a failure or a Ctrl-C, and when the base branch moved on. What the
   try before left is still there, so the command must cope with it, as `npm ci` and `mkdir -p deps` do and `mkdir deps`
   does not. After the interview it also meets the ignored files that the interview's agent, or you, left in the
@@ -423,11 +430,13 @@ config/secrets/
 Wherever the engine would run the setup command, with one or without, it first copies each file of your checkout that
 these patterns match and git ignores there to the same path in the worktree, with its mode. For a project on another
 machine that is the checkout there. The run's log names the first ten and says how many there are, never what is in
-them; `setup/job-<k>/files` in the run's directory lists them all. The worktree is then open to
-you alone, so that a file which only its directory keeps from others in your checkout stays closed to them.
+them; `setup/job-<k>/files` in the run's directory lists them all. Where the base has a `.worktreeinclude`, the
+worktree is open to you alone from before the copy on, whether or not a file is left to copy, so that a file which only
+its directory keeps from others in your checkout stays closed to them.
 
 - **The agents can read what is copied**, and so can everything they run and the setup command. List only what you would
-  give them. For a fix `--watch-pr` makes, that includes the pull request branch's unreviewed code, as above.
+  give them. For a fix `--watch-pr` makes, that includes the pull request branch's unreviewed code, and in a worktree you
+  made yourself the run's, as above.
 - **Who decides.** The patterns are read from the same commit of the base branch as the setup command, so an edit in your
   checkout, or by the run's own change, does not count. The files are your checkout's, as they are when they are copied.
 - **What is never copied**: a file git tracks or does not ignore, a symbolic link, a file of another repository inside
@@ -437,7 +446,8 @@ you alone, so that a file which only its directory keeps from others in your che
 - **They stay out of the pull request as long as git ignores them.** A change that stops ignoring one would commit it;
   the [secret scan](#requirements-in-detail) before a push is then all that can stop it.
 - **When a file cannot be copied**, as one you may not read or whose name is not UTF-8, the run fails as when the setup
-  command does, and `resume` copies again. Each copy replaces what is at the file's path in the worktree. A pattern that
+  command does, and `resume` copies again. Each copy replaces what is at the file's path in the worktree,
+  but for a file you put in a worktree you made yourself, as an error of the run told you to. A pattern that
   matches nothing is no error.
 - **They go with the worktree**, when the run or `close` or `prune` removes it. A run with nothing to publish keeps a
   worktree that holds ignored files, these included.
@@ -620,6 +630,7 @@ exactly the placeholders of the text it replaces.
 | `QUALITY_FOLLOWS_NOTE.md`, `QUALITY_FOLLOWS_NO_LIMIT_NOTE.md` | at the end of every prompt of the quality-gated step in a run with the gate, saying the gate follows: the first, with the turn's `--timeout`, for a turn with a time limit, the second for one without (a human-paced step, or any under `--timeout 0`) |
 | `QUALITY_PASSED_NOTE.md`, `QUALITY_UNRESOLVED_NOTE.md`, `QUALITY_STUCK_NOTE.md`, `QUALITY_OFF_NOTE.md` | at the end of the verdict step's prompt, on how the quality gate ended |
 | `LOCKED_NOTE.md`, `PROOFS_NOTE.md`, `CARRIED_PROOFS_NOTE.md` | on restored locked files, and on the Reviewer's failing proofs |
+| `LEFT_OUT_NOTE.md` | at the end of the Builder's prompt in a fix round of the watch, on commits made in its worktree off the run's branch that are no part of the round |
 | `BLOCKED_NOTE.md`, `BLOCKED_PROMPT.md` | at the end of every prompt of a step that can block, and once its report asked the human |
 | `WAITING_NOTE.md` | after `BLOCKED_NOTE`, on how the agent reports a wait on something outside the run (`{waiting_path}`); a file replaces its text, but the paragraph is always sent |
 | `CONTINUE_PROMPT.md`, `RETRY_VERDICT_PROMPT.md` | to a session restarted mid-turn, and after a review without a verdict line |

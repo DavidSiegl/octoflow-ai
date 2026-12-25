@@ -13,6 +13,12 @@ use crate::state::{PushOnly, BRANCH_PUSHED_ONLY};
 use crate::test_support::herdr_server;
 
 const ON_BRANCH: &[&str] = &["symbolic-ref", "--quiet", "HEAD"];
+
+/// All that a run refused off its branch asks git: ON_BRANCH, and then where that branch is, whose commits HEAD's are
+/// compared with; here there is none.
+fn off_branch_reads() -> [Vec<String>; 2] {
+    [strings(ON_BRANCH), strings(&["rev-parse", "-q", "--verify", &format!("refs/heads/{BRANCH}")])]
+}
 /// The git commands that would change the tree, the branch or origin.
 const MUTATING: &[&str] = &["add", "commit", "merge", "push", "switch"];
 
@@ -331,7 +337,7 @@ fn resume_on_another_branch_fails_before_any_turn() {
             assert_eq!(text(&saved, "phase").as_deref(), Some(phase));
             assert_eq!(f.herdr.state().calls, []);
             assert!(f.gate.borrow().jobs.is_empty(), "{phase}: {:?}", f.gate.borrow().jobs);
-            assert_eq!(git_calls(&f), [strings(ON_BRANCH)]);
+            assert_eq!(git_calls(&f), off_branch_reads());
         }
     }
 }
@@ -346,7 +352,7 @@ fn publish_resumed_on_another_branch_touches_nothing() {
     }
     let f = Fixture::resume(host, approved_publish(), vec![], &[], &[]);
     assert_refused(&f, "main");
-    assert_eq!(git_calls(&f), [strings(ON_BRANCH)]);
+    assert_eq!(git_calls(&f), off_branch_reads());
     assert!(f.host.state().merge_head);
 }
 
@@ -382,7 +388,7 @@ fn branch_switched_during_a_turn_is_refused_before_the_commit() {
             saved
         };
         assert_eq!(text(&saved, "phase").as_deref(), Some("publish"), "{role}");
-        assert_eq!(git_calls(&f), [strings(ON_BRANCH)], "{role}");
+        assert_eq!(git_calls(&f), off_branch_reads(), "{role}");
 
         f.host.state().branch = BRANCH.into();
         let f2 = Fixture::resume(Rc::clone(&f.host), RunState::from_saved(&saved).unwrap(), vec![], &[], &[]);

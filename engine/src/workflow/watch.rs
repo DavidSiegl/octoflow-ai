@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::turn::rejected_path;
+use super::turn::{left_out_path, rejected_path};
 use super::{turn, Outcome, Stopped, Workflow};
 use crate::constants::REMOTE;
 use crate::error::OrchestratorError;
@@ -19,8 +19,9 @@ use crate::local_gate;
 use crate::paths::file_name;
 use crate::pipeline::WATCH;
 use crate::prompts::Prompt;
+use crate::pull_request::is_branch_of;
 use crate::quality::QUALITY_OK;
-use crate::run_worktree::check_works_in_own;
+use crate::run_worktree::Work;
 use crate::state::{review_threads_words, FixCause, FixEnd, WatchFix, WatchStage, MAX_REPLY_TRIES};
 
 /// Seconds between two looks at the pull request.
@@ -78,7 +79,7 @@ impl<'a> Workflow<'a> {
     /// run fails as judge says, or gh cannot be used (GhError::Unusable: gh missing or logged out, a URL gh cannot be
     /// asked about); reading an unfinished review round's threads file fails; fix_round's and
     /// end_fix_round's; saving fails.
-    fn look(&mut self, url: &str, base: &str) -> Outcome<bool> {
+    pub(super) fn look(&mut self, url: &str, base: &str) -> Outcome<bool> {
         let looked = match self.origin_change() {
             Ok(Some(changed)) => return Err(Stopped::Failed(changed)),
             Ok(None) => self.host.watched_pr(&self.state.cwd, url),
@@ -125,6 +126,8 @@ impl<'a> Workflow<'a> {
             }
             Judged::Fix { head, cause } => {
                 let quality_round_before = self.state.quality_round;
+                let branch = s.branch.as_deref().unwrap_or_default();
+                let known_off_branch = self.off_branch_before(&s.own_worktree(&s.cwd), branch)?;
                 let fix = WatchFix {
                     head,
                     cause,
@@ -135,6 +138,9 @@ impl<'a> Workflow<'a> {
                     asked: BTreeMap::new(),
                     reply_failures: 0,
                     questions: BTreeSet::new(),
+                    left_out: None,
+                    known_off_branch,
+                    went_without: BTreeSet::new(),
                     unknown: Object::new(),
                 };
                 self.state.watch_fixes.push(fix);
@@ -215,7 +221,8 @@ impl<'a> Workflow<'a> {
     /// already committed is not made again; a review round that pushed only posts the replies it has not posted. A
     /// merge that conflicts in nothing takes no turn, and a checks round of a head GitHub lists no failed check of any
     /// more (one run again, say), or a review round one of whose threads threads no longer holds (resolved since),
-    /// ends at once, dropped.
+    /// ends at once, dropped. A round that stopped for commits its role made off the run's branch, resumed without
+    /// them, takes its turns again (settle_left_out).
     ///
     /// The run's base (RunState::base) moves to where the change leaves the base branch: for a conflict round, the
     /// base's commit it merges; with the gate, for a checks or review round, the merge-base of the branch and origin's
@@ -227,7 +234,7 @@ impl<'a> Workflow<'a> {
     /// before a resume; post_replies'; saving fails.
     pub(super) fn fix_round(&mut self, url: &str, threads: &[ReviewThread]) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
-        let fix = self.state.watch_fixes[k - 1].clone();
+        let mut fix = self.state.watch_fixes[k - 1].clone();
         if fix.pushed.is_some() {
             return self.post_replies(url);
         }
@@ -241,6 +248,7 @@ impl<'a> Workflow<'a> {
             local_gate::preflight(self.host)?;
         }
         self.open_fix_tree(&fix.head)?;
+        fix = self.state.watch_fixes[k - 1].clone();
         let report_path = format!("{}/watch-fix-{k}.md", self.state.dir());
         let text = match &fix.cause {
             FixCause::Conflict(files) => self.conflict_prompt(&fix.head, files, &report_path)?,
@@ -260,6 +268,7 @@ impl<'a> Workflow<'a> {
             },
         };
         if let Some(text) = text {
+            let text = text + &self.left_out_note(k)?;
             self.answer_round(k, &fix, &report_path, text)?;
         }
         let pushed = self.push_fix(k, &fix)?;
@@ -291,10 +300,11 @@ impl<'a> Workflow<'a> {
 
     /// The prompt of a conflict round answering head, in the fix round's worktree, which open_fix_tree left at head or
     /// past it: the base branch merged in, conflicts left for the role, its report to go to report_path. None when the
-    /// round takes no turn: HEAD is past head with no merge in progress, as the round's merge was committed already, or
-    /// the merge conflicted in nothing. files are the files the look found conflicting, named when a resumed merge
-    /// lists none, its files resolved and staged. Moves the run's base to the base branch's commit merged (set_base),
-    /// unless resumed. Errors: git's or a fetch's; the prompt cannot be filled; saving fails.
+    /// round takes no turn: the round's merge was committed already, HEAD being past head with no merge in progress,
+    /// and no turn of the round wrote a report, or the merge conflicted in nothing. files are the files the look found
+    /// conflicting, named when a resumed merge lists none, its files resolved and staged. Moves the run's base to the
+    /// base branch's commit merged (set_base), unless resumed. Errors: git's or a fetch's; the prompt cannot be filled;
+    /// saving fails.
     pub(super) fn conflict_prompt(
         &mut self,
         head: &str,
@@ -305,8 +315,16 @@ impl<'a> Workflow<'a> {
         let resumed = self.host.merging(&wd)?;
         if !resumed && self.host.git_head(&wd)?.as_deref() != Some(head) {
             // The round's merge, committed by an earlier orchestrator, by the human after a leak, or by the role in
-            // its turn.
-            return Ok(None);
+            // its turn. That turn may be owed again (settle_left_out), or its result to be judged.
+            let mut reported = false;
+            for path in [report_path, &left_out_path(report_path)] {
+                reported |= self.host.read(path)?.is_some();
+            }
+            return if reported {
+                Ok(Some(self.conflict_text(&self.base_branch()?, files, report_path)?))
+            } else {
+                Ok(None)
+            };
         }
         let base_branch = self.base_branch()?;
         let base = self.fetch(&base_branch)?;
@@ -318,12 +336,25 @@ impl<'a> Workflow<'a> {
             return Ok(None);
         }
         let listed = if conflicts.is_empty() { files } else { &conflicts };
-        let files = match listed.join(", ") {
+        Ok(Some(self.conflict_text(&base_branch, listed, report_path)?))
+    }
+
+    /// The text of a conflict round's prompt: base_branch merged in, which conflicted in files, the report to go to
+    /// report_path. Errors: the prompt cannot be filled.
+    fn conflict_text(
+        &self,
+        base_branch: &str,
+        files: &[String],
+        report_path: &str,
+    ) -> Result<String, OrchestratorError> {
+        let files = match files.join(", ") {
             f if f.is_empty() => "the files the merge conflicted in".to_string(),
             f => f,
         };
-        let values = [("base_branch", base_branch.as_str()), ("files", &files), ("report_path", report_path)];
-        Ok(Some(self.prompts.fill(Prompt::ConflictFixPrompt, &values)?))
+        self.prompts.fill(
+            Prompt::ConflictFixPrompt,
+            &[("base_branch", base_branch), ("files", &files), ("report_path", report_path)],
+        )
     }
 
     /// The prompt of checks round k answering head, a commit of the pull request at url, its report to go to
@@ -554,13 +585,13 @@ impl<'a> Workflow<'a> {
     /// End the last fix round as end says (WatchFix::ended), record and log it as said, and leave the stage, which the
     /// next look sets again; close the agents and leave the round's worktree (leave_worktree). One that stays, as one
     /// holding changes, may hold a resolution the human was sent to finish, and a later round's open_fix_tree meets
-    /// it. A round dropped whose worktree is gone moves the run's branch back to the head it answered, so a commit it
-    /// made and never pushed does not leave the branch diverged from origin's; a move git refuses is logged, and so is
-    /// a branch at another commit that is left there as the worktree stays; a review round that pushed already leaves
-    /// the branch, as origin has its commit. The round still counts toward max_watch_fixes. A review round that posted
-    /// questions (WatchFix::questions) notifies the human of them, "Builder asks in 2 review threads of <url>",
-    /// however it ends, once its end is saved. Errors: saving fails; the workflow has no editing step to name
-    /// (fix_step); git cannot tell where the branch is.
+    /// it. A round dropped whose worktree is gone moves the run's branch, if the run made it (is_branch_of), back to
+    /// the head it answered, so a commit it made and never pushed does not leave the branch diverged from origin's. The
+    /// log names the commit the branch was at, if another, when it is moved, when git refuses to, and when it is left
+    /// there; a review round that pushed already leaves the branch, as origin has its commit. The round still counts
+    /// toward max_watch_fixes. A review round that posted questions (WatchFix::questions) notifies the human of them,
+    /// "Builder asks in 2 review threads of <url>", however it ends, once its end is saved. Errors: saving fails; the
+    /// workflow has no editing step to name (fix_step); git cannot tell where the branch is.
     pub(super) fn end_fix_round(&mut self, end: FixEnd, said: &str) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
         let dropped = end == FixEnd::Dropped && self.state.watch_fixes[k - 1].pushed.is_none();
@@ -580,12 +611,18 @@ impl<'a> Workflow<'a> {
         let tree_gone = self.leave_worktree();
         let s = &self.state;
         if let (true, Some(branch)) = (dropped, s.branch.as_deref()) {
-            if tree_gone {
-                if let Err(e) = self.host.git(&s.cwd, &["branch", "--quiet", "--force", branch, &head]) {
-                    self.human.log(&format!("could not move {branch} back to {head}: {e}"));
-                }
-            } else if let Some(at) = self.host.branch_commit(&s.cwd, branch)?.filter(|at| *at != head) {
-                self.human.log(&format!("{branch} stays at {at}, not moved back to {head}, as the worktree stays"));
+            if let Some(at) = self.host.branch_commit(&s.cwd, branch)?.filter(|at| *at != head) {
+                let said = if !is_branch_of(branch, &s.run_id) {
+                    format!("{branch} stays at {at}, not moved back to {head}, as the run did not make it")
+                } else if tree_gone {
+                    match self.host.git(&s.cwd, &["branch", "--quiet", "--force", branch, &head]) {
+                        Ok(_) => format!("moved {branch} back from {at} to {head}"),
+                        Err(e) => format!("could not move {branch} back from {at} to {head}: {e}"),
+                    }
+                } else {
+                    format!("{branch} stays at {at}, not moved back to {head}, as the worktree stays")
+                };
+                self.human.log(&said);
             }
         }
         Ok(())
@@ -599,46 +636,38 @@ impl<'a> Workflow<'a> {
     /// head. The agents are closed first, since they ran wherever the run worked before, and opened again in the tree,
     /// once it is set up (set_up_tree), which a tree made here is, and one still there only if an earlier orchestrator
     /// left its setup unfinished. Errors: the run saved a worktree that is not its own, which stays untouched
-    /// (check_works_in_own); the setup's; git's; origin cannot be reached, or its URLs are no longer the run's
+    /// (own_worktree_for); the setup's; git's; origin cannot be reached, or its URLs are no longer the run's
     /// (reaching_origin); a tree left at another commit that holds changes, which the error asks the human to discard;
-    /// a tree not on the run's branch, as the human may have switched it, which the error asks them to switch back.
+    /// a tree not on the run's branch, as the human may have switched it, which the error asks them to switch back;
+    /// settle_left_out's.
     pub(super) fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
         let s = &self.state;
         let cwd = s.cwd.clone();
         let branch =
             s.branch.clone().ok_or_else(|| OrchestratorError("a fix round before the run has a branch".into()))?;
+        let tree = self.own_worktree_for(Work::FixRound { head })?;
         self.agents.close(&self.state, self.human);
-        check_works_in_own(self.host, &cwd, &self.state, head, |branch| self.fetch(branch))?;
-        let tree = self.state.own_worktree(&cwd);
         let there = self.host.is_worktree(&cwd, &tree)?;
-        if !there || self.state.setup_owed.is_some() {
+        // One the human made that no setup was tried in yet is taken up as theirs (set_up_tree).
+        if !there || (self.state.setup_owed.is_some() && !self.state.tree_by_hand) {
             // By the base commit the pull request holds now, not RunState::base: an in-place run may have recorded a
             // commit there that was never merged, and a correction of octoflow.toml that was merged since reaches a
             // round once the pull request's branch has it.
             let pushed = self.fetch(&branch)?;
             let base = self.merge_base_with_origin(&cwd, &pushed)?;
-            self.owe_setup(&base)?;
+            let brought_over = if there { self.state.brought_over.clone() } else { vec![] };
+            self.owe_setup(&base, brought_over)?;
         }
         if !there {
             self.reaching_origin(|| self.host.add_branch_worktree(&cwd, &tree, &branch))?;
             self.human.log(&format!("fixing on {branch} in worktree {tree}"));
         } else {
-            self.on_run_branch(&tree, &branch)?;
-            if let Some(at) = self.host.git_head(&tree)?.filter(|at| at != head) {
-                // Fetched first: head may be a push this clone has not seen.
-                self.fetch(&branch)?;
-                if !self.host.is_ancestor(&tree, head, &at)? {
-                    if self.host.merging(&tree)? || !git_status(self.host, &tree)?.trim().is_empty() {
-                        return Err(Stopped::Failed(OrchestratorError(format!(
-                            "worktree {tree} holds changes an earlier fix round left on {at}, which is not on {head}, \
-                             the pull request's head; discard them there (git reset --hard and git clean -fd) and \
-                             resume the run: it then fixes {head}"
-                        ))));
-                    }
-                    self.host.git(&tree, &["reset", "--quiet", "--hard", head])?;
-                    self.human.log(&format!("reset worktree {tree} from {at} to {head}, the pull request's head"));
-                }
-            }
+            self.on_run_branch(&tree, &branch, head)?;
+        }
+        self.log_head(&tree, &branch)?;
+        self.settle_left_out(&tree, &branch)?;
+        if there {
+            self.bring_to_head(&tree, &branch, head)?;
         }
         if self.state.worktree.as_deref() != Some(tree.as_str()) {
             self.state.worktree = Some(tree);
@@ -646,6 +675,28 @@ impl<'a> Workflow<'a> {
         }
         self.set_up_tree()?;
         self.prepare()
+    }
+
+    /// Have tree, a fix tree on branch that was there already, at head, the pull request's head, or past it: at any other
+    /// commit, as an earlier round left it, it is reset to head. Errors: git's or a fetch's; one to be reset holds
+    /// changes, which the error asks the human to discard.
+    fn bring_to_head(&self, tree: &str, branch: &str, head: &str) -> Outcome<()> {
+        let Some(at) = self.host.git_head(tree)?.filter(|at| at != head) else { return Ok(()) };
+        // Fetched first: head may be a push this clone has not seen.
+        self.fetch(branch)?;
+        if self.host.is_ancestor(tree, head, &at)? {
+            return Ok(());
+        }
+        if self.host.merging(tree)? || !git_status(self.host, tree)?.trim().is_empty() {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "worktree {tree} holds changes an earlier fix round left on {at}, which is not on {head}, the pull \
+                 request's head; discard them there (git reset --hard and git clean -fd) and resume the run: it then \
+                 fixes {head}"
+            ))));
+        }
+        self.host.git(tree, &["reset", "--quiet", "--hard", head])?;
+        self.human.log(&format!("reset worktree {tree} from {at} to {head}, the pull request's head"));
+        Ok(())
     }
 
     /// The failing checks of head, the pull request at url's, as Host::failed_checks gives them, asked again after
@@ -719,17 +770,6 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
-    /// Check that the worktree tree is on branch, the run's branch, which the human or a role may have switched.
-    /// Errors: git's; the tree is on another branch or detached, which the error asks the human to put right.
-    fn on_run_branch(&self, tree: &str, branch: &str) -> Outcome<()> {
-        if self.host.checked_out_branch(tree)?.as_deref() != Some(branch) {
-            return Err(Stopped::Failed(OrchestratorError(format!(
-                "worktree {tree} is not on {branch}, the run's branch; check {branch} out there and resume the run"
-            ))));
-        }
-        Ok(())
-    }
-
     /// The files staged in the fix tree wd holding conflict markers that fix round fix's turn left, sorted
     /// (Host::staged_conflict_markers): judged against every commit the staged tree may take a line from, so that
     /// a marker-like line one of them brought in is not one: fix.head; the base's commit a conflict round merged
@@ -756,13 +796,14 @@ impl<'a> Workflow<'a> {
     /// Commit what fix round k, fix, changed in the fix tree on top of its branch, a merge in progress concluded with
     /// it, and push the branch, scanned for secrets first as publish does (rewrite_on_leak); returns the branch's
     /// commit, fix.head when nothing changed. Errors: git's; the tree no longer on the run's branch (on_run_branch);
+    /// commits of the round's left off it (check_left_off_branch), what is on it committed but not pushed;
     /// conflict markers the round's turn left (left_markers), for the human to resolve, the round's changes left
     /// staged; a secret found, which leaves the commit unpushed.
     fn push_fix(&mut self, k: usize, fix: &WatchFix) -> Outcome<String> {
         let wd = self.state.work_dir().to_string();
         let branch = self.state.branch.clone().unwrap_or_default();
         // The role may have broken its prompt's rules in its turn: switched branches, or merged and committed.
-        self.on_run_branch(&wd, &branch)?;
+        self.on_run_branch(&wd, &branch, &fix.head)?;
         let merging = self.host.merging(&wd)?;
         // Staged first, so that what is judged is what is committed, renamed and new files included.
         self.host.git(&wd, &["add", "--all"])?;
@@ -784,6 +825,8 @@ impl<'a> Workflow<'a> {
             };
             self.host.git(&wd, &["commit", "--quiet", "-m", &title, "-m", &body])?;
         }
+        // Once what the turn left is committed, so that a branch squashed into the tree counts as taken in.
+        self.check_left_off_branch(k, &wd, &branch)?;
         let head = self.host.git_head(&wd)?.unwrap_or_default();
         if head != fix.head {
             let leaks = self.state.leaks_path(&format!("watch-fix-{k}"));
