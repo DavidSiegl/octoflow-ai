@@ -1,5 +1,6 @@
 //! A run whose origin, or whose local base branch, is changed while it runs or before a resume, on real git: where it
-//! stops, what it says, and how it goes on.
+//! stops, what it says, and how it goes on; and the commit a run has saved when a Ctrl-C stops the making of its
+//! worktree.
 //!
 //! Not here: how the URLs are read, compared and worded (crate::host::origin_urls' tests).
 
@@ -241,6 +242,67 @@ fn a_run_that_is_not_to_push_makes_no_worktree_anew_from_another_origin() {
     assert!(!Path::new(state.work_dir()).exists());
     assert!(!Path::new(&project.ran).exists(), "the other repository's setup command ran");
     assert_eq!(state.head_before_turns.as_ref(), Some(&project.merged));
+}
+
+/// Raise interrupt once there is a file at path, which it waits a minute for.
+fn raised_at(interrupt: &Interrupt, path: &str) -> std::thread::JoinHandle<()> {
+    let (interrupt, path) = (interrupt.clone(), path.to_string());
+    std::thread::spawn(move || {
+        for _ in 0..6000 {
+            if Path::new(&path).exists() {
+                return interrupt.raise();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    })
+}
+
+/// A Ctrl-C while git makes the worktree of a run anew at a later commit of origin's: once git has made it, as its
+/// post-checkout hook runs, the run has that commit saved; while git still checks its files out, which has git take it
+/// away again, the run keeps the commit it had.
+#[test]
+fn a_ctrl_c_while_the_worktree_is_made_anew_leaves_the_run_the_commit_of_the_worktree_it_has() {
+    for made in [true, false] {
+        let (mut bench, first) = project();
+        let state = failed_in_the_interview(&bench.repo, new_gated_run(&bench.repo, true), |_| {});
+        let attributes = if made { "" } else { "gate.toml filter=slow\n" };
+        commit_files(&bench.repo.path, &[("gate.toml", "# newer\n"), (".gitattributes", attributes)]);
+        let newer = head(&bench.repo);
+        bench.repo.git(&["push", "--quiet", "origin", "main"]);
+        bench.repo.git(&["worktree", "remove", "--force", state.work_dir()]);
+        let (started, bin) = (format!("{}/started", bench.repo.outside), format!("{}/bin", bench.repo.outside));
+        let slow = format!("#!/bin/sh\n: > '{started}'\nexec sleep 30\n");
+        let hook = format!("{}/.git/hooks", bench.repo.path);
+        if made {
+            tool(&hook, "post-checkout", &slow);
+        } else {
+            tool(&bin, "slow", &slow);
+            bench.repo.git(&["config", "filter.slow.smudge", &format!("{bin}/slow")]);
+        }
+        let interrupt = Interrupt::new();
+        let usual = std::mem::replace(&mut bench.repo.host, ProcessHost::local(&interrupt));
+        let pressed = raised_at(&interrupt, &started);
+        let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), vec![]);
+        let settings = RunSettings { max_quality_rounds: 1, ..no_pr() };
+
+        let outcome = with_herdr(&bench.repo, &herdr, &interrupt, |with| {
+            crate::workflow::Workflow::new(*with, state.clone(), settings).unwrap().run()
+        });
+
+        pressed.join().unwrap();
+        bench.repo.host = usual;
+        assert_eq!(outcome, Err(Stopped::Interrupted), "{made}");
+        let state = RunState::from_text(&read(&format!("{}/state.json", state.dir()))).unwrap();
+        assert_eq!(Path::new(state.work_dir()).exists(), made);
+        assert_eq!(state.head_before_turns.as_ref(), Some(if made { &newer } else { &first }), "{made}");
+        if made {
+            std::fs::remove_file(format!("{hook}/post-checkout")).unwrap();
+            put(&state.spec_path(), SPEC);
+            let state = finish_unpublished(&bench.repo, state);
+            assert_eq!((state.base.as_ref(), state.start_commit.as_ref()), (Some(&newer), Some(&newer)));
+            assert_eq!(read(&format!("{}/job-1/judge/gate.toml", state.gate_dir(1, 1))), "# newer\n");
+        }
+    }
 }
 
 #[test]

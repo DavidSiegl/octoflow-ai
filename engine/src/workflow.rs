@@ -659,12 +659,17 @@ impl<'a> Workflow<'a> {
         self.owe_setup(&base)?;
         let added = self.host.add_worktree(&cwd, &worktree, &base);
         // Also for a tree made anew by a resume, which has none of what the run's turns did in the one that is gone.
-        // git may fail with the tree made, as by its post-checkout hook, and a resume then goes on in that tree. After
-        // a try that made none, the tree that was away may be back, with the commit recorded for it.
-        if added.is_ok() || self.host.is_worktree(&cwd, &worktree)? {
-            self.state.head_before_turns = Some(base);
-            self.save()?;
-        }
+        // git may fail with the tree made, as by its post-checkout hook or a Ctrl-C while that runs, and a resume then
+        // goes on in that tree. After a try that made none, the tree that was away may be back, with the commit
+        // recorded for it.
+        let interrupt = self.interrupt;
+        interrupt.finally(|| {
+            if added.is_ok() || self.host.is_worktree(&cwd, &worktree)? {
+                self.state.head_before_turns = Some(base);
+                self.save()?;
+            }
+            Outcome::Ok(())
+        })?;
         added?;
         self.human.log(&format!("run {run_id} in worktree {worktree}, at {REMOTE}/{base_branch}"));
         Ok(())

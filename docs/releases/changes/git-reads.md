@@ -31,6 +31,7 @@ Level: patch
   saved nor shown. A run started by an earlier release takes the URLs of its next resume.
 - A run in your checkout stops before the Builder starts when the base branch no longer holds the commit just fetched
   from `origin`, as when something else moved it meanwhile, and names both commits.
+- After a Ctrl-C while git makes a run's worktree anew, the run's saved state names the commit that worktree is at.
 - The engine's own commands no longer get `GIT_SHALLOW_FILE`, `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_TEST_COMMIT_GRAPH`
   from the environment you start it in. A shallow clone is read as before.
 - A run's push sends the run's branch alone, also where git's `push.followTags` is set, and `prune`'s deletion of a
