@@ -36,6 +36,7 @@ pub(crate) enum Call {
     Start { name: String, pane: String, args: Vec<String> },
     Prompt { name: String },
     Focus { name: String },
+    ClosePane { pane: String },
     Close { workspace: String },
 }
 
@@ -67,6 +68,8 @@ pub(crate) struct FakeHerdrState {
     pub foreign_workspaces: HashSet<(HerdrServer, String)>,
     /// The panes open.
     pub live_panes: HashSet<String>,
+    /// By name, the pane each agent was last started in: closing it ends the agent.
+    pub agent_panes: HashMap<String, String>,
     /// The until of each wait but a delivery check's.
     pub waits: Vec<Vec<String>>,
     /// (name, timeout_ms) of each wait for an agent to take a prompt: a wait until working.
@@ -83,8 +86,10 @@ pub(crate) struct FakeHerdrState {
     pub cwds: Vec<(String, String)>,
     /// What every wait does instead of the above, when set, given (name, timeout_ms, until): a test's own wait.
     pub wait_with: Option<WaitWith>,
-    /// The error close_workspace fails with, when set.
+    /// The error close_workspace and close_pane fail with, when set.
     pub close_error: Option<HerdrError>,
+    /// The error reaches fails with, when set.
+    pub reaches_error: Option<HerdrError>,
     /// The error agent, the look-up of an agent by name, fails with, when set.
     pub agent_error: Option<HerdrError>,
     /// Run before each command calls records, given it, when set: what a test does before the fake's own focus,
@@ -103,6 +108,8 @@ pub(crate) struct FakeHerdrState {
     pub aliases: Vec<HerdrServer>,
     /// What own_workspace answers: the workspace of the pane the orchestrator runs in. None unless a test sets it.
     pub own_workspace: Option<String>,
+    /// What own_pane answers: the pane the orchestrator runs in. None unless a test sets it.
+    pub own_pane: Option<String>,
     /// (workspace, server) of each Workspaces call, in order, the server being the one the call reached: the one it
     /// was given, else server's.
     pub reached: Vec<(String, Option<HerdrServer>)>,
@@ -133,6 +140,7 @@ impl FakeHerdr {
                 workspaces: HashSet::new(),
                 foreign_workspaces: HashSet::new(),
                 live_panes: HashSet::new(),
+                agent_panes: HashMap::new(),
                 waits: vec![],
                 deliveries: vec![],
                 dropped: HashMap::new(),
@@ -142,6 +150,7 @@ impl FakeHerdr {
                 cwds: vec![],
                 wait_with: None,
                 close_error: None,
+                reaches_error: None,
                 agent_error: None,
                 before_call: None,
                 interrupt: None,
@@ -149,6 +158,7 @@ impl FakeHerdr {
                 server: None,
                 aliases: vec![],
                 own_workspace: None,
+                own_pane: None,
                 reached: vec![],
             }),
         }
@@ -191,6 +201,17 @@ impl FakeHerdr {
         self.state().calls.push(call);
     }
 
+    /// Record call, which closes a pane or a workspace, and give the state to close it in. Errors: the test's
+    /// close_error.
+    fn closing(&self, call: Call) -> Result<RefMut<'_, FakeHerdrState>, HerdrError> {
+        self.record(call);
+        let s = self.state();
+        match s.close_error.clone() {
+            Some(e) => Err(e),
+            None => Ok(s),
+        }
+    }
+
     /// Record in reached that a call about workspace reached server, or the fake's own when None.
     fn reach(&self, workspace: &str, server: Option<&HerdrServer>) {
         let mut s = self.state();
@@ -209,12 +230,23 @@ impl FakeHerdrState {
         }
     }
 
-    /// A new pane of workspace w1.
-    fn pane(&mut self) -> String {
+    /// A new pane of workspace.
+    fn pane(&mut self, workspace: &str) -> String {
         self.panes += 1;
-        let pane = format!("w1:p{}", self.panes);
+        let pane = format!("{workspace}:p{}", self.panes);
         self.live_panes.insert(pane.clone());
         pane
+    }
+
+    /// End each pane that ends says goes, and the agent in it.
+    fn end_panes(&mut self, ends: impl Fn(&str) -> bool) {
+        self.live_panes.retain(|pane| !ends(pane));
+        let ended: Vec<String> =
+            self.agent_panes.iter().filter(|(_, pane)| ends(pane)).map(|(name, _)| name.clone()).collect();
+        for name in ended {
+            self.agent_panes.remove(&name);
+            self.statuses.remove(&name);
+        }
     }
 }
 
@@ -236,15 +268,19 @@ impl Herdr for FakeHerdr {
         self.record(Call::Workspace { label: label.to_string() });
         let mut s = self.state();
         s.cwds.push(("workspace".to_string(), cwd.to_string()));
-        s.workspaces.insert("w1".to_string());
-        Ok(("w1".to_string(), s.pane()))
+        // w1, unless it is open.
+        let workspace = (1..).map(|n| format!("w{n}")).find(|w| !s.workspaces.contains(w)).expect("a free number");
+        s.workspaces.insert(workspace.clone());
+        let root = s.pane(&workspace);
+        Ok((workspace, root))
     }
 
     fn split(&self, pane: &str, direction: Direction, cwd: &str) -> Result<String, HerdrError> {
         self.record(Call::Split { pane: pane.to_string(), direction });
         let mut s = self.state();
         s.cwds.push(("split".to_string(), cwd.to_string()));
-        Ok(s.pane())
+        let workspace = pane.split(':').next().unwrap_or(pane);
+        Ok(s.pane(workspace))
     }
 
     fn rename_pane(&self, pane: &str, label: &str) -> Result<(), HerdrError> {
@@ -267,6 +303,7 @@ impl Herdr for FakeHerdr {
             return Ok(true);
         }
         s.statuses.insert(name.to_string(), "idle".to_string());
+        s.agent_panes.insert(name.to_string(), pane.to_string());
         s.sessions.insert(name.to_string(), session);
         Ok(!s.blocked_at_start.contains(role(name)))
     }
@@ -328,6 +365,11 @@ impl Herdr for FakeHerdr {
         Ok(self.state().live_panes.contains(pane))
     }
 
+    fn close_pane(&self, pane: &str) -> Result<(), HerdrError> {
+        self.closing(Call::ClosePane { pane: pane.to_string() })?.end_panes(|p| p == pane);
+        Ok(())
+    }
+
     fn focus(&self, name: &str) -> Result<(), HerdrError> {
         self.record(Call::Focus { name: name.to_string() });
         Ok(())
@@ -338,11 +380,16 @@ impl Herdr for FakeHerdr {
     }
 
     fn reaches(&self, server: &HerdrServer) -> Result<bool, HerdrError> {
-        Ok(self.state().is_own(Some(server)))
+        let s = self.state();
+        s.reaches_error.clone().map_or_else(|| Ok(s.is_own(Some(server))), Err)
     }
 
     fn own_workspace(&self) -> Option<String> {
         self.state().own_workspace.clone()
+    }
+
+    fn own_pane(&self) -> Option<String> {
+        self.state().own_pane.clone()
     }
 }
 
@@ -360,13 +407,13 @@ impl Workspaces for FakeHerdr {
 
     fn close_workspace(&self, workspace: &str, server: Option<&HerdrServer>) -> Result<(), HerdrError> {
         self.reach(workspace, server);
-        self.record(Call::Close { workspace: workspace.to_string() });
-        let mut s = self.state();
-        if let Some(e) = s.close_error.clone() {
-            return Err(e);
-        }
+        let mut s = self.closing(Call::Close { workspace: workspace.to_string() })?;
         match server.filter(|srv| !s.is_own(Some(srv))).cloned() {
-            None => s.workspaces.remove(workspace),
+            None => {
+                let of_it = format!("{workspace}:");
+                s.end_panes(|pane| pane.starts_with(&of_it));
+                s.workspaces.remove(workspace)
+            }
             Some(srv) => s.foreign_workspaces.remove(&(srv, workspace.to_string())),
         };
         Ok(())

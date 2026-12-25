@@ -583,15 +583,13 @@ impl<'a> Workflow<'a> {
     }
 
     /// End the last fix round as end says (WatchFix::ended), record and log it as said, and leave the stage, which the
-    /// next look sets again; close the agents and leave the round's worktree (leave_worktree). One that stays, as one
-    /// holding changes, may hold a resolution the human was sent to finish, and a later round's open_fix_tree meets
-    /// it. A round dropped whose worktree is gone moves the run's branch, if the run made it (is_branch_of), back to
-    /// the head it answered, so a commit it made and never pushed does not leave the branch diverged from origin's. The
-    /// log names the commit the branch was at, if another, when it is moved, when git refuses to, and when it is left
-    /// there; a review round that pushed already leaves the branch, as origin has its commit. The round still counts
-    /// toward max_watch_fixes. A review round that posted questions (WatchFix::questions) notifies the human of them,
-    /// "Builder asks in 2 review threads of <url>", however it ends, once its end is saved. Errors: saving fails; the
-    /// workflow has no editing step to name (fix_step); git cannot tell where the branch is.
+    /// next look sets again; close the agents (Agents::vacate) and leave the round's worktree (leave_worktree). One
+    /// that stays, as one holding changes, may hold a resolution the human was sent to finish, and a later round's
+    /// open_fix_tree meets it. The branch of a dropped round goes back to the head it answered (move_branch_back), but
+    /// for a review round that pushed already, whose commit origin has. The round still counts toward max_watch_fixes.
+    /// A review round that posted questions (WatchFix::questions) notifies the human of them, "Builder asks in 2 review
+    /// threads of <url>", however it ends, once its end is saved. Errors: saving fails; the workflow has no editing
+    /// step to name (fix_step); git cannot tell where the branch is.
     pub(super) fn end_fix_round(&mut self, end: FixEnd, said: &str) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
         let dropped = end == FixEnd::Dropped && self.state.watch_fixes[k - 1].pushed.is_none();
@@ -607,24 +605,43 @@ impl<'a> Workflow<'a> {
             let label = self.label(&self.fix_role()?);
             self.human.notify(&format!("{label} asks in {} of {url}", review_threads_words(asked)), &self.state.task);
         }
-        self.agents.close(&self.state, self.human);
-        let tree_gone = self.leave_worktree();
-        let s = &self.state;
-        if let (true, Some(branch)) = (dropped, s.branch.as_deref()) {
-            if let Some(at) = self.host.branch_commit(&s.cwd, branch)?.filter(|at| *at != head) {
-                let said = if !is_branch_of(branch, &s.run_id) {
-                    format!("{branch} stays at {at}, not moved back to {head}, as the run did not make it")
-                } else if tree_gone {
-                    match self.host.git(&s.cwd, &["branch", "--quiet", "--force", branch, &head]) {
-                        Ok(_) => format!("moved {branch} back from {at} to {head}"),
-                        Err(e) => format!("could not move {branch} back from {at} to {head}: {e}"),
-                    }
-                } else {
-                    format!("{branch} stays at {at}, not moved back to {head}, as the worktree stays")
-                };
-                self.human.log(&said);
-            }
+        // The round is over, so an agent still running costs it nothing; open_fix_tree looks again before the next.
+        if let Err(e) = self.agents.vacate(&mut self.state, self.human) {
+            self.human.log(&format!("could not end the agents of fix round {k}: {e}"));
         }
+        // No resume takes up what is left of a round saved as ended, so a save that fails is told of only after it. A
+        // run another orchestrator took over is that one's to clean up.
+        let left = self.save();
+        if let Err(Stopped::TakenOver(_)) = left {
+            return left;
+        }
+        let tree_gone = self.leave_worktree();
+        if dropped {
+            self.move_branch_back(&head, tree_gone)?;
+        }
+        left
+    }
+
+    /// Have the run's branch back at head, the commit a dropped fix round answered, so that a commit the round made and
+    /// never pushed does not leave the branch diverged from origin's: only one the run made (is_branch_of), and only
+    /// with tree_gone, the round's worktree removed, as one that stays has the branch checked out. The log names the
+    /// commit the branch was at, if another, when it is moved, when git refuses to, and when it is left there. Nothing
+    /// is done for a run without a branch, or whose branch is gone. Errors: git cannot tell where the branch is.
+    fn move_branch_back(&self, head: &str, tree_gone: bool) -> Outcome<()> {
+        let s = &self.state;
+        let Some(branch) = s.branch.as_deref() else { return Ok(()) };
+        let Some(at) = self.host.branch_commit(&s.cwd, branch)?.filter(|at| at != head) else { return Ok(()) };
+        let said = if !is_branch_of(branch, &s.run_id) {
+            format!("{branch} stays at {at}, not moved back to {head}, as the run did not make it")
+        } else if tree_gone {
+            match self.host.git(&s.cwd, &["branch", "--quiet", "--force", branch, head]) {
+                Ok(_) => format!("moved {branch} back from {at} to {head}"),
+                Err(e) => format!("could not move {branch} back from {at} to {head}: {e}"),
+            }
+        } else {
+            format!("{branch} stays at {at}, not moved back to {head}, as the worktree stays")
+        };
+        self.human.log(&said);
         Ok(())
     }
 
@@ -633,20 +650,23 @@ impl<'a> Workflow<'a> {
     /// that the run's git steps, gate snapshots and agents all go there and the checkout stays the human's. One still
     /// there is taken as it is while its HEAD is head, the pull request's head the round answers, or holds it, as the
     /// round's own work an earlier orchestrator left; at any other commit, as an earlier round left it, it is reset to
-    /// head. The agents are closed first, since they ran wherever the run worked before, and opened again in the tree,
-    /// once it is set up (set_up_tree), which a tree made here is, and one still there only if an earlier orchestrator
-    /// left its setup unfinished. Errors: the run saved a worktree that is not its own, which stays untouched
-    /// (own_worktree_for); the setup's; git's; origin cannot be reached, or its URLs are no longer the run's
-    /// (reaching_origin); a tree left at another commit that holds changes, which the error asks the human to discard;
-    /// a tree not on the run's branch, as the human may have switched it, which the error asks them to switch back;
-    /// settle_left_out's.
+    /// head. The agents are closed first (Agents::vacate), since they ran wherever the run worked before, and opened
+    /// again in the tree, once it is set up (set_up_tree), which a tree made here is, and one still there only if an
+    /// earlier orchestrator left its setup unfinished. Errors: the run saved a worktree that is not its own, which
+    /// stays untouched (own_worktree_for); Agents::vacate's; the setup's; git's; origin cannot be reached, or its URLs
+    /// are no longer the run's (reaching_origin); a tree left at another commit that holds changes, which the error
+    /// asks the human to discard; a tree not on the run's branch, as the human may have switched it, which the error
+    /// asks them to switch back; settle_left_out's.
     pub(super) fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
         let s = &self.state;
         let cwd = s.cwd.clone();
         let branch =
             s.branch.clone().ok_or_else(|| OrchestratorError("a fix round before the run has a branch".into()))?;
         let tree = self.own_worktree_for(Work::FixRound { head })?;
-        self.agents.close(&self.state, self.human);
+        let vacated = self.agents.vacate(&mut self.state, self.human);
+        // Whatever it gave: a workspace left open is not the run's to close any more.
+        self.save()?;
+        vacated?;
         let there = self.host.is_worktree(&cwd, &tree)?;
         // One the human made that no setup was tried in yet is taken up as theirs (set_up_tree).
         if !there || (self.state.setup_owed.is_some() && !self.state.tree_by_hand) {

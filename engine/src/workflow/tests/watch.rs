@@ -32,7 +32,7 @@ fn check(name: &str, outcome: CheckOutcome) -> Check {
 }
 
 /// Open at head PUBLISHED, its one check build at outcome.
-fn open(outcome: CheckOutcome) -> WatchedPr {
+pub(super) fn open(outcome: CheckOutcome) -> WatchedPr {
     open_at(PUBLISHED, outcome)
 }
 
@@ -48,7 +48,7 @@ fn conflicting(files: &[&str]) -> WatchedPr {
 }
 
 /// Merged at merged_at, its merge commit's one check build at outcome, or with none.
-fn merged(merged_at: i64, outcome: Option<CheckOutcome>) -> WatchedPr {
+pub(super) fn merged(merged_at: i64, outcome: Option<CheckOutcome>) -> WatchedPr {
     let checks = outcome.map(|o| vec![check("build", o)]).unwrap_or_default();
     WatchedPr::Merged { commit: MERGE.into(), merged_at, checks }
 }
@@ -280,15 +280,15 @@ fn without_the_flag_nothing_is_watched_and_state_json_has_no_watch() {
 // -- fix rounds --------------------------------------------------------------------------------------------------
 
 /// The pull request's head once fix round 1 pushed its commit on PUBLISHED.
-const FIXED: &str = "abc1230000000000000000000000000000000002";
+pub(super) const FIXED: &str = "abc1230000000000000000000000000000000002";
 
 /// The worktree a fix round of the fixture's run works in.
-fn fix_tree(f: &Fixture) -> String {
+pub(super) fn fix_tree(f: &Fixture) -> String {
     format!("/proj/{WORKTREES_DIR}/{}", f.state.key())
 }
 
 /// The Builder's turn of fix round k: it changes fixed.py in the fix tree and reports in watch-fix-<k>.md.
-fn fix_turn(f: &Fixture, k: usize) -> Turn {
+pub(super) fn fix_turn(f: &Fixture, k: usize) -> Turn {
     let (tree, dir) = (fix_tree(f), f.state.dir());
     Box::new(move |_, _, host| {
         host.write(&format!("{tree}/fixed.py"), &format!("fix {k}"), false).expect("the fake host writes");
@@ -508,7 +508,7 @@ fn a_secret_in_the_fix_stops_the_push_in_phase_watch() {
 
 /// A --watch-pr run interrupted in fix round 1, for cause, on head PUBLISHED, unpushed; its pull request answers
 /// each look as answers says. With tree, the round's fix tree is still there, as the run's worktree.
-fn mid_fix(cause: FixCause, answers: Vec<Result<WatchedPr, GhError>>, tree: bool) -> Fixture {
+pub(super) fn mid_fix(cause: FixCause, answers: Vec<Result<WatchedPr, GhError>>, tree: bool) -> Fixture {
     let mut state = saved_run(WATCH, 1, FULL);
     state.pull_request = true;
     state.watch_pr = true;

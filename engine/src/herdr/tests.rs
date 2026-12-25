@@ -428,6 +428,8 @@ fn the_other_commands_and_their_answers() {
     assert_eq!(last(&ran).0[7], "down");
     herdr.rename_pane("w1:p2", "Builder").unwrap();
     assert_eq!(last(&ran).0, with(&["pane", "rename", "w1:p2", "Builder"]));
+    herdr.close_pane("w1:p2").unwrap();
+    assert_eq!(last(&ran).0, with(&["pane", "close", "w1:p2"]));
     herdr.close_workspace("w1", None).unwrap();
     assert_eq!(last(&ran).0, with(&["workspace", "close", "w1"]));
     herdr.notify("Run finished: APPROVE", "the task").unwrap();
@@ -580,13 +582,14 @@ fn the_server_herdr_reaches_is_its_environment_s() {
 fn the_workspace_herdr_s_client_runs_in_is_its_pane_s() {
     let own = |machine: Option<&str>, set: &[(&str, &str)]| {
         let vars: Vec<_> = set.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect();
-        ProcessHerdr::in_environment(machine, vars.into_iter(), &Interrupt::new()).own_workspace()
+        let herdr = ProcessHerdr::in_environment(machine, vars.into_iter(), &Interrupt::new());
+        (herdr.own_workspace(), herdr.own_pane())
     };
-    let pane = [("HERDR_ENV", "1"), ("HERDR_WORKSPACE_ID", "w2F")];
-    assert_eq!(own(None, &pane).as_deref(), Some("w2F"));
-    assert_eq!(own(None, &[("PATH", "/bin")]), None);
+    let pane = [("HERDR_ENV", "1"), ("HERDR_WORKSPACE_ID", "w2F"), ("HERDR_PANE_ID", "w2F:p3")];
+    assert_eq!(own(None, &pane), (Some("w2F".to_string()), Some("w2F:p3".to_string())));
+    assert_eq!(own(None, &[("PATH", "/bin")]), (None, None));
     // The pane is this machine's, the run's workspaces the herdr machine's.
-    assert_eq!(own(Some("box"), &pane), None);
+    assert_eq!(own(Some("box"), &pane), (None, None));
 }
 
 #[test]
@@ -683,6 +686,7 @@ fn workspace_and_pane_gone() {
     assert_eq!(herdr.workspace_exists("wA", None), Ok(false));
     let (herdr, _) = answering(None, 1, "", &error("pane_not_found", "x"));
     assert_eq!(herdr.pane_exists("wA:p1"), Ok(false));
+    assert_eq!(herdr.close_pane("wA:p1"), Ok(()));
 }
 
 #[test]
