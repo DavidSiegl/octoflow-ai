@@ -20,10 +20,12 @@ const REACHING: [&str; 3] = ["fetch", "ls-remote", "push"];
 const HAS_LOGIN: &str = "git has a URL that holds one, or may";
 const URLS_UNREAD: &str = "the URLs that git's settings have could not be read";
 const HAS_SUBMODULES: &str = "git may have gone on to a submodule, whose own URLs are not looked at";
+const SUBMODULES_UNREAD: &str =
+    "it could not be told whether git went on to a submodule, whose own URLs are not looked at";
 
 /// What not to show of a failed command, and why.
 struct Hidden {
-    /// HAS_LOGIN, URLS_UNREAD or HAS_SUBMODULES.
+    /// HAS_LOGIN, URLS_UNREAD, HAS_SUBMODULES or SUBMODULES_UNREAD.
     why: &'static str,
     /// Whether origin's own URLs are known, and none of them may hold a login.
     origin_shown: bool,
@@ -105,8 +107,12 @@ fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden
             return None;
         }
         URLS_UNREAD
-    } else if settings.may_go_on_to_submodules(command) && has_submodules(host, cwd, &sent(command, args)) {
-        HAS_SUBMODULES
+    } else if settings.may_go_on_to_submodules(command) {
+        match has_submodules(host, cwd, &sent(command, args)) {
+            Ok(false) => return None,
+            Ok(true) => HAS_SUBMODULES,
+            Err(Unread) => SUBMODULES_UNREAD,
+        }
     } else {
         return None;
     };
@@ -138,37 +144,43 @@ fn opens_no_repository<H: Host + ?Sized>(host: &H, cwd: &str) -> bool {
     proc.is_ok_and(|proc| proc.status == NO_REPOSITORY)
 }
 
-/// Prints `none` when no submodule is in the index of the checkout $1 is in, nor in any commit that a ref, a HEAD or one
-/// of the revisions after $1 reaches. What git goes on to a submodule by is its entry there, of mode 160000, in the
-/// index or in a commit it fetches or pushes; it needs no .gitmodules for it, and what is checked out may show nothing.
+/// Prints `some` when a submodule is in the index of the checkout $1 is in, or in any commit that a ref, a HEAD or one of
+/// the revisions after $1 reaches, and `none` when there is none. What git goes on to a submodule by is its entry there,
+/// of mode 160000, in the index or in a commit it fetches or pushes; it needs no .gitmodules for it, and what is checked
+/// out may show nothing.
 ///
-/// Anything else it prints or exits with leaves the question open, as in a clone that lacks trees, which are not fetched
-/// for it. A merge is compared with its first parent alone: what it has from another is in a commit of that one's.
-pub(super) const NO_SUBMODULE: &str = r#"cd -- "$1" && shift || exit 1
+/// It prints neither when it cannot tell, as in a clone that lacks trees, which are not fetched for it. A merge is
+/// compared with its first parent alone: what it has from another is in a commit of that one's.
+pub(super) const ANY_SUBMODULE: &str = r#"top=$(git -C "$1" rev-parse --show-toplevel) && cd -- "$top" && shift ||
+  exit 1
 export GIT_NO_LAZY_FETCH=1
 commits=$(git rev-list --all "$@") || exit 1
-{ git ls-files --stage :/ && printf '%s\n' "$commits" |
+found=$({ git ls-files --stage && printf '%s\n' "$commits" |
   git diff-tree --stdin --no-commit-id --root -r --raw --no-renames --diff-merges=first-parent \
     --ignore-submodules=none || echo failed
-} | grep -qE '^(:[0-7]+ )?:?160000 |^failed$'
-[ $? -eq 1 ] && echo none"#;
+} | grep -m1 -oE '^(:[0-7]+ )?:?160000 |^failed$')
+case "$?$found" in 1) echo none ;; 0*160000*) echo some ;; esac"#;
 
-/// Whether the project of the checkout cwd is in has a submodule that a git there may go on to, or may have one: now, or
-/// in any commit of the clone or of those that sent, revisions, reach.
-fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str, sent: &[&str]) -> bool {
-    let argv = [&["sh", "-c", NO_SUBMODULE, "_", cwd], sent].concat();
-    !host.run_verbatim(&argv, None, DEFAULT_TIMEOUT).is_ok_and(|proc| proc.status == 0 && proc.stdout == b"none\n")
+/// Whether the project of the checkout cwd is in has a submodule that a git there may go on to: now, or in any commit of
+/// the clone or of those that sent, revisions, reach. Unread where the look failed or ran out of time.
+fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str, sent: &[&str]) -> Result<bool, Unread> {
+    let argv = [&["sh", "-c", ANY_SUBMODULE, "_", cwd], sent].concat();
+    match host.run_verbatim(&argv, None, DEFAULT_TIMEOUT) {
+        Ok(proc) if proc.stdout == b"none\n" => Ok(false),
+        Ok(proc) if proc.stdout == b"some\n" => Ok(true),
+        _ => Err(Unread),
+    }
 }
 
 /// What a push with args sends: the source of each of its refspecs that has one. No fetch's, whose sources are names of
 /// origin's: what a fetch brought is in the refs it wrote before it went on.
 fn sent<'a>(command: &str, args: &[&'a str]) -> Vec<&'a str> {
     let refspecs = args.iter().filter(|arg| command == "push" && !arg.starts_with('-'));
-    let sources = refspecs.filter_map(|refspec| refspec.split_once(':')).map(|(src, _)| src.trim_start_matches('+'));
-    sources.filter(|src| !src.is_empty()).collect()
+    refspecs.filter_map(|refspec| refspec.split_once(':')).map(|(src, _)| src).collect()
 }
 
 /// That git did not tell what was asked of it.
+#[derive(Debug, PartialEq)]
 struct Unread;
 
 /// git's settings in a directory, each by its name as `git config --list` gives it, with its value; None for one that

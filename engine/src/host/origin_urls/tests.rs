@@ -519,7 +519,7 @@ fn a_submodule_is_found_wherever_the_clone_has_one() {
             &[(".gitmodules", "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib\n\tignore = all\n")],
             "ignored",
         );
-        assert!(!has_submodules(&repo.host, &repo.path, &[]), "none yet");
+        assert_eq!(has_submodules(&repo.host, &repo.path, &[]), Ok(false), "none yet");
         repo
     };
     let add = |repo: &Repo| repo.git(&["update-index", "--add", "--cacheinfo", "160000", repo.base(), "lib"]);
@@ -527,14 +527,22 @@ fn a_submodule_is_found_wherever_the_clone_has_one() {
 
     let repo = new();
     add(&repo);
-    assert!(has_submodules(&repo.host, &format!("{}/sub", repo.path), &[]), "in the index, seen from a subdirectory");
+    // As the shell of an SSH host may have it; what the engine starts here never does.
+    let literal = ["env", "GIT_LITERAL_PATHSPECS=1", "sh", "-c", ANY_SUBMODULE, "_", &repo.path];
+    let look = repo.host.run_verbatim(&literal, None, DEFAULT_TIMEOUT).unwrap();
+    assert_eq!(look.stdout, b"some\n", "in the index, with literal pathspecs");
+    assert_eq!(
+        has_submodules(&repo.host, &format!("{}/sub", repo.path), &[]),
+        Ok(true),
+        "in the index, seen from a subdirectory"
+    );
 
     let repo = new();
     repo.git(&["switch", "--quiet", "--orphan", "other"]);
     add(&repo);
     commit(&repo, "the first");
     repo.git(&["switch", "--quiet", "main"]);
-    assert!(has_submodules(&repo.host, &repo.path, &[]), "in a first commit");
+    assert_eq!(has_submodules(&repo.host, &repo.path, &[]), Ok(true), "in a first commit");
 
     let repo = new();
     repo.git(&["switch", "--quiet", "--create", "other"]);
@@ -546,7 +554,7 @@ fn a_submodule_is_found_wherever_the_clone_has_one() {
     add(&repo);
     commit(&repo, "the merge");
     repo.git(&["switch", "--quiet", "main"]);
-    assert!(has_submodules(&repo.host, &repo.path, &[]), "in a merge, and in neither of its parents");
+    assert_eq!(has_submodules(&repo.host, &repo.path, &[]), Ok(true), "in a merge, and in neither of its parents");
 }
 
 /// Its trees are origin's to give, which the look does not ask, so it cannot tell.
@@ -560,8 +568,11 @@ fn a_look_for_submodules_reaches_no_origin() {
     let lacking = || source.host.git(&clone, &["rev-list", "--objects", "--all", "--missing=print"]).unwrap();
     let before = lacking();
     assert!(before.contains('?'), "{before}");
-    assert!(has_submodules(&source.host, &clone, &[]));
+    assert_eq!(has_submodules(&source.host, &clone, &[]), Err(Unread));
     assert_eq!(lacking(), before);
+    source.git(&["-C", &clone, "remote", "set-url", "origin", "/nowhere"]);
+    let e = source.host.fetch(&clone, "main").unwrap_err().0;
+    assert!(e.contains(SUBMODULES_UNREAD) && !e.contains(HAS_SUBMODULES), "{e}");
 }
 
 #[test]
@@ -591,8 +602,13 @@ fn a_project_that_never_had_a_submodule_is_told_why_it_was_refused() {
     {
         repo.git(&["config", name, value]);
     }
-    let push = repo.host.git(&repo.path, &["push", "--quiet", REMOTE, "HEAD:refs/heads/x"]);
-    for e in [repo.host.fetch(&repo.path, "main").unwrap_err().0, push.unwrap_err().0] {
+    let (host, cwd) = (&repo.host, &repo.path);
+    for e in [
+        host.fetch(cwd, "main").unwrap_err().0,
+        host.fetch(cwd, "no-local-branch").unwrap_err().0,
+        host.git(cwd, &["push", "--quiet", REMOTE, "HEAD:refs/heads/x"]).unwrap_err().0,
+        host.delete_remote_branch_at(cwd, "x", repo.base()).unwrap_err().0,
+    ] {
         assert!(e.contains("'/nowhere' does not appear to be a git repository") && !e.contains("left out"), "{e}");
     }
 }
