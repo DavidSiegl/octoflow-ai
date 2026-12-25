@@ -458,15 +458,16 @@ a `--no-pr` one, leave them, and `close` cleans up after one of them; only a run
 before it launched an agent closes its workspace itself, whose panes are still empty, unless the command that failed was
 typed in that workspace, whose closing would end it before it printed why. `close` refuses a run that is
 `running`, or saved as `done` while its orchestrator is still ending it, since an orchestrator still drives it. Every
-run it accepts loses its herdr workspace, and its local refs under `refs/orchestrator/<key>/`, which hold the commits
+run it accepts loses its herdr workspace, and its local refs under `refs/orchestrator/<run id>/`, which hold the commits
 of the files its locking steps locked and its rounds' snapshots: a run that ends `done` deletes the first itself and
-keeps the second for the Changes tab, but a closed run is never resumed, and without `close` nothing would delete them, so
-`git gc` would keep those commits for good. A ref can exist although
-`state.json`'s `locked` is empty, as a round's snapshot always is, or when the run's first lock failed after making
-it, so `close` looks for them whatever `locked` says. Two runs of one key, the random end of their ids, keep their refs
-under the same names, which do not tell whose each is, so they stay, and `close` says so, until the last of these runs
-is closed; a `close --all --dry-run` counts the runs before each as closed, as they will be. A run that locked nothing
-in a directory that is not a git repository with a commit, such as a `--no-pr` run's, has none, and `close` runs no git
+keeps the second for the Changes tab, but a closed run is never resumed, and without `close` nothing would delete them,
+so `git gc` would keep those commits for good. A ref can exist although `state.json`'s `locked` is empty, as a round's
+snapshot always is, or when the run's first lock failed after making it, so `close` looks for them whatever `locked`
+says. A run that an earlier release started has its refs named by its key, the random end of its id, instead
+(`refs_by_id` in `state.json` tells). Two such runs of one key keep them under the same names, which do not tell whose
+each is, so they stay at the end of one in `done` and at its close, which both say so, until the last of these runs is
+closed; a `close --all --dry-run` counts the runs before each as closed, as they will be. A run that locked nothing in a
+directory that is not a git repository with a commit, such as a `--no-pr` run's, has none, and `close` runs no git
 command for them. A run that locked files where git now refuses the repository, such as a checkout of dubious ownership,
 is not closed: `close` fails, naming the refs, and closes it once git reads the repository again. What happens to the
 files depends on whose they are:
@@ -623,13 +624,22 @@ round and answered with `QUALITY_FIX_PROMPT`, up to `--max-quality-rounds`, as i
 committed on top, scanned for secrets from the head the round started from, and pushed, never forced. Before the commit,
 the round checks what its turns left, as a role may break its prompt's rules: a tree no longer on the run's branch, or
 files staged for the push holding conflict markers stops the run in phase `watch` for the human to put right. For a
-tree off the branch whose HEAD has commits the branch lacks, the error also says how to take them over, by a
-fast-forward or a cherry-pick, and for a branch that is gone, as when the role renamed it, how to make it again: a
-resume finds the round's report written, takes no second turn, and pushes what the branch holds. A marker line is one
-that none of the commits the round could take it from has at that place: the round's head, the base's commit, a merge in
-progress's other side, and what each merge the round committed brought in, its parents but the first, which is the
-round's own. A secret found stops it there too, the error saying to amend the round's one commit, as a reset, publish's
-advice, would undo a conflict round's merge. The fix turns are the run's turns, in its summary and metrics.
+tree off the branch the error also says how to take over commits made there that the branch lacks, by a fast-forward or
+a cherry-pick, and for a branch that is gone, as when the role renamed it, how to make it again. A role may also switch
+back itself, so before the push the round looks for such commits too, and stops with the same advice. The worktree's own
+HEAD log tells which were made there, and a round starts that log where git is set to keep none; the clone's other
+branches do not tell, as other runs and the human commit on them meanwhile. A resume first settles what became of the
+commits, also where the worktree was removed. Taken over, the round's report stands and no second turn is taken, but the
+gate judges the change again before the push. A cherry-pick whose conflict was resolved is another change than the
+commit's, so one made since the stop counts by its author, date and subject, which git keeps. Left out, the round's
+reports speak of work that is not there, so they are moved to `watch-fix-<k>*.left-out.md` and the turn is taken again,
+its prompt naming the commits (`LEFT_OUT_NOTE`), and the gate judges it anew; a conflict round's turn is then taken on
+the merge committed already. A commit left out is asked for again only once the round commits on top of it. The steps'
+error for a run off its branch gives the same advice. A marker line is one that none of the commits the round could take
+it from has at that place: the round's head, the base's commit, a merge in progress's other side, and what each merge
+the round committed brought in, its parents but the first, which is the round's own. A secret found stops it there too,
+the error saying to amend the round's one commit, as a reset, publish's advice, would undo a conflict round's merge. The
+fix turns are the run's turns, in its summary and metrics.
 
 `state.json` records each round as it starts (`watch_fixes`: the head it answers, its cause, and once it ends how: the
 commit it pushed, changed nothing, or dropped), so a resume finishes a round under way while the pull request is still
@@ -652,9 +662,10 @@ herdr workspace, which the error then asks to close. Where the run's branch has 
 for a step the commit its work starts from, lacks, as made in that worktree, the error also says to keep them on another
 branch and move the run's branch back there, unless they are the run's own, since the run would push them. A fix round
 makes its worktree when there is none; a step from round 1 on expects the run's change in it, so where nothing is at the
-run's own place the error gives the `git worktree add` that makes it and says to bring the change over. A run past its
-steps whose change is published, or that has none, does no more work there, and ends as [Closing a run](#closing-a-run)
-tells its worktree.
+run's own place the error gives the `git worktree add` that makes it and says to bring the change over. The resume then
+sets that worktree up as one the run made (`tree_by_hand`), before a role starts, and leaves what was brought over as it
+is. A run past its steps whose change is published, or that has none, does no more work there, and ends as [Closing a
+run](#closing-a-run) tells its worktree.
 
 A head a round already answered is not answered twice: the
 watch waits for the checks of the pushed head, and a round that changed nothing fails the run at the next look that
@@ -1070,9 +1081,10 @@ conflicts (`.github/workflows/automerge.yml` says which wait).
   the pull request's branch then holds. Recomputing it from today's HEAD, if you had committed the Builder's work, would
   show the Reviewer an empty diff. It, `start_commit`, `head_before_turns`, `merged_base` and `setup_owed` must be full
   commit ids: a `state.json` with other text in one does not read, as the engine gives them to git as revisions, where
-  text such as `--output=<path>` would be an option. The `head` of a fix round is held to one too, `base_branch` and
-  `branch` to a name git takes for a branch, and `cwd` and `worktree` to an absolute path. The branch names GitHub gives
-  for a conflicting pull request must be such names too, before either is fetched.
+  text such as `--output=<path>` would be an option. The `head` of a fix round and the commits off the run's branch it
+  saves (`left_out`, `known_off_branch`, `went_without`) are held to one too, `base_branch` and `branch` to a name git
+  takes for a branch, and `cwd` and `worktree` to an absolute path. The branch names GitHub gives for a conflicting pull
+  request must be such names too, before either is fetched.
 - **A resumed turn gets a fresh timeout.** The downtime is not the role's fault, and a saved deadline would
   often expire at once.
 - **A block is saved before its report is moved, and the move is finished on resume.** Saving after the move,

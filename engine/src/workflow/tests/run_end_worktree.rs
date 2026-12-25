@@ -4,7 +4,7 @@
 //! Not here: a run's steps (steps_worktree.rs); which worktree is the run's own (crate::run_worktree's tests); what a
 //! run's end does besides (worktree.rs, watch.rs).
 
-use super::proofs::{proving_on, Unscanned};
+use super::proofs::{playing_on, proving, Unscanned};
 use super::pull_request::BRANCH;
 use super::tree_setup::give_origin;
 use super::watch::{asked, round};
@@ -17,13 +17,13 @@ use crate::state::{FixCause, FixEnd, WatchFix};
 use crate::workflow::Workflow;
 
 /// A project with an origin, whose git ignores .env files.
-struct Project {
+pub(super) struct Project {
     interrupt: Interrupt,
-    repo: Repo,
+    pub(super) repo: Repo,
 }
 
 impl Project {
-    fn new() -> Project {
+    pub(super) fn new() -> Project {
         let interrupt = Interrupt::new();
         let repo = Repo::with_host(&[("a.txt", "a\n"), (".gitignore", ".env\n")], ProcessHost::local(&interrupt));
         give_origin(&repo);
@@ -38,7 +38,7 @@ impl Project {
     }
 
     /// Where the worktree of the run goes in the project.
-    fn own(&self) -> String {
+    pub(super) fn own(&self) -> String {
         format!("{}/{WORKTREES_DIR}/a1b2c3", self.repo.path)
     }
 
@@ -52,12 +52,17 @@ impl Project {
     /// Call body with the Workflow of an approved run on BRANCH, started in the project under the spelling cwd, that
     /// saved worktree, and with what it told the human.
     fn run(&self, cwd: &str, worktree: &str, body: impl FnOnce(&mut Workflow, &Told)) {
+        self.play(cwd, worktree, vec![], body);
+    }
+
+    /// run, with the roles' turns played by script.
+    pub(super) fn play(&self, cwd: &str, worktree: &str, script: Script, body: impl FnOnce(&mut Workflow, &Told)) {
         let mut state = RunState::new(RUN_ID, TASK, cwd);
         (state.pull_request, state.worktree) = (true, Some(worktree.to_string()));
         (state.verdict, state.branch) = (Some(APPROVE.into()), Some(BRANCH.into()));
         (state.base, state.base_branch) = (self.repo.base.clone(), Some("main".into()));
         state.origin_urls = self.repo.host.origin_urls(cwd).unwrap();
-        proving_on(&Unscanned(&self.repo.host), &self.interrupt, state, |wf, told| {
+        playing_on(&Unscanned(&self.repo.host), &self.interrupt, &proving(), state, script, |wf, told| {
             wf.claim().unwrap();
             body(wf, told);
         });
@@ -72,7 +77,7 @@ impl Project {
     }
 
     /// BRANCH's commit in the project and at origin.
-    fn branch_commits(&self) -> (Option<String>, Option<String>) {
+    pub(super) fn branch_commits(&self) -> (Option<String>, Option<String>) {
         let host = &self.repo.host;
         let local = host.branch_commit(&self.repo.path, BRANCH).unwrap();
         (local, host.remote_branch_commit(&self.repo.path, BRANCH).unwrap())
@@ -88,7 +93,7 @@ impl Project {
     }
 }
 
-const URL: &str = "https://github.com/o/r/pull/1";
+pub(super) const URL: &str = "https://github.com/o/r/pull/1";
 
 /// The log's line for the worktree at tree, kept as not the run's own.
 fn kept(tree: &str) -> String {

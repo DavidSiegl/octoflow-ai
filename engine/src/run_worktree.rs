@@ -68,6 +68,20 @@ pub(crate) enum Work<'a> {
     FixRound { head: &'a str },
 }
 
+/// Why a run does not work where its saved state leads, as the human is told it, with what they do about it.
+#[derive(Clone, Debug)]
+pub(crate) struct Refusal {
+    pub(crate) error: OrchestratorError,
+    /// Whether the error has the human make the run's own worktree, which nothing has set up then.
+    pub(crate) tree_by_hand: bool,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
 /// Why the run of state, of the project at cwd, on host, must not do work: it would do it in a worktree that is not its
 /// own. None when it would work at the run's own place (RunState::own_worktree), whether or not the project or a
 /// directory below it that the place is in is a symbolic link: neither the path state saved nor the place leads to
@@ -81,7 +95,7 @@ pub(crate) fn refused_worktree(
     state: &RunState,
     work: Work,
     fetch: impl Fn(&str) -> Result<String, OrchestratorError>,
-) -> Result<Option<OrchestratorError>, OrchestratorError> {
+) -> Result<Option<Refusal>, OrchestratorError> {
     let own = state.own_worktree(cwd);
     let holding = host.physical_dir(&format!("{cwd}/{WORKTREES_DIR}"))?;
     let place = holding.map(|dir| format!("{dir}/{}", state.key()));
@@ -132,6 +146,7 @@ pub(crate) fn refused_worktree(
         }
     }
     steps.push(remedy);
+    let mut tree_by_hand = false;
     if let (Work::Steps, false) = (work, own_there) {
         let checkout = match (branch, from) {
             (Some(branch), _) => Some(shlex_quote(branch)),
@@ -140,6 +155,7 @@ pub(crate) fn refused_worktree(
             _ => None,
         };
         if let Some(checkout) = checkout {
+            tree_by_hand = true;
             steps.push(format!(
                 "make the run's own worktree by `git worktree add {} {checkout}` in {cwd}, bring over what in {there} \
                  is the run's change",
@@ -147,11 +163,12 @@ pub(crate) fn refused_worktree(
             ));
         }
     }
-    Ok(Some(OrchestratorError(format!(
+    let error = OrchestratorError(format!(
         "run {} does not work in worktree {there}, which is not its own ({why}); {} and resume the run",
         state.run_id,
         steps.join(", ")
-    ))))
+    ));
+    Ok(Some(Refusal { error, tree_by_hand }))
 }
 
 /// Whether the local branch has a commit that head, a full commit id, does not hold; false when there is no local

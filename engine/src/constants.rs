@@ -175,7 +175,7 @@ pub const GIT_REPOSITORY_ENV: [&str; 13] = [
     "GIT_REPLACE_REF_BASE",
     "GIT_TEST_COMMIT_GRAPH",
 ];
-/// A run's local refs are under refs/orchestrator/<key>/ (crate::state::refs_prefix).
+/// A run's local refs are under a directory of their own here (crate::state::RunState::refs_prefix).
 pub const LOCAL_REFS_PREFIX: &str = "refs/orchestrator/";
 /// How many lines crate::host::last_lines keeps of a log it shows: herdr server's log, when it fails to start; the
 /// local gate's output.

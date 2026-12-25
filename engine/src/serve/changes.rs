@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::error::OrchestratorError;
 use crate::host::{git_diff, Host, DEFAULT_TIMEOUT, TAIL_MAX_BYTES};
 use crate::json::object;
-use crate::state::{rounds_prefix, RunState};
+use crate::state::RunState;
 
 /// The most bytes of a file's diff /changes/file gives; a longer diff is cut at the last line end within them.
 pub const DIFF_MAX_BYTES: usize = TAIL_MAX_BYTES;
@@ -243,14 +243,14 @@ impl Changed {
     }
 }
 
-/// The numbers of run's saved rounds, ascending: those with a snapshot under rounds_prefix in project's
+/// The numbers of run's saved rounds, ascending: those with a snapshot under RunState::rounds_prefix in project's
 /// repository (Workflow::save_round). None for a run with no base, whose project may be no git repository. Errors:
 /// git fails.
 pub fn saved_rounds<H: Host + ?Sized>(host: &H, project: &str, run: &RunState) -> Result<Vec<u32>, OrchestratorError> {
     if run.base.is_none() {
         return Ok(vec![]);
     }
-    let prefix = rounds_prefix(&run.run_id);
+    let prefix = run.rounds_prefix();
     let mut rounds: Vec<u32> =
         host.refs(project, &prefix)?.iter().filter_map(|r| r.strip_prefix(&prefix)?.parse().ok()).collect();
     rounds.sort_unstable();

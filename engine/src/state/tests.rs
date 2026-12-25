@@ -231,6 +231,9 @@ fn answering_reviews_and_a_review_rounds_fields_are_saved_only_when_set() {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
+        left_out: None,
+        known_off_branch: BTreeSet::new(),
+        went_without: BTreeSet::new(),
         unknown: Object::new(),
     };
     state.watch_fixes = vec![fix.clone()];
@@ -308,6 +311,22 @@ fn the_merged_base_is_saved_only_when_set_and_a_state_without_it_reads_as_none()
 }
 
 #[test]
+fn a_run_names_its_refs_by_its_key_unless_its_state_says_by_its_id() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    let text = state.to_text();
+    assert!(!["refs_by_id", "tree_by_hand", "brought_over"].iter().any(|field| text.contains(field)), "{text}");
+    // As a state an earlier release saved reads.
+    let read = RunState::from_text(&text).unwrap();
+    assert_eq!((read.refs_by_id, read.round_ref(2).as_str()), (false, "refs/orchestrator/a1b2c3/round/2"));
+
+    (state.refs_by_id, state.tree_by_hand, state.brought_over) = (true, true, vec!["a.txt".into()]);
+    let read = RunState::from_text(&state.to_text()).unwrap();
+    assert_eq!(read, state);
+    assert_eq!(read.lock_ref("tests"), "refs/orchestrator/20260929-120000-a1b2c3/locked/tests");
+    assert_eq!(read.round_ref(2), "refs/orchestrator/20260929-120000-a1b2c3/round/2");
+}
+
+#[test]
 fn a_setup_owed_is_saved_only_when_set_and_a_state_without_it_owes_none() {
     let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
     let text = state.to_text();
@@ -331,6 +350,9 @@ fn a_review_round_is_worded_by_its_threads() {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
+        left_out: None,
+        known_off_branch: BTreeSet::new(),
+        went_without: BTreeSet::new(),
         unknown: Object::new(),
     };
     state.watch_fixes = vec![fix(&["a", "b", "c"])];
@@ -372,6 +394,9 @@ fn a_fix_round_is_worded_with_its_cause_and_number_past_a_lowered_limit_too() {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
+        left_out: None,
+        known_off_branch: BTreeSet::new(),
+        went_without: BTreeSet::new(),
         unknown: Object::new(),
     };
     state.watch_fixes = vec![fix(FixCause::Conflict(vec![])), fix(FixCause::Checks(vec!["build".into()]))];
@@ -727,6 +752,31 @@ fn fix_rounds_whose_heads_are_full_commit_ids_read() {
         let state = RunState::from_text(&saved_with(&[("watch_fixes", Some(&rounds))])).unwrap();
         let heads: Vec<&str> = state.watch_fixes.iter().map(|fix| fix.head.as_str()).collect();
         assert_eq!(heads, [BASE_COMMIT, id.as_str()]);
+    }
+}
+
+/// A fix round's commits off the run's branch go to git as revisions, as its head does.
+#[test]
+fn a_fix_rounds_commits_off_the_branch_read_only_as_full_commit_ids() {
+    let read = |[known, without, told, made, at]: [&str; 5]| {
+        let round = format!(
+            r#"[{{"head":"{BASE_COMMIT}","cause":{{"checks":["build"]}},"quality_round_before":0,"ended":null,
+                "left_out":{{"commits":["{told}"],"made":["{made}"],"branch_at":"{at}"}},"known_off_branch":["{known}"],
+                "went_without":["{without}"]}}]"#
+        );
+        RunState::from_text(&saved_with(&[("watch_fixes", Some(&round))]))
+    };
+    let fix = read([BASE_COMMIT; 5]).unwrap().watch_fixes.remove(0);
+    let commits = BTreeSet::from([BASE_COMMIT.to_string()]);
+    assert_eq!((&fix.known_off_branch, &fix.went_without), (&commits, &commits));
+    assert_eq!(fix.left_out, Some(LeftOut { commits: commits.clone(), made: commits, branch_at: BASE_COMMIT.into() }));
+    for text in ["--output=x", "main", ""] {
+        for field in 0..5 {
+            let mut commits = [BASE_COMMIT; 5];
+            commits[field] = text;
+            let error = read(commits).unwrap_err().to_string();
+            assert!(error.contains(&format!("{text:?} is not a full commit id")), "{error}");
+        }
     }
 }
 

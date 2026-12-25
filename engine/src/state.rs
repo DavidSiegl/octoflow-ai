@@ -60,13 +60,14 @@ pub enum PushOnly {
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier release
-/// lacks, nothing_to_publish, base_owed, watch_pr and answer_reviews, saved only when true, start_commit,
-/// head_before_turns, origin_urls, merged_base, push_only, issue, watch and setup_owed, saved only when set, and
-/// review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a missing
-/// Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored,
-/// ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later release wrote is written back as
-/// it was read, and one that does not read as its type makes the whole state unreadable (from_saved). ci, a dropped
-/// Jenkins build, and workflow_definition, which crate::workflow_file reads, stay JSON.
+/// lacks, nothing_to_publish, base_owed, watch_pr, answer_reviews, tree_by_hand and refs_by_id, saved only when true,
+/// start_commit, head_before_turns, origin_urls, merged_base, push_only, issue, watch and setup_owed, saved only when
+/// set, and review_bots, open_questions, max_watch_fixes, watch_fixes and brought_over, saved only when not at their
+/// defaults; a missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner,
+/// QualityRound, Blocked, Restored, ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later
+/// release wrote is written back as it was read, and one that does not read as its type makes the whole state
+/// unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which crate::workflow_file reads,
+/// stay JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     pub run_id: String,
@@ -293,6 +294,17 @@ pub struct RunState {
     /// commit id, held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub setup_owed: Option<String>,
+    /// True from a refusal that told the human to make the run's worktree themselves (Refusal::tree_by_hand) until the
+    /// run has taken that tree up (Workflow::take_up_tree_by_hand) or made one itself: a tree there is owed its setup
+    /// though setup_owed does not say so yet. Saved only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tree_by_hand: bool,
+    /// What the human had put in a worktree they made before its setup first ran, which setup_owed's setup therefore
+    /// leaves alone: the changes git would commit, as git status words their paths, and the files .worktreeinclude
+    /// lists. Kept until that setup succeeded, as a later try could not tell them from what an earlier one left. Saved
+    /// only when not empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brought_over: Vec<String>,
     /// What close did, one line such as "workspace closed; worktree deleted; branch deleted". Written by close_run,
     /// never by the run itself; a closed run is not resumed.
     pub closed: Option<String>,
@@ -306,6 +318,12 @@ pub struct RunState {
     /// Per locking step (Step::locks), by id: the paths its last turn locked, as Host::lock gives them. Their locked
     /// versions are in the commit at lock_ref(step id).
     pub locked: IndexMap<String, Vec<String>>,
+    /// Whether the run's local refs are named by its whole id, which no other run of the project has, as every run's
+    /// are since this field; false for one that an earlier release started, whose refs are named by its key
+    /// (RunState::refs_prefix). Settled at the run's start, as the refs it made stay under their names. Saved only
+    /// when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refs_by_id: bool,
     /// One record per editing turn that changed locked files, in the order of the turns. The files were restored once
     /// the record was saved.
     pub restored: Vec<Restored>,
@@ -400,9 +418,41 @@ pub struct WatchFix {
     /// (answered `question`), entered with the reply. Saved only when not empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub questions: BTreeSet<String>,
+    /// The commits off the run's branch that an error of the round told the human how to take over, until the resume
+    /// that finds whether they did (Workflow::settle_left_out). Saved only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<LeftOut>,
+    /// The last commits, by full id, of branches off the run's in the round's worktree that owe the round nothing, nor
+    /// does what they hold: those there from before the round, and those the human was told of and took over. Saved only
+    /// when not empty.
+    #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
+    pub known_off_branch: BTreeSet<String>,
+    /// The commits the round made off the run's branch, by full id, that the human was told of when they left at
+    /// least one of them out: all of those, also one they took over then (TODO.md, "A commit taken over with a
+    /// conflict resolved can be asked for again"). They do not stop the round by themselves, but those the run's
+    /// branch lacks are asked for again with a commit made on top of them (Workflow::left_off). Saved only when not
+    /// empty.
+    #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
+    pub went_without: BTreeSet<String>,
     /// The fields of the record this engine does not know, as read, written after its own.
     #[serde(flatten)]
     pub unknown: Object,
+}
+
+/// What a fix round told the human it left off the run's branch (WatchFix::left_out).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    /// The last commit on each other branch, or on none, by full id.
+    #[serde(deserialize_with = "commits_off_branch")]
+    pub commits: BTreeSet<String>,
+    /// Of the commits the run's branch then lacked, those the round made in its worktree, by full id: the others are of
+    /// what it started the other branch from, such as a newer base.
+    #[serde(deserialize_with = "commits_off_branch")]
+    pub made: BTreeSet<String>,
+    /// The commit the run's branch was at when the human was first told, by full id: what it has beyond that came
+    /// since.
+    #[serde(deserialize_with = "branch_told_at")]
+    pub branch_at: String,
 }
 
 /// How a fix round ended (WatchFix::ended). Saved as {"pushed": "<commit>"}, "changed_nothing", "answered" or
@@ -720,6 +770,20 @@ fn fix_round_head<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::E
     String::deserialize(d)
         .and_then(|commit| held_to(commit, is_commit_id, COMMIT_ID))
         .map_err(|e| serde::de::Error::custom(format!("head: {e}")))
+}
+
+/// Reads commits a fix round saved as off the run's branch, each refused as fix_round_head refuses one.
+fn commits_off_branch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<String>, D::Error> {
+    let commits = BTreeSet::<String>::deserialize(d)?;
+    let held: Result<_, D::Error> = commits.into_iter().map(|c| held_to(c, is_commit_id, COMMIT_ID)).collect();
+    held.map_err(|e| serde::de::Error::custom(format!("commits off the branch: {e}")))
+}
+
+/// Reads LeftOut::branch_at, refused as fix_round_head refuses a commit.
+fn branch_told_at<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d)
+        .and_then(|commit| held_to(commit, is_commit_id, COMMIT_ID))
+        .map_err(|e| serde::de::Error::custom(format!("branch_at: {e}")))
 }
 
 /// Reads a branch a run saved, or null for none, refusing text git takes for no branch's name: the branch goes to git
@@ -1045,22 +1109,10 @@ pub fn run_key(run_id: &str) -> &str {
     run_id.rsplit('-').next().unwrap_or(run_id)
 }
 
-/// Where the run of run_id keeps its local refs, `refs/orchestrator/<key>/`, in the project's repository: its locks
-/// under locks_prefix and its rounds' snapshots under rounds_prefix. Nothing pushes them; the run's end in done
-/// deletes its locks (Workflow::clean_up_locks), and its close (cli::close::close_run) all of them.
+/// Where a run of run_id that names its refs by its key (RunState::refs_by_id) keeps them, `refs/orchestrator/<key>/`:
+/// two runs of one key share it.
 pub fn refs_prefix(run_id: &str) -> String {
     format!("{LOCAL_REFS_PREFIX}{}/", run_key(run_id))
-}
-
-/// Where the run of run_id keeps the commits of the files its steps locked, one ref per locking step
-/// (RunState::lock_ref).
-pub fn locks_prefix(run_id: &str) -> String {
-    format!("{}locked/", refs_prefix(run_id))
-}
-
-/// Where the run of run_id keeps its rounds' snapshots, `<rounds_prefix><n>` for round n (RunState::round_ref).
-pub fn rounds_prefix(run_id: &str) -> String {
-    format!("{}round/", refs_prefix(run_id))
 }
 
 impl RunState {
@@ -1124,11 +1176,14 @@ impl RunState {
             branch_cleanup: None,
             worktree: None,
             setup_owed: None,
+            tree_by_hand: false,
+            brought_over: Vec::new(),
             closed: None,
             turns: Turns::default(),
             quality_rounds: Vec::new(),
             blocked: None,
             locked: IndexMap::new(),
+            refs_by_id: false,
             restored: Vec::new(),
             proofs: Vec::new(),
             unknown: Object::new(),
@@ -1421,15 +1476,37 @@ impl RunState {
         format!("{}/proofs-{n}", self.dir())
     }
 
+    /// Where the run keeps its local refs in the project's repository: its locks under locks_prefix and its rounds'
+    /// snapshots under rounds_prefix. `refs/orchestrator/<run id>/`, or by the key in a run without refs_by_id, which
+    /// may share it (crate::run_refs::shared_with). Nothing pushes them; the run's end in done deletes its locks
+    /// (Workflow::clean_up_locks), and its close (cli::close::close_run) all of them.
+    pub fn refs_prefix(&self) -> String {
+        if self.refs_by_id {
+            format!("{LOCAL_REFS_PREFIX}{}/", self.run_id)
+        } else {
+            refs_prefix(&self.run_id)
+        }
+    }
+
+    /// Where the run keeps the commits of the files its steps locked, one ref per locking step (lock_ref).
+    pub fn locks_prefix(&self) -> String {
+        format!("{}locked/", self.refs_prefix())
+    }
+
+    /// Where the run keeps its rounds' snapshots, `<rounds_prefix><n>` for round n (round_ref).
+    pub fn rounds_prefix(&self) -> String {
+        format!("{}round/", self.refs_prefix())
+    }
+
     /// The local ref of the commit that holds the files the step locked.
     pub fn lock_ref(&self, step_id: &str) -> String {
-        format!("{}{step_id}", locks_prefix(&self.run_id))
+        format!("{}{step_id}", self.locks_prefix())
     }
 
     /// The local ref of round n's snapshot: the work dir as round n's last editing turn left it, committed on top of
     /// round n−1's snapshot, or of base for round 1 or where round n−1 has none (Workflow::save_round).
     pub fn round_ref(&self, n: u32) -> String {
-        format!("{}{n}", rounds_prefix(&self.run_id))
+        format!("{}{n}", self.rounds_prefix())
     }
 
     /// The default workflow's spec; the quality files below are every workflow's.
@@ -1708,7 +1785,8 @@ fn blank_fields() -> Object {
     };
     // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, push_only,
     // base_owed, start_commit, head_before_turns, origin_urls, merged_base, issue, watch_pr, answer_reviews,
-    // review_bots, watch, open_questions, max_watch_fixes, watch_fixes and setup_owed.
+    // review_bots, watch, open_questions, max_watch_fixes, watch_fixes, setup_owed, tree_by_hand, brought_over and
+    // refs_by_id.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
     fields.insert("push_only".into(), Value::Null);
@@ -1726,6 +1804,9 @@ fn blank_fields() -> Object {
     fields.insert("max_watch_fixes".into(), Value::from(DEFAULT_MAX_WATCH_FIXES));
     fields.insert("watch_fixes".into(), Value::Array(vec![]));
     fields.insert("setup_owed".into(), Value::Null);
+    fields.insert("tree_by_hand".into(), Value::Bool(false));
+    fields.insert("brought_over".into(), Value::Array(vec![]));
+    fields.insert("refs_by_id".into(), Value::Bool(false));
     fields
 }
 

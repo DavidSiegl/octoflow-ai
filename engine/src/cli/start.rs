@@ -42,6 +42,7 @@ pub fn new_state(
         None => new_run_id(world.with.clocks.wall(), &world.with.clocks.zone())?,
     };
     let mut state = RunState::new(&run_id, "", cwd);
+    state.refs_by_id = true;
     state.machine = args.target.machine.clone();
     world.with.agents.bind(&mut state);
     state.phase = first.id.clone();
