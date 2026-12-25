@@ -7,6 +7,7 @@
 use std::cell::Cell;
 
 use super::proofs::Unscanned;
+use super::pull_request::BRANCH;
 use super::tree_setup::give_origin;
 use super::unpushed_commits::{approving, building, speccing};
 use super::*;
@@ -24,8 +25,6 @@ use crate::workflow::Collaborators;
 /// A key that gitleaks' default rules find.
 const PLANTED_KEY: &str = concat!("AKIA", "QX3TNM7P", "ZB4RKWLE");
 const URL: &str = "https://github.com/o/r/pull/1";
-/// The branch of a run that watches its pull request (watching).
-const BRANCH: &str = "orchestrator/a1b2c3-rate";
 
 /// The repository's Host with its scans, but for what it asks of GitHub, where its pull request 1 is opened (Unscanned)
 /// and, at the first look of a run that watches it, has a failed check at the head that failing names. A later look,
