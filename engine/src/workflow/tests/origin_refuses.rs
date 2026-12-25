@@ -112,8 +112,31 @@ fn an_error_with_words_left_out_is_waited_out_and_advised_on_as_the_one_git_wrot
         "user:s3cret@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
         "fatal: couldn't find remote ref main",
     ] {
-        let shown = known_words(said, "a URL has one");
+        let shown = known_words(said, false);
         let advice = |told: String, error: &str| told.strip_prefix(error).expect("the error first").to_string();
         assert_eq!(advice(told_after_every_try(&shown), &shown), advice(told_after_every_try(said), said), "{said}");
     }
+}
+
+/// A setting for another URL has a token, as one has for private dependencies.
+#[test]
+fn an_origin_at_github_by_ssh_gets_its_advice_whatever_other_settings_hold() {
+    let told = |settings: &[(&str, &str)]| {
+        let (_bin, bench) = project_refused("t0ken", "allow", false);
+        let repo = &bench.repo;
+        repo.git(&["remote", "set-url", "origin", "git@github.com:o/r.git"]);
+        for (name, value) in settings {
+            repo.git(&["config", name, value]);
+        }
+        told_after_every_try(&repo.host.fetch(&repo.path, "main").unwrap_err().0)
+    };
+    let advice = "check that it can be reached: `ssh -T git@github.com`, and https://www.githubstatus.com)";
+    let token = ("url.https://t0ken@github.com/.insteadOf", "https://github.com/");
+    let (plain, with_token) = (told(&[]), told(&[token]));
+    assert!(plain.contains("git@github.com: Permission denied (publickey") && plain.ends_with(advice), "{plain}");
+    assert!(with_token.contains("the rest is left out") && with_token.ends_with(advice), "{with_token}");
+    assert!(!with_token.contains("t0ken"), "{with_token}");
+    // The end of a password of origin's own may be `git` too.
+    let own = told(&[("remote.origin.pushurl", "ssh://user:pass@git@github.com/o/r.git")]);
+    assert!(own.ends_with("check that it can be reached: https://www.githubstatus.com)"), "{own}");
 }

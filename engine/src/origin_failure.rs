@@ -1,5 +1,5 @@
 //! What git, ssh, curl and gh say when origin cannot be reached or refuses, as far as the engine knows their words:
-//! which of them tell an outage from a final answer, and which are shown where the rest may name a login.
+//! which of them tell an outage from a final answer, and which are shown where the rest may show a login.
 
 use crate::error::OrchestratorError;
 
@@ -55,7 +55,15 @@ const TELLING: &[&str] = &[
     "Host key verification failed",
     "Could not resolve host",
     "No route to host",
+    "Network is unreachable",
+    "Network is down",
+    "Host is down",
+    "Operation timed out",
     "Connection closed",
+    "Broken pipe",
+    // ssh's and curl's start of any other reason a connection fails for.
+    "connect to host",
+    "Failed to connect to",
     "terminal prompts disabled",
     "Operation too slow",
     "SSL certificate problem",
@@ -79,20 +87,24 @@ const TELLING: &[&str] = &[
     "github.com",
 ];
 
+/// GitHub as ssh names it, by which too the advice after an outage goes. In an error about a URL with a login its `git`
+/// may be the end of a password.
+pub const GITHUB_BY_SSH: &str = "git@github.com";
+
 /// Whether e, an error of a call that reaches origin, says origin could not be reached for now: what
 /// crate::workflow::reaching_origin tries again on, and what its last error still says after every try.
 pub fn origin_unreachable(e: &OrchestratorError) -> bool {
     UNREACHABLE.iter().any(|said| e.0.contains(said)) && !FINAL.iter().any(|said| e.0.contains(said))
 }
 
-/// What to show of said, a failed command's own words, where they may name a login; why says why they may, as a clause.
-/// It holds the words of said that are among this module's lists, and nothing else of it, so that no way to write a
-/// login gets through; and it says that the rest is left out. origin_unreachable gives the same for it as for said.
-pub fn known_words(said: &str, why: &str) -> String {
-    let known: Vec<&str> =
-        [UNREACHABLE, FINAL, TELLING].concat().into_iter().filter(|words| said.contains(words)).collect();
-    let rest = if known.is_empty() { "what it said".to_string() } else { format!("{}; the rest", known.join("; ")) };
-    format!("{rest} is left out, as it may show a login: {why}. Run the command by hand to see it")
+/// The words of said, a failed command's own, that are among this module's lists, joined by `; `; empty when none is.
+/// Nothing else of said is in it, so that no way to write a login gets through. origin_unreachable gives the same for
+/// it as for said. origin_shown: whether none of origin's own URLs may hold a login; else GITHUB_BY_SSH is left out
+/// too.
+pub fn known_words(said: &str, origin_shown: bool) -> String {
+    let by_ssh = if origin_shown { &[GITHUB_BY_SSH][..] } else { &[] };
+    let known = [UNREACHABLE, FINAL, TELLING, by_ssh].concat();
+    known.into_iter().filter(|words| said.contains(words)).collect::<Vec<_>>().join("; ")
 }
 
 #[cfg(test)]

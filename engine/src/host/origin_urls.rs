@@ -1,7 +1,7 @@
 //! What a host's git says of the URLs it reaches origin by (crate::origin_urls), and what a failed git's words show
 //! where one of them holds a login.
 
-use super::{checked, git_argv, Completed, Host, DEFAULT_TIMEOUT};
+use super::{checked, command_text, git_argv, Completed, Host, DEFAULT_TIMEOUT};
 use crate::constants::REMOTE;
 use crate::error::OrchestratorError;
 use crate::origin_failure::known_words;
@@ -14,14 +14,23 @@ const NO_SUCH_REMOTE: i32 = 2;
 /// The git commands that reach a remote in any clone.
 const REACHING: [&str; 3] = ["fetch", "ls-remote", "push"];
 
-/// Why a failed git's words are not shown (known_words), as why_hidden gives it.
-const HAS_LOGIN: &str = "git's settings have a URL that holds one, or may";
+/// Why a failed command's words are not shown whole: what follows "it may show a login: ".
+const HAS_LOGIN: &str = "git has a URL that holds one, or may";
 const URLS_UNREAD: &str = "the URLs that git's settings have could not be read";
+const HAS_SUBMODULES: &str = "git may have gone on to a submodule, whose own URLs are not looked at";
+
+/// What not to show of a failed command, and why.
+struct Hidden {
+    /// HAS_LOGIN, URLS_UNREAD or HAS_SUBMODULES.
+    why: &'static str,
+    /// Whether origin's own URLs are known, and none of them may hold a login.
+    origin_shown: bool,
+}
 
 /// proc, argv run on host, a git in cwd or a script that runs git there, with its standard error as it may be shown and
-/// saved: where it failed and may have named a URL, and one git may have used holds a login (may_hold_login) or none
-/// can be read, known_words's in its place. So a failure keeps git's words where no URL has a login, and where the
-/// command can have named none (Settings::any_git_may_name_a_url).
+/// saved: where it failed and may have shown a login (hidden), known_words's and a sentence that names argv as what to
+/// run by hand for the rest. So a failure keeps git's words where no URL has a login, and where the command can have
+/// named none (Settings::any_git_may_name_a_url).
 pub(crate) fn hiding_logins<H: Host + ?Sized, T>(
     host: &H,
     cwd: &str,
@@ -35,60 +44,97 @@ pub(crate) fn hiding_logins<H: Host + ?Sized, T>(
         ["git", "-C", _, args @ ..] => args,
         _ => &[],
     };
-    let why = why_hidden(host, cwd, args);
-    with_known_words(proc, why)
-}
-
-/// hiding_logins for gh run in a repository made for it, whose origin is at url and whose settings are the user's
-/// alone. Its standard output, which an error may show too, is hidden as well where it failed.
-pub(super) fn hiding_logins_of<H: Host + ?Sized>(host: &H, url: &str, proc: Completed) -> Completed {
-    if proc.status == 0 {
-        return proc;
-    }
-    let why = match Settings::read(host, "/", &[]) {
-        Ok(settings) => settings.with_origin(url).has_login().then_some(HAS_LOGIN),
-        Err(Unread) => Some(URLS_UNREAD),
-    };
-    if why.is_some() && proc.stderr.trim().is_empty() {
-        return with_known_words(Completed { stderr: proc.stdout, stdout: String::new(), ..proc }, why);
-    }
-    with_known_words(proc, why)
-}
-
-/// proc, with known_words's in place of its standard error where there is a reason why.
-fn with_known_words<T>(proc: Completed<T>, why: Option<&str>) -> Completed<T> {
-    match why {
-        Some(why) => Completed { stderr: known_words(&proc.stderr, why), ..proc },
+    match hidden(host, cwd, args) {
+        Some(hidden) => with_known_words(host, argv, proc, &hidden),
         None => proc,
     }
 }
 
-/// Why the words of a failed git, run in cwd with args, may show a login; None when they cannot.
-fn why_hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<&'static str> {
+/// hiding_logins for argv, gh run in a repository made for it, whose origin is at url and whose settings are the user's
+/// alone. Its standard output, which an error may show too, is hidden as well where it failed.
+pub(super) fn hiding_logins_of<H: Host + ?Sized>(host: &H, url: &str, argv: &[&str], proc: Completed) -> Completed {
+    if proc.status == 0 {
+        return proc;
+    }
+    let origin_shown = !may_hold_login(url);
+    let why = match Settings::read(host, "/", &[]) {
+        Ok(settings) if origin_shown && !settings.has_login() => return proc,
+        Ok(_) => HAS_LOGIN,
+        Err(Unread) => URLS_UNREAD,
+    };
+    let proc = match proc.stderr.trim() {
+        "" => Completed { stderr: proc.stdout, stdout: String::new(), ..proc },
+        _ => proc,
+    };
+    with_known_words(host, argv, proc, &Hidden { why, origin_shown })
+}
+
+/// proc, argv run on host, with what may be shown of it in place of its standard error.
+fn with_known_words<H: Host + ?Sized, T>(host: &H, argv: &[&str], proc: Completed<T>, hidden: &Hidden) -> Completed<T> {
+    let known = known_words(&proc.stderr, hidden.origin_shown);
+    let left_out = if known.is_empty() { "what it said".to_string() } else { format!("{known}; the rest") };
+    let on = host.ssh_target().map(|t| format!(" on {t}")).unwrap_or_default();
+    let (why, command) = (hidden.why, command_text(argv));
+    let stderr =
+        format!("{left_out} is left out, as it may show a login: {why}. To see it, run by hand{on}: {command}");
+    Completed { stderr, ..proc }
+}
+
+/// What not to show of a failed git, run in cwd with args; None when its words can show no login.
+fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden> {
     let pairs = args.as_chunks::<2>().0.iter().take_while(|pair| pair[0] == "-c").count();
     let (given, command) = args.split_at(2 * pairs);
     let reaching = command.first().is_some_and(|name| REACHING.contains(name));
-    let Ok(settings) = Settings::read(host, cwd, given) else { return Some(URLS_UNREAD) };
+    let Ok(settings) = Settings::read(host, cwd, given) else {
+        return Some(Hidden { why: URLS_UNREAD, origin_shown: false });
+    };
     if !reaching && !settings.any_git_may_name_a_url() {
         return None;
     }
-    if settings.has_login() {
-        return Some(HAS_LOGIN);
-    }
-    if !reaching || settings.remote_urls(REMOTE).next().is_some() {
+    let origin = urls_of_origin(host, cwd, given);
+    let origin_has_login = origin.as_ref().is_ok_and(|urls| urls.iter().any(|url| may_hold_login(url)));
+    let why = if origin_has_login || settings.has_login() {
+        HAS_LOGIN
+    } else if origin.is_err() && !settings.stop_every_git() {
+        URLS_UNREAD
+    } else if reaching && has_submodules(host, cwd, &settings) {
+        HAS_SUBMODULES
+    } else {
         return None;
-    }
-    // A file in .git/remotes or .git/branches may give the URL that the settings lack.
-    match host.run_verbatim(&git_argv(cwd, &["remote", "get-url", "--all", REMOTE]), None, DEFAULT_TIMEOUT) {
-        Ok(proc) if proc.status == NO_SUCH_REMOTE => None,
-        Ok(proc) if proc.status == 0 => {
-            String::from_utf8_lossy(&proc.stdout).lines().any(may_hold_login).then_some(HAS_LOGIN)
-        }
-        _ => Some(URLS_UNREAD),
-    }
+    };
+    Some(Hidden { why, origin_shown: origin.is_ok() && !origin_has_login })
 }
 
-/// That git's settings could not be read.
+/// The URLs git fetches from origin by and pushes to it by in cwd, given the `-c <name>=<value>` pairs given, wherever
+/// git has them from: its settings, or a file in .git/remotes or .git/branches. None of them where there is no origin.
+fn urls_of_origin<H: Host + ?Sized>(host: &H, cwd: &str, given: &[&str]) -> Result<Vec<String>, Unread> {
+    let mut urls = vec![];
+    for kind in [&["--all"][..], &["--push", "--all"]] {
+        let args = [given, &["remote", "get-url"], kind, &[REMOTE]].concat();
+        // Not Host::git_run, whose failure would ask for these URLs again.
+        match host.run_verbatim(&git_argv(cwd, &args), None, DEFAULT_TIMEOUT) {
+            Ok(proc) if proc.status == NO_SUCH_REMOTE => return Ok(vec![]),
+            Ok(proc) if proc.status == 0 => {
+                urls.extend(String::from_utf8_lossy(&proc.stdout).split_terminator('\n').map(String::from));
+            }
+            _ => return Err(Unread),
+        }
+    }
+    Ok(urls)
+}
+
+/// Whether the repository cwd is in may have a submodule, which a git that reaches origin may go on to: its settings
+/// name one, or its index holds one.
+fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str, settings: &Settings) -> bool {
+    const GITLINK: &[u8] = b"160000 ";
+    settings.name_a_submodule()
+        || match host.run_verbatim(&git_argv(cwd, &["ls-files", "--stage", "-z", ":/"]), None, DEFAULT_TIMEOUT) {
+            Ok(proc) if proc.status == 0 => proc.stdout.split(|&b| b == 0).any(|entry| entry.starts_with(GITLINK)),
+            _ => true,
+        }
+}
+
+/// That git did not tell what was asked of it.
 struct Unread;
 
 /// git's settings in a directory, each by its name as `git config --list` gives it, with its value; None for one that
@@ -112,30 +158,30 @@ impl Settings {
         Ok(Settings(listed.split_terminator('\0').map(setting).collect()))
     }
 
-    /// These, with url for origin's.
-    fn with_origin(mut self, url: &str) -> Settings {
-        self.0.push((format!("remote.{REMOTE}.url"), Some(url.to_string())));
-        self
-    }
-
     /// Whether any git may name a remote's URL, not only one that reaches a remote: in a partial clone each may fetch,
     /// and with transfer.credentialsInUrl, or a `url.<base>` setting without a value, each may complain of a URL.
     fn any_git_may_name_a_url(&self) -> bool {
         self.promisors().next().is_some()
             || self.0.iter().any(|(name, _)| name == "transfer.credentialsinurl")
-            || self.rewrites().any(|(_, start)| start.is_none())
+            || self.stop_every_git()
     }
 
-    /// Whether a URL that git may use holds a login, or may: origin's, a remote's that a partial clone fetches from, a
-    /// submodule's, which a fetch may go on to, the base of any `url.<base>` setting, and what such a setting makes of
-    /// the others, whichever of several git would take.
+    /// Whether a `url.<base>` setting has no value, at which every git that reads a remote's URL stops.
+    fn stop_every_git(&self) -> bool {
+        self.rewrites().any(|(_, start)| start.is_none())
+    }
+
+    /// Whether a submodule has settings here, as one has that was initialised.
+    fn name_a_submodule(&self) -> bool {
+        self.0.iter().any(|(name, _)| within(name, "submodule.", ".url").is_some())
+    }
+
+    /// Whether a URL that is set here for git to use holds a login, or may: origin's, a remote's that a partial clone
+    /// fetches from, the base of any `url.<base>` setting, and what such a setting makes of the others, whichever of
+    /// several git would take.
     fn has_login(&self) -> bool {
-        let of_submodules = self.0.iter().filter(|(name, _)| within(name, "submodule.", ".url").is_some());
-        let urls: Vec<&str> = std::iter::once(REMOTE)
-            .chain(self.promisors())
-            .flat_map(|remote| self.remote_urls(remote))
-            .chain(of_submodules.filter_map(|(_, url)| url.as_deref()))
-            .collect();
+        let urls: Vec<&str> =
+            std::iter::once(REMOTE).chain(self.promisors()).flat_map(|remote| self.remote_urls(remote)).collect();
         let rewritten = |(base, start): (&str, Option<&str>)| {
             let made = |url: &&str| start.and_then(|start| url.strip_prefix(start)).map(|rest| format!("{base}{rest}"));
             may_hold_login(base) || urls.iter().filter_map(made).any(|url| may_hold_login(&url))

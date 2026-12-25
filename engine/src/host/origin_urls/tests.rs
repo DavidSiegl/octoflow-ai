@@ -315,10 +315,10 @@ fn nothing_of_words_nobody_knows_is_shown_where_a_url_has_a_login() {
     let repo = with_origin("https://user:s3cret@h.example/r.git");
     let (_bin, host) = host_whose_git_says("quux terc3s plugh 73:33:63", true);
     let e = host.fetch(&repo.path, "main").unwrap_err().0;
-    let shown =
-        "failed: what it said is left out, as it may show a login: git's settings have a URL that holds one, or \
-                 may. Run the command by hand to see it";
-    assert!(e.ends_with(shown), "{e}");
+    let shown = "failed: what it said is left out, as it may show a login: git has a URL that holds one, or \
+                 may. To see it, run by hand: git -C ";
+    assert!(e.contains(shown), "{e}");
+    assert!(["quux", "terc3s", "plugh", "73:33:63"].iter().all(|word| !e.contains(word)), "{e}");
 }
 
 #[test]
@@ -343,6 +343,59 @@ fn no_error_of_a_connection_that_drops_holds_a_login() {
     let host = host_with_tools(&bin.path()).over_ssh("remote-host");
     let e = host.git(&bin.path(), &["fetch", REMOTE]).unwrap_err();
     assert_without_a_login(&e.0, "unable to access", "fetch");
+}
+
+/// The project's machine cannot be reached, so neither can the settings of its git.
+#[test]
+fn an_error_of_a_machine_that_cannot_be_reached_says_so_and_names_the_command() {
+    let bin = TempDir::new();
+    let ssh = "#!/bin/sh\necho 'ssh: connect to host box port 22: Network is unreachable' >&2\nexit 255\n";
+    tool(&bin.path(), "ssh", ssh);
+    let host = host_with_tools(&bin.path()).over_ssh("box");
+    let e = host.git("/p", &["status"]).unwrap_err().0;
+    assert!(e.contains("Network is unreachable") && e.contains("connect to host"), "{e}");
+    assert!(e.ends_with("To see it, run by hand on box: git -C /p status"), "{e}");
+}
+
+/// A fetch goes on to a submodule by the URL in the submodule's own settings, which the project's do not have.
+#[test]
+fn no_error_of_a_fetch_that_goes_on_to_a_submodule_holds_a_login() {
+    const LOCAL: [&str; 2] = ["-c", "protocol.file.allow=always"];
+    let (library, source) = (Repo::new(&[("l.txt", "l\n")]), Repo::new(&[("a.txt", "a\n")]));
+    source.git(&[&LOCAL[..], &["submodule", "--quiet", "add", &library.path, "lib"]].concat());
+    source.commit(&[], "a submodule");
+    let (_bin, repo) = refused("/nowhere");
+    let clone = format!("{}/clone", repo.outside);
+    let args = [&LOCAL[..], &["clone", "--quiet", "--recurse-submodules", &source.path, &clone]].concat();
+    repo.host.git(&repo.outside, &args).unwrap();
+    let origin = format!("http://t0ken@{}/lib.git", refusing_server());
+    repo.host.git(&format!("{clone}/lib"), &["remote", "set-url", "origin", &origin]).unwrap();
+
+    let fetch_a_change = |text: &str| {
+        library.commit(&[("l.txt", text)], "a change");
+        source.git(&[&LOCAL[..], &["submodule", "--quiet", "update", "--remote"]].concat());
+        source.commit(&[], "the submodule's change");
+        repo.host.fetch(&clone, "main").unwrap_err().0
+    };
+    assert_without_a_login(&fetch_a_change("m\n"), "could not read Password", "a submodule with settings");
+    // One whose settings are gone from the project is still in its index.
+    repo.host.git(&clone, &["config", "--remove-section", "submodule.lib"]).unwrap();
+    assert_without_a_login(&fetch_a_change("n\n"), "could not read Password", "a submodule in the index");
+}
+
+/// Where the settings have no URL to fetch from, git takes it from a file, a push URL beside it or not.
+#[test]
+fn no_error_holds_a_login_of_a_url_that_is_in_no_setting() {
+    for push_url in [None, Some("/nowhere")] {
+        let (_bin, repo) = refused("/nowhere");
+        repo.git(&["remote", "remove", "origin"]);
+        put(&format!("{}/.git/remotes/origin", repo.path), &format!("URL: http://t0ken@{}/r.git\n", refusing_server()));
+        if let Some(url) = push_url {
+            repo.git(&["config", "remote.origin.pushurl", url]);
+        }
+        let e = repo.host.fetch(&repo.path, "main").unwrap_err().0;
+        assert_without_a_login(&e, "could not read Password", &format!("{push_url:?}"));
+    }
 }
 
 #[test]

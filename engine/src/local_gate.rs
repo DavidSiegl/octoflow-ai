@@ -341,9 +341,13 @@ pub fn set_up(host: &dyn Host, cwd: &str, pin: Option<&str>) -> Result<SetUpRepo
         refuse_before_init(version, "--pin-gate")?;
     }
     let (word, arg) = shell_path(cwd);
-    let look = format!("cd -- {word} && {TOP_AND_PIN}");
+    let look = format!("cd -- {word} || exit 1; {TOP_AND_PIN}");
     let argv = ["sh", "-c", &look, "_", arg, PIN_PATH];
-    let looked = hiding_logins(host, cwd, &argv, host.run(&argv, None, DEFAULT_TIMEOUT)?);
+    let mut looked = host.run(&argv, None, DEFAULT_TIMEOUT)?;
+    if looked.status == NO_TOP_STATUS {
+        let dir = looked.stdout.trim_end_matches('\n').to_string();
+        looked = hiding_logins(host, &dir, &["git", "-C", &dir, "rev-parse", "--show-toplevel"], looked);
+    }
     let looked = printed_by_step(looked, &format!("looking at {cwd}"))?;
     let unread = || OrchestratorError(format!("looking at {cwd}: the look printed {looked:?}"));
     let (top, there) = looked.split_once('\0').ok_or_else(unread)?;
@@ -484,9 +488,13 @@ fn printed_by_step(done: Completed, doing: &str) -> Result<String, OrchestratorE
     }
 }
 
+/// What TOP_AND_PIN exits with when git gives no top level, having printed the directory it is in alone.
+const NO_TOP_STATUS: i32 = 3;
+
 /// The rest of set_up's look, run where cwd is, given the pin's path from the top level as $2: prints the checkout's
-/// top level and a NUL, then, when something is at the pin's path, `pin`, a NUL and the pin's text.
-pub(crate) const TOP_AND_PIN: &str = r#"top=$(git rev-parse --show-toplevel) || exit 1
+/// top level and a NUL, then, when something is at the pin's path, `pin`, a NUL and the pin's text. Exits with
+/// NO_TOP_STATUS where git fails, with 1 where the pin cannot be read.
+pub(crate) const TOP_AND_PIN: &str = r#"top=$(git rev-parse --show-toplevel) || { pwd; exit 3; }
 printf '%s\0' "$top"
 p=$top/$2
 if [ -e "$p" ] || [ -L "$p" ]; then printf 'pin\0'; cat -- "$p" || exit 1; fi"#;

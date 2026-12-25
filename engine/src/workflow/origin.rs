@@ -5,7 +5,7 @@ use super::{Clocks, Human};
 use crate::constants::REMOTE;
 use crate::error::OrchestratorError;
 use crate::interrupt::Interrupt;
-use crate::origin_failure::origin_unreachable;
+use crate::origin_failure::{origin_unreachable, GITHUB_BY_SSH};
 
 /// Seconds waited before each try after the first; one try more than there are waits. About a minute and a half in
 /// all: a blip of the network or of the forge, as GitHub's refusing known keys during its incident of 2026-11-04,
@@ -49,7 +49,7 @@ pub fn reaching_origin<T>(
 /// as far as e tells where origin is.
 fn gave_up(e: &OrchestratorError) -> String {
     let mut checks = vec![];
-    if e.0.contains("git@github.com") {
+    if e.0.contains(GITHUB_BY_SSH) {
         checks.push("`ssh -T git@github.com`");
     }
     if e.0.contains("github.com") {

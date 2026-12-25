@@ -738,6 +738,7 @@ impl FakeState {
                 let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
                 return ok(&self.upstream_config.get(b).map(|u| format!("{u}\n")).unwrap_or_default());
             }
+            ["ls-files", "--stage", ..] => return ok(""),
             [.., "config", "--null", "--list"] if !self.has_origin => return ok(""),
             [.., "config", "--null", "--list"] => return ok(&format!("remote.origin.url\n{}\0", self.origin_url)),
             ["config", "--get", "branch.autoSetupRebase"] => return status(1),
@@ -970,11 +971,19 @@ impl Host for FakeHost {
 
     fn exec(&self, argv: &[&str], stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError> {
         // Played as git: a read of origin, git in a script (Host::fetch and the ls-remotes), and the git commands
-        // that read their standard input or list the settings (origin_urls::hiding_logins).
+        // that read their standard input or tell what may be shown of a failure (origin_urls::hiding_logins).
         let git = match argv {
             ["sh", "-c", ORIGIN_READ, "_", cwd, args @ ..] => Some((*cwd, args)),
             ["git", "-C", cwd, args @ ..]
-                if matches!(args, ["fmt-merge-msg"] | ["stripspace", ..] | [.., "config", "--null", "--list"]) =>
+                if matches!(
+                    args,
+                    ["fmt-merge-msg"]
+                        | ["stripspace", ..]
+                        | [.., "config", "--null", "--list"]
+                        | ["ls-files", "--stage", ..]
+                        | ["remote", "get-url", ..]
+                        | ["-c", _, "remote", "get-url", ..]
+                ) =>
             {
                 Some((*cwd, args))
             }

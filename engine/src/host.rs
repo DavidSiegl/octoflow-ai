@@ -1535,7 +1535,7 @@ pub trait Host {
         if proc.status != 0 && NO_REPOSITORY.iter().any(|said| proc.stderr.contains(said)) {
             return Ok(None);
         }
-        let proc = hiding_logins_of(self, origin_url, proc);
+        let proc = hiding_logins_of(self, origin_url, &argv, proc);
         let answered = || {
             let (reply, out) = parsed_json(gh_printed(self, &argv, proc)?, "gh repo view")?;
             text(&reply, "url").map(String::from).map_err(|why| {

@@ -8,15 +8,15 @@ use super::*;
 #[test]
 fn only_known_words_are_shown() {
     let said = "remote: s3cret\nfatal: unable to access 'https://s3cret@github.com/': Could not resolve host: s3cret";
-    assert_eq!(
-        known_words(said, "a URL has one"),
-        "unable to access; Could not resolve host; github.com; the rest is left out, as it may show a login: a URL has \
-         one. Run the command by hand to see it"
-    );
-    assert_eq!(
-        known_words("s3cret", "a URL has one"),
-        "what it said is left out, as it may show a login: a URL has one. Run the command by hand to see it"
-    );
+    assert_eq!(known_words(said, true), "unable to access; Could not resolve host; github.com");
+    assert_eq!(known_words("s3cret", true), "");
+}
+
+#[test]
+fn githubs_ssh_name_is_shown_only_where_it_cannot_be_the_end_of_a_password() {
+    let said = "git@github.com: Permission denied (publickey).";
+    assert_eq!(known_words(said, true), "Permission denied; github.com; git@github.com");
+    assert_eq!(known_words(said, false), "Permission denied; github.com");
 }
 
 #[test]
@@ -32,6 +32,6 @@ fn an_outage_is_told_from_a_final_answer_by_the_known_words_alone() {
         ("words nobody knows", false),
     ] {
         assert_eq!(unreachable(said), outage, "{said}");
-        assert_eq!(unreachable(&known_words(said, "why")), outage, "{said}");
+        assert_eq!(unreachable(&known_words(said, false)), outage, "{said}");
     }
 }
