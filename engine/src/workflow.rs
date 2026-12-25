@@ -38,8 +38,9 @@ use crate::pull_request::{
     branch_name, commit_note, commit_title, pr_body, provenance, spec_title, uncut_pr_body, GateEvidence, QualityFile,
 };
 use crate::quality::parse_gate;
+use crate::run_branch::{branch_fate, BranchFate};
 use crate::run_commands::RunCommands;
-use crate::run_worktree::{run_worktree, RunWorktree};
+use crate::run_worktree::{refused_worktree, run_worktree, RunWorktree, Work};
 use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
 use crate::state::{AgentStart, PushOnly, RunState};
@@ -523,6 +524,9 @@ impl<'a> Workflow<'a> {
         }
         self.check_alone()?;
         self.hold_origin()?;
+        if self.state.worktree.is_some() && !self.done_with_worktree() {
+            self.state.worktree = Some(self.own_worktree_for(Work::Steps)?);
+        }
         // Round 0: the run has not reached its first editing step, so it has no base or branch yet.
         if self.state.round == 0 {
             return self.check_before_interview();
@@ -677,13 +681,29 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
-    /// Fail if the run's worktree, which holds its change, is gone; unless origin has the change
-    /// (RunState::published), or the run has none to lose (RunState::nothing_to_publish).
+    /// The path of the run's own worktree (RunState::own_worktree), whether or not it is made yet, for the run to do
+    /// work there, and in no other. Errors: the run is refused another one, which stays untouched (refused_worktree);
+    /// its agents are then closed, as one that was started there would go on there after a resume. git's or a fetch's.
+    fn own_worktree_for(&self, work: Work) -> Outcome<String> {
+        let s = &self.state;
+        if let Some(refusal) = refused_worktree(self.host, &s.cwd, s, work, |branch| self.fetch(branch))? {
+            self.agents.close(s, self.human);
+            return Err(refusal.into());
+        }
+        Ok(s.own_worktree(&s.cwd))
+    }
+
+    /// Whether the run has no work left in the worktree its steps used: origin has the change (RunState::published), or
+    /// the run has none (RunState::nothing_to_publish).
+    fn done_with_worktree(&self) -> bool {
+        self.state.published() || self.state.nothing_to_publish
+    }
+
+    /// Fail if the run's worktree, which holds its change, is gone, unless the run is done with it.
     fn check_worktree(&self) -> Result<(), OrchestratorError> {
         let s = &self.state;
         let worktree = s.worktree.as_deref().unwrap_or_default();
-        let nothing_to_lose = s.published() || s.nothing_to_publish;
-        if nothing_to_lose || self.host.is_worktree(&s.cwd, worktree)? {
+        if self.done_with_worktree() || self.host.is_worktree(&s.cwd, worktree)? {
             return Ok(());
         }
         Err(OrchestratorError(format!(
@@ -1768,20 +1788,17 @@ impl<'a> Workflow<'a> {
     }
 
     /// For a run with nothing to publish (RunState::nothing_to_publish): take its work dir off its branch and delete
-    /// the branch, which has no commits of its own, then say so. The project's checkout goes back to the base branch,
-    /// as leave_work_dir has it. The run's own worktree (run_worktree) is removed, without force, when it holds nothing
-    /// but the engine's files (host::holds_nothing); one that holds a file, if only an ignored one, is kept, detached,
-    /// since removing it would delete what the run wrote there, and so is one git refuses to remove (a locked one, one
-    /// with a submodule), its refusal logged. A worktree that is not the run's own is left as it is, and so is the
-    /// branch, still the run's, while that worktree has it checked out. Each step is safe to take again, for a resume
-    /// that finds an earlier orchestrator stopped in it.
+    /// the branch, unless branch_fate keeps it, as for commits made on it since; it is then still the run's saved one.
+    /// Say what became of both. The project's checkout goes back to the base branch, as leave_work_dir has it. The
+    /// run's own worktree (run_worktree) is removed, without force, when it holds nothing but the engine's files
+    /// (host::holds_nothing); one that holds a file, if only an ignored one, is kept, detached, since removing it would
+    /// delete what the run wrote there, and so is one git refuses to remove (a locked one, one with a submodule), its
+    /// refusal logged. A worktree that is not the run's own is left as it is. Each step is safe to take again, for a
+    /// resume that finds an earlier orchestrator stopped in it.
     fn drop_unpublished_branch(&mut self) -> Outcome<()> {
         let s = &self.state;
         let Some(branch) = s.branch.clone() else { return Ok(()) };
-        let there = self.host.branch_commit(&s.cwd, &branch)?.is_some();
         let mut worktree_fate = String::new();
-        // The worktree that stays with the branch checked out in it, where git would not delete the branch.
-        let mut holder = None;
         match run_worktree(self.host, &s.cwd, s)? {
             RunWorktree::None => {
                 let base_branch = self.base_branch()?;
@@ -1790,16 +1807,12 @@ impl<'a> Workflow<'a> {
             // Its directory gone, git still counts the branch as checked out there, and refuses to delete it.
             RunWorktree::Gone => self.host.prune_worktrees(&s.cwd)?,
             RunWorktree::Own(worktree) => worktree_fate = format!("; {}", self.leave_own_unpublished(&worktree)?),
-            RunWorktree::Other { path, why } => {
-                worktree_fate = format!("; kept worktree {path} ({why})");
-                let checked_out = self.host.checked_out_branches(&s.cwd)?;
-                holder = checked_out.get(&branch).is_some_and(|trees| trees.contains(&path)).then_some(path);
-            }
+            RunWorktree::Other { path, why } => worktree_fate = format!("; kept worktree {path} ({why})"),
         }
-        let branch_fate = match holder {
-            Some(path) => format!("branch {branch} kept, checked out in {path}"),
-            None => {
-                if there {
+        let branch_fate = match branch_fate(self.host, &s.cwd, s, None)? {
+            Some((_, BranchFate::Kept(why))) => format!("branch {branch} kept, {why}"),
+            fate => {
+                if fate.is_some() {
                     self.host.delete_branch(&s.cwd, &branch)?;
                 }
                 self.state.branch = None;

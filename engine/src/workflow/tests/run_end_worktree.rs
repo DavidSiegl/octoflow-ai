@@ -1,13 +1,13 @@
-//! Which worktree a fix round works in, and which goes when a run or a fix round ends, on real git: the run's own, and
-//! any other one that the run's state names stays as it is.
+//! Which worktree a fix round works in and what of its work it pushes, and which worktree and branch go when a run or a
+//! fix round ends, on real git: the run's own, and any other one that the run's state names stays as it is.
 //!
-//! Not here: which worktree is the run's own (crate::run_worktree's tests); what a run's end does besides (worktree.rs,
-//! watch.rs).
+//! Not here: a run's steps (steps_worktree.rs); which worktree is the run's own (crate::run_worktree's tests); what a
+//! run's end does besides (worktree.rs, watch.rs).
 
 use super::proofs::{proving_on, Unscanned};
 use super::pull_request::BRANCH;
 use super::tree_setup::give_origin;
-use super::watch::round;
+use super::watch::{asked, round};
 use super::*;
 use crate::constants::{PROJECT_DIR, WORKTREES_DIR};
 use crate::host::tests::{put, read, Repo};
@@ -114,9 +114,10 @@ fn a_published_run_keeps_a_worktree_that_is_not_its_own_with_its_ignored_files()
     put(&format!("{tree}/.env"), "mine\n");
     put(&format!("{tree}/b.txt"), "b\n");
     p.run(&p.repo.path, &tree, |wf, told| {
+        wf.state.pr_url = Some(URL.into());
         wf.publish().unwrap();
 
-        assert!(wf.state().pr_url.is_some());
+        assert_eq!(read(&format!("{tree}/b.txt")), "b\n");
         assert_eq!(read(&format!("{tree}/.env")), "mine\n");
         assert!(p.repo.host.is_worktree(&p.repo.path, &tree).unwrap());
         assert!(told.lines().contains(&kept(&tree)), "{:?}", told.lines());
@@ -198,9 +199,9 @@ fn a_run_with_nothing_to_publish_leaves_a_worktree_that_is_not_its_own_and_the_b
     let p = Project::new();
     let tree = p.made_by_hand();
     p.run(&p.repo.path, &tree, |wf, told| {
+        wf.state.nothing_to_publish = true;
         wf.publish().unwrap();
 
-        assert!(wf.state().nothing_to_publish);
         assert_eq!(p.checked_out(&tree), format!("refs/heads/{BRANCH}"));
         assert_eq!(wf.state().branch.as_deref(), Some(BRANCH));
         let said = format!("branch {BRANCH} kept, checked out in {tree}; {}", kept(&tree));
@@ -246,12 +247,63 @@ fn a_run_with_nothing_to_publish_removes_its_own_worktree_and_branch() {
     }
 }
 
+/// End a resumed run with nothing to publish, whose saved branch is branch, at the run's base, in its own worktree, or
+/// in the project's checkout when in_place says so; before is called with the work dir first. Asserts that the branch
+/// stays where before left it, still the run's saved one, and that the log says it is kept for why.
+fn keeps_its_branch(branch: &str, in_place: bool, before: impl Fn(&Project, &str), why: &str) {
+    let p = Project::new();
+    let tree = if in_place { p.repo.path.clone() } else { p.own() };
+    if in_place {
+        p.repo.git(&["switch", "--quiet", "-c", branch]);
+    } else {
+        p.repo.git(&["worktree", "add", "--quiet", "-b", branch, &tree]);
+    }
+    before(&p, &tree);
+    let commit = || p.repo.host.branch_commit(&p.repo.path, branch).unwrap();
+    let at = commit();
+    p.run(&p.repo.path, &tree, |wf, told| {
+        (wf.state.nothing_to_publish, wf.state.branch) = (true, Some(branch.into()));
+        if in_place {
+            wf.state.worktree = None;
+        }
+
+        wf.publish().unwrap();
+
+        assert!(at.is_some());
+        assert_eq!((commit(), wf.state().branch.as_deref()), (at, Some(branch)));
+        let said = format!("branch {branch} kept, {why}");
+        assert!(told.lines().iter().any(|line| line.contains(&said)), "{:?}", told.lines());
+        // The run's end is as ever but for the branch.
+        assert_eq!(p.checked_out(&p.repo.path), "refs/heads/main");
+        assert!(in_place || !std::path::Path::new(&tree).exists());
+    });
+}
+
+#[test]
+fn a_run_with_nothing_to_publish_keeps_its_branch_with_a_commit_made_on_it_since() {
+    for in_place in [false, true] {
+        let commit = |p: &Project, tree: &str| {
+            p.repo.host.git(tree, &["commit", "--quiet", "--allow-empty", "-m", "mine"]).unwrap();
+        };
+        keeps_its_branch(BRANCH, in_place, commit, "1 commit beyond the run's start");
+    }
+}
+
+#[test]
+fn a_run_with_nothing_to_publish_keeps_a_branch_it_did_not_make() {
+    for in_place in [false, true] {
+        let why = "not one the run made, whose name ends with the run's key, a1b2c3";
+        keeps_its_branch("mine", in_place, |_, _| {}, why);
+    }
+}
+
 #[test]
 fn a_worktree_whose_setup_cannot_be_stopped_is_still_logged_as_kept() {
     let p = Project::new();
     let tree = p.made_by_hand();
     put(&format!("{tree}/b.txt"), "b\n");
     p.run(&p.repo.path, &tree, |wf, told| {
+        wf.state.pr_url = Some(URL.into());
         // The record of the job's group is no text, so it cannot be read.
         let record = format!("{}/job-1/group", wf.state().setup_dir());
         put(&record, "");
@@ -440,6 +492,100 @@ fn a_fix_round_does_not_work_in_a_worktree_that_the_run_s_own_place_is_a_link_to
         std::fs::remove_file(p.own()).unwrap();
         wf.fix_round(URL, &[]).unwrap();
         assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::ChangedNothing));
+    });
+}
+
+/// Where the role of an_off_branch_round commits.
+#[derive(Clone, Copy, PartialEq)]
+enum Commits {
+    /// On a branch it made from the run's, which that then lacks.
+    OnABranchOfTheRuns,
+    /// Detached at the run's base, so that neither holds the other's commits.
+    BesideTheRuns,
+}
+
+/// A fix round for cause, whose role reports T1 fixed after it committed fixed.txt off the run's branch: it stops with
+/// nothing pushed and no reply posted, and once the human did what the error says, it pushes that commit's change.
+fn an_off_branch_round(cause: &FixCause, commits: Commits) {
+    let p = Project::new();
+    p.repo.git(&["worktree", "add", "--quiet", "-b", BRANCH, &p.own()]);
+    let git = |args: &[&str]| p.repo.host.git(&p.own(), args).unwrap();
+    put(&format!("{}/a.txt", p.own()), "the change\n");
+    git(&["commit", "--quiet", "--all", "-m", "the change"]);
+    p.repo.git(&["push", "--quiet", "origin", BRANCH]);
+    let head = p.branch_commits().1.unwrap();
+    p.run(&p.repo.path, &p.own(), |wf, _| {
+        answered(wf, cause.clone(), &head);
+        wf.state.answer_reviews = true;
+        put(&format!("{}/watch-fix-1.md", wf.state.dir()), "## Thread 1\nAnswer: fixed\n\nDone.\n");
+        wf.open_fix_tree(&head).unwrap();
+        match commits {
+            Commits::OnABranchOfTheRuns => git(&["switch", "--quiet", "-c", "try-fix"]),
+            Commits::BesideTheRuns => git(&["switch", "--quiet", "--detach", p.repo.base()]),
+        };
+        put(&format!("{}/fixed.txt", p.own()), "fixed\n");
+        git(&["add", "fixed.txt"]);
+        git(&["commit", "--quiet", "-m", "fixed"]);
+        let at = git(&["rev-parse", "HEAD"]).trim().to_string();
+
+        let error = failure(wf.fix_round(URL, &[asked()]).map(|()| None));
+
+        let take_over = match commits {
+            Commits::OnABranchOfTheRuns => format!("`git merge --ff-only {at}`"),
+            Commits::BesideTheRuns => "`git cherry-pick` of each".to_string(),
+        };
+        let steps = format!(
+            "check {BRANCH} out there, take over the commits there that {BRANCH} lacks (`git log {BRANCH}..{at}`) if \
+             they are the fix round's, by {take_over}, and resume the run"
+        );
+        assert!(error.ends_with(&steps), "{error}");
+        assert_eq!(p.branch_commits(), (Some(head.clone()), Some(head.clone())));
+        assert!(wf.state.watch_fixes[0].replies.is_empty());
+
+        // The steps the error gives.
+        git(&["switch", "--quiet", BRANCH]);
+        assert_eq!(git(&["log", "--format=%H", &format!("{BRANCH}..{at}")]).trim(), at);
+        match commits {
+            Commits::OnABranchOfTheRuns => git(&["merge", "--quiet", "--ff-only", &at]),
+            Commits::BesideTheRuns => git(&["cherry-pick", &at]),
+        };
+        wf.fix_round(URL, &[asked()]).unwrap();
+
+        let pushed = p.branch_commits().1.unwrap();
+        assert_eq!(p.repo.git(&["show", &format!("{pushed}:fixed.txt")]), "fixed\n");
+        let fix = &wf.state.watch_fixes[0];
+        assert_eq!(fix.ended, Some(FixEnd::Pushed(pushed)));
+        assert_eq!(fix.replies.len(), usize::from(matches!(cause, FixCause::Review(_))));
+    });
+}
+
+#[test]
+fn a_checks_round_whose_role_committed_off_the_run_s_branch_pushes_its_work_once_resumed_as_told() {
+    an_off_branch_round(&build(), Commits::OnABranchOfTheRuns);
+    an_off_branch_round(&build(), Commits::BesideTheRuns);
+}
+
+#[test]
+fn a_review_round_whose_role_committed_off_the_run_s_branch_answers_fixed_only_once_its_work_is_pushed() {
+    let review = FixCause::Review(vec!["T1".into()]);
+    an_off_branch_round(&review, Commits::OnABranchOfTheRuns);
+    an_off_branch_round(&review, Commits::BesideTheRuns);
+}
+
+#[test]
+fn a_round_given_up_says_which_commit_it_moved_the_run_s_branch_back_from() {
+    let p = Project::new();
+    p.repo.git(&["branch", BRANCH]);
+    p.repo.git(&["push", "--quiet", "origin", BRANCH]);
+    p.run(&p.repo.path, &p.own(), |wf, told| {
+        fix_round(wf, FixEnd::Dropped, |tree| {
+            p.repo.host.git(tree, &["commit", "--quiet", "--allow-empty", "-m", "unpushed"]).unwrap();
+        });
+
+        assert_eq!(p.branch_commits().0.as_deref(), Some(p.repo.base()));
+        let from = p.repo.git(&["rev-parse", &format!("{BRANCH}@{{1}}")]);
+        let said = format!("moved {BRANCH} back from {} to {}", from.trim(), p.repo.base());
+        assert!(told.lines().contains(&said), "{:?}", told.lines());
     });
 }
 

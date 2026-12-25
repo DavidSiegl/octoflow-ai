@@ -20,7 +20,7 @@ use crate::paths::file_name;
 use crate::pipeline::WATCH;
 use crate::prompts::Prompt;
 use crate::quality::QUALITY_OK;
-use crate::run_worktree::check_works_in_own;
+use crate::run_worktree::Work;
 use crate::state::{review_threads_words, FixCause, FixEnd, WatchFix, WatchStage, MAX_REPLY_TRIES};
 
 /// Seconds between two looks at the pull request.
@@ -555,12 +555,12 @@ impl<'a> Workflow<'a> {
     /// next look sets again; close the agents and leave the round's worktree (leave_worktree). One that stays, as one
     /// holding changes, may hold a resolution the human was sent to finish, and a later round's open_fix_tree meets
     /// it. A round dropped whose worktree is gone moves the run's branch back to the head it answered, so a commit it
-    /// made and never pushed does not leave the branch diverged from origin's; a move git refuses is logged, and so is
-    /// a branch at another commit that is left there as the worktree stays; a review round that pushed already leaves
-    /// the branch, as origin has its commit. The round still counts toward max_watch_fixes. A review round that posted
-    /// questions (WatchFix::questions) notifies the human of them, "Builder asks in 2 review threads of <url>",
-    /// however it ends, once its end is saved. Errors: saving fails; the workflow has no editing step to name
-    /// (fix_step); git cannot tell where the branch is.
+    /// made and never pushed does not leave the branch diverged from origin's. The log names the commit the branch was
+    /// at, if another, when it is moved, when git refuses to, and when it is left there as the worktree stays; a review
+    /// round that pushed already leaves the branch, as origin has its commit. The round still counts toward
+    /// max_watch_fixes. A review round that posted questions (WatchFix::questions) notifies the human of them, "Builder
+    /// asks in 2 review threads of <url>", however it ends, once its end is saved. Errors: saving fails; the workflow
+    /// has no editing step to name (fix_step); git cannot tell where the branch is.
     pub(super) fn end_fix_round(&mut self, end: FixEnd, said: &str) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
         let dropped = end == FixEnd::Dropped && self.state.watch_fixes[k - 1].pushed.is_none();
@@ -580,12 +580,16 @@ impl<'a> Workflow<'a> {
         let tree_gone = self.leave_worktree();
         let s = &self.state;
         if let (true, Some(branch)) = (dropped, s.branch.as_deref()) {
-            if tree_gone {
-                if let Err(e) = self.host.git(&s.cwd, &["branch", "--quiet", "--force", branch, &head]) {
-                    self.human.log(&format!("could not move {branch} back to {head}: {e}"));
-                }
-            } else if let Some(at) = self.host.branch_commit(&s.cwd, branch)?.filter(|at| *at != head) {
-                self.human.log(&format!("{branch} stays at {at}, not moved back to {head}, as the worktree stays"));
+            if let Some(at) = self.host.branch_commit(&s.cwd, branch)?.filter(|at| *at != head) {
+                let said = if tree_gone {
+                    match self.host.git(&s.cwd, &["branch", "--quiet", "--force", branch, &head]) {
+                        Ok(_) => format!("moved {branch} back from {at} to {head}"),
+                        Err(e) => format!("could not move {branch} back from {at} to {head}: {e}"),
+                    }
+                } else {
+                    format!("{branch} stays at {at}, not moved back to {head}, as the worktree stays")
+                };
+                self.human.log(&said);
             }
         }
         Ok(())
@@ -599,7 +603,7 @@ impl<'a> Workflow<'a> {
     /// head. The agents are closed first, since they ran wherever the run worked before, and opened again in the tree,
     /// once it is set up (set_up_tree), which a tree made here is, and one still there only if an earlier orchestrator
     /// left its setup unfinished. Errors: the run saved a worktree that is not its own, which stays untouched
-    /// (check_works_in_own); the setup's; git's; origin cannot be reached, or its URLs are no longer the run's
+    /// (own_worktree_for); the setup's; git's; origin cannot be reached, or its URLs are no longer the run's
     /// (reaching_origin); a tree left at another commit that holds changes, which the error asks the human to discard;
     /// a tree not on the run's branch, as the human may have switched it, which the error asks them to switch back.
     pub(super) fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
@@ -608,8 +612,7 @@ impl<'a> Workflow<'a> {
         let branch =
             s.branch.clone().ok_or_else(|| OrchestratorError("a fix round before the run has a branch".into()))?;
         self.agents.close(&self.state, self.human);
-        check_works_in_own(self.host, &cwd, &self.state, head, |branch| self.fetch(branch))?;
-        let tree = self.state.own_worktree(&cwd);
+        let tree = self.own_worktree_for(Work::FixRound { head })?;
         let there = self.host.is_worktree(&cwd, &tree)?;
         if !there || self.state.setup_owed.is_some() {
             // By the base commit the pull request holds now, not RunState::base: an in-place run may have recorded a
@@ -720,14 +723,32 @@ impl<'a> Workflow<'a> {
     }
 
     /// Check that the worktree tree is on branch, the run's branch, which the human or a role may have switched.
-    /// Errors: git's; the tree is on another branch or detached, which the error asks the human to put right.
+    /// Errors: git's; the tree is on another branch or detached, which the error asks the human to put right. Where
+    /// commits were made there that branch lacks, it also says how to take the round's over, since a resume finds the
+    /// round's report written and goes on with what branch holds.
     fn on_run_branch(&self, tree: &str, branch: &str) -> Outcome<()> {
-        if self.host.checked_out_branch(tree)?.as_deref() != Some(branch) {
-            return Err(Stopped::Failed(OrchestratorError(format!(
-                "worktree {tree} is not on {branch}, the run's branch; check {branch} out there and resume the run"
-            ))));
+        if self.host.checked_out_branch(tree)?.as_deref() == Some(branch) {
+            return Ok(());
         }
-        Ok(())
+        let git_ref = format!("refs/heads/{branch}");
+        let at = self.head_commit(tree)?;
+        let take_over = if self.host.is_ancestor(tree, &at, &git_ref)? {
+            String::new()
+        } else {
+            let how = if self.host.is_ancestor(tree, &git_ref, &at)? {
+                format!("`git merge --ff-only {at}`")
+            } else {
+                "`git cherry-pick` of each".to_string()
+            };
+            format!(
+                ", take over the commits there that {branch} lacks (`git log {branch}..{at}`) if they are the fix \
+                 round's, by {how},"
+            )
+        };
+        Err(Stopped::Failed(OrchestratorError(format!(
+            "worktree {tree} is not on {branch}, the run's branch; check {branch} out there{take_over} and resume the \
+             run"
+        ))))
     }
 
     /// The files staged in the fix tree wd holding conflict markers that fix round fix's turn left, sorted

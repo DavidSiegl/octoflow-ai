@@ -143,7 +143,7 @@ pub struct RunState {
     pub merged_base: Option<String>,
     /// The run's own branch, saved just before the run makes it, so that a branch of its name which is not saved here
     /// is not the run's (Workflow::switch_to_branch); None before that, and again once publish deleted it for a run
-    /// with nothing to publish, which it does unless a worktree that is not the run's own has it checked out. A name
+    /// with nothing to publish, which it does unless crate::run_branch::branch_fate keeps it. A name
     /// git takes for a branch, held to one as base_branch is.
     #[serde(default, deserialize_with = "optional_branch_name")]
     pub branch: Option<String>,

@@ -66,18 +66,19 @@ fn a_run_works_only_in_the_worktree_at_its_own_place() {
     let check = |worktree: Option<&str>| {
         let mut state = RunState::new(RUN, "a task", cwd);
         state.worktree = worktree.map(String::from);
-        check_works_in_own(&repo.host, cwd, &state, repo.base(), |branch| repo.host.fetch(cwd, branch))
-            .map_err(|e| e.to_string())
+        let work = Work::FixRound { head: repo.base() };
+        let refused = refused_worktree(&repo.host, cwd, &state, work, |branch| repo.host.fetch(cwd, branch)).unwrap();
+        refused.map(|e| e.to_string())
     };
     repo.git(&["worktree", "add", "--quiet", "--detach", &mine]);
 
     // Nothing at the place yet, whatever the state names.
     for worktree in [None, Some(own.as_str()), Some("/gone")] {
-        assert_eq!(check(worktree), Ok(()), "{worktree:?}");
+        assert_eq!(check(worktree), None, "{worktree:?}");
     }
     // Another worktree, and the project's checkout, which git lists as one.
     for tree in [&mine, cwd] {
-        let error = check(Some(tree)).unwrap_err();
+        let error = check(Some(tree)).unwrap();
         assert!(error.contains(&format!("does not work in worktree {tree}, which is not its own")), "{error}");
         assert!(error.contains(&format!("set \"worktree\" to \"{own}\" in {cwd}/")), "{error}");
     }
@@ -85,12 +86,12 @@ fn a_run_works_only_in_the_worktree_at_its_own_place() {
     put(&format!("{cwd}/{WORKTREES_DIR}/.keep"), "");
     std::os::unix::fs::symlink(&mine, &own).unwrap();
     for worktree in [None, Some(own.as_str())] {
-        let error = check(worktree).unwrap_err();
+        let error = check(worktree).unwrap();
         assert!(error.contains(&format!("({own} is a symbolic link to it); remove that link and resume")), "{error}");
     }
     std::fs::remove_file(&own).unwrap();
     repo.git(&["worktree", "add", "--quiet", "--detach", &own]);
     for worktree in [None, Some(own.as_str())] {
-        assert_eq!(check(worktree), Ok(()), "{worktree:?}");
+        assert_eq!(check(worktree), None, "{worktree:?}");
     }
 }

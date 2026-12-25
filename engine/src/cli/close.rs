@@ -14,6 +14,7 @@ use crate::constants::{EXIT_ERROR, RUNS_DIR};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, Host, RunScope};
 use crate::host_job;
+use crate::run_branch::{branch_fate, BranchFate};
 use crate::run_worktree::{run_worktree, RunWorktree};
 use crate::runs::Condition;
 use crate::state::{refs_prefix, Backend, RunState, SavedRun};
@@ -128,10 +129,10 @@ struct Plan<'r> {
     /// close leaves alone unsaid, and when the run has none or it is already gone. Looked at whatever became of the
     /// worktree, as a close that failed at the branch must find it again.
     branch: Option<(&'r str, BranchFate)>,
-    /// True when the run's local refs (crate::state::refs_prefix) are to be deleted: it locked files, so it has or had
-    /// refs, which a close that failed part way may have deleted already, or it has refs nonetheless, as its rounds'
-    /// snapshots, which its end in done keeps, or a lock that failed after making its ref.
-    refs: bool,
+    /// What becomes of the run's local refs. It has some to delete or keep when it locked files, though a close that
+    /// failed part way may have deleted them already, or when there are refs nonetheless, as its rounds' snapshots,
+    /// which its end in done keeps, or a lock that failed after making its ref.
+    refs: RefsFate,
 }
 
 /// What close does to a run's worktree. A path is the worktree's as RunWorktree gives it.
@@ -153,14 +154,14 @@ enum WorktreeFate {
     Discarded { path: String, changes: Vec<String> },
 }
 
-/// What close does to the branch of a failed or stale --worktree run.
-enum BranchFate {
-    /// It is deleted: it holds no commit beyond where the run's work starts (RunState::work_start), and the Builder
-    /// never commits, so it has nothing to lose.
+/// What close does to a run's local refs (crate::state::refs_prefix).
+enum RefsFate {
+    /// Nothing: the run has none.
+    None,
+    /// They are deleted.
     Deleted,
-    /// It stays, and why: a worktree that stays holds it (Host::checked_out_branches), or git still has it held by one
-    /// that is gone (Host::gone_worktree_holding), so git would not delete it, it has commits beyond where the run's
-    /// work starts, or the run has no base to tell.
+    /// They stay: this other run, not closed, has the same key, and so keeps its refs under the same names. The close
+    /// of the last such run deletes them.
     Kept(String),
 }
 
@@ -191,14 +192,14 @@ pub fn close_command(
 /// (Plan::preview), and return that line.
 ///
 /// Every run loses its agents' place and its local refs (crate::state::refs_prefix), which hold the files its steps
-/// locked and its rounds' snapshots and which nothing else deletes once it is closed. A failed or stale --worktree run
-/// also loses its own worktree (run_worktree), changes and all (listed first), and its branch if that holds no commit
-/// beyond where the run's work starts and no worktree that stays has it checked out; another worktree its state names
-/// is kept, and close says so. A finished run's worktree, where it is still there, is a --no-pr run's change, a run's
-/// ignored files or one git refused to remove (WorktreeFate::Kept), and an in-place run's checkout and branch are the
-/// human's to sort out, so both stay. Each step skips what is already gone, so a close that failed part way can be run
-/// again; closed is recorded only once every step has succeeded. A run already closed is left as it is, and its closed
-/// returned.
+/// locked and its rounds' snapshots and which nothing else deletes once it is closed, unless a run that is not closed
+/// shares them (RefsFate::Kept). A failed or stale --worktree run also loses its own worktree (run_worktree), changes
+/// and all (listed first), and the branch it made if nothing keeps that (branch_fate); another worktree or branch its
+/// state names is kept, and close says so. A finished run's worktree, where it is still there, is a --no-pr run's
+/// change, a run's ignored files or one git refused to remove (WorktreeFate::Kept), and an in-place run's checkout and
+/// branch are the human's to sort out, so both stay. Each step skips what is already gone, so a close that failed part
+/// way can be run again; closed is recorded only once every step has succeeded. A run already closed is left as it is,
+/// and its closed returned.
 ///
 /// Errors: no run or several match run_ref (Sweeper::find); the run is Decision::Refused; its agents' backend or git
 /// cannot tell what is there; a step fails; or the state.json changed since it was read.
@@ -509,46 +510,34 @@ fn decide<'r>(
         WorktreeFate::NotOwn { .. } | WorktreeFate::Gone => branch_fate(host, cwd, state, None)?,
         WorktreeFate::Discarded { path, .. } => branch_fate(host, cwd, state, Some(path))?,
     };
-    // A run that locked nothing, in a cwd that is no git repository with a commit, such as a --no-pr run's, has no
-    // refs, round snapshots included, and no git command runs for them.
-    let refs = !state.locked.is_empty() || {
-        let prefix = refs_prefix(&state.run_id);
-        let unreadable =
-            |e: OrchestratorError| OrchestratorError(format!("could not read the refs under {prefix}: {e}"));
-        host.git_head(cwd)?.is_some() && !host.refs(cwd, &prefix).map_err(unreadable)?.is_empty()
-    };
+    let refs = refs_fate(host, cwd, state)?;
     Ok(Decision::Close(Plan { state, places, stop, place, worktree, branch, refs }))
 }
 
-/// The branch in cwd of the failed run of state and what close does to it; None when it has none or it is gone.
-/// discarded is the worktree close removes first, by its path as RunWorktree gives it, or None when it removes none.
-fn branch_fate<'r>(
-    host: &dyn Host,
-    cwd: &str,
-    state: &'r RunState,
-    discarded: Option<&str>,
-) -> Result<Option<(&'r str, BranchFate)>, OrchestratorError> {
-    let Some(branch) = state.branch.as_deref() else { return Ok(None) };
-    if host.branch_commit(cwd, branch)?.is_none() {
-        return Ok(None);
+/// What close does to the refs of the run of state, of the project at cwd. Errors: git or the shell cannot tell.
+fn refs_fate(host: &dyn Host, cwd: &str, state: &RunState) -> Result<RefsFate, OrchestratorError> {
+    // A run that locked nothing, in a cwd that is no git repository with a commit, such as a --no-pr run's, has no
+    // refs, round snapshots included, and no git command runs for them.
+    if state.locked.is_empty() {
+        let prefix = refs_prefix(&state.run_id);
+        let unreadable =
+            |e: OrchestratorError| OrchestratorError(format!("could not read the refs under {prefix}: {e}"));
+        if host.git_head(cwd)?.is_none() || host.refs(cwd, &prefix).map_err(unreadable)?.is_empty() {
+            return Ok(RefsFate::None);
+        }
     }
-    let checked_out = host.checked_out_branches(cwd)?;
-    let mut holders = checked_out.get(branch).into_iter().flatten();
-    if let Some(at) = holders.find(|at| Some(at.as_str()) != discarded) {
-        return Ok(Some((branch, BranchFate::Kept(format!("checked out in {at}")))));
+    for other in host.other_runs_with_key(cwd, &state.run_id)? {
+        // One whose state is not there to read may need them too.
+        if host.run_state(cwd, &other)?.is_none_or(|run| !run.shown().is_closed()) {
+            return Ok(RefsFate::Kept(other));
+        }
     }
-    let fate = match state.work_start() {
-        None => BranchFate::Kept("the run has no base to compare it with".to_string()),
-        Some(start) => match host.commits_beyond(cwd, start, branch)? {
-            // The human may only have moved that worktree, so git is not made to forget it.
-            0 => match host.gone_worktree_holding(cwd, branch)? {
-                Some(at) => BranchFate::Kept(format!("git has it checked out in {at}, which is gone")),
-                None => BranchFate::Deleted,
-            },
-            n => BranchFate::Kept(format!("{n} commit{} beyond the run's start", if n == 1 { "" } else { "s" })),
-        },
-    };
-    Ok(Some((branch, fate)))
+    Ok(RefsFate::Deleted)
+}
+
+/// Why the refs of a run stay for run, RefsFate::Kept's, in words.
+fn shared_with(run: &str) -> String {
+    format!("run {run}, which is not closed, has the same key")
 }
 
 impl Plan<'_> {
@@ -574,8 +563,10 @@ impl Plan<'_> {
             Some((_, BranchFate::Kept(why))) => done.push(format!("branch kept: {why}")),
             None => {}
         }
-        if self.refs {
-            done.push("refs deleted".to_string());
+        match &self.refs {
+            RefsFate::None => {}
+            RefsFate::Deleted => done.push("refs deleted".to_string()),
+            RefsFate::Kept(run) => done.push(format!("refs kept: {}", shared_with(run))),
         }
         done.join("; ")
     }
@@ -600,8 +591,11 @@ impl Plan<'_> {
             Some((branch, BranchFate::Kept(why))) => steps.push(format!("keep branch {branch}: {why}")),
             None => {}
         }
-        if self.refs {
-            steps.push(format!("delete the refs under {}", refs_prefix(&self.state.run_id)));
+        let prefix = refs_prefix(&self.state.run_id);
+        match &self.refs {
+            RefsFate::None => {}
+            RefsFate::Deleted => steps.push(format!("delete the refs under {prefix}")),
+            RefsFate::Kept(run) => steps.push(format!("keep the refs under {prefix}: {}", shared_with(run))),
         }
         if steps.is_empty() {
             steps.push("record it as closed; nothing else is left".to_string());
@@ -649,14 +643,18 @@ impl Plan<'_> {
             Some((branch, BranchFate::Kept(why))) => world.say(&format!("kept branch {branch}: {why}")),
             None => {}
         }
-        if self.refs {
-            let prefix = refs_prefix(run_id);
-            let deleted = host
-                .delete_refs(cwd, &prefix)
-                .map_err(|e| OrchestratorError(format!("could not delete the refs under {prefix}: {e}")))?;
-            if deleted {
-                world.say(&format!("deleted the refs under {prefix}"));
+        let prefix = refs_prefix(run_id);
+        match &self.refs {
+            RefsFate::None => {}
+            RefsFate::Deleted => {
+                let deleted = host
+                    .delete_refs(cwd, &prefix)
+                    .map_err(|e| OrchestratorError(format!("could not delete the refs under {prefix}: {e}")))?;
+                if deleted {
+                    world.say(&format!("deleted the refs under {prefix}"));
+                }
             }
+            RefsFate::Kept(run) => world.say(&format!("kept the refs under {prefix}: {}", shared_with(run))),
         }
         record_in_state(host, cwd, self.state, |s| s.closed = Some(closed.clone()), "the run was closed")?;
         world.say(&format!("closed run {run_id}: {closed}"));

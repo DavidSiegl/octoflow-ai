@@ -263,7 +263,8 @@ pub(crate) struct FakeState {
     pub ages: HashMap<String, u64>,
     /// The local branches by name, with their commit, as `rev-parse --verify refs/heads/<b>` reads them
     /// (FakeState::branch_commit): a commit does not move one, so a branch checked out and committed on is left out,
-    /// and its commit is HEAD's.
+    /// and its commit is HEAD's from when it is checked out there (FakeState::enter_branch) until it is
+    /// left (FakeState::leave_branch).
     pub branches: IndexMap<String, String>,
     /// The branches origin/<name> exists for.
     pub tracking: BTreeSet<String>,
@@ -275,7 +276,8 @@ pub(crate) struct FakeState {
     pub vanished_worktrees: BTreeSet<String>,
     /// (commit, of) pairs where commit is an ancestor of of.
     pub ancestors: HashSet<(String, String)>,
-    /// By branch, the commits it has beyond the commit rev-list --count compares it to.
+    /// By branch, the commits it has beyond the commit rev-list --count compares it to; one not listed has 0 when it
+    /// is at that commit, and fails the test otherwise.
     pub ahead: HashMap<String, u64>,
     /// Commits this clone lacks.
     pub missing_commits: HashSet<String>,
@@ -604,6 +606,9 @@ impl FakeState {
                 Some(ok(""))
             }
             ["switch", "--quiet", "--detach"] => {
+                if let Some(branch) = self.worktrees.get(cwd).cloned() {
+                    self.leave_branch(&branch);
+                }
                 self.worktrees.insert(cwd.to_string(), "HEAD".to_string());
                 Some(ok(""))
             }
@@ -669,7 +674,11 @@ impl FakeState {
                 let (path, _) = self.worktrees.iter().find(|(_, held)| held == name).unwrap_or_else(|| unreachable!());
                 return Completed::new(128, "", &format!("fatal: '{name}' is already used by worktree at '{path}'"));
             }
-            ["switch", "-c", name, _] | ["switch", "--quiet", name] => self.branch = name.to_string(),
+            ["switch", "-c", name, _] | ["switch", "--quiet", name] => {
+                let left = std::mem::replace(&mut self.branch, name.to_string());
+                self.leave_branch(&left);
+                self.enter_branch(name);
+            }
             ["commit", "--quiet", "-m", _, "-m", _, trailers @ ..] if trailer_args(trailers) => self.commit(cwd),
             ["worktree", ..] => return self.git_worktree(args),
             ["fetch", "--quiet", "--no-tags", "origin", _]
@@ -727,8 +736,10 @@ impl FakeState {
                 return ok(&self.merges.iter().map(|m| format!("{m}\n")).collect::<String>());
             }
             ["rev-list", "--count", commits] => {
-                let branch = commits.split_once("..refs/heads/").map_or("", |(_, b)| b);
-                let n = self.ahead.get(branch).unwrap_or_else(|| panic!("FakeHost has no ahead for {branch}"));
+                let (start, branch) = commits.split_once("..refs/heads/").unwrap_or_default();
+                let at_start = (self.branch_commit(branch) == Some(start)).then_some(&0);
+                let n = self.ahead.get(branch).or(at_start);
+                let n = n.unwrap_or_else(|| panic!("FakeHost has no ahead for {branch}"));
                 return ok(&format!("{n}\n"));
             }
             ["branch", "--quiet", "--force", b, commit] | ["branch", "--quiet", "--track", b, commit] => {
@@ -763,6 +774,20 @@ impl FakeState {
             _ => unplayed(args),
         }
         ok("")
+    }
+
+    /// Keep the commit of branch b, which the checkout or a linked worktree has checked out and leaves.
+    fn leave_branch(&mut self, b: &str) {
+        if let (true, None, Some(head)) = (b != "HEAD", self.branches.get(b), &self.head) {
+            self.branches.insert(b.to_string(), head.clone());
+        }
+    }
+
+    /// Have branch b, which the checkout or a linked worktree checked out, follow HEAD's commits when it is at HEAD's.
+    fn enter_branch(&mut self, b: &str) {
+        if self.branches.get(b) == self.head.as_ref() {
+            self.branches.shift_remove(b);
+        }
     }
 
     /// The commit refs/heads/b names, as both `rev-parse --verify`s read it: what branches holds, else HEAD's for a
@@ -816,8 +841,10 @@ impl FakeState {
 
     /// `git merge-base --is-ancestor commit of`: HEAD is an ancestor of anything unless the branches diverged;
     /// anything is one of HEAD unless they diverged or there is an upstream to merge; else commit is one of of when
-    /// ancestors says so, or they are the same commit.
+    /// ancestors says so, or they are the same commit, a branch in full (refs/heads/b) being the commit it names.
     fn git_is_ancestor(&self, commit: &str, of: &str) -> Completed {
+        let named = |c| str::strip_prefix(c, "refs/heads/").and_then(|b| self.branch_commit(b)).unwrap_or(c);
+        let (commit, of) = (named(commit), named(of));
         let is = match (commit, of) {
             ("HEAD", _) => !self.diverged,
             (_, "HEAD") => self.upstream.is_none() && !self.diverged,
@@ -877,12 +904,15 @@ impl FakeState {
             }
             ["worktree", "add", "--quiet", path, branch] => {
                 self.worktrees.insert(path.to_string(), branch.to_string());
+                self.enter_branch(branch);
             }
             ["worktree", "remove", path] | ["worktree", "remove", "--force", path] => {
                 if let Some(error) = &self.remove_error {
                     return Completed::new(128, "", error);
                 }
-                self.worktrees.shift_remove(*path);
+                if let Some(branch) = self.worktrees.shift_remove(*path) {
+                    self.leave_branch(&branch);
+                }
                 let inside = |p: &String| p.starts_with(&format!("{path}/"));
                 self.changed.retain(|p| !inside(p));
                 self.ignored.retain(|p| !inside(p));

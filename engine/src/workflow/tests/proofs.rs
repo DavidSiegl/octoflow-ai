@@ -706,7 +706,7 @@ fn a_ctrl_c_while_a_proof_runs_stops_it_with_what_it_started() {
 // -- A proof in a worktree run -------------------------------------------------------------------------------------
 
 /// The repository's Host, but for the secret scans, which find nothing, and for what it asks of GitHub, where
-/// any origin is https://github.com/o/r and its pull request 1 is opened.
+/// any origin is https://github.com/o/r, its pull request 1 is opened, and each reply to a thread is reply-1.
 pub(super) struct Unscanned<'h>(pub &'h dyn Host);
 
 impl Host for Unscanned<'_> {
@@ -762,6 +762,16 @@ impl Host for Unscanned<'_> {
         _draft: bool,
     ) -> Result<String, crate::error::OrchestratorError> {
         Ok("https://github.com/o/r/pull/1".to_string())
+    }
+
+    fn reply_to_thread(
+        &self,
+        _cwd: &str,
+        _url: &str,
+        _thread: &str,
+        _body: &str,
+    ) -> Result<String, crate::host::GhError> {
+        Ok("reply-1".to_string())
     }
 }
 

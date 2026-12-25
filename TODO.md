@@ -289,10 +289,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   conflict round `conflict_prompt` (`engine/src/workflow/watch.rs`) takes any HEAD other than A for the round's own
   merge and returns None, so nothing is merged; `push_fix` pushes C and logs 'fix round k pushed C' with the
   conflict still there, a round of `max_watch_fixes` spent. In a round that is dropped, `end_fix_round` runs `git
-  branch --force <branch> A`, which takes C off the branch, leaving it to the reflog." C is a commit made after the
-  push, or during it, which the push logs. Likewise `push_fix` reads HEAD before `push_branch` reads the branch, so a
-  commit landing between the two is pushed while the round records the earlier one. What would close it: a round that
-  starts only from A, or tells C apart from its own commit, and records the commit `Host::push_branch` returns.
+  branch --force <branch> A`, which takes C off the branch, leaving it to the reflog" (the log names it). C is a commit
+  made after the push, or during it, which the push logs. Likewise `push_fix` reads HEAD before `push_branch` reads the
+  branch, so a commit landing between the two is pushed while the round records the earlier one. What would close it: a
+  round that starts only from A, or tells C apart from its own commit, and records the commit `Host::push_branch`
+  returns.
 - **A pushed branch gone from origin is not recognised in a clone that fetches only some branches.** Found
   2026-12-24, by trying git 2.47.3: `Host::origin_upstream` (`engine/src/host.rs`) asks `for-each-ref` for the upstream,
   which prints none for a branch the clone's fetch refspec leaves out, as in a `--single-branch` clone, though its config

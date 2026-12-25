@@ -463,7 +463,9 @@ of the files its locking steps locked and its rounds' snapshots: a run that ends
 keeps the second for the Changes tab, but a closed run is never resumed, and without `close` nothing would delete them, so
 `git gc` would keep those commits for good. A ref can exist although
 `state.json`'s `locked` is empty, as a round's snapshot always is, or when the run's first lock failed after making
-it, so `close` looks for them whatever `locked` says. A run that locked nothing in a directory that is not a git repository with a commit, such
+it, so `close` looks for them whatever `locked` says. Two runs of one key, the random end of their ids, keep their refs
+under the same names, which do not tell whose each is, so they stay, and `close` says so, until the last of these runs
+is closed. A run that locked nothing in a directory that is not a git repository with a commit, such
 as a `--no-pr` run's, has none, and `close` runs no git command for them. A run that locked files where git now
 refuses the repository, such as a checkout of dubious ownership, is not closed: `close` fails, naming the refs, and
 closes it once git reads the repository again. What happens to the files depends on whose they are:
@@ -475,11 +477,13 @@ closes it once git reads the repository again. What happens to the files depends
   project does not count: with `.octoflow-ai` or `.octoflow-ai/worktrees` linked elsewhere, no worktree there is taken
   for a run's own. Nor is one whose key another run of the project has too. Any other worktree `state.json` names,
   another run's or one made by hand, is kept, and `close` says so and closes the run all the same. The branch is
-  deleted only when it has no commit beyond the run's `start_commit`, where its own work starts, and no worktree that
+  deleted only when it is one the run made, `orchestrator/<slug>-<key>`, no other run of the project has the key, it has
+  no commit beyond the run's `start_commit`, where its own work starts, and no worktree that
   stays has it checked out or is rebasing or bisecting it, where git would refuse. Git also refuses for a worktree
   whose directory is gone but which it still has registered; `close` then keeps the branch rather than have git forget
   the worktree, which may only have been moved. The Builder never commits, so such a branch holds nothing; one that is
-  kept is recorded with the reason. The branch is looked at even when the worktree is already gone, so a `close` that
+  kept is recorded with the reason. A run that ends with nothing to publish deletes its branch by the same rule
+  (`run_branch.rs`). The branch is looked at even when the worktree is already gone, so a `close` that
   failed after removing the worktree finishes the job the next time.
 - **A failed or stale in-place run**: the checkout and its branch are the human's, so they stay as they are.
 - **A finished run**: a `--no-pr` run's worktree holds the change, so it stays, and `close` prints its path.
@@ -617,27 +621,38 @@ publish may have merged in. With the gate, the round's result is judged as furth
 round and answered with `QUALITY_FIX_PROMPT`, up to `--max-quality-rounds`, as in the steps. Then what changed is
 committed on top, scanned for secrets from the head the round started from, and pushed, never forced. Before the commit,
 the round checks what its turns left, as a role may break its prompt's rules: a tree no longer on the run's branch, or
-files staged for the push holding conflict markers stops the run in phase `watch` for the human to put right. A
-marker line is one that none of the commits the round could take it from has at that place: the round's head, the
-base's commit, a merge in progress's other side, and what each merge the round committed brought in, its parents but
-the first, which is the round's own. A secret found stops it there too, the error saying to amend the round's one
-commit, as a reset, publish's advice, would undo a conflict round's merge. The fix turns are the run's turns, in its
-summary and metrics.
+files staged for the push holding conflict markers stops the run in phase `watch` for the human to put right. For a
+tree off the branch whose HEAD has commits the branch lacks, the error also says how to take them over, by a
+fast-forward or a cherry-pick: a resume finds the round's report written, takes no second turn, and pushes what the
+branch holds. A marker line is one that none of the commits the round could take it from has at that place: the round's
+head, the base's commit, a merge in progress's other side, and what each merge the round committed brought in, its
+parents but the first, which is the round's own. A secret found stops it there too, the error saying to amend the
+round's one commit, as a reset, publish's advice, would undo a conflict round's merge. The fix turns are the run's
+turns, in its summary and metrics.
 
 `state.json` records each round as it starts (`watch_fixes`: the head it answers, its cause, and once it ends how: the
 commit it pushed, changed nothing, or dropped), so a resume finishes a round under way while the pull request is still
 open at that head, each part taken again only if not done yet: its files not written, its merge not made or not
 committed. A pull request merged, closed or pushed to since drops the round: its worktree is removed, never forced, and
 the run's branch moved back to the head the round answered, so a commit it never pushed cannot leave the branch
-diverged from `origin`'s. A worktree holding changes stays, since it may hold a resolution the human was sent to
-finish, and the branch then stays too, which the log says if it is not at that head; a later round resets a clean tree
-left at another commit to the head it answers, and stops for the human at one with changes. A round works only in the
+diverged from `origin`'s; the log names the commit it was at. A worktree holding changes stays, since it may hold a
+resolution the human was sent to finish, and the branch then stays too, which the log says if it is not at that head; a
+later round resets a clean tree left at another commit to the head it answers, and stops for the human at one with
+changes.
+
+**Where a run works.** A `--worktree` run's steps, its publishing and every run's fix rounds work only in the
 worktree at the run's own place, `.octoflow-ai/worktrees/<key>`, also where the project, `.octoflow-ai` or
 `.octoflow-ai/worktrees` is a symbolic link, though at the end such a one below the project is kept ([Closing a
-run](#closing-a-run)). If `state.json` names another worktree, the round leaves it untouched and the run fails, saying
-what to set `worktree` to. Where the run's branch has commits the pull request lacks, as made in that worktree, the
-error also says to keep them on another branch and move the run's branch back to the pull request's head, unless they
-are the run's own, since the next round would push them. A head a round already answered is not answered twice: the
+run](#closing-a-run)). If `state.json` names another worktree, or a link at the place itself leads to one, the run
+leaves it untouched, starts no role and fails (`refused_worktree` in `run_worktree.rs`), saying what to set `worktree`
+to or to remove the link. Where the run's branch has commits that the pull request's head, or for a step the commit its
+work starts from, lacks, as made in that worktree, the error also says to keep them on another branch and move the
+run's branch back there, unless they are the run's own, since the run would push them. A fix round makes its worktree
+when there is none; a step from round 1 on expects the run's change in it, so where nothing is at the run's own place
+the error gives the `git worktree add` that makes it and says to bring the change over. A run whose change is
+published, or that has none, does no more work there, and ends as [Closing a run](#closing-a-run) tells its worktree.
+
+A head a round already answered is not answered twice: the
 watch waits for the checks of the pushed head, and a round that changed nothing fails the run at the next look that
 still finds the failure. A dropped round answered nothing, so a head that fails again gets a round of its own. Every
 round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails the run at the first failure, as a watch did

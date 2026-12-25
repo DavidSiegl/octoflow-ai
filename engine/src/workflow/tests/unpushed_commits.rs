@@ -402,7 +402,7 @@ fn runs_branch() -> String {
 pub(super) fn new_gated_run(repo: &Repo, in_worktree: bool) -> RunState {
     let mut state = new_run_in(repo, true);
     if in_worktree {
-        state.worktree = Some(format!("{}/worktrees/{RUN_ID}", repo.path));
+        state.worktree = Some(state.own_worktree(&repo.path));
     }
     state
 }

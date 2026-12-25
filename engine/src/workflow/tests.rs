@@ -46,6 +46,7 @@ mod round_refs;
 mod run_end_worktree;
 mod secret_scan;
 mod seeded_spec;
+mod steps_worktree;
 mod tree_setup;
 mod turn_timings;
 mod unpushed_commits;

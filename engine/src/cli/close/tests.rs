@@ -908,9 +908,14 @@ impl RealProject {
 
     /// Save the run as started in the project under the spelling cwd, with worktree as its own.
     fn save_run(&self, cwd: &str, worktree: &str) {
-        let mut state = RunState::new(CLOSE_ID, "x", cwd);
+        self.save_run_as(CLOSE_ID, CLOSE_BRANCH, cwd, worktree);
+    }
+
+    /// save_run for the run run_id, whose saved branch is branch.
+    fn save_run_as(&self, run_id: &str, branch: &str, cwd: &str, worktree: &str) {
+        let mut state = RunState::new(run_id, "x", cwd);
         (state.phase, state.round, state.error) = ("build".into(), 1, Some("interrupted".into()));
-        (state.base, state.branch) = (Some(self.repo.base().to_string()), Some(CLOSE_BRANCH.into()));
+        (state.base, state.branch) = (Some(self.repo.base().to_string()), Some(branch.into()));
         state.worktree = Some(worktree.to_string());
         self.repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
     }
@@ -928,6 +933,25 @@ impl RealProject {
 
     fn has_branch(&self) -> bool {
         self.repo.host.branch_commit(&self.repo.path, CLOSE_BRANCH).unwrap().is_some()
+    }
+
+    /// Close the run run_id, or preview it when dry_run says so: what it came to, and what was printed.
+    fn close(&self, run_id: &str, dry_run: bool) -> (String, String) {
+        let mut cli = Cli::new();
+        cli.f.pid_alive = Box::new(|_| false);
+        let done = cli
+            .with(|world| {
+                let sweeper = Sweeper { host: &self.repo.host, ..Sweeper::of(world) };
+                close_run(&sweeper, world.places, &self.repo.path, run_id, dry_run)
+            })
+            .unwrap();
+        (done, cli.take_out())
+    }
+
+    /// The names of the refs that the project's runs keep.
+    fn refs(&self) -> Vec<String> {
+        let listed = self.repo.git(&["for-each-ref", "--format=%(refname)", "refs/orchestrator/"]);
+        listed.lines().map(str::to_string).collect()
     }
 }
 
@@ -1644,4 +1668,58 @@ fn a_previewed_run_without_its_outcome_reads_as_closed() {
     ] {
         assert!(serde_json::from_str::<RunClosed>(wire).is_err(), "{wire}");
     }
+}
+
+#[test]
+fn a_saved_branch_the_run_did_not_make_is_kept_and_close_says_why() {
+    // At the run's base, checked out nowhere: one of the human's, and another run's.
+    for branch in ["mine", "orchestrator/x-d4e5f6"] {
+        let p = RealProject::new();
+        let cwd = p.repo.path.as_str();
+        let tree = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
+        p.repo.git(&["branch", branch]);
+        p.add_worktree(&tree, CLOSE_BRANCH);
+        p.save_run_as(CLOSE_ID, branch, cwd, &tree);
+        let why = "not one the run made, whose name ends with the run's key, a1b2c3";
+
+        let (preview, _) = p.sweep(cwd, Sweep::DryRun);
+        let (closed, out) = p.sweep(cwd, Sweep::Every);
+
+        let discarded = vec!["?? new.py".to_string()];
+        let would = format!("delete worktree {tree}; keep branch {branch}: {why}");
+        assert_eq!(preview, Outcome::Closed { done: would, discarded: discarded.clone() });
+        let done = format!("workspace already gone; worktree deleted; branch kept: {why}");
+        assert_eq!(closed, Outcome::Closed { done, discarded });
+        assert!(out.contains(&format!("kept branch {branch}: {why}\n")), "{out}");
+        assert_eq!(p.repo.host.branch_commit(cwd, branch).unwrap().as_deref(), Some(p.repo.base()));
+    }
+}
+
+#[test]
+fn the_refs_two_runs_of_one_key_share_go_with_the_last_of_them_to_be_closed() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let other = "20261111-111111-a1b2c3";
+    let gone = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
+    p.save_run(cwd, &gone);
+    p.save_run_as(other, "orchestrator/y-a1b2c3", cwd, &gone);
+    p.repo.git(&["branch", "orchestrator/y-a1b2c3"]);
+    let shared = RunState::new(CLOSE_ID, "x", cwd).lock_ref("tests");
+    assert_eq!(shared, RunState::new(other, "x", cwd).lock_ref("tests"));
+    p.repo.git(&["update-ref", &shared, p.repo.base()]);
+    let prefix = refs_prefix(CLOSE_ID);
+    let why = format!("run {other}, which is not closed, has the same key");
+
+    let (preview, _) = p.close(CLOSE_ID, true);
+    let (closed, out) = p.close(CLOSE_ID, false);
+
+    assert!(preview.ends_with(&format!("keep the refs under {prefix}: {why}")), "{preview}");
+    assert!(closed.ends_with(&format!("refs kept: {why}")), "{closed}");
+    assert!(out.contains(&format!("kept the refs under {prefix}: {why}\n")), "{out}");
+    assert_eq!(p.refs(), [shared]);
+
+    let (closed, _) = p.close(other, false);
+
+    assert!(closed.ends_with("refs deleted"), "{closed}");
+    assert!(p.refs().is_empty());
 }

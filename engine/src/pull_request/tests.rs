@@ -157,6 +157,19 @@ fn commit_titles() {
 }
 
 #[test]
+fn a_branch_is_of_the_run_whose_key_ends_the_name_branch_name_gives() {
+    let run_id = "20260929-120000-a1b2c3";
+    for title in ["Add a limiter", "???"] {
+        assert!(is_branch_of(&branch_name(title, run_id), run_id), "{title}");
+    }
+    let others =
+        ["mine", "a1b2c3", "x-a1b2c3", "orchestrator/x-d4e5f6", "orchestrator/xa1b2c3", "orchestrator/a1b2c3-x"];
+    for branch in others {
+        assert!(!is_branch_of(branch, run_id), "{branch}");
+    }
+}
+
+#[test]
 fn branch_names() {
     assert_eq!(
         branch_name("Add a Token-Bucket limiter!", "20260929-120000-a1b2c3"),
