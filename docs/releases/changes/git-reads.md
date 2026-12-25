@@ -29,5 +29,7 @@ Level: patch
   resume, also by git's `insteadOf` or `pushInsteadOf`, it stops before the next fetch or push, names the saved URLs and
   the present ones, and goes on with `resume` once they are set back. User names and passwords in the URLs are neither
   saved nor shown. A run started by an earlier release takes the URLs of its next resume.
+- The engine's own commands no longer get `GIT_SHALLOW_FILE`, `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_TEST_COMMIT_GRAPH`
+  from the environment you start it in. A shallow clone is read as before.
 - A run's push sends the run's branch alone, also where git's `push.followTags` is set, and `prune`'s deletion of a
   branch on origin sends no tag either.

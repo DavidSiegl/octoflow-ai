@@ -1445,6 +1445,102 @@ fn a_change_of_any_shape_is_read_whole_by_real_gitleaks() {
     assert_eq!(s.publish(&r.host), Ok(merge));
 }
 
+/// A checkout whose main merges three branches in one commit that itself adds the planted key, with a commit on top;
+/// that merge.
+fn with_a_leaking_octopus(s: &Scan) -> String {
+    let r = &s.repo;
+    for name in ["one", "two"] {
+        r.git(&["switch", "--quiet", "-c", name, r.base()]);
+        r.commit(&[(name, name)], name);
+    }
+    r.git(&["switch", "--quiet", "main"]);
+    r.commit(&[("main.txt", "main\n")], "main");
+    r.git(&["merge", "--quiet", "--no-commit", "one", "two"]);
+    let merge = r.commit(&[("cfg.py", &format!("key = {PLANTED_KEY}\n"))], "octopus");
+    r.commit(&[("tip.txt", "tip\n")], "tip");
+    merge
+}
+
+#[test]
+fn a_merge_of_three_parents_is_refused_whatever_git_variables_the_engine_was_started_with() {
+    let s = Scan::with_real_gitleaks();
+    let r = &s.repo;
+    let merge = with_a_leaking_octopus(&s);
+    let (listed, elsewhere) = (format!("{}/listed", r.outside), format!("{}/elsewhere", r.outside));
+    put(&listed, &format!("{merge}\n"));
+    r.git(&["clone", "--quiet", "--no-hardlinks", &r.path, &elsewhere]);
+    let other = format!("{elsewhere}/.git");
+    put(&format!("{other}/shallow"), &format!("{merge}\n"));
+    r.git(&["-c", "core.commitGraph=true", "commit-graph", "write", "--reachable"]);
+    let graph = format!("{}/.git/objects/info/commit-graph", r.path);
+    r.host.check(&["python3", "-c", NO_PARENTS, &graph, &merge], None, 60).unwrap();
+    let as_ever = s.publish(&r.host);
+    let Err(PushError::Failed(said)) = &as_ever else { panic!("{as_ever:?}") };
+    assert!(said.0.contains("three or more parents"), "{said}");
+    for (name, value) in [
+        ("GIT_SHALLOW_FILE", listed.as_str()),
+        ("GIT_DIR", &other),
+        ("GIT_COMMON_DIR", &other),
+        ("GIT_TEST_COMMIT_GRAPH", "1"),
+    ] {
+        // git started with the variable takes the merge for a commit without parents.
+        let list = "env \"$2=$3\" git -C \"$1\" -c core.commitGraph=false rev-list --parents main";
+        let by_it = r.host.check(&["sh", "-c", list, "_", &r.path, name, value], None, 60).unwrap();
+        assert!(by_it.lines().any(|line| line == merge), "{name}: {by_it}");
+
+        assert_eq!(s.publish(&Scan::host(&s.bin, &[(name, value)])), as_ever, "{name}");
+        assert_eq!(r.git(&["ls-remote", "--heads", "origin", "x"]), "", "{name}: pushed");
+    }
+}
+
+/// Has the commit-graph at argv[1] say that the commit argv[2] has no parents, its checksum left wrong, which git does
+/// not check as it reads.
+const NO_PARENTS: &str = r#"
+import os, sys
+path, commit = sys.argv[1:]
+os.chmod(path, 0o644)
+d = bytearray(open(path, "rb").read())
+at = {bytes(d[e:e + 4]): int.from_bytes(d[e + 4:e + 12], "big") for e in range(8, 8 + 12 * d[6], 12)}
+n = int.from_bytes(d[at[b"OIDF"] + 1020:at[b"OIDF"] + 1024], "big")
+ids = [d[at[b"OIDL"] + 20 * i:at[b"OIDL"] + 20 * i + 20].hex() for i in range(n)]
+row = at[b"CDAT"] + 36 * ids.index(commit)
+d[row + 20:row + 28] = bytes.fromhex("70000000" * 2)
+open(path, "wb").write(d)
+"#;
+
+#[test]
+fn a_clean_change_is_pushed_where_a_shallow_file_lists_its_tip_and_from_a_clone_that_is_shallow() {
+    let s = Scan::with_real_gitleaks();
+    let r = &s.repo;
+    r.commit(&[("a.txt", "a\nb\n")], "on origin");
+    r.git(&["push", "--quiet", "origin", "main"]);
+    let shallow = format!("{}/shallow", r.outside);
+    r.git(&["clone", "--quiet", "--depth=1", &format!("file://{}", s.origin), &shallow]);
+    let report = format!("{}/leaks-publish.json", s.run_dir);
+    for (branch, cwd) in [("ordinary", &r.path), ("cut-off", &shallow)] {
+        let git = |args: &[&str]| r.host.git(cwd, args).unwrap().trim().to_string();
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["switch", "--quiet", "-c", branch]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "one",
+        ]);
+        let tip = git(&["rev-parse", "HEAD"]);
+        let listed = format!("{}/listed", r.outside);
+        put(&listed, &format!("{tip}\n"));
+        let host = Scan::host(&s.bin, &[("GIT_SHALLOW_FILE", &listed)]);
+        assert!(host.is_ancestor(cwd, &base, &tip).unwrap(), "{branch}");
+        assert_eq!(push_to_origin(&host, cwd, branch, &base, &report), Ok(tip), "{branch}");
+    }
+}
+
 #[test]
 fn a_push_from_a_worktree_goes_by_the_urls_git_has_there_once_the_scan_is_done() {
     let s = Scan::new();

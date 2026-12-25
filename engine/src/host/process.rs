@@ -50,6 +50,15 @@ const TRUE_PARENTS: (&str, &str) = ("GIT_GRAFT_FILE", "/dev/null/grafts");
 const TRUE_PARENTS_OPTIONS: [&str; 8] =
     ["-c", "core.commitGraph=false", "-c", "pack.useBitmaps=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
 
+/// The variables a ProcessHost leaves out of the environment of every command it starts, a script's git and gh among
+/// them, as each has git say something else of the commits' ancestry than TRUE_PARENTS is for: GIT_SHALLOW_FILE names
+/// commits to take for ones without parents, GIT_DIR and GIT_COMMON_DIR another repository than the one at the
+/// command's directory, whose `shallow` file and refs then count, and GIT_TEST_COMMIT_GRAPH has the commit-graph read
+/// though TRUE_PARENTS_OPTIONS turn it off. Left out rather than set to a file that is empty: a clone that is shallow
+/// has a `shallow` file of its own, which git must read. The remote command of an ssh gets none of the engine's
+/// variables.
+const MISLEADING: [&str; 4] = ["GIT_SHALLOW_FILE", "GIT_DIR", "GIT_COMMON_DIR", "GIT_TEST_COMMIT_GRAPH"];
+
 /// argv as ProcessHost runs it, and the variables, each as (name, value), it adds for it to child_env's: those of
 /// TRUE_PARENTS for a git command, none for another.
 fn with_true_parents<'a>(argv: &[&'a str]) -> (Vec<&'a str>, Vec<(&'static str, &'static str)>) {
@@ -71,7 +80,7 @@ pub struct ProcessHost {
     /// The SSH target its commands run on; None for this machine. Never empty.
     ssh_target: Option<String>,
     /// The environment every command it starts gets, the engine's own as child_env gives it
-    /// (crate::env::child_env), without the CI credentials and git's pathspec switches.
+    /// (crate::env::child_env), without MISLEADING.
     env: Arc<Vec<(OsString, OsString)>>,
     /// Runs one command, over SSH the ssh that carries it: run_process, stopped by the host's Interrupt.
     run: Arc<RunCommand>,
@@ -123,6 +132,7 @@ impl ProcessHost {
             + Sync
             + 'static,
     ) -> ProcessHost {
+        let vars = vars.filter(|(name, _)| !MISLEADING.iter().any(|misleading| name == misleading));
         ProcessHost {
             ssh_target: None,
             env: Arc::new(crate::env::child_env_of(vars)),
