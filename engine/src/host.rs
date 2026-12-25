@@ -1130,10 +1130,11 @@ pub trait Host {
     /// Only what origin answers counts, not what the clone's refs say it has. Where those say it had some of commit's
     /// history that no branch or tag here accounts for, the branches of origin's that the clone lacks are fetched to
     /// find it, without a change to any ref. What origin has but is not found so, as below a tag the clone lacks, is
-    /// taken for unpublished, and scanned.
+    /// taken for unpublished, and scanned; so is what is below a branch the clone does not follow, when the fetch of
+    /// those fails (Published::not_fetched).
     ///
-    /// Errors: origin cannot be asked or a fetch from it fails, which crate::workflow::reaching_origin can wait out; git
-    /// cannot read commit.
+    /// Errors: origin cannot be asked, or a branch the clone follows cannot be fetched, which
+    /// crate::workflow::reaching_origin can wait out; git cannot read commit.
     fn published(&self, cwd: &str, commit: &str, origin: &OriginUrls) -> Result<Published, OrchestratorError> {
         published::read_published(self, cwd, commit, origin)
             .map_err(|e| OrchestratorError(format!("could not read which commits {REMOTE} has: {e}")))

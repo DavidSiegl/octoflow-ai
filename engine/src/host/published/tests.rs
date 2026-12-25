@@ -156,6 +156,52 @@ fn a_shallow_and_a_partial_clone_fetch_the_branch_they_follow_alone() {
     }
 }
 
+/// Has origin list the branch at commit and fail to send it: the files of that commit are gone there.
+fn cannot_send(o: &Origin, commit: &str) {
+    let tree = o.git(&o.path, &["rev-parse", &format!("{commit}^{{tree}}")]);
+    std::fs::remove_file(format!("{}/objects/{}/{}", o.path, &tree[..2], &tree[2..])).unwrap();
+}
+
+#[test]
+fn a_branch_the_clone_does_not_follow_that_cannot_be_fetched_leaves_more_unpublished_and_one_it_follows_is_an_error() {
+    let o = Origin::new();
+    let theirs = o.moves_on("dev.txt", "dev");
+    o.repo.git(&["fetch", "--quiet", "origin"]);
+    o.repo.git(&["switch", "--quiet", "-c", "x", "origin/dev"]);
+    let commit = o.repo.commit(&[("b.txt", "b\n")], "mine");
+    let tip = o.moves_on("later.txt", "new");
+    cannot_send(&o, &tip);
+    o.git(&o.theirs, &["push", "--quiet", "origin", "--delete", "dev"]);
+    let answer = published(&o.repo.host, &o.repo.path, "HEAD");
+    assert_eq!(answer.tips, BTreeSet::from([o.repo.base().to_string()]));
+    let why = answer.not_fetched.expect("why new was not fetched");
+    assert!(why.0.contains(" fetch ") && why.0.contains(" failed: "), "{why}");
+    assert_eq!(o.unpublished(&o.repo.path), [commit, theirs]);
+
+    // Now a branch the clone follows is at that commit.
+    o.git(&o.path, &["update-ref", "refs/heads/dev", &tip]);
+    let origin = o.repo.host.origin_urls(&o.repo.path).unwrap().unwrap();
+    let e = o.repo.host.published(&o.repo.path, "HEAD", &origin).unwrap_err();
+    assert!(e.0.contains(" fetch ") && e.0.contains(" failed: "), "{e}");
+}
+
+#[test]
+fn what_is_fetched_stays_where_a_gc_is_due_that_deletes_at_once_what_no_ref_reaches() {
+    let o = Origin::new();
+    for (key, value) in [("gc.autoPackLimit", "1"), ("gc.pruneExpire", "now"), ("gc.autoDetach", "false")] {
+        o.repo.git(&["config", key, value]);
+    }
+    // Packs, not loose objects, are what the gc is due for.
+    o.repo.git(&["config", "fetch.unpackLimit", "1"]);
+    for name in ["one", "two"] {
+        o.repo.commit(&[(name, name)], name);
+        o.repo.git(&["repack", "--quiet"]);
+    }
+    let tip = o.moves_on("c.txt", "main");
+    assert_eq!(o.unpublished(&o.repo.path).len(), 2);
+    assert!(o.has(&o.repo.path, &tip));
+}
+
 #[test]
 fn all_is_unpublished_where_origin_is_empty_and_none_is_told_where_it_cannot_be_asked() {
     let o = Origin::new();

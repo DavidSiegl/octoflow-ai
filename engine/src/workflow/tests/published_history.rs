@@ -18,6 +18,7 @@ use crate::interrupt::Interrupt;
 use crate::package_index::PackageIndexes;
 use crate::pipeline::DEFAULT_WORKFLOW;
 use crate::pypi::fake::FakePyPI;
+use crate::state::PushOnly;
 use crate::workflow::Collaborators;
 
 /// A key that gitleaks' default rules find.
@@ -25,8 +26,8 @@ const PLANTED_KEY: &str = concat!("AKIA", "QX3TNM7P", "ZB4RKWLE");
 const URL: &str = "https://github.com/o/r/pull/1";
 
 /// The repository's Host with its scans, but for what it asks of GitHub, where its pull request 1 is opened (Unscanned)
-/// and, at the first look of a run that watches it, has a failed check at the head that failing names. A later look, which
-/// a run comes to only once it pushed its fix, ends the run.
+/// and, at the first look of a run that watches it, has a failed check at the head that failing names. A later look,
+/// which a run comes to only once it pushed its fix, ends the run.
 struct OnGitHub<'h> {
     host: Unscanned<'h>,
     failing: Cell<Option<String>>,
@@ -148,7 +149,9 @@ fn a_key_is_found_whatever_ref_of_origins_the_clone_has_at_its_commit() {
             let before = repo.git(&["ls-remote", "origin"]);
             let git_ref = format!("refs/remotes/origin/{name}");
             let script = building_by(move |cwd| commit_key_under(cwd, &git_ref));
-            let ended = run(&repo, new_run(&repo, in_worktree), script, "");
+            // One that opens a pull request fetches the base between its scans, which puts a ref at main back.
+            let state = RunState { push_only: Some(PushOnly::Asked), ..new_run(&repo, in_worktree) };
+            let ended = run(&repo, state, script, "");
             assert_eq!((ended.state.phase.as_str(), &ended.state.pr_url), ("publish", &None), "{name}");
             assert_refused(&repo, ended, &before, &format!("{name}, in a worktree: {in_worktree}"));
         }
@@ -197,6 +200,73 @@ fn a_clean_change_is_pushed_though_origin_moved_on_and_its_history_holds_a_key()
     let ended = run(&repo, new_run(&repo, false), script, "");
     assert_eq!(ended.outcome, verdict(APPROVE));
     assert_eq!(ended.state.pr_url.as_deref(), Some(URL));
+}
+
+/// A project whose checkout's main is ahead of origin's by commits, a key and its removal, that origin has on dev; and
+/// the turns of a run there with a clean change.
+fn project_on_dev() -> (Repo, Script) {
+    let repo = project(false);
+    repo.commit(&[("old.py", &format!("key = {PLANTED_KEY}\n"))], "an old key");
+    repo.git(&["rm", "--quiet", "old.py"]);
+    repo.git(&["commit", "--quiet", "-m", "revoked"]);
+    repo.git(&["push", "--quiet", "origin", "main:dev"]);
+    (repo, building_by(|cwd| put(&format!("{cwd}/mine.txt"), "mine\n")))
+}
+
+#[test]
+fn a_run_on_top_of_a_branch_origin_has_is_pushed_though_that_branch_holds_a_key() {
+    let (repo, script) = project_on_dev();
+    let ended = run(&repo, new_run(&repo, false), script, "");
+    assert_eq!(ended.outcome, verdict(APPROVE));
+    assert_eq!(ended.state.pr_url.as_deref(), Some(URL));
+}
+
+#[test]
+fn a_key_only_a_deleted_branch_had_stops_the_push_with_advice_that_gets_the_run_to_its_pull_request() {
+    let (repo, script) = project_on_dev();
+    let started_on = repo.git(&["rev-parse", "main"]).trim().to_string();
+    repo.host.git(&format!("{}/origin.git", repo.outside), &["update-ref", "-d", "refs/heads/dev"]).unwrap();
+    let before = repo.git(&["ls-remote", "origin"]);
+
+    let ended = run(&repo, new_run(&repo, false), script, "");
+
+    let e = failure(ended.outcome);
+    assert!(e.contains("gitleaks found 1 secret") && e.contains("old.py"), "{e}");
+    assert_eq!(repo.git(&["ls-remote", "origin"]), before);
+    let branch = ended.state.branch.clone().expect("the run's branch");
+    assert!(e.contains(&format!("git rebase --onto <commit> {started_on} {branch}")), "{e}");
+    assert!(!e.contains("git reset --soft"), "{e}");
+    repo.git(&["rebase", "--quiet", "--onto", "origin/main", &started_on, &branch]);
+    let ended = run(&repo, ended.state, vec![], "");
+    assert_eq!(ended.outcome, verdict(APPROVE));
+    assert_eq!(ended.state.pr_url.as_deref(), Some(URL));
+}
+
+#[test]
+fn a_run_is_pushed_where_a_branch_it_does_not_follow_cannot_be_fetched_and_says_that_more_was_scanned() {
+    let repo = project(false);
+    repo.commit(&[("dev.txt", "dev\n")], "on dev");
+    repo.git(&["push", "--quiet", "origin", "main:dev"]);
+    let (origin, theirs) = (format!("{}/origin.git", repo.outside), format!("{}/theirs", repo.outside));
+    repo.git(&["clone", "--quiet", &origin, &theirs]);
+    let git = |cwd: &str, args: &[&str]| repo.host.git(cwd, args).unwrap().trim().to_string();
+    git(&theirs, &["switch", "--quiet", "--detach", "origin/dev"]);
+    put(&format!("{theirs}/later.txt"), "later\n");
+    git(&theirs, &["add", "--all"]);
+    let author = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    git(&theirs, &[&author[..], &["commit", "--quiet", "-m", "later"]].concat());
+    git(&theirs, &["push", "--quiet", "origin", "HEAD:refs/heads/new", ":refs/heads/dev"]);
+    // origin lists new, and cannot send it: that commit's files are gone.
+    let tree = git(&origin, &["rev-parse", "new^{tree}"]);
+    std::fs::remove_file(format!("{origin}/objects/{}/{}", &tree[..2], &tree[2..])).unwrap();
+
+    let ended = run(&repo, new_run(&repo, false), building_by(|cwd| put(&format!("{cwd}/mine.txt"), "mine\n")), "");
+
+    assert_eq!(ended.outcome, verdict(APPROVE), "{:?}", ended.told);
+    assert_eq!(ended.state.pr_url.as_deref(), Some(URL));
+    let said =
+        "scanning more than the push would publish, so a secret found may be on origin already: could not fetch ";
+    assert!(ended.told.iter().any(|line| line.starts_with(said)), "{:?}", ended.told);
 }
 
 /// What origin runs for a read of it, failing as an outage does for as many more reads as the file left says.

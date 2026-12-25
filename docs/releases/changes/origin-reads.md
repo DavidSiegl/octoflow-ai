@@ -9,4 +9,7 @@ Level: patch
   the scan, and no longer goes by the clone's last fetch. A commit that only a since deleted or rewritten branch of
   `origin`'s had is scanned again, so a secret in it now stops the push. Where the clone lacks a branch it needs for
   that, the run fetches its commits without changing a ref. While `origin` cannot be asked, nothing is pushed; a short
-  outage is waited out.
+  outage is waited out. Where only branches that the clone does not follow cannot be fetched, the run says so, scans
+  more, and goes on.
+- A push stopped for a secret in a commit that the run started on top of now says what gets it going again. It used to
+  advise `git reset --soft`, which keeps such a commit.

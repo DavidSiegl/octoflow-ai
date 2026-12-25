@@ -944,8 +944,8 @@ impl FakeState {
         ok("")
     }
 
-    /// `git ls-remote` of all origin's branches, of the one a ref names, nothing when remote has none, or of the branch origin's HEAD
-    /// names (origin_head); it fails with list_remote_error when that is set.
+    /// `git ls-remote` of all origin's branches, of the one a ref names, nothing when remote has none, or of the branch
+    /// origin's HEAD names (origin_head); it fails with list_remote_error when that is set.
     fn git_ls_remote(&mut self, args: &[&str]) -> Completed {
         if let Some(error) = self.list_remote_error.as_deref().filter(|_| fails(&mut self.list_remote_failures_left)) {
             return Completed::new(128, "", error);
@@ -1335,7 +1335,7 @@ impl Host for FakeHost {
     fn published(&self, cwd: &str, _commit: &str, origin: &OriginUrls) -> Result<Published, OrchestratorError> {
         let listed = origin_read(self, cwd, &["ls-remote", "--heads", "--tags", "origin"], None)?;
         let tips = listed.lines().filter_map(|line| Some(line.split_once('\t')?.0.to_string())).collect();
-        Ok(Published { urls: origin.clone(), tips })
+        Ok(Published { urls: origin.clone(), tips, not_fetched: None })
     }
 
     fn scan_secrets(
