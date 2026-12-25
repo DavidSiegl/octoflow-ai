@@ -84,9 +84,13 @@ fn pushed_files(p: &Project, wf: &Workflow, head: &str) -> Vec<String> {
     git(&p.repo.path, &["diff", "--name-only", head, &pushed]).lines().map(str::to_string).collect()
 }
 
-/// WatchFix::left_out for a round that told the human of commit, with the run's branch where it is now.
+/// WatchFix::left_out for a round that made commit and told the human of it, with the run's branch where it is now.
 fn told_of(p: &Project, commit: &str) -> Option<LeftOut> {
-    Some(LeftOut { commits: [commit.to_string()].into(), branch_at: p.branch_commits().0.unwrap() })
+    Some(LeftOut {
+        commits: [commit.to_string()].into(),
+        made: [commit.to_string()].into(),
+        branch_at: p.branch_commits().0.unwrap(),
+    })
 }
 
 /// Rounds whose role commits fixed.txt on a branch started at from and switches back, with a file more changed on the
@@ -160,8 +164,8 @@ enum Leaves {
 
 const LEAVES: [Leaves; 3] = [Leaves::AsItIs, Leaves::SwitchesBack, Leaves::RemovesTheWorktree];
 
-/// A review round whose first turn commits off the run's branch. The human does as leaves says and resumes: the turn is taken again, second, told of the commit left
-/// out, and the threads are answered by its report.
+/// A review round whose first turn commits off the run's branch. The human does as leaves says and resumes: the turn is
+/// taken again, second, told of the commit left out, and the threads are answered by its report.
 fn takes_its_turn_again(leaves: Leaves, second: Turn, end: impl Fn(&Project, &Workflow, &str)) {
     let work = move |tree: &str| {
         git(tree, &["switch", "--quiet", "-c", "try-fix"]);
@@ -372,7 +376,9 @@ fn pick_resolving(dir: &str, commit: &str, text: &str) {
     assert!(picked.is_err(), "no conflict");
     put(&format!("{dir}/a.txt"), &format!("{text}\n"));
     git(dir, &["add", "a.txt"]);
-    git(dir, &["-c", "core.editor=true", "cherry-pick", "--continue"]);
+    // It prints the subject, which need not be text.
+    let go_on = ["-c", "core.editor=true", "cherry-pick", "--continue"];
+    ProcessHost::local(&Interrupt::new()).git_verbatim(dir, &go_on).unwrap();
 }
 
 #[test]
@@ -486,8 +492,8 @@ fn a_conflict_round_s_commits_taken_over_are_pushed_with_the_merge_and_no_turn_m
 
 #[test]
 fn commits_taken_over_are_judged_by_the_gate_with_the_round_s_reports_kept() {
-    // The round's quality rounds are those after 1, of which it judged 2 and 3, or none.
-    for judged in [3, 1] {
+    // The round's quality rounds are those after 1. The first is answered; the second, where judged, is not.
+    for judged in [3, 2, 1] {
         in_round(build(), vec![], |p, wf, _, _| {
             let dir = wf.state.dir();
             git(&p.own(), &["switch", "--quiet", "-c", "try-fix"]);
@@ -496,8 +502,9 @@ fn commits_taken_over_are_judged_by_the_gate_with_the_round_s_reports_kept() {
             git(&p.own(), &["switch", "--quiet", BRANCH]);
             (wf.state.round, wf.state.quality_round) = (1, judged);
             wf.state.watch_fixes[0].quality_round_before = 1;
-            wf.state.watch_fixes[0].left_out = told_of(p, &at);
-            for name in ["watch-fix-1", "watch-fix-1-1"] {
+            let told = told_of(p, &at);
+            let reports: &[&str] = if judged > 1 { &["watch-fix-1", "watch-fix-1-1"] } else { &["watch-fix-1"] };
+            for name in reports {
                 put(&format!("{dir}/{name}.md"), name);
             }
             for q in 1..=judged {
@@ -505,14 +512,78 @@ fn commits_taken_over_are_judged_by_the_gate_with_the_round_s_reports_kept() {
             }
             git(&p.own(), &["merge", "--quiet", "--ff-only", "try-fix"]);
 
-            wf.settle_left_out(&p.own(), BRANCH).unwrap();
+            // Done again too, as after an engine that died before it saved.
+            for _ in 0..2 {
+                wf.state.watch_fixes[0].left_out = told.clone();
 
-            let written = |q| std::path::Path::new(&wf.state.quality_path(1, q)).exists();
-            assert_eq!([1, 2, 3].map(written), [true, judged == 3, false], "{judged}");
-            assert_eq!(wf.state.watch_fixes[0].quality_round_before, 1);
-            for name in ["watch-fix-1", "watch-fix-1-1"] {
-                assert_eq!(read(&format!("{dir}/{name}.md")), name);
+                wf.settle_left_out(&p.own(), BRANCH).unwrap();
+
+                let written = |q| std::path::Path::new(&wf.state.quality_path(1, q)).exists();
+                assert_eq!([1, 2, 3].map(written), [true, judged > 1, false], "{judged}");
+                assert_eq!(wf.state.watch_fixes[0].quality_round_before, 1);
+                for name in reports {
+                    assert_eq!(read(&format!("{dir}/{name}.md")), *name);
+                }
             }
+        });
+    }
+}
+
+#[test]
+fn a_commit_taken_over_off_a_branch_with_others_that_are_not_the_round_s_is_pushed_with_its_report() {
+    let work = |from: &'static str| {
+        move |tree: &str| {
+            git(tree, &["switch", "--quiet", "-c", "try-fix", from]);
+            commit(tree, "fixed.txt");
+            git(tree, &["switch", "--quiet", BRANCH]);
+        }
+    };
+    // Off a main that moved on, and off a branch committed to in the worktree before the round.
+    for from in ["main", "earlier"] {
+        for removed in [false, true] {
+            in_round(review(), vec![turn(FIXED, work(from))], |p, wf, head, _| {
+                p.repo.commit(&[("theirs.txt", "theirs\n")], "main moved on");
+                git(&p.own(), &["switch", "--quiet", "-c", "earlier"]);
+                commit(&p.own(), "earlier.txt");
+                git(&p.own(), &["switch", "--quiet", BRANCH]);
+                let before = wf.off_branch_before(&p.own(), BRANCH).unwrap();
+                wf.state.watch_fixes[0].known_off_branch = before;
+                go_on(wf).unwrap_err();
+                git(&p.own(), &["cherry-pick", "try-fix"]);
+                if removed {
+                    p.repo.git(&["worktree", "remove", "--force", &p.own()]);
+                }
+
+                go_on(wf).unwrap();
+
+                assert_eq!(pushed_files(p, wf, head), ["fixed.txt"], "{from} {removed}");
+                assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED);
+            });
+        }
+    }
+}
+
+#[test]
+fn a_commit_whose_subject_or_author_is_not_in_utf_8_is_told_of_and_pushed_once_taken_over() {
+    for (encoding, subject) in [("ISO-8859-1", "ge\u{e4}ndert".as_bytes()), ("UTF-8", b"no text: \xff")] {
+        let work = move |tree: &str| {
+            git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+            put(&format!("{tree}/a.txt"), "fixed\n");
+            std::fs::write(format!("{tree}/.env"), subject).unwrap();
+            git(tree, &["-c", "user.name=Ren\u{e9}", "commit", "--quiet", "--all", "-F", ".env"]);
+            git(tree, &["switch", "--quiet", BRANCH]);
+            put(&format!("{tree}/a.txt"), "beside\n");
+        };
+        in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+            p.repo.git(&["config", "i18n.logOutputEncoding", encoding]);
+            let error = go_on(wf).unwrap_err();
+            assert!(error.contains("fix round 1 made commits in worktree"), "{error}");
+            pick_resolving(&p.own(), "try-fix", "beside and fixed");
+
+            go_on(wf).unwrap();
+
+            assert_eq!(pushed_files(p, wf, head), ["a.txt"], "{encoding}");
+            assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED);
         });
     }
 }

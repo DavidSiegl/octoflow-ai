@@ -438,6 +438,10 @@ pub struct LeftOut {
     /// The last commit on each other branch, or on none, by full id.
     #[serde(deserialize_with = "commits_off_branch")]
     pub commits: BTreeSet<String>,
+    /// Of the commits the run's branch then lacked, those the round made in its worktree, by full id: the others are of
+    /// what it started the other branch from, such as a newer base.
+    #[serde(deserialize_with = "commits_off_branch")]
+    pub made: BTreeSet<String>,
     /// The commit the run's branch was at when the human was first told, by full id: what it has beyond that came
     /// since.
     #[serde(deserialize_with = "branch_told_at")]
@@ -761,7 +765,8 @@ fn fix_round_head<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::E
         .map_err(|e| serde::de::Error::custom(format!("head: {e}")))
 }
 
-/// Reads LeftOut::commits and WatchFix::known_off_branch, each commit refused as fix_round_head refuses one.
+/// Reads LeftOut::commits, LeftOut::made and WatchFix::known_off_branch, each commit refused as fix_round_head refuses
+/// one.
 fn commits_off_branch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<String>, D::Error> {
     let commits = BTreeSet::<String>::deserialize(d)?;
     let held: Result<_, D::Error> = commits.into_iter().map(|c| held_to(c, is_commit_id, COMMIT_ID)).collect();

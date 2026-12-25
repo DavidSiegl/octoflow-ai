@@ -298,10 +298,11 @@ impl<'a> Workflow<'a> {
 
     /// The prompt of a conflict round answering head, in the fix round's worktree, which open_fix_tree left at head or
     /// past it: the base branch merged in, conflicts left for the role, its report to go to report_path. None when the
-    /// round takes no turn: the round's merge was committed already, HEAD being past head with no merge in progress, and no
-    /// turn of the round wrote a report, or the merge conflicted in nothing. files are the files the look found conflicting, named when a resumed merge
-    /// lists none, its files resolved and staged. Moves the run's base to the base branch's commit merged (set_base),
-    /// unless resumed. Errors: git's or a fetch's; the prompt cannot be filled; saving fails.
+    /// round takes no turn: the round's merge was committed already, HEAD being past head with no merge in progress,
+    /// and no turn of the round wrote a report, or the merge conflicted in nothing. files are the files the look found
+    /// conflicting, named when a resumed merge lists none, its files resolved and staged. Moves the run's base to the
+    /// base branch's commit merged (set_base), unless resumed. Errors: git's or a fetch's; the prompt cannot be filled;
+    /// saving fails.
     pub(super) fn conflict_prompt(
         &mut self,
         head: &str,

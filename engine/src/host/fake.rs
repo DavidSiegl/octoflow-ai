@@ -683,7 +683,7 @@ impl FakeState {
             ["worktree", ..] => return self.git_worktree(args),
             // A HEAD log is there, and no commit was made off a branch.
             ["reflog", "exists", "HEAD"] => return ok(""),
-            ["-c", "log.showSignature=false", "log", "--walk-reflogs", ..] => return ok(""),
+            ["-c", _, "-c", _, "log", "--no-decorate", "--walk-reflogs", ..] => return ok(""),
             ["fetch", "--quiet", "--no-tags", "origin", _]
                 if self.fetch_error.is_some() && fails(&mut self.fetch_failures_left) =>
             {

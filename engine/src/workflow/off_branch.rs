@@ -11,6 +11,10 @@ use crate::paths::file_name;
 use crate::prompts::Prompt;
 use crate::state::LeftOut;
 
+/// `git log`, printing what its format says and nothing else, whatever the user's settings: no lines of gpg's
+/// (log.showSignature), and in UTF-8 (i18n.logOutputEncoding).
+const LOG: [&str; 6] = ["-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8", "log", "--no-decorate"];
+
 impl Workflow<'_> {
     /// Fail if HEAD is not the run's branch, which holds the Builder's uncommitted change until publishing; a run
     /// with nothing to publish, whose branch publish is leaving, is not checked. Where commits are there that the
@@ -44,9 +48,11 @@ impl Workflow<'_> {
         if self.host.checked_out_branch(tree)?.as_deref() == Some(branch) {
             return Ok(());
         }
-        let left_out = self.left_off(tree, branch)?;
-        let take_over = self.take_over(tree, branch, &left_out, "the fix round's")?;
-        self.save_left_out(tree, branch, left_out)?;
+        let mut take_over = String::new();
+        if let Some(left) = self.left_off(tree, branch)? {
+            take_over = self.take_over(tree, branch, &left.commits, "the fix round's")?;
+            self.save_left_out(left)?;
+        }
         Err(Stopped::Failed(OrchestratorError(format!(
             "worktree {tree} is not on {branch}, the run's branch; check {branch} out there{take_over} and resume the \
              run"
@@ -58,32 +64,33 @@ impl Workflow<'_> {
     /// git's; saving fails; there are such commits (left_off), which the error says how to take over, and which are
     /// saved as ones the human was told of (WatchFix::left_out).
     pub(super) fn check_left_off_branch(&mut self, k: usize, tree: &str, branch: &str) -> Outcome<()> {
-        let left_out = self.left_off(tree, branch)?;
-        if left_out.is_empty() {
-            return Ok(());
-        }
-        let take_over = self.take_over(tree, branch, &left_out, "the fix round's")?;
-        self.save_left_out(tree, branch, left_out)?;
+        let Some(left) = self.left_off(tree, branch)? else { return Ok(()) };
+        let take_over = self.take_over(tree, branch, &left.commits, "the fix round's")?;
+        self.save_left_out(left)?;
         Err(Stopped::Failed(OrchestratorError(format!(
             "fix round {k} made commits in worktree {tree} off {branch}, the run's branch, so they were not pushed; \
              with {branch} checked out there{take_over} and resume the run"
         ))))
     }
 
-    /// Go on with the fix round under way in its worktree tree, on branch, made anew or not, after an error told the human of
-    /// commits left off branch (WatchFix::left_out); nothing where none did. Where branch holds all of them by now
-    /// (not_taken_over), the round's report stands, and with the gate the change is judged again, as they came after
-    /// it was judged. Otherwise the human left some out, so what the round reported does not hold: its reports are moved
-    /// aside (left_out_path), for its turns to be taken again and judged as quality rounds of their own. Either way the
-    /// commits stop the round no more (WatchFix::known_off_branch). Dying part way leaves it all to be done again.
-    /// Errors: git's; a file cannot be moved; saving fails.
+    /// Go on with the fix round under way in its worktree tree, on branch, made anew or not, after an error told the
+    /// human of commits left off branch (WatchFix::left_out); nothing where none did. Where branch holds all of them by
+    /// now (not_taken_over), the round's report stands, and with the gate the change is judged with them: again, where
+    /// the last quality round has no answer yet, or else by the next one. Otherwise the human left some out, so what
+    /// the round reported does not hold: its reports are moved aside (left_out_path), for its turns to be taken again
+    /// and judged as quality rounds of their own. Either way the commits stop the round no more
+    /// (WatchFix::known_off_branch). Dying part way leaves it all to be done again. Errors: git's; a file cannot be
+    /// moved; saving fails.
     pub(super) fn settle_left_out(&mut self, tree: &str, branch: &str) -> Outcome<()> {
         let Some(told) = self.state.watch_fixes.last().and_then(|fix| fix.left_out.clone()) else { return Ok(()) };
         let k = self.state.watch_fixes.len();
         let still = self.not_taken_over(tree, branch, &told)?;
         if still.is_empty() {
             let (n, q) = (self.state.round, self.last_judged(k)?);
-            if q > self.state.watch_fixes[k - 1].quality_round_before {
+            let a = q - self.state.watch_fixes[k - 1].quality_round_before;
+            // One answered already would get no second turn if it failed again. So also when this is done again after
+            // the file was moved, which leaves the round before it, answered, as the last.
+            if a > 0 && self.host.read(&format!("{}/watch-fix-{k}-{a}.md", self.state.dir()))?.is_none() {
                 self.set_aside_left_out(&self.state.quality_path(n, q))?;
             }
         } else {
@@ -99,16 +106,16 @@ impl Workflow<'_> {
         self.save()
     }
 
-    /// Those of told.commits that branch still lacks a commit of. It has one also where a commit made on it since the
-    /// human was told has the same author, date and subject, as `git cherry-pick` keeps them: a conflict resolved
-    /// makes it another change. One this clone no longer has counts as lacked. Errors: git's.
+    /// Those of told.commits with a commit of told.made that branch still lacks. It has one also where a commit made on
+    /// it since the human was told has the same author, date and subject, as `git cherry-pick` keeps them: a conflict
+    /// resolved makes it another change. One of told.commits this clone no longer has counts as lacked. Errors: git's.
     fn not_taken_over(&self, tree: &str, branch: &str, told: &LeftOut) -> Result<Vec<String>, OrchestratorError> {
         let since = self.authored(tree, &[&format!("{}..refs/heads/{branch}", told.branch_at)])?;
         let mut still = vec![];
         for tip in &told.commits {
             let taken = self.host.has_commit(tree, tip)? && {
                 let lacked = self.lacked(tree, branch, tip)?;
-                let ids: Vec<&str> = lacked.iter().map(String::as_str).collect();
+                let ids: Vec<&str> = lacked.iter().filter(|c| told.made.contains(*c)).map(String::as_str).collect();
                 // Without a commit named, git log would list HEAD's.
                 ids.is_empty() || self.authored(tree, &[&["--no-walk"], &ids[..]].concat())?.is_subset(&since)
             };
@@ -119,12 +126,12 @@ impl Workflow<'_> {
         Ok(still)
     }
 
-    /// The author, author's date and subject, as one text, of each commit that `git log` lists in tree for commits, its
-    /// arguments. Errors: git's.
-    fn authored(&self, tree: &str, commits: &[&str]) -> Result<BTreeSet<String>, OrchestratorError> {
-        let log = ["-c", "log.showSignature=false", "log", "--no-decorate", "--format=%an%x09%ae%x09%at%x09%s"];
-        let listed = self.host.git(tree, &[&log[..], commits, &["--"]].concat())?;
-        Ok(listed.lines().map(str::to_string).collect())
+    /// The author, author's date and subject, as one line, of each commit that `git log` lists in tree for commits, its
+    /// arguments: in UTF-8, or as the commit has them where they are no text of the encoding it names. Errors: git's.
+    fn authored(&self, tree: &str, commits: &[&str]) -> Result<BTreeSet<Vec<u8>>, OrchestratorError> {
+        let args = [&LOG[..], &["--format=%an%x09%ae%x09%at%x09%s"], commits, &["--"]].concat();
+        let listed = self.host.git_verbatim(tree, &args)?;
+        Ok(listed.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()).map(<[u8]>::to_vec).collect())
     }
 
     /// The last quality round of fix round k whose quality file is written; WatchFix::quality_round_before when none
@@ -188,40 +195,55 @@ impl Workflow<'_> {
         Ok(self.made_off_branch(tree, branch)?.tips)
     }
 
-    /// Save commits, if any, as ones the human was told the fix round under way, in tree, left off branch, the run's.
-    /// Errors: git's; saving fails.
-    fn save_left_out(&mut self, tree: &str, branch: &str, commits: Vec<String>) -> Outcome<()> {
-        if commits.is_empty() {
-            return Ok(());
-        }
-        let Some(branch_at) = self.host.branch_commit(tree, branch)? else { return Ok(()) };
+    /// Save left as what the human was told the fix round under way left off the run's branch, with what they were told
+    /// before and the round has not settled. Errors: saving fails.
+    fn save_left_out(&mut self, left: LeftOut) -> Outcome<()> {
         let Some(fix) = self.state.watch_fixes.last_mut() else { return Ok(()) };
-        fix.left_out.get_or_insert(LeftOut { commits: BTreeSet::new(), branch_at }).commits.extend(commits);
+        match &mut fix.left_out {
+            Some(told) => {
+                told.commits.extend(left.commits);
+                told.made.extend(left.made);
+            }
+            None => fix.left_out = Some(left),
+        }
         self.save()
     }
 
-    /// The commits the fix round under way left off branch, the run's: the last one on each other branch, or on none,
-    /// that has a commit made in tree, the round's worktree, which branch lacks. A branch that was only looked at has
-    /// commits branch lacks too, but none made there. Not one WatchFix::known_off_branch names; none where there is no
-    /// such branch. Errors: git's.
-    fn left_off(&self, tree: &str, branch: &str) -> Result<Vec<String>, OrchestratorError> {
-        if self.host.branch_commit(tree, branch)?.is_none() {
-            return Ok(vec![]);
-        }
-        let made = self.made_off_branch(tree, branch)?;
-        let mut tips = made.tips;
+    /// What the fix round under way left off branch, the run's: each other branch, or a detached HEAD, that has a
+    /// commit made in tree, the round's worktree, which branch lacks. A branch that was only looked at has commits
+    /// branch lacks too, but none made there. Not what WatchFix::known_off_branch names or holds; None where nothing is
+    /// left, or there is no such branch. Errors: git's.
+    fn left_off(&self, tree: &str, branch: &str) -> Result<Option<LeftOut>, OrchestratorError> {
+        let Some(branch_at) = self.host.branch_commit(tree, branch)? else { return Ok(None) };
+        let known = self.state.watch_fixes.last().map(|fix| fix.known_off_branch.clone()).unwrap_or_default();
+        let log = self.made_off_branch(tree, branch)?;
+        let mut tips = log.tips;
         // Where HEAD is now, the log has not left yet.
         tips.insert(self.head_commit(tree)?);
-        if let Some(fix) = self.state.watch_fixes.last() {
-            tips.retain(|tip| !fix.known_off_branch.contains(tip));
-        }
-        let mut left = vec![];
-        for tip in tips {
-            if self.lacked(tree, branch, &tip)?.iter().any(|commit| made.commits.contains(commit)) {
-                left.push(tip);
+        let mut left = LeftOut { commits: BTreeSet::new(), made: BTreeSet::new(), branch_at };
+        for tip in tips.difference(&known) {
+            let mut made = vec![];
+            for commit in self.lacked(tree, branch, tip)? {
+                if log.commits.contains(&commit) && !self.held_by_any(tree, &commit, &known)? {
+                    made.push(commit);
+                }
+            }
+            if !made.is_empty() {
+                left.commits.insert(tip.clone());
+                left.made.extend(made);
             }
         }
-        Ok(left)
+        Ok((!left.commits.is_empty()).then_some(left))
+    }
+
+    /// Whether one of tips, those this clone still has, is commit or has it as an ancestor. Errors: git's.
+    fn held_by_any(&self, tree: &str, commit: &str, tips: &BTreeSet<String>) -> Result<bool, OrchestratorError> {
+        for tip in tips {
+            if self.host.has_commit(tree, tip)? && self.host.is_ancestor(tree, commit, tip)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Have git log what HEAD does in tree, a worktree on branch, from now on, where it does not: under
@@ -240,12 +262,12 @@ impl Workflow<'_> {
 
     /// HEAD's commit in tree, which is not on branch, where branch lacks a commit of it; else none, as where there is
     /// no such branch to compare with. Errors: git's.
-    fn lacked_at_head(&self, tree: &str, branch: &str) -> Result<Vec<String>, OrchestratorError> {
+    fn lacked_at_head(&self, tree: &str, branch: &str) -> Result<BTreeSet<String>, OrchestratorError> {
         if self.host.branch_commit(tree, branch)?.is_none() {
-            return Ok(vec![]);
+            return Ok(BTreeSet::new());
         }
         let at = self.head_commit(tree)?;
-        Ok(if self.lacked(tree, branch, &at)?.is_empty() { vec![] } else { vec![at] })
+        Ok(if self.lacked(tree, branch, &at)?.is_empty() { BTreeSet::new() } else { [at].into() })
     }
 
     /// The commits that tip, a commit, has and the local branch lacks, by full id, newest first. None where branch has
@@ -273,10 +295,10 @@ impl Workflow<'_> {
 
     /// What tree's own HEAD log says was committed there off branch. Errors: git's.
     fn made_off_branch(&self, tree: &str, branch: &str) -> Result<MadeOffBranch, OrchestratorError> {
-        // Under the user's log.showSignature, git log would print lines of gpg's among them.
-        let args =
-            ["-c", "log.showSignature=false", "log", "--walk-reflogs", "--no-decorate", "--format=%H %gs", "HEAD"];
-        Ok(MadeOffBranch::of(&self.host.git(tree, &args)?, branch))
+        let args = [&LOG[..], &["--walk-reflogs", "--format=%H %gs", "HEAD"]].concat();
+        // An entry may quote a commit's subject, which need not be text; what tells the entries apart is.
+        let log = self.host.git_verbatim(tree, &args)?;
+        Ok(MadeOffBranch::of(&String::from_utf8_lossy(&log), branch))
     }
 
     /// What an error that asks the human to check branch out in tree says of commits, those there that branch lacks:
@@ -285,10 +307,11 @@ impl Workflow<'_> {
         &self,
         tree: &str,
         branch: &str,
-        commits: &[String],
+        commits: &BTreeSet<String>,
         whose: &str,
     ) -> Result<String, OrchestratorError> {
-        let how = match commits {
+        let commits: Vec<&str> = commits.iter().map(String::as_str).collect();
+        let how = match commits[..] {
             [] => return Ok(String::new()),
             [at] if self.host.is_ancestor(tree, &format!("refs/heads/{branch}"), at)? => {
                 format!("`git merge --ff-only {at}`")
