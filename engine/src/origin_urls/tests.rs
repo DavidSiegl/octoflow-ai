@@ -218,3 +218,34 @@ fn the_urls_read_back_as_they_were_saved() {
     assert_eq!(text, r#"{"fetch":["a","b"],"push":["c"]}"#);
     assert_eq!(serde_json::from_str::<OriginUrls>(&text).unwrap(), saved);
 }
+
+#[test]
+fn a_url_may_hold_a_login_unless_it_has_none_or_an_ssh_user_name_alone() {
+    for url in [
+        "https://t0ken@h/r",
+        "https://user:pw@h/r",
+        "https://user:pw/r",
+        "https://h/pw@h2/r",
+        "ssh://user:pw@h/r",
+        "ssh://user%3Apw@h/r",
+        "ssh://user:pw/r",
+        "ssh://git@user:pw/r",
+        "user:pw@h:r",
+        "ext::ssh user:pw@h",
+    ] {
+        assert!(may_hold_login(url), "{url}");
+    }
+    for url in [
+        "https://h:8443/r",
+        "git@h:o/r",
+        "git@h:o/r@2",
+        "me@h:r",
+        "ssh://git@h:22/r@2",
+        "ssh://git@[::1]:22/r@2",
+        "ssh://me@h/r",
+        "/srv/a@b:c/r",
+        "file:///srv/a@b",
+    ] {
+        assert!(!may_hold_login(url), "{url}");
+    }
+}

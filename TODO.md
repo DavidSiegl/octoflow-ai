@@ -150,6 +150,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   the value it set. Left out of origin-retry ticket 01 (2026-11-04). Would close with each write's retry made safe to
   repeat, then routed through `reaching_origin`. Decided against (the user's ruling, 2026-11-11): a run a write fails
   is resumed once origin is back, and making each write safe to repeat costs more than that resume.
+- **git's errors in another language are not recognised.** The engine tells an outage of origin, and names what is wrong
+  where it does not show git's own words, by phrases in English (`engine/src/origin_failure.rs`), and runs git in the
+  user's language. With another one it neither waits out an outage nor names the cause. Raised by cross-review 610
+  (R15, should-fix, by reading), left out of its change. Would close with the reads of origin run under
+  `LC_MESSAGES=C`, which changes the language of the errors shown whole.
 - **Host::fetch does not wait out an outage by itself.** Each caller wraps it in `reaching_origin`
   (`engine/src/workflow.rs`'s `fetch` and its other reads of origin, `cli/prune.rs`'s `prune_remote`), since a
   `Host` (`engine/src/host.rs`) has no clock to wait on and no human to tell; a new caller gets no retry unless it

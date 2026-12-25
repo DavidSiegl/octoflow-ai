@@ -852,8 +852,26 @@ fn set_up_needs_a_checkout() {
     let repo = Repo::new(&[]);
     let e = set_up(&repo.host, &repo.outside, None).unwrap_err().to_string();
     assert!(e.starts_with(&format!("looking at {}: ", repo.outside)) && e.contains("not a git repository"), "{e}");
-    assert!(set_up(&repo.host, &format!("{}/gone", repo.outside), None).is_err());
+    for gone in [format!("{}/gone", repo.outside), "~/octoflow-no-such-directory".to_string()] {
+        let e = set_up(&repo.host, &gone, None).unwrap_err().to_string();
+        assert!(e.starts_with(&format!("looking at {gone}: ")) && !e.contains("left out"), "{e}");
+        assert!(e.contains("cd"), "{e}");
+    }
     assert!(!std::path::Path::new(&format!("{}/gate.toml", repo.outside)).exists());
+}
+
+/// The user's settings make any git one that may name a URL with a login, as in a partial clone.
+#[test]
+fn set_up_names_the_git_whose_words_it_leaves_out() {
+    let repo = Repo::new(&[]);
+    let home = repo.outside.rsplit_once('/').expect("a directory above").0;
+    let settings = format!("{home}/gitconfig");
+    put(&settings, "[remote \"origin\"]\n\turl = https://t0ken@h.example/r\n\tpromisor = true\n");
+    let set = [("HOME", home), ("GIT_CONFIG_GLOBAL", &settings)];
+    let host = ProcessHost::in_environment(environment(None, &set).into_iter(), &Interrupt::new());
+    let e = set_up(&host, "~/outside", None).unwrap_err().to_string();
+    assert!(e.starts_with("looking at ~/outside: not a git repository; the rest is left out"), "{e}");
+    assert!(e.ends_with(&format!("run by hand: git -C {} rev-parse --show-toplevel", repo.outside)), "{e}");
 }
 
 #[test]

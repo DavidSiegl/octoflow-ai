@@ -4,7 +4,7 @@
 use super::*;
 use crate::error::shortened;
 use crate::host::tests::{environment, put, read, tool, FakeSsh, Repo, FAKE_TOKEN};
-use crate::host::{ProcessHost, PushError};
+use crate::host::{ProcessHost, PushError, GATE_SCANS, PUSH_SCANS};
 use crate::interrupt::Interrupt;
 use crate::test_support::oracle;
 
@@ -67,10 +67,16 @@ sys.stderr.write("FTL unable to load gitleaks config\n")
 sys.exit(2 if mode == "crash" else 1)
 "#;
 
+/// What origin has now, for a push of commit from the checkout at cwd (Host::published), by the URLs it has now.
+pub(in crate::host) fn published(host: &ProcessHost, cwd: &str, commit: &str) -> Published {
+    let origin = host.origin_urls(cwd).unwrap().expect("an origin");
+    host.published(cwd, commit, &origin).unwrap_or_else(|e| panic!("{cwd}: {e}"))
+}
+
 /// Host::push_branch from the checkout at cwd, to origin by the URLs it has now.
 fn push_to_origin(host: &ProcessHost, cwd: &str, branch: &str, base: &str, report: &str) -> Result<String, PushError> {
-    let origin = host.origin_urls(cwd).unwrap().expect("an origin");
-    host.push_branch(cwd, cwd, branch, base, report, &origin)
+    let published = published(host, cwd, &format!("refs/heads/{branch}"));
+    host.push_branch(cwd, cwd, branch, base, report, &published)
 }
 
 /// The scan's setup: a repository whose base holds a.txt, pushed to a bare origin outside it, and a Host
@@ -138,7 +144,8 @@ impl Scan {
     /// publish finds nothing.
     fn push_with(&self, host: &ProcessHost, commit: &str) -> Result<(), PushError> {
         let report = format!("{}/leaks-snapshot.json", self.run_dir);
-        host.refuse_leaks(&self.repo.path, commit, self.repo.base(), Scanned::Unpublished, &report)?;
+        let published = published(&self.repo.host, &self.repo.path, commit);
+        host.refuse_leaks(&self.repo.path, commit, self.repo.base(), Scanned::Unpublished(&published), &report)?;
         self.repo.git(&["push", "--quiet", "--force", "origin", &format!("{commit}:refs/heads/ci-ref")]);
         Ok(())
     }
@@ -505,19 +512,19 @@ fn a_report_left_by_an_earlier_scan_is_not_read() {
 #[test]
 fn the_preflight_needs_gitleaks_git() {
     let s = Scan::new();
-    s.repo.host.check_gitleaks(Scanned::SinceBase).unwrap();
+    s.repo.host.check_gitleaks(GATE_SCANS).unwrap();
     s.mode("old");
-    let e = s.repo.host.check_gitleaks(Scanned::SinceBase).unwrap_err();
+    let e = s.repo.host.check_gitleaks(GATE_SCANS).unwrap_err();
     let why = "the quality gate scans each snapshot for secrets before it judges it, but ";
     assert!(e.0.starts_with(why) && e.0.contains("`gitleaks git` does not run: install gitleaks 8.24"), "{e}");
     // The last release that logs no number of bytes read.
     s.mode("8.21.3");
-    let e = s.repo.host.check_gitleaks(Scanned::SinceBase).unwrap_err();
+    let e = s.repo.host.check_gitleaks(GATE_SCANS).unwrap_err();
     assert!(e.0.starts_with(why) && e.0.contains("gitleaks is older than 8.24: install gitleaks 8.24"), "{e}");
     // No gitleaks at all.
     let nowhere =
         ProcessHost::in_environment(environment(None, &[("PATH", &s.run_dir)]).into_iter(), &Interrupt::new());
-    let e = nowhere.check_gitleaks(Scanned::Unpublished).unwrap_err();
+    let e = nowhere.check_gitleaks(PUSH_SCANS).unwrap_err();
     let why = "this run pushes, and every push is scanned for secrets first, but gitleaks cannot be started (";
     assert!(e.0.starts_with(why) && e.0.contains("install gitleaks 8.24"), "{e}");
 }
@@ -1020,7 +1027,8 @@ fn a_key_the_base_allows_by_its_commit_is_published_whatever_git_is_set_to_show(
 /// and file.
 fn leaks_of(s: &Scan, path: &str, base: &str) -> Vec<(String, String)> {
     let report = format!("{}/leaks-publish.json", s.run_dir);
-    let found = s.repo.host.scan_secrets(path, "HEAD", base, Scanned::Unpublished, &report);
+    let published = published(&s.repo.host, path, "HEAD");
+    let found = s.repo.host.scan_secrets(path, "HEAD", base, Scanned::Unpublished(&published), &report);
     found.unwrap_or_else(|e| panic!("{path}: {e}")).into_iter().map(|l| (l.commit, l.file)).collect()
 }
 
@@ -1056,9 +1064,10 @@ fn a_key_is_found_by_real_gitleaks_in_a_clone_of_any_kind() {
         let found = [(leak, "cfg.py".to_string())];
         assert_eq!(leaks_of(&s, &path, base.trim()), found, "{clone}");
         if clone == "shallow" {
-            // The commit the history was cut off at is read too once no ref of origin's holds it.
-            r.host.git(&path, &["remote", "remove", "origin"]).unwrap();
-            assert_eq!(leaks_of(&s, &path, base.trim()), found, "{clone}, without origin's refs");
+            // The commit the history was cut off at is read too where origin does not have it.
+            git(&["init", "--quiet", "--bare", "empty.git"]);
+            r.host.git(&path, &["remote", "set-url", "origin", &at("empty.git")]).unwrap();
+            assert_eq!(leaks_of(&s, &path, base.trim()), found, "{clone}, of an origin that has nothing");
         }
     }
 }
@@ -1076,7 +1085,8 @@ fn a_key_is_found_by_real_gitleaks_in_a_repository_of_sha_256() {
         git(&["rev-parse", "HEAD"]).trim().to_string()
     };
     let base = commit("a.txt", "a\n");
-    git(&["update-ref", "refs/remotes/origin/main", &base]);
+    s.repo.host.git(&s.repo.outside, &["clone", "--quiet", "--bare", "sha256", "sha256.git"]).unwrap();
+    git(&["remote", "add", "origin", "../sha256.git"]);
     let leak = commit("cfg.py", &format!("key = {PLANTED_KEY}\n"));
     assert_eq!(leaks_of(&s, &path, &base), [(leak, "cfg.py".to_string())]);
 }
@@ -1127,9 +1137,10 @@ fn a_merge_whose_sides_merged_each_other_before_is_read_whole_by_real_gitleaks_i
         let clone = format!("{}/{filter}", r.outside);
         // The last merge alone is unpublished then: a scan of an earlier one would have the oldest f.txt fetched for
         // it.
-        r.host.git(&clone, &["remote", "set-head", "origin", "-d"]).unwrap();
-        r.host.git(&clone, &["update-ref", "-d", "refs/remotes/origin/main"]).unwrap();
-        let scanned = r.host.scan_secrets(&clone, &tip, &base, Scanned::Unpublished, &report);
+        r.host.git(&s.origin, &["update-ref", "-d", "refs/heads/main"]).unwrap();
+        let published = published(&r.host, &clone, &tip);
+        let scanned = r.host.scan_secrets(&clone, &tip, &base, Scanned::Unpublished(&published), &report);
+        r.host.git(&s.origin, &["update-ref", "refs/heads/main", &tip]).unwrap();
         assert_eq!(scanned, Ok(vec![]), "{filter}");
     }
 }
@@ -1256,15 +1267,10 @@ fn a_change_in_a_partial_clone_is_read_whole_by_real_gitleaks_whatever_the_clone
 
     let set = |setting: &str| format!("cd \"$1\" && git config {setting}");
     let grafts = format!("echo {tip} > \"$1/.git/info/grafts\"");
-    // The merge alone is unpublished then, and what its sides last had in common is in no diff of a commit scanned.
-    let merge_alone = |setting: &str| {
-        let published = "git remote set-head origin -d && git update-ref -d refs/remotes/origin/main";
-        format!("{} && {published}", set(setting))
-    };
     for (case, how, dir) in [
-        ("both sides published", merge_alone("x.y 1"), ""),
-        ("both sides published, merge.renames", merge_alone("merge.renames false"), ""),
-        ("both sides published, merge.renameLimit", merge_alone("merge.renameLimit 1"), ""),
+        ("both sides published", set("x.y 1"), ""),
+        ("both sides published, merge.renames", set("merge.renames false"), ""),
+        ("both sides published, merge.renameLimit", set("merge.renameLimit 1"), ""),
         ("as cloned", "true".to_string(), ""),
         ("by the extension", PARTIAL_BY_EXTENSION.to_string(), ""),
         ("diff.relative, from a subdirectory", set("diff.relative true"), "/dir"),
@@ -1280,9 +1286,17 @@ fn a_change_in_a_partial_clone_is_read_whole_by_real_gitleaks_whatever_the_clone
             r.host.git(&r.outside, &["clone", "--quiet", &of_filter, "--no-checkout", &url, "partial"]).unwrap();
             r.host.check(&["sh", "-c", &how, "_", &clone], None, 60).unwrap();
             put(&format!("{clone}/dir/x"), "");
-            let which =
-                if case.starts_with("both sides published") { Scanned::Unpublished } else { Scanned::SinceBase };
-            let scanned = r.host.scan_secrets(&format!("{clone}{dir}"), &tip, &base, which, &report);
+            let cwd = format!("{clone}{dir}");
+            let scanned = if case.starts_with("both sides published") {
+                // The merge alone is unpublished then, and what its sides last had in common is in no diff of a commit
+                // scanned.
+                r.host.git(&s.origin, &["update-ref", "-d", "refs/heads/main"]).unwrap();
+                let published = published(&r.host, &cwd, &tip);
+                r.host.git(&s.origin, &["update-ref", "refs/heads/main", &tip]).unwrap();
+                r.host.scan_secrets(&cwd, &tip, &base, Scanned::Unpublished(&published), &report)
+            } else {
+                r.host.scan_secrets(&cwd, &tip, &base, Scanned::SinceBase, &report)
+            };
             assert_eq!(scanned, Ok(vec![]), "{case}, {filter}");
             std::fs::remove_dir_all(&clone).unwrap();
         }
@@ -1387,6 +1401,8 @@ fn a_change_without_a_secret_is_published_to_an_origin_of_any_form_of_url() {
         let s = Scan::with_real_gitleaks();
         s.repo.git(&["remote", "set-url", "--push", "origin", &s.origin]);
         s.repo.git(&["remote", "set-url", "origin", url]);
+        // Whatever the host, the repository there is origin.
+        tool(&s.bin, "ssh", &format!("#!/bin/sh\n[ \"$1\" = -G ] || exec git-upload-pack '{}'\n", s.origin));
         let commit = s.repo.commit(&[("b.txt", "b\n")], "clean");
         assert_eq!(s.publish(&s.repo.host), Ok(commit), "{url}");
     }
@@ -1556,7 +1572,8 @@ fn a_push_from_a_worktree_goes_by_the_urls_git_has_there_once_the_scan_is_done()
     r.git(&["config", "extensions.worktreeConfig", "true"]);
     r.git(&["worktree", "add", "--quiet", "-b", "x", &tree]);
     let report = format!("{}/leaks-publish.json", s.run_dir);
-    let push = || r.host.push_branch(&tree, &r.path, "x", r.base(), &report, &origin);
+    let published = r.host.published(&r.path, "x", &origin).unwrap();
+    let push = || r.host.push_branch(&tree, &r.path, "x", r.base(), &report, &published);
     s.mode(&format!("runs:git -C '{tree}' config --worktree remote.origin.pushurl '{other}'"));
 
     let Err(PushError::Failed(e)) = push() else { panic!("pushed to {other}") };

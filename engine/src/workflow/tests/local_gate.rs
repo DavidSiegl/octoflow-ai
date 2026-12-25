@@ -4,7 +4,7 @@
 //! preflight.
 
 use super::*;
-use crate::host::{Exec, Scanned};
+use crate::host::Exec;
 use crate::local_gate;
 use crate::prompts::QUALITY_PASSED_NOTE;
 use crate::quality::{parse_gate, Leak, QUALITY_LEAK};
@@ -64,9 +64,9 @@ fn the_local_gate_fails_then_passes_with_nothing_pushed() {
     assert!(!host.worktrees.contains_key(tree.as_str()));
     assert_eq!(host.files.get(&format!("{job}/judge/gate.toml")).map(String::as_str), Some(""));
     // gitleaks scanned each snapshot's change alone, as it goes nowhere; the publish at the end scans as a push does.
-    let scanned: Vec<_> =
-        host.scans.iter().filter(|scan| scan.commit.starts_with("snap")).map(|scan| scan.scanned).collect();
-    assert_eq!(scanned, [Scanned::SinceBase, Scanned::SinceBase], "{:?}", host.scans);
+    let published: Vec<_> =
+        host.scans.iter().filter(|scan| scan.commit.starts_with("snap")).map(|scan| &scan.published).collect();
+    assert_eq!(published, [&None, &None], "{:?}", host.scans);
     assert_eq!(calls.stops, 0);
     drop(host);
     let saved = f.saved();

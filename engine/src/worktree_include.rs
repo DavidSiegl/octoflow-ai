@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use crate::constants::PROJECT_DIR;
 use crate::error::OrchestratorError;
-use crate::host::{checked, sh_over_paths, top_level, utf8_paths, Host, DEFAULT_TIMEOUT};
+use crate::host::{checked_git, sh_over_paths, top_level, utf8_paths, Host, DEFAULT_TIMEOUT};
 
 /// The file's path, relative to the repository's top level.
 pub const INCLUDE_FILE: &str = ".worktreeinclude";
@@ -66,7 +66,7 @@ pub fn patterns_at(host: &dyn Host, cwd: &str, commit: &str) -> Result<Option<Ve
 pub fn listed_files(host: &dyn Host, cwd: &str, patterns: &[u8], tree: &str) -> Result<ListedFiles, OrchestratorError> {
     let checkout = top_level(host, cwd)?;
     let argv = ["sh", "-c", MATCHED, "_", &checkout];
-    let matched = checked(host, &argv, host.run_verbatim(&argv, Some(patterns), DEFAULT_TIMEOUT)?)?;
+    let matched = checked_git(host, &checkout, &argv, host.run_verbatim(&argv, Some(patterns), DEFAULT_TIMEOUT)?)?;
     // As bytes: a name that is not UTF-8 matters only if git ignores the file.
     let in_project_dir = |path: &[u8]| path.split(|&b| b == b'/').any(|name| name == PROJECT_DIR.as_bytes());
     let candidates: Vec<&[u8]> = matched

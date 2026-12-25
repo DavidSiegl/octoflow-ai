@@ -7,7 +7,7 @@
 //! machine a driver feeds, were weighed and not taken: the first needs a type per variant of a fake and forwards
 //! everything, the second fits none of the tests, which script fakes rather than feed a machine events.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -21,7 +21,9 @@ use crate::error::OrchestratorError;
 use crate::git_names::is_branch_name;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
-use crate::host::{git_status, holds_nothing, tracking_ref, Host, PushError, Scanned};
+use crate::host::{
+    git_status, holds_nothing, tracking_ref, Host, LeaksFound, Published, PushError, Scanned, GATE_SCANS, PUSH_SCANS,
+};
 use crate::host_job::{self, StartError};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
@@ -61,7 +63,7 @@ mod turn;
 mod watch;
 
 pub use gate_switch::{check_gate_mid_run, turn_quality_gate_off, turn_quality_gate_on};
-pub(crate) use origin::{origin_unreachable, reaching_origin};
+pub(crate) use origin::reaching_origin;
 pub use system::{machine_zone, DesktopNotify, LocalHuman, NotifyCommand, SystemClocks};
 
 #[cfg(test)]
@@ -1130,9 +1132,9 @@ impl<'a> Workflow<'a> {
     /// which it asked for with its pull request.
     fn check_gitleaks(&self) -> Result<(), OrchestratorError> {
         if self.will_push() {
-            self.host.check_gitleaks(Scanned::Unpublished)
+            self.host.check_gitleaks(PUSH_SCANS)
         } else if self.gate_ahead() {
-            self.host.check_gitleaks(Scanned::SinceBase)
+            self.host.check_gitleaks(GATE_SCANS)
         } else {
             Ok(())
         }
@@ -1588,9 +1590,10 @@ impl<'a> Workflow<'a> {
             let leaks = self.state.leaks_path("publish");
             let base = self.state.base.clone();
             let base = base.ok_or_else(|| OrchestratorError("a publish before the run has a base".into()))?;
+            let published = self.published()?;
             // Scanned before the merge too, so that rewriting the run's commits never has to undo a merge.
             self.rewrite_on_leak(&base, |host, base, branch| {
-                host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished, &leaks)
+                host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished(&published), &leaks)
             })?;
             if self.state.opens_pull_request() {
                 // A conflict is left to the human: the branch is pushed without the merge and the pull request says
@@ -1829,16 +1832,36 @@ impl<'a> Workflow<'a> {
         Ok(kept)
     }
 
+    /// What origin has now, for a scan of the run's branch and its push (Host::published), asked again through a short
+    /// outage of origin (reaching_origin). Tells the human where more may be scanned than origin lacks
+    /// (Published::not_fetched). Errors: origin still cannot be asked, or its URLs are not the run's; the run
+    /// has no branch, or no URLs of origin's (hold_origin).
+    fn published(&self) -> Result<Published, OrchestratorError> {
+        let s = &self.state;
+        let (Some(branch), Some(origin)) = (&s.branch, &s.origin_urls) else {
+            return Err(OrchestratorError(format!("a push before the run has a branch and {REMOTE}'s URLs")));
+        };
+        let published = self
+            .reaching_origin(|| self.host.published(&s.cwd, &format!("refs/heads/{branch}"), origin))
+            .map_err(|e| OrchestratorError(format!("nothing was pushed: {e}")))?;
+        if let Some(e) = &published.not_fetched {
+            self.human.log(&format!(
+                "scanning more than the push would publish, so a secret found may be on {REMOTE} already: could not \
+                 fetch the branches of {REMOTE}'s that this clone does not follow: {e}"
+            ));
+        }
+        Ok(published)
+    }
+
     /// Push the run's branch from wd, the run's work directory or a fix round's worktree, once the scan of its commits
     /// beyond base finds no secret (Host::push_branch), and have it track origin's branch; leaks_path is where the
     /// scan's report goes. A branch that is at another commit after the push is logged, since what it got meanwhile is
     /// not on origin. A failure to track, or to read that commit, is only logged too: origin has the branch by then.
-    /// Errors: as rewrite_on_leak, nothing pushed; origin's URLs are not the run's, or it has none (hold_origin).
+    /// Errors: as rewrite_on_leak and published, nothing pushed; origin's URLs are not the run's.
     fn push_branch(&self, wd: &str, base: &str, leaks_path: &str) -> Result<(), OrchestratorError> {
-        let origin = self.state.origin_urls.as_ref();
-        let origin = origin.ok_or_else(|| OrchestratorError(format!("a push before the run has {REMOTE}'s URLs")))?;
+        let published = self.published()?;
         self.rewrite_on_leak(base, |host, base, branch| {
-            let pushed = host.push_branch(wd, &self.state.cwd, branch, base, leaks_path, origin)?;
+            let pushed = host.push_branch(wd, &self.state.cwd, branch, base, leaks_path, &published)?;
             if let Err(e) = host.track_origin_branch(wd, branch) {
                 self.human.log(&format!("pushed {branch}, but could not set its upstream to {REMOTE}'s branch: {e}"));
             }
@@ -1856,8 +1879,7 @@ impl<'a> Workflow<'a> {
     /// push(host, base, branch), a scan of the run's branch, or its push, of the commits it has beyond base: at
     /// publish the run's base, in a fix round of the watch the head the round started from. A secret found becomes
     /// the error that ends the run, still in its phase: the commit holding the secret is already on the local branch,
-    /// so fixing the working tree is not enough, and the error says how to rewrite it before a resume, which for a
-    /// fix round is an amend of its one commit.
+    /// so fixing the working tree is not enough, and the error says how to rewrite it before a resume (after_a_leak).
     fn rewrite_on_leak(
         &self,
         base: &str,
@@ -1870,22 +1892,63 @@ impl<'a> Workflow<'a> {
         match push(self.host, base, branch) {
             Ok(()) => Ok(()),
             Err(PushError::Failed(e)) => Err(e),
+            Err(PushError::Leaks(leaks)) => Err(OrchestratorError(self.after_a_leak(&leaks, base, branch))),
+        }
+    }
+
+    /// The error of a run whose branch holds leaks: what was found, and what to do before a resume. For a commit above
+    /// base that is a rewrite of the run's own commits, for a fix round an amend of its one. A commit base reaches is
+    /// in none of those, so a rewrite of them leaves it: the run's commits have to go on another one, or it to origin.
+    /// For a fix round it means that the pull request's branch no longer has base, whatever else was found: a resume
+    /// drops such a round (take_up_left_round), so nothing done to its commit gets that pushed.
+    fn after_a_leak(&self, leaks: &LeaksFound, base: &str, branch: &str) -> String {
+        let (s, wd) = (&self.state, self.state.work_dir());
+        // One that git cannot place is told of as the run's own, as most are, rather than lose what was found.
+        let is_below = |commit: &&str| self.host.is_ancestor(wd, commit, base).unwrap_or(false);
+        let commits: BTreeSet<&str> = leaks.leaks.iter().map(|leak| leak.commit.as_str()).collect();
+        let (below, own): (Vec<&str>, Vec<&str>) = commits.into_iter().partition(is_below);
+        let mut told = leaks.to_string();
+        if s.phase == WATCH && !below.is_empty() {
+            told += &format!(
+                "\nThe fix round started on {base}, whose history has {}, and no branch or tag of {REMOTE}'s that the \
+                 scan knew of has that any more: the pull request's branch was rewritten or deleted since. Revoke the \
+                 secret. Unless the pull request is open at {base} again, resuming the run drops the fix round and \
+                 moves {branch} back to {base}, without what the round committed. To keep that, first give it a branch \
+                 of its own, with `git branch <name> {branch}` in {wd}.",
+                below.join(", ")
+            );
+            return told;
+        }
+        if !own.is_empty() {
             // A fix round makes one commit on base, for a conflict a merge, which a reset would undo, so that the
             // resume would merge again onto the staged resolution; amending it keeps the merge.
-            Err(PushError::Leaks(e)) if s.phase == WATCH => Err(OrchestratorError(format!(
-                "{e}\nThat commit is on {branch} in {} and not on {REMOTE}. Remove the secret from the files there, \
-                 amend the fix round's commit with `git commit --amend --all --no-edit`, and resume the run: it stays \
-                 in phase {WATCH} and pushes again.",
-                s.work_dir()
-            ))),
-            Err(PushError::Leaks(e)) => Err(OrchestratorError(format!(
-                "{e}\nThose commits are on {branch} in {} and not on {REMOTE}. Rewrite them without the secret, for \
-                 example with `git reset --soft {base}` there, remove it from the files, and resume the run: it stays \
-                 in phase {} and commits again.",
-                s.work_dir(),
-                s.phase
-            ))),
+            told += &if s.phase == WATCH {
+                format!(
+                    "\nThat commit is on {branch} in {wd} and not on {REMOTE}. Remove the secret from the files there, \
+                     amend the fix round's commit with `git commit --amend --all --no-edit`, and resume the run: it \
+                     stays in phase {WATCH} and pushes again."
+                )
+            } else {
+                format!(
+                    "\nThose commits are on {branch} in {wd} and not on {REMOTE}. Rewrite them without the secret, for \
+                     example with `git reset --soft {base}` there, remove it from the files, and resume the run: it \
+                     stays in phase {} and commits again.",
+                    s.phase
+                )
+            };
         }
+        if !below.is_empty() {
+            told += &format!(
+                "\nThe run's own commits are made on top of {}, so rewriting them does not take the secret out of it, \
+                 and no branch or tag of {REMOTE}'s that the scan knew of has it. Revoke the secret. Then either put \
+                 the run's commits on a commit of {REMOTE}'s without it, with `git rebase --onto <commit> {base} \
+                 {branch}` in {wd}, or push it to a branch of {REMOTE}'s yourself, and resume the run: it stays in \
+                 phase {} and pushes again.",
+                below.join(", "),
+                s.phase
+            );
+        }
+        told
     }
 
     /// Once origin has the change (RunState::published): check the base branch out again, or leave the run's worktree

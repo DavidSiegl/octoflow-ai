@@ -5,7 +5,7 @@
 use super::turn::turn_started;
 use super::Human;
 use crate::error::OrchestratorError;
-use crate::host::{Host, Scanned};
+use crate::host::{Host, GATE_SCANS};
 use crate::paths::file_name;
 use crate::pipeline::{past_the_steps, Pipeline, Step, DONE, PUBLISH, QUALITY};
 use crate::state::LOCAL_GATE;
@@ -69,7 +69,7 @@ pub fn turn_quality_gate_on(
 /// Errors: either check fails.
 pub fn check_gate_mid_run(state: &RunState, host: &dyn Host) -> Result<(), OrchestratorError> {
     if state.round > 0 {
-        host.check_gitleaks(Scanned::SinceBase)?;
+        host.check_gitleaks(GATE_SCANS)?;
         crate::local_gate::preflight(host)?;
     }
     Ok(())
