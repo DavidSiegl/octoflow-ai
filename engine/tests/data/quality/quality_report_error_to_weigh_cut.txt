@@ -6,7 +6,7 @@ GATE: ERROR
 
 - 49 findings on lines the change added; each is listed below.
 
-## Issues on changed lines
+## Issues
 
 1. `f.py:1` HIGH r: m1
 2. `f.py:2` HIGH r: m2
