@@ -23,6 +23,7 @@ use crate::host_job::tests::{alive, until_written, WITH_A_CHILD};
 use crate::json::object;
 use crate::json::Object;
 use crate::state::format_problem;
+use crate::state::refs_prefix;
 use crate::state::RunState;
 use crate::test_support::resumable;
 use crate::workflow::fixture::saved_run;
@@ -1692,6 +1693,34 @@ fn a_saved_branch_the_run_did_not_make_is_kept_and_close_says_why() {
         assert_eq!(closed, Outcome::Closed { done, discarded });
         assert!(out.contains(&format!("kept branch {branch}: {why}\n")), "{out}");
         assert_eq!(p.repo.host.branch_commit(cwd, branch).unwrap().as_deref(), Some(p.repo.base()));
+    }
+}
+
+#[test]
+fn a_run_with_refs_of_its_own_loses_them_at_its_close_and_leaves_those_of_another_run_of_its_key() {
+    // The other run named its refs by its id too, or by the key, as an earlier release had it.
+    for refs_by_id in [true, false] {
+        let p = RealProject::new();
+        let cwd = p.repo.path.as_str();
+        let gone = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
+        let ids = [(CLOSE_ID, true), ("20261111-111111-a1b2c3", refs_by_id)];
+        let [own, others] = ids.map(|(run_id, refs_by_id)| {
+            p.save_run_as(run_id, CLOSE_BRANCH, cwd, &gone);
+            let mut state = RunState::new(run_id, "x", cwd);
+            state.refs_by_id = refs_by_id;
+            let path = format!("{}/state.json", state.dir());
+            let mut saved = RunState::from_text(&crate::host::tests::read(&path)).unwrap();
+            saved.refs_by_id = refs_by_id;
+            crate::host::tests::put(&path, &saved.to_text());
+            let refs = [state.lock_ref("tests"), state.round_ref(1)];
+            refs.iter().for_each(|r| drop(p.repo.git(&["update-ref", r, p.repo.base()])));
+            refs
+        });
+
+        let (closed, _) = p.close(CLOSE_ID, false);
+
+        assert!(closed.ends_with("refs deleted"), "{closed}");
+        assert_eq!(p.refs(), others, "{own:?}");
     }
 }
 

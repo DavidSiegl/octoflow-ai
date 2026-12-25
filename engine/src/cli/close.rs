@@ -15,9 +15,10 @@ use crate::error::OrchestratorError;
 use crate::host::{git_status, Host, RunScope};
 use crate::host_job;
 use crate::run_branch::{branch_fate, BranchFate};
+use crate::run_refs::shared_with;
 use crate::run_worktree::{run_worktree, RunWorktree};
 use crate::runs::Condition;
-use crate::state::{refs_prefix, Backend, RunState, SavedRun};
+use crate::state::{Backend, RunState, SavedRun};
 
 /// One run close_all looked at, and what became of it.
 pub type RunClosed = Swept<Outcome>;
@@ -154,14 +155,13 @@ enum WorktreeFate {
     Discarded { path: String, changes: Vec<String> },
 }
 
-/// What close does to a run's local refs (crate::state::refs_prefix).
+/// What close does to a run's local refs (RunState::refs_prefix).
 enum RefsFate {
     /// Nothing: the run has none.
     None,
     /// They are deleted.
     Deleted,
-    /// They stay: this other run, not closed, has the same key, and so keeps its refs under the same names. The close
-    /// of the last such run deletes them.
+    /// They stay, and why (run_refs::shared_with). The close of the last run that shares them deletes them.
     Kept(String),
 }
 
@@ -191,7 +191,7 @@ pub fn close_command(
 /// say what would be discarded with the worktree and a line naming each thing closing would close, delete or keep
 /// (Plan::preview), and return that line.
 ///
-/// Every run loses its agents' place and its local refs (crate::state::refs_prefix), which hold the files its steps
+/// Every run loses its agents' place and its local refs (RunState::refs_prefix), which hold the files its steps
 /// locked and its rounds' snapshots and which nothing else deletes once it is closed, unless a run that is not closed
 /// shares them (RefsFate::Kept). A failed or stale --worktree run also loses its own worktree (run_worktree), changes
 /// and all (listed first), and the branch it made if nothing keeps that (branch_fate); another worktree or branch its
@@ -519,25 +519,14 @@ fn refs_fate(host: &dyn Host, cwd: &str, state: &RunState) -> Result<RefsFate, O
     // A run that locked nothing, in a cwd that is no git repository with a commit, such as a --no-pr run's, has no
     // refs, round snapshots included, and no git command runs for them.
     if state.locked.is_empty() {
-        let prefix = refs_prefix(&state.run_id);
+        let prefix = state.refs_prefix();
         let unreadable =
             |e: OrchestratorError| OrchestratorError(format!("could not read the refs under {prefix}: {e}"));
         if host.git_head(cwd)?.is_none() || host.refs(cwd, &prefix).map_err(unreadable)?.is_empty() {
             return Ok(RefsFate::None);
         }
     }
-    for other in host.other_runs_with_key(cwd, &state.run_id)? {
-        // One whose state is not there to read may need them too.
-        if host.run_state(cwd, &other)?.is_none_or(|run| !run.shown().is_closed()) {
-            return Ok(RefsFate::Kept(other));
-        }
-    }
-    Ok(RefsFate::Deleted)
-}
-
-/// Why the refs of a run stay for run, RefsFate::Kept's, in words.
-fn shared_with(run: &str) -> String {
-    format!("run {run}, which is not closed, has the same key")
+    Ok(shared_with(host, cwd, state)?.map_or(RefsFate::Deleted, RefsFate::Kept))
 }
 
 impl Plan<'_> {
@@ -566,7 +555,7 @@ impl Plan<'_> {
         match &self.refs {
             RefsFate::None => {}
             RefsFate::Deleted => done.push("refs deleted".to_string()),
-            RefsFate::Kept(run) => done.push(format!("refs kept: {}", shared_with(run))),
+            RefsFate::Kept(why) => done.push(format!("refs kept: {why}")),
         }
         done.join("; ")
     }
@@ -591,11 +580,11 @@ impl Plan<'_> {
             Some((branch, BranchFate::Kept(why))) => steps.push(format!("keep branch {branch}: {why}")),
             None => {}
         }
-        let prefix = refs_prefix(&self.state.run_id);
+        let prefix = self.state.refs_prefix();
         match &self.refs {
             RefsFate::None => {}
             RefsFate::Deleted => steps.push(format!("delete the refs under {prefix}")),
-            RefsFate::Kept(run) => steps.push(format!("keep the refs under {prefix}: {}", shared_with(run))),
+            RefsFate::Kept(why) => steps.push(format!("keep the refs under {prefix}: {why}")),
         }
         if steps.is_empty() {
             steps.push("record it as closed; nothing else is left".to_string());
@@ -643,7 +632,7 @@ impl Plan<'_> {
             Some((branch, BranchFate::Kept(why))) => world.say(&format!("kept branch {branch}: {why}")),
             None => {}
         }
-        let prefix = refs_prefix(run_id);
+        let prefix = self.state.refs_prefix();
         match &self.refs {
             RefsFate::None => {}
             RefsFate::Deleted => {
@@ -654,7 +643,7 @@ impl Plan<'_> {
                     world.say(&format!("deleted the refs under {prefix}"));
                 }
             }
-            RefsFate::Kept(run) => world.say(&format!("kept the refs under {prefix}: {}", shared_with(run))),
+            RefsFate::Kept(why) => world.say(&format!("kept the refs under {prefix}: {why}")),
         }
         record_in_state(host, cwd, self.state, |s| s.closed = Some(closed.clone()), "the run was closed")?;
         world.say(&format!("closed run {run_id}: {closed}"));

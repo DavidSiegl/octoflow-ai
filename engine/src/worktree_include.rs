@@ -39,6 +39,12 @@ done' _ > "$t" || exit 1
 git check-ignore -z --stdin < "$t"
 [ $? -le 1 ]"#;
 
+/// Prints, of the paths on stdin, each ended by a NUL and relative to $1, those with something at them, a dangling link
+/// included, each ended by a NUL.
+const THERE: &str = r#"cd -- "$1" && xargs -0 sh -c 'for p; do
+    if [ -e "./$p" ] || [ -L "./$p" ]; then printf "%s\0" "$p"; fi
+done' _"#;
+
 /// The files .worktreeinclude lists for one tree. Paths are relative to a top level, the checkout's and the tree's
 /// alike.
 #[derive(Debug, PartialEq, Eq)]
@@ -78,6 +84,12 @@ pub fn listed_files(host: &dyn Host, cwd: &str, patterns: &[u8], tree: &str) -> 
     let copied: HashSet<&String> = files.iter().collect();
     let left_out = to_copy.iter().filter(|path| !copied.contains(path)).cloned().collect();
     Ok(ListedFiles { checkout, files, left_out })
+}
+
+/// Of files, ListedFiles::files, those the working tree whose top level is tree has something at already, in their
+/// order. Errors: the shell fails.
+pub fn there_already(host: &dyn Host, tree: &str, files: &[String]) -> Result<Vec<String>, OrchestratorError> {
+    utf8_paths(&sh_over_paths(host, tree, THERE, files)?)
 }
 
 /// Of paths, those UNCOMMITTED prints for the working tree whose top level is top, in their order; none in a submodule

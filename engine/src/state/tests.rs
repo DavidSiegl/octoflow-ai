@@ -231,6 +231,8 @@ fn answering_reviews_and_a_review_rounds_fields_are_saved_only_when_set() {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
+        left_out: BTreeSet::new(),
+        known_off_branch: BTreeSet::new(),
         unknown: Object::new(),
     };
     state.watch_fixes = vec![fix.clone()];
@@ -308,6 +310,22 @@ fn the_merged_base_is_saved_only_when_set_and_a_state_without_it_reads_as_none()
 }
 
 #[test]
+fn a_run_names_its_refs_by_its_key_unless_its_state_says_by_its_id() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    let text = state.to_text();
+    assert!(!["refs_by_id", "tree_by_hand", "brought_over"].iter().any(|field| text.contains(field)), "{text}");
+    // As a state an earlier release saved reads.
+    let read = RunState::from_text(&text).unwrap();
+    assert_eq!((read.refs_by_id, read.round_ref(2).as_str()), (false, "refs/orchestrator/a1b2c3/round/2"));
+
+    (state.refs_by_id, state.tree_by_hand, state.brought_over) = (true, true, vec!["a.txt".into()]);
+    let read = RunState::from_text(&state.to_text()).unwrap();
+    assert_eq!(read, state);
+    assert_eq!(read.lock_ref("tests"), "refs/orchestrator/20260929-120000-a1b2c3/locked/tests");
+    assert_eq!(read.round_ref(2), "refs/orchestrator/20260929-120000-a1b2c3/round/2");
+}
+
+#[test]
 fn a_setup_owed_is_saved_only_when_set_and_a_state_without_it_owes_none() {
     let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
     let text = state.to_text();
@@ -331,6 +349,8 @@ fn a_review_round_is_worded_by_its_threads() {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
+        left_out: BTreeSet::new(),
+        known_off_branch: BTreeSet::new(),
         unknown: Object::new(),
     };
     state.watch_fixes = vec![fix(&["a", "b", "c"])];
@@ -372,6 +392,8 @@ fn a_fix_round_is_worded_with_its_cause_and_number_past_a_lowered_limit_too() {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
+        left_out: BTreeSet::new(),
+        known_off_branch: BTreeSet::new(),
         unknown: Object::new(),
     };
     state.watch_fixes = vec![fix(FixCause::Conflict(vec![])), fix(FixCause::Checks(vec!["build".into()]))];

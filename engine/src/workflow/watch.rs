@@ -125,6 +125,8 @@ impl<'a> Workflow<'a> {
             }
             Judged::Fix { head, cause } => {
                 let quality_round_before = self.state.quality_round;
+                let branch = s.branch.as_deref().unwrap_or_default();
+                let known_off_branch = self.off_branch_before(&s.own_worktree(&s.cwd), branch)?;
                 let fix = WatchFix {
                     head,
                     cause,
@@ -135,6 +137,8 @@ impl<'a> Workflow<'a> {
                     asked: BTreeMap::new(),
                     reply_failures: 0,
                     questions: BTreeSet::new(),
+                    left_out: BTreeSet::new(),
+                    known_off_branch,
                     unknown: Object::new(),
                 };
                 self.state.watch_fixes.push(fix);
@@ -215,7 +219,8 @@ impl<'a> Workflow<'a> {
     /// already committed is not made again; a review round that pushed only posts the replies it has not posted. A
     /// merge that conflicts in nothing takes no turn, and a checks round of a head GitHub lists no failed check of any
     /// more (one run again, say), or a review round one of whose threads threads no longer holds (resolved since),
-    /// ends at once, dropped.
+    /// ends at once, dropped. A round that stopped for commits its role made off the run's branch, resumed without
+    /// them, takes its turns again (settle_left_out).
     ///
     /// The run's base (RunState::base) moves to where the change leaves the base branch: for a conflict round, the
     /// base's commit it merges; with the gate, for a checks or review round, the merge-base of the branch and origin's
@@ -227,7 +232,7 @@ impl<'a> Workflow<'a> {
     /// before a resume; post_replies'; saving fails.
     pub(super) fn fix_round(&mut self, url: &str, threads: &[ReviewThread]) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
-        let fix = self.state.watch_fixes[k - 1].clone();
+        let mut fix = self.state.watch_fixes[k - 1].clone();
         if fix.pushed.is_some() {
             return self.post_replies(url);
         }
@@ -241,6 +246,7 @@ impl<'a> Workflow<'a> {
             local_gate::preflight(self.host)?;
         }
         self.open_fix_tree(&fix.head)?;
+        fix = self.state.watch_fixes[k - 1].clone();
         let report_path = format!("{}/watch-fix-{k}.md", self.state.dir());
         let text = match &fix.cause {
             FixCause::Conflict(files) => self.conflict_prompt(&fix.head, files, &report_path)?,
@@ -260,6 +266,7 @@ impl<'a> Workflow<'a> {
             },
         };
         if let Some(text) = text {
+            let text = text + &self.left_out_note(k)?;
             self.answer_round(k, &fix, &report_path, text)?;
         }
         let pushed = self.push_fix(k, &fix)?;
@@ -620,13 +627,14 @@ impl<'a> Workflow<'a> {
             // round once the pull request's branch has it.
             let pushed = self.fetch(&branch)?;
             let base = self.merge_base_with_origin(&cwd, &pushed)?;
-            self.owe_setup(&base)?;
+            self.owe_setup(&base, vec![])?;
         }
         if !there {
             self.reaching_origin(|| self.host.add_branch_worktree(&cwd, &tree, &branch))?;
             self.human.log(&format!("fixing on {branch} in worktree {tree}"));
         } else {
             self.on_run_branch(&tree, &branch)?;
+            self.settle_left_out(self.state.watch_fixes.len(), &tree, &branch)?;
             if let Some(at) = self.host.git_head(&tree)?.filter(|at| at != head) {
                 // Fetched first: head may be a push this clone has not seen.
                 self.fetch(&branch)?;
@@ -722,35 +730,6 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
-    /// Check that the worktree tree is on branch, the run's branch, which the human or a role may have switched.
-    /// Errors: git's; the tree is on another branch or detached, which the error asks the human to put right. Where
-    /// commits were made there that branch lacks, it also says how to take the round's over, since a resume finds the
-    /// round's report written and goes on with what branch holds.
-    fn on_run_branch(&self, tree: &str, branch: &str) -> Outcome<()> {
-        if self.host.checked_out_branch(tree)?.as_deref() == Some(branch) {
-            return Ok(());
-        }
-        let git_ref = format!("refs/heads/{branch}");
-        let at = self.head_commit(tree)?;
-        let take_over = if self.host.is_ancestor(tree, &at, &git_ref)? {
-            String::new()
-        } else {
-            let how = if self.host.is_ancestor(tree, &git_ref, &at)? {
-                format!("`git merge --ff-only {at}`")
-            } else {
-                "`git cherry-pick` of each".to_string()
-            };
-            format!(
-                ", take over the commits there that {branch} lacks (`git log {branch}..{at}`) if they are the fix \
-                 round's, by {how},"
-            )
-        };
-        Err(Stopped::Failed(OrchestratorError(format!(
-            "worktree {tree} is not on {branch}, the run's branch; check {branch} out there{take_over} and resume the \
-             run"
-        ))))
-    }
-
     /// The files staged in the fix tree wd holding conflict markers that fix round fix's turn left, sorted
     /// (Host::staged_conflict_markers): judged against every commit the staged tree may take a line from, so that
     /// a marker-like line one of them brought in is not one: fix.head; the base's commit a conflict round merged
@@ -777,6 +756,7 @@ impl<'a> Workflow<'a> {
     /// Commit what fix round k, fix, changed in the fix tree on top of its branch, a merge in progress concluded with
     /// it, and push the branch, scanned for secrets first as publish does (rewrite_on_leak); returns the branch's
     /// commit, fix.head when nothing changed. Errors: git's; the tree no longer on the run's branch (on_run_branch);
+    /// commits of the round's left off it (check_left_off_branch), what is on it committed but not pushed;
     /// conflict markers the round's turn left (left_markers), for the human to resolve, the round's changes left
     /// staged; a secret found, which leaves the commit unpushed.
     fn push_fix(&mut self, k: usize, fix: &WatchFix) -> Outcome<String> {
@@ -805,6 +785,8 @@ impl<'a> Workflow<'a> {
             };
             self.host.git(&wd, &["commit", "--quiet", "-m", &title, "-m", &body])?;
         }
+        // Once what the turn left is committed, so that a branch squashed into the tree counts as taken in.
+        self.check_left_off_branch(k, &wd, &branch)?;
         let head = self.host.git_head(&wd)?.unwrap_or_default();
         if head != fix.head {
             let leaks = self.state.leaks_path(&format!("watch-fix-{k}"));

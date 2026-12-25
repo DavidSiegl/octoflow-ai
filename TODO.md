@@ -264,9 +264,9 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   the built-in `product-team`, whose requirements name no file and whose `design.md` lists the
   components, gets a finding to weigh for every path on every quality round. Raised by review 20 of
   product-team-workflow (F4, 2026-10-25): "the gate reads file names from the spec and this spec is in business
-  terms by design". The workflow file's header says so. Decided against (the user's ruling, 2026-11-11): the check reading
-  every non-editing step's file that precedes the first editing step, or a workflow key naming the file that holds
-  the paths; only the contract step names paths in the built-in workflows, and the finding is one to weigh.
+  terms by design". The workflow file's header says so. Decided against (the user's ruling, 2026-11-11): the check
+  reading every non-editing step's file that precedes the first editing step, or a workflow key naming the file that
+  holds the paths; only the contract step names paths in the built-in workflows, and the finding is one to weigh.
 - **Is 3 GB the right memory limit for the agentbox0 Jenkins agent?** All builds on the node share its container's
   `mem_limit: 3g` (Homelab `jenkins/agentbox0.yaml`), which this repo cannot change. Since `ci/cargo-lock.sh`, two of
   this repository's builds compile Rust at once only when the Gate stage's clippy, outside the lock, checks the desktop
@@ -303,8 +303,8 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   request's review shows them, and each may take `PROOF_TIMEOUT`. Kept: a demonstrated defect is what the human
   most needs to see in a draft. Raised by the same review.
 - **A run that is never closed keeps its local refs.** A locking step's commit stays under
-  `refs/orchestrator/<key>/locked/` (`RunState::lock_ref`) until the run ends `done` (`Workflow::clean_up_locks`) or
-  is closed (`close_run`, `engine/src/cli/close.rs`), and each round's snapshot under `refs/orchestrator/<key>/round/`
+  `refs/orchestrator/<run id>/locked/` (`RunState::lock_ref`) until the run ends `done` (`Workflow::clean_up_locks`) or
+  is closed (`close_run`, `engine/src/cli/close.rs`), and each round's snapshot under `refs/orchestrator/<run id>/round/`
   (`RunState::round_ref`) until it is closed, `done` keeping them for the Changes tab. Left: the refs of a run nobody
   closes, `done` ones' round snapshots included (`close --all` closes them all in one command), of one closed by a
   release whose `close` left them, and of one whose run directory was deleted by hand, which `close` cannot find;

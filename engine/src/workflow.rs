@@ -50,6 +50,7 @@ use step_prompt::RunView;
 
 mod gate_switch;
 mod locks;
+mod off_branch;
 mod origin;
 mod owner;
 mod proof_runs;
@@ -541,6 +542,10 @@ impl<'a> Workflow<'a> {
         if self.gate_ahead() {
             local_gate::preflight(self.host)?;
         }
+        // Last, since it may take minutes. A run past its steps starts no role in this worktree.
+        if self.state.worktree.is_some() && !past_the_steps(&self.state.phase) {
+            self.set_up_tree()?;
+        }
         Ok(())
     }
 
@@ -662,7 +667,7 @@ impl<'a> Workflow<'a> {
         }
         let base_branch = self.base_branch()?;
         let base = self.fetch(&base_branch)?;
-        self.owe_setup(&base)?;
+        self.owe_setup(&base, vec![])?;
         let added = self.host.add_worktree(&cwd, &worktree, &base);
         // Also for a tree made anew by a resume, which has none of what the run's turns did in the one that is gone.
         // git may fail with the tree made, as by its post-checkout hook or a Ctrl-C while that runs, and a resume then
@@ -683,12 +688,15 @@ impl<'a> Workflow<'a> {
 
     /// The path of the run's own worktree (RunState::own_worktree), whether or not it is made yet, for the run to do
     /// work there, and in no other. Errors: the run is refused another one, which stays untouched (refused_worktree);
-    /// its agents are then closed, as one that was started there would go on there after a resume. git's or a fetch's.
-    fn own_worktree_for(&self, work: Work) -> Outcome<String> {
+    /// its agents are then closed, as one that was started there would go on there after a resume, and where the human
+    /// is to make the run's own, that is noted for the resume (RunState::tree_by_hand), saved as the run fails. git's
+    /// or a fetch's.
+    fn own_worktree_for(&mut self, work: Work) -> Outcome<String> {
         let s = &self.state;
         if let Some(refusal) = refused_worktree(self.host, &s.cwd, s, work, |branch| self.fetch(branch))? {
             self.agents.close(s, self.human);
-            return Err(refusal.into());
+            self.state.tree_by_hand |= refusal.tree_by_hand;
+            return Err(refusal.error.into());
         }
         Ok(s.own_worktree(&s.cwd))
     }
@@ -1158,27 +1166,6 @@ impl<'a> Workflow<'a> {
         }
     }
 
-    /// Fail if HEAD is not the run's branch, which holds the Builder's uncommitted change until publishing; a run
-    /// with nothing to publish, whose branch publish is leaving, is not checked.
-    ///
-    /// Otherwise the commit lands on whatever the human checked out, and the run's branch is pushed without it.
-    fn check_branch(&self) -> Result<(), OrchestratorError> {
-        let s = &self.state;
-        let branch = match &s.branch {
-            Some(b) if self.will_push() => b,
-            _ => return Ok(()),
-        };
-        let current = self.host.checked_out_branch(s.work_dir())?;
-        if current.as_ref() != Some(branch) {
-            return Err(OrchestratorError(format!(
-                "{} is on {}, not {branch}, which holds this run's change; check out {branch} and resume",
-                s.work_dir(),
-                current.as_deref().unwrap_or("HEAD")
-            )));
-        }
-        Ok(())
-    }
-
     /// Fail if the working tree has uncommitted changes: the commit takes every change in it, so it must hold only
     /// the Builder's. The error says what to do with them, which differs once a run that is not to push has been
     /// started: what is committed after that is judged as its change (base_where_started).
@@ -1514,7 +1501,7 @@ impl<'a> Workflow<'a> {
             let base = self.fetch(&base_branch)?;
             if !self.host.is_ancestor(&work_dir, &base, "HEAD")? {
                 // The base moved on, so what the tree was set up for may be out of date.
-                self.owe_setup(&base)?;
+                self.owe_setup(&base, vec![])?;
             }
             base
         } else {

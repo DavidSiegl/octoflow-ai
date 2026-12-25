@@ -468,6 +468,7 @@ fn a_new_run_takes_the_defaults_and_the_flags() {
     assert_eq!((state.task.as_str(), state.cwd.as_str(), state.phase.as_str()), ("a task", "/proj", "spec"));
     assert_eq!((state.workflow.as_str(), pipeline.name()), ("default", "default"));
     assert_eq!((state.max_rounds, state.turn_timeout, state.max_quality_rounds), (3, 1800, 3));
+    assert!(state.refs_by_id);
     assert_eq!(
         (state.pull_request, &state.worktree, &state.quality_gate, &state.machine),
         (true, &None, &QualityGate::Never, &None)

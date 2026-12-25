@@ -1213,6 +1213,13 @@ pub(super) fn waiting_path(path: &str) -> String {
     format!("{stem}.waiting")
 }
 
+/// Where a fix round's report at path is moved whose work the human left out (Workflow::settle_left_out), over one
+/// moved there before.
+pub(super) fn left_out_path(path: &str) -> String {
+    let (stem, ext) = split_extension(path);
+    format!("{stem}.left-out{ext}")
+}
+
 /// Where a malformed handoff file is moved for its retry (Workflow::set_aside): a verdict file, or a review round's
 /// report.
 pub(super) fn rejected_path(path: &str) -> String {

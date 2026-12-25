@@ -94,7 +94,9 @@ never pushed (an in-place `--no-pr` run records no base, and is not checked); in
 copy and which command to run, if any), and `set_up_tree` (`workflow/tree_setup.rs`), last before the first step,
 after `switch_to_branch` moved the worktree and before a watch's fix round opens its agent, copies the files and runs
 the command, each a job waited for by `await_job`, and clears it: so a resume sets up exactly the trees whose setup
-did not finish. `Host::fetch` gives the commit `origin`'s branch is at, and the run reads the branch by that commit
+did not finish. A worktree the human makes as the run's error told them (`tree_by_hand`, saved with that refusal) is
+owed its setup too, which the resume does before a role starts, sparing the files and changes they had put there
+(`brought_over`). `Host::fetch` gives the commit `origin`'s branch is at, and the run reads the branch by that commit
 from then on, never by the short name `origin/<branch>`, which a tag or a local branch may have too. Each fetch of the
 run runs in the project's checkout, where a relative `origin` URL resolves, and goes, as `gh`'s lookup of `origin`
 does, through `reaching_origin` (`workflow/origin.rs`), which waits out a short outage of `origin`; each read of
@@ -211,7 +213,7 @@ verdict step, its verdict line (`verdict_line`) names each verdict of the last r
 
 A locking step (`locks`: the first editing step, which no verdict loop runs again, so that what it locks is
 its own work) locks the change as it stands when each of its turns ends: `Host::lock` snapshots the tree into the
-local ref `refs/orchestrator/<key>/locked/<step>`, which nothing pushes and `done` deletes, and `RunState.locked`
+local ref `refs/orchestrator/<run id>/locked/<step>`, which nothing pushes and `done` deletes, and `RunState.locked`
 saves the paths that differ from the base. After every other editing turn, `Workflow::hold_locks` writes the turn's
 changes to those paths to `locked-<turn's file>.diff` in the run directory, saves a record of them in
 `RunState::restored`, and then restores the paths from the ref (`Host::restore`, the working tree only, a path the ref
@@ -220,11 +222,13 @@ the locked files, and `LOCKED_NOTE` tells each verdict step which files of its r
 diffs are.
 
 After every editing turn, once its locks are held, `Workflow::save_round` saves the work dir as round n's snapshot
-in the local ref `refs/orchestrator/<key>/round/<n>` (`Host::store_snapshot`: a commit on round n−1's snapshot, or
+in the local ref `refs/orchestrator/<run id>/round/<n>` (`Host::store_snapshot`: a commit on round n−1's snapshot, or
 on the base for round 1, with no other ref moved and the index left alone), replacing what an earlier turn of the
 round saved, so it holds the round as its last editing turn left it. The run never reads them: they are the Changes
 tab's view of each round (`/changes?source=round:<k>`). A failure is only logged. `done` deletes the locks' refs and
-keeps these; `close` deletes both, unless another run of the same key is not closed.
+keeps these; `close` deletes both. A run saved without `refs_by_id`, by an earlier release, has the run's key in place
+of its id in these names, so it may share them: `done` and `close` then delete none that another run needs
+(`run_refs::shared_with`).
 
 A workflow with a `proof_command`, such as `python -m pytest -q {proofs}`, has its proof step back findings with
 tests in `{proofs_dir}`, `RunState.proofs_dir(n)` in the run directory, so they never enter the snapshot or the
@@ -329,7 +333,7 @@ and, by `POST /run` and `POST /resume`, which runs started, as the human would s
   | `/pr-states` | by run id, the state of each of those runs' pull requests: `{"state", "draft", "checked_at"}` from `Host::pull_request_state` (one `gh pr view` each), or `{"error"}` when it failed; each answer, a failed one too, is given again for 5 minutes, a merged one's while serve runs (`serve::pr_states`, `PR_STATE_KEPT`), so the app's runs list, which asks as it shows and a little over every 5 minutes after, runs gh at most that often; a URL that begins with `-` is refused, not handed to gh as a flag. `list --pr-state` keeps its own lookup (`fill_pr_states`) |
   | `/files?run=ID` | `{"run", "files"}`: the files in the run's directory that stay inside it (`Host::run_files_inside`, Security below), oldest first, each `{"name", "mtime", "size"}`, size in bytes |
   | `/file?run=ID&name=NAME` | `{"run", "name", "text"}` for one of them, read through `Host::read_inside`: whole, or its last lines only with `&lines=N`, and of those no more than its last MiB (`TAIL_MAX_BYTES` says what is kept), cut on the project's host |
-  | `/changes?run=ID&source=run` or `round:<k>` | what the run changed, for the app's Changes tab (`serve::changes`): `{"source": "worktree", "files"}`, the work dir's tree as committing it would hold it (`Host::tree_snapshot`), while the work dir exists; else `{"source": "branch", "files"}`, the branch, while the branch exists. Either is read from where its HEAD (with `MERGE_HEAD`, a merge in progress counted as the commit it would make) or the branch forks from the commit compared with, so a checkout that lacks that commit does not list its changes reversed. That commit is the base publish last merged into the run (`merged_base` in state.json), so the base's own changes are not listed, also after the run's pull request merged; or `base`, where the run has none saved or `base` descends from it, as a watch conflict round's does; else `{"gone": true}`; `{"source": "none", "files": []}` for a run with no base. Each file is `{"path", "old_path"?, "status", "added", "removed", "binary"}`, a binary one without counts. With `source=round:<k>`, `{"source": "round", "files"}`, round k's own change, from its snapshot's parent (round k−1's snapshot, or the base) to its snapshot (`refs/orchestrator/<key>/round/<k>`); a round with no snapshot is refused with 404, naming it. Every answer carries `"rounds"`, the numbers of the rounds saved, ascending |
+  | `/changes?run=ID&source=run` or `round:<k>` | what the run changed, for the app's Changes tab (`serve::changes`): `{"source": "worktree", "files"}`, the work dir's tree as committing it would hold it (`Host::tree_snapshot`), while the work dir exists; else `{"source": "branch", "files"}`, the branch, while the branch exists. Either is read from where its HEAD (with `MERGE_HEAD`, a merge in progress counted as the commit it would make) or the branch forks from the commit compared with, so a checkout that lacks that commit does not list its changes reversed. That commit is the base publish last merged into the run (`merged_base` in state.json), so the base's own changes are not listed, also after the run's pull request merged; or `base`, where the run has none saved or `base` descends from it, as a watch conflict round's does; else `{"gone": true}`; `{"source": "none", "files": []}` for a run with no base. Each file is `{"path", "old_path"?, "status", "added", "removed", "binary"}`, a binary one without counts. With `source=round:<k>`, `{"source": "round", "files"}`, round k's own change, from its snapshot's parent (round k−1's snapshot, or the base) to its snapshot (`refs/orchestrator/<run id>/round/<k>`); a round with no snapshot is refused with 404, naming it. Every answer carries `"rounds"`, the numbers of the rounds saved, ascending |
   | `/changes/file?run=ID&source=run&path=PATH` | `{"run", "path", "text", "cut"}`: the unified diff of a file the last `/changes` of the run listed, as that change held it (the change now, when serve has not been asked for one since it started), cut after a line end at its first MiB (`DIFF_MAX_BYTES`); 403 for any path it does not list, so no file is read by a path the page made up. Neither route moves a ref or uses the work dir's index: it writes nothing but git objects |
   | `/agent?run=ID&role=ROLE` | for a run in herdr, `{"run", "role", "text"}`: the last lines (`&lines=N`, 200 by default) of what the run's agent of the role shows, through `herdr agent read` |
   | `POST /agent/input?run=ID&role=ROLE` | for a run in herdr, types the JSON body's `{"text"}` into that agent as a prompt (`herdr agent prompt`), or presses its `{"keys"}` (`herdr agent send-keys`) |

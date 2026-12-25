@@ -39,7 +39,7 @@ enum Exit {
 }
 
 /// The quick workflow with the proof command `sh {proofs}`.
-fn proving() -> Pipeline {
+pub(super) fn proving() -> Pipeline {
     replaced(&quick(), |s| s.proof_command = Some(COMMAND.into())).unwrap()
 }
 
@@ -794,11 +794,23 @@ pub(super) fn reviewing_on(
     host: &dyn Host,
     interrupt: &Interrupt,
     pipeline: &Pipeline,
+    state: RunState,
+    body: impl FnOnce(&mut crate::workflow::Workflow, &Told),
+) {
+    playing_on(host, interrupt, pipeline, state, vec![], body);
+}
+
+/// reviewing_on, with the roles' turns played by script.
+pub(super) fn playing_on(
+    host: &dyn Host,
+    interrupt: &Interrupt,
+    pipeline: &Pipeline,
     mut state: RunState,
+    script: Script,
     body: impl FnOnce(&mut crate::workflow::Workflow, &Told),
 ) {
     (state.phase, state.round, state.workflow) = ("review".into(), 1, pipeline.name().into());
-    let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), vec![]);
+    let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), script);
     let (clock, told) = (FakeClock::default(), Told::default());
     let with = Collaborators {
         host,
