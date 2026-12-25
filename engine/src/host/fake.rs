@@ -681,9 +681,8 @@ impl FakeState {
             }
             ["commit", "--quiet", "-m", _, "-m", _, trailers @ ..] if trailer_args(trailers) => self.commit(cwd),
             ["worktree", ..] => return self.git_worktree(args),
-            // The setting gives the worktree a HEAD log, which is not modelled.
-            ["-c", "core.logAllRefUpdates=true", "worktree", ..] => return self.git_worktree(&args[2..]),
-            // No commit was made off a branch.
+            // A HEAD log is there, and no commit was made off a branch.
+            ["reflog", "exists", "HEAD"] => return ok(""),
             ["-c", "log.showSignature=false", "log", "--walk-reflogs", ..] => return ok(""),
             ["fetch", "--quiet", "--no-tags", "origin", _]
                 if self.fetch_error.is_some() && fails(&mut self.fetch_failures_left) =>

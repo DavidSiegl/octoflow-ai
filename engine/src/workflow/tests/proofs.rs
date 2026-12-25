@@ -706,7 +706,8 @@ fn a_ctrl_c_while_a_proof_runs_stops_it_with_what_it_started() {
 // -- A proof in a worktree run -------------------------------------------------------------------------------------
 
 /// The repository's Host, but for the secret scans, which find nothing, and for what it asks of GitHub, where
-/// any origin is https://github.com/o/r, its pull request 1 is opened, and each reply to a thread is reply-1.
+/// any origin is https://github.com/o/r, its pull request 1 is opened, and each reply to a thread is reply-1. A pull
+/// request watched is open at origin's BRANCH, its check build failed.
 pub(super) struct Unscanned<'h>(pub &'h dyn Host);
 
 impl Host for Unscanned<'_> {
@@ -762,6 +763,12 @@ impl Host for Unscanned<'_> {
         _draft: bool,
     ) -> Result<String, crate::error::OrchestratorError> {
         Ok("https://github.com/o/r/pull/1".to_string())
+    }
+
+    fn watched_pr(&self, cwd: &str, _url: &str) -> Result<crate::host::WatchedPr, crate::host::GhError> {
+        let head = self.0.remote_branch_commit(cwd, super::pull_request::BRANCH).unwrap().expect("a pushed branch");
+        let build = crate::host::Check { name: "build".into(), outcome: crate::host::CheckOutcome::Failed, url: None };
+        Ok(crate::host::WatchedPr::Open { head, conflicting: None, checks: vec![build] })
     }
 
     fn reply_to_thread(

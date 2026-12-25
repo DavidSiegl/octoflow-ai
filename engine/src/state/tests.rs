@@ -231,7 +231,7 @@ fn answering_reviews_and_a_review_rounds_fields_are_saved_only_when_set() {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
-        left_out: BTreeSet::new(),
+        left_out: None,
         known_off_branch: BTreeSet::new(),
         unknown: Object::new(),
     };
@@ -349,7 +349,7 @@ fn a_review_round_is_worded_by_its_threads() {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
-        left_out: BTreeSet::new(),
+        left_out: None,
         known_off_branch: BTreeSet::new(),
         unknown: Object::new(),
     };
@@ -392,7 +392,7 @@ fn a_fix_round_is_worded_with_its_cause_and_number_past_a_lowered_limit_too() {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
-        left_out: BTreeSet::new(),
+        left_out: None,
         known_off_branch: BTreeSet::new(),
         unknown: Object::new(),
     };
@@ -749,6 +749,32 @@ fn fix_rounds_whose_heads_are_full_commit_ids_read() {
         let state = RunState::from_text(&saved_with(&[("watch_fixes", Some(&rounds))])).unwrap();
         let heads: Vec<&str> = state.watch_fixes.iter().map(|fix| fix.head.as_str()).collect();
         assert_eq!(heads, [BASE_COMMIT, id.as_str()]);
+    }
+}
+
+/// A fix round's commits off the run's branch go to git as revisions, as its head does.
+#[test]
+fn a_fix_rounds_commits_off_the_branch_read_only_as_full_commit_ids() {
+    let read = |known: &str, told: &str, at: &str| {
+        let round = format!(
+            r#"[{{"head":"{BASE_COMMIT}","cause":{{"checks":["build"]}},"quality_round_before":0,"ended":null,
+                "left_out":{{"commits":["{told}"],"branch_at":"{at}"}},"known_off_branch":["{known}"]}}]"#
+        );
+        RunState::from_text(&saved_with(&[("watch_fixes", Some(&round))]))
+    };
+    let fix = read(BASE_COMMIT, BASE_COMMIT, BASE_COMMIT).unwrap().watch_fixes.remove(0);
+    let commits = BTreeSet::from([BASE_COMMIT.to_string()]);
+    assert_eq!(fix.known_off_branch, commits);
+    assert_eq!(fix.left_out, Some(LeftOut { commits, branch_at: BASE_COMMIT.into() }));
+    for text in ["--output=x", "main", ""] {
+        for state in [
+            read(text, BASE_COMMIT, BASE_COMMIT),
+            read(BASE_COMMIT, text, BASE_COMMIT),
+            read(BASE_COMMIT, BASE_COMMIT, text),
+        ] {
+            let error = state.unwrap_err().to_string();
+            assert!(error.contains(&format!("{text:?} is not a full commit id")), "{error}");
+        }
     }
 }
 

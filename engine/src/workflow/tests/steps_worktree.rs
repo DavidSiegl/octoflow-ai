@@ -6,12 +6,17 @@
 //! Not here: a fix round's worktree (run_end_worktree.rs); which worktree is the run's own (crate::run_worktree's
 //! tests).
 
+use super::pull_request::BRANCH;
+use super::run_end_worktree::Project;
 use super::unpushed_commits::{approving, building, project, run, speccing, working};
+use super::watch::round;
 use super::*;
 use crate::constants::{PROJECT_DIR, WORKTREES_DIR};
 use crate::host::tests::{put, read, tool, Repo};
 use crate::local_gate::tests::Bench;
 use crate::pipeline::DEFAULT_WORKFLOW;
+use crate::workflow::Workflow;
+use std::os::unix::fs::PermissionsExt;
 
 /// Where a run stopped.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -419,6 +424,64 @@ fn what_the_setup_of_a_worktree_made_as_told_leaves_unignored_stops_the_run_unti
 fn a_run_that_only_has_to_push_goes_on_in_a_worktree_made_as_told() {
     let a = made_by_hand(project_with(&[("octoflow.toml", &setup(""))]), Step::Publish);
     assert_eq!(a.finish(Step::Publish), ["mine.txt"]);
+}
+
+/// Call body with a run's Workflow, its own worktree, made by hand and open to all, and the project, whose
+/// .worktreeinclude lists .env and secrets/, the checkout's and the worktree's each of its own.
+fn with_listed_files_brought_over(body: impl FnOnce(&Project, &mut Workflow, &str)) {
+    let p = Project::new();
+    p.repo.commit(&[(".gitignore", ".env\nsecrets/\n"), (".worktreeinclude", ".env\nsecrets/\n")], "listed");
+    p.repo.git(&["push", "--quiet", "origin", "main"]);
+    let tree = p.own();
+    p.repo.git(&["worktree", "add", "--quiet", "-b", BRANCH, &tree]);
+    p.repo.git(&["push", "--quiet", "origin", BRANCH]);
+    std::fs::set_permissions(&tree, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for name in [".env", "secrets/key"] {
+        put(&format!("{}/{name}", p.repo.path), "the checkout's\n");
+        put(&format!("{tree}/{name}"), "by hand\n");
+    }
+    p.play(&p.repo.path, &tree, vec![], |wf, _| body(&p, wf, &tree));
+}
+
+#[test]
+fn a_worktree_made_as_told_is_open_to_the_user_alone_with_every_listed_file_brought_over() {
+    // Also where the checkout has none of them.
+    for in_checkout in [true, false] {
+        with_listed_files_brought_over(|p, wf, tree| {
+            if !in_checkout {
+                std::fs::remove_file(format!("{}/.env", p.repo.path)).unwrap();
+                std::fs::remove_file(format!("{}/secrets/key", p.repo.path)).unwrap();
+            }
+            wf.state.tree_by_hand = true;
+
+            wf.set_up_tree().unwrap();
+
+            let mode = std::fs::metadata(tree).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{in_checkout}");
+            assert_eq!(read(&format!("{tree}/secrets/key")), "by hand\n");
+        });
+    }
+}
+
+#[test]
+fn a_fix_round_s_second_try_at_the_setup_leaves_what_was_brought_over_as_it_was() {
+    with_listed_files_brought_over(|p, wf, tree| {
+        // As a first try that failed leaves it; and as a refusal does that came after an earlier tree's failed.
+        for by_hand in [false, true] {
+            let brought_over = if by_hand { vec![] } else { vec![".env".into(), "secrets/key".into()] };
+            (wf.state.setup_owed, wf.state.brought_over) = (Some(p.repo.base().into()), brought_over);
+            wf.state.tree_by_hand = by_hand;
+            let head = p.branch_commits().1.unwrap();
+            wf.state.watch_fixes = vec![round(&head, None)];
+
+            wf.open_fix_tree(&head).unwrap();
+
+            for name in [".env", "secrets/key"] {
+                assert_eq!(read(&format!("{tree}/{name}")), "by hand\n", "{by_hand}");
+            }
+            assert!(wf.state.setup_owed.is_none() && !wf.state.tree_by_hand);
+        }
+    });
 }
 
 // -- A run off its branch ----------------------------------------------------------------------------------------

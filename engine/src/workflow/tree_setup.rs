@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use super::{Outcome, Stopped, Workflow};
 use crate::constants::{SETUP_POLL_SECONDS, SETUP_TIMEOUT};
 use crate::error::OrchestratorError;
-use crate::host::{git_status, Host};
+use crate::host::{checked, git_status, Host, DEFAULT_TIMEOUT};
 use crate::host_job::{self, HostJob};
 use crate::project_file::setup_command;
 use crate::summary::format_duration;
@@ -24,11 +24,9 @@ ended "$status""#;
 /// The copy's job, given the checkout, the tree and the list of files, their paths each ended by a NUL, as $1, $2 and
 /// $3: it ends by 0, or by 1 when a file could not be copied, which cp's message in the log names, the others copied.
 /// What is at a file's path in the tree is removed first: a copy of an earlier try may be read-only, and writing into
-/// a hard link would change the file it shares. Only the user may enter the tree from then on, since a file may be open
-/// to others in a directory of the checkout that is not, and git makes the tree's without regard to that. -P copies no
-/// link's target, should one have replaced the file since the list was made. Only cp is started for each file, the looks
-/// before mkdir and rm being the shell's own.
-const COPY: &str = r#"if chmod go-rwx "$2" && xargs -0 sh -c 'from=$1 to=$2 failed=; shift 2
+/// a hard link would change the file it shares. -P copies no link's target, should one have replaced the file since the
+/// list was made. Only cp is started for each file, the looks before mkdir and rm being the shell's own.
+const COPY: &str = r#"if xargs -0 sh -c 'from=$1 to=$2 failed=; shift 2
 for p; do
     at=$to/$p
     { [ -d "${at%/*}" ] || mkdir -p -- "${at%/*}"; } &&
@@ -128,11 +126,15 @@ impl Workflow<'_> {
 
     /// Copy the files of the project's checkout that base's .worktreeinclude lists to the same paths in the run's
     /// worktree, each with its mode, but for those the human brought over (RunState::brought_over), and log which, and
-    /// which were left out; without that file in base, nothing. The worktree is then the user's alone to enter. Errors:
-    /// as set_up_tree's.
+    /// which were left out; without that file in base, nothing. The worktree is the user's alone to enter from before the
+    /// copy on, whoever put the listed files there. Errors: as set_up_tree's.
     fn copy_listed_files(&mut self, base: &str) -> Outcome<()> {
         let (host, tree) = (self.host, self.state.work_dir().to_string());
         let Some(patterns) = patterns_at(host, &self.state.cwd, base)? else { return Ok(()) };
+        // A file may be open to others in a directory of the checkout that is not, and git makes the tree's without regard
+        // to that. A tree the human made may hold such files that the checkout does not, so this goes by the patterns.
+        let close = ["chmod", "go-rwx", tree.as_str()];
+        checked(host, &close, host.run(&close, None, DEFAULT_TIMEOUT)?)?;
         let mut listed = listed_files(host, &self.state.cwd, &patterns, &tree)?;
         let (theirs, to_copy): (Vec<_>, Vec<_>) =
             listed.files.into_iter().partition(|file| self.state.brought_over.contains(file));

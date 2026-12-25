@@ -285,9 +285,10 @@ pub const LOCKED_NOTE: &str = concat!(
 /// Appended to the prompt of a fix round's turn when commits made in the round's worktree off the run's branch are no
 /// part of the round, as when an earlier turn of the round made them and the human left them out.
 pub const LEFT_OUT_NOTE: &str = concat!(
-    "Commits were made in this working tree off the branch it has checked out, and are not part of the change: ",
-    "{commits}. What they did counts as done only where this working tree holds it too, whatever an earlier report ",
-    "of yours says, so go by the working tree, and make the change in it, uncommitted.",
+    "Commits were made in this working tree off the branch it has checked out: {commits}. What they did is part of ",
+    "the change only where this working tree holds it too, whatever an earlier report of yours says, so go by the ",
+    "working tree, and make the change in it, uncommitted. A merge described above as in progress may be committed ",
+    "already.",
 );
 
 // -- The prompts as a set ---------------------------------------------------------------------------------------

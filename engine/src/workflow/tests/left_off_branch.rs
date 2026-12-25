@@ -12,8 +12,9 @@ use super::*;
 use crate::host::tests::{put, read};
 use crate::host::ProcessHost;
 use crate::interrupt::Interrupt;
-use crate::state::{FixCause, FixEnd, WatchFix};
+use crate::state::{FixCause, FixEnd, LeftOut, WatchFix};
 use crate::workflow::Workflow;
+use std::cell::RefCell;
 
 const FIXED: &str = "## Thread 1\nAnswer: fixed\n\nDone.\n";
 const DECLINED: &str = "## Thread 1\nAnswer: declined\n\nNo.\n";
@@ -83,6 +84,11 @@ fn pushed_files(p: &Project, wf: &Workflow, head: &str) -> Vec<String> {
     git(&p.repo.path, &["diff", "--name-only", head, &pushed]).lines().map(str::to_string).collect()
 }
 
+/// WatchFix::left_out for a round that told the human of commit, with the run's branch where it is now.
+fn told_of(p: &Project, commit: &str) -> Option<LeftOut> {
+    Some(LeftOut { commits: [commit.to_string()].into(), branch_at: p.branch_commits().0.unwrap() })
+}
+
 /// Rounds whose role commits fixed.txt on a branch started at from and switches back, with a file more changed on the
 /// run's branch when also_there says so: they stop, and push it once the human did what the error says.
 fn pushes_what_was_taken_over(from: &'static str, also_there: bool) {
@@ -121,7 +127,7 @@ fn pushes_what_was_taken_over(from: &'static str, also_there: bool) {
             let want: &[&str] = if also_there { &["fixed.txt", "more.txt"] } else { &["fixed.txt"] };
             assert_eq!(pushed_files(p, wf, head), want);
             assert_eq!(wf.state.watch_fixes[0].replies.len(), usize::from(cause == review()));
-            assert!(wf.state.watch_fixes[0].left_out.is_empty());
+            assert_eq!(wf.state.watch_fixes[0].left_out, None);
         });
     }
 }
@@ -141,14 +147,26 @@ fn commits_left_off_a_branch_with_changes_of_its_own_are_pushed_once_taken_over(
     pushes_what_was_taken_over(BRANCH, true);
 }
 
-/// A review round whose first turn commits off the run's branch, which it ends on when it switches back. The human
-/// checks the run's branch out, if need be, and resumes: the turn is taken again, second, told of the commit left
+/// What the human does, but for taking the commits over, before the resume of a round that left some off the branch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Leaves {
+    /// Nothing: the role switched back itself.
+    AsItIs,
+    /// Checks the run's branch out.
+    SwitchesBack,
+    /// Removes the round's worktree, HEAD's log with it.
+    RemovesTheWorktree,
+}
+
+const LEAVES: [Leaves; 3] = [Leaves::AsItIs, Leaves::SwitchesBack, Leaves::RemovesTheWorktree];
+
+/// A review round whose first turn commits off the run's branch. The human does as leaves says and resumes: the turn is taken again, second, told of the commit left
 /// out, and the threads are answered by its report.
-fn takes_its_turn_again(back: bool, second: Turn, end: impl Fn(&Project, &Workflow, &str)) {
+fn takes_its_turn_again(leaves: Leaves, second: Turn, end: impl Fn(&Project, &Workflow, &str)) {
     let work = move |tree: &str| {
         git(tree, &["switch", "--quiet", "-c", "try-fix"]);
         commit(tree, "fixed.txt");
-        if back {
+        if leaves != Leaves::SwitchesBack {
             git(tree, &["switch", "--quiet", BRANCH]);
         }
     };
@@ -159,7 +177,11 @@ fn takes_its_turn_again(back: bool, second: Turn, end: impl Fn(&Project, &Workfl
         assert!(error.contains(&format!("`git log {BRANCH}..{at}`")), "{error}");
         assert_nothing_said(p, wf, head);
 
-        git(&p.own(), &["switch", "--quiet", BRANCH]);
+        match leaves {
+            Leaves::AsItIs => {}
+            Leaves::SwitchesBack => drop(git(&p.own(), &["switch", "--quiet", BRANCH])),
+            Leaves::RemovesTheWorktree => drop(p.repo.git(&["worktree", "remove", "--force", &p.own()])),
+        }
         go_on(wf).unwrap();
 
         assert_eq!(prompts.borrow().len(), 1);
@@ -175,10 +197,10 @@ fn takes_its_turn_again(back: bool, second: Turn, end: impl Fn(&Project, &Workfl
 
 #[test]
 fn a_review_round_resumed_without_the_commits_left_out_answers_by_a_turn_taken_again() {
-    for back in [true, false] {
-        takes_its_turn_again(back, turn(DECLINED, |_| {}), |p, wf, head| {
-            assert_eq!(p.branch_commits().1.as_deref(), Some(head), "{back}");
-            assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::Answered), "{back}");
+    for leaves in LEAVES {
+        takes_its_turn_again(leaves, turn(DECLINED, |_| {}), |p, wf, head| {
+            assert_eq!(p.branch_commits().1.as_deref(), Some(head), "{leaves:?}");
+            assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::Answered), "{leaves:?}");
             assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), DECLINED);
         });
     }
@@ -186,9 +208,9 @@ fn a_review_round_resumed_without_the_commits_left_out_answers_by_a_turn_taken_a
 
 #[test]
 fn a_review_round_resumed_without_the_commits_left_out_pushes_what_the_turn_taken_again_changed() {
-    for back in [true, false] {
+    for leaves in LEAVES {
         let second = turn(FIXED, |tree| put(&format!("{tree}/again.txt"), "again\n"));
-        takes_its_turn_again(back, second, |p, wf, head| assert_eq!(pushed_files(p, wf, head), ["again.txt"]));
+        takes_its_turn_again(leaves, second, |p, wf, head| assert_eq!(pushed_files(p, wf, head), ["again.txt"]));
     }
 }
 
@@ -218,16 +240,22 @@ fn a_round_stops_for_a_commit_left_off_the_branch_in_a_clone_whose_git_keeps_no_
         commit(tree, "fixed.txt");
         git(tree, &["switch", "--quiet", BRANCH]);
     };
-    in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
-        p.repo.git(&["config", "core.logAllRefUpdates", "false"]);
-        // The round makes the worktree itself.
-        p.repo.git(&["worktree", "remove", &p.own()]);
+    // In a worktree the round makes itself, and in one that is there, made as an error of the run says.
+    for there in [false, true] {
+        in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+            p.repo.git(&["config", "core.logAllRefUpdates", "false"]);
+            p.repo.git(&["worktree", "remove", &p.own()]);
+            if there {
+                p.repo.git(&["worktree", "add", "--quiet", &p.own(), BRANCH]);
+            }
 
-        let error = go_on(wf).unwrap_err();
+            let error = go_on(wf).unwrap_err();
 
-        assert!(error.contains(&format!("made commits in worktree {} off {BRANCH}", p.own())), "{error}");
-        assert_nothing_said(p, wf, head);
-    });
+            let said = format!("made commits in worktree {} off {BRANCH}", p.own());
+            assert!(error.contains(&said), "{there} {error}");
+            assert_nothing_said(p, wf, head);
+        });
+    }
 }
 
 #[test]
@@ -280,12 +308,12 @@ fn a_commit_made_off_the_branch_before_the_round_is_not_the_round_s() {
         commit(&p.own(), "earlier.txt");
         git(&p.own(), &["switch", "--quiet", BRANCH]);
         let earlier = git(&p.repo.path, &["rev-parse", "earlier"]);
-        let before = wf.off_branch_before(&p.own(), BRANCH).unwrap();
-        assert_eq!(before.iter().collect::<Vec<_>>(), [&earlier]);
-        wf.state.watch_fixes[0].known_off_branch = before;
+        wf.state.watch_fixes.clear();
 
-        go_on(wf).unwrap();
+        // The look finds the check failed, and opens the round.
+        assert!(!wf.look(URL, "main").map_err(|stopped| stopped.to_string()).unwrap());
 
+        assert_eq!(wf.state.watch_fixes[0].known_off_branch, [earlier].into());
         assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::ChangedNothing));
     });
 }
@@ -300,7 +328,7 @@ fn a_worktree_not_made_yet_has_no_commit_from_before_the_round() {
 #[test]
 fn the_round_s_answers_to_the_gate_are_owed_again_with_its_report_and_judged_anew() {
     // Quality round 3 judged, and not judged yet.
-    for (judged, before) in [(true, 3), (false, 2)] {
+    for (judged, before) in [(3, 3), (2, 2)] {
         in_round(build(), vec![], |p, wf, _, _| {
             let dir = wf.state.dir();
             git(&p.own(), &["switch", "--quiet", "-c", "try-fix"]);
@@ -310,24 +338,181 @@ fn the_round_s_answers_to_the_gate_are_owed_again_with_its_report_and_judged_ane
             for name in ["watch-fix-1", "watch-fix-1-1", "watch-fix-1-2"] {
                 put(&format!("{dir}/{name}.md"), name);
             }
-            wf.state.quality_round = 3;
+            (wf.state.round, wf.state.quality_round) = (1, 3);
             wf.state.watch_fixes[0].quality_round_before = 1;
-            wf.state.watch_fixes[0].left_out = [at.clone()].into();
+            wf.state.watch_fixes[0].left_out = told_of(p, &at);
             (wf.state.prompted, wf.state.retried) = (Some("watch-fix-1-2.md".into()), vec!["watch-fix-1.md".into()]);
-            if judged {
-                put(&wf.state.quality_path(1, 3), "GATE: OK\n");
+            for q in 1..=judged {
+                put(&wf.state.quality_path(1, q), "GATE: OK\n");
             }
 
-            wf.settle_left_out(1, &p.own(), BRANCH).unwrap();
+            wf.settle_left_out(&p.own(), BRANCH).unwrap();
 
             for name in ["watch-fix-1", "watch-fix-1-1", "watch-fix-1-2"] {
                 assert!(!std::path::Path::new(&format!("{dir}/{name}.md")).exists(), "{name}");
                 assert_eq!(read(&format!("{dir}/{name}.left-out.md")), name);
             }
             let fix = &wf.state.watch_fixes[0];
-            assert_eq!((fix.quality_round_before, fix.left_out.len()), (before, 0));
+            assert_eq!((fix.quality_round_before, fix.left_out.clone()), (before, None));
             assert_eq!(fix.known_off_branch, [at].into());
             assert_eq!((wf.state.prompted.clone(), wf.state.retried.len()), (None, 0));
+        });
+    }
+}
+
+/// Commit text as a.txt in dir, with that text as the message's subject.
+fn change(dir: &str, text: &str) {
+    put(&format!("{dir}/a.txt"), &format!("{text}\n"));
+    git(dir, &["commit", "--quiet", "--all", "-m", text]);
+}
+
+/// Cherry-pick commit in dir, where it conflicts in a.txt, which is resolved to text.
+fn pick_resolving(dir: &str, commit: &str, text: &str) {
+    let picked = ProcessHost::local(&Interrupt::new()).git(dir, &["cherry-pick", commit]);
+    assert!(picked.is_err(), "no conflict");
+    put(&format!("{dir}/a.txt"), &format!("{text}\n"));
+    git(dir, &["add", "a.txt"]);
+    git(dir, &["-c", "core.editor=true", "cherry-pick", "--continue"]);
+}
+
+#[test]
+fn commits_taken_over_with_a_conflict_resolved_are_pushed_with_the_round_s_report() {
+    let work = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        change(tree, "one");
+        change(tree, "two");
+        git(tree, &["switch", "--quiet", BRANCH]);
+        put(&format!("{tree}/a.txt"), "beside\n");
+    };
+    // Both commits, and only the first, the second being left out then.
+    for both in [true, false] {
+        let again = seen();
+        let second = recording(turn(DECLINED, |_| {}), &again);
+        in_round(review(), vec![turn(FIXED, work), second], |p, wf, head, _| {
+            go_on(wf).unwrap_err();
+            pick_resolving(&p.own(), "try-fix~1", "beside and one");
+            if both {
+                pick_resolving(&p.own(), "try-fix", "beside, one and two");
+            }
+
+            go_on(wf).unwrap();
+
+            assert_eq!(pushed_files(p, wf, head), ["a.txt"], "{both}");
+            assert_eq!(again.borrow().len(), usize::from(!both));
+            let report = read(&format!("{}/watch-fix-1.md", wf.state.dir()));
+            assert_eq!(report, if both { FIXED } else { DECLINED });
+        });
+    }
+}
+
+#[test]
+fn a_round_that_ended_its_turn_on_a_branch_it_only_looked_at_keeps_its_report() {
+    let work = |tree: &str| {
+        put(&format!("{tree}/fixed.txt"), "fixed\n");
+        git(tree, &["switch", "--quiet", "--detach", "main"]);
+    };
+    in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+        p.repo.commit(&[("theirs.txt", "theirs\n")], "main moved on");
+
+        let error = go_on(wf).unwrap_err();
+
+        let told = format!(
+            "worktree {} is not on {BRANCH}, the run's branch; check {BRANCH} out there and resume the run",
+            p.own()
+        );
+        assert_eq!(error, told);
+        assert_nothing_said(p, wf, head);
+
+        git(&p.own(), &["switch", "--quiet", BRANCH]);
+        go_on(wf).unwrap();
+
+        assert_eq!(pushed_files(p, wf, head), ["fixed.txt"]);
+        assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED);
+    });
+}
+
+/// A conflict round whose role resolves a.txt, commits the merge and then more.txt off the run's branch. Call body with
+/// it as in_round does, and with the prompts of its second turn, which makes again.txt.
+fn in_conflict_round(body: impl Fn(&Project, &mut Workflow, &str, &RefCell<Vec<String>>)) {
+    let work = |tree: &str| {
+        put(&format!("{tree}/a.txt"), "both\n");
+        git(tree, &["commit", "--quiet", "--all", "-m", "merged"]);
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        commit(tree, "more.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+    };
+    let again = seen();
+    let second = recording(turn("Again.\n", |tree| put(&format!("{tree}/again.txt"), "again\n")), &again);
+    let cause = FixCause::Conflict(vec!["a.txt".into()]);
+    in_round(cause, vec![turn("Merged.\n", work), second], |p, wf, _, _| {
+        change(&p.own(), "the change");
+        p.repo.git(&["push", "--quiet", "origin", BRANCH]);
+        change(&p.repo.path, "theirs");
+        p.repo.git(&["push", "--quiet", "origin", "main"]);
+        let head = p.branch_commits().1.unwrap();
+        wf.state.watch_fixes[0].head = head.clone();
+        body(p, wf, &head, &again);
+    });
+}
+
+#[test]
+fn a_conflict_round_resumed_without_the_commits_left_out_takes_its_turn_again_on_the_merge() {
+    in_conflict_round(|p, wf, head, again| {
+        let error = go_on(wf).unwrap_err();
+        assert!(error.contains("fix round 1 made commits in worktree"), "{error}");
+        assert_nothing_said(p, wf, head);
+
+        go_on(wf).unwrap();
+
+        assert_eq!(again.borrow().len(), 1);
+        assert_eq!(pushed_files(p, wf, head), ["a.txt", "again.txt"]);
+        let main = git(&p.repo.path, &["rev-parse", "main"]);
+        assert!(p.repo.host.is_ancestor(&p.repo.path, &main, &p.branch_commits().1.unwrap()).unwrap());
+    });
+}
+
+#[test]
+fn a_conflict_round_s_commits_taken_over_are_pushed_with_the_merge_and_no_turn_more() {
+    in_conflict_round(|p, wf, head, again| {
+        go_on(wf).unwrap_err();
+        git(&p.own(), &["merge", "--quiet", "--ff-only", "try-fix"]);
+
+        go_on(wf).unwrap();
+
+        assert_eq!(again.borrow().len(), 0);
+        assert_eq!(pushed_files(p, wf, head), ["a.txt", "more.txt"]);
+    });
+}
+
+#[test]
+fn commits_taken_over_are_judged_by_the_gate_with_the_round_s_reports_kept() {
+    // The round's quality rounds are those after 1, of which it judged 2 and 3, or none.
+    for judged in [3, 1] {
+        in_round(build(), vec![], |p, wf, _, _| {
+            let dir = wf.state.dir();
+            git(&p.own(), &["switch", "--quiet", "-c", "try-fix"]);
+            commit(&p.own(), "fixed.txt");
+            let at = git(&p.own(), &["rev-parse", "HEAD"]);
+            git(&p.own(), &["switch", "--quiet", BRANCH]);
+            (wf.state.round, wf.state.quality_round) = (1, judged);
+            wf.state.watch_fixes[0].quality_round_before = 1;
+            wf.state.watch_fixes[0].left_out = told_of(p, &at);
+            for name in ["watch-fix-1", "watch-fix-1-1"] {
+                put(&format!("{dir}/{name}.md"), name);
+            }
+            for q in 1..=judged {
+                put(&wf.state.quality_path(1, q), "GATE: OK\n");
+            }
+            git(&p.own(), &["merge", "--quiet", "--ff-only", "try-fix"]);
+
+            wf.settle_left_out(&p.own(), BRANCH).unwrap();
+
+            let written = |q| std::path::Path::new(&wf.state.quality_path(1, q)).exists();
+            assert_eq!([1, 2, 3].map(written), [true, judged == 3, false], "{judged}");
+            assert_eq!(wf.state.watch_fixes[0].quality_round_before, 1);
+            for name in ["watch-fix-1", "watch-fix-1-1"] {
+                assert_eq!(read(&format!("{dir}/{name}.md")), name);
+            }
         });
     }
 }

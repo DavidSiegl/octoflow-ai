@@ -1334,8 +1334,7 @@ pub trait Host {
     /// Check branch out in a new worktree of cwd's repository at path, the local branch first brought to origin's:
     /// fetched, then made there when there is no local branch, or moved there when the local one is behind it; a local
     /// branch with commits origin's lacks is kept as it is. Errors: the fetch fails; the local branch and origin's
-    /// have diverged; git refuses the worktree, as for a path already taken or a branch checked out elsewhere. The
-    /// worktree has a HEAD log of its own, which git goes on writing, whatever core.logAllRefUpdates says.
+    /// have diverged; git refuses the worktree, as for a path already taken or a branch checked out elsewhere.
     fn add_branch_worktree(&self, cwd: &str, path: &str, branch: &str) -> Result<(), OrchestratorError> {
         let upstream = self.fetch(cwd, branch)?;
         if let Some(local) = self.branch_commit(cwd, branch)? {
@@ -1351,7 +1350,7 @@ pub trait Host {
             // From the ref, which git sets as the new branch's upstream.
             self.git(cwd, &["branch", "--quiet", branch, &tracking_ref(branch)])?;
         }
-        self.git(cwd, &["-c", "core.logAllRefUpdates=true", "worktree", "add", "--quiet", path, branch]).map(drop)
+        self.git(cwd, &["worktree", "add", "--quiet", path, branch]).map(drop)
     }
 
     /// Whether cwd's repository has a remote named origin: git names its URL. Any exit of git's but 0 counts as

@@ -418,19 +418,30 @@ pub struct WatchFix {
     /// (answered `question`), entered with the reply. Saved only when not empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub questions: BTreeSet<String>,
-    /// The commits off the run's branch that an error of the round told the human how to take over, by full id, each
-    /// the last one on some other branch, until the resume that finds whether they did (Workflow::settle_left_out).
-    /// Saved only when not empty.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub left_out: BTreeSet<String>,
-    /// The commits off the run's branch in the round's worktree that are no part of the round and do not stop it
-    /// (Workflow::check_left_off_branch), named as left_out's: those there from before the round, and those the human
-    /// left out. Saved only when not empty.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    /// The commits off the run's branch that an error of the round told the human how to take over, until the resume
+    /// that finds whether they did (Workflow::settle_left_out). Saved only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<LeftOut>,
+    /// The commits off the run's branch in the round's worktree that do not stop it (Workflow::left_off), named as
+    /// LeftOut::commits: those there from before the round, and those the human was told of and then took over or left
+    /// out. Saved only when not empty.
+    #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
     pub known_off_branch: BTreeSet<String>,
     /// The fields of the record this engine does not know, as read, written after its own.
     #[serde(flatten)]
     pub unknown: Object,
+}
+
+/// What a fix round told the human it left off the run's branch (WatchFix::left_out).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    /// The last commit on each other branch, or on none, by full id.
+    #[serde(deserialize_with = "commits_off_branch")]
+    pub commits: BTreeSet<String>,
+    /// The commit the run's branch was at when the human was first told, by full id: what it has beyond that came
+    /// since.
+    #[serde(deserialize_with = "branch_told_at")]
+    pub branch_at: String,
 }
 
 /// How a fix round ended (WatchFix::ended). Saved as {"pushed": "<commit>"}, "changed_nothing", "answered" or
@@ -748,6 +759,20 @@ fn fix_round_head<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::E
     String::deserialize(d)
         .and_then(|commit| held_to(commit, is_commit_id, COMMIT_ID))
         .map_err(|e| serde::de::Error::custom(format!("head: {e}")))
+}
+
+/// Reads LeftOut::commits and WatchFix::known_off_branch, each commit refused as fix_round_head refuses one.
+fn commits_off_branch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<String>, D::Error> {
+    let commits = BTreeSet::<String>::deserialize(d)?;
+    let held: Result<_, D::Error> = commits.into_iter().map(|c| held_to(c, is_commit_id, COMMIT_ID)).collect();
+    held.map_err(|e| serde::de::Error::custom(format!("commits off the branch: {e}")))
+}
+
+/// Reads LeftOut::branch_at, refused as fix_round_head refuses a commit.
+fn branch_told_at<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d)
+        .and_then(|commit| held_to(commit, is_commit_id, COMMIT_ID))
+        .map_err(|e| serde::de::Error::custom(format!("branch_at: {e}")))
 }
 
 /// Reads a branch a run saved, or null for none, refusing text git takes for no branch's name: the branch goes to git

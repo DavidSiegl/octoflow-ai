@@ -264,9 +264,9 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   the built-in `product-team`, whose requirements name no file and whose `design.md` lists the
   components, gets a finding to weigh for every path on every quality round. Raised by review 20 of
   product-team-workflow (F4, 2026-10-25): "the gate reads file names from the spec and this spec is in business
-  terms by design". The workflow file's header says so. Decided against (the user's ruling, 2026-11-11): the check
-  reading every non-editing step's file that precedes the first editing step, or a workflow key naming the file that
-  holds the paths; only the contract step names paths in the built-in workflows, and the finding is one to weigh.
+  terms by design". The workflow file's header says so. Decided against (the user's ruling, 2026-11-11): the check reading
+  every non-editing step's file that precedes the first editing step, or a workflow key naming the file that holds
+  the paths; only the contract step names paths in the built-in workflows, and the finding is one to weigh.
 - **Is 3 GB the right memory limit for the agentbox0 Jenkins agent?** All builds on the node share its container's
   `mem_limit: 3g` (Homelab `jenkins/agentbox0.yaml`), which this repo cannot change. Since `ci/cargo-lock.sh`, two of
   this repository's builds compile Rust at once only when the Gate stage's clippy, outside the lock, checks the desktop
