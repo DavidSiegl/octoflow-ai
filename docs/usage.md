@@ -303,11 +303,12 @@ URL, a second one, or an `insteadOf` or `pushInsteadOf` setting that applies to 
 the present ones. To go on, set them back and `resume` the run; to use the new ones, start a new run. A user name or
 password in a URL is neither saved nor shown, and changing only that stops nothing. A URL that has an `@` elsewhere too,
 as `https://host/@owner/repo.git` has in its path, works, but is not shown, since what stands before an `@` may be a
-password: the run saves a SHA-256 digest of it, without its login, and stops when that changes. Where it is not clear
-which part of a URL is the login, as in `https://user:pass/word@host/path`, or where a password changes what the rest
-means, as in `ssh://user:password@host:22/path`, whose port git takes for a part of the host's name, the digest is of
-all of it, so a changed password stops the run too. Paths and `file://` URLs have no login and are always shown. A run
-that an earlier release started takes the URLs `origin` has when you first resume it.
+password; nor is one like `https://user:password/path`, where no number stands for the port. The run saves a SHA-256
+digest of it, without its login, and stops when that changes. Where it is not clear which part of a URL is the login, as
+in `https://user:pass/word@host/path`, or where a password changes what the rest means, as in
+`ssh://user:password@host:22/path`, whose port git takes for a part of the host's name, the digest is of all of it, so a
+changed password stops the run too. Paths and `file://` URLs have no login and are always shown. A run that an earlier
+release started takes the URLs `origin` has when you first resume it.
 
 ### Worktree runs
 

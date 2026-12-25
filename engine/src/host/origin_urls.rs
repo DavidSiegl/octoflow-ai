@@ -130,17 +130,31 @@ fn shown(urls: &[String]) -> String {
 
 /// What is saved of url, as git gives a remote's, and compared: the same for two URLs that differ in a clear login
 /// alone (without_login), and for no others. It is the URL without that login; or a digest of it (NOT_SHOWN) where an
-/// `@` is left, as itself or as the `%40` that git decodes, since what stands before one may be a password. A path is
-/// kept as it is, an `@` included: git reads no login in it.
+/// `@` is left, as itself or as the `%40` that git decodes, since what stands before one may be a password, and where
+/// one may stand in place of a port (port_is_none_or_number). A path is kept as it is, an `@` included: git reads no
+/// login in it.
 fn kept(url: &str) -> String {
     if is_path(url) || url.starts_with("file://") {
         return url.to_string();
     }
     let compared = without_login(url).unwrap_or_else(|| url.to_string());
-    match compared.contains('@') || compared.contains("%40") || compared.starts_with(NOT_SHOWN) {
+    let may_hold_login = compared.contains('@') || compared.contains("%40") || !port_is_none_or_number(&compared);
+    match may_hold_login || compared.starts_with(NOT_SHOWN) {
         true => format!("{NOT_SHOWN}{:x}", Sha256::digest(&compared)),
         false => compared,
     }
+}
+
+/// Whether what url, one with a `://`, has after its host's colon, also one written `%3A`, is digits alone or nothing,
+/// rather than the password of a login whose host was left out, as in `https://user:password/path`; true for a url
+/// without a `://`, as ssh's host:path, in which the two cannot be told apart.
+fn port_is_none_or_number(url: &str) -> bool {
+    let Some((_, address)) = url.split_once("://") else { return true };
+    let authority = address.trim_start_matches('/').split('/').next().unwrap_or_default();
+    // The colons within an IPv6 host's brackets start no port.
+    let after_brackets = authority.strip_prefix('[').and_then(|host| host.split_once(']')).map(|(_, after)| after);
+    let decoded = after_brackets.unwrap_or(authority).replace("%3A", ":").replace("%3a", ":");
+    decoded.split_once(':').is_none_or(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// url, which is no path, without the user name and password that git reads in it. None where it has none, and where

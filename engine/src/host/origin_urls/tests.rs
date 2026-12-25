@@ -80,6 +80,12 @@ fn a_url_that_is_no_ssh_one_is_kept_without_the_login_git_reads_in_it() {
         ("https://user:s3cret@h.example/o/r.git", "https://h.example/o/r.git"),
         ("https://user:p%40ss@h.example:8443/o/r.git", "https://h.example:8443/o/r.git"),
         ("https://user@[::1]:8443/o/r.git", "https://[::1]:8443/o/r.git"),
+        // Without a login, and with a port, none after its colon, or an IPv6 host.
+        ("https://h.example:8443/o/r.git", "https://h.example:8443/o/r.git"),
+        ("https://h.example:/o/r.git", "https://h.example:/o/r.git"),
+        ("ssh://h.example:22/o/r.git", "ssh://h.example:22/o/r.git"),
+        ("https://[::1]/o/r.git", "https://[::1]/o/r.git"),
+        ("ssh://[::1]:22/o/r.git", "ssh://[::1]:22/o/r.git"),
         // Paths, in which git reads no login.
         ("file://x%2Fevil@/srv/r.git", "file://x%2Fevil@/srv/r.git"),
         ("/srv/a@b:c/r.git", "/srv/a@b:c/r.git"),
@@ -153,6 +159,14 @@ fn a_url_that_may_still_hold_a_login_is_told_from_every_other_and_not_shown() {
         "user:s3cret@h.example:r.git",
         "helper::https://user:s3cret@h.example/r.git",
         "other://user:s3cret@h.example/r.git",
+        // No host after the login: git takes the user name for one.
+        "https://user:s3cret/r.git",
+        "ssh://user:s3cret/r.git",
+        "ssh://user%3As3cret/r.git",
+        "https:///user:s3cret/r.git",
+        "https://user:12:s3cret/r.git",
+        "https://user:s3]cret/r.git",
+        "helper::https://user:s3cret/r.git",
         // No login, but what is kept of another URL starts so.
         "URL not shown: s3cret",
     ];
