@@ -2,7 +2,8 @@
 //! stops, what it says, and how it goes on; and the commit a run has saved when a Ctrl-C stops the making of its
 //! worktree.
 //!
-//! Not here: how the URLs are read, compared and worded (crate::host::origin_urls' tests).
+//! Not here: how the URLs are read, compared and worded (crate::origin_urls' and crate::host::origin_urls'
+//! tests).
 
 use std::path::Path;
 
@@ -11,6 +12,7 @@ use super::*;
 use crate::herdr::fake::FakeHerdr;
 use crate::host::tests::{put, read, tool, Repo};
 use crate::host::ProcessHost;
+use crate::host_job::tests::until_written;
 use crate::interrupt::Interrupt;
 use crate::local_gate::tests::Bench;
 use crate::pipeline::DEFAULT_WORKFLOW;
@@ -249,16 +251,12 @@ fn a_run_that_is_not_to_push_makes_no_worktree_anew_from_another_origin() {
     assert_eq!(state.head_before_turns.as_ref(), Some(&project.merged));
 }
 
-/// Raise interrupt once there is a file at path, which it waits a minute for.
+/// Raise interrupt once there is a file at path; the thread panics when none comes (until_written).
 fn raised_at(interrupt: &Interrupt, path: &str) -> std::thread::JoinHandle<()> {
     let (interrupt, path) = (interrupt.clone(), path.to_string());
     std::thread::spawn(move || {
-        for _ in 0..6000 {
-            if Path::new(&path).exists() {
-                return interrupt.raise();
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        until_written(&path);
+        interrupt.raise();
     })
 }
 

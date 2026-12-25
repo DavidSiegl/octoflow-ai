@@ -8,8 +8,9 @@ use crate::error::OrchestratorError;
 use crate::harness::Adapter;
 use crate::harness::{AcpProgram, Harness, HARNESSES};
 use crate::herdr::ProcessHerdr;
-use crate::host::{checked, decoded, url_shown, Completed, ExecError, Host, ProcessHost, DEFAULT_TIMEOUT};
+use crate::host::{checked, decoded, Completed, ExecError, Host, ProcessHost, DEFAULT_TIMEOUT};
 use crate::local_gate::{self, ProjectRelease};
+use crate::origin_urls::url_shown;
 use std::cmp::Ordering;
 use std::ffi::OsString;
 

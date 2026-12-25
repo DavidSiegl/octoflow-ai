@@ -11,8 +11,8 @@ use crate::constants::{
 use crate::error::OrchestratorError;
 use crate::git_names::{is_branch_name, is_commit_id};
 use crate::herdr::HerdrServer;
-use crate::host::OriginUrls;
 use crate::json::Object;
+use crate::origin_urls::OriginUrls;
 use crate::pipeline::{Pipeline, DONE, QUALITY};
 use crate::prompts::{saved_prompts, Prompts};
 use crate::timestamp::{epoch_seconds, iso_utc};

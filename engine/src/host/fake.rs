@@ -638,11 +638,14 @@ impl FakeState {
         self.commit_head();
     }
 
-    /// HEAD moved on by a commit.
+    /// HEAD moved on by a commit, which holds the one it was made on and all that one held.
     fn commit_head(&mut self) {
-        if let Some(head) = &mut self.head {
-            *head = commit_on(head);
-        }
+        let Some(parent) = self.head.take() else { return };
+        let made = commit_on(&parent);
+        let held: Vec<String> =
+            self.ancestors.iter().filter(|(_, of)| *of == parent).map(|(commit, _)| commit.clone()).collect();
+        self.ancestors.extend(held.into_iter().chain([parent]).map(|commit| (commit, made.clone())));
+        self.head = Some(made);
     }
 
     /// A git command, played on what the state holds.
@@ -698,7 +701,7 @@ impl FakeState {
                 return Completed::new(if found.is_empty() { 1 } else { 0 }, &found, "");
             }
             ["push", ..] => return self.git_push(args),
-            // What gives a worktree the absolute path of a relative origin (OriginUrls::worktree_push_setting).
+            // What gives a worktree the absolute path of a relative origin (origin_urls::worktree_push_setting).
             ["-c", setting, "push", ..] if setting.starts_with("remote.origin.pushurl=") => {
                 return self.git_push(&args[2..]);
             }

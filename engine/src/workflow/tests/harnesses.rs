@@ -381,7 +381,7 @@ fn each_agent_s_variables_are_exported_before_it_starts() {
     let as_made = ("GIT_NO_REPLACE_OBJECTS".to_string(), "1".to_string());
     let export = |pane: &str, own: &[(String, String)]| Call::Export {
         pane: pane.into(),
-        vars: [&[as_made.clone()], own].concat(),
+        vars: [std::slice::from_ref(&as_made), own].concat(),
     };
     let opencode_s = [("OPENCODE_CONFIG_CONTENT".to_string(), config)];
     assert_eq!(exported, [&export("w1:p1", &[]), &export("w1:p2", &opencode_s), &export("w1:p3", &[])]);

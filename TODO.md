@@ -344,7 +344,7 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   than the change that found it. With `remote.origin.pushurl` set to a relative path (`../origin.git`), git resolves it
   in the run's worktree, where it is no repository, and the push fails: "'../origin.git' does not appear to be a git
   repository". The engine gives the push the absolute path as a push URL of its own
-  (`OriginUrls::worktree_push_setting`, `engine/src/host/origin_urls.rs`), but git adds that to the one configured and
+  (`worktree_push_setting`, `engine/src/host/origin_urls.rs`), but git adds that to the one configured and
   tries both. A relative fetch URL without a push URL works, as does an absolute push URL. What would close it: the
   configured push URL replaced for that push rather than added to; an empty `pushurl` that clears the list needs git
   2.46, and git 2.36.0 is the oldest `doctor` takes.
