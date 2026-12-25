@@ -1,6 +1,5 @@
 //! Cleaning up after a run nothing drives any more: the `close` command, for one run or every run of a project.
 
-use super::run_worktree::{run_worktree, RunWorktree};
 use super::sweep::{Step, Sweep, Sweeper, Swept};
 use super::{record_in_state, refuse_app_run, Connected};
 use std::time::{Duration, Instant};
@@ -15,6 +14,7 @@ use crate::constants::{EXIT_ERROR, RUNS_DIR};
 use crate::error::OrchestratorError;
 use crate::host::{git_status, Host, RunScope};
 use crate::host_job;
+use crate::run_worktree::{run_worktree, RunWorktree};
 use crate::runs::Condition;
 use crate::state::{refs_prefix, Backend, RunState, SavedRun};
 
@@ -140,7 +140,8 @@ enum WorktreeFate {
     /// it published (RunState::published), or, holding nothing, when the run found nothing to publish.
     None,
     /// A finished run's worktree, at this path, holds a --no-pr run's change, or what a run with nothing to publish
-    /// wrote in ignored files (RunState::nothing_to_publish), or git refused to remove it, so it stays.
+    /// wrote in ignored files (RunState::nothing_to_publish), or it is not the run's own, or git refused to
+    /// remove it, so it stays.
     Kept(String),
     /// A failed or stale run's saved worktree cannot be told to be its own (RunWorktree::Other, whose path and why
     /// these are), so it stays, changes and all.

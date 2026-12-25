@@ -272,8 +272,9 @@ spec or ticket needs you (it or its blockers cannot be read, its blockers form a
    ([Deleting run branches](design.md#deleting-run-branches)). An approved run whose changes are all in files
    git ignores opens no pull request: it checks out the base branch again and deletes its branch. A `--worktree` run
    keeps its worktree, detached, if it holds any file besides the engine's own (ignored files included), and
-   removes it otherwise. Its summary, `show`, `list --json`'s `nothing_to_publish` and the app's run view say there
-   was nothing to publish.
+   removes it otherwise; a worktree that is not the run's own ([Worktree runs](#worktree-runs)) stays as it is, and so
+   does the branch while it is checked out there. Its summary, `show`, `list --json`'s `nothing_to_publish` and the
+   app's run view say there was nothing to publish.
 7. **Summary.** When the run ends, it writes `summary.md`, which the pull request also gets: the outcome, the pull
    request, each role's harness and model, and a table of turns with their durations. A finished run also writes
    `metrics.json`, which `metrics` prints
@@ -324,13 +325,15 @@ get access to it through a flag, codex through one or its config of writable fol
 Codex to trust, are read-only, so there it asks before it writes one), opencode through a `permission.external_directory` rule in its
 `OPENCODE_CONFIG_CONTENT`; pi never asks before a write, so it needs nothing.
 
-The worktree is removed once the pull request is open, or the branch pushed by `resume --no-pr`. A failed or `--no-pr`
-run keeps its worktree, whose path `show` prints. `close` removes a failed run's worktree, discarding its changes, but
-keeps a finished `--no-pr` run's, which holds the change. It removes only the run's own, `.octoflow-ai/worktrees/<key>`
-in the project, and says so when it keeps one: another worktree that the run's saved state names, one reached because
-`.octoflow-ai` or `.octoflow-ai/worktrees` is a symbolic link, or one whose key a second run of the project has too. A
-`--worktree` run whose worktree is gone can be resumed only if its pull request is already open or its branch was pushed
-by `resume --no-pr`.
+The worktree is removed once the pull request is open, or the branch pushed by `resume --no-pr`; a fix round of
+`--watch-pr` removes the one it worked in when it ends. A failed or `--no-pr` run keeps its worktree, whose path `show`
+prints. `close` removes a failed run's worktree, discarding its changes, but keeps a finished `--no-pr` run's, which
+holds the change. The run and `close` remove only the run's own, `.octoflow-ai/worktrees/<key>` in the project, and say
+so when they keep one: another worktree that the run's saved state names, one reached because `.octoflow-ai` or
+`.octoflow-ai/worktrees` is a symbolic link, or one whose key a second run of the project has too. A fix round works
+only at the run's own place, which may be reached through such a link; if the saved state names another worktree, the
+run fails and says how to go on. A `--worktree` run whose worktree is gone can be resumed only if its pull request is
+already open or its branch was pushed by `resume --no-pr`.
 
 If the worktree could not be removed because it had changes, it stays, with the run's branch checked out. Once the pull
 request is merged, or has been closed for 14 days, `prune` removes it, if it is the run's own, as `close` tells it, and

@@ -54,7 +54,7 @@ fn merged(merged_at: i64, outcome: Option<CheckOutcome>) -> WatchedPr {
 }
 
 /// A fix round of head, for failing check build, ended as ended says.
-fn round(head: &str, ended: Option<FixEnd>) -> WatchFix {
+pub(super) fn round(head: &str, ended: Option<FixEnd>) -> WatchFix {
     WatchFix {
         head: head.into(),
         cause: FixCause::Checks(vec!["build".into()]),
@@ -617,6 +617,19 @@ fn a_round_given_up_whose_worktree_holds_changes_leaves_it_and_its_branch_alone(
     assert!(calls.iter().flatten().all(|arg| arg != "--force"), "{calls:?}");
     assert!(f.host.state().worktrees.contains_key(&tree));
     assert!(f.told.lines().iter().any(|l| l.starts_with(&format!("could not remove worktree {tree}: "))));
+}
+
+#[test]
+fn a_round_due_in_a_worktree_that_is_not_the_run_s_own_fails_the_run_in_phase_watch_with_no_role_started() {
+    let mut f = mid_fix(FixCause::Checks(vec!["build".into()]), vec![Ok(open(CheckOutcome::Failed))], false);
+    f.state.worktree = Some("/elsewhere/mine".into());
+    f.host.state().worktrees.insert("/elsewhere/mine".into(), BRANCH.into());
+    // No turn is played: one would fail the run otherwise.
+    let error = failure(f.workflow(f.as_saved()).run());
+    assert!(error.contains("does not work in worktree /elsewhere/mine, which is not its own"), "{error}");
+    assert!(pushes(&f).is_empty());
+    let saved = f.saved();
+    assert_eq!((text(&saved, "phase"), text(&saved, "error")), (Some(WATCH.into()), Some(error)));
 }
 
 #[test]

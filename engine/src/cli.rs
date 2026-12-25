@@ -50,7 +50,6 @@ pub mod listing;
 pub mod prune;
 pub mod refresh;
 pub(crate) mod resume_check;
-mod run_worktree;
 pub(crate) mod start;
 pub mod sweep;
 mod workflows;

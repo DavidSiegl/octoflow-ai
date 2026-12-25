@@ -39,6 +39,7 @@ pub mod pull_request;
 pub mod pypi;
 pub mod quality;
 pub mod run_commands;
+pub mod run_worktree;
 pub mod runs;
 pub mod serve;
 pub mod spec_file;

@@ -22,7 +22,7 @@ use crate::git_names::is_branch_name;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
 use crate::host::{git_status, holds_nothing, tracking_ref, Host, PushError, Scanned};
-use crate::host_job::StartError;
+use crate::host_job::{self, StartError};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
 use crate::json::ValueExt;
@@ -39,6 +39,7 @@ use crate::pull_request::{
 };
 use crate::quality::parse_gate;
 use crate::run_commands::RunCommands;
+use crate::run_worktree::{run_worktree, RunWorktree};
 use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
 use crate::state::{AgentStart, PushOnly, RunState};
@@ -1768,54 +1769,64 @@ impl<'a> Workflow<'a> {
 
     /// For a run with nothing to publish (RunState::nothing_to_publish): take its work dir off its branch and delete
     /// the branch, which has no commits of its own, then say so. The project's checkout goes back to the base branch,
-    /// as leave_work_dir has it. A worktree that holds nothing but the engine's files (host::holds_nothing) is
-    /// removed, without force; one that holds a file, if only an ignored one, is kept, detached, since removing it
-    /// would delete what the run wrote there, and so is one git refuses to remove (a locked one, one with a submodule),
-    /// its refusal logged. Each step is safe to take again, for a resume that finds an earlier orchestrator stopped in
-    /// it.
+    /// as leave_work_dir has it. The run's own worktree (run_worktree) is removed, without force, when it holds nothing
+    /// but the engine's files (host::holds_nothing); one that holds a file, if only an ignored one, is kept, detached,
+    /// since removing it would delete what the run wrote there, and so is one git refuses to remove (a locked one, one
+    /// with a submodule), its refusal logged. A worktree that is not the run's own is left as it is, and so is the
+    /// branch, still the run's, while that worktree has it checked out. Each step is safe to take again, for a resume
+    /// that finds an earlier orchestrator stopped in it.
     fn drop_unpublished_branch(&mut self) -> Outcome<()> {
         let s = &self.state;
         let Some(branch) = s.branch.clone() else { return Ok(()) };
         let there = self.host.branch_commit(&s.cwd, &branch)?.is_some();
         let mut worktree_fate = String::new();
-        match &s.worktree {
-            None => {
+        // The worktree that stays with the branch checked out in it, where git would not delete the branch.
+        let mut holder = None;
+        match run_worktree(self.host, &s.cwd, s)? {
+            RunWorktree::None => {
                 let base_branch = self.base_branch()?;
                 self.host.git(&s.cwd, &["switch", "--quiet", &base_branch])?;
             }
-            Some(worktree) => {
-                if self.host.is_worktree(&s.cwd, worktree)? {
-                    // None once removed; else why the worktree stays.
-                    let why_kept = if holds_nothing(self.host, worktree)? {
-                        self.host.try_remove_worktree(&s.cwd, worktree)?.map(|refusal| {
-                            format!("worktree {worktree} kept, detached, as git would not remove it: {refusal}")
-                        })
-                    } else {
-                        Some(format!("what the run wrote is in worktree {worktree}"))
-                    };
-                    worktree_fate = match why_kept {
-                        None => format!("; removed worktree {worktree}"),
-                        Some(why) => {
-                            self.host.git(worktree, &["switch", "--quiet", "--detach"])?;
-                            format!("; {why}")
-                        }
-                    };
-                } else {
-                    // Its directory gone, git still counts the branch as checked out there, and refuses to delete it.
-                    self.host.prune_worktrees(&s.cwd)?;
-                }
+            // Its directory gone, git still counts the branch as checked out there, and refuses to delete it.
+            RunWorktree::Gone => self.host.prune_worktrees(&s.cwd)?,
+            RunWorktree::Own(worktree) => worktree_fate = format!("; {}", self.leave_own_unpublished(&worktree)?),
+            RunWorktree::Other { path, why } => {
+                worktree_fate = format!("; kept worktree {path} ({why})");
+                let checked_out = self.host.checked_out_branches(&s.cwd)?;
+                holder = checked_out.get(&branch).is_some_and(|trees| trees.contains(&path)).then_some(path);
             }
         }
-        if there {
-            self.host.delete_branch(&s.cwd, &branch)?;
-        }
-        self.state.branch = None;
-        self.save()?;
+        let branch_fate = match holder {
+            Some(path) => format!("branch {branch} kept, checked out in {path}"),
+            None => {
+                if there {
+                    self.host.delete_branch(&s.cwd, &branch)?;
+                }
+                self.state.branch = None;
+                self.save()?;
+                format!("branch {branch} deleted")
+            }
+        };
         self.human.log(&format!(
-            "the run changed nothing git tracks, so there was nothing to publish: no pull request, and branch \
-             {branch} deleted{worktree_fate}"
+            "the run changed nothing git tracks, so there was nothing to publish: no pull request, and \
+             {branch_fate}{worktree_fate}"
         ));
         Ok(())
+    }
+
+    /// Remove the run's own worktree at path or detach it, as drop_unpublished_branch has it, and say which in words
+    /// for its line in the log. Errors: git's, but for a refusal to remove it.
+    fn leave_own_unpublished(&self, path: &str) -> Result<String, OrchestratorError> {
+        let kept = if holds_nothing(self.host, path)? {
+            match self.host.try_remove_worktree(&self.state.cwd, path)? {
+                None => return Ok(format!("removed worktree {path}")),
+                Some(refusal) => format!("worktree {path} kept, detached, as git would not remove it: {refusal}"),
+            }
+        } else {
+            format!("what the run wrote is in worktree {path}")
+        };
+        self.host.git(path, &["switch", "--quiet", "--detach"])?;
+        Ok(kept)
     }
 
     /// Push the run's branch from wd, the run's work directory or a fix round's worktree, once the scan of its commits
@@ -1877,29 +1888,50 @@ impl<'a> Workflow<'a> {
         }
     }
 
-    /// Once origin has the change (RunState::published): check the base branch out again, or remove the run's worktree.
+    /// Once origin has the change (RunState::published): check the base branch out again, or leave the run's worktree
+    /// (leave_worktree).
     ///
-    /// The base branch leaves the checkout where the human had it, so the next run branches from there too. The
-    /// worktree goes without --force, which git refuses for one with untracked or modified files. publish has
-    /// committed them all, so a refusal means someone changed the worktree since; that, like any failure in removing
-    /// it, is only logged. The run's branch stays either way.
+    /// The base branch leaves the checkout where the human had it, so the next run branches from there too. publish has
+    /// committed every change in the worktree, so git refuses to remove it only if someone changed it since. The run's
+    /// branch stays either way.
     fn leave_work_dir(&self) -> Result<(), OrchestratorError> {
         let s = &self.state;
-        let Some(worktree) = &s.worktree else {
+        if s.worktree.is_none() {
             let base_branch = self.base_branch()?;
             return self.host.git(&s.cwd, &["switch", "--quiet", &base_branch]).map(drop);
-        };
-        let removed = self.host.is_worktree(&s.cwd, worktree).and_then(|is| {
-            if is {
-                self.host.remove_worktree(&s.cwd, worktree, false)?;
-                self.human.log(&format!("removed worktree {worktree}"));
-            }
-            Ok(())
-        });
-        if let Err(e) = removed {
-            self.human.log(&format!("could not remove worktree {worktree}: {e}"));
         }
+        self.leave_worktree();
         Ok(())
+    }
+
+    /// Be done with the worktree the run saved, if it is still there: stop a setup job left running in it, and remove
+    /// it if it is the run's own (run_worktree), without force, which git refuses for one with untracked or modified
+    /// files. What became of it is logged; a failure is only logged too, and leaves it there. Whether none stays.
+    fn leave_worktree(&self) -> bool {
+        let s = &self.state;
+        let removed = match run_worktree(self.host, &s.cwd, s) {
+            Ok(RunWorktree::None | RunWorktree::Gone) => return true,
+            Ok(RunWorktree::Other { path, why }) => {
+                self.human.log(&format!("kept worktree {path} ({why})"));
+                if let Err(e) = host_job::stop_left(self.host, &s.setup_dir()) {
+                    self.human.log(&format!("could not stop the setup left running in worktree {path}: {e}"));
+                }
+                return false;
+            }
+            // The setup first: one a dead orchestrator left there would go on writing.
+            Ok(RunWorktree::Own(path)) => host_job::stop_left(self.host, &s.setup_dir())
+                .and_then(|_| self.host.remove_worktree(&s.cwd, &path, false))
+                .map(|()| path),
+            Err(e) => Err(e),
+        };
+        match &removed {
+            Ok(path) => self.human.log(&format!("removed worktree {path}")),
+            Err(e) => {
+                let worktree = s.worktree.as_deref().unwrap_or_default();
+                self.human.log(&format!("could not remove worktree {worktree}: {e}"));
+            }
+        }
+        removed.is_ok()
     }
 
     /// The step's last file of round n, or "" for no step or no file.
