@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use super::{checked, git_argv, git_test, git_timed, Completed, Host, DEFAULT_TIMEOUT};
+use super::{checked, git_argv, git_test, git_timed, hiding_logins, Completed, Host, DEFAULT_TIMEOUT};
 use crate::constants::{GITLEAKS_ALLOW, GITLEAKS_EXTEND_DEPTH, GITLEAKS_INSTALL, GITLEAKS_TIMEOUT, REMOTE};
 use crate::error::{shortened, OrchestratorError};
 use crate::quality::Leak;
@@ -200,7 +200,7 @@ fn borrow_commits<H: Host + ?Sized>(
         let mut argv = vec!["sh", "-c", FETCH_MISSING, "_", repo, objects, clone, config];
         argv.extend(log_opts.split(' '));
         let log = [&["log", "--shortstat"], &log_opts.split(' ').collect::<Vec<_>>()[..]].concat();
-        checked(host, &git_argv(cwd, &log), host.run(&argv, None, GITLEAKS_TIMEOUT)?)?;
+        checked(host, &git_argv(cwd, &log), hiding_logins(host, cwd, host.run(&argv, None, GITLEAKS_TIMEOUT)?))?;
         make()?;
     }
     Ok(objects.to_string())

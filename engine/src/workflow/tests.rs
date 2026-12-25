@@ -33,6 +33,7 @@ mod locked_files;
 mod one_run;
 mod orchestrator_checks;
 mod origin_changed;
+mod origin_refuses;
 mod other_runs_branch;
 mod other_workflows;
 mod prompt_delivery;

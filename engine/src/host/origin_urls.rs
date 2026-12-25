@@ -1,13 +1,54 @@
-//! What a host's git says of the URLs it reaches origin by (crate::origin_urls).
+//! What a host's git says of the URLs it reaches origin by (crate::origin_urls), and what else it says without their
+//! logins.
 
-use super::{checked, git_argv, Host, DEFAULT_TIMEOUT};
+use super::{checked, git_argv, Completed, Host, DEFAULT_TIMEOUT};
 use crate::constants::REMOTE;
 use crate::error::OrchestratorError;
-use crate::origin_urls::OriginUrls;
+use crate::origin_urls::{without_logins, OriginUrls};
 
 /// What `git remote get-url` exits with for a remote there is none of; another failure, as outside a repository, has
 /// another status.
 const NO_SUCH_REMOTE: i32 = 2;
+/// What `git remote get-url` exits with outside a repository, or in one whose configuration git cannot read: git
+/// reaches no origin from there.
+const NO_REPOSITORY: i32 = 128;
+/// What ssh exits with when it fails itself, which git never does.
+const SSH_FAILED: i32 = 255;
+
+/// proc, a git run in cwd, or a script's that runs git there, with its standard error as crate::origin_urls shows it
+/// (without_logins) when it failed: any git may reach origin, as in a partial clone it fetches what it lacks. When the
+/// URLs cannot be read, words that say so stand in place of what it said.
+pub(super) fn hiding_logins<H: Host + ?Sized, T>(host: &H, cwd: &str, proc: Completed<T>) -> Completed<T> {
+    // ssh's own failure to reach the project's machine: no git ran.
+    let no_git_ran = host.ssh_target().is_some() && proc.status == SSH_FAILED;
+    if proc.status == 0 || no_git_ran || proc.stderr.trim().is_empty() {
+        return proc;
+    }
+    let stderr = match urls_as_printed(host, cwd) {
+        Ok(urls) => without_logins(&proc.stderr, &urls),
+        Err(e) => format!(
+            "what git said is not shown, as {REMOTE}'s URLs, which it may quote with a login, could not be read: {e}"
+        ),
+    };
+    Completed { stderr, ..proc }
+}
+
+/// Every URL git fetches from origin by and pushes to it by in cwd, as git prints it, any login included; none where
+/// there is no origin or no repository. Errors: git cannot be asked.
+fn urls_as_printed<H: Host + ?Sized>(host: &H, cwd: &str) -> Result<Vec<String>, OrchestratorError> {
+    let mut urls = vec![];
+    for args in [&["remote", "get-url", "--all", REMOTE][..], &["remote", "get-url", "--push", "--all", REMOTE]] {
+        let argv = git_argv(cwd, args);
+        // Not by git_run_verbatim, which asks here itself.
+        let proc = host.run_verbatim(&argv, None, DEFAULT_TIMEOUT)?;
+        if [NO_SUCH_REMOTE, NO_REPOSITORY].contains(&proc.status) {
+            return Ok(vec![]);
+        }
+        let printed = checked(host, &argv, proc)?;
+        urls.extend(String::from_utf8_lossy(&printed).split_terminator('\n').map(String::from));
+    }
+    Ok(urls)
+}
 
 /// The URLs git has for origin now in cwd, checkout itself or a linked worktree of it; None when that has no remote
 /// named origin. Errors: git fails, or prints a URL that is not UTF-8.

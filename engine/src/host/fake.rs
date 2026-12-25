@@ -968,10 +968,12 @@ impl Host for FakeHost {
 
     fn exec(&self, argv: &[&str], stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError> {
         // Played as git: a read of origin, git in a script (Host::fetch and the ls-remotes), and the git commands
-        // that read their standard input.
+        // that read their standard input or ask for origin's URLs (origin_urls::hiding_logins).
         let git = match argv {
             ["sh", "-c", ORIGIN_READ, "_", cwd, args @ ..] => Some((*cwd, args)),
-            ["git", "-C", cwd, args @ ..] if matches!(args, ["fmt-merge-msg"] | ["stripspace", ..]) => {
+            ["git", "-C", cwd, args @ ..]
+                if matches!(args, ["fmt-merge-msg"] | ["stripspace", ..] | ["remote", "get-url", ..]) =>
+            {
                 Some((*cwd, args))
             }
             _ => None,

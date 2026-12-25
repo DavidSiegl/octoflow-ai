@@ -1,5 +1,5 @@
-//! What a run saves of the URLs git reaches origin by, how two such records are compared, and what of a URL is shown.
-//! Asking git for the URLs is the host's (crate::host::Host::origin_urls).
+//! What a run saves of the URLs git reaches origin by, how two such records are compared, and what of a URL is shown,
+//! also where git quotes one (without_logins). Asking git for the URLs is the host's (crate::host::Host::origin_urls).
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -7,9 +7,15 @@ use sha2::{Digest, Sha256};
 use crate::constants::REMOTE;
 use crate::error::OrchestratorError;
 
+mod quoted;
+
+pub use quoted::without_logins;
+
 /// What starts the text kept of a URL that is not to be shown (kept); a sha256 in hex follows. A URL that starts with
 /// it itself is kept that way too, so no URL passes for the digest of another.
 const NOT_SHOWN: &str = "URL not shown: ";
+/// What the human is shown in place of such a URL.
+const HIDDEN: &str = "a URL that is not shown, as it may hold a login";
 
 /// Every URL git fetches from origin by and pushes to it by, in git's order, after what `url.<base>.insteadOf` and
 /// `pushInsteadOf` make of them; each as kept gives it, so that it can be saved, and so that two that differ in the
@@ -82,7 +88,7 @@ pub fn url_shown(url: &str) -> String {
 /// What url_shown gives for the URL that kept gave url for.
 fn kept_shown(url: &str) -> String {
     match url.starts_with(NOT_SHOWN) {
-        true => "a URL that is not shown, as it may hold a login".to_string(),
+        true => HIDDEN.to_string(),
         false => url.escape_debug().to_string(),
     }
 }

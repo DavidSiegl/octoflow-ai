@@ -314,6 +314,11 @@ name. A login typed where git reads none cannot always be told from a host, and 
 Paths and `file://` URLs, in which git reads no login, are always shown. A run that an earlier release started takes the
 URLs `origin` has when you first resume it.
 
+What git, ssh or gh says when `origin` cannot be reached is shown and saved the same way, whether or not the run pushes:
+without passwords and HTTP user names, and with "a URL that is not shown, as it may hold a login" in place of a URL, or
+a part of one, that may hold one. An ssh user name stays in it, as in `git@github.com: Permission denied (publickey)`,
+unless a password is with it.
+
 ### Worktree runs
 
 A `--worktree` run works in `.octoflow-ai/worktrees/<key>`, checked out from `origin`'s version of the project's

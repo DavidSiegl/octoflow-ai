@@ -236,6 +236,11 @@ impl FakeTools {
         if let Some(answer) = t.answer_with.as_ref().and_then(|with| with(target.as_deref(), &argv)) {
             return played(&answer);
         }
+        // Every URL of origin's, fetched from or pushed to, is the one a plain `remote get-url` is answered with.
+        let argv: Vec<String> = match argv.iter().any(|w| w == "get-url") {
+            true => argv.into_iter().filter(|w| w != "--all" && w != "--push").collect(),
+            false => argv,
+        };
         if argv == ["true"] {
             return ran(0, "", "");
         }

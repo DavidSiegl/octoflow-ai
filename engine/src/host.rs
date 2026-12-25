@@ -13,7 +13,7 @@ use crate::error::{path_text, OrchestratorError};
 use crate::git_names::{is_branch_name, is_commit_id};
 use crate::harness::{harness, SessionLog};
 use crate::json::ValueExt;
-use crate::origin_urls::OriginUrls;
+use crate::origin_urls::{without_logins, OriginUrls};
 use crate::paths::file_name;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -23,7 +23,7 @@ mod process;
 mod saved_runs;
 mod scan;
 
-use origin_urls::{read_origin_urls, worktree_push_setting};
+use origin_urls::{hiding_logins, read_origin_urls, worktree_push_setting};
 pub use process::ProcessHost;
 pub(crate) use process::{
     kill_group, own_group, run_process, spawn_detached, start_time, unblock_signals, Detached, ProcessError,
@@ -716,9 +716,10 @@ pub trait Host {
     }
 
     /// A git command in cwd whose failure the caller interprets, git using exit status 1 for answers such as "no";
-    /// as run runs it.
+    /// as run runs it, but for the logins of origin's URLs, which a failure's standard error does not hold
+    /// (crate::origin_urls::without_logins).
     fn git_run(&self, cwd: &str, args: &[&str], timeout: u64) -> Result<Completed, OrchestratorError> {
-        self.run(&git_argv(cwd, args), None, timeout)
+        Ok(hiding_logins(self, cwd, self.run(&git_argv(cwd, args), None, timeout)?))
     }
 
     /// git_run, with the output verbatim, as run_verbatim gives it.
@@ -728,7 +729,7 @@ pub trait Host {
         args: &[&str],
         timeout: u64,
     ) -> Result<Completed<Vec<u8>>, OrchestratorError> {
-        self.run_verbatim(&git_argv(cwd, args), None, timeout)
+        Ok(hiding_logins(self, cwd, self.run_verbatim(&git_argv(cwd, args), None, timeout)?))
     }
 
     /// Fetch the branch from origin into its remote-tracking ref (tracking_ref) and return the commit it is at. Use
@@ -1023,7 +1024,8 @@ pub trait Host {
                           GIT_INDEX_FILE=$d/index git read-tree \"$2\" && \
                           GIT_INDEX_FILE=$d/index git checkout-index -f -z --stdin";
             let listed: String = kept.iter().map(|p| format!("{p}\0")).collect();
-            self.check(&["sh", "-c", script, "_", top, git_ref], Some(&listed), DEFAULT_TIMEOUT)?;
+            let argv = ["sh", "-c", script, "_", top, git_ref];
+            checked(self, &argv, hiding_logins(self, top, self.run(&argv, Some(&listed), DEFAULT_TIMEOUT)?))?;
         }
         Ok(())
     }
@@ -1514,11 +1516,13 @@ pub trait Host {
 
     /// The page, https://HOST/OWNER/REPO, of the GitHub repository that gh finds at origin_url, origin's URL as `git
     /// remote get-url` gives it; None when there is none gh knows of, as for a path, another forge's URL or a
-    /// repository gh's login cannot see. Asks GitHub. No error shows origin_url, which may hold a credential. Errors:
-    /// GhError::Unusable when gh is missing or logged out; GhError::Failed, starting with ORIGIN_LOOKUP_FAILED, when gh
-    /// gave no answer, as while GitHub cannot be reached.
+    /// repository gh's login cannot see. Asks GitHub. No error shows a login in origin_url
+    /// (crate::origin_urls::without_logins). Errors: GhError::Unusable when gh is missing or logged out;
+    /// GhError::Failed, starting with ORIGIN_LOOKUP_FAILED, when gh gave no answer, as while GitHub cannot be reached.
     fn github_repository(&self, origin_url: &str) -> Result<Option<String>, GhError> {
-        let failed = |e: OrchestratorError| GhError::Failed(OrchestratorError(format!("{ORIGIN_LOOKUP_FAILED}: {e}")));
+        let shown = |e: OrchestratorError| without_logins(&e.0, &[origin_url.to_string()]);
+        let failed =
+            |e: OrchestratorError| GhError::Failed(OrchestratorError(format!("{ORIGIN_LOOKUP_FAILED}: {}", shown(e))));
         let argv = ["gh", "repo", "view", "--json", "url"];
         let exec = self
             .exec(&["sh", "-c", REMOTE_REPOSITORY], Some(format!("{origin_url}\n").as_bytes()), NETWORK_TIMEOUT)
@@ -1542,7 +1546,7 @@ pub trait Host {
         };
         answered().map(Some).map_err(|e| match e {
             GhError::Failed(e) => failed(e),
-            unusable => unusable,
+            GhError::Unusable(e) => GhError::Unusable(OrchestratorError(shown(e))),
         })
     }
 
@@ -2027,7 +2031,7 @@ fn origin_read<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<S
         }
         e => e.into(),
     })?;
-    checked(host, &git, decoded(exec)?)
+    checked(host, &git, hiding_logins(host, cwd, decoded(exec)?))
 }
 
 /// Whether a yes-or-no git command answers yes: status 0 is yes, 1 is no. Errors: any other status.
@@ -2127,7 +2131,8 @@ fn working_tree<H: Host + ?Sized>(host: &H, cwd: &str) -> Result<String, Orchest
     // The copy sits in a directory of its own, which only its owner can enter whatever mode the copy has once git
     // rewrites it, and which goes whole on exit, with the index.lock a git killed mid-write leaves beside the copy.
     // No index to copy: a repository whose index was never written, from which git starts the copy afresh.
-    Ok(host.check(&["sh", "-c", script, "_", cwd], None, DEFAULT_TIMEOUT)?.trim().to_string())
+    let argv = ["sh", "-c", script, "_", cwd];
+    Ok(checked(host, &argv, hiding_logins(host, cwd, host.run(&argv, None, DEFAULT_TIMEOUT)?))?.trim().to_string())
 }
 
 /// The top level of the working tree cwd is in, an absolute path, every symbolic link in it resolved. Errors: cwd is in

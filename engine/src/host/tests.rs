@@ -2,6 +2,8 @@
 //! scripts on the Host's PATH.
 
 use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 
 use super::saved_runs::parsed_run_states;
@@ -189,6 +191,43 @@ impl FakeSsh {
     fn last(&self) -> Vec<String> {
         self.calls().pop().expect("ssh was called")
     }
+}
+
+/// An HTTP server on this machine that asks for a login and refuses each, by its `host:port`. It answers until the
+/// tests' process ends.
+pub(crate) fn refusing_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().expect("its address").to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("a connection");
+            let mut lines = BufReader::new(stream.try_clone().expect("the connection")).lines();
+            while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
+            let refused = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\
+                           Content-Length: 0\r\nConnection: close\r\n\r\n";
+            // A git that hung up has its answer.
+            let _ = stream.write_all(refused.as_bytes());
+        }
+    });
+    address
+}
+
+/// A Host on this machine whose git asks no one for a login, and has for ssh a script, written into bin, that refuses
+/// each as OpenSSH does, naming the login and the host.
+pub(crate) fn host_refused_by_ssh(bin: &str) -> ProcessHost {
+    let ssh = "#!/bin/sh\n[ \"$1\" = -G ] && exit 1\nwhile [ $# -gt 2 ]; do shift; done\n\
+               echo \"$1: Permission denied (publickey,password).\" >&2\nexit 255\n";
+    tool(bin, "ssh", ssh);
+    let set = [
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_ASKPASS", ""),
+        ("SSH_ASKPASS", ""),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "credential.helper"),
+        ("GIT_CONFIG_VALUE_0", ""),
+        ("no_proxy", "127.0.0.1"),
+    ];
+    ProcessHost::in_environment(environment(Some(bin), &set).into_iter(), &Interrupt::new())
 }
 
 /// ["ssh", "-o", "BatchMode=yes"], the start of every command over SSH, before the sharing options.
@@ -452,6 +491,17 @@ fn github_repository_passes_no_credential_in_a_commands_arguments() {
     tool(&ssh.dir.join("bin"), "gh", GH_RESOLVING_REMOTES);
     ssh.host.github_repository("https://x-access-token:hunter2@github.com/o/r.git").unwrap();
     assert!(!ssh.calls().concat().concat().contains("hunter2"));
+}
+
+#[test]
+fn github_repository_shows_no_login_that_gh_quotes() {
+    let ssh = FakeSsh::new(&[]);
+    for (status, url) in [(1, "https://user:s3cret/r.git"), (4, "https://s3cret@github.com/o/r.git")] {
+        let gh = format!("#!/bin/sh\necho \"gh: no answer from $(git config remote.origin.url)\" >&2; exit {status}\n");
+        tool(&ssh.dir.join("bin"), "gh", &gh);
+        let e = OrchestratorError::from(ssh.host.github_repository(url).unwrap_err()).0;
+        assert!(e.contains("gh: no answer from ") && !e.contains("s3cret"), "{e}");
+    }
 }
 
 #[test]
