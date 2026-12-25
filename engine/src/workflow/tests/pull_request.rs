@@ -17,8 +17,12 @@ pub(super) fn rounds(verdicts: &[&str]) -> Script {
 
 pub(super) const BRANCH: &str = "orchestrator/add-a-token-bucket-rate-limiter-a1b2c3";
 
+/// The git commands f's run started, in order, but for its looks at origin's URLs, which it takes again and again
+/// (Host::origin_urls).
 pub(super) fn git_calls(f: &Fixture) -> Vec<Vec<String>> {
-    f.host.state().git_calls.clone()
+    let looks = [strings(&["remote", "get-url", "--all"]), strings(&["remote", "get-url", "--push", "--all"])];
+    let calls = f.host.state().git_calls.clone();
+    calls.into_iter().filter(|call| !looks.iter().any(|look| call.starts_with(look))).collect()
 }
 
 fn position(calls: &[Vec<String>], start: &[&str]) -> usize {
@@ -142,6 +146,18 @@ fn an_origin_gh_finds_no_repository_at_is_refused_before_the_interview_in_place_
         let host = f.host.state();
         assert_eq!(host.repositories_asked, ["https://x-access-token:hunter2@git.example/o/r.git"]);
         assert!(host.worktrees.is_empty() && host.git_calls.iter().all(|c| c[0] != "fetch"), "{:?}", host.git_calls);
+    }
+}
+
+#[test]
+fn an_origin_whose_login_is_not_clear_is_refused_without_its_url() {
+    let f = Fixture::new(vec![("spec", vec![])]);
+    f.host.state().origin_url = "https://user:hunter2/x@git.example/o/r.git".into();
+    f.host.state().github_repository = Ok(None);
+    let message = failure(f.workflow(RunSettings::default()).run());
+    assert!(message.contains("at origin, a URL that is not shown, as it may hold a login, to open"), "{message}");
+    for (path, text) in &f.host.state().files {
+        assert!(!text.contains("hunter2"), "{path}: {text}");
     }
 }
 
@@ -396,8 +412,13 @@ fn base_is_fast_forwarded_again_before_branching() {
     assert_eq!(wf.run(), verdict(APPROVE));
     let calls = git_calls(&f);
     let switch = position(&calls, &["switch", "-c", BRANCH, UPSTREAM_COMMIT]);
-    let before = [strings(FETCH), strings(FETCHED), strings(&[FAST_FORWARD, &[UPSTREAM_COMMIT]].concat())];
-    assert_eq!(calls[switch - 3..switch], before);
+    let before = [
+        strings(FETCH),
+        strings(FETCHED),
+        strings(&[FAST_FORWARD, &[UPSTREAM_COMMIT]].concat()),
+        strings(&["merge-base", "--is-ancestor", UPSTREAM_COMMIT, UPSTREAM_COMMIT]),
+    ];
+    assert_eq!(calls[switch - 4..switch], before);
     assert_eq!(wf.state().base.as_deref(), Some(UPSTREAM_COMMIT));
     assert!(seen.borrow()[0].contains(&format!("git diff --no-relative {UPSTREAM_COMMIT}")));
 }

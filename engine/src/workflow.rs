@@ -21,7 +21,7 @@ use crate::error::OrchestratorError;
 use crate::git_names::is_branch_name;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
-use crate::host::{git_status, holds_nothing, tracking_ref, without_credentials, Host, PushError, Scanned};
+use crate::host::{git_status, holds_nothing, tracking_ref, url_shown, Host, PushError, Scanned};
 use crate::host_job::{self, StartError};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
@@ -518,9 +518,10 @@ impl<'a> Workflow<'a> {
     fn check_start(&mut self) -> Outcome<()> {
         // A watch reads the pull request alone: it needs neither the working tree nor the tools the steps did.
         if self.state.phase == WATCH {
-            return Ok(());
+            return self.hold_origin();
         }
         self.check_alone()?;
+        self.hold_origin()?;
         // Round 0: the run has not reached its first editing step, so it has no base or branch yet.
         if self.state.round == 0 {
             return self.check_before_interview();
@@ -536,6 +537,44 @@ impl<'a> Workflow<'a> {
             local_gate::preflight(self.host)?;
         }
         Ok(())
+    }
+
+    /// Hold a run that is still to reach origin to origin's URLs (RunState::origin_urls): take the ones of now for the
+    /// run's while no agent was launched that could have changed them, so that a start refused for origin's URL can be
+    /// made again with another, or when the run has none saved; else check that they are still the run's. Whatever
+    /// reaches origin later checks them again (reaching_origin, Host::push_branch). A project without a commit or an
+    /// origin is left to the checks that refuse it. Errors: they are others (OriginUrls::changed_to); git's; saving
+    /// fails.
+    fn hold_origin(&mut self) -> Outcome<()> {
+        let s = &self.state;
+        let makes_worktree = s.worktree.is_some() && s.round == 0;
+        let reaches_origin = self.will_push() || s.watch_pr || makes_worktree;
+        if !reaches_origin || self.host.git_head(&s.cwd)?.is_none() {
+            return Ok(());
+        }
+        let launched = !s.agents.is_empty() || !s.turns.is_empty();
+        if launched && s.origin_urls.is_some() {
+            return Ok(self.require_origin()?);
+        }
+        self.state.origin_urls = self.host.origin_urls(&s.cwd)?;
+        // Before the first agent, the run is saved again in any case.
+        if launched {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// The error that origin's URLs in the project's checkout are no longer the run's (OriginUrls::changed_to); None
+    /// while they are, and for a run that has none saved. Errors: git's.
+    fn origin_change(&self) -> Result<Option<OrchestratorError>, OrchestratorError> {
+        let cwd = &self.state.cwd;
+        let Some(saved) = &self.state.origin_urls else { return Ok(None) };
+        Ok(saved.changed_to(self.host.origin_urls(cwd)?.as_ref(), cwd))
+    }
+
+    /// Fail if origin's URLs are no longer the run's, as origin_change says. Errors: git's too.
+    fn require_origin(&self) -> Result<(), OrchestratorError> {
+        self.origin_change()?.map_or(Ok(()), Err)
     }
 
     /// Open the run's worktree, if it has one, and fail if the run could not push what it makes, run its quality
@@ -619,7 +658,20 @@ impl<'a> Workflow<'a> {
         let base_branch = self.base_branch()?;
         let base = self.fetch(&base_branch)?;
         self.owe_setup(&base)?;
-        self.host.add_worktree(&cwd, &worktree, &base)?;
+        let added = self.host.add_worktree(&cwd, &worktree, &base);
+        // Also for a tree made anew by a resume, which has none of what the run's turns did in the one that is gone.
+        // git may fail with the tree made, as by its post-checkout hook or a Ctrl-C while that runs, and a resume then
+        // goes on in that tree. After a try that made none, the tree that was away may be back, with the commit
+        // recorded for it.
+        let interrupt = self.interrupt;
+        interrupt.finally(|| {
+            if added.is_ok() || self.host.is_worktree(&cwd, &worktree)? {
+                self.state.head_before_turns = Some(base);
+                self.save()?;
+            }
+            Outcome::Ok(())
+        })?;
+        added?;
         self.human.log(&format!("run {run_id} in worktree {worktree}, at {REMOTE}/{base_branch}"));
         Ok(())
     }
@@ -882,10 +934,28 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
+    /// Bring base_branch, which the project's checkout is on, up to origin's, and return the commit HEAD is then at,
+    /// which holds the one fetched: the commit the run's own work starts from. Errors: as Host::fast_forward's, after
+    /// the retries; the branch was moved meanwhile to a commit that does not hold the one fetched, which names both;
+    /// git's.
+    fn updated_base(&self, base_branch: &str) -> Result<String, OrchestratorError> {
+        let cwd = &self.state.cwd;
+        let fetched = self.reaching_origin(|| self.host.fast_forward(cwd, base_branch))?;
+        let start = self.head_commit(cwd)?;
+        if !self.host.is_ancestor(cwd, &fetched, &start)? {
+            return Err(OrchestratorError(format!(
+                "{cwd} is at {start}, which does not hold {fetched}, the commit of {REMOTE}/{base_branch} that \
+                 {base_branch} was just brought up to: something else moved it meanwhile. See that nothing else works \
+                 in that checkout, and resume the run, which brings {base_branch} up to {REMOTE}'s again"
+            )));
+        }
+        Ok(start)
+    }
+
     /// Fail before the interview if gh finds no GitHub repository at origin, as it is to open the run's pull request
     /// there (Host::github_repository); a run that opens none is not checked. Errors also when the project has no
-    /// origin, and when gh cannot tell, which a short outage of GitHub is waited out for first. No error shows a
-    /// credential in origin's URL, since the run saves its error.
+    /// origin, and when gh cannot tell, which a short outage of GitHub is waited out for first. The refusal
+    /// shows origin's URL by url_shown, since the run saves its error.
     fn check_origin_on_github(&self) -> Result<(), OrchestratorError> {
         if !self.state.opens_pull_request() {
             return Ok(());
@@ -904,7 +974,7 @@ impl<'a> Workflow<'a> {
             None => Err(OrchestratorError(format!(
                 "gh finds no GitHub repository at {REMOTE}, {}, to open the run's pull request in; pass --no-pr, or \
                  point {REMOTE} at a GitHub repository that gh is logged in to see",
-                without_credentials(url)
+                url_shown(url)
             ))),
         }
     }
@@ -1089,23 +1159,37 @@ impl<'a> Workflow<'a> {
     }
 
     /// Fail if the working tree has uncommitted changes: the commit takes every change in it, so it must hold only
-    /// the Builder's.
+    /// the Builder's. The error says what to do with them, which differs once a run that is not to push has been
+    /// started: what is committed after that is judged as its change (base_where_started).
     fn require_clean(&self) -> Result<(), OrchestratorError> {
         let work_dir = self.state.work_dir();
         let dirty = git_status(self.host, work_dir)?;
         if !dirty.trim().is_empty() {
+            let advice = if !self.state.pull_request && self.state.head_before_turns.is_some() {
+                "stash them first, which keeps them out of the run's change; what is committed now is judged as part \
+                 of it"
+            } else {
+                "commit or stash them first"
+            };
             return Err(OrchestratorError(format!(
-                "{work_dir} has uncommitted changes; commit or stash them first:\n{}",
+                "{work_dir} has uncommitted changes; {advice}:\n{}",
                 dirty.trim_end()
             )));
         }
         Ok(())
     }
 
-    /// reach, a call of the host's that reaches origin, tried again through a short outage of origin, as
-    /// origin::reaching_origin tries it.
-    fn reaching_origin<T>(&self, reach: impl FnMut() -> Result<T, OrchestratorError>) -> Result<T, OrchestratorError> {
-        origin::reaching_origin(self.clocks, self.human, self.interrupt, reach)
+    /// reach, a call of the host's that reaches origin from the project's checkout, tried again through a short outage
+    /// of origin, as origin::reaching_origin tries it; before each try, origin's URLs are checked to be the run's.
+    /// Errors: they are not (require_origin); else as origin::reaching_origin's.
+    fn reaching_origin<T>(
+        &self,
+        mut reach: impl FnMut() -> Result<T, OrchestratorError>,
+    ) -> Result<T, OrchestratorError> {
+        origin::reaching_origin(self.clocks, self.human, self.interrupt, || {
+            self.require_origin()?;
+            reach()
+        })
     }
 
     /// Host::fetch of origin's branch for the run, tried again through a short outage of origin: the
@@ -1284,12 +1368,15 @@ impl<'a> Workflow<'a> {
     }
 
     /// What a run whose own work starts from the commit start is judged against (RunState::base): start itself, or with
-    /// the gate, for a run that is to push, the newest commit of origin's base branch start holds. The commits between
-    /// the two are published with the change, so they are judged as part of it, and the human is told of them. Errors:
-    /// git's or a fetch's.
+    /// the gate, for a run that is to push, the newest commit of origin's base branch start holds, and for one that is
+    /// not, the commit it was first started at (base_where_started). The commits between the two are judged as part of
+    /// the change, and the human is told of them. Errors: git's or a fetch's; base_where_started's.
     fn base_of_work_from(&self, start: &str) -> Outcome<String> {
-        if !(self.state.pull_request && self.state.quality_gate.is_on()) {
+        if !self.state.quality_gate.is_on() {
             return Ok(start.to_string());
+        }
+        if !self.state.pull_request {
+            return Ok(self.base_where_started(start)?);
         }
         let base = self.merge_base_with_origin(self.state.work_dir(), start)?;
         if base != start {
@@ -1301,14 +1388,42 @@ impl<'a> Workflow<'a> {
         Ok(base)
     }
 
-    /// Take the base the run is owed (RunState::base_owed), if any, and save it. Errors: base_of_work_from's, which
-    /// leave it to the next resume, with the base as it was; saving fails.
+    /// base_of_work_from for a gated run that is not to push: where HEAD was when the run was first started
+    /// (RunState::head_before_turns), or start in a run saved without that. Errors: git's; HEAD no longer holds that
+    /// commit, so that a diff against it would show its changes undone, which says what to do before a resume.
+    fn base_where_started(&self, start: &str) -> Result<String, OrchestratorError> {
+        let Some(base) = self.state.head_before_turns.as_deref().filter(|before| *before != start) else {
+            return Ok(start.to_string());
+        };
+        let work_dir = self.state.work_dir();
+        // HEAD rather than start, which a run past round 0 keeps whatever the human does about the error.
+        if !self.host.is_ancestor(work_dir, base, "HEAD")? {
+            return Err(OrchestratorError(format!(
+                "HEAD in {work_dir} no longer holds {base}, the commit the run was started at, which its change is \
+                 judged from; run `git merge {base}` there, or check out a commit that holds it, and resume"
+            )));
+        }
+        self.human.log(&format!(
+            "commits were made since the run was started: they are judged as part of its change, and the quality gate \
+             reads its settings from {base}, where the run was started"
+        ));
+        Ok(base.to_string())
+    }
+
+    /// Take the base the run is owed (RunState::base_owed), if any, and save it. Where the run's work started from a
+    /// commit that does not hold that base, which HEAD has come to hold since, the base is where its work starts from
+    /// now on: what the base alone changed is not the run's. Errors: base_of_work_from's and git's, which leave it to
+    /// the next resume, with the base as it was; saving fails.
     fn take_owed_base(&mut self) -> Outcome<()> {
         if !self.state.base_owed {
             return Ok(());
         }
         if let Some(start) = self.state.work_start() {
-            self.state.base = Some(self.base_of_work_from(start)?);
+            let base = self.base_of_work_from(start)?;
+            if base != start && !self.host.is_ancestor(self.state.work_dir(), &base, start)? {
+                self.state.start_commit = Some(base.clone());
+            }
+            self.state.base = Some(base);
         }
         self.state.base_owed = false;
         self.save()
@@ -1351,7 +1466,7 @@ impl<'a> Workflow<'a> {
     ///
     /// Errors: there is a branch of that name which the run did not make, or which it did and HEAD is not on; there is
     /// none, and HEAD is not on the base branch, or in a worktree not detached; there are uncommitted changes; the base
-    /// cannot be brought up to origin's; git's; saving fails.
+    /// cannot be brought up to origin's, or is moved off it meanwhile (updated_base); git's; saving fails.
     fn switch_to_branch(&mut self) -> Outcome<String> {
         let pipeline = Rc::clone(&self.pipeline);
         let spec = self.last_text(pipeline.contract(), 0)?;
@@ -1389,8 +1504,7 @@ impl<'a> Workflow<'a> {
                     current.as_deref().unwrap_or("HEAD")
                 ))));
             }
-            self.reaching_origin(|| self.host.fast_forward(&cwd, &base_branch))?;
-            self.head_commit(&cwd)?
+            self.updated_base(&base_branch)?
         };
         // Saved before the switch, so that a resume knows the branch for the run's own.
         (self.state.branch, self.state.start_commit) = (Some(branch.clone()), Some(start.clone()));
@@ -1718,10 +1832,12 @@ impl<'a> Workflow<'a> {
     /// beyond base finds no secret (Host::push_branch), and have it track origin's branch; leaks_path is where the
     /// scan's report goes. A branch that is at another commit after the push is logged, since what it got meanwhile is
     /// not on origin. A failure to track, or to read that commit, is only logged too: origin has the branch by then.
-    /// Errors: as rewrite_on_leak, nothing pushed.
+    /// Errors: as rewrite_on_leak, nothing pushed; origin's URLs are not the run's, or it has none (hold_origin).
     fn push_branch(&self, wd: &str, base: &str, leaks_path: &str) -> Result<(), OrchestratorError> {
+        let origin = self.state.origin_urls.as_ref();
+        let origin = origin.ok_or_else(|| OrchestratorError(format!("a push before the run has {REMOTE}'s URLs")))?;
         self.rewrite_on_leak(base, |host, base, branch| {
-            let pushed = host.push_branch(wd, &self.state.cwd, branch, base, leaks_path)?;
+            let pushed = host.push_branch(wd, &self.state.cwd, branch, base, leaks_path, origin)?;
             if let Err(e) = host.track_origin_branch(wd, branch) {
                 self.human.log(&format!("pushed {branch}, but could not set its upstream to {REMOTE}'s branch: {e}"));
             }

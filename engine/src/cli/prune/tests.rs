@@ -210,7 +210,15 @@ fn merged_at_the_pull_requests_head() {
     assert!(host.branches.is_empty() && host.remote.keys().eq(["main"]) && host.tracking.is_empty());
     assert_eq!(host.mtime_kept, [state_path(&run_id)]);
     let lease = format!("--force-with-lease=refs/heads/orchestrator/task-aaaaaa:{PR_HEAD}");
-    let push = strings(&["push", "--quiet", &lease, "origin", "--delete", "refs/heads/orchestrator/task-aaaaaa"]);
+    let push = strings(&[
+        "push",
+        "--quiet",
+        "--no-follow-tags",
+        &lease,
+        "origin",
+        "--delete",
+        "refs/heads/orchestrator/task-aaaaaa",
+    ]);
     assert!(host.git_calls.contains(&push), "{:?}", host.git_calls);
     assert_eq!(
         host.gh_calls,

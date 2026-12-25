@@ -109,12 +109,15 @@ impl RunView<'_> {
         Ok((follow + &proofs, Some(fresh.join("\n\n") + &proofs)))
     }
 
-    /// Whether the run's work dir holds nothing git tracks that differs from where the run's work starts: no change git
-    /// status shows, ignored files aside, and HEAD still at RunState::work_start. False for a run without a base.
-    /// Errors: git's.
+    /// Whether the run has no change of its own that git tracks: git status shows none in its work dir, ignored files
+    /// aside, and HEAD is still at RunState::work_start, or for a run that is not to push, at RunState::base, as the
+    /// commits between the two were made since it was started and nothing else judges them. False for a run without a
+    /// base. Errors: git's.
     pub(super) fn tracked_unchanged(&self) -> Result<bool, OrchestratorError> {
-        let work_dir = self.state.work_dir();
-        let Some(start) = self.state.work_start() else { return Ok(false) };
+        let s = self.state;
+        let work_dir = s.work_dir();
+        let start = if s.pull_request { s.work_start() } else { s.base.as_deref() };
+        let Some(start) = start else { return Ok(false) };
         Ok(git_status(self.host, work_dir)?.trim().is_empty()
             && self.host.git_head(work_dir)?.as_deref() == Some(start))
     }
@@ -144,7 +147,7 @@ impl RunView<'_> {
             "changes" => return Ok(CHANGES_REQUESTED.to_string()),
             "proofs_dir" => return Ok(s.proofs_dir(n)),
             "change" => {
-                let earlier = if s.work_start() != s.base.as_deref() && self.tracked_unchanged()? {
+                let earlier = if s.pull_request && s.work_start() != s.base.as_deref() && self.tracked_unchanged()? {
                     EarlierCommits::LeftOut
                 } else {
                     self.earlier_commits()?

@@ -37,17 +37,20 @@ that started its first quality round, so updating octoflow updates the gate for 
   [`gh`](https://cli.github.com) logged in. A run checks before its first turn that `gh` finds the repository at
   `origin`, and refuses to start otherwise; `doctor` warns of it. `--worktree` needs a branch checked out and an
   `origin` even with `--no-pr`. `--issue` needs `gh` logged in even with `--no-pr`.
-- For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.24+ and git 2.36+. Every push,
-  every pull request's title and description, and every reply `--answer-reviews` posts, is first scanned for secrets
-  with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a finding. A description or reply is scanned as
-  a file named `posted-text`, so an allowlist by `paths` for other files does not cover it: a fixture's key that the
-  push may hold is a finding where an agent quotes it. A finding in such a text has the fingerprint `:<rule>:<line>`,
-  which names no text: listed in `.gitleaksignore`, it lets that rule through on that line of every description and
-  reply. A change git treats as binary ("Binary files ... differ") is not scanned, so a secret in it, such as a `.p12`
-  keystore, is pushed unreported. git treats a file as binary when either side has a NUL in its first 8000 bytes or is
-  larger than `core.bigFileThreshold` (512 MiB unless set), or when your git configuration, `.git/info/attributes` or
-  `core.attributesFile` marks it binary, e.g. with `-diff` (the repository's own `.gitattributes` does not count). A
-  text file that replaces a binary one is not scanned either.
+- For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.24+ and git 2.36+. Every
+  push, every pull request's title and description, and every reply `--answer-reviews` posts, is first scanned for
+  secrets with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a finding, or when gitleaks did not
+  read all of it. The commits are scanned as they were made: `git replace` and `.git/info/grafts` do not count. A git
+  hook of yours that runs `git gc` during a run can delete history that only `.git/info/grafts` keeps. With gitleaks
+  8.24, a scan of commits among which `.gitleaks.toml` allowlists one by its id stops the run with "it did not read
+  all of it", since 8.24 leaves that commit out of what it says it read; gitleaks 8.25 or newer counts it. A
+  description or reply is scanned as a file named `posted-text`, so an allowlist by `paths` for other files does not
+  cover it: a fixture's key that the push may hold is a finding where an agent quotes it. A finding in such a text has
+  the fingerprint `:<rule>:<line>`, which names no text: listed in `.gitleaksignore`, it lets that rule through on
+  that line of every description and reply. A change git treats as binary ("Binary files ... differ") is not scanned,
+  so a secret in it, such as a `.p12` keystore, is pushed unreported. git treats a file as binary when either side has
+  a NUL in its first 8000 bytes or is larger than 512 MiB; your git configuration and attribute files do not count,
+  nor does the repository's `.gitattributes`. A text file that replaces a binary one is not scanned either.
 - For `--quality-gate local`: a project on a Linux x86_64 machine, with git 2.34+, curl, tar, setsid, ps, sha256sum
   (or shasum), gitleaks, and the test commands and linters the project's `gate.toml` runs, all on `PATH`
   ([the local gate](quality-gate.md#the-local-gate)).
@@ -181,8 +184,9 @@ A role's harness is herdr's `--kind` for its agent. `--role-agent` wins over `--
 `agent` in the [workflow file](#your-own-workflows); the default is `claude`. `--model` and `--role-model` work the same
 way for models, so `--role-agent review=codex` has Claude Code write the change and Codex review it. Model names are
 passed through unchanged, so give each role a model its harness knows. opencode's interactive interface takes no
-`--model`, so its pane's shell exports the model in `OPENCODE_CONFIG_CONTENT` before starting it with `--standalone`;
-that is why herdr's panes need a shell that takes `export NAME='value'`, which `doctor` checks
+`--model`, so its pane's shell exports the model in `OPENCODE_CONFIG_CONTENT` before starting it with `--standalone`.
+That shell exports `GIT_NO_REPLACE_OBJECTS=1` for every agent, so that its git reads commits as the engine's does. So
+herdr's panes need a shell that takes `export NAME='value'`, which `doctor` checks
 ([Requirements](#requirements-in-detail)).
 
 | `--permission-mode` | claude | agy | codex | pi, opencode |
@@ -246,7 +250,8 @@ spec or ticket needs you (it or its blockers cannot be read, its blockers form a
    interview. A fetch that cannot reach `origin`, or that `origin` refuses, is retried three times, 5, 20 and 60 s
    apart. A `--worktree` run checks out `origin`'s branch in its own worktree instead. A run that will open a pull
    request first deletes the branches of earlier runs whose pull request is done, as `prune` does, except the
-   branch checked out.
+   branch checked out. The run keeps to the URLs `origin` has when it starts: see
+   [When `origin`'s URLs change](#when-origins-urls-change).
 2. **Spec Collector.** A notification tells you it is waiting. Answer its questions in its pane; once you approve
    the spec, it writes `spec.md`. With `--spec`, there is no interview.
 3. **Builder.** The run fast-forwards the base branch again and creates `orchestrator/<spec title>-<id>` from it.
@@ -289,6 +294,25 @@ keep its locked files, and `close --all` does so for every run that is not runni
 ([Closing a run](design.md#closing-a-run)). `forget` then deletes a closed run's directory, keeping its line in
 `metrics`. `list` marks a run `stale` after ten minutes without a heartbeat, unless its orchestrator is still running on
 this machine ([Stale runs](design.md#stale-runs)).
+
+### When `origin`'s URLs change
+
+A run that pushes, or works in a worktree, saves the URLs git fetches from and pushes to `origin` by, as `git remote -v`
+shows them in the project, before its first turn. It compares them before each later fetch and push, also after a
+`resume` and in the fix rounds of `--watch-pr`, and stops when they are others: a changed fetch or push URL, a second
+one, or an `insteadOf` or `pushInsteadOf` setting that applies to them. The error names the saved URLs and the present
+ones. To go on, set them back and `resume` the run; to use the new ones, start a new run. The user name and password git
+reads in a URL are neither saved nor shown, and changing only them stops nothing, but for the URLs whose digest is of
+all of them, below. A URL is not shown when what is left may hold a password: one with another `@`, or a `%40`, which
+counts as one, as `https://host/@owner/repo.git` has in its path, and one with something other than a number for its
+port. The run saves a SHA-256 digest of what is left, and stops when that changes. The digest is of all of the URL, so a
+changed password stops the run too, where it is not clear which part is the login, as in
+`https://user:pass/word@host/path` or in `https://user:password/path`, whose host is missing, and where a password
+changes what the rest means, as in `ssh://user:password@host:22/path`, whose port git takes for a part of the host's
+name. A login typed where git reads none cannot always be told from a host, and is then saved and shown:
+`user:password/path` reads as ssh's `host:path`, and a password of digits alone in `https://user:12345/path` as a port.
+Paths and `file://` URLs, in which git reads no login, are always shown. A run that an earlier release started takes the
+URLs `origin` has when you first resume it.
 
 ### Worktree runs
 

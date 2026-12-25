@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use super::proofs::{proving_on, Unscanned};
+use super::proofs::{proving_on, reviewing_on, Unscanned};
 use super::pull_request::rounds;
 use super::pull_request::{git_calls, BRANCH, FETCH};
 use super::tree_setup::{give_origin, impostors};
@@ -18,6 +18,7 @@ use crate::interrupt::Interrupt;
 use crate::pipeline::WATCH;
 use crate::quality::Leak;
 use crate::state::{FixCause, FixEnd, WatchFix, WatchStage};
+use crate::test_support::impl_;
 use crate::workflow::watch::{judge, open_questions, Judged};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -454,6 +455,7 @@ fn a_check_no_longer_failing_when_the_round_asks_takes_no_turn() {
 fn with_the_gate_a_checks_round_judges_the_change_from_the_merge_base_with_origins_base() {
     use CheckOutcome::{Failed, Passed};
     let f = watching(vec![Ok(open(Failed)), Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))]).gated();
+    f.host.state().origin_url = "../origin.git".into();
     f.judging(vec![green(), green()]);
     f.play("build", vec![fix_turn(&f, 1)]);
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
@@ -463,7 +465,8 @@ fn with_the_gate_a_checks_round_judges_the_change_from_the_merge_base_with_origi
     let log = f.host.state().git_log.clone();
     assert!(!log.iter().any(|(cwd, args)| *cwd == tree && args[0] == "fetch"), "{log:?}");
     // The push from the fix tree resolves origin's URL in the checkout.
-    assert!(log.contains(&("/proj".into(), strings(&["remote", "get-url", "--push", "origin"]))), "{log:?}");
+    let push = strings(&["-c", "remote.origin.pushurl=/proj/../origin.git", "push"]);
+    assert!(log.iter().any(|(cwd, args)| *cwd == tree && args.starts_with(&push)), "{log:?}");
 }
 
 #[test]
@@ -536,6 +539,57 @@ fn a_resume_mid_fix_finishes_the_round_while_the_head_is_the_one_it_answers() {
     assert_eq!(pushes(&f), [push_of(FIXED, BRANCH)]);
     assert_eq!(f.host.state().watch_calls, [URL, URL]);
     assert_eq!(f.saved()["watch_fixes"][0]["ended"], serde_json::json!({"pushed": FIXED}));
+}
+
+/// Another URL for origin than FakeHost's.
+const OTHER_ORIGIN: &str = "git@github.com:other/r.git";
+
+/// Assert that f's run failed as message for an origin that is now at OTHER_ORIGIN, in phase watch, and pushed nothing.
+fn assert_stopped_for_origin(f: &Fixture, message: &str) {
+    let urls = "github.com:other/r.git; when the run started: github.com:o/r.git";
+    assert!(message.contains(urls), "{message}");
+    assert_eq!(text(&f.saved(), "phase"), Some(WATCH.into()));
+}
+
+#[test]
+fn a_watch_stops_at_the_look_after_origin_was_changed() {
+    let f = watching(vec![Ok(open(CheckOutcome::Pending)), Ok(merged(0, Some(CheckOutcome::Passed)))]);
+    let host = Rc::clone(&f.host);
+    f.clock.hook(move |_| host.state().origin_url = OTHER_ORIGIN.into());
+
+    let message = failure(f.workflow(RunSettings::default()).run());
+
+    assert_stopped_for_origin(&f, &message);
+    assert_eq!(f.host.state().watch_calls.len(), 1);
+}
+
+#[test]
+fn a_fix_round_whose_turn_changed_origin_pushes_nothing_and_no_resume_does_until_it_is_set_back() {
+    let answers = vec![Ok(open(CheckOutcome::Failed)), Ok(merged(0, Some(CheckOutcome::Passed)))];
+    let mut f = mid_fix(FixCause::Checks(vec!["build".into()]), answers, false);
+    f.state.origin_urls = f.host.origin_urls("/proj").unwrap();
+    f.put(&format!("{}/watch-fix-1-checks.md", f.state.dir()), "# Failed checks");
+    let origin = f.host.state().origin_url.clone();
+    let (mut fixes, host) = (fix_turn(&f, 1), Rc::clone(&f.host));
+    let changing: Turn = Box::new(move |prompt, state, at| {
+        host.state().origin_url = OTHER_ORIGIN.into();
+        fixes(prompt, state, at)
+    });
+    f.play("build", vec![changing]);
+
+    let message = failure(f.workflow(f.as_saved()).run());
+    assert_stopped_for_origin(&f, &message);
+    assert!(pushes(&f).is_empty());
+
+    f.state = RunState::from_saved(&f.saved()).unwrap();
+    let looks = f.host.state().watch_calls.len();
+    let message = failure(f.workflow(f.as_saved()).run());
+    assert_stopped_for_origin(&f, &message);
+    assert_eq!(f.host.state().watch_calls.len(), looks);
+
+    f.host.state().origin_url = origin;
+    f.state = RunState::from_saved(&f.saved()).unwrap();
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
 }
 
 #[test]
@@ -1750,5 +1804,27 @@ fn on_real_git_a_conflict_round_merges_origins_base_whatever_else_has_its_name()
         assert!(prompt.contains("a.txt"), "{prompt}");
         assert_eq!(repo.git(&["rev-parse", "MERGE_HEAD"]).trim(), moved);
         assert_eq!(wf.state().base.as_deref(), Some(&*moved));
+    });
+}
+
+#[test]
+fn on_real_git_a_round_with_the_gate_is_judged_from_the_commit_of_origins_base_the_change_was_made_on() {
+    let interrupt = Interrupt::new();
+    let repo = Repo::with_host(&[("gate.toml", "strict = true\n")], ProcessHost::local(&interrupt));
+    give_origin(&repo);
+    repo.git(&["switch", "--quiet", "-c", BRANCH]);
+    let head = repo.commit(&[("gate.toml", "strict = false\n")], "the change");
+    // By this file the base holds the change, which holds nothing: git's merge-base is then the change.
+    repo.put(".git/info/grafts", &format!("{} {head}\n{head}\n", repo.base()));
+    let by_the_file = ["sh", "-c", "git -C \"$1\" merge-base \"$2\" \"$3\"", "_", &repo.path, &head, repo.base()];
+    assert_eq!(repo.host.check(&by_the_file, None, 60).unwrap().trim(), head);
+
+    let mut state = RunState::new(RUN_ID, TASK, &repo.path);
+    (state.base_branch, state.branch) = (Some("main".into()), Some(BRANCH.into()));
+    state.quality_gate = crate::state::QualityGate::local();
+    reviewing_on(&Unscanned(&repo.host), &interrupt, &impl_(), state, |wf, _| {
+        wf.claim().unwrap();
+        wf.gate_base_at_merge_base().unwrap();
+        assert_eq!(wf.state().base.as_deref(), Some(repo.base()));
     });
 }

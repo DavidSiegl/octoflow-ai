@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::saved_runs::parsed_run_states;
 use super::*;
-use crate::constants::{METRICS_FILE, PROOF_COPIES_DIR, SUMMARY_FILE};
+use crate::constants::{GIT_PATHSPEC_ENV, GIT_REPOSITORY_ENV, METRICS_FILE, PROOF_COPIES_DIR, SUMMARY_FILE};
 use crate::interrupt::Interrupt;
 use crate::state::RunState;
 use crate::test_support::{ended, oracle, raise_once_written, until_told, TempDir, HEARS_SIGINT};
@@ -134,7 +134,8 @@ impl Repo {
 /// An ssh played by a script on the Host's PATH: it records each call's arguments, one file per call, NUL-separated,
 /// and runs the command it was given with sh, here, as sshd would run it there. With FAKE_SSH_REFUSES_SHARED set in
 /// the host's environment it fails a call that shares a connection (ControlMaster=auto) as OpenSSH 10.0's client does
-/// when the server refuses the master another session (MaxSessions), running nothing.
+/// when the server refuses the master another session (MaxSessions), running nothing. As sshd, it hands on none of
+/// what a ProcessHost sets for git in ssh's own environment.
 pub(crate) struct FakeSsh {
     /// Holds bin/, whose ssh is the fake and whose other tools the remote host finds first on PATH.
     pub dir: TempDir,
@@ -153,7 +154,7 @@ impl FakeSsh {
              for a in \"$@\"; do printf '%s\\0' \"$a\"; done > \"$d/$n\"\n\
              case \"$*\" in *ControlMaster=auto*) if [ -n \"$FAKE_SSH_REFUSES_SHARED\" ]; then\n\
              echo 'mux_client_request_session: session request failed: Session open refused by peer' >&2; exit 255; fi;; esac\n\
-             eval \"last=\\${$#}\"\nexec sh -c \"$last\"\n",
+             unset GIT_NO_REPLACE_OBJECTS GIT_GRAFT_FILE\neval \"last=\\${$#}\"\nexec sh -c \"$last\"\n",
         );
         let host = ProcessHost::in_environment(environment(Some(&bin), set).into_iter(), &Interrupt::new())
             .over_ssh("remote-host");
@@ -171,6 +172,17 @@ impl FakeSsh {
                 std::iter::once("ssh").chain(text.split_terminator('\0')).map(String::from).collect()
             })
             .collect()
+    }
+
+    /// The remote command of the last call as the Host was given it: without the env that every one starts with, and
+    /// what a git command has besides (TRUE_PARENTS).
+    fn last_command(&self) -> String {
+        let command = self.last().pop().expect("a command");
+        let settings = "env GIT_NO_REPLACE_OBJECTS=1 ";
+        let command = command.strip_prefix(settings).unwrap_or_else(|| panic!("{command}"));
+        let of_git = "GIT_GRAFT_FILE=/dev/null/grafts git -c core.commitGraph=false \
+                      -c pack.useBitmaps=false -c gc.auto=0 -c maintenance.auto=false ";
+        command.strip_prefix(of_git).map_or(command.to_string(), |args| format!("git {args}"))
     }
 
     /// The arguments of the last call.
@@ -464,20 +476,6 @@ fn github_repository_tells_a_lookup_without_an_answer_from_a_gh_that_cannot_give
         matches!(&e, GhError::Unusable(e) if e.0.ends_with("run gh auth login") && !e.0.contains(ORIGIN_LOOKUP_FAILED)),
         "{e:?}"
     );
-}
-
-#[test]
-fn without_credentials_leaves_out_what_stands_before_the_host() {
-    for (url, shown) in [
-        ("https://x-access-token:t0k@github.com/o/r.git", "https://github.com/o/r.git"),
-        ("https://u:p@ss@github.com/o/r.git", "https://github.com/o/r.git"),
-        ("https://t0k@github.com", "https://github.com"),
-        ("https://github.com/o/r@v1.git", "https://github.com/o/r@v1.git"),
-        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
-        ("/srv/origin.git", "/srv/origin.git"),
-    ] {
-        assert_eq!(without_credentials(url), shown);
-    }
 }
 
 #[test]
@@ -780,7 +778,7 @@ fn now_and_mtime_over_ssh() {
     set_mtime(&path, 1_791_000_000);
     let ssh = FakeSsh::new(&[]);
     assert!(ssh.host.now().unwrap() > 1_700_000_000);
-    assert_eq!(ssh.last()[ssh.last().len() - 1], "date +%s");
+    assert_eq!(ssh.last_command(), "date +%s");
     assert_eq!(ssh.host.mtime(&path).unwrap(), 1_791_000_000);
     let argv = ssh.last();
     assert_eq!(argv[argv.len() - 2], "remote-host");
@@ -806,8 +804,7 @@ fn rename_over_ssh() {
     put(&from, "x");
     let ssh = FakeSsh::new(&[]);
     ssh.host.rename(&from, &to).unwrap();
-    let argv = ssh.last();
-    assert_eq!(argv[argv.len() - 1], format!("mv -f -- {from} '{to}'"));
+    assert_eq!(ssh.last_command(), format!("mv -f -- {from} '{to}'"));
     assert_eq!(read(&to), "x");
 }
 
@@ -822,8 +819,7 @@ fn remove_deletes_a_file_and_leaves_a_missing_one_alone() {
     host.remove(&path).unwrap();
     let ssh = FakeSsh::new(&[]);
     ssh.host.remove(&path).unwrap();
-    let argv = ssh.last();
-    assert_eq!(argv[argv.len() - 1], format!("rm -f -- {path}"));
+    assert_eq!(ssh.last_command(), format!("rm -f -- {path}"));
 }
 
 #[test]
@@ -1046,32 +1042,111 @@ fn no_command_starts_while_the_ctrl_c_is_pending() {
 
 // -- The environment a command gets ----------------------------------------------------------------------------------
 
-/// The engine's environment with git's pathspec switches and KEEP_ME set.
-pub(crate) fn with_pathspec_switches() -> Vec<(&'static str, &'static str)> {
+/// The engine's environment with git's pathspec switches, the variables that name another repository and KEEP_ME set.
+pub(crate) fn with_git_variables() -> Vec<(&'static str, &'static str)> {
     let mut set: Vec<(&str, &str)> = vec![("KEEP_ME", "1")];
-    set.extend(crate::constants::GIT_PATHSPEC_ENV.iter().map(|k| (*k, "1")));
+    set.extend(GIT_PATHSPEC_ENV.iter().map(|k| (*k, "1")));
+    set.extend(GIT_REPOSITORY_ENV.iter().map(|k| (*k, "/elsewhere")));
     set
 }
 
-/// Panics unless env, the output of `env`, keeps KEEP_ME and holds none of the switches.
+/// Panics unless env, the output of `env`, keeps KEEP_ME, holds none of those variables, and has git ignore
+/// replacements.
 pub(crate) fn assert_scrubbed(env: &str) {
     assert!(env.lines().any(|l| l == "KEEP_ME=1"), "{env}");
-    for k in crate::constants::GIT_PATHSPEC_ENV {
+    for k in GIT_PATHSPEC_ENV.iter().chain(&GIT_REPOSITORY_ENV) {
         assert!(!env.lines().any(|l| l.starts_with(&format!("{k}="))), "{k} reached the process");
     }
+    assert!(env.lines().any(|l| l == "GIT_NO_REPLACE_OBJECTS=1"), "{env}");
 }
 
 #[test]
-fn a_real_process_sees_no_pathspec_switches() {
-    let host = ProcessHost::in_environment(environment(None, &with_pathspec_switches()).into_iter(), &Interrupt::new());
+fn a_real_process_sees_no_pathspec_switches_and_no_other_repository() {
+    let host = ProcessHost::in_environment(environment(None, &with_git_variables()).into_iter(), &Interrupt::new());
     assert_scrubbed(&host.check(&["env"], None, 60).unwrap());
 }
 
 #[test]
-fn host_commands_over_ssh_get_no_pathspec_switches() {
+fn host_commands_over_ssh_get_no_pathspec_switches_and_no_other_repository() {
     // The fake ssh runs the command here, so env shows what ssh itself was started with.
-    let ssh = FakeSsh::new(&with_pathspec_switches());
+    let ssh = FakeSsh::new(&with_git_variables());
     assert_scrubbed(&ssh.host.check(&["env"], None, 60).unwrap());
+}
+
+#[test]
+fn every_git_reads_a_commit_as_it_was_made_here_and_over_ssh() {
+    let mut r = Repo::new(&[("a.txt", "one\n")]);
+    let first = r.base().to_string();
+    let second = r.commit(&[("a.txt", "two\n")], "second");
+    let third = r.commit(&[("a.txt", "three\n")], "third");
+    let orphan = r.git(&["commit-tree", "-m", "orphan", &format!("{first}^{{tree}}")]);
+    r.git(&["replace", &second, orphan.trim()]);
+    // Nor by the parents a grafts file gives it, where the engine starts git itself.
+    let grafts = format!("{}/.git/info/grafts", r.path);
+    put(&grafts, &format!("{third}\n"));
+    // Nor where the user's own environment says otherwise.
+    let set = [("GIT_NO_REPLACE_OBJECTS", "0"), ("GIT_GRAFT_FILE", grafts.as_str())];
+    r.host = ProcessHost::in_environment(environment(None, &set).into_iter(), &Interrupt::new());
+    let ssh = FakeSsh::new(&set);
+    for host in [&r.host, &ssh.host] {
+        assert_eq!(host.file_at(&r.path, &second, "a.txt").unwrap().as_deref(), Some(&b"two\n"[..]));
+        assert!(host.is_ancestor(&r.path, &first, &third).unwrap());
+        assert_eq!(host.git(&r.path, &["log", "--format=%s", &third]).unwrap(), "third\nsecond\nbase\n");
+        // A git a script starts, which may be one that starts a gc, goes by the grafts file.
+        let script = "git -C \"$1\" log --format=%s \"$2\" 2>/dev/null; git -C \"$1\" log --format=%s \"$3\"";
+        let log = host.check(&["sh", "-c", script, "_", &r.path, &third, &second], None, DEFAULT_TIMEOUT).unwrap();
+        assert_eq!(log, "third\nsecond\nbase\n");
+    }
+}
+
+#[test]
+fn no_git_of_the_engines_own_starts_a_gc() {
+    let c = Clones::new();
+    for (key, value) in [("gc.auto", "1"), ("gc.autoPackLimit", "1"), ("gc.autoDetach", "false")] {
+        c.sh(&["git", "-C", &c.a, "config", key, value]);
+    }
+    let packs = || std::fs::read_dir(format!("{}/.git/objects/pack", c.a)).unwrap().map(|e| e.unwrap().path());
+    let count = || packs().filter(|p| p.extension().is_some_and(|x| x == "pack")).count();
+    for name in ["one", "two"] {
+        c.commit(&c.a, name, name);
+        c.sh(&["git", "-C", &c.a, "repack", "--quiet"]);
+    }
+    let due = count();
+    assert!(due > 1);
+    c.sh(&["git", "-C", &c.a, "switch", "--quiet", "-c", "side"]);
+    c.commit(&c.a, "three", "three");
+    c.sh(&["git", "-C", &c.a, "switch", "--quiet", "main"]);
+    c.sh(&["git", "-C", &c.a, "merge", "--quiet", "--no-ff", "--no-edit", "side"]);
+    c.sh(&["git", "-C", &c.a, "push", "--quiet", "origin", "main"]);
+    assert_eq!(count(), due);
+    // It was due: the user's own commit starts it.
+    let commit = "cd \"$1\" && git commit --quiet --allow-empty -m mine";
+    c.sh(&["sh", "-c", commit, "_", &c.a]);
+    assert_eq!(count(), 1);
+}
+
+#[test]
+fn a_fetch_keeps_the_history_only_a_grafts_file_joins_to_the_clones() {
+    let c = Clones::new();
+    let old = c.sh(&["git", "-C", &c.a, "commit-tree", "-m", "old", "HEAD^{tree}"]).trim().to_string();
+    let root = c.sh(&["git", "-C", &c.a, "rev-list", "--max-parents=0", "HEAD"]).trim().to_string();
+    put(&format!("{}/.git/info/grafts", c.a), &format!("{root} {old}\n"));
+    // Due for the gc that a fetch starts, at once and here.
+    for (key, value) in [("gc.autoPackLimit", "1"), ("gc.pruneExpire", "now"), ("gc.autoDetach", "false")] {
+        c.sh(&["git", "-C", &c.a, "config", key, value]);
+    }
+    for name in ["one", "two"] {
+        c.commit(&c.a, name, name);
+        c.sh(&["git", "-C", &c.a, "repack", "--quiet"]);
+    }
+    let packs = || std::fs::read_dir(format!("{}/.git/objects/pack", c.a)).unwrap().map(|e| e.unwrap().path());
+    let count = || packs().filter(|p| p.extension().is_some_and(|x| x == "pack")).count();
+    assert!(count() > 1);
+    c.host.fetch(&c.a, "main").unwrap();
+    assert_eq!(count(), 1, "the fetch started no gc");
+    // As the user's git reads it, not the engine's.
+    let log = c.sh(&["sh", "-c", "git -C \"$1\" log --format=%s HEAD", "_", &c.a]);
+    assert!(log.ends_with("old\n"), "{log}");
 }
 
 // -- Atomic writes, a run's files and the session logs ---------------------------------------------------------------
@@ -3060,6 +3135,16 @@ fn lease_guarded_delete_at_the_expected_commit() {
 }
 
 #[test]
+fn deleting_a_branch_on_origin_sends_no_tag() {
+    let c = Clones::new();
+    let head = c.pushed_run_branch();
+    c.sh(&["git", "-C", &c.a, "config", "push.followTags", "true"]);
+    c.sh(&["git", "-C", &c.a, "tag", "--annotate", "-m", "mine", "v1", "origin/main"]);
+    c.host.delete_remote_branch_at(&c.a, "orchestrator/x-a1b2c3", &head).unwrap();
+    assert_eq!(c.sh(&["git", "-C", &c.a, "ls-remote", "--tags", "origin"]), "");
+}
+
+#[test]
 fn lease_guarded_delete_refuses_a_branch_that_moved() {
     let c = Clones::new();
     let head = c.pushed_run_branch();
@@ -3236,23 +3321,6 @@ fn has_origin_on_real_git() {
     assert!(!c.host.has_origin(&c.a).unwrap());
     // Outside a repository git cannot name a URL either.
     assert!(!c.host.has_origin(&c.dir()).unwrap());
-}
-
-#[test]
-fn only_a_push_url_that_is_a_relative_path_is_resolved_and_against_the_top_level() {
-    let repo = Repo::new(&[("sub/a.txt", "a\n")]);
-    repo.git(&["remote", "add", "origin", "/unused"]);
-    let top = repo.git(&["rev-parse", "--show-toplevel"]).trim().to_string();
-    let resolved = |url: &str| {
-        repo.git(&["remote", "set-url", "origin", url]);
-        resolved_push_url(&repo.host, &format!("{}/sub", repo.path)).unwrap()
-    };
-    for url in ["../origin.git", "origin.git", "./a:b/origin.git"] {
-        assert_eq!(resolved(url), Some(format!("{top}/{url}")));
-    }
-    for url in ["/srv/origin.git", "git@github.com:o/r.git", "https://github.com/o/r.git", "file:///srv/origin.git"] {
-        assert_eq!(resolved(url), None, "{url}");
-    }
 }
 
 #[test]

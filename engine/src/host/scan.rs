@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use super::{checked, git_timed, Completed, Host, DEFAULT_TIMEOUT, IN_DIR};
+use super::{checked, git_argv, git_test, git_timed, Completed, Host, DEFAULT_TIMEOUT};
 use crate::constants::{GITLEAKS_ALLOW, GITLEAKS_EXTEND_DEPTH, GITLEAKS_INSTALL, GITLEAKS_TIMEOUT, REMOTE};
 use crate::error::{shortened, OrchestratorError};
 use crate::quality::Leak;
@@ -66,12 +66,6 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
 ) -> Result<Vec<Leak>, OrchestratorError> {
     let pushed = |e: OrchestratorError| OrchestratorError(format!("nothing was pushed: {e}"));
     let BaseRules { directory: rules, config, ignore } = write_base_rules(host, cwd, base, report_path, pushed)?;
-    let source = format!("{}/gitleaks-source", report_dir(report_path));
-    // gitleaks also reads <source>/.gitleaksignore, which in the working tree the change could write: it scans from an
-    // empty directory, the repository named by GIT_DIR. And a report an earlier scan left would be read as this one's.
-    let clear = ["sh", "-c", "rm -rf -- \"$1\" \"$2\" && mkdir -p -- \"$1\"", "_", &source, report_path];
-    host.check(&clear, None, DEFAULT_TIMEOUT)?;
-    let git_dir = host.git(cwd, &["rev-parse", "--absolute-git-dir"])?;
     let on = host.ssh_target().map(|t| format!(" on {t}")).unwrap_or_default();
     let failed = match scanned {
         Scanned::Unpublished => {
@@ -83,27 +77,185 @@ pub(super) fn scan_secrets<H: Host + ?Sized>(
         Scanned::Unpublished => format!("--remotes={REMOTE}"),
         Scanned::SinceBase => base.to_string(),
     };
-    let octopus = git_timed(host, cwd, &["rev-list", "--min-parents=3", commit, "--not", &excluded], GITLEAKS_TIMEOUT)?;
-    if let Some(merge) = octopus.split_whitespace().next() {
+    let range = fixed_range(host, cwd, commit, &excluded)?;
+    if let Some(merge) = range.octopus {
         let short: String = merge.chars().take(12).collect();
         return Err(OrchestratorError(format!(
             "{failed}: merge {short} has three or more parents, and git shows no diff of what such a merge adds; \
              merge its branches one at a time"
         )));
     }
-    let log_opts = format!("--diff-merges=remerge --no-textconv {commit} --not {excluded}");
-    let empty_tree = host.git(cwd, &["hash-object", "-t", "tree", "/dev/null"])?;
-    let git_env = scan_git_env(git_dir.trim(), empty_tree.trim());
+    let log_opts = format!("--diff-merges=remerge {}", range.revisions);
+    let repo = format!("{}/gitleaks-commits", report_dir(report_path));
+    let objects = borrow_commits(host, cwd, &repo, &log_opts, report_path)?;
     let log_flag = format!("--log-opts={log_opts}");
-    let mut argv = vec!["sh", "-c", IN_DIR, "_", &rules];
-    argv.extend(git_env.iter().map(String::as_str));
+    let mut argv = vec!["sh", "-c", IN_BORROWING_REPO, "_", &repo, &objects, &rules];
     argv.extend(["gitleaks", "git", &log_flag, "--redact", "--no-banner", "--no-color", "--exit-code", "1"]);
     argv.extend(["--report-format", "json", "--report-path", report_path, "--config", &config]);
-    argv.extend(["--gitleaks-ignore-path", &ignore, &source]);
-    let proc = host.run(&argv, None, GITLEAKS_TIMEOUT)?;
+    argv.extend(["--gitleaks-ignore-path", &ignore, &repo]);
+    let proc = host.run(&argv, None, GITLEAKS_TIMEOUT);
+    let patch = scanned_patch(host, &repo, &objects, &log_opts);
+    host.check(&["rm", "-rf", "--", &repo], None, DEFAULT_TIMEOUT)?;
+    let proc = proc?;
     let mut leaks = reported(host, &proc, report_path, &failed)?;
-    leaks.extend(allow_comments(host, &git_env, &source, &log_opts)?);
+    let patch = patch?;
+    if bytes_read(&proc.stderr) != Some(vec![crate::patch::added_bytes(&patch)]) {
+        return Err(OrchestratorError(format!("{failed}: {NOT_ALL_READ}")));
+    }
+    leaks.extend(allow_comments(&patch)?);
     Ok(leaks)
+}
+
+/// Lines of sh after which git, and what starts git, reads no configuration but $repo/config, no attributes but the
+/// repository's own, and no variable of the user's but where its own programs are: so nothing set for the project's
+/// repository, by the user or in the clone, changes what git shows or has it print a warning. It speaks English, by
+/// which gitleaks tells a harmless warning of git's from an error.
+macro_rules! own_git {
+    () => {
+        r#"unset $(env | LC_ALL=C sed -n '/^GIT_EXEC_PATH=/d; s/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$repo/config" LC_ALL=C
+"#
+    };
+}
+
+/// Makes the bare repository REPO, deleting what was there, for a scan of a clone's commits: `sh -c
+/// MAKE_BORROWING_REPO _ REPO SHALLOW FORMAT`, FORMAT being the clone's object format and SHALLOW the file that lists
+/// where its history was cut off, copied if there is one. REPO has no objects and no refs: IN_BORROWING_REPO lends it
+/// the clone's. So nothing the clone says of its commits, in refs, grafts or a commit-graph, reaches the scan.
+/// safe.directory is for a file system that gives REPO another owner.
+const MAKE_BORROWING_REPO: &str = concat!(
+    "repo=$1 shallow=$2 format=$3\n",
+    own_git!(),
+    r#"rm -rf -- "$repo" && mkdir -p -- "$repo" &&
+    git init -q --bare --template= --object-format="$format" -- "$repo" &&
+    printf '%s\n' '[safe]' 'directory = *' '[core]' 'attributesFile = /dev/null' 'commitGraph = false' \
+        >> "$repo/config" &&
+    { [ ! -e "$shallow" ] || cp -- "$shallow" "$repo/shallow"; }"#
+);
+
+/// Runs COMMAND in the directory DIR, its git reading MAKE_BORROWING_REPO's REPO with the objects in OBJECTS, a
+/// clone's: `sh -c IN_BORROWING_REPO _ REPO OBJECTS DIR COMMAND...`.
+const IN_BORROWING_REPO: &str = concat!(
+    "repo=$1 objects=$2 dir=$3; shift 3\n",
+    own_git!(),
+    r#"export GIT_OBJECT_DIRECTORY="$objects"; cd -- "$dir" && exec "$@""#
+);
+
+/// The settings by any of which git takes a clone for a partial one, as `git config --get-regexp` matches their names.
+const PARTIAL_CLONE: &str = r"^(remote\..*\.(promisor|partialclonefilter)|extensions\.partialclone)$";
+
+/// Has git fetch what a partial clone lacks of what `git log -p LOG_ARG...`, a scan's, reads: `sh -c FETCH_MISSING _
+/// REPO OBJECTS CLONE CONFIG LOG_ARG...`, with REPO as MAKE_BORROWING_REPO made it, which must be made again before the
+/// scan, OBJECTS the clone's objects, CLONE its git directory (a linked worktree's own) and CONFIG its configuration
+/// file.
+///
+/// The same `git log` reads there, so git merges a merge's parents again as the scan does, and fetches each object it
+/// lacks as a fetch in the clone would, by the user's and the clone's configuration, whose `includeIf "gitdir:"` go by
+/// CLONE. But REPO is its common directory and an empty working tree: it finds no attributes, grafts or refs of the
+/// clone's. What else of the configuration changes which objects it reads, or has it start a program or fail, is set
+/// here to what the scan goes by, on the command line, which wins over any file. A gc would find no refs in REPO and
+/// delete the clone's commits, so none may start.
+///
+/// git fetches both sides of each file it is to count the changed lines of (--shortstat). Not `git diff-tree
+/// --output=/dev/null`: git 2.36.0, the oldest `doctor` takes, crashes in that at the second commit.
+const FETCH_MISSING: &str = r#"repo=$1 objects=$2 clone=$3 config=$4; shift 4
+# Of the user's variables, those by which git would find other commits, objects, attributes or settings than the scan's,
+# or fetch nothing. The rest may say how to reach origin.
+unset GIT_GRAFT_FILE GIT_SHALLOW_FILE GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_ATTR_SOURCE GIT_CONFIG GIT_COMMON_DIR \
+    GIT_NO_LAZY_FETCH
+cd -- "$repo" && git config --file config include.path "$config" || exit
+# git takes these from REPO's own file alone, not from one it includes.
+for name in extensions.partialClone extensions.worktreeConfig; do
+    value=$(git --git-dir="$clone" config "$name") || continue
+    git config --file config "$name" "$value" || exit
+done
+export GIT_DIR="$clone" GIT_COMMON_DIR="$repo" GIT_WORK_TREE="$repo" GIT_OBJECT_DIRECTORY="$objects" GIT_ATTR_NOSYSTEM=1
+exec git -c gc.auto=0 -c maintenance.auto=false -c core.commitGraph=false -c attr.tree= \
+    -c core.attributesFile=/dev/null -c merge.default= -c merge.renames=true -c merge.renameLimit=-1 \
+    -c merge.directoryRenames=conflict -c merge.renormalize=false -c log.date=default -c format.pretty=medium \
+    log --shortstat --format= --root --no-relative --no-ext-diff --no-textconv --no-show-signature -O/dev/null \
+    "$@" > /dev/null"#;
+
+/// Make repo (MAKE_BORROWING_REPO) for a scan of the commits of cwd's repository that log_opts selects, and delete the
+/// report an earlier scan left at report_path, which would be read as this one's; the directory of that repository's
+/// objects, for IN_BORROWING_REPO. In a partial clone, whose git fetches an object it lacks when it needs one, what the
+/// scan reads is fetched first: repo's git cannot, as it knows neither origin nor the user's credentials.
+fn borrow_commits<H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    repo: &str,
+    log_opts: &str,
+    report_path: &str,
+) -> Result<String, OrchestratorError> {
+    host.check(&["rm", "-f", "--", report_path], None, DEFAULT_TIMEOUT)?;
+    let paths = ["objects", "shallow", "config"].map(|name| ["--git-path", name]).concat();
+    let asked = [&["rev-parse", "--path-format=absolute"], &paths[..], &["--git-dir", "--show-object-format"]].concat();
+    let said = host.git(cwd, &asked)?;
+    let [objects, shallow, config, clone, format] = said.lines().collect::<Vec<_>>()[..] else {
+        return Err(OrchestratorError(format!("git rev-parse in {cwd} printed {said:?}, not four paths and a format")));
+    };
+    let make = || host.check(&["sh", "-c", MAKE_BORROWING_REPO, "_", repo, shallow, format], None, DEFAULT_TIMEOUT);
+    make()?;
+    if git_test(host, cwd, &["config", "--get-regexp", PARTIAL_CLONE])? {
+        let mut argv = vec!["sh", "-c", FETCH_MISSING, "_", repo, objects, clone, config];
+        argv.extend(log_opts.split(' '));
+        let log = [&["log", "--shortstat"], &log_opts.split(' ').collect::<Vec<_>>()[..]].concat();
+        checked(host, &git_argv(cwd, &log), host.run(&argv, None, GITLEAKS_TIMEOUT)?)?;
+        make()?;
+    }
+    Ok(objects.to_string())
+}
+
+/// The commits a scan reads, as fixed_range finds them.
+struct FixedRange {
+    /// The arguments that select them for `git log`, separated by spaces: ids alone.
+    revisions: String,
+    /// The id of one of them with three or more parents.
+    octopus: Option<String>,
+}
+
+/// The commits of cwd's repository reachable from commit but not from excluded, a revision or `--remotes=<remote>`, as
+/// they are now: a ref that moves later, as when another run pushes or the user fetches, does not change what revisions
+/// selects.
+fn fixed_range<H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    commit: &str,
+    excluded: &str,
+) -> Result<FixedRange, OrchestratorError> {
+    let args = ["rev-list", "--topo-order", "--boundary", "--parents", commit, "--not", excluded];
+    let listed = git_timed(host, cwd, &args, GITLEAKS_TIMEOUT)?;
+    // A line is a commit's id and its parents'. The commits come first, commit itself before the rest; then, each after
+    // a "-", their parents outside the range, which reach all that excluded takes out of it.
+    let (outside, inside): (Vec<&str>, Vec<&str>) = listed.lines().partition(|line| line.starts_with('-'));
+    let id = |line: &str| line.trim_start_matches('-').split(' ').next().unwrap_or_default().to_string();
+    let octopus = inside.iter().find(|line| line.split(' ').count() > 3).map(|line| id(line));
+    let revisions = match inside.first() {
+        None => {
+            let tip = host.git(cwd, &["rev-parse", "--verify", &format!("{commit}^{{commit}}")])?;
+            format!("{0} ^{0}", tip.trim())
+        }
+        Some(tip) => std::iter::once(id(tip))
+            .chain(outside.iter().map(|line| format!("^{}", id(line))))
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    Ok(FixedRange { revisions, octopus })
+}
+
+/// Why a scan that found nothing, or not all, does not judge: what follows the failed of its error.
+const NOT_ALL_READ: &str = "it did not read all of it, as when its git fails or prints a warning";
+
+/// How many bytes each gitleaks run whose log stderr holds read, in order; None when one logged an error, as a run does
+/// whose git printed anything on standard error. gitleaks exits as after a whole scan even so, and also when its git
+/// died early, which shows only in a number lower than what there was to read.
+fn bytes_read(stderr: &str) -> Option<Vec<u64>> {
+    if stderr.lines().any(|line| line.split_whitespace().nth(1) == Some("ERR")) {
+        return None;
+    }
+    // As in "3:08PM INF scanned ~34 bytes (34 bytes) in 163ms".
+    let sizes = stderr.lines().filter_map(|line| line.split_once(" INF scanned ~")?.1.split(' ').next());
+    sizes.map(|size| size.parse().ok()).collect()
 }
 
 /// The file name scan_text scans its text under, which a project's rules may match by `path`, as they do any file's.
@@ -118,17 +270,15 @@ const TEXT_NAME: &str = "posted-text";
 /// Before COMMAND, gitleaks scans REPO by one rule that matches a whole file, and quotes what it matched, not
 /// redacted, in REPO/proof.json, for read_whole. That proof is needed because gitleaks takes a git that fails, or
 /// that prints a warning, for one that shows no change: it finds nothing and exits 0. It is a proof of its own run
-/// only; both_runs_read_as_much tells whether COMMAND, a `gitleaks git` of REPO, read all of it too. COMMAND does not
-/// apply that rule itself, as a global allowlist among the project's rules that matches in the text would drop the
-/// proof.
+/// only; bytes_read tells whether COMMAND, a `gitleaks git` of REPO, read as much. COMMAND does not apply that rule
+/// itself, as a global allowlist among the project's rules that matches in the text would drop the proof.
 ///
-/// git reads no configuration but REPO/config and no variable of the user's but where its own programs are, so that
-/// nothing set for the project's repository changes or stops the diff. safe.directory is for a file system that
+/// git reads as own_git says, its configuration REPO/config. safe.directory is for a file system that
 /// gives REPO another owner; the attribute has git show a text with a NUL as text too.
-const SCAN_COMMITTED: &str = r#"repo=$1 name=$2 report=$3 rules=$4; shift 4
-unset $(env | LC_ALL=C sed -n '/^GIT_EXEC_PATH=/d; s/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
-export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$repo/config"
-rm -rf -- "$repo" "$report" && mkdir -p -- "$repo/.git/info" &&
+const SCAN_COMMITTED: &str = concat!(
+    "repo=$1 name=$2 report=$3 rules=$4; shift 4\n",
+    own_git!(),
+    r#"rm -rf -- "$repo" "$report" && mkdir -p -- "$repo/.git/info" &&
     printf '%s\n' '[safe]' 'directory = *' '[core]' 'attributesFile = /dev/null' \
         '[user]' 'name = octoflow' 'email = octoflow' > "$repo/config" &&
     printf '%s\n' '[[rules]]' 'id = "whole"' "regex = '(?s)^.*$'" > "$repo/proof.toml" &&
@@ -138,7 +288,8 @@ rm -rf -- "$repo" "$report" && mkdir -p -- "$repo/.git/info" &&
     git -C "$repo" commit -q -m "$name" && cd -- "$rules" &&
     gitleaks git --ignore-gitleaks-allow --no-banner --no-color --exit-code 0 --report-format json \
         --report-path "$repo/proof.json" --config "$repo/proof.toml" --gitleaks-ignore-path "$repo" "$repo" &&
-    "$@""#;
+    "$@""#
+);
 
 /// Whether proof, the report SCAN_COMMITTED leaves in REPO/proof.json, says that gitleaks read all of text in one
 /// piece.
@@ -150,17 +301,6 @@ fn read_whole(proof: &str, text: &str) -> bool {
     // where a match starts or ends in a line break.
     let whole = Some(text.trim_matches('\n'));
     found.iter().any(|f| f["Match"].as_str().map(|quoted| quoted.trim_matches('\n')) == whole)
-}
-
-/// Whether stderr, SCAN_COMMITTED's, says that both its gitleaks runs read as much of the commit: both logged the same
-/// number of bytes, which is lower for a run whose git died early, and neither logged an error, as a run does whose git
-/// printed a warning. Either run may otherwise find nothing and exit 0.
-fn both_runs_read_as_much(stderr: &str) -> bool {
-    let erred = stderr.lines().any(|line| line.split_whitespace().nth(1) == Some("ERR"));
-    // As in "3:08PM INF scanned ~34 bytes (34 bytes) in 163ms".
-    let sizes: Vec<_> =
-        stderr.lines().filter_map(|line| line.split_once(" INF scanned ~")?.1.split(' ').next()).collect();
-    !erred && matches!(sizes[..], [proof, command] if proof == command)
 }
 
 /// ignore, a .gitleaksignore, with TEXT_NAME put before each entry for a text, `:<rule>:<line>`, which makes it the
@@ -209,10 +349,10 @@ pub(super) fn scan_text<H: Host + ?Sized>(
     host.check(&["rm", "-rf", "--", &repo], None, DEFAULT_TIMEOUT)?;
     let proc = proc?;
     let mut leaks = reported(host, &proc, report_path, &failed)?;
-    if !both_runs_read_as_much(&proc.stderr) || !read_whole(&proof?.unwrap_or_default(), text) {
-        return Err(OrchestratorError(format!(
-            "{failed}: it did not read all of it, as when its git fails or prints a warning"
-        )));
+    // SCAN_COMMITTED's two runs, the one that proves it read the text whole and the one that judges it.
+    let as_much = matches!(bytes_read(&proc.stderr).as_deref(), Some([proof, command]) if proof == command);
+    if !as_much || !read_whole(&proof?.unwrap_or_default(), text) {
+        return Err(OrchestratorError(format!("{failed}: {NOT_ALL_READ}")));
     }
     for leak in &mut leaks {
         leak.file.clear();
@@ -278,25 +418,28 @@ fn findings(text: &str) -> Result<Option<Vec<Leak>>, String> {
         .map(Some)
 }
 
-/// A Leak for each line holding `gitleaks:allow` that the commits log_opts selects add, as git log -p shows them, read
-/// by crate::patch::added_lines. git runs as gitleaks does, in source under git_env (scan_git_env), so both read the
-/// same patch.
-fn allow_comments<H: Host + ?Sized>(
+/// What gitleaks reads of the commits log_opts selects: their `git log -p`, each commit's patch after its id on a line
+/// of its own that starts with a NUL. git reads repo and objects as gitleaks' does (IN_BORROWING_REPO), so both get the
+/// same patches.
+fn scanned_patch<H: Host + ?Sized>(
     host: &H,
-    git_env: &[String],
-    source: &str,
+    repo: &str,
+    objects: &str,
     log_opts: &str,
-) -> Result<Vec<Leak>, OrchestratorError> {
-    let mut argv: Vec<&str> = git_env.iter().map(String::as_str).collect();
-    argv.extend(["git", "-C", source, "-c", "core.quotePath=false", "log", "-p", "-U0", "--no-color"]);
-    argv.extend(["--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--format=%x00%H"]);
-    argv.extend(log_opts.split_whitespace());
-    let out = checked(host, &argv, host.run_verbatim(&argv, None, GITLEAKS_TIMEOUT)?)?;
+) -> Result<Vec<u8>, OrchestratorError> {
+    let mut git = vec!["git", "-C", repo, "-c", "core.quotePath=false", "log", "-p", "-U0", "--format=%x00%H"];
+    git.extend(log_opts.split(' '));
+    let argv = [&["sh", "-c", IN_BORROWING_REPO, "_", repo, objects, repo], &git[..]].concat();
+    checked(host, &git, host.run_verbatim(&argv, None, GITLEAKS_TIMEOUT)?)
+}
+
+/// A Leak for each line holding `gitleaks:allow` that patch, scanned_patch's, adds, read by crate::patch::added_lines.
+/// Errors: as added_lines'.
+fn allow_comments(patch: &[u8]) -> Result<Vec<Leak>, OrchestratorError> {
     let mut leaks = vec![];
-    // Each commit's patch follows its sha on a line of its own that starts with a NUL; a NUL inside a line of a patch
-    // does not start one.
+    // A NUL inside a line of a patch starts no commit.
     let mut text = b"\n".to_vec();
-    text.extend(out);
+    text.extend(patch);
     for block in split_bytes(&text, b"\n\0").into_iter().skip(1) {
         let (commit, patch) = match block.iter().position(|&b| b == b'\n') {
             Some(i) => (&block[..i], &block[i + 1..]),
@@ -318,25 +461,6 @@ fn allow_comments<H: Host + ?Sized>(
         }
     }
     Ok(leaks)
-}
-
-/// The `env` prefix under which the secret scan runs git, and gitleaks, which runs git: the repository at git_dir,
-/// with no tree's attributes, so that no .gitattributes the change commits or the base holds decides how git diffs a
-/// file; git diffs as text every file it takes for text by its content. empty_tree is the repository's empty tree.
-/// $GIT_DIR/info/attributes and core.attributesFile still apply, which only the repository's or the user's own files
-/// set, never a change.
-///
-/// GIT_DIR, from a directory outside the working tree, leaves out the working tree's .gitattributes. attr.tree goes in
-/// as GIT_CONFIG_COUNT sets config, so that it reaches the git gitleaks starts and overrides the user's. GIT_WORK_TREE,
-/// GIT_ATTR_SOURCE and GIT_CONFIG_PARAMETERS (which `git -c` exports, read after GIT_CONFIG_COUNT) would bring a
-/// tree's attributes back, and are unset.
-fn scan_git_env(git_dir: &str, empty_tree: &str) -> Vec<String> {
-    let mut env: Vec<String> =
-        ["env", "-u", "GIT_WORK_TREE", "-u", "GIT_ATTR_SOURCE", "-u", "GIT_CONFIG_PARAMETERS"].map(String::from).into();
-    env.push(format!("GIT_DIR={git_dir}"));
-    env.extend(["GIT_CONFIG_COUNT=1".into(), "GIT_CONFIG_KEY_0=attr.tree".into()]);
-    env.push(format!("GIT_CONFIG_VALUE_0={empty_tree}"));
-    env
 }
 
 /// The gitleaks rules a secret scan reads, written from base beside report_path (write_base_rules).

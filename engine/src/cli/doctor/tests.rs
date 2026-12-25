@@ -220,9 +220,16 @@ impl FakeTools {
             if !t.targets.contains(&target) {
                 return ran(255, "", &format!("ssh: connect to host {target}: Connection refused"));
             }
-            (Some(target), shlex_split(&argv[argv.len() - 1]))
+            // A ProcessHost's command comes behind env and what it sets for git, which is not what these tools answer.
+            let words = shlex_split(&argv[argv.len() - 1]).into_iter();
+            (Some(target), words.skip_while(|w| w == "env" || w.starts_with("GIT_")).collect::<Vec<_>>())
         } else {
             (None, argv.to_vec())
+        };
+        // Nor are the options a ProcessHost gives its own git before the command's.
+        let argv = match argv.iter().position(|w| w != "git" && w != "-c" && !w.contains('=')) {
+            Some(at) if argv[0] == "git" => [&argv[..1], &argv[at..]].concat(),
+            _ => argv,
         };
         t.calls.push((target.clone(), argv.clone()));
         t.envs.push(env.to_vec());
@@ -396,7 +403,7 @@ fn all_present() {
     assert_eq!(checks["herdr"].detail, "herdr 0.9.1");
     assert_eq!(checks["pane shell"].detail, "/bin/bash ($SHELL)");
     assert_eq!(checks["claude integration"].detail, "current (v3)");
-    assert_eq!(checks["origin"].detail, "git@github.com:me/proj.git");
+    assert_eq!(checks["origin"].detail, "github.com:me/proj.git");
     assert_eq!(checks["origin on GitHub"].detail, "https://github.com/me/proj");
     let (out, status) = reported(&checks, &order);
     assert_eq!(status, 0);
@@ -1298,7 +1305,7 @@ fn cwd_resolved_as_a_run_resolves_it() {
     let checks = setup(&tools, Some("box"), Some("~/proj"));
     assert_eq!(
         (checks["git checkout"].detail.as_str(), checks["origin"].detail.as_str()),
-        ("/home/u/proj", "git@github.com:me/p.git")
+        ("/home/u/proj", "github.com:me/p.git")
     );
     let in_home = |(target, argv): &(Option<String>, Vec<String>)| {
         let resolves = argv[0] == "sh" && argv[2].starts_with("if cd -- \"$HOME$1\"") && argv[4] == "/proj";

@@ -146,13 +146,35 @@ pub const SETUP_POLL_SECONDS: u64 = 2;
 pub const SETUP_TIMEOUT: u64 = 30 * 60;
 /// How long one quality round may wait on the local gate's job before the run fails. Seconds.
 pub const QUALITY_TIMEOUT: u64 = 1200;
-/// git's switches for how it reads every pathspec, which no process the orchestrator starts inherits: its pathspecs
-/// are written in git's default syntax, and each switch changes what one matches without an error, as under ICASE a
-/// `:(literal)` path such as top_literal's matches a file whose name differs in case. The gate leaves them out of
-/// its own processes' environment for its own pathspecs, as tool_env says in octoflow-gate, the release ci/gate.pin
-/// names.
+/// git's switches for how it reads every pathspec, left out of the environment that crate::env::child_env gives, which
+/// says who gets that: the engine's pathspecs are written in git's default syntax, and each switch changes what one
+/// matches without an error, as under ICASE a `:(literal)` path such as top_literal's matches a file whose name differs
+/// in case. The gate leaves them out of its own processes' environment for its own pathspecs, as tool_env says in
+/// octoflow-gate, the release ci/gate.pin names.
 pub const GIT_PATHSPEC_ENV: [&str; 4] =
     ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"];
+/// git's variables that name another repository than the one at a command's directory, or part of one, or that change
+/// what a commit's history reads as, left out of the environment that crate::env::child_env gives, which says who gets
+/// that: so the engine's git and an agent's work on the same files, commits and refs. Those of `git
+/// rev-parse --local-env-vars`, but for GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, settings that may say how to reach
+/// origin, and GIT_NO_REPLACE_OBJECTS, which crate::env::COMMITS_AS_MADE sets; and GIT_TEST_COMMIT_GRAPH, by which git
+/// reads the commit-graph though core.commitGraph is off. Left out rather than set to a file that is empty: a clone
+/// that is shallow has a `shallow` file of its own, which git must read. A script that needs one sets it itself.
+pub const GIT_REPOSITORY_ENV: [&str; 13] = [
+    "GIT_DIR",
+    "GIT_COMMON_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_PREFIX",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_TEST_COMMIT_GRAPH",
+];
 /// A run's local refs are under refs/orchestrator/<key>/ (crate::state::refs_prefix).
 pub const LOCAL_REFS_PREFIX: &str = "refs/orchestrator/";
 /// How many lines crate::host::last_lines keeps of a log it shows: herdr server's log, when it fails to start; the
