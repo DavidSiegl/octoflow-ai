@@ -89,7 +89,7 @@ impl Scan {
             (format!("{}/origin.git", repo.outside), format!("{}/bin", repo.outside), format!("{}/run", repo.outside));
         tool(&bin, "gitleaks", FAKE_GITLEAKS);
         let scan = Scan { repo: Repo { host: Scan::host(&bin, &[]), ..repo }, origin, bin, run_dir };
-        scan.repo.host.git(&scan.repo.outside, &["init", "--quiet", "--bare", &scan.origin]).unwrap();
+        scan.repo.host.git(&scan.repo.outside, &["init", "--quiet", "--bare", "-b", "main", &scan.origin]).unwrap();
         scan.repo.git(&["remote", "add", "origin", &scan.origin]);
         scan.repo.git(&["push", "--quiet", "origin", "main"]);
         scan.mode("clean");
