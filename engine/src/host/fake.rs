@@ -638,11 +638,14 @@ impl FakeState {
         self.commit_head();
     }
 
-    /// HEAD moved on by a commit.
+    /// HEAD moved on by a commit, which holds the one it was made on and all that one held.
     fn commit_head(&mut self) {
-        if let Some(head) = &mut self.head {
-            *head = commit_on(head);
-        }
+        let Some(parent) = self.head.take() else { return };
+        let made = commit_on(&parent);
+        let held: Vec<String> =
+            self.ancestors.iter().filter(|(_, of)| *of == parent).map(|(commit, _)| commit.clone()).collect();
+        self.ancestors.extend(held.into_iter().chain([parent]).map(|commit| (commit, made.clone())));
+        self.head = Some(made);
     }
 
     /// A git command, played on what the state holds.
@@ -653,6 +656,7 @@ impl FakeState {
             }
         }
         match args {
+            ["rev-parse", "--show-toplevel"] => return ok(&format!("{cwd}\n")),
             ["rev-parse", ..] => return self.git_rev_parse(args),
             ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", ..] => {
                 return ok(&self.nested.iter().map(|p| format!("{p}/.octoflow-ai/\0")).collect::<String>());
@@ -697,8 +701,16 @@ impl FakeState {
                 return Completed::new(if found.is_empty() { 1 } else { 0 }, &found, "");
             }
             ["push", ..] => return self.git_push(args),
+            // What gives a worktree the absolute path of a relative origin (origin_urls::worktree_push_setting).
+            ["-c", setting, "push", ..] if setting.starts_with("remote.origin.pushurl=") => {
+                return self.git_push(&args[2..]);
+            }
+            ["-c", setting, "remote", "get-url", "--push", "--all", "origin"] => {
+                let url = setting.strip_prefix("remote.origin.pushurl=").unwrap_or_else(|| unplayed(args));
+                return ok(&format!("{url}\n"));
+            }
             ["ls-remote", ..] => return self.git_ls_remote(args),
-            ["remote", "get-url", "origin"] | ["remote", "get-url", "--push", "origin"] => {
+            ["remote", "get-url", "origin" | "--all", ..] | ["remote", "get-url", "--push", ..] => {
                 if !self.has_origin {
                     return Completed::new(2, "", "error: No such remote 'origin'");
                 }
@@ -824,6 +836,8 @@ impl FakeState {
                     return Completed::new(128, "", "fatal: Not possible to fast-forward, aborting.");
                 }
                 if let Some(upstream) = self.upstream.take() {
+                    // A later fetch gives BASE_COMMIT again, which the branch goes on holding.
+                    self.ancestors.insert((BASE_COMMIT.to_string(), upstream.clone()));
                     self.head = Some(upstream);
                 }
             }
@@ -902,14 +916,16 @@ impl FakeState {
     /// has it at the commit the lease names ("None" for no branch), and drops its tracking branch too.
     fn git_push(&mut self, args: &[&str]) -> Completed {
         match args {
-            ["push", "--quiet", "origin", refspec] => {
+            ["push", "--quiet", "--no-follow-tags", "origin", refspec] => {
                 let (commit, b) = refspec
                     .split_once("^{commit}:refs/heads/")
                     .unwrap_or_else(|| panic!("FakeHost plays no push of {refspec}"));
                 self.remote.insert(b.to_string(), commit.to_string());
                 self.tracking.insert(b.to_string());
             }
-            ["push", "--quiet", lease, "origin", "--delete", git_ref] if lease.starts_with("--force-with-lease=") => {
+            ["push", "--quiet", "--no-follow-tags", lease, "origin", "--delete", git_ref]
+                if lease.starts_with("--force-with-lease=") =>
+            {
                 let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
                 let at = self.remote.get(b).map_or("None", String::as_str);
                 if *lease != format!("--force-with-lease={git_ref}:{at}") {

@@ -276,13 +276,6 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 - **`doctor` shows no gitleaks version.** It says only whether gitleaks is new enough for the secret scans: the check
   reuses `Host::gitleaks_problem`, the run's own, which looks for a flag in `gitleaks git --help` because a
   distribution's build may print no version number. Kept by choice (2026-10-24).
-- **The push's secret scan passes when git prints a warning.** Review 582 (F14), 2026-12-22, of `Host::scan_secrets`
-  (`engine/src/host/scan.rs`): "`gitleaks git` loses its findings the same way (observed: a commit with the key,
-  `GIT_TRACE=1`, exit 0)". gitleaks takes a git that writes to standard error for a failed one, logs "stderr is not
-  empty", reports `[]` and exits 0, so the commits are pushed unscanned. It does the same for a git that is killed
-  without printing anything. What would close it: the scan's log checked as `scan_text` does in
-  `both_runs_read_as_much`, against a second run or the scan's own `git log` (`allow_comments`), with the `GIT_TRACE`
-  variables unset.
 - **A publish fails where git pushes a submodule on demand by the run's branch.** Review 601 (F1), 2026-12-24, of
   `Host::push_branch` (`engine/src/host.rs`): "with `push.recurseSubmodules=on-demand`, and a submodule holding
   unpushed commits on a branch of the run's branch's name, git hands the refspec on to the submodule, where its source
@@ -336,6 +329,25 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   and unchecked", "In (b) that run still races GitHub's immediate merge. A conflict cleared by a change to the base
   rather than the head raises no pull-request event at all." Decided against (the user's ruling, 2026-11-11): a
   ruleset that requires the check on every branch, or one that restricts merges outside `main`.
+- **A partial clone that reaches origin by a relative path can be refused its scan.** Found by trials, 2026-12-24, and
+  in review 607, round 6: git takes a relative path in the settings of a fetch from the directory it runs in, and the
+  fetch before a secret scan (`FETCH_MISSING`, `engine/src/host/scan.rs`) runs in the scan's own repository, so that
+  no `.gitattributes` of the working tree reaches it. When the scan needs an object the clone lacks, git then fails
+  and nothing is pushed. Tried: a relative URL (`../origin.git`), `core.sshCommand` and `remote.<name>.uploadpack`. By
+  reading, any other program or file such a setting names, in the configuration or in a variable (`GIT_SSH_COMMAND`,
+  `GIT_SSH`, `GIT_ASKPASS`): a key (`ssh -i .git/deploy_key`), `core.askPass`, `credential.helper` and a file it is
+  given, `http.sslCert`, `http.sslKey`, `http.sslCAInfo`, `http.sslCAPath`, `http.cookieFile`, and a URL that
+  `url.<base>.insteadOf` makes relative. Absolute paths in them avoid it; `git clone` itself writes an absolute URL.
+  What would close it: the fetch run at the clone's top level, once git can be kept from the working tree's attributes
+  there; `GIT_ATTR_SOURCE` does it, but git 2.36.0, the oldest `doctor` takes, does not know it.
+- **A `--worktree` run cannot push to a relative push URL beside another fetch URL.** Found by trial, 2026-12-25; older
+  than the change that found it. With `remote.origin.pushurl` set to a relative path (`../origin.git`), git resolves it
+  in the run's worktree, where it is no repository, and the push fails: "'../origin.git' does not appear to be a git
+  repository". The engine gives the push the absolute path as a push URL of its own
+  (`worktree_push_setting`, `engine/src/host/origin_urls.rs`), but git adds that to the one configured and
+  tries both. A relative fetch URL without a push URL works, as does an absolute push URL. What would close it: the
+  configured push URL replaced for that push rather than added to; an empty `pushurl` that clears the list needs git
+  2.46, and git 2.36.0 is the oldest `doctor` takes.
 - **A commit's message is pushed without a secret scan.** Found in todo/202 (GitHub #1007), 2026-12-22, by reading:
   `gitleaks git` (`Host::scan_secrets`, `engine/src/host/scan.rs`) reads the commits' diffs, not their messages, and the
   run's commit takes its title from the spec or the task (`change_title`, `engine/src/workflow.rs`). A secret there is

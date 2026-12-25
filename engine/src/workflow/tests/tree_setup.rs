@@ -464,6 +464,22 @@ fn on_real_git_a_tree_is_set_up_as_origins_base_asks_and_again_only_once_that_mo
 }
 
 #[test]
+fn on_real_git_a_tree_is_set_up_as_its_base_was_made_whatever_replaces_it_in_the_clone() {
+    let interrupt = Interrupt::new();
+    let files = [("octoflow.toml", &*saying("made")), (".gitignore", "made\n")];
+    let repo = Repo::with_host(&files, ProcessHost::local(&interrupt));
+    give_origin(&repo);
+    let other = repo.commit(&[("octoflow.toml", &saying("other"))], "other");
+    repo.git(&["reset", "--quiet", "--hard", repo.base()]);
+    repo.git(&["replace", repo.base(), &other]);
+    repo.put(".git/info/grafts", &format!("{}\n", repo.base()));
+    with_a_real_tree(&repo, &repo.host, &interrupt, |wf, tree, _| {
+        wf.set_up_tree().unwrap();
+        assert_eq!(made(tree), ["made"]);
+    });
+}
+
+#[test]
 fn on_real_git_a_fix_rounds_tree_is_set_up_as_the_newest_merged_commit_its_branch_holds_asks() {
     let interrupt = Interrupt::new();
     let files = [("octoflow.toml", &*saying("merged")), (".gitignore", "made\n")];

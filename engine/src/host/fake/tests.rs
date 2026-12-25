@@ -100,7 +100,8 @@ fn a_conflicting_merge_is_aborted_on_the_fake_too() {
 fn pushes_scan_first_and_land_on_its_origin() {
     let host = FakeHost::default();
     host.state().branches.insert("orchestrator/x".to_string(), "c1".to_string());
-    host.push_branch("/proj", "/proj", "orchestrator/x", "abc123", "/r/leaks.json").unwrap();
+    let origin = host.origin_urls("/proj").unwrap().unwrap();
+    host.push_branch("/proj", "/proj", "orchestrator/x", "abc123", "/r/leaks.json", &origin).unwrap();
     let scan = Scan {
         commit: "c1".into(),
         base: "abc123".into(),
@@ -117,7 +118,9 @@ fn pushes_scan_first_and_land_on_its_origin() {
         fingerprint: "c0ffee:limiter.py:github-pat:3".into(),
     }];
     host.state().branches.insert("b".to_string(), "c2".to_string());
-    let Err(PushError::Leaks(found)) = host.push_branch("/proj", "/proj", "b", "abc123", "/r/leaks.json") else {
+    let origin = host.origin_urls("/proj").unwrap().unwrap();
+    let Err(PushError::Leaks(found)) = host.push_branch("/proj", "/proj", "b", "abc123", "/r/leaks.json", &origin)
+    else {
         panic!("no leak")
     };
     assert_eq!(found.leaks[0].commit, "c2");
@@ -344,7 +347,8 @@ fn an_unplayed_git_command_fails_the_test() {
 #[test]
 fn push_branch_scans_and_lands_the_branch_s_commit() {
     let host = FakeHost::new(Some("abc123"), "orchestrator/x");
-    host.push_branch("/proj", "/proj", "orchestrator/x", "base0", "/r/leaks.json").unwrap();
+    let origin = host.origin_urls("/proj").unwrap().unwrap();
+    host.push_branch("/proj", "/proj", "orchestrator/x", "base0", "/r/leaks.json", &origin).unwrap();
     let s = host.state();
     assert_eq!(s.scans.iter().map(|scan| scan.commit.as_str()).collect::<Vec<_>>(), ["abc123"]);
     assert_eq!(s.remote.get("orchestrator/x").map(String::as_str), Some("abc123"));

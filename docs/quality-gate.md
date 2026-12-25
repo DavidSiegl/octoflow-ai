@@ -83,12 +83,18 @@ Each round, the orchestrator:
    change cannot loosen how it is itself judged. The base of a run that is to push its branch is the newest commit of
    `origin`'s base branch that the checkout holds. Commits you have not pushed, those made during the interview
    included, are published with the change and so are judged as part of it: the gate, the reviewers' diff and the secret
-   scan start at that base, and settings such a commit changes apply only once `origin` has it. The log says when a run
-   starts from such commits. A base without `ci/gate.pin` follows the octoflow that starts the run's first quality
-   round, and is judged by the release that engine was built with (`BUILT_IN_PIN`, this repository's own `ci/gate.pin`),
-   which the run keeps in its state, so a resume by an octoflow built with another release still judges every round by
-   the first one's; a base without `gate.toml` is judged by the gate's defaults and one without `pyproject.toml` by the
-   linters' own, never by the change's;
+   scan start at that base, and settings such a commit changes apply only once `origin` has it. The base of a `--no-pr`
+   run, which needs no `origin`, is the commit HEAD was at, where the run works, when it was first started: the one
+   checked out in your checkout, or for a `--worktree` run the one of `origin`'s base branch that its worktree was made
+   at (`head_before_turns` in `state.json`): commits made since, during the interview or before a resume, are judged as
+   part of the change, and settings they change apply to runs started later. The log says when the Builder starts from a
+   later commit than the base. When HEAD no longer holds a `--no-pr` run's base after the interview, as after a
+   `git reset`, the run stops before the Builder's first turn and names the commit: run `git merge <commit>` there, or
+   check out a commit that holds it, and resume. A base without `ci/gate.pin` follows the octoflow that starts the run's
+   first quality round, and is judged by the release that engine was built with (`BUILT_IN_PIN`, this repository's own
+   `ci/gate.pin`), which the run keeps in its state, so a resume by an octoflow built with another release still judges
+   every round by the first one's; a base without `gate.toml` is judged by the gate's defaults and one without
+   `pyproject.toml` by the linters' own, never by the change's;
 3. checks the snapshot out as a worktree of the run's repository into `gate-<n>-<q>/job-<k>/tree` under the run's
    directory, `k` counting the round's starts, as a resume starts it again: the gate judges the files the Builder
    never told git about, and what the gate and the tests write never reaches the run's
@@ -547,7 +553,9 @@ starts depends on where the run is:
 A run past round 0 that is to push its branch gets the base a run started with the gate has: the newest commit of
 `origin`'s base branch, fetched for it, that the run's work started on. The resumed run takes it before its first turn,
 and fails when `origin` cannot be reached for that. It then keeps the base it had, and the next resume tries again
-(`base_owed` in `state.json`).
+(`base_owed` in `state.json`). A `--no-pr` run gets the commit it was first started at in the same way, without
+`origin`, and fails while HEAD does not hold that commit. In round 0 a `--no-pr` run is refused while its tree has
+uncommitted changes. Stash them: once the run was started, a commit of them is judged as its change, as the error says.
 
 It is refused in `publish` or `done`, even for a run that has the gate, after `--no-quality-gate` (the gate cannot
 come back), in a workflow without a quality-gated step, and for
@@ -573,7 +581,8 @@ without a verdict step ends `FINISHED`. `show` prints the job on a `quality` lin
   A `run --worktree` run snapshots its own worktree, which holds only its change, so worktree runs go in
   parallel in one checkout, beside each other and beside one run in the checkout itself.
 - **No change**: a Builder report that leaves nothing git tracks changed since the run's work started, on top of any
-  commits you had not pushed (`start_commit` in `state.json`), is not judged, and the run goes on to the Reviewer with
-  no quality round, as the log says. Only the round's first report is spared: a fix turn that undoes the whole change is
-  judged as before. At publish, an approved run with no change opens no pull request; one with changes still requested
-  fails, as it did.
+  commits you had not pushed (`start_commit` in `state.json`), is not judged. A `--no-pr` run compares with its base
+  instead, so a commit made during the interview is judged though the Builder changes nothing. With nothing to judge,
+  the run goes on to the Reviewer with no quality round, as the log says. Only the round's first report is spared: a fix
+  turn that undoes the whole change is judged as before. At publish, an approved run with no change opens no pull
+  request; one with changes still requested fails, as it did.

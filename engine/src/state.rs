@@ -12,6 +12,7 @@ use crate::error::OrchestratorError;
 use crate::git_names::{is_branch_name, is_commit_id};
 use crate::herdr::HerdrServer;
 use crate::json::Object;
+use crate::origin_urls::OriginUrls;
 use crate::pipeline::{Pipeline, DONE, QUALITY};
 use crate::prompts::{saved_prompts, Prompts};
 use crate::timestamp::{epoch_seconds, iso_utc};
@@ -60,12 +61,12 @@ pub enum PushOnly {
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier release
 /// lacks, nothing_to_publish, base_owed, watch_pr and answer_reviews, saved only when true, start_commit,
-/// head_before_turns, merged_base, push_only, issue, watch and setup_owed, saved only when set, and review_bots,
-/// open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a missing Option is None.
-/// The engine's own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored, ProofRun,
-/// SourceIssue), each keeping the keys it does not know, so a record a later release wrote is written back as it was
-/// read, and one that does not read as its type makes the whole state unreadable (from_saved). ci, a dropped Jenkins
-/// build, and workflow_definition, which crate::workflow_file reads, stay JSON.
+/// head_before_turns, origin_urls, merged_base, push_only, issue, watch and setup_owed, saved only when set, and
+/// review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at their defaults; a missing
+/// Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner, QualityRound, Blocked, Restored,
+/// ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later release wrote is written back as
+/// it was read, and one that does not read as its type makes the whole state unreadable (from_saved). ci, a dropped
+/// Jenkins build, and workflow_definition, which crate::workflow_file reads, stay JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     pub run_id: String,
@@ -95,30 +96,38 @@ pub struct RunState {
     /// The commit the change is judged against: what the quality gate reads its settings from, and what the diff the
     /// reviewers read and the secret scans start at. Fixed before the first editing step (Workflow::goto); None before
     /// it, and in a project that is not a git repository. A resume that turns the quality gate on has it taken anew
-    /// (base_owed), and a watch's fix rounds move it. The run's own work may start later, at start_commit.
+    /// (base_owed), and a watch's fix rounds move it. start_commit may be later (Workflow::base_of_work_from).
     /// A full commit id, never empty: a state.json with any other text here does not read (optional_commit_id), so it
     /// can go to git as a revision as it is.
     #[serde(default, deserialize_with = "optional_commit_id")]
     pub base: Option<String>,
-    /// True from a resume that turns the quality gate on for a run past round 0 that is to push
-    /// (turn_quality_gate_on) until its Workflow has taken the base such a run has with the gate
-    /// (Workflow::take_owed_base), which it does before any turn; base is the one it had without the gate till then.
-    /// Saved only when true.
+    /// True from a resume that turns the quality gate on for a run past round 0 (turn_quality_gate_on) until its
+    /// Workflow has taken the base such a run has with the gate (Workflow::take_owed_base), which it does before any
+    /// turn; base is the one it had without the gate till then. Saved only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub base_owed: bool,
     /// The commit the run's own work starts from: the one its branch was made at, or without a branch, HEAD when the
-    /// first editing step began. It never moves, and is later than base when the checkout held commits origin's base
-    /// branch lacked. None before that, in a project that is not a git repository, and in a run saved before this
-    /// field; read it through work_start. A full commit id, held to one as base is. Saved only when set.
+    /// first editing step began. It moves only when a resume takes a base it does not hold, to that
+    /// (Workflow::take_owed_base), and is later than base in a gated run when the checkout held commits origin's base
+    /// branch lacked, or for a run that is not to push, commits made since it was started. None before that, in a
+    /// project that is not a git repository, and in a run saved before this field; read it through work_start. A full
+    /// commit id, held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub start_commit: Option<String>,
-    /// The commit HEAD was at, in the work dir, when the run was first started: the commits it holds are not the run's
-    /// (RunView::earlier_commits), and one made since is not told from the run's, whoever made it. A start that a check
-    /// refuses before this is taken (Workflow::check_before_interview) does not count. None in a project that is not a
-    /// git repository, and in a run whose first turn an engine without this field started. A full commit id, held to
-    /// one as base is. Saved only when set.
+    /// The commit HEAD was at, in the work dir, when the run was first started, or that its worktree was made at, when
+    /// a resume in round 0 made that anew: the commits it holds are not the run's (RunView::earlier_commits), and one
+    /// made since is not told from the run's, whoever made it. The base of a gated run that is not to push
+    /// (Workflow::base_where_started). A start that a check refuses before this is taken (check_before_interview) does
+    /// not count. None in a project that is not a git repository, and in a run whose first turn an engine without this
+    /// field started. A full commit id, held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub head_before_turns: Option<String>,
+    /// Origin's URLs in the project's checkout, by which the run reaches origin and no others (Workflow::hold_origin):
+    /// those of its last start before it launched any agent. None for a run with neither pull_request nor a worktree,
+    /// which reaches none, and until a resume takes those of its own time in a run saved before this field.
+    /// Saved only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_urls: Option<OriginUrls>,
     /// The branch of origin's that the run starts from and its pull request targets, recorded before the first turn;
     /// None before that, and for a run that opens no pull request and has no worktree. A name git takes for a branch,
     /// never empty: a state.json with any other text here does not read (optional_branch_name), so it can go to git
@@ -1071,6 +1080,7 @@ impl RunState {
             base_owed: false,
             start_commit: None,
             head_before_turns: None,
+            origin_urls: None,
             base_branch: None,
             merged_base: None,
             branch: None,
@@ -1382,7 +1392,7 @@ impl RunState {
     /// `--untracked-files=all` against `status.showUntrackedFiles = no` (with `all`, the files in a new directory are
     /// listed one by one).
     ///
-    /// The commits between the base and where the run's own work starts are part of it, as they are published with it;
+    /// The commits between the base and where the run's own work starts are part of it, as they are judged with it;
     /// earlier says what the text makes of them.
     pub fn change_description(&self, earlier: EarlierCommits) -> String {
         let since = |commit: &str| {
@@ -1696,8 +1706,8 @@ fn blank_fields() -> Object {
         unreachable!("a run state is an object")
     };
     // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, push_only,
-    // base_owed, start_commit, head_before_turns, merged_base, issue, watch_pr, answer_reviews, review_bots, watch,
-    // open_questions, max_watch_fixes, watch_fixes and setup_owed.
+    // base_owed, start_commit, head_before_turns, origin_urls, merged_base, issue, watch_pr, answer_reviews,
+    // review_bots, watch, open_questions, max_watch_fixes, watch_fixes and setup_owed.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
     fields.insert("push_only".into(), Value::Null);
@@ -1705,6 +1715,7 @@ fn blank_fields() -> Object {
     fields.insert("base_owed".into(), Value::Bool(false));
     fields.insert("start_commit".into(), Value::Null);
     fields.insert("head_before_turns".into(), Value::Null);
+    fields.insert("origin_urls".into(), Value::Null);
     fields.insert("merged_base".into(), Value::Null);
     fields.insert("watch_pr".into(), Value::Bool(false));
     fields.insert("answer_reviews".into(), Value::Bool(false));

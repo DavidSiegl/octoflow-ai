@@ -32,6 +32,7 @@ mod local_gate;
 mod locked_files;
 mod one_run;
 mod orchestrator_checks;
+mod origin_changed;
 mod other_runs_branch;
 mod other_workflows;
 mod prompt_delivery;
@@ -152,7 +153,7 @@ fn strings(a: &[&str]) -> Vec<String> {
 
 /// The arguments of the `git push` by which Host::push_branch publishes commit as origin's branch.
 fn push_of(commit: &str, branch: &str) -> Vec<String> {
-    strings(&["push", "--quiet", "origin", &format!("{commit}^{{commit}}:refs/heads/{branch}")])
+    strings(&["push", "--quiet", "--no-follow-tags", "origin", &format!("{commit}^{{commit}}:refs/heads/{branch}")])
 }
 
 fn text(saved: &Object, key: &str) -> Option<String> {

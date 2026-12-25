@@ -13,14 +13,17 @@ use crate::error::{path_text, OrchestratorError};
 use crate::git_names::{is_branch_name, is_commit_id};
 use crate::harness::{harness, SessionLog};
 use crate::json::ValueExt;
+use crate::origin_urls::OriginUrls;
 use crate::paths::file_name;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+mod origin_urls;
 mod process;
 mod saved_runs;
 mod scan;
 
+use origin_urls::{read_origin_urls, worktree_push_setting};
 pub use process::ProcessHost;
 pub(crate) use process::{
     kill_group, own_group, run_process, spawn_detached, start_time, unblock_signals, Detached, ProcessError,
@@ -525,7 +528,10 @@ impl From<PushError> for OrchestratorError {
 
 /// The machine the agents run on: its files, its clock, its git checkouts, gh and gitleaks, reached locally or over
 /// SSH. Each path is one on that machine; each command runs with the environment child_env gives
-/// (crate::env::child_env), so no process it starts inherits the CI credentials.
+/// (crate::env::child_env), so no process it starts inherits the CI credentials, and a git among them, on either
+/// machine, reads each commit as it was made, whatever `git replace` says of it in the clone. A git command, one whose
+/// argv starts with git, also goes by the parents the commit was made with, whatever the clone's grafts file,
+/// commit-graph or bitmaps say, and starts no gc of its own; a git that a script starts does neither.
 ///
 /// Every error is an [`OrchestratorError`] naming the command, and, over SSH, the target, unless a method says
 /// otherwise. Timeouts are in seconds; a method that names none gives each command [`DEFAULT_TIMEOUT`], and those that
@@ -738,14 +744,15 @@ pub trait Host {
         Ok(self.git(cwd, &["rev-parse", "--verify", &format!("{tracked}^{{commit}}")])?.trim().to_string())
     }
 
-    /// Bring the checked-out branch up to origin's; one only ahead of origin's is left as it is. Errors: the fetch
-    /// fails, or the branch has diverged from origin's or cannot be fast-forwarded to it, saying to reconcile it.
-    fn fast_forward(&self, cwd: &str, branch: &str) -> Result<(), OrchestratorError> {
+    /// Bring the checked-out branch up to origin's, and return the commit that is at, as fetch gives it; one only ahead
+    /// of origin's is left as it is. Errors: the fetch fails, or the branch has diverged from origin's or cannot be
+    /// fast-forwarded to it, saying to reconcile it.
+    fn fast_forward(&self, cwd: &str, branch: &str) -> Result<String, OrchestratorError> {
         let upstream = self.fetch(cwd, branch)?;
         let args = ["merge", "--ff-only", "--quiet", upstream.as_str()];
         let proc = self.git_run(cwd, &args, DEFAULT_TIMEOUT)?;
         if proc.status == 0 {
-            return Ok(());
+            return Ok(upstream);
         }
         let why = if git_test(self, cwd, &["merge-base", "--is-ancestor", "HEAD", &upstream])? {
             format!("{branch} cannot be fast-forwarded to {REMOTE}/{branch}")
@@ -1056,11 +1063,13 @@ pub trait Host {
 
     /// Push the commit the local branch is at when this is called to origin's branch of that name, and return its id,
     /// once scan_secrets finds no secret in what that commit would publish; base and report_path are as scan_secrets
-    /// takes them. A commit the branch gets after the call began stays local. The branch's upstream is left as it is
-    /// (track_origin_branch). The push, and so a pre-push hook, which is given `<commit id>^{commit}` as the local
-    /// ref's name, runs in cwd; checkout, cwd itself or the checkout cwd is a worktree of, is where a relative origin
-    /// URL is resolved. Errors: PushError::Leaks with what the scan found, or PushError::Failed when it cannot judge or
-    /// the push fails, as one that is no fast-forward does; nothing is pushed then.
+    /// takes them. A commit the branch gets after the call began stays local, and so does every tag, whatever
+    /// push.followTags says. The branch's upstream is left as it is (track_origin_branch). The push, and so a pre-push
+    /// hook, which is given `<commit id>^{commit}` as the local ref's name, runs in cwd; checkout, cwd itself or the
+    /// checkout cwd is a worktree of, is where a relative origin URL is resolved. origin is what origin_urls must give
+    /// in cwd once the scan is done, right before the push. Errors: PushError::Leaks with what the scan found, or
+    /// PushError::Failed when it cannot judge, origin's URLs are others (OriginUrls::changed_to) or the push fails, as
+    /// one that is no fast-forward does; nothing is pushed then.
     fn push_branch(
         &self,
         cwd: &str,
@@ -1068,19 +1077,19 @@ pub trait Host {
         branch: &str,
         base: &str,
         report_path: &str,
+        origin: &OriginUrls,
     ) -> Result<String, PushError> {
         let commit = self.git(cwd, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
         let commit = commit.trim();
         self.refuse_leaks(cwd, commit, base, Scanned::Unpublished, report_path)?;
-        let resolved = if cwd == checkout { None } else { resolved_push_url(self, checkout)? };
-        // A push URL of its own, rather than the URL in place of origin's name, keeps the push one to origin: it moves
-        // the tracking ref. git pushes to every push URL set, so one the user set relative is still tried as they
-        // wrote it, and fails in a worktree.
-        let push_url = resolved.map(|url| format!("remote.{REMOTE}.pushurl={url}"));
+        let push_url = if cwd == checkout { None } else { worktree_push_setting(self, origin, checkout)? };
         // `^{commit}` has git read the id as the commit's: a bare one it first looks up as the name of a ref.
         let refspec = format!("{commit}^{{commit}}:refs/heads/{branch}");
         let mut args: Vec<&str> = push_url.iter().flat_map(|setting| ["-c", setting.as_str()]).collect();
-        args.extend(["push", "--quiet", REMOTE, &refspec]);
+        args.extend(["push", "--quiet", "--no-follow-tags", REMOTE, &refspec]);
+        if let Some(changed) = origin.changed_to(read_origin_urls(self, cwd, checkout)?.as_ref(), cwd) {
+            return Err(PushError::Failed(changed));
+        }
         git_timed(self, cwd, &args, NETWORK_TIMEOUT)?;
         Ok(commit.to_string())
     }
@@ -1139,23 +1148,23 @@ pub trait Host {
     ///
     /// The rules come from base, a commit before the change: its .gitleaks.toml (else gitleaks' defaults), each file
     /// it extends with `[extend] path`, in turn, and its .gitleaksignore (else none), and nothing the change holds, so
-    /// that the change cannot allowlist itself. Every file git diffs as text is diffed with no textconv, whatever
-    /// any tree's .gitattributes says. A change git diffs as binary is left out on purpose, and nothing catches a
-    /// secret in it. git does so when either side of a file's change is binary to git: most often a NUL in its first
-    /// 8000 bytes or a size over core.bigFileThreshold, and also whatever the user's git configuration or attribute
-    /// files ($GIT_DIR/info/attributes, core.attributesFile) say makes a path binary, as `-diff` does. So a text
-    /// file replacing a binary one goes unread too. gitleaks skips such a change before any rule runs, path rules and its own `pkcs12-file` rule
-    /// included, and the comment check never reads it, so a `.p12` keystore, or a key or `gitleaks:allow` comment in
-    /// such a change, goes unreported (TODO.md, "The secret scan does not look inside a change git diffs as binary").
+    /// that the change cannot allowlist itself. The diffs are git's own by default: no setting, attribute, ref or
+    /// graft of the user's or the clone's changes them. A change git diffs as binary is left out on purpose, and nothing
+    /// catches a secret in it. git does so when either side of a file's change has a NUL in its first 8000 bytes or is
+    /// larger than 512 MiB. So a text file replacing a binary one goes unread too. gitleaks skips such a change before
+    /// any rule runs, path rules and its own `pkcs12-file` rule included, and the comment check never reads it, so a
+    /// `.p12` keystore, or a key or `gitleaks:allow` comment in such a change, goes unreported (TODO.md, "The secret scan
+    /// does not look inside a change git diffs as binary").
     /// gitleaks honours a `gitleaks:allow` comment silently, so each one an added line holds is a Leak of its own.
     /// gitleaks runs with --redact and writes its JSON report to report_path, a path in the run's directory, beside
-    /// the .gitleaksignore copy, the rules directory and the empty directory it scans from.
+    /// the .gitleaksignore copy, the rules directory and, during the scan, the repository it reads the commits from.
     ///
     /// Errors, failing closed: git cannot read base or the range; base's rules cannot be taken whole from base (a
     /// file in the chain is no TOML, extends what base lacks or what leaves the repository, or is a symbolic link) or
     /// its .gitleaksignore is a symbolic link; the range holds an octopus merge; or gitleaks cannot be started, exits
-    /// other than 0 or 1, writes no report or one that is not a list of findings, or exits 1 with an empty one, as it
-    /// does when it cannot load its config.
+    /// other than 0 or 1, writes no report or one that is not a list of findings, exits 1 with an empty one, as it
+    /// does when it cannot load its config, or did not read all that the scanned commits add, as when its git dies or
+    /// prints a warning.
     fn scan_secrets(
         &self,
         cwd: &str,
@@ -1265,11 +1274,13 @@ pub trait Host {
         Ok(())
     }
 
-    /// Delete origin's branch while it is at commit; the lease fails the push if anyone pushed since.
+    /// Delete origin's branch while it is at commit; the lease fails the push if anyone pushed since. It sends nothing,
+    /// no tag either where push.followTags is set.
     fn delete_remote_branch_at(&self, cwd: &str, branch: &str, commit: &str) -> Result<(), OrchestratorError> {
         let git_ref = format!("refs/heads/{branch}");
         let lease = format!("--force-with-lease={git_ref}:{commit}");
-        git_timed(self, cwd, &["push", "--quiet", &lease, REMOTE, "--delete", &git_ref], NETWORK_TIMEOUT).map(drop)
+        let args = ["push", "--quiet", "--no-follow-tags", &lease, REMOTE, "--delete", &git_ref];
+        git_timed(self, cwd, &args, NETWORK_TIMEOUT).map(drop)
     }
 
     /// Drop `origin/<branch>`, which outlives the branch on origin until a fetch prunes it; none is no error.
@@ -1346,6 +1357,13 @@ pub trait Host {
     /// none, as outside a repository. Errors: git cannot be run, or runs out of time (run's).
     fn has_origin(&self, cwd: &str) -> Result<bool, OrchestratorError> {
         Ok(self.git_run(cwd, &["remote", "get-url", REMOTE], DEFAULT_TIMEOUT)?.status == 0)
+    }
+
+    /// The URLs git reaches origin by in cwd, a directory of a repository, now; None when that has no remote named
+    /// origin. A linked worktree can have others than its checkout (git's extensions.worktreeConfig). Errors: git
+    /// fails, or prints a URL that is not UTF-8.
+    fn origin_urls(&self, cwd: &str) -> Result<Option<OriginUrls>, OrchestratorError> {
+        read_origin_urls(self, cwd, cwd)
     }
 
     /// The path of the directory at path without symbolic links; None when no directory is there. Errors: there is one
@@ -1945,15 +1963,6 @@ pub fn checked<H: Host + ?Sized, T>(host: &H, argv: &[&str], proc: Completed<T>)
     Err(OrchestratorError(format!("{} failed{on}: {}", command_text(argv), proc.stderr.trim())))
 }
 
-/// remote_url, a git remote's URL, as it may be shown or saved: without the user name and password before its host, the
-/// password being a token as a rule. One with no `://`, such as `git@host:path`, holds no password and is as it was.
-pub fn without_credentials(remote_url: &str) -> String {
-    let Some((scheme, rest)) = remote_url.split_once("://") else { return remote_url.to_string() };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let host = rest[..end].rfind('@').map_or(0, |at| at + 1);
-    format!("{scheme}://{}", &rest[host..])
-}
-
 /// text with each "\r\n" and each lone "\r" made "\n": how the engine reads what a program printed (Host::run,
 /// herdr) and a prompt file, so that what splits it into lines has one line end to split at, and a progress bar's
 /// updates, each ended by a lone "\r", are lines of their own.
@@ -2019,21 +2028,6 @@ fn origin_read<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<S
         e => e.into(),
     })?;
     checked(host, &git, decoded(exec)?)
-}
-
-/// The absolute path origin's push URL means in checkout, when that URL is a relative path, as ../origin.git, which
-/// git resolves against the top level of the working tree it runs in; None for any other URL, which means the same
-/// everywhere. Errors: checkout has no origin or no working tree.
-fn resolved_push_url<H: Host + ?Sized>(host: &H, checkout: &str) -> Result<Option<String>, OrchestratorError> {
-    let out = host.git(checkout, &["remote", "get-url", "--push", REMOTE])?;
-    let url = out.trim_end_matches('\n');
-    // As git tells a path from a URL or ssh's host:path: no colon, or a slash before the first.
-    let is_path = url.split_once(':').is_none_or(|(before, _)| before.contains('/'));
-    if !is_path || url.starts_with('/') {
-        return Ok(None);
-    }
-    let top = host.git(checkout, &["rev-parse", "--show-toplevel"])?;
-    Ok(Some(format!("{}/{url}", top.trim_end_matches('\n'))))
 }
 
 /// Whether a yes-or-no git command answers yes: status 0 is yes, 1 is no. Errors: any other status.
