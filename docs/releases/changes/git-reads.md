@@ -28,8 +28,9 @@ Level: patch
 - A run now keeps to the URLs `origin` had when it started. When its fetch or push URLs change while it runs or before a
   resume, also by git's `insteadOf` or `pushInsteadOf`, it stops before the next fetch or push, names the saved URLs and
   the present ones, and goes on with `resume` once they are set back. User names and passwords in the URLs are neither
-  saved nor shown; of a URL whose login is not clear, only a digest is saved, and any change to it stops the run. A run
-  started by an earlier release takes the URLs of its next resume.
+  saved nor shown; a URL whose login is not clear is not shown, only a digest of it is saved, and any change to it stops
+  the run. `doctor` shows `origin`'s URL the same way, now without an ssh user name too. A run started by an earlier
+  release takes the URLs of its next resume.
 - A run in your checkout stops before the Builder starts when the base branch no longer holds the commit just fetched
   from `origin`, as when something else moved it meanwhile, and names both commits.
 - After a Ctrl-C while git makes a run's worktree anew, the run's saved state names the commit that worktree is at.

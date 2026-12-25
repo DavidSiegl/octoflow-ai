@@ -403,7 +403,7 @@ fn all_present() {
     assert_eq!(checks["herdr"].detail, "herdr 0.9.1");
     assert_eq!(checks["pane shell"].detail, "/bin/bash ($SHELL)");
     assert_eq!(checks["claude integration"].detail, "current (v3)");
-    assert_eq!(checks["origin"].detail, "git@github.com:me/proj.git");
+    assert_eq!(checks["origin"].detail, "github.com:me/proj.git");
     assert_eq!(checks["origin on GitHub"].detail, "https://github.com/me/proj");
     let (out, status) = reported(&checks, &order);
     assert_eq!(status, 0);
@@ -1305,7 +1305,7 @@ fn cwd_resolved_as_a_run_resolves_it() {
     let checks = setup(&tools, Some("box"), Some("~/proj"));
     assert_eq!(
         (checks["git checkout"].detail.as_str(), checks["origin"].detail.as_str()),
-        ("/home/u/proj", "git@github.com:me/p.git")
+        ("/home/u/proj", "github.com:me/p.git")
     );
     let in_home = |(target, argv): &(Option<String>, Vec<String>)| {
         let resolves = argv[0] == "sh" && argv[2].starts_with("if cd -- \"$HOME$1\"") && argv[4] == "/proj";

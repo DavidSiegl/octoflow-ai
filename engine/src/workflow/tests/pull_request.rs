@@ -149,6 +149,18 @@ fn an_origin_gh_finds_no_repository_at_is_refused_before_the_interview_in_place_
     }
 }
 
+#[test]
+fn an_origin_whose_login_is_not_clear_is_refused_without_its_url() {
+    let f = Fixture::new(vec![("spec", vec![])]);
+    f.host.state().origin_url = "https://user:hunter2/x@git.example/o/r.git".into();
+    f.host.state().github_repository = Ok(None);
+    let message = failure(f.workflow(RunSettings::default()).run());
+    assert!(message.contains("at origin, a URL that is not shown, as it may hold a login, to open"), "{message}");
+    for (path, text) in &f.host.state().files {
+        assert!(!text.contains("hunter2"), "{path}: {text}");
+    }
+}
+
 /// gh's failure to look origin up while GitHub cannot be reached, as Host::github_repository words it.
 fn no_answer() -> GhError {
     GhError::Failed(OrchestratorError(format!("{ORIGIN_LOOKUP_FAILED}: error connecting to api.github.com")))

@@ -479,20 +479,6 @@ fn github_repository_tells_a_lookup_without_an_answer_from_a_gh_that_cannot_give
 }
 
 #[test]
-fn without_credentials_leaves_out_what_stands_before_the_host() {
-    for (url, shown) in [
-        ("https://x-access-token:t0k@github.com/o/r.git", "https://github.com/o/r.git"),
-        ("https://u:p@ss@github.com/o/r.git", "https://github.com/o/r.git"),
-        ("https://t0k@github.com", "https://github.com"),
-        ("https://github.com/o/r@v1.git", "https://github.com/o/r@v1.git"),
-        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
-        ("/srv/origin.git", "/srv/origin.git"),
-    ] {
-        assert_eq!(without_credentials(url), shown);
-    }
-}
-
-#[test]
 fn create_pr_runs_gh_in_the_project() {
     let project = TempDir::new();
     let ssh = FakeSsh::new(&[]);

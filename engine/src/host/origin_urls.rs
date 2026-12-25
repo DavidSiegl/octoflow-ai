@@ -105,16 +105,26 @@ fn listed<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<Option
     Ok(Some(printed.split_terminator('\n').map(kept).collect()))
 }
 
-/// urls, as kept gave them, for the human: any control character escaped, and no digest.
-fn shown(urls: &[String]) -> String {
-    let one = |url: &String| match url.starts_with(UNCLEAR) {
-        true => "one that is not shown, as it may hold a login".to_string(),
+/// url, a git remote's as git gives it, for the human and for what a run saves of an error: without a user name and
+/// password, any control character escaped; where it is not clear what in it is the login, words that say so instead.
+pub fn url_shown(url: &str) -> String {
+    kept_shown(&kept(url))
+}
+
+/// What url_shown gives for the URL that kept gave url for.
+fn kept_shown(url: &str) -> String {
+    match url.starts_with(UNCLEAR) {
+        true => "a URL that is not shown, as it may hold a login".to_string(),
         false => url.escape_debug().to_string(),
-    };
+    }
+}
+
+/// urls, as kept gave them, for the human.
+fn shown(urls: &[String]) -> String {
     if urls.is_empty() {
         "none".to_string()
     } else {
-        urls.iter().map(one).collect::<Vec<_>>().join(", ")
+        urls.iter().map(|url| kept_shown(url)).collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -139,7 +149,7 @@ fn without_login(url: &str) -> Option<String> {
         let cut = |allowed| cut_login(address, address.find('/').unwrap_or(address.len()), allowed);
         let address = match scheme {
             "file" => return Some(url.to_string()),
-            "ssh" | "git+ssh" | "ssh+git" => cut(SSH_LOGIN),
+            "ssh" | "git+ssh" | "ssh+git" => cut(SSH_LOGIN).filter(|_| !port_is_left_to_ssh(address)),
             "http" | "https" => cut(HTTP_LOGIN),
             _ => return whole_without_at(),
         };
@@ -148,15 +158,12 @@ fn without_login(url: &str) -> Option<String> {
     if is_path(url) {
         return Some(url.to_string());
     }
-    // ssh's host:path. An `@` in the path's first name may as well end a login with a password, which git reads none
-    // of.
+    // ssh's host:path, where git reads no password; but one pasted there, `user:password@host:path`, puts its `@` in
+    // the path's first name or before another colon.
     let colon = url.find(':').unwrap_or(url.len());
-    let first_name = url[colon..].split('/').next().unwrap_or_default();
-    if first_name.contains('@') {
-        None
-    } else {
-        cut_login(url, colon, SSH_LOGIN)
-    }
+    let in_password =
+        url[colon..].rsplit_once('@').is_some_and(|(before, after)| !before.contains('/') || after.contains(':'));
+    (!in_password).then(|| cut_login(url, colon, SSH_LOGIN)).flatten()
 }
 
 /// Whether git takes url for a path on this machine, rather than for a URL or ssh's host:path: no colon, or a slash
@@ -165,24 +172,44 @@ fn is_path(url: &str) -> bool {
     url.split_once(':').is_none_or(|(before, _)| before.contains('/'))
 }
 
-/// The characters besides ASCII letters and digits of a login that cut_login cuts: in ssh a user name's alone, as one
-/// with a colon has git leave a port to ssh; in HTTP those of a URL's `user:password`.
-const SSH_LOGIN: &str = "._+-";
+/// The characters besides ASCII letters and digits of a login that cut_login cuts: in ssh all but a `%`, which git
+/// decodes, brackets, which it takes for a host's, and `/` and `@`, which end a login; in HTTP those a URL's
+/// `user:password` may have.
+const SSH_LOGIN: &str = "!\"#$&'()*+,-.:;<=>?\\^_`{|}~";
 const HTTP_LOGIN: &str = "._+-~%!$&'()*,;=:";
 
 /// address, a login, `@`, host and port up to end, then a path, without the login and its `@`; address itself without
-/// an `@` before end. None when the login has a character that is not of allowed, or what is left up to end one that no
-/// host and port have.
+/// an `@` before end. None when the login has a character that is not of allowed; when what is left up to end has one
+/// that no host and port have, or a port that is no number; and when there is no login before end but an `@` after it
+/// that may end one, as in `user:pass/word@host`.
 fn cut_login(address: &str, end: usize, allowed: &str) -> Option<String> {
     let made_of = |text: &str, allowed: &str| {
         !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || allowed.contains(c))
     };
-    let (login, host) = match address[..end].split_once('@') {
+    let (before_path, path) = address.split_at(end);
+    let (login, host) = match before_path.split_once('@') {
         Some((login, host)) => (Some(login), host),
-        None => (None, &address[..end]),
+        None => (None, before_path),
     };
-    let clear = made_of(host, "._-:[]") && login.is_none_or(|login| made_of(login, allowed));
-    clear.then(|| format!("{host}{}", &address[end..]))
+    let after_brackets = host.rsplit(']').next().unwrap_or_default();
+    let port = after_brackets.rsplit_once(':').map_or("", |(_, port)| port);
+    let login_is_clear = match login {
+        Some(login) => made_of(login, allowed),
+        None => !address.split_once('@').is_some_and(|(before, _)| before.contains(':')),
+    };
+    let clear = made_of(host, "._-:[]") && port.chars().all(|c| c.is_ascii_digit()) && login_is_clear;
+    clear.then(|| format!("{host}{path}"))
+}
+
+/// Whether git gives ssh the port in address, what follows an ssh:// URL's scheme, as part of the host's name, and so
+/// has it reach another host than the same URL without a password: tried with git 2.47.3, `user:password@host:22`, and
+/// the same with the host and port in one pair of brackets, for which ssh looks up `host:22`. An IPv6 host in brackets
+/// is read as one.
+fn port_is_left_to_ssh(address: &str) -> bool {
+    let before_path = address.split('/').next().unwrap_or_default();
+    let Some((login, host)) = before_path.split_once('@') else { return false };
+    let is_ipv6 = host.starts_with('[') && host.matches(':').count() > 1;
+    login.contains(':') && host.contains(':') && !is_ipv6
 }
 
 #[cfg(test)]

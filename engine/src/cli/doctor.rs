@@ -8,7 +8,7 @@ use crate::error::OrchestratorError;
 use crate::harness::Adapter;
 use crate::harness::{AcpProgram, Harness, HARNESSES};
 use crate::herdr::ProcessHerdr;
-use crate::host::{checked, decoded, without_credentials, Completed, ExecError, Host, ProcessHost, DEFAULT_TIMEOUT};
+use crate::host::{checked, decoded, url_shown, Completed, ExecError, Host, ProcessHost, DEFAULT_TIMEOUT};
 use crate::local_gate::{self, ProjectRelease};
 use std::cmp::Ordering;
 use std::ffi::OsString;
@@ -338,7 +338,7 @@ fn check_tools(checks: &mut Vec<Check>, agents: &ProcessHost, on_machine: Option
         let mut url = String::new();
         let origin = check(checks, "origin", Level::NeededForPr, &fix, Some(&checkout), "", &mut || {
             url = agents.git(&checkout.detail, &["remote", "get-url", REMOTE])?.trim().to_string();
-            Ok(without_credentials(&url))
+            Ok(url_shown(&url))
         });
         // What a run that opens a pull request checks before its first turn (Workflow::check_origin_on_github).
         let fix = format!("point {REMOTE} at a GitHub repository, or run with --no-pr");

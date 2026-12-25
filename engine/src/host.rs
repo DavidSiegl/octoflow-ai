@@ -22,7 +22,7 @@ mod process;
 mod saved_runs;
 mod scan;
 
-pub use origin_urls::OriginUrls;
+pub use origin_urls::{url_shown, OriginUrls};
 pub use process::ProcessHost;
 pub(crate) use process::{
     kill_group, own_group, run_process, spawn_detached, start_time, unblock_signals, Detached, ProcessError,
@@ -1960,15 +1960,6 @@ pub fn checked<H: Host + ?Sized, T>(host: &H, argv: &[&str], proc: Completed<T>)
     }
     let on = host.ssh_target().map(|t| format!(" on {t}")).unwrap_or_default();
     Err(OrchestratorError(format!("{} failed{on}: {}", command_text(argv), proc.stderr.trim())))
-}
-
-/// remote_url, a git remote's URL, as it may be shown or saved: without the user name and password before its host, the
-/// password being a token as a rule. One with no `://`, such as `git@host:path`, holds no password and is as it was.
-pub fn without_credentials(remote_url: &str) -> String {
-    let Some((scheme, rest)) = remote_url.split_once("://") else { return remote_url.to_string() };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let host = rest[..end].rfind('@').map_or(0, |at| at + 1);
-    format!("{scheme}://{}", &rest[host..])
 }
 
 /// text with each "\r\n" and each lone "\r" made "\n": how the engine reads what a program printed (Host::run,

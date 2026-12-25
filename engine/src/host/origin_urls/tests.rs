@@ -44,12 +44,19 @@ fn an_ssh_url_is_kept_without_its_login_and_goes_to_the_same_place() {
         ("ssh://git@h.example:22/~u/r.git", "ssh://h.example:22/~u/r.git", "-p 22 git@h.example", "~u/r.git"),
         ("ssh://git@[::1]:22/r.git", "ssh://[::1]:22/r.git", "-p 22 git@::1", "/r.git"),
         ("ssh://h.example/o/r@2.git", "ssh://h.example/o/r@2.git", "h.example", "/o/r@2.git"),
+        ("git@h.example:o/r@2.git", "h.example:o/r@2.git", "git@h.example", "o/r@2.git"),
+        // ssh takes what stands before the last `@` for the user name.
+        ("ssh://git:p#s?!@h.example/r.git", "ssh://h.example/r.git", "git:p#s?!@h.example", "/r.git"),
+        ("ssh://git:22@h.example/r.git", "ssh://h.example/r.git", "git:22@h.example", "/r.git"),
+        ("ssh://git:pw@[::1]/r.git", "ssh://[::1]/r.git", "git:pw@::1", "/r.git"),
+        ("ssh://git:pw@[::1]:22/r.git", "ssh://[::1]:22/r.git", "-p 22 git:pw@::1", "/r.git"),
     ] {
         assert_eq!(kept(url), without, "{url}");
         let command = format!("git-upload-pack '{path}'");
         assert_eq!(ssh_target(url), (target.to_string(), command.clone()), "{url}");
-        let anonymous = target.replace("git@", "");
-        assert_eq!(ssh_target(without), (anonymous, command), "{without}");
+        let (login, host) = target.split_once('@').unwrap_or(("", target));
+        let options = login.rsplit_once(' ').map_or(String::new(), |(options, _)| format!("{options} "));
+        assert_eq!(ssh_target(without), (format!("{options}{host}"), command), "{without}");
     }
 }
 
@@ -76,6 +83,7 @@ fn a_url_that_is_no_ssh_one_is_kept_without_the_login_git_reads_in_it() {
         ("https://user:p%40ss@h.example:8443/o/r.git", "https://h.example:8443/o/r.git"),
         ("https://user@[::1]:8443/o/r.git", "https://[::1]:8443/o/r.git"),
         ("https://h.example/@o/r.git", "https://h.example/@o/r.git"),
+        ("https://user:s3cret@h.example:8443/@o/r.git", "https://h.example:8443/@o/r.git"),
         // Paths, in which git reads no login.
         ("file://x%2Fevil@/srv/r.git", "file://x%2Fevil@/srv/r.git"),
         ("/srv/a@b:c/r.git", "/srv/a@b:c/r.git"),
@@ -84,6 +92,15 @@ fn a_url_that_is_no_ssh_one_is_kept_without_the_login_git_reads_in_it() {
     ] {
         assert_eq!(kept(url), without, "{url}");
     }
+}
+
+/// With a password, git leaves a port to ssh, which takes it for a part of the host's name.
+#[test]
+fn a_port_after_an_ssh_password_is_not_the_port_it_looks_like() {
+    for url in ["ssh://git:pw@h.example:22/r.git", "ssh://git:pw@[h.example:22]/r.git"] {
+        assert_eq!(ssh_target(url).0, "git:pw@h.example:22", "{url}");
+    }
+    assert_eq!(ssh_target("ssh://git@h.example:22/r.git").0, "-p 22 git@h.example");
 }
 
 /// Where a login is not clear, the URL is itself alone, and none of it is saved or shown.
@@ -95,6 +112,14 @@ fn a_url_with_an_unclear_login_is_told_from_every_other_and_not_shown() {
         "https://user:s3cret?@h.example/r.git",
         "https://user:s3cret\\@h.example/r.git",
         "ssh://user:s3cret@h.example:22/r.git",
+        "ssh://user:s3cret@[h.example:22]/r.git",
+        "https://user:s3cret/x@h.example/r.git",
+        "https://user:12/s3cret@h.example/r.git",
+        "https://me@mail.example:s3cret/x@h.example/r.git",
+        "ssh://user:s3cret/x@h.example/r.git",
+        "user:s3cret/x@h.example:r.git",
+        "user:x/s3cret@h.example/r.git",
+        "me@mail.example:s3cret/x@h.example:r.git",
         "ssh://s3cret%40h.example/r.git",
         "user:s3cret@h.example:r.git",
         "helper::https://user:s3cret@h.example/r.git",
@@ -109,7 +134,7 @@ fn a_url_with_an_unclear_login_is_told_from_every_other_and_not_shown() {
     assert_eq!(saved.changed_to(Some(&urls(&repo)), &repo.path), None);
     repo.git(&["remote", "set-url", "origin", unclear[1]]);
     let message = saved.changed_to(Some(&urls(&repo)), &repo.path).expect("a change").0;
-    let not_shown = "one that is not shown, as it may hold a login";
+    let not_shown = "a URL that is not shown, as it may hold a login";
     assert!(message.contains(&format!("\nfetch URL: {not_shown}; when the run started: {not_shown}\n")), "{message}");
     assert!(texts.iter().all(|text| !message.contains(text.as_str())), "{message}");
 }
@@ -156,10 +181,24 @@ fn a_change_of_where_a_worktree_pushes_alone_is_told() {
 
 #[test]
 fn a_change_of_the_login_alone_is_none() {
-    let repo = with_origin("https://user:s3cret@h.example/o/r.git");
-    let saved = urls(&repo);
-    repo.git(&["remote", "set-url", "origin", "https://other:t0ken@h.example/o/r.git"]);
-    assert_eq!(saved.changed_to(Some(&urls(&repo)), &repo.path), None);
+    for (url, other) in [
+        ("https://user:s3cret@h.example/o/r.git", "https://other:t0ken@h.example/o/r.git"),
+        ("ssh://user:s3cret@h.example/o/r.git", "ssh://other:t0ken@h.example/o/r.git"),
+        ("ssh://user:s3cret@h.example/o/r.git", "ssh://h.example/o/r.git"),
+        ("user@h.example:o/r.git", "other@h.example:o/r.git"),
+    ] {
+        let repo = with_origin(url);
+        let saved = urls(&repo);
+        repo.git(&["remote", "set-url", "origin", other]);
+        assert_eq!(saved.changed_to(Some(&urls(&repo)), &repo.path), None, "{url}");
+    }
+}
+
+#[test]
+fn a_url_is_shown_without_its_login_or_not_at_all() {
+    assert_eq!(url_shown("https://x-access-token:s3cret@h.example/r.git"), "https://h.example/r.git");
+    assert_eq!(url_shown("git@h.example:o/r.git"), "h.example:o/r.git");
+    assert_eq!(url_shown("https://user:s3cret/x@h.example/r.git"), "a URL that is not shown, as it may hold a login");
 }
 
 #[test]

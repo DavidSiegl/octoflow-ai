@@ -481,3 +481,24 @@ fn a_worktree_run_commits_its_own_files_whatever_repository_git_s_variables_name
     let files = repo.git(&["diff", "--name-only", &state.base.unwrap(), &format!("refs/remotes/origin/{branch}")]);
     assert_eq!(files, "mine.txt\n");
 }
+
+#[test]
+fn a_run_whose_origin_was_given_another_user_and_password_alone_goes_on_to_its_pull_request() {
+    let project = Elsewhere::new();
+    play_ssh(&project);
+    let repo = &project.bench.repo;
+    repo.git(&["remote", "set-url", "origin", "ssh://alice:s3cret@real.example/o/r.git"]);
+    let change = project.changing("git remote set-url origin ssh://bob:t0ken@real.example/o/r.git");
+    let script: Script = vec![
+        ("spec", vec![speccing(change)]),
+        ("build", vec![building(|cwd| put(&format!("{cwd}/mine.txt"), "mine\n"))]),
+        ("review", vec![approving()]),
+    ];
+
+    let (outcome, state) = run(repo, new_run_in(repo, false), &DEFAULT_WORKFLOW, script);
+
+    assert_eq!(outcome, verdict(APPROVE));
+    assert!(state.pr_url.is_some());
+    let saved = state.to_text();
+    assert!(saved.contains("ssh://real.example/o/r.git") && !saved.contains("s3cret"), "{saved}");
+}
