@@ -334,7 +334,8 @@ fn check_tools(checks: &mut Vec<Check>, agents: &ProcessHost, on_machine: Option
         let checkout =
             check(checks, "git checkout", Level::NeededForPr, fix, Some(&git), "", &mut || top_level(agents, cwd));
         let fix = format!("git remote add {REMOTE} <url>");
-        // Origin's URL with any credential in it, which no check shows; empty until its check reads it.
+        // Origin's URL as git gives it, with any login in it, so shown by url_shown alone; empty until its check reads
+        // it.
         let mut url = String::new();
         let origin = check(checks, "origin", Level::NeededForPr, &fix, Some(&checkout), "", &mut || {
             url = agents.git(&checkout.detail, &["remote", "get-url", REMOTE])?.trim().to_string();

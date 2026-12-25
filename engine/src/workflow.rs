@@ -953,8 +953,8 @@ impl<'a> Workflow<'a> {
 
     /// Fail before the interview if gh finds no GitHub repository at origin, as it is to open the run's pull request
     /// there (Host::github_repository); a run that opens none is not checked. Errors also when the project has no
-    /// origin, and when gh cannot tell, which a short outage of GitHub is waited out for first. No error shows a
-    /// login in origin's URL (url_shown), since the run saves its error.
+    /// origin, and when gh cannot tell, which a short outage of GitHub is waited out for first. The refusal
+    /// shows origin's URL by url_shown, since the run saves its error.
     fn check_origin_on_github(&self) -> Result<(), OrchestratorError> {
         if !self.state.opens_pull_request() {
             return Ok(());

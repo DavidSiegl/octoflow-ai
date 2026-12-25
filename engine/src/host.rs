@@ -1360,7 +1360,7 @@ pub trait Host {
 
     /// The URLs git reaches origin by in cwd, a directory of a repository, now; None when that has no remote named
     /// origin. A linked worktree can have others than its checkout (git's extensions.worktreeConfig). Errors: git
-    /// fails.
+    /// fails, or prints a URL that is not UTF-8.
     fn origin_urls(&self, cwd: &str) -> Result<Option<OriginUrls>, OrchestratorError> {
         OriginUrls::read(self, cwd, cwd)
     }

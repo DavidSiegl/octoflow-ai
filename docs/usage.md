@@ -296,19 +296,22 @@ this machine ([Stale runs](design.md#stale-runs)).
 
 ### When `origin`'s URLs change
 
-A run that pushes, or works in a worktree, saves the URLs git fetches from and pushes to `origin` by, as
-`git remote -v` shows them in the project, before its first turn. It compares them before each later fetch and push,
-also after a `resume` and in the fix rounds of `--watch-pr`, and stops when they are others: a changed fetch or push
-URL, a second one, or an `insteadOf` or `pushInsteadOf` setting that applies to them. The error names the saved URLs and
-the present ones. To go on, set them back and `resume` the run; to use the new ones, start a new run. A user name or
-password in a URL is neither saved nor shown, and changing only that stops nothing. A URL that has an `@` elsewhere too,
-as `https://host/@owner/repo.git` has in its path, works, but is not shown, since what stands before an `@` may be a
-password; nor is one like `https://user:password/path`, where no number stands for the port. The run saves a SHA-256
-digest of it, without its login, and stops when that changes. Where it is not clear which part of a URL is the login, as
-in `https://user:pass/word@host/path`, or where a password changes what the rest means, as in
-`ssh://user:password@host:22/path`, whose port git takes for a part of the host's name, the digest is of all of it, so a
-changed password stops the run too. Paths and `file://` URLs have no login and are always shown. A run that an earlier
-release started takes the URLs `origin` has when you first resume it.
+A run that pushes, or works in a worktree, saves the URLs git fetches from and pushes to `origin` by, as `git remote -v`
+shows them in the project, before its first turn. It compares them before each later fetch and push, also after a
+`resume` and in the fix rounds of `--watch-pr`, and stops when they are others: a changed fetch or push URL, a second
+one, or an `insteadOf` or `pushInsteadOf` setting that applies to them. The error names the saved URLs and the present
+ones. To go on, set them back and `resume` the run; to use the new ones, start a new run. The user name and password git
+reads in a URL are neither saved nor shown, and changing only them stops nothing, but for the URLs whose digest is of
+all of them, below. A URL is not shown when what is left may hold a password: one with another `@`, or a `%40`, which
+counts as one, as `https://host/@owner/repo.git` has in its path, and one with something other than a number for its
+port. The run saves a SHA-256 digest of what is left, and stops when that changes. The digest is of all of the URL, so a
+changed password stops the run too, where it is not clear which part is the login, as in
+`https://user:pass/word@host/path` or in `https://user:password/path`, whose host is missing, and where a password
+changes what the rest means, as in `ssh://user:password@host:22/path`, whose port git takes for a part of the host's
+name. A login typed where git reads none cannot always be told from a host, and is then saved and shown:
+`user:password/path` reads as ssh's `host:path`, and a password of digits alone in `https://user:12345/path` as a port.
+Paths and `file://` URLs, in which git reads no login, are always shown. A run that an earlier release started takes the
+URLs `origin` has when you first resume it.
 
 ### Worktree runs
 

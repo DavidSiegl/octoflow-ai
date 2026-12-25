@@ -204,9 +204,10 @@ fn cut_login(address: &str, end: usize, allowed: &str) -> Option<String> {
     (login_is_clear && !host.is_empty() && !host.contains('@')).then(|| format!("{host}{rest}"))
 }
 
-/// What cut_login gives for an ssh address. None also where `@[` is left, in git's decoded form of an ssh:// URL: git
-/// looks for a host in brackets after the first one anywhere, the path included, so that without its login
-/// `git@[h.example]/@[other.example]/r` goes to other.example.
+/// What cut_login gives for an ssh address. None also where `@[` is left, or what git decodes to it in an ssh:// URL
+/// (host:path is searched for both, though git decodes nothing there): git looks for a host in brackets after the first
+/// one anywhere, the path included, so that without its login `git@[h.example]/@[other.example]/r` goes to
+/// other.example.
 fn cut_ssh_login(address: &str, end: usize) -> Option<String> {
     let left = cut_login(address, end, SSH_LOGIN)?;
     let decoded = left.replace("%40", "@").replace("%5B", "[").replace("%5b", "[");
@@ -216,7 +217,7 @@ fn cut_ssh_login(address: &str, end: usize) -> Option<String> {
 /// Whether git gives ssh the port in authority, what an ssh:// URL has before its path, as part of the host's name, and
 /// so has it reach another host than the same URL without a password: tried with git 2.47.3, `user:password@host:22`,
 /// also with the colon as `%3A`, and with the host and port in one pair of brackets, for which ssh looks up `host:22`.
-/// An IPv6 host in brackets is read as one.
+/// An IPv6 host in brackets is read as one. Any other `%` in the host is taken for a port's colon too.
 fn port_is_left_to_ssh(authority: &str) -> bool {
     let Some((login, host)) = authority.split_once('@') else { return false };
     let is_ipv6 = host.starts_with('[') && host.matches(':').count() > 1;

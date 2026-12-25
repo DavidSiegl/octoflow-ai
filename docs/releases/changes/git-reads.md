@@ -27,12 +27,13 @@ Level: patch
   for being larger than 512 MiB, is still not scanned.
 - A run now keeps to the URLs `origin` had when it started. When its fetch or push URLs change while it runs or before a
   resume, also by git's `insteadOf` or `pushInsteadOf`, it stops before the next fetch or push, names the saved URLs and
-  the present ones, and goes on with `resume` once they are set back. User names and passwords in the URLs are neither
-  saved nor shown, and changing only them stops nothing. A URL with an `@` elsewhere, as in its path, or with something
-  other than a number for its port, is not shown, and only a digest of it is saved; where it is not clear which part of
-  it is the login, any change to it stops the run. `doctor`, and the refusal of a run whose `origin` is not on GitHub,
-  show `origin`'s URL the same way, now without an ssh user name too. A run started by an earlier release takes the URLs
-  of its next resume.
+  the present ones, and goes on with `resume` once they are set back. The user names and passwords git reads in the URLs
+  are neither saved nor shown, and changing only them stops nothing. A URL with another `@`, or a `%40`, as in its path,
+  or with something other than a number for its port, is not shown, and only a digest of it is saved; where it is not
+  clear which part of it is the login, any change to it stops the run. A login typed where git reads none, as in
+  `user:password/path`, can read as a host and is then shown. `doctor`, and the refusal of a run whose `origin` is not
+  on GitHub, show `origin`'s URL the same way, now without an ssh user name too. A run started by an earlier release
+  takes the URLs of its next resume.
 - A run in your checkout stops before the Builder starts when the base branch no longer holds the commit just fetched
   from `origin`, as when something else moved it meanwhile, and names both commits.
 - After a Ctrl-C while git makes a run's worktree anew, the run's saved state names the commit that worktree is at.
