@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
+use super::origin_urls::SUBMODULES_OR_INDEX;
 use super::{
     ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, Issue, ListedIssue, PutBack, RestoreError,
     ReviewThread, RunFileText, Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
@@ -738,7 +739,6 @@ impl FakeState {
                 let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
                 return ok(&self.upstream_config.get(b).map(|u| format!("{u}\n")).unwrap_or_default());
             }
-            ["ls-files", "--stage", ..] => return ok(""),
             [.., "config", "--null", "--list"] if !self.has_origin => return ok(""),
             [.., "config", "--null", "--list"] => return ok(&format!("remote.origin.url\n{}\0", self.origin_url)),
             ["config", "--get", "branch.autoSetupRebase"] => return status(1),
@@ -972,6 +972,10 @@ impl Host for FakeHost {
     fn exec(&self, argv: &[&str], stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError> {
         // Played as git: a read of origin, git in a script (Host::fetch and the ls-remotes), and the git commands
         // that read their standard input or tell what may be shown of a failure (origin_urls::hiding_logins).
+        // No checkout has a submodule.
+        if let ["sh", "-c", SUBMODULES_OR_INDEX, ..] = argv {
+            return Ok(Exec { command: argv.join(" "), status: 0, stdout: vec![], stderr: vec![] });
+        }
         let git = match argv {
             ["sh", "-c", ORIGIN_READ, "_", cwd, args @ ..] => Some((*cwd, args)),
             ["git", "-C", cwd, args @ ..]
@@ -980,7 +984,6 @@ impl Host for FakeHost {
                     ["fmt-merge-msg"]
                         | ["stripspace", ..]
                         | [.., "config", "--null", "--list"]
-                        | ["ls-files", "--stage", ..]
                         | ["remote", "get-url", ..]
                         | ["-c", _, "remote", "get-url", ..]
                 ) =>

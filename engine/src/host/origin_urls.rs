@@ -10,6 +10,8 @@ use crate::origin_urls::{may_hold_login, OriginUrls};
 /// What `git remote get-url` exits with for a remote there is none of; another failure, as outside a repository, has
 /// another status.
 const NO_SUCH_REMOTE: i32 = 2;
+/// What git exits with where it opens no repository, as at any other fatal error.
+const NO_REPOSITORY: i32 = 128;
 
 /// The git commands that reach a remote in any clone.
 const REACHING: [&str; 3] = ["fetch", "ls-remote", "push"];
@@ -29,8 +31,8 @@ struct Hidden {
 
 /// proc, argv run on host, a git in cwd or a script that runs git there, with its standard error as it may be shown and
 /// saved: where it failed and may have shown a login (hidden), known_words's and a sentence that names argv as what to
-/// run by hand for the rest. So a failure keeps git's words where no URL has a login, and where the command can have
-/// named none (Settings::any_git_may_name_a_url).
+/// run by hand for the rest. A failure keeps git's words where git read its settings and origin's URLs, none that it may
+/// use has a login, and it went on to no submodule; and where the command can have named no URL.
 pub(crate) fn hiding_logins<H: Host + ?Sized, T>(
     host: &H,
     cwd: &str,
@@ -57,8 +59,9 @@ pub(super) fn hiding_logins_of<H: Host + ?Sized>(host: &H, url: &str, argv: &[&s
         return proc;
     }
     let origin_shown = !may_hold_login(url);
-    let why = match Settings::read(host, "/", &[]) {
-        Ok(settings) if origin_shown && !settings.has_login() => return proc,
+    // With url for origin's, as git applies the `url.<base>` settings to it once more there.
+    let why = match Settings::read(host, "/", &[]).map(|settings| settings.with_origin(url)) {
+        Ok(settings) if !settings.has_login() => return proc,
         Ok(_) => HAS_LOGIN,
         Err(Unread) => URLS_UNREAD,
     };
@@ -84,7 +87,8 @@ fn with_known_words<H: Host + ?Sized, T>(host: &H, argv: &[&str], proc: Complete
 fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden> {
     let pairs = args.as_chunks::<2>().0.iter().take_while(|pair| pair[0] == "-c").count();
     let (given, command) = args.split_at(2 * pairs);
-    let reaching = command.first().is_some_and(|name| REACHING.contains(name));
+    let command = command.first().copied().unwrap_or_default();
+    let reaching = REACHING.contains(&command);
     let Ok(settings) = Settings::read(host, cwd, given) else {
         return Some(Hidden { why: URLS_UNREAD, origin_shown: false });
     };
@@ -95,9 +99,13 @@ fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden
     let origin_has_login = origin.as_ref().is_ok_and(|urls| urls.iter().any(|url| may_hold_login(url)));
     let why = if origin_has_login || settings.has_login() {
         HAS_LOGIN
-    } else if origin.is_err() && !settings.stop_every_git() {
+    } else if origin.is_err() {
+        // It failed as the command did, before either read a URL.
+        if settings.stop_every_git() || opens_no_repository(host, cwd) {
+            return None;
+        }
         URLS_UNREAD
-    } else if reaching && has_submodules(host, cwd, &settings) {
+    } else if settings.go_on_to_submodules(command) && has_submodules(host, cwd) {
         HAS_SUBMODULES
     } else {
         return None;
@@ -123,15 +131,29 @@ fn urls_of_origin<H: Host + ?Sized>(host: &H, cwd: &str, given: &[&str]) -> Resu
     Ok(urls)
 }
 
-/// Whether the repository cwd is in may have a submodule, which a git that reaches origin may go on to: its settings
-/// name one, or its index holds one.
-fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str, settings: &Settings) -> bool {
+/// Whether git opens no repository in cwd, as where there is none or its owner is another user: a git there stops before
+/// it reads a URL of one.
+fn opens_no_repository<H: Host + ?Sized>(host: &H, cwd: &str) -> bool {
+    let proc = host.run_verbatim(&git_argv(cwd, &["rev-parse", "--git-dir"]), None, DEFAULT_TIMEOUT);
+    proc.is_ok_and(|proc| proc.status == NO_REPOSITORY)
+}
+
+/// Prints `submodules` when the checkout $1 is in has what git goes on to submodules by, a .gitmodules or a repository
+/// of one in its git directory, though what is checked out may have none; else its index, as `ls-files --stage` does,
+/// for the submodules there.
+pub(super) const SUBMODULES_OR_INDEX: &str = r#"cd -- "$1" && top=$(git rev-parse --show-toplevel) && cd -- "$top" &&
+modules=$(git rev-parse --git-path modules) || exit 1
+if [ -e .gitmodules ] || [ -e "$modules" ]; then echo submodules; else git ls-files --stage; fi"#;
+
+/// Whether the checkout cwd is in has a submodule that a git there may go on to, or may have one.
+fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str) -> bool {
     const GITLINK: &[u8] = b"160000 ";
-    settings.name_a_submodule()
-        || match host.run_verbatim(&git_argv(cwd, &["ls-files", "--stage", "-z", ":/"]), None, DEFAULT_TIMEOUT) {
-            Ok(proc) if proc.status == 0 => proc.stdout.split(|&b| b == 0).any(|entry| entry.starts_with(GITLINK)),
-            _ => true,
+    match host.run_verbatim(&["sh", "-c", SUBMODULES_OR_INDEX, "_", cwd], None, DEFAULT_TIMEOUT) {
+        Ok(proc) if proc.status == 0 => {
+            proc.stdout.split(|&b| b == b'\n').any(|line| line == b"submodules" || line.starts_with(GITLINK))
         }
+        _ => true,
+    }
 }
 
 /// That git did not tell what was asked of it.
@@ -171,9 +193,17 @@ impl Settings {
         self.rewrites().any(|(_, start)| start.is_none())
     }
 
-    /// Whether a submodule has settings here, as one has that was initialised.
-    fn name_a_submodule(&self) -> bool {
-        self.0.iter().any(|(name, _)| within(name, "submodule.", ".url").is_some())
+    /// Whether git's command goes on to the submodules of a project that has some: a fetch, unless told not to, and a
+    /// push only when told to.
+    fn go_on_to_submodules(&self, command: &str) -> bool {
+        let told = || self.0.iter().any(|(name, _)| name == "push.recursesubmodules" || name == "submodule.recurse");
+        command == "fetch" || command == "push" && told()
+    }
+
+    /// These, with url for origin's.
+    fn with_origin(mut self, url: &str) -> Settings {
+        self.0.push((format!("remote.{REMOTE}.url"), Some(url.to_string())));
+        self
     }
 
     /// Whether a URL that is set here for git to use holds a login, or may: origin's, a remote's that a partial clone

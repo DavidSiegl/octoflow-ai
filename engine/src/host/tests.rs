@@ -508,6 +508,17 @@ fn github_repository_shows_no_login_that_gh_quotes() {
     }
 }
 
+/// git applies the settings to the URL once more in the repository made for gh.
+#[test]
+fn github_repository_shows_no_login_that_a_setting_makes_of_the_url() {
+    let settings = TempDir::new();
+    put(&settings.join("gitconfig"), "[url \"https://user:\"]\n\tinsteadOf = a:\n");
+    let ssh = FakeSsh::new(&[("GIT_CONFIG_GLOBAL", &settings.join("gitconfig"))]);
+    tool(&ssh.dir.join("bin"), "gh", "#!/bin/sh\necho \"error connecting to $(git remote -v)\" >&2; exit 1\n");
+    let e = OrchestratorError::from(ssh.host.github_repository("a:s3cret/r.git").unwrap_err()).0;
+    assert!(e.contains("error connecting to; the rest is left out") && !e.contains("s3cret"), "{e}");
+}
+
 #[test]
 fn github_repository_tells_a_lookup_without_an_answer_from_a_gh_that_cannot_give_one() {
     let ssh = FakeSsh::new(&[]);

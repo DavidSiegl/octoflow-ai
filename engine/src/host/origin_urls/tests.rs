@@ -5,8 +5,9 @@
 //! tests, origin_changed.rs).
 
 use super::*;
-use crate::host::tests::{host_refused_by_ssh, host_with_tools, put, refusing_server, tool, Repo};
+use crate::host::tests::{environment, host_refused_by_ssh, host_with_tools, put, refusing_server, tool, Repo};
 use crate::host::{sh_over_paths, ProcessHost, Scanned};
+use crate::interrupt::Interrupt;
 use crate::origin_failure::origin_unreachable;
 use crate::test_support::TempDir;
 use crate::worktree_include::listed_files;
@@ -357,30 +358,122 @@ fn an_error_of_a_machine_that_cannot_be_reached_says_so_and_names_the_command() 
     assert!(e.ends_with("To see it, run by hand on box: git -C /p status"), "{e}");
 }
 
+/// git takes a path for a submodule's URL only when told that it may.
+const LOCAL: [&str; 2] = ["-c", "protocol.file.allow=always"];
+
+/// A project with a submodule at lib, and its clone, whose submodule has an origin of its own that refuses its login.
+struct WithSubmodule {
+    library: Repo,
+    source: Repo,
+    /// Its host makes and reads the clone.
+    repo: Repo,
+    clone: String,
+    _bin: TempDir,
+}
+
+impl WithSubmodule {
+    fn new() -> WithSubmodule {
+        let (library, source) = (Repo::new(&[("l.txt", "l\n")]), Repo::new(&[("a.txt", "a\n")]));
+        source.git(&["branch", "without"]);
+        source.git(&[&LOCAL[..], &["submodule", "--quiet", "add", &library.path, "lib"]].concat());
+        source.commit(&[], "a submodule");
+        let (bin, repo) = refused("/nowhere");
+        let clone = format!("{}/clone", repo.outside);
+        let args = [&LOCAL[..], &["clone", "--quiet", "--recurse-submodules", &source.path, &clone]].concat();
+        repo.host.git(&repo.outside, &args).unwrap();
+        let origin = format!("http://t0ken@{}/lib.git", refusing_server());
+        repo.host.git(&format!("{clone}/lib"), &["remote", "set-url", "origin", &origin]).unwrap();
+        WithSubmodule { library, source, repo, clone, _bin: bin }
+    }
+
+    /// git args in the clone.
+    fn git(&self, args: &[&str]) {
+        self.repo.host.git(&self.clone, args).unwrap();
+    }
+
+    /// The error of a fetch of a commit that has the submodule at a new one, whose l.txt is text.
+    fn fetch_a_change(&self, text: &str) -> String {
+        self.library.commit(&[("l.txt", text)], "a change");
+        self.source.git(&[&LOCAL[..], &["submodule", "--quiet", "update", "--remote"]].concat());
+        self.source.commit(&[], "the submodule's change");
+        self.repo.host.fetch(&self.clone, "main").unwrap_err().0
+    }
+}
+
 /// A fetch goes on to a submodule by the URL in the submodule's own settings, which the project's do not have.
 #[test]
 fn no_error_of_a_fetch_that_goes_on_to_a_submodule_holds_a_login() {
-    const LOCAL: [&str; 2] = ["-c", "protocol.file.allow=always"];
-    let (library, source) = (Repo::new(&[("l.txt", "l\n")]), Repo::new(&[("a.txt", "a\n")]));
-    source.git(&[&LOCAL[..], &["submodule", "--quiet", "add", &library.path, "lib"]].concat());
-    source.commit(&[], "a submodule");
-    let (_bin, repo) = refused("/nowhere");
-    let clone = format!("{}/clone", repo.outside);
-    let args = [&LOCAL[..], &["clone", "--quiet", "--recurse-submodules", &source.path, &clone]].concat();
-    repo.host.git(&repo.outside, &args).unwrap();
-    let origin = format!("http://t0ken@{}/lib.git", refusing_server());
-    repo.host.git(&format!("{clone}/lib"), &["remote", "set-url", "origin", &origin]).unwrap();
-
-    let fetch_a_change = |text: &str| {
-        library.commit(&[("l.txt", text)], "a change");
-        source.git(&[&LOCAL[..], &["submodule", "--quiet", "update", "--remote"]].concat());
-        source.commit(&[], "the submodule's change");
-        repo.host.fetch(&clone, "main").unwrap_err().0
+    let project = WithSubmodule::new();
+    let assert_hidden = |text: &str, case: &str| {
+        assert_without_a_login(&project.fetch_a_change(text), "could not read Password", case);
     };
-    assert_without_a_login(&fetch_a_change("m\n"), "could not read Password", "a submodule with settings");
-    // One whose settings are gone from the project is still in its index.
-    repo.host.git(&clone, &["config", "--remove-section", "submodule.lib"]).unwrap();
-    assert_without_a_login(&fetch_a_change("n\n"), "could not read Password", "a submodule in the index");
+    assert_hidden("m\n", "checked out");
+    project.git(&["config", "--remove-section", "submodule.lib"]);
+    assert_hidden("n\n", "without settings");
+    // Nothing of it is left in the checkout, but its repository is, and submodule.active, which the clone has set.
+    project.git(&["submodule", "--quiet", "deinit", "--force", "lib"]);
+    project.git(&["switch", "--quiet", "--create", "without", "origin/without"]);
+    assert_hidden("o\n", "not checked out");
+}
+
+/// A submodule whose repository is in the checkout, which has no entry of it in its index.
+#[test]
+fn no_error_of_a_fetch_that_goes_on_to_a_clone_in_the_checkout_holds_a_login() {
+    let project = WithSubmodule::new();
+    project.git(&["submodule", "--quiet", "deinit", "--force", "lib"]);
+    project.git(&["switch", "--quiet", "--create", "without", "origin/without"]);
+    let lib = format!("{}/lib", project.clone);
+    // Out of the git directory, where git would keep it.
+    std::fs::remove_dir_all(format!("{}/.git/modules", project.clone)).unwrap();
+    project
+        .repo
+        .host
+        .git(&project.clone, &[&LOCAL[..], &["clone", "--quiet", &project.library.path, "lib"]].concat())
+        .unwrap();
+    let origin = format!("http://t0ken@{}/lib.git", refusing_server());
+    project.repo.host.git(&lib, &["remote", "set-url", "origin", &origin]).unwrap();
+    put(&format!("{}/.gitmodules", project.clone), "[submodule \"lib\"]\n\tpath = lib\n\turl = /nowhere\n");
+    assert_without_a_login(&project.fetch_a_change("m\n"), "could not read Password", "a clone in the checkout");
+}
+
+#[test]
+fn a_git_that_goes_on_to_no_submodule_says_why_it_was_refused() {
+    let project = WithSubmodule::new();
+    let hook = "#!/bin/sh\necho 'GH006: Protected branch update failed' >&2\nexit 1\n";
+    tool(&format!("{}/.git/hooks", project.source.path), "pre-receive", hook);
+    let (host, clone) = (&project.repo.host, &project.clone);
+    let push = || host.git(clone, &["push", "--quiet", REMOTE, "HEAD:refs/heads/x"]).unwrap_err().0;
+    let e = push();
+    assert!(e.contains("GH006: Protected branch update failed") && !e.contains("left out"), "{e}");
+    project.git(&["config", "push.recurseSubmodules", "on-demand"]);
+    let e = push();
+    assert!(e.contains("remote rejected") && e.contains(HAS_SUBMODULES) && !e.contains("GH006"), "{e}");
+
+    project.git(&["remote", "set-url", "origin", "/nowhere"]);
+    let e = host.remote_branch_commit(clone, "main").unwrap_err().0;
+    assert!(e.contains("'/nowhere' does not appear to be a git repository") && !e.contains("left out"), "{e}");
+}
+
+/// `clone --recurse-submodules` sets submodule.active in a project without a submodule too.
+#[test]
+fn a_fetch_in_a_project_without_a_submodule_says_why_it_was_refused() {
+    let (_bin, repo) = refused("/nowhere");
+    repo.git(&["config", "submodule.active", "."]);
+    let e = repo.host.fetch(&repo.path, "main").unwrap_err().0;
+    assert!(e.contains("'/nowhere' does not appear to be a git repository") && !e.contains("left out"), "{e}");
+}
+
+/// git stops before it reads a URL, and says what to do.
+#[test]
+fn an_error_of_a_repository_that_git_refuses_is_gits_own() {
+    let repo = with_origin("/nowhere");
+    let settings = format!("{}/gitconfig", repo.outside);
+    put(&settings, "[transfer]\n\tcredentialsInUrl = die\n");
+    let set = [("GIT_CONFIG_GLOBAL", &*settings), ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")];
+    let host = ProcessHost::in_environment(environment(None, &set).into_iter(), &Interrupt::new());
+    for e in [host.git(&repo.path, &["status"]).unwrap_err(), host.fetch(&repo.path, "main").unwrap_err()] {
+        assert!(e.0.contains("git config --global --add safe.directory") && !e.0.contains("left out"), "{e}");
+    }
 }
 
 /// Where the settings have no URL to fetch from, git takes it from a file, a push URL beside it or not.
@@ -396,6 +489,17 @@ fn no_error_holds_a_login_of_a_url_that_is_in_no_setting() {
         let e = repo.host.fetch(&repo.path, "main").unwrap_err().0;
         assert_without_a_login(&e, "could not read Password", &format!("{push_url:?}"));
     }
+    // A git that reaches no origin names it too, for the branch's upstream.
+    let (_bin, repo) = refused("/nowhere");
+    repo.git(&["remote", "remove", "origin"]);
+    put(&format!("{}/.git/remotes/origin", repo.path), "URL: http://t0ken:pass@127.0.0.1:1/r.git\n");
+    for (name, value) in
+        [("transfer.credentialsInUrl", "die"), ("branch.main.remote", REMOTE), ("branch.main.merge", "refs/heads/main")]
+    {
+        repo.git(&["config", name, value]);
+    }
+    let e = repo.host.git(&repo.path, &["status"]).unwrap_err().0;
+    assert_without_a_login(&e, "uses plaintext credentials", "status");
 }
 
 #[test]

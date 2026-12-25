@@ -321,12 +321,13 @@ and names the command to run by hand to see it. So does an error of the lookup o
 
 - where a `url.<base>.insteadOf` or `pushInsteadOf` setting has a login, whichever URL it is for, or, in a partial
   clone, the URL of another remote it fetches from;
-- where git's settings cannot be read, as when the machine a run works on cannot be reached;
-- for a fetch, an `ls-remote` or a push in a project with submodules, whose own URLs the run does not look at.
+- for a fetch in a project with submodules, whose own URLs the run does not look at, and for a push there when
+  `push.recurseSubmodules` or `submodule.recurse` is set;
+- for any git command where git's settings cannot be read, as when the machine a run works on cannot be reached.
 
-An ssh user name without a password, as in `git@github.com`, leaves nothing out. Neither does a git command that needs
-no URL, unless the clone is a partial one, `transfer.credentialsInUrl` is set, or an `insteadOf` or `pushInsteadOf`
-setting has no value.
+An ssh user name without a password, as in `git@github.com`, leaves nothing out. Where git's settings can be read,
+neither does a command other than a fetch, an `ls-remote` or a push, unless the clone is a partial one,
+`transfer.credentialsInUrl` is set, or an `insteadOf` or `pushInsteadOf` setting has no value.
 
 ### Worktree runs
 
