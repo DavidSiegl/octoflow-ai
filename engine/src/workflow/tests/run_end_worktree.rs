@@ -56,6 +56,7 @@ impl Project {
         (state.pull_request, state.worktree) = (true, Some(worktree.to_string()));
         (state.verdict, state.branch) = (Some(APPROVE.into()), Some(BRANCH.into()));
         (state.base, state.base_branch) = (self.repo.base.clone(), Some("main".into()));
+        state.origin_urls = self.repo.host.origin_urls(cwd).unwrap();
         proving_on(&Unscanned(&self.repo.host), &self.interrupt, state, |wf, told| {
             wf.claim().unwrap();
             body(wf, told);
