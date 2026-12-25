@@ -667,21 +667,7 @@ impl<'a> Workflow<'a> {
         self.log_head(&tree, &branch)?;
         self.settle_left_out(&tree, &branch)?;
         if there {
-            if let Some(at) = self.host.git_head(&tree)?.filter(|at| at != head) {
-                // Fetched first: head may be a push this clone has not seen.
-                self.fetch(&branch)?;
-                if !self.host.is_ancestor(&tree, head, &at)? {
-                    if self.host.merging(&tree)? || !git_status(self.host, &tree)?.trim().is_empty() {
-                        return Err(Stopped::Failed(OrchestratorError(format!(
-                            "worktree {tree} holds changes an earlier fix round left on {at}, which is not on {head}, \
-                             the pull request's head; discard them there (git reset --hard and git clean -fd) and \
-                             resume the run: it then fixes {head}"
-                        ))));
-                    }
-                    self.host.git(&tree, &["reset", "--quiet", "--hard", head])?;
-                    self.human.log(&format!("reset worktree {tree} from {at} to {head}, the pull request's head"));
-                }
-            }
+            self.bring_to_head(&tree, &branch, head)?;
         }
         if self.state.worktree.as_deref() != Some(tree.as_str()) {
             self.state.worktree = Some(tree);
@@ -689,6 +675,28 @@ impl<'a> Workflow<'a> {
         }
         self.set_up_tree()?;
         self.prepare()
+    }
+
+    /// Have tree, a fix tree on branch that was there already, at head, the pull request's head, or past it: at any other
+    /// commit, as an earlier round left it, it is reset to head. Errors: git's or a fetch's; one to be reset holds
+    /// changes, which the error asks the human to discard.
+    fn bring_to_head(&self, tree: &str, branch: &str, head: &str) -> Outcome<()> {
+        let Some(at) = self.host.git_head(tree)?.filter(|at| at != head) else { return Ok(()) };
+        // Fetched first: head may be a push this clone has not seen.
+        self.fetch(branch)?;
+        if self.host.is_ancestor(tree, head, &at)? {
+            return Ok(());
+        }
+        if self.host.merging(tree)? || !git_status(self.host, tree)?.trim().is_empty() {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "worktree {tree} holds changes an earlier fix round left on {at}, which is not on {head}, the pull \
+                 request's head; discard them there (git reset --hard and git clean -fd) and resume the run: it then \
+                 fixes {head}"
+            ))));
+        }
+        self.host.git(tree, &["reset", "--quiet", "--hard", head])?;
+        self.human.log(&format!("reset worktree {tree} from {at} to {head}, the pull request's head"));
+        Ok(())
     }
 
     /// The failing checks of head, the pull request at url's, as Host::failed_checks gives them, asked again after

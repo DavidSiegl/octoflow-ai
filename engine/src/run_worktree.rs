@@ -129,22 +129,10 @@ pub(crate) fn refused_worktree(
         Some(branch) if host.branch_commit(cwd, branch)?.is_some() => Some(branch),
         _ => None,
     };
-    let mut steps = vec![];
-    if let Some(branch) = branch {
-        // Git checks a branch out in one worktree only, and moves none that is checked out.
-        if host.checked_out_branches(cwd)?.get(branch).is_some_and(|trees| trees.contains(&there)) {
-            steps.push(format!("check something other than {branch} out there"));
-        }
-        // The run would take a commit made there for its own, and push it.
-        if let Some((commit, what)) = from {
-            if holds_more_than(host, cwd, branch, commit, fetch)? {
-                steps.push(format!(
-                    "if the commits on {branch} that {commit}, {what}, lacks are not the run's own, keep them on \
-                     another branch and move {branch} back to {commit}"
-                ));
-            }
-        }
-    }
+    let mut steps = match branch {
+        Some(branch) => branch_steps(host, cwd, branch, &there, from, fetch)?,
+        None => vec![],
+    };
     steps.push(remedy);
     let mut tree_by_hand = false;
     if let (Work::Steps, false) = (work, own_there) {
@@ -169,6 +157,35 @@ pub(crate) fn refused_worktree(
         steps.join(", ")
     ));
     Ok(Some(Refusal { error, tree_by_hand }))
+}
+
+/// What the human does first about branch, the run's local one, when the run is refused the worktree there, as steps of
+/// refused_worktree's error, in order: check something else out there where it has branch checked out, and keep commits
+/// that are not the run's off branch, where it has any beyond from, the commit the run goes on from and what that is.
+/// Empty when there is nothing to do. fetch and the errors are as refused_worktree's.
+fn branch_steps(
+    host: &dyn Host,
+    cwd: &str,
+    branch: &str,
+    there: &str,
+    from: Option<(&str, &str)>,
+    fetch: impl Fn(&str) -> Result<String, OrchestratorError>,
+) -> Result<Vec<String>, OrchestratorError> {
+    let mut steps = vec![];
+    // Git checks a branch out in one worktree only, and moves none that is checked out.
+    if host.checked_out_branches(cwd)?.get(branch).is_some_and(|trees| trees.iter().any(|tree| tree == there)) {
+        steps.push(format!("check something other than {branch} out there"));
+    }
+    // The run would take a commit made there for its own, and push it.
+    if let Some((commit, what)) = from {
+        if holds_more_than(host, cwd, branch, commit, fetch)? {
+            steps.push(format!(
+                "if the commits on {branch} that {commit}, {what}, lacks are not the run's own, keep them on another \
+                 branch and move {branch} back to {commit}"
+            ));
+        }
+    }
+    Ok(steps)
 }
 
 /// Whether the local branch has a commit that head, a full commit id, does not hold; false when there is no local
