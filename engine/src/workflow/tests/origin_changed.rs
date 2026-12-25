@@ -2,7 +2,8 @@
 //! stops, what it says, and how it goes on; and the commit a run has saved when a Ctrl-C stops the making of its
 //! worktree.
 //!
-//! Not here: how the URLs are read, compared and worded (crate::host::origin_urls' tests).
+//! Not here: how the URLs are read, compared and worded (crate::origin_urls' and crate::host::origin_urls'
+//! tests).
 
 use std::path::Path;
 

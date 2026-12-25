@@ -13,6 +13,7 @@ use crate::error::{path_text, OrchestratorError};
 use crate::git_names::{is_branch_name, is_commit_id};
 use crate::harness::{harness, SessionLog};
 use crate::json::ValueExt;
+use crate::origin_urls::OriginUrls;
 use crate::paths::file_name;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -22,7 +23,7 @@ mod process;
 mod saved_runs;
 mod scan;
 
-pub use origin_urls::{url_shown, OriginUrls};
+use origin_urls::{read_origin_urls, worktree_push_setting};
 pub use process::ProcessHost;
 pub(crate) use process::{
     kill_group, own_group, run_process, spawn_detached, start_time, unblock_signals, Detached, ProcessError,
@@ -1081,12 +1082,12 @@ pub trait Host {
         let commit = self.git(cwd, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
         let commit = commit.trim();
         self.refuse_leaks(cwd, commit, base, Scanned::Unpublished, report_path)?;
-        let push_url = if cwd == checkout { None } else { origin.worktree_push_setting(self, checkout)? };
+        let push_url = if cwd == checkout { None } else { worktree_push_setting(self, origin, checkout)? };
         // `^{commit}` has git read the id as the commit's: a bare one it first looks up as the name of a ref.
         let refspec = format!("{commit}^{{commit}}:refs/heads/{branch}");
         let mut args: Vec<&str> = push_url.iter().flat_map(|setting| ["-c", setting.as_str()]).collect();
         args.extend(["push", "--quiet", "--no-follow-tags", REMOTE, &refspec]);
-        if let Some(changed) = origin.changed_to(OriginUrls::read(self, cwd, checkout)?.as_ref(), cwd) {
+        if let Some(changed) = origin.changed_to(read_origin_urls(self, cwd, checkout)?.as_ref(), cwd) {
             return Err(PushError::Failed(changed));
         }
         git_timed(self, cwd, &args, NETWORK_TIMEOUT)?;
@@ -1362,7 +1363,7 @@ pub trait Host {
     /// origin. A linked worktree can have others than its checkout (git's extensions.worktreeConfig). Errors: git
     /// fails, or prints a URL that is not UTF-8.
     fn origin_urls(&self, cwd: &str) -> Result<Option<OriginUrls>, OrchestratorError> {
-        OriginUrls::read(self, cwd, cwd)
+        read_origin_urls(self, cwd, cwd)
     }
 
     /// The path of the directory at path without symbolic links; None when no directory is there. Errors: there is one

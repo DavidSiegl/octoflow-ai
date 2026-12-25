@@ -698,7 +698,7 @@ impl FakeState {
                 return Completed::new(if found.is_empty() { 1 } else { 0 }, &found, "");
             }
             ["push", ..] => return self.git_push(args),
-            // What gives a worktree the absolute path of a relative origin (OriginUrls::worktree_push_setting).
+            // What gives a worktree the absolute path of a relative origin (origin_urls::worktree_push_setting).
             ["-c", setting, "push", ..] if setting.starts_with("remote.origin.pushurl=") => {
                 return self.git_push(&args[2..]);
             }
