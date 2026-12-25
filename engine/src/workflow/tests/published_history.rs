@@ -18,12 +18,14 @@ use crate::interrupt::Interrupt;
 use crate::package_index::PackageIndexes;
 use crate::pipeline::DEFAULT_WORKFLOW;
 use crate::pypi::fake::FakePyPI;
-use crate::state::PushOnly;
+use crate::state::{FixEnd, PushOnly};
 use crate::workflow::Collaborators;
 
 /// A key that gitleaks' default rules find.
 const PLANTED_KEY: &str = concat!("AKIA", "QX3TNM7P", "ZB4RKWLE");
 const URL: &str = "https://github.com/o/r/pull/1";
+/// The branch of a run that watches its pull request (watching).
+const BRANCH: &str = "orchestrator/a1b2c3-rate";
 
 /// The repository's Host with its scans, but for what it asks of GitHub, where its pull request 1 is opened (Unscanned)
 /// and, at the first look of a run that watches it, has a failed check at the head that failing names. A later look,
@@ -120,6 +122,16 @@ fn new_run(repo: &Repo, in_worktree: bool) -> RunState {
     state
 }
 
+/// A run in repo's checkout that watches its pull request, of BRANCH into main.
+fn watching(repo: &Repo) -> RunState {
+    let mut state = new_run(repo, false);
+    (state.phase, state.round, state.watch_pr) = ("watch".into(), 1, true);
+    (state.pr_url, state.verdict) = (Some(URL.into()), Some(APPROVE.into()));
+    (state.base_branch, state.branch) = (Some("main".into()), Some(BRANCH.into()));
+    (state.base, state.start_commit) = (repo.base.clone(), repo.base.clone());
+    state
+}
+
 /// The turns of a run whose Builder does work in the work dir.
 fn building_by(work: impl Fn(&str) + 'static) -> Script {
     vec![("spec", vec![speccing(|_| {})]), ("build", vec![building(work)]), ("review", vec![approving()])]
@@ -160,7 +172,6 @@ fn a_key_is_found_whatever_ref_of_origins_the_clone_has_at_its_commit() {
 
 #[test]
 fn a_key_of_a_fix_round_is_found_whatever_ref_of_origins_the_clone_has_at_its_commit() {
-    const BRANCH: &str = "orchestrator/a1b2c3-rate";
     for name in ["any", BRANCH] {
         let repo = project(false);
         repo.git(&["switch", "--quiet", "-c", BRANCH]);
@@ -168,20 +179,57 @@ fn a_key_of_a_fix_round_is_found_whatever_ref_of_origins_the_clone_has_at_its_co
         repo.git(&["push", "--quiet", "origin", BRANCH]);
         repo.git(&["switch", "--quiet", "main"]);
         let before = repo.git(&["ls-remote", "origin"]);
-        let mut state = new_run(&repo, false);
-        (state.phase, state.round, state.watch_pr) = ("watch".into(), 1, true);
-        (state.pr_url, state.verdict) = (Some(URL.into()), Some(APPROVE.into()));
-        (state.base_branch, state.branch) = (Some("main".into()), Some(BRANCH.into()));
-        (state.base, state.start_commit) = (repo.base.clone(), repo.base.clone());
         let git_ref = format!("refs/remotes/origin/{name}");
         let fix: Turn = Box::new(move |_, state, _| {
             commit_key_under(&state.own_worktree(&state.cwd), &git_ref);
             put(&format!("{}/watch-fix-1.md", state.dir()), "fixed");
             "done".to_string()
         });
-        let ended = run(&repo, state, vec![("build", vec![fix])], &head);
+        let ended = run(&repo, watching(&repo), vec![("build", vec![fix])], &head);
         assert_eq!(ended.state.watch_fixes.len(), 1, "{name}: {:?}", ended.told);
         assert_refused(&repo, ended, &before, name);
+    }
+}
+
+#[test]
+fn a_fix_round_whose_branch_was_rewritten_on_origin_ends_with_advice_that_keeps_the_fix_a_resume_drops() {
+    for fix_holds_a_key in [false, true] {
+        let repo = project(false);
+        repo.git(&["switch", "--quiet", "-c", BRANCH]);
+        repo.commit(&[("old.py", &format!("key = {PLANTED_KEY}\n"))], "an old key");
+        repo.git(&["rm", "--quiet", "old.py"]);
+        repo.git(&["commit", "--quiet", "-m", "revoked"]);
+        let head = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+        repo.git(&["push", "--quiet", "origin", BRANCH]);
+        repo.git(&["switch", "--quiet", "main"]);
+        let rewritten = repo.git(&["rev-parse", "main"]).trim().to_string();
+        let (origin, to) = (format!("{}/origin.git", repo.outside), rewritten.clone());
+        let fix: Turn = Box::new(move |_, state, _| {
+            let host = ProcessHost::local(&Interrupt::new());
+            host.git(&origin, &["update-ref", &format!("refs/heads/{BRANCH}"), &to]).unwrap();
+            let fixed = if fix_holds_a_key { format!("key = {PLANTED_KEY}\n") } else { "fixed\n".to_string() };
+            put(&format!("{}/fix.py", state.own_worktree(&state.cwd)), &fixed);
+            put(&format!("{}/watch-fix-1.md", state.dir()), "fixed");
+            "done".to_string()
+        });
+        // One round, so that the resume's look at the new head ends the run rather than takes another.
+        let state = RunState { max_watch_fixes: 1, ..watching(&repo) };
+
+        let ended = run(&repo, state, vec![("build", vec![fix])], &head);
+
+        let e = failure(ended.outcome);
+        assert!(e.contains("old.py") && e.contains("branch was rewritten or deleted since"), "{e}");
+        assert_eq!(e.contains("fix.py"), fix_holds_a_key, "{e}");
+        assert!(e.contains(&format!("moves {BRANCH} back to {head}")), "{e}");
+        assert!(e.contains(&format!("`git branch <name> {BRANCH}`")), "{e}");
+        assert!(!e.contains("git rebase") && !e.contains("--amend") && !e.contains("pushes again"), "{e}");
+        repo.git(&["branch", "kept", BRANCH]);
+        let ended = run(&repo, ended.state, vec![], &rewritten);
+        failure(ended.outcome);
+        assert_eq!(ended.state.watch_fixes.len(), 1, "{:?}", ended.told);
+        assert_eq!(ended.state.watch_fixes[0].ended, Some(FixEnd::Dropped), "{:?}", ended.told);
+        assert_eq!(repo.git(&["rev-parse", BRANCH]).trim(), head);
+        assert_eq!(repo.git(&["diff", "--name-only", &head, "kept"]).trim(), "fix.py");
     }
 }
 

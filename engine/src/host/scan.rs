@@ -44,8 +44,8 @@ pub const GATE_SCANS: &str = "the quality gate scans each snapshot for secrets b
 /// Which of the commits reachable from the one scanned a secret scan reads (Host::scan_secrets).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scanned<'p> {
-    /// Those origin does not have, by what it said (Host::published): what a push of the commit would publish. What only
-    /// a branch since deleted or rewritten there had is among them.
+    /// Those origin does not have, by what it said (Host::published): what a push of the commit would publish. What
+    /// only a branch since deleted or rewritten there had is among them.
     Unpublished(&'p Published),
     /// Those the run's base does not reach: the change alone, for a snapshot judged where it is, which publishes
     /// nothing, so the commits below the base, the human's, are none of its concern.
@@ -211,7 +211,7 @@ struct FixedRange {
     octopus: Option<String>,
 }
 
-/// The commits of cwd's repository reachable from commit but not from excluded, revisions as not_reached_by writes them,
+/// The commits of cwd's repository reachable from commit, not from excluded, revisions as not_reached_by writes them,
 /// as they are now: a ref that moves later, as when another run pushes or the user fetches, does not change what
 /// revisions selects.
 fn fixed_range<H: Host + ?Sized>(

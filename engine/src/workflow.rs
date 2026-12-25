@@ -1899,6 +1899,8 @@ impl<'a> Workflow<'a> {
     /// The error of a run whose branch holds leaks: what was found, and what to do before a resume. For a commit above
     /// base that is a rewrite of the run's own commits, for a fix round an amend of its one. A commit base reaches is
     /// in none of those, so a rewrite of them leaves it: the run's commits have to go on another one, or it to origin.
+    /// For a fix round it means that the pull request's branch no longer has base, whatever else was found: a resume
+    /// drops such a round (take_up_left_round), so nothing done to its commit gets that pushed.
     fn after_a_leak(&self, leaks: &LeaksFound, base: &str, branch: &str) -> String {
         let (s, wd) = (&self.state, self.state.work_dir());
         // One that git cannot place is told of as the run's own, as most are, rather than lose what was found.
@@ -1906,6 +1908,17 @@ impl<'a> Workflow<'a> {
         let commits: BTreeSet<&str> = leaks.leaks.iter().map(|leak| leak.commit.as_str()).collect();
         let (below, own): (Vec<&str>, Vec<&str>) = commits.into_iter().partition(is_below);
         let mut told = leaks.to_string();
+        if s.phase == WATCH && !below.is_empty() {
+            told += &format!(
+                "\nThe fix round started on {base}, whose history has {}, and no branch or tag of {REMOTE}'s that the \
+                 scan knew of has that any more: the pull request's branch was rewritten or deleted since. Revoke the \
+                 secret. Unless the pull request is open at {base} again, resuming the run drops the fix round and \
+                 moves {branch} back to {base}, without what the round committed. To keep that, first give it a branch \
+                 of its own, with `git branch <name> {branch}` in {wd}.",
+                below.join(", ")
+            );
+            return told;
+        }
         if !own.is_empty() {
             // A fix round makes one commit on base, for a conflict a merge, which a reset would undo, so that the
             // resume would merge again onto the staged resolution; amending it keeps the merge.
@@ -1927,10 +1940,10 @@ impl<'a> Workflow<'a> {
         if !below.is_empty() {
             told += &format!(
                 "\nThe run's own commits are made on top of {}, so rewriting them does not take the secret out of it, \
-                 and no branch or tag of {REMOTE}'s that the scan knew of has it. Revoke the secret. Then either put the \
-                 run's commits on a commit of {REMOTE}'s without it, with `git rebase --onto <commit> {base} {branch}` in \
-                 {wd}, or push it to a branch of {REMOTE}'s yourself, and resume the run: it stays in phase {} and pushes \
-                 again.",
+                 and no branch or tag of {REMOTE}'s that the scan knew of has it. Revoke the secret. Then either put \
+                 the run's commits on a commit of {REMOTE}'s without it, with `git rebase --onto <commit> {base} \
+                 {branch}` in {wd}, or push it to a branch of {REMOTE}'s yourself, and resume the run: it stays in \
+                 phase {} and pushes again.",
                 below.join(", "),
                 s.phase
             );

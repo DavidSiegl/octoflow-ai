@@ -12,4 +12,5 @@ Level: patch
   outage is waited out. Where only branches that the clone does not follow cannot be fetched, the run says so, scans
   more, and goes on.
 - A push stopped for a secret in a commit that the run started on top of now says what gets it going again. It used to
-  advise `git reset --soft`, which keeps such a commit.
+  advise `git reset --soft`, which keeps such a commit. In a fix round, where it means that the pull request's branch
+  was rewritten or deleted meanwhile, it says that a resume drops the round, and how to keep its commit.
