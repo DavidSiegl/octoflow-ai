@@ -3336,23 +3336,6 @@ fn has_origin_on_real_git() {
 }
 
 #[test]
-fn only_a_push_url_that_is_a_relative_path_is_resolved_and_against_the_top_level() {
-    let repo = Repo::new(&[("sub/a.txt", "a\n")]);
-    repo.git(&["remote", "add", "origin", "/unused"]);
-    let top = repo.git(&["rev-parse", "--show-toplevel"]).trim().to_string();
-    let resolved = |url: &str| {
-        repo.git(&["remote", "set-url", "origin", url]);
-        resolved_push_url(&repo.host, &format!("{}/sub", repo.path)).unwrap()
-    };
-    for url in ["../origin.git", "origin.git", "./a:b/origin.git"] {
-        assert_eq!(resolved(url), Some(format!("{top}/{url}")));
-    }
-    for url in ["/srv/origin.git", "git@github.com:o/r.git", "https://github.com/o/r.git", "file:///srv/origin.git"] {
-        assert_eq!(resolved(url), None, "{url}");
-    }
-}
-
-#[test]
 fn worktree_steps() {
     let c = Clones::new();
     put(&format!("{}/.octoflow-ai/.gitignore", c.a), "*\n");

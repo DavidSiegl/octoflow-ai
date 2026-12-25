@@ -10,8 +10,9 @@ use crate::test_support::oracle;
 
 /// The fake gitleaks: writes its argv, its git environment, its working directory and the config and ignore file it
 /// was given beside itself, then acts as the file `mode` says: `commits:<checkout>` commits there, then finds nothing.
-/// `fetches:<checkout>` has origin/other there reach all it read, as a fetch would, then finds nothing. It logs how much
-/// it read, as gitleaks does: what the range it was given adds.
+/// `fetches:<checkout>` has origin/other there reach all it read, as a fetch would, then finds nothing. `runs:<script>`
+/// runs the sh script, then finds nothing. It logs how much it read, as gitleaks does: what the range it was given
+/// adds.
 const FAKE_GITLEAKS: &str = r#"#!/usr/bin/env python3
 import json, os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
@@ -49,6 +50,10 @@ if mode.startswith("commits:"):
     mode = "clean"
 if mode.startswith("fetches:"):
     subprocess.run(["git", "-C", mode[len("fetches:"):], "update-ref", "refs/remotes/origin/other", commit], check=True)
+    mode = "clean"
+if mode.startswith("runs:"):
+    subprocess.run(["sh", "-c", mode[len("runs:"):]], check=True,
+                   env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
     mode = "clean"
 if mode == "clean":
     with open(report, "w") as f:
@@ -1552,12 +1557,13 @@ fn a_push_from_a_worktree_goes_by_the_urls_git_has_there_once_the_scan_is_done()
     r.git(&["worktree", "add", "--quiet", "-b", "x", &tree]);
     let report = format!("{}/leaks-publish.json", s.run_dir);
     let push = || r.host.push_branch(&tree, &r.path, "x", r.base(), &report, &origin);
-    r.host.git(&tree, &["config", "--worktree", "remote.origin.pushurl", &other]).unwrap();
+    s.mode(&format!("runs:git -C '{tree}' config --worktree remote.origin.pushurl '{other}'"));
 
     let Err(PushError::Failed(e)) = push() else { panic!("pushed to {other}") };
 
     assert!(e.0.contains(&other) && e.0.contains(&tree), "{e}");
     assert_eq!(r.git(&["ls-remote", "--heads", &other, "x"]), "");
+    s.mode("clean");
     r.host.git(&tree, &["config", "--worktree", "--unset", "remote.origin.pushurl"]).unwrap();
     assert_eq!(push(), Ok(r.base().to_string()));
 }

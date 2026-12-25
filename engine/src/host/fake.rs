@@ -653,6 +653,7 @@ impl FakeState {
             }
         }
         match args {
+            ["rev-parse", "--show-toplevel"] => return ok(&format!("{cwd}\n")),
             ["rev-parse", ..] => return self.git_rev_parse(args),
             ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", ..] => {
                 return ok(&self.nested.iter().map(|p| format!("{p}/.octoflow-ai/\0")).collect::<String>());
@@ -697,6 +698,14 @@ impl FakeState {
                 return Completed::new(if found.is_empty() { 1 } else { 0 }, &found, "");
             }
             ["push", ..] => return self.git_push(args),
+            // What gives a worktree the absolute path of a relative origin (OriginUrls::worktree_push_setting).
+            ["-c", setting, "push", ..] if setting.starts_with("remote.origin.pushurl=") => {
+                return self.git_push(&args[2..]);
+            }
+            ["-c", setting, "remote", "get-url", "--push", "--all", "origin"] => {
+                let url = setting.strip_prefix("remote.origin.pushurl=").unwrap_or_else(|| unplayed(args));
+                return ok(&format!("{url}\n"));
+            }
             ["ls-remote", ..] => return self.git_ls_remote(args),
             ["remote", "get-url", "origin" | "--all", ..] | ["remote", "get-url", "--push", ..] => {
                 if !self.has_origin {

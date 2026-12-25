@@ -80,6 +80,11 @@ impl Elsewhere {
         assert!(message.contains("resume the run"), "{case}: {message}");
         let saved = read(&format!("{}/state.json", state.dir()));
         assert!(!message.contains("s3cret") && !saved.contains("s3cret"), "{case}: {message}");
+        self.assert_nothing_done(case, state);
+    }
+
+    /// Assert that after the change named case the run of state fetched, judged and pushed nothing.
+    fn assert_nothing_done(&self, case: &str, state: &RunState) {
         let repo = &self.bench.repo;
         assert_eq!(repo.git(&["rev-parse", "refs/remotes/origin/main"]).trim(), self.merged, "{case}");
         assert!(!Path::new(&self.bench.dir.join("gate-args")).exists(), "{case}: the gate ran");
@@ -337,4 +342,114 @@ fn a_run_whose_base_branch_is_moved_off_the_fetched_commit_stops_before_the_firs
 
     std::fs::remove_file(format!("{}/.git/hooks/post-merge", repo.path)).unwrap();
     assert_eq!(finish(repo, state).base, Some(newer));
+}
+
+/// Have git in project's checkout reach the hosts real.example and ::1 over ssh as origin, and evil.example as the
+/// other repository, whatever path the URL gives.
+fn play_ssh(project: &Elsewhere) {
+    let repo = &project.bench.repo;
+    let hosts = format!("{}/hosts", repo.outside);
+    std::fs::create_dir(&hosts).unwrap();
+    for (name, at) in [("real.example", &project.real), ("::1", &project.real), ("evil.example", &project.other)] {
+        std::os::unix::fs::symlink(at, format!("{hosts}/{name}")).unwrap();
+    }
+    // ssh's last two arguments are the host and the command.
+    let ssh = "#!/bin/sh\nfor a; do host=$command command=$a; done\n\
+               exec ${command%% *} \"${0%/*}/hosts/${host##*@}\"\n";
+    tool(&repo.outside, "ssh", ssh);
+    repo.git(&["config", "core.sshCommand", &format!("{}/ssh", repo.outside)]);
+    repo.git(&["config", "ssh.variant", "ssh"]);
+}
+
+/// The change of an URL to one that names another host, or for file:// another directory, where a login would go.
+#[test]
+fn a_run_whose_origin_was_given_another_host_in_place_of_a_login_stops() {
+    let as_file = |project: &Elsewhere, login: &str| format!("file://{login}{}", project.real);
+    let evil = |project: &Elsewhere| {
+        let dir = format!("{}/evil@", project.bench.repo.outside);
+        let at = format!("{dir}{}", project.real);
+        std::fs::create_dir_all(Path::new(&at).parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&project.other, &at).unwrap();
+        as_file(project, &format!("x{}", dir.replace('/', "%2F")))
+    };
+    let ssh = |url: &'static str| move |_: &Elsewhere| url.to_string();
+    type Url<'a> = &'a dyn Fn(&Elsewhere) -> String;
+    let cases: [(Url, Url); 4] = [
+        (&ssh("git@real.example:o/r.git"), &ssh("[git@evil.example]@real.example:o/r.git")),
+        (&ssh("ssh://git@real.example/o/r.git"), &ssh("ssh://[git@evil.example]@real.example/o/r.git")),
+        (&ssh("ssh://git@real.example/o/r.git"), &ssh("ssh://git@evil.example%2Fx@real.example/o/r.git")),
+        (&|project| as_file(project, ""), &evil),
+    ];
+    for (start, changed) in cases {
+        let project = Elsewhere::new();
+        play_ssh(&project);
+        let repo = &project.bench.repo;
+        let (start, changed) = (start(&project), changed(&project));
+        // git goes to the other repository by it.
+        let theirs = repo.git(&["ls-remote", &project.other, "main"]);
+        assert_eq!(repo.git(&["ls-remote", &changed, "main"]), theirs, "{changed}");
+        repo.git(&["remote", "set-url", "origin", &start]);
+        repo.git(&["fetch", "--quiet", "origin"]);
+        let how = format!("git remote set-url --push origin '{start}'; git remote set-url origin '{changed}'");
+        let script: Script = vec![("spec", vec![speccing(project.changing(&how))])];
+
+        let (outcome, state) = run(repo, new_gated_run(repo, false), &DEFAULT_WORKFLOW, script);
+
+        let message = failure(outcome);
+        assert!(message.contains("are not those the run was started with"), "{changed}: {message}");
+        project.assert_nothing_done(&changed, &state);
+        repo.git(&["remote", "set-url", "origin", &start]);
+        assert!(finish(repo, state).pr_url.is_some(), "{start}");
+    }
+}
+
+#[test]
+fn a_run_goes_on_to_its_pull_request_by_every_form_of_url_it_can_start_with() {
+    for url in [
+        "ssh://git@[::1]/o/r.git",
+        "git@[::1]:o/r.git",
+        "ssh://real.example:2222/~u/r.git",
+        "ssh://u%2Ev@real.example/r.git",
+        "ssh://user:pw@real.example/r.git",
+    ] {
+        let project = Elsewhere::new();
+        play_ssh(&project);
+        let repo = &project.bench.repo;
+        repo.git(&["remote", "set-url", "origin", url]);
+        let state = stopped_by_the_human(repo, new_run_in(repo, false));
+        put(&state.spec_path(), SPEC);
+
+        let state = finish(repo, state);
+
+        assert!(state.pr_url.is_some(), "{url}");
+        assert!(!state.to_text().contains("user:") && !state.to_text().contains("git@"), "{url}");
+        let pushed = repo.git(&["ls-remote", "--heads", &project.real]);
+        assert!(pushed.contains(&state.branch.unwrap()), "{url}: {pushed}");
+    }
+}
+
+/// A worktree's push to a relative URL is given the absolute path, which an insteadOf of its own can rewrite.
+#[test]
+fn a_worktree_run_whose_relative_origin_was_redirected_by_its_absolute_path_stops_before_the_push() {
+    let project = Elsewhere::new();
+    let repo = &project.bench.repo;
+    repo.git(&["remote", "set-url", "origin", "../outside/origin.git"]);
+    let change = project.changing("git config \"url.$other.insteadOf\" \"$PWD/../outside/origin.git\"");
+    let work = move |cwd: &str| {
+        put(&format!("{cwd}/mine.txt"), "mine\n");
+        change(cwd);
+    };
+    let script: Script =
+        vec![("spec", vec![speccing(|_| {})]), ("build", vec![building(work)]), ("review", vec![approving()])];
+    let mut state = new_run_in(repo, false);
+    state.worktree = Some(format!("{}/worktrees/{RUN_ID}", repo.path));
+
+    let (outcome, state) = run(repo, state, &DEFAULT_WORKFLOW, script);
+
+    let message = failure(outcome);
+    assert!(message.contains("push URL from a worktree") && message.contains(&project.other), "{message}");
+    for at in [&project.real, &project.other] {
+        assert_eq!(repo.git(&["ls-remote", "--heads", at]).lines().count(), 1, "a push to {at}");
+    }
+    assert_eq!(state.pr_url, None);
 }

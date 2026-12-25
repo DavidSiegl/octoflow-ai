@@ -1081,16 +1081,12 @@ pub trait Host {
         let commit = self.git(cwd, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
         let commit = commit.trim();
         self.refuse_leaks(cwd, commit, base, Scanned::Unpublished, report_path)?;
-        let resolved = if cwd == checkout { None } else { resolved_push_url(self, checkout)? };
-        // A push URL of its own, rather than the URL in place of origin's name, keeps the push one to origin: it moves
-        // the tracking ref. git pushes to every push URL set, so one the user set relative is still tried as they
-        // wrote it, and fails in a worktree.
-        let push_url = resolved.map(|url| format!("remote.{REMOTE}.pushurl={url}"));
+        let push_url = if cwd == checkout { None } else { origin.worktree_push_setting(self, checkout)? };
         // `^{commit}` has git read the id as the commit's: a bare one it first looks up as the name of a ref.
         let refspec = format!("{commit}^{{commit}}:refs/heads/{branch}");
         let mut args: Vec<&str> = push_url.iter().flat_map(|setting| ["-c", setting.as_str()]).collect();
         args.extend(["push", "--quiet", "--no-follow-tags", REMOTE, &refspec]);
-        if let Some(changed) = origin.changed_to(self.origin_urls(cwd)?.as_ref(), cwd) {
+        if let Some(changed) = origin.changed_to(OriginUrls::read(self, cwd, checkout)?.as_ref(), cwd) {
             return Err(PushError::Failed(changed));
         }
         git_timed(self, cwd, &args, NETWORK_TIMEOUT)?;
@@ -1366,7 +1362,7 @@ pub trait Host {
     /// origin. A linked worktree can have others than its checkout (git's extensions.worktreeConfig). Errors: git
     /// fails.
     fn origin_urls(&self, cwd: &str) -> Result<Option<OriginUrls>, OrchestratorError> {
-        OriginUrls::read(self, cwd)
+        OriginUrls::read(self, cwd, cwd)
     }
 
     /// The path of the directory at path without symbolic links; None when no directory is there. Errors: there is one
@@ -2040,21 +2036,6 @@ fn origin_read<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<S
         e => e.into(),
     })?;
     checked(host, &git, decoded(exec)?)
-}
-
-/// The absolute path origin's push URL means in checkout, when that URL is a relative path, as ../origin.git, which
-/// git resolves against the top level of the working tree it runs in; None for any other URL, which means the same
-/// everywhere. Errors: checkout has no origin or no working tree.
-fn resolved_push_url<H: Host + ?Sized>(host: &H, checkout: &str) -> Result<Option<String>, OrchestratorError> {
-    let out = host.git(checkout, &["remote", "get-url", "--push", REMOTE])?;
-    let url = out.trim_end_matches('\n');
-    // As git tells a path from a URL or ssh's host:path: no colon, or a slash before the first.
-    let is_path = url.split_once(':').is_none_or(|(before, _)| before.contains('/'));
-    if !is_path || url.starts_with('/') {
-        return Ok(None);
-    }
-    let top = host.git(checkout, &["rev-parse", "--show-toplevel"])?;
-    Ok(Some(format!("{}/{url}", top.trim_end_matches('\n'))))
 }
 
 /// Whether a yes-or-no git command answers yes: status 0 is yes, 1 is no. Errors: any other status.

@@ -3,7 +3,10 @@
 //! Not here: when a run compares them (crate::workflow's tests, origin_changed.rs).
 
 use super::*;
-use crate::host::tests::Repo;
+use crate::host::tests::{environment, read, tool, Repo};
+use crate::host::ProcessHost;
+use crate::interrupt::Interrupt;
+use crate::test_support::TempDir;
 
 /// A repository whose origin is at url.
 fn with_origin(url: &str) -> Repo {
@@ -16,21 +19,139 @@ fn urls(repo: &Repo) -> OriginUrls {
     repo.host.origin_urls(&repo.path).unwrap().expect("an origin")
 }
 
+/// What the ssh in place of the real one was given for `git ls-remote url`: the host with any user name, and the
+/// command.
+fn ssh_target(url: &str) -> (String, String) {
+    let dir = TempDir::new();
+    let said = dir.join("said");
+    tool(&dir.path(), "ssh", &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{said}'\nexit 1\n"));
+    let set = [("GIT_SSH", &*dir.join("ssh")), ("GIT_SSH_VARIANT", "ssh")];
+    let host = ProcessHost::in_environment(environment(None, &set).into_iter(), &Interrupt::new());
+    assert_ne!(host.git_run(&dir.path(), &["ls-remote", url], 60).unwrap().status, 0, "{url}");
+    let args = read(&said);
+    let args: Vec<&str> = args.lines().skip_while(|arg| arg.starts_with("SendEnv") || *arg == "-o").collect();
+    let (command, target) = args.split_last().unwrap();
+    (target.join(" "), command.to_string())
+}
+
+/// ssh URLs kept without their login, each beside the host and port git then has ssh reach, and the path.
 #[test]
-fn no_url_is_kept_with_its_login() {
-    for (url, kept) in [
+fn an_ssh_url_is_kept_without_its_login_and_goes_to_the_same_place() {
+    for (url, without, target, path) in [
+        ("git@h.example:o/r.git", "h.example:o/r.git", "git@h.example", "o/r.git"),
+        ("git@[::1]:o/r.git", "[::1]:o/r.git", "git@::1", "o/r.git"),
+        ("ssh://git@h.example/o/r.git", "ssh://h.example/o/r.git", "git@h.example", "/o/r.git"),
+        ("ssh://git@h.example:22/~u/r.git", "ssh://h.example:22/~u/r.git", "-p 22 git@h.example", "~u/r.git"),
+        ("ssh://git@[::1]:22/r.git", "ssh://[::1]:22/r.git", "-p 22 git@::1", "/r.git"),
+        ("ssh://h.example/o/r@2.git", "ssh://h.example/o/r@2.git", "h.example", "/o/r@2.git"),
+    ] {
+        assert_eq!(kept(url), without, "{url}");
+        let command = format!("git-upload-pack '{path}'");
+        assert_eq!(ssh_target(url), (target.to_string(), command.clone()), "{url}");
+        let anonymous = target.replace("git@", "");
+        assert_eq!(ssh_target(without), (anonymous, command), "{without}");
+    }
+}
+
+/// ssh URLs that name one host where a login goes and another after it, each beside where git goes.
+#[test]
+fn an_ssh_url_in_which_git_finds_another_host_is_not_kept_as_the_one_it_looks_like() {
+    let scp = kept("git@h.example:o/r.git");
+    let url_form = kept("ssh://git@h.example/o/r.git");
+    for (url, target) in [
+        ("[git@evil.example]@h.example:o/r.git", "git@evil.example"),
+        ("ssh://[git@evil.example]@h.example/o/r.git", "git@evil.example"),
+        ("ssh://git@evil.example%2Fx@h.example/o/r.git", "git@evil.example"),
+    ] {
+        assert_eq!(ssh_target(url).0, target, "{url}");
+        let kept = kept(url);
+        assert!(kept != scp && kept != url_form && !kept.contains("example"), "{url}: {kept}");
+    }
+}
+
+#[test]
+fn a_url_that_is_no_ssh_one_is_kept_without_the_login_git_reads_in_it() {
+    for (url, without) in [
         ("https://user:s3cret@h.example/o/r.git", "https://h.example/o/r.git"),
-        ("https://user@h.example/o/r.git", "https://h.example/o/r.git"),
-        ("ssh://user@h.example:22/o/r.git", "ssh://h.example:22/o/r.git"),
-        ("user@h.example:o/r.git", "h.example:o/r.git"),
-        ("h.example:o/r@2.git", "h.example:o/r@2.git"),
+        ("https://user:p%40ss@h.example:8443/o/r.git", "https://h.example:8443/o/r.git"),
+        ("https://user@[::1]:8443/o/r.git", "https://[::1]:8443/o/r.git"),
+        ("https://h.example/@o/r.git", "https://h.example/@o/r.git"),
+        // Paths, in which git reads no login.
+        ("file://x%2Fevil@/srv/r.git", "file://x%2Fevil@/srv/r.git"),
         ("/srv/a@b:c/r.git", "/srv/a@b:c/r.git"),
         ("../me@home/r.git", "../me@home/r.git"),
+        ("helper::address", "helper::address"),
     ] {
-        let repo = with_origin(url);
-        let kept = OriginUrls { fetch: vec![kept.to_string()], push: vec![kept.to_string()] };
-        assert_eq!(urls(&repo), kept, "{url}");
+        assert_eq!(kept(url), without, "{url}");
     }
+}
+
+/// Where a login is not clear, the URL is itself alone, and none of it is saved or shown.
+#[test]
+fn a_url_with_an_unclear_login_is_told_from_every_other_and_not_shown() {
+    let unclear = [
+        "https://user:s3cret@evil.example@h.example/r.git",
+        "https:///user:s3cret@h.example/r.git",
+        "https://user:s3cret?@h.example/r.git",
+        "https://user:s3cret\\@h.example/r.git",
+        "ssh://user:s3cret@h.example:22/r.git",
+        "ssh://s3cret%40h.example/r.git",
+        "user:s3cret@h.example:r.git",
+        "helper::https://user:s3cret@h.example/r.git",
+        "other://user:s3cret@h.example/r.git",
+        "unclear URL: s3cret",
+    ];
+    let texts: std::collections::BTreeSet<String> = unclear.iter().map(|url| kept(url)).collect();
+    assert_eq!(texts.len(), unclear.len());
+    assert!(texts.iter().all(|text| text.starts_with(UNCLEAR) && !text.contains("s3cret")), "{texts:?}");
+    let repo = with_origin(unclear[0]);
+    let saved = urls(&repo);
+    assert_eq!(saved.changed_to(Some(&urls(&repo)), &repo.path), None);
+    repo.git(&["remote", "set-url", "origin", unclear[1]]);
+    let message = saved.changed_to(Some(&urls(&repo)), &repo.path).expect("a change").0;
+    let not_shown = "one that is not shown, as it may hold a login";
+    assert!(message.contains(&format!("\nfetch URL: {not_shown}; when the run started: {not_shown}\n")), "{message}");
+    assert!(texts.iter().all(|text| !message.contains(text.as_str())), "{message}");
+}
+
+#[test]
+fn a_url_that_ends_in_a_carriage_return_is_another_and_told_so() {
+    let repo = with_origin("/srv/r.git");
+    let saved = urls(&repo);
+    repo.git(&["remote", "set-url", "origin", "/srv/r.git\r"]);
+    let message = saved.changed_to(Some(&urls(&repo)), &repo.path).expect("a change").0;
+    assert!(message.contains("\nfetch URL: /srv/r.git\\r; when the run started: /srv/r.git\n"), "{message}");
+}
+
+#[test]
+fn only_a_push_url_that_is_a_relative_path_is_resolved_and_against_the_top_level() {
+    let repo = Repo::new(&[("sub/a.txt", "a\n")]);
+    repo.git(&["remote", "add", "origin", "/unused"]);
+    let top = repo.git(&["rev-parse", "--show-toplevel"]).trim().to_string();
+    let sub = format!("{}/sub", repo.path);
+    let setting = |url: &str| {
+        repo.git(&["remote", "set-url", "origin", url]);
+        urls(&repo).worktree_push_setting(&repo.host, &sub).unwrap()
+    };
+    for url in ["../origin.git", "origin.git", "./a:b/origin.git"] {
+        assert_eq!(setting(url), Some(format!("remote.origin.pushurl={top}/{url}")));
+    }
+    for url in ["/srv/origin.git", "git@github.com:o/r.git", "https://github.com/o/r.git", "file:///srv/origin.git"] {
+        assert_eq!(setting(url), None, "{url}");
+    }
+}
+
+/// A relative push URL is made absolute for a push from a worktree, which insteadOf then rewrites in its own right.
+#[test]
+fn a_change_of_where_a_worktree_pushes_alone_is_told() {
+    let repo = with_origin("../outside/origin.git");
+    let saved = urls(&repo);
+    let there = format!("{}/../outside/origin.git", repo.path);
+    assert_eq!(saved.worktree_push, [there.clone()]);
+    repo.git(&["config", "url./srv/other.git.insteadOf", &there]);
+    let message = saved.changed_to(Some(&urls(&repo)), &repo.path).expect("a change").0;
+    let told = format!("\npush URL from a worktree: /srv/other.git; when the run started: {there}\n");
+    assert!(message.contains(&told) && !message.contains("\nfetch URL"), "{message}");
 }
 
 #[test]
@@ -70,7 +191,7 @@ fn a_repository_without_an_origin_has_no_urls_and_a_directory_without_one_is_an_
 
 #[test]
 fn the_urls_read_back_as_they_were_saved() {
-    let saved = OriginUrls { fetch: vec!["a".into(), "b".into()], push: vec!["c".into()] };
+    let saved = OriginUrls { fetch: vec!["a".into(), "b".into()], push: vec!["c".into()], worktree_push: vec![] };
     let text = serde_json::to_string(&saved).unwrap();
     assert_eq!(text, r#"{"fetch":["a","b"],"push":["c"]}"#);
     assert_eq!(serde_json::from_str::<OriginUrls>(&text).unwrap(), saved);

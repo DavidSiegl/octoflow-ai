@@ -340,6 +340,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   `url.<base>.insteadOf` makes relative. Absolute paths in them avoid it; `git clone` itself writes an absolute URL.
   What would close it: the fetch run at the clone's top level, once git can be kept from the working tree's attributes
   there; `GIT_ATTR_SOURCE` does it, but git 2.36.0, the oldest `doctor` takes, does not know it.
+- **A `--worktree` run cannot push to a relative push URL beside another fetch URL.** Found by trial, 2026-12-25; older
+  than the change that found it. With `remote.origin.pushurl` set to a relative path (`../origin.git`), git resolves it
+  in the run's worktree, where it is no repository, and the push fails: "'../origin.git' does not appear to be a git
+  repository". The engine gives the push the absolute path as a push URL of its own
+  (`OriginUrls::worktree_push_setting`, `engine/src/host/origin_urls.rs`), but git adds that to the one configured and
+  tries both. A relative fetch URL without a push URL works, as does an absolute push URL. What would close it: the
+  configured push URL replaced for that push rather than added to; an empty `pushurl` that clears the list needs git
+  2.46, and git 2.36.0 is the oldest `doctor` takes.
 - **A commit's message is pushed without a secret scan.** Found in todo/202 (GitHub #1007), 2026-12-22, by reading:
   `gitleaks git` (`Host::scan_secrets`, `engine/src/host/scan.rs`) reads the commits' diffs, not their messages, and the
   run's commit takes its title from the spec or the task (`change_title`, `engine/src/workflow.rs`). A secret there is

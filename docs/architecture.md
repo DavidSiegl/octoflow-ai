@@ -75,12 +75,13 @@ That is the default workflow's; in general a run's `phase` is the id of its curr
 from the first step. Before anything else, `check_start` checks that the run can finish: `check_alone` refuses a run in
 the checkout while another one there is live (a worktree run neither refuses nor counts); `hold_origin` saves
 `origin`'s URLs in the state (`origin_urls`, a `host::OriginUrls`) until the first agent is launched, and from then on
-refuses a run whose `origin` has others, a watching one too; in round 0 (before its first
-editing step), a worktree run's `open_worktree` checks for a branch and an `origin`, fetches the base branch and adds
-the worktree at `origin`'s (or finds it from before), a run that opens a pull request checks by
-`check_origin_on_github`, before anything is fetched or a worktree made, that `gh` finds a GitHub repository at `origin`
-(`Host::github_repository`, which shows `gh` that remote alone), a run that pushes or is gated checks that gitleaks
-runs, `check_gate` checks the working tree and `local_gate::preflight`, and for an in-place run `check_repo`
+refuses a run whose `origin` has others, a watching one too (each URL without its login as git reads it, or a digest
+where that is not clear; and, for a relative push URL, what a push from a worktree, given the absolute path, goes to);
+in round 0 (before its first editing step), a worktree run's `open_worktree` checks for a branch and an `origin`,
+fetches the base branch and adds the worktree at `origin`'s (or finds it from before), a run that opens a pull request
+checks by `check_origin_on_github`, before anything is fetched or a worktree made, that `gh` finds a GitHub repository
+at `origin` (`Host::github_repository`, which shows `gh` that remote alone), a run that pushes or is gated checks that
+gitleaks runs, `check_gate` checks the working tree and `local_gate::preflight`, and for an in-place run `check_repo`
 fast-forwards the base branch; `open_worktree` and `check_repo` record the checked-out branch as the base by
 `base_to_take`, which refuses the branch of another run that is not closed, or of a closed one that `origin` lacks by
 `git ls-remote`, and then, by `base_on_origin`, takes `origin`'s default branch in place of a branch `origin` deleted

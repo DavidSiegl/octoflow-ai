@@ -301,8 +301,10 @@ A run that pushes, or works in a worktree, saves the URLs git fetches from and p
 also after a `resume` and in the fix rounds of `--watch-pr`, and stops when they are others: a changed fetch or push
 URL, a second one, or an `insteadOf` or `pushInsteadOf` setting that applies to them. The error names the saved URLs and
 the present ones. To go on, set them back and `resume` the run; to use the new ones, start a new run. A user name or
-password in a URL is neither saved nor shown, and changing only that stops nothing. A run that an earlier release
-started takes the URLs `origin` has when you first resume it.
+password in a URL is neither saved nor shown, and changing only that stops nothing. Where it is not clear which part of
+a URL is the login, as in `ssh://user:password@host/path`, the run saves a SHA-256 digest of the URL in place of it,
+shows neither, and stops when any of the URL changes. A run that an earlier release started takes the URLs `origin` has
+when you first resume it.
 
 ### Worktree runs
 

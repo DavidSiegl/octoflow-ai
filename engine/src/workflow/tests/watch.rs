@@ -455,6 +455,7 @@ fn a_check_no_longer_failing_when_the_round_asks_takes_no_turn() {
 fn with_the_gate_a_checks_round_judges_the_change_from_the_merge_base_with_origins_base() {
     use CheckOutcome::{Failed, Passed};
     let f = watching(vec![Ok(open(Failed)), Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))]).gated();
+    f.host.state().origin_url = "../origin.git".into();
     f.judging(vec![green(), green()]);
     f.play("build", vec![fix_turn(&f, 1)]);
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
@@ -464,7 +465,8 @@ fn with_the_gate_a_checks_round_judges_the_change_from_the_merge_base_with_origi
     let log = f.host.state().git_log.clone();
     assert!(!log.iter().any(|(cwd, args)| *cwd == tree && args[0] == "fetch"), "{log:?}");
     // The push from the fix tree resolves origin's URL in the checkout.
-    assert!(log.contains(&("/proj".into(), strings(&["remote", "get-url", "--push", "origin"]))), "{log:?}");
+    let push = strings(&["-c", "remote.origin.pushurl=/proj/../origin.git", "push"]);
+    assert!(log.iter().any(|(cwd, args)| *cwd == tree && args.starts_with(&push)), "{log:?}");
 }
 
 #[test]
@@ -567,6 +569,7 @@ fn a_fix_round_whose_turn_changed_origin_pushes_nothing_and_no_resume_does_until
     let mut f = mid_fix(FixCause::Checks(vec!["build".into()]), answers, false);
     f.state.origin_urls = f.host.origin_urls("/proj").unwrap();
     f.put(&format!("{}/watch-fix-1-checks.md", f.state.dir()), "# Failed checks");
+    let origin = f.host.state().origin_url.clone();
     let (mut fixes, host) = (fix_turn(&f, 1), Rc::clone(&f.host));
     let changing: Turn = Box::new(move |prompt, state, at| {
         host.state().origin_url = OTHER_ORIGIN.into();
@@ -583,6 +586,10 @@ fn a_fix_round_whose_turn_changed_origin_pushes_nothing_and_no_resume_does_until
     let message = failure(f.workflow(f.as_saved()).run());
     assert_stopped_for_origin(&f, &message);
     assert_eq!(f.host.state().watch_calls.len(), looks);
+
+    f.host.state().origin_url = origin;
+    f.state = RunState::from_saved(&f.saved()).unwrap();
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
 }
 
 #[test]
