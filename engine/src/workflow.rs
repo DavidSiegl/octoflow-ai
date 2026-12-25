@@ -928,6 +928,24 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
+    /// Bring base_branch, which the project's checkout is on, up to origin's, and return the commit HEAD is then at,
+    /// which holds the one fetched: the commit the run's own work starts from. Errors: as Host::fast_forward's, after
+    /// the retries; the branch was moved meanwhile to a commit that does not hold the one fetched, which names both;
+    /// git's.
+    fn updated_base(&self, base_branch: &str) -> Result<String, OrchestratorError> {
+        let cwd = &self.state.cwd;
+        let fetched = self.reaching_origin(|| self.host.fast_forward(cwd, base_branch))?;
+        let start = self.head_commit(cwd)?;
+        if !self.host.is_ancestor(cwd, &fetched, &start)? {
+            return Err(OrchestratorError(format!(
+                "{cwd} is at {start}, which does not hold {fetched}, the commit of {REMOTE}/{base_branch} that \
+                 {base_branch} was just brought up to: something else moved it meanwhile. See that nothing else works \
+                 in that checkout, and resume the run, which brings {base_branch} up to {REMOTE}'s again"
+            )));
+        }
+        Ok(start)
+    }
+
     /// Fail before the interview if gh finds no GitHub repository at origin, as it is to open the run's pull request
     /// there (Host::github_repository); a run that opens none is not checked. Errors also when the project has no
     /// origin, and when gh cannot tell, which a short outage of GitHub is waited out for first. No error shows a
@@ -1442,7 +1460,7 @@ impl<'a> Workflow<'a> {
     ///
     /// Errors: there is a branch of that name which the run did not make, or which it did and HEAD is not on; there is
     /// none, and HEAD is not on the base branch, or in a worktree not detached; there are uncommitted changes; the base
-    /// cannot be brought up to origin's; git's; saving fails.
+    /// cannot be brought up to origin's, or is moved off it meanwhile (updated_base); git's; saving fails.
     fn switch_to_branch(&mut self) -> Outcome<String> {
         let pipeline = Rc::clone(&self.pipeline);
         let spec = self.last_text(pipeline.contract(), 0)?;
@@ -1480,8 +1498,7 @@ impl<'a> Workflow<'a> {
                     current.as_deref().unwrap_or("HEAD")
                 ))));
             }
-            self.reaching_origin(|| self.host.fast_forward(&cwd, &base_branch))?;
-            self.head_commit(&cwd)?
+            self.updated_base(&base_branch)?
         };
         // Saved before the switch, so that a resume knows the branch for the run's own.
         (self.state.branch, self.state.start_commit) = (Some(branch.clone()), Some(start.clone()));

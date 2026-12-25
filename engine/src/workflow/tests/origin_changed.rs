@@ -1,4 +1,4 @@
-//! A run whose origin is changed while it runs or before a resume, on real git: where it
+//! A run whose origin, or whose local base branch, is changed while it runs or before a resume, on real git: where it
 //! stops, what it says, and how it goes on.
 //!
 //! Not here: how the URLs are read, compared and worded (crate::host::origin_urls' tests).
@@ -8,7 +8,7 @@ use std::path::Path;
 use super::unpushed_commits::*;
 use super::*;
 use crate::herdr::fake::FakeHerdr;
-use crate::host::tests::{put, read, Repo};
+use crate::host::tests::{put, read, tool, Repo};
 use crate::host::ProcessHost;
 use crate::interrupt::Interrupt;
 use crate::local_gate::tests::Bench;
@@ -241,4 +241,38 @@ fn a_run_that_is_not_to_push_makes_no_worktree_anew_from_another_origin() {
     assert!(!Path::new(state.work_dir()).exists());
     assert!(!Path::new(&project.ran).exists(), "the other repository's setup command ran");
     assert_eq!(state.head_before_turns.as_ref(), Some(&project.merged));
+}
+
+#[test]
+fn a_run_whose_base_branch_is_moved_off_the_fetched_commit_stops_before_the_first_editing_step() {
+    let (bench, first) = project();
+    let repo = &bench.repo;
+    let newer = {
+        let elsewhere = format!("{}/elsewhere", repo.outside);
+        repo.git(&["worktree", "add", "--quiet", "--detach", &elsewhere]);
+        commit_files(&elsewhere, &[("later.txt", "later\n")]);
+        repo.host.git_head(&elsewhere).unwrap().unwrap()
+    };
+    // git runs it once the branch is brought up to origin's, before the run reads where that is.
+    let hook = format!("{}/.git/hooks", repo.path);
+    let (cwd, commit, moves) =
+        (repo.path.clone(), newer.clone(), format!("#!/bin/sh\ngit reset --quiet --hard {first}\n"));
+    let script: Script = vec![(
+        "spec",
+        vec![speccing(move |_| {
+            let host = ProcessHost::local(&Interrupt::new());
+            host.git(&cwd, &["push", "--quiet", "origin", &format!("{commit}:refs/heads/main")]).unwrap();
+            tool(&hook, "post-merge", &moves);
+        })],
+    )];
+
+    let (outcome, state) = run(repo, new_run_in(repo, true), &DEFAULT_WORKFLOW, script);
+
+    let message = failure(outcome);
+    assert!(message.contains(&first) && message.contains(&newer), "{message}");
+    assert_eq!((state.round, &state.branch, &state.base), (0, &None, &None), "{message}");
+    assert_eq!(repo.git(&["for-each-ref", "--format=%(refname)", "refs/heads"]), "refs/heads/main\n");
+
+    std::fs::remove_file(format!("{}/.git/hooks/post-merge", repo.path)).unwrap();
+    assert_eq!(finish(repo, state).base, Some(newer));
 }

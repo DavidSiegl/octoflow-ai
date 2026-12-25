@@ -400,8 +400,13 @@ fn base_is_fast_forwarded_again_before_branching() {
     assert_eq!(wf.run(), verdict(APPROVE));
     let calls = git_calls(&f);
     let switch = position(&calls, &["switch", "-c", BRANCH, UPSTREAM_COMMIT]);
-    let before = [strings(FETCH), strings(FETCHED), strings(&[FAST_FORWARD, &[UPSTREAM_COMMIT]].concat())];
-    assert_eq!(calls[switch - 3..switch], before);
+    let before = [
+        strings(FETCH),
+        strings(FETCHED),
+        strings(&[FAST_FORWARD, &[UPSTREAM_COMMIT]].concat()),
+        strings(&["merge-base", "--is-ancestor", UPSTREAM_COMMIT, UPSTREAM_COMMIT]),
+    ];
+    assert_eq!(calls[switch - 4..switch], before);
     assert_eq!(wf.state().base.as_deref(), Some(UPSTREAM_COMMIT));
     assert!(seen.borrow()[0].contains(&format!("git diff --no-relative {UPSTREAM_COMMIT}")));
 }

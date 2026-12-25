@@ -743,14 +743,15 @@ pub trait Host {
         Ok(self.git(cwd, &["rev-parse", "--verify", &format!("{tracked}^{{commit}}")])?.trim().to_string())
     }
 
-    /// Bring the checked-out branch up to origin's; one only ahead of origin's is left as it is. Errors: the fetch
-    /// fails, or the branch has diverged from origin's or cannot be fast-forwarded to it, saying to reconcile it.
-    fn fast_forward(&self, cwd: &str, branch: &str) -> Result<(), OrchestratorError> {
+    /// Bring the checked-out branch up to origin's, and return the commit that is at, as fetch gives it; one only ahead
+    /// of origin's is left as it is. Errors: the fetch fails, or the branch has diverged from origin's or cannot be
+    /// fast-forwarded to it, saying to reconcile it.
+    fn fast_forward(&self, cwd: &str, branch: &str) -> Result<String, OrchestratorError> {
         let upstream = self.fetch(cwd, branch)?;
         let args = ["merge", "--ff-only", "--quiet", upstream.as_str()];
         let proc = self.git_run(cwd, &args, DEFAULT_TIMEOUT)?;
         if proc.status == 0 {
-            return Ok(());
+            return Ok(upstream);
         }
         let why = if git_test(self, cwd, &["merge-base", "--is-ancestor", "HEAD", &upstream])? {
             format!("{branch} cannot be fast-forwarded to {REMOTE}/{branch}")

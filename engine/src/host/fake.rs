@@ -824,6 +824,8 @@ impl FakeState {
                     return Completed::new(128, "", "fatal: Not possible to fast-forward, aborting.");
                 }
                 if let Some(upstream) = self.upstream.take() {
+                    // A later fetch gives BASE_COMMIT again, which the branch goes on holding.
+                    self.ancestors.insert((BASE_COMMIT.to_string(), upstream.clone()));
                     self.head = Some(upstream);
                 }
             }
