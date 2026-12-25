@@ -2,6 +2,6 @@ GATE: OK
 
 `gate` judged the working tree at `<head>` against the base `<base>`.
 
-## Issues on changed lines
+## Issues
 
 None.

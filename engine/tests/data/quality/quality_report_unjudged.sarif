@@ -1,0 +1,36 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "octoflow-gate",
+          "semanticVersion": "<version>",
+          "informationUri": "https://github.com/DavidSiegl/octoflow-gate",
+          "rules": []
+        }
+      },
+      "invocations": [
+        {
+          "executionSuccessful": false,
+          "toolExecutionNotifications": [
+            {
+              "level": "error",
+              "message": {
+                "text": "no-such-rev names no commit in /repo:\nfatal: bad revision"
+              }
+            }
+          ]
+        }
+      ],
+      "originalUriBaseIds": {
+        "%SRCROOT%": {
+          "description": {
+            "text": "The top of the git working tree the gate judged."
+          }
+        }
+      }
+    }
+  ]
+}
