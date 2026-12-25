@@ -78,9 +78,9 @@ impl Workflow<'_> {
     /// now (not_taken_over), the round's report stands, and with the gate the change is judged with them: again, where
     /// the last quality round has no answer yet, or else by the next one. Otherwise the human left some out, so what
     /// the round reported does not hold: its reports are moved aside (left_out_path), for its turns to be taken again
-    /// and judged as quality rounds of their own. Either way the commits stop the round no more
-    /// (WatchFix::known_off_branch). Dying part way leaves it all to be done again. Errors: git's; a file cannot be
-    /// moved; saving fails.
+    /// and judged as quality rounds of their own. Either way the commits by themselves stop the round no more
+    /// (WatchFix::known_off_branch, WatchFix::went_without). Dying part way leaves it all to be done again. Errors:
+    /// git's; a file cannot be moved; saving fails.
     pub(super) fn settle_left_out(&mut self, tree: &str, branch: &str) -> Outcome<()> {
         let Some(told) = self.state.watch_fixes.last().and_then(|fix| fix.left_out.clone()) else { return Ok(()) };
         let k = self.state.watch_fixes.len();
@@ -102,7 +102,10 @@ impl Workflow<'_> {
         }
         let fix = &mut self.state.watch_fixes[k - 1];
         fix.left_out = None;
-        fix.known_off_branch.extend(told.commits);
+        if !still.is_empty() {
+            fix.went_without.extend(told.made);
+        }
+        fix.known_off_branch.extend(told.commits.into_iter().filter(|tip| !still.contains(tip)));
         self.save()
     }
 
@@ -174,14 +177,15 @@ impl Workflow<'_> {
     }
 
     /// What the role of fix round k hears, at the end of its prompt, of commits off the run's branch that do not stop
-    /// the round (WatchFix::known_off_branch): LEFT_OUT_NOTE after a blank line; "" when there are none. Errors: the
-    /// note cannot be filled in.
+    /// the round (WatchFix::known_off_branch, WatchFix::went_without): LEFT_OUT_NOTE after a blank line; "" when there
+    /// are none. Errors: the note cannot be filled in.
     pub(super) fn left_out_note(&self, k: usize) -> Result<String, OrchestratorError> {
-        let known = &self.state.watch_fixes[k - 1].known_off_branch;
-        if known.is_empty() {
+        let fix = &self.state.watch_fixes[k - 1];
+        let commits: Vec<String> = fix.known_off_branch.union(&fix.went_without).cloned().collect();
+        if commits.is_empty() {
             return Ok(String::new());
         }
-        let commits = known.iter().cloned().collect::<Vec<_>>().join(", ");
+        let commits = commits.join(", ");
         Ok(format!("\n\n{}", self.prompts.fill(Prompt::LeftOutNote, &[("commits", &commits)])?))
     }
 
@@ -211,24 +215,28 @@ impl Workflow<'_> {
 
     /// What the fix round under way left off branch, the run's: each other branch, or a detached HEAD, that has a
     /// commit made in tree, the round's worktree, which branch lacks. A branch that was only looked at has commits
-    /// branch lacks too, but none made there. Not what WatchFix::known_off_branch names or holds; None where nothing is
-    /// left, or there is no such branch. Errors: git's.
+    /// branch lacks too, but none made there. Not what WatchFix::known_off_branch names or holds, and what
+    /// WatchFix::went_without names only with a commit that is new since, whose work may rest on it. None where nothing
+    /// is left, or there is no such branch. Errors: git's.
     fn left_off(&self, tree: &str, branch: &str) -> Result<Option<LeftOut>, OrchestratorError> {
         let Some(branch_at) = self.host.branch_commit(tree, branch)? else { return Ok(None) };
-        let known = self.state.watch_fixes.last().map(|fix| fix.known_off_branch.clone()).unwrap_or_default();
+        let Some(fix) = self.state.watch_fixes.last() else { return Ok(None) };
+        let (known, without) = (&fix.known_off_branch, &fix.went_without);
         let log = self.made_off_branch(tree, branch)?;
         let mut tips = log.tips;
         // Where HEAD is now, the log has not left yet.
         tips.insert(self.head_commit(tree)?);
         let mut left = LeftOut { commits: BTreeSet::new(), made: BTreeSet::new(), branch_at };
-        for tip in tips.difference(&known) {
+        for tip in tips.difference(known) {
             let mut made = vec![];
             for commit in self.lacked(tree, branch, tip)? {
-                if log.commits.contains(&commit) && !self.held_by_any(tree, &commit, &known)? {
+                // The log of a worktree made anew does not have those the round went without.
+                let by_the_round = log.commits.contains(&commit) || without.contains(&commit);
+                if by_the_round && !self.held_by_any(tree, &commit, known)? {
                     made.push(commit);
                 }
             }
-            if !made.is_empty() {
+            if made.iter().any(|commit| !without.contains(commit)) {
                 left.commits.insert(tip.clone());
                 left.made.extend(made);
             }

@@ -67,6 +67,7 @@ pub(super) fn round(head: &str, ended: Option<FixEnd>) -> WatchFix {
         questions: BTreeSet::new(),
         left_out: None,
         known_off_branch: BTreeSet::new(),
+        went_without: BTreeSet::new(),
         unknown: Object::new(),
     }
 }

@@ -358,7 +358,7 @@ fn the_round_s_answers_to_the_gate_are_owed_again_with_its_report_and_judged_ane
             }
             let fix = &wf.state.watch_fixes[0];
             assert_eq!((fix.quality_round_before, fix.left_out.clone()), (before, None));
-            assert_eq!(fix.known_off_branch, [at].into());
+            assert_eq!((&fix.went_without, fix.known_off_branch.len()), (&[at].into(), 0));
             assert_eq!((wf.state.prompted.clone(), wf.state.retried.len()), (None, 0));
         });
     }
@@ -586,4 +586,64 @@ fn a_commit_whose_subject_or_author_is_not_in_utf_8_is_told_of_and_pushed_once_t
             assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED);
         });
     }
+}
+
+#[test]
+fn a_commit_left_out_is_asked_for_again_with_one_the_turn_taken_again_made_on_it() {
+    let first = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        commit(tree, "one.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+    };
+    let second = |tree: &str| {
+        git(tree, &["switch", "--quiet", "try-fix"]);
+        commit(tree, "two.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+    };
+    // Taken over then: the new commit alone, or both; the first resume in the same worktree, or with it removed.
+    for (both, removed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let again = seen();
+        let third = recording(turn(DECLINED, |_| {}), &again);
+        in_round(review(), vec![turn(FIXED, first), turn(FIXED, second), third], |p, wf, head, _| {
+            go_on(wf).unwrap_err();
+            if removed {
+                p.repo.git(&["worktree", "remove", "--force", &p.own()]);
+            }
+            let error = go_on(wf).unwrap_err();
+            assert!(error.contains("fix round 1 made commits in worktree"), "{error}");
+            assert_nothing_said(p, wf, head);
+            git(&p.own(), &["cherry-pick", if both { "try-fix~2..try-fix" } else { "try-fix" }]);
+
+            go_on(wf).unwrap();
+
+            let case = format!("{both} {removed}");
+            let want: &[&str] = if both { &["one.txt", "two.txt"] } else { &["two.txt"] };
+            assert_eq!(pushed_files(p, wf, head), want, "{case}");
+            assert_eq!(again.borrow().len(), usize::from(!both), "{case}");
+            let report = read(&format!("{}/watch-fix-1.md", wf.state.dir()));
+            assert_eq!(report, if both { FIXED } else { DECLINED }, "{case}");
+        });
+    }
+}
+
+#[test]
+fn a_turn_taken_again_that_only_looks_at_the_commits_left_out_does_not_stop_the_round() {
+    let first = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        commit(tree, "one.txt");
+        commit(tree, "two.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+    };
+    let second = |tree: &str| {
+        git(tree, &["switch", "--quiet", "try-fix"]);
+        git(tree, &["switch", "--quiet", "--detach", "try-fix~1"]);
+        git(tree, &["switch", "--quiet", BRANCH]);
+    };
+    in_round(review(), vec![turn(FIXED, first), turn(DECLINED, second)], |_, wf, _, _| {
+        go_on(wf).unwrap_err();
+
+        go_on(wf).unwrap();
+
+        assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::Answered));
+    });
 }

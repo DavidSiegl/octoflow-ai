@@ -422,11 +422,16 @@ pub struct WatchFix {
     /// that finds whether they did (Workflow::settle_left_out). Saved only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<LeftOut>,
-    /// The commits off the run's branch in the round's worktree that do not stop it (Workflow::left_off), named as
-    /// LeftOut::commits: those there from before the round, and those the human was told of and then took over or left
-    /// out. Saved only when not empty.
+    /// The last commits, by full id, of branches off the run's in the round's worktree that owe the round nothing, nor
+    /// does what they hold: those there from before the round, and those the human was told of and took over. Saved only
+    /// when not empty.
     #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
     pub known_off_branch: BTreeSet<String>,
+    /// The commits the round made off the run's branch and then went on without, by full id, as the human left them
+    /// out. They do not stop it by themselves, but are asked for again with a commit made on top of them
+    /// (Workflow::left_off). Saved only when not empty.
+    #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
+    pub went_without: BTreeSet<String>,
     /// The fields of the record this engine does not know, as read, written after its own.
     #[serde(flatten)]
     pub unknown: Object,
@@ -765,8 +770,7 @@ fn fix_round_head<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::E
         .map_err(|e| serde::de::Error::custom(format!("head: {e}")))
 }
 
-/// Reads LeftOut::commits, LeftOut::made and WatchFix::known_off_branch, each commit refused as fix_round_head refuses
-/// one.
+/// Reads commits a fix round saved as off the run's branch, each refused as fix_round_head refuses one.
 fn commits_off_branch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<String>, D::Error> {
     let commits = BTreeSet::<String>::deserialize(d)?;
     let held: Result<_, D::Error> = commits.into_iter().map(|c| held_to(c, is_commit_id, COMMIT_ID)).collect();

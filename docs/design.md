@@ -632,12 +632,12 @@ no second turn is taken, but the gate judges the change again before the push. A
 is another change than the commit's, so one made since the stop counts by its author, date and subject, which git keeps.
 Left out, the round's reports speak of work that is not there, so they are moved to `watch-fix-<k>*.left-out.md` and the
 turn is taken again, its prompt naming the commits (`LEFT_OUT_NOTE`), and the gate judges it anew; a conflict round's
-turn is then taken on the merge committed already. The steps' error for a run off its branch gives the same advice. A
-marker line is one that none of the commits the round could take it from has at that place: the round's head, the base's
-commit, a merge in progress's other side, and what each merge the round committed brought in, its parents but the first,
-which is the round's own. A secret found stops it there too, the error saying to amend the round's one commit, as a
-reset, publish's advice, would undo a conflict round's merge. The fix turns are the run's turns, in its summary and
-metrics.
+turn is then taken on the merge committed already. A commit left out is asked for again only once the round commits on
+top of it. The steps' error for a run off its branch gives the same advice. A marker line is one that none of the
+commits the round could take it from has at that place: the round's head, the base's commit, a merge in progress's other
+side, and what each merge the round committed brought in, its parents but the first, which is the round's own. A secret
+found stops it there too, the error saying to amend the round's one commit, as a reset, publish's advice, would undo a
+conflict round's merge. The fix turns are the run's turns, in its summary and metrics.
 
 `state.json` records each round as it starts (`watch_fixes`: the head it answers, its cause, and once it ends how: the
 commit it pushed, changed nothing, or dropped), so a resume finishes a round under way while the pull request is still
@@ -1078,9 +1078,9 @@ conflicts (`.github/workflows/automerge.yml` says which wait).
   show the Reviewer an empty diff. It, `start_commit`, `head_before_turns`, `merged_base` and `setup_owed` must be full
   commit ids: a `state.json` with other text in one does not read, as the engine gives them to git as revisions, where
   text such as `--output=<path>` would be an option. The `head` of a fix round and the commits off the run's branch it
-  saves (`left_out`, `known_off_branch`) are held to one too, `base_branch` and `branch` to a name git takes for a
-  branch, and `cwd` and `worktree` to an absolute path. The branch names GitHub gives for a conflicting pull request
-  must be such names too, before either is fetched.
+  saves (`left_out`, `known_off_branch`, `went_without`) are held to one too, `base_branch` and `branch` to a name git
+  takes for a branch, and `cwd` and `worktree` to an absolute path. The branch names GitHub gives for a conflicting pull
+  request must be such names too, before either is fetched.
 - **A resumed turn gets a fresh timeout.** The downtime is not the role's fault, and a saved deadline would
   often expire at once.
 - **A block is saved before its report is moved, and the move is finished on resume.** Saving after the move,

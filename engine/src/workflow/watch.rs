@@ -139,6 +139,7 @@ impl<'a> Workflow<'a> {
                     questions: BTreeSet::new(),
                     left_out: None,
                     known_off_branch,
+                    went_without: BTreeSet::new(),
                     unknown: Object::new(),
                 };
                 self.state.watch_fixes.push(fix);
