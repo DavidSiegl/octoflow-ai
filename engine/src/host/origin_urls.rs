@@ -11,13 +11,13 @@ use crate::error::OrchestratorError;
 /// What `git remote get-url` exits with for a remote there is none of; another failure, as outside a repository, has
 /// another status.
 const NO_SUCH_REMOTE: i32 = 2;
-/// What starts the text kept of a URL whose login is not clear (kept); its sha256 in hex follows. No URL is kept as it
-/// is with this at its start: a space in what git would take for a host makes one unclear itself.
-const UNCLEAR: &str = "unclear URL: ";
+/// What starts the text kept of a URL that is not to be shown (kept); a sha256 in hex follows. A URL that starts with
+/// it itself is kept that way too, so no URL passes for the digest of another.
+const NOT_SHOWN: &str = "URL not shown: ";
 
 /// Every URL git fetches from origin by and pushes to it by, in git's order, after what `url.<base>.insteadOf` and
-/// `pushInsteadOf` make of them; each as kept gives it, so that it can be saved and shown, and so that two that differ
-/// in the login alone are equal.
+/// `pushInsteadOf` make of them; each as kept gives it, so that it can be saved, and so that two that differ in the
+/// login alone are equal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OriginUrls {
     fetch: Vec<String>,
@@ -106,14 +106,14 @@ fn listed<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<Option
 }
 
 /// url, a git remote's as git gives it, for the human and for what a run saves of an error: without a user name and
-/// password, any control character escaped; where it is not clear what in it is the login, words that say so instead.
+/// password, any control character escaped; where what is left may still hold one, words that say so instead.
 pub fn url_shown(url: &str) -> String {
     kept_shown(&kept(url))
 }
 
 /// What url_shown gives for the URL that kept gave url for.
 fn kept_shown(url: &str) -> String {
-    match url.starts_with(UNCLEAR) {
+    match url.starts_with(NOT_SHOWN) {
         true => "a URL that is not shown, as it may hold a login".to_string(),
         false => url.escape_debug().to_string(),
     }
@@ -128,42 +128,45 @@ fn shown(urls: &[String]) -> String {
     }
 }
 
-/// What is saved of url, as git gives a remote's: url without its login (without_login), or where that is not clear a
-/// digest of all of it (UNCLEAR), which another URL does not have, one with another login included.
+/// What is saved of url, as git gives a remote's, and compared: the same for two URLs that differ in a clear login
+/// alone (without_login), and for no others. It is the URL without that login; or a digest of it (NOT_SHOWN) where an
+/// `@` is left, as itself or as the `%40` that git decodes, since what stands before one may be a password. A path is
+/// kept as it is, an `@` included: git reads no login in it.
 fn kept(url: &str) -> String {
-    without_login(url).unwrap_or_else(|| format!("{UNCLEAR}{:x}", Sha256::digest(url)))
+    if is_path(url) || url.starts_with("file://") {
+        return url.to_string();
+    }
+    let compared = without_login(url).unwrap_or_else(|| url.to_string());
+    match compared.contains('@') || compared.contains("%40") || compared.starts_with(NOT_SHOWN) {
+        true => format!("{NOT_SHOWN}{:x}", Sha256::digest(&compared)),
+        false => compared,
+    }
 }
 
-/// url without the user name and password in it, where git goes to the same host and path whatever login of the kind
-/// stands there; url itself where git reads none in it, as in a path. None where that is not clear: git decodes `%2F`
-/// in an ssh:// URL before it looks for the host, and takes `[a@b]` for one, and what a remote helper or a scheme not
-/// named here makes of an `@` is its own.
+/// url, which is no path, without the user name and password that git reads in it. None where it has none, and where
+/// that is not clear: when git might go to another place without them, or the scheme or remote helper is not one named
+/// here, so that what an `@` means is its own.
 fn without_login(url: &str) -> Option<String> {
+    if is_host_and_path(url) {
+        let colon = url.find(':')?;
+        // Without its login, `git@ext::path` would be the remote helper ext's.
+        return cut_ssh_login(url, colon).filter(|left| is_host_and_path(left));
+    }
+    let (scheme, address) = url.split_once("://")?;
+    let path = address.find('/').unwrap_or(address.len());
+    let address = match scheme {
+        "ssh" | "git+ssh" | "ssh+git" if !port_is_left_to_ssh(&address[..path]) => cut_ssh_login(address, path),
+        "http" | "https" => cut_login(address, path, HTTP_LOGIN),
+        _ => None,
+    }?;
+    Some(format!("{scheme}://{address}"))
+}
+
+/// Whether git takes url for ssh's host:path, rather than for a path, a URL or what a remote helper is given.
+fn is_host_and_path(url: &str) -> bool {
     let scheme_end = url.find(|c: char| !c.is_ascii_alphanumeric() && !"+-.".contains(c)).unwrap_or(url.len());
-    let (scheme, rest) = url.split_at(scheme_end);
-    let whole_without_at = || (!url.contains('@')).then(|| url.to_string());
-    if rest.starts_with("::") {
-        return whole_without_at();
-    }
-    if let Some(address) = rest.strip_prefix("://") {
-        let cut = |allowed| cut_login(address, address.find('/').unwrap_or(address.len()), allowed);
-        let address = match scheme {
-            "file" => return Some(url.to_string()),
-            "ssh" | "git+ssh" | "ssh+git" => cut(SSH_LOGIN).filter(|_| !port_is_left_to_ssh(address)),
-            "http" | "https" => cut(HTTP_LOGIN),
-            _ => return whole_without_at(),
-        };
-        return address.map(|address| format!("{scheme}://{address}"));
-    }
-    if is_path(url) {
-        return Some(url.to_string());
-    }
-    // ssh's host:path, where git reads no password; but one pasted there, `user:password@host:path`, puts its `@` in
-    // the path's first name or before another colon.
-    let colon = url.find(':').unwrap_or(url.len());
-    let in_password =
-        url[colon..].rsplit_once('@').is_some_and(|(before, after)| !before.contains('/') || after.contains(':'));
-    (!in_password).then(|| cut_login(url, colon, SSH_LOGIN)).flatten()
+    let rest = &url[scheme_end..];
+    !is_path(url) && !rest.starts_with("::") && !rest.starts_with("://")
 }
 
 /// Whether git takes url for a path on this machine, rather than for a URL or ssh's host:path: no colon, or a slash
@@ -172,44 +175,38 @@ fn is_path(url: &str) -> bool {
     url.split_once(':').is_none_or(|(before, _)| before.contains('/'))
 }
 
-/// The characters besides ASCII letters and digits of a login that cut_login cuts: in ssh all but a `%`, which git
-/// decodes, brackets, which it takes for a host's, and `/` and `@`, which end a login; in HTTP those a URL's
-/// `user:password` may have.
+/// The characters besides ASCII letters and digits of a login that cut_login cuts. In ssh all of ASCII's punctuation
+/// but a `%`, which git decodes, brackets, which it takes for a host's, and `/` and `@`, which end a login; so no
+/// space, no control character and none outside ASCII. In HTTP those a URL's `user:password` may have.
 const SSH_LOGIN: &str = "!\"#$&'()*+,-.:;<=>?\\^_`{|}~";
 const HTTP_LOGIN: &str = "._+-~%!$&'()*,;=:";
 
-/// address, a login, `@`, host and port up to end, then a path, without the login and its `@`; address itself without
-/// an `@` before end. None when the login has a character that is not of allowed; when what is left up to end has one
-/// that no host and port have, or a port that is no number; and when there is no login before end but an `@` after it
-/// that may end one, as in `user:pass/word@host`.
+/// address, a login, `@` and a host up to end, then the rest, without the login and its `@`. None unless there is one
+/// `@` before end, with a host after it and before it a login of ASCII letters, digits and allowed alone.
 fn cut_login(address: &str, end: usize, allowed: &str) -> Option<String> {
-    let made_of = |text: &str, allowed: &str| {
-        !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || allowed.contains(c))
-    };
-    let (before_path, path) = address.split_at(end);
-    let (login, host) = match before_path.split_once('@') {
-        Some((login, host)) => (Some(login), host),
-        None => (None, before_path),
-    };
-    let after_brackets = host.rsplit(']').next().unwrap_or_default();
-    let port = after_brackets.rsplit_once(':').map_or("", |(_, port)| port);
-    let login_is_clear = match login {
-        Some(login) => made_of(login, allowed),
-        None => !address.split_once('@').is_some_and(|(before, _)| before.contains(':')),
-    };
-    let clear = made_of(host, "._-:[]") && port.chars().all(|c| c.is_ascii_digit()) && login_is_clear;
-    clear.then(|| format!("{host}{path}"))
+    let (before_end, rest) = address.split_at(end);
+    let (login, host) = before_end.split_once('@')?;
+    let login_is_clear = !login.is_empty() && login.chars().all(|c| c.is_ascii_alphanumeric() || allowed.contains(c));
+    (login_is_clear && !host.is_empty() && !host.contains('@')).then(|| format!("{host}{rest}"))
 }
 
-/// Whether git gives ssh the port in address, what follows an ssh:// URL's scheme, as part of the host's name, and so
-/// has it reach another host than the same URL without a password: tried with git 2.47.3, `user:password@host:22`, and
-/// the same with the host and port in one pair of brackets, for which ssh looks up `host:22`. An IPv6 host in brackets
-/// is read as one.
-fn port_is_left_to_ssh(address: &str) -> bool {
-    let before_path = address.split('/').next().unwrap_or_default();
-    let Some((login, host)) = before_path.split_once('@') else { return false };
+/// What cut_login gives for an ssh address. None also where `@[` is left, in git's decoded form of an ssh:// URL: git
+/// looks for a host in brackets after the first one anywhere, the path included, so that without its login
+/// `git@[h.example]/@[other.example]/r` goes to other.example.
+fn cut_ssh_login(address: &str, end: usize) -> Option<String> {
+    let left = cut_login(address, end, SSH_LOGIN)?;
+    let decoded = left.replace("%40", "@").replace("%5B", "[").replace("%5b", "[");
+    (!decoded.contains("@[")).then_some(left)
+}
+
+/// Whether git gives ssh the port in authority, what an ssh:// URL has before its path, as part of the host's name, and
+/// so has it reach another host than the same URL without a password: tried with git 2.47.3, `user:password@host:22`,
+/// also with the colon as `%3A`, and with the host and port in one pair of brackets, for which ssh looks up `host:22`.
+/// An IPv6 host in brackets is read as one.
+fn port_is_left_to_ssh(authority: &str) -> bool {
+    let Some((login, host)) = authority.split_once('@') else { return false };
     let is_ipv6 = host.starts_with('[') && host.matches(':').count() > 1;
-    login.contains(':') && host.contains(':') && !is_ipv6
+    login.contains(':') && host.contains([':', '%']) && !is_ipv6
 }
 
 #[cfg(test)]

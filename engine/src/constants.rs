@@ -146,11 +146,11 @@ pub const SETUP_POLL_SECONDS: u64 = 2;
 pub const SETUP_TIMEOUT: u64 = 30 * 60;
 /// How long one quality round may wait on the local gate's job before the run fails. Seconds.
 pub const QUALITY_TIMEOUT: u64 = 1200;
-/// git's switches for how it reads every pathspec, which no process the orchestrator starts inherits: its pathspecs
-/// are written in git's default syntax, and each switch changes what one matches without an error, as under ICASE a
-/// `:(literal)` path such as top_literal's matches a file whose name differs in case. The gate leaves them out of
-/// its own processes' environment for its own pathspecs, as tool_env says in octoflow-gate, the release ci/gate.pin
-/// names.
+/// git's switches for how it reads every pathspec, left out of the environment that crate::env::child_env gives, which
+/// says who gets that: the engine's pathspecs are written in git's default syntax, and each switch changes what one
+/// matches without an error, as under ICASE a `:(literal)` path such as top_literal's matches a file whose name differs
+/// in case. The gate leaves them out of its own processes' environment for its own pathspecs, as tool_env says in
+/// octoflow-gate, the release ci/gate.pin names.
 pub const GIT_PATHSPEC_ENV: [&str; 4] =
     ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"];
 /// git's variables that name another repository than the one at a command's directory, or part of one, or that change
