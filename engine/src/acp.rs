@@ -307,9 +307,9 @@ impl Agents for AcpAgents<'_> {
     }
 
     /// Always as close, for the reason close_unless_inside is.
-    fn vacate(&self, run: &mut RunState, human: &dyn Human) -> bool {
+    fn vacate(&self, run: &mut RunState, human: &dyn Human) -> Result<(), AgentError> {
         self.close(run, human);
-        false
+        Ok(())
     }
 
     /// The record names the agent `<role>-<run key>`, as herdr's, and places it nowhere. The role's journal is opened

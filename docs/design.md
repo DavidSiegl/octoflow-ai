@@ -459,9 +459,10 @@ it launched an agent closes its workspace itself, whose panes are still empty, u
 in that workspace, whose closing would end it before it printed why. A fix round, which closes the run's workspace as it
 starts and the one it opened as it ends ([Watching the pull request](#watching-the-pull-request)), leaves such a
 workspace open too, and the log says so (`Agents::vacate`). It closes only the panes of the run's agents there, but for
-the one the command runs in, since an agent that went on would be found by its name and given the round's turn, and
-works in a workspace of its own. The one left open is the human's from then on: neither the run's end nor `close` closes
-it.
+the one the command runs in, and works in a workspace of its own. herdr finds an agent by its name in the whole server,
+so one that still ran would be given the round's turn: where one does, as an agent that itself typed the resume, the run
+stops before the round's first turn and says to have it exit. A workspace of the same id in another herdr server is not
+taken for the run's. The one left open is the human's from then on: neither the run's end nor `close` closes it.
 
 `close` refuses a run that is
 `running`, or saved as `done` while its orchestrator is still ending it, since an orchestrator still drives it. Every

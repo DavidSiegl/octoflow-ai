@@ -428,7 +428,7 @@ fn the_other_commands_and_their_answers() {
     assert_eq!(last(&ran).0[7], "down");
     herdr.rename_pane("w1:p2", "Builder").unwrap();
     assert_eq!(last(&ran).0, with(&["pane", "rename", "w1:p2", "Builder"]));
-    herdr.close_pane("w1:p2", None).unwrap();
+    herdr.close_pane("w1:p2").unwrap();
     assert_eq!(last(&ran).0, with(&["pane", "close", "w1:p2"]));
     herdr.close_workspace("w1", None).unwrap();
     assert_eq!(last(&ran).0, with(&["workspace", "close", "w1"]));
@@ -544,9 +544,8 @@ fn a_run_s_workspace_is_reached_in_the_server_its_run_saved() {
     let saved: HerdrServer = serde_json::from_str(r#"{"HERDR_SESSION": "work"}"#).unwrap();
     let pane = [("HERDR_SOCKET_PATH", "/other/herdr.sock"), ("HERDR_SESSION", "other")];
     let variables = |machine: Option<&str>, server: Option<&HerdrServer>| {
-        herdr_variables_of_commands(machine, &pane, 3, &|herdr| {
+        herdr_variables_of_commands(machine, &pane, 2, &|herdr| {
             herdr.workspace_exists("w1", server).unwrap();
-            herdr.close_pane("w1:p2", server).unwrap();
             herdr.close_workspace("w1", server).unwrap();
         })
     };
@@ -687,7 +686,7 @@ fn workspace_and_pane_gone() {
     assert_eq!(herdr.workspace_exists("wA", None), Ok(false));
     let (herdr, _) = answering(None, 1, "", &error("pane_not_found", "x"));
     assert_eq!(herdr.pane_exists("wA:p1"), Ok(false));
-    assert_eq!(herdr.close_pane("wA:p1", None), Ok(()));
+    assert_eq!(herdr.close_pane("wA:p1"), Ok(()));
 }
 
 #[test]

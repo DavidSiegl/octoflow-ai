@@ -280,7 +280,7 @@ fn without_the_flag_nothing_is_watched_and_state_json_has_no_watch() {
 // -- fix rounds --------------------------------------------------------------------------------------------------
 
 /// The pull request's head once fix round 1 pushed its commit on PUBLISHED.
-const FIXED: &str = "abc1230000000000000000000000000000000002";
+pub(super) const FIXED: &str = "abc1230000000000000000000000000000000002";
 
 /// The worktree a fix round of the fixture's run works in.
 pub(super) fn fix_tree(f: &Fixture) -> String {

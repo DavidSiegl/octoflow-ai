@@ -1083,7 +1083,7 @@ fn recorded_reviewer_is_not_started_twice() {
 }
 
 /// The herdr server whose session is session, its socket path unset.
-fn session(session: &str) -> HerdrServer {
+pub(super) fn session(session: &str) -> HerdrServer {
     herdr_server(None, Some(session))
 }
 

@@ -88,6 +88,8 @@ pub(crate) struct FakeHerdrState {
     pub wait_with: Option<WaitWith>,
     /// The error close_workspace and close_pane fail with, when set.
     pub close_error: Option<HerdrError>,
+    /// The error reaches fails with, when set.
+    pub reaches_error: Option<HerdrError>,
     /// The error agent, the look-up of an agent by name, fails with, when set.
     pub agent_error: Option<HerdrError>,
     /// Run before each command calls records, given it, when set: what a test does before the fake's own focus,
@@ -148,6 +150,7 @@ impl FakeHerdr {
                 cwds: vec![],
                 wait_with: None,
                 close_error: None,
+                reaches_error: None,
                 agent_error: None,
                 before_call: None,
                 interrupt: None,
@@ -351,7 +354,7 @@ impl Herdr for FakeHerdr {
         Ok(self.state().live_panes.contains(pane))
     }
 
-    fn close_pane(&self, pane: &str, _server: Option<&HerdrServer>) -> Result<(), HerdrError> {
+    fn close_pane(&self, pane: &str) -> Result<(), HerdrError> {
         self.record(Call::ClosePane { pane: pane.to_string() });
         let mut s = self.state();
         if let Some(e) = s.close_error.clone() {
@@ -371,7 +374,8 @@ impl Herdr for FakeHerdr {
     }
 
     fn reaches(&self, server: &HerdrServer) -> Result<bool, HerdrError> {
-        Ok(self.state().is_own(Some(server)))
+        let s = self.state();
+        s.reaches_error.clone().map_or_else(|| Ok(s.is_own(Some(server))), Err)
     }
 
     fn own_workspace(&self) -> Option<String> {

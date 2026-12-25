@@ -238,9 +238,9 @@ pub trait Herdr: Workspaces {
     /// Whether the pane is still there (herdr's pane_not_found is false).
     fn pane_exists(&self, pane: &str) -> Result<bool, HerdrError>;
 
-    /// Close the pane in server, taken as Workspaces takes it, with what runs in it; one that is gone already is no
-    /// error (herdr's pane_not_found). The last pane of a workspace takes the workspace with it.
-    fn close_pane(&self, pane: &str, server: Option<&HerdrServer>) -> Result<(), HerdrError>;
+    /// Close the pane, with what runs in it; one that is gone already is no error (herdr's pane_not_found). The last
+    /// pane of a workspace takes the workspace with it.
+    fn close_pane(&self, pane: &str) -> Result<(), HerdrError>;
 
     /// Bring the agent's pane to the front.
     fn focus(&self, name: &str) -> Result<(), HerdrError>;
@@ -762,8 +762,8 @@ impl Herdr for ProcessHerdr {
         Ok(unless_code("pane_not_found", self.call(&["pane", "get", pane]))?.is_some())
     }
 
-    fn close_pane(&self, pane: &str, server: Option<&HerdrServer>) -> Result<(), HerdrError> {
-        unless_code("pane_not_found", self.reaching_server(server).call(&["pane", "close", pane])).map(drop)
+    fn close_pane(&self, pane: &str) -> Result<(), HerdrError> {
+        unless_code("pane_not_found", self.call(&["pane", "close", pane])).map(drop)
     }
 
     fn focus(&self, name: &str) -> Result<(), HerdrError> {

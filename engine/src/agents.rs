@@ -182,8 +182,13 @@ pub trait Agents: RunPlaces {
     /// End the run's agents where they run, for the run to go on in another place or in none: close their place, as
     /// close does, unless this orchestrator itself runs in it. Then the place stays open, which human is told in a log
     /// line, only the agents in it end, and run forgets it, so that open has a new one and no later close ends the
-    /// orchestrator. Returns whether run changed, to be saved. A failure to end them is only logged, as close's.
-    fn vacate(&self, run: &mut RunState, human: &dyn Human) -> bool;
+    /// orchestrator. run may have changed whatever is returned, and is the caller's to save.
+    ///
+    /// Errors: an agent of a place left open, now or by an earlier call, still runs, as one that itself runs this
+    /// orchestrator does: the run must start no turn, which that agent would be given in the old place, until it has
+    /// exited. The backend cannot tell whether an agent runs, or whether the orchestrator is in the run's place; run is
+    /// then unchanged in the latter case. A place that could not be closed is only logged, as close's.
+    fn vacate(&self, run: &mut RunState, human: &dyn Human) -> Result<(), AgentError>;
 
     /// The record of the role's next agent, which the caller fills in and saves before Agents::start starts it: in
     /// harness, and placed where it will run (herdr: its name and pane, the role's old pane if it survives, else a new
