@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::saved_runs::parsed_run_states;
 use super::*;
-use crate::constants::{METRICS_FILE, PROOF_COPIES_DIR, SUMMARY_FILE};
+use crate::constants::{GIT_PATHSPEC_ENV, GIT_REPOSITORY_ENV, METRICS_FILE, PROOF_COPIES_DIR, SUMMARY_FILE};
 use crate::interrupt::Interrupt;
 use crate::state::RunState;
 use crate::test_support::{ended, oracle, raise_once_written, until_told, TempDir, HEARS_SIGINT};
@@ -1056,32 +1056,34 @@ fn no_command_starts_while_the_ctrl_c_is_pending() {
 
 // -- The environment a command gets ----------------------------------------------------------------------------------
 
-/// The engine's environment with git's pathspec switches and KEEP_ME set.
-pub(crate) fn with_pathspec_switches() -> Vec<(&'static str, &'static str)> {
+/// The engine's environment with git's pathspec switches, the variables that name another repository and KEEP_ME set.
+pub(crate) fn with_git_variables() -> Vec<(&'static str, &'static str)> {
     let mut set: Vec<(&str, &str)> = vec![("KEEP_ME", "1")];
-    set.extend(crate::constants::GIT_PATHSPEC_ENV.iter().map(|k| (*k, "1")));
+    set.extend(GIT_PATHSPEC_ENV.iter().map(|k| (*k, "1")));
+    set.extend(GIT_REPOSITORY_ENV.iter().map(|k| (*k, "/elsewhere")));
     set
 }
 
-/// Panics unless env, the output of `env`, keeps KEEP_ME, holds none of the switches, and has git ignore replacements.
+/// Panics unless env, the output of `env`, keeps KEEP_ME, holds none of those variables, and has git ignore
+/// replacements.
 pub(crate) fn assert_scrubbed(env: &str) {
     assert!(env.lines().any(|l| l == "KEEP_ME=1"), "{env}");
-    for k in crate::constants::GIT_PATHSPEC_ENV {
+    for k in GIT_PATHSPEC_ENV.iter().chain(&GIT_REPOSITORY_ENV) {
         assert!(!env.lines().any(|l| l.starts_with(&format!("{k}="))), "{k} reached the process");
     }
     assert!(env.lines().any(|l| l == "GIT_NO_REPLACE_OBJECTS=1"), "{env}");
 }
 
 #[test]
-fn a_real_process_sees_no_pathspec_switches() {
-    let host = ProcessHost::in_environment(environment(None, &with_pathspec_switches()).into_iter(), &Interrupt::new());
+fn a_real_process_sees_no_pathspec_switches_and_no_other_repository() {
+    let host = ProcessHost::in_environment(environment(None, &with_git_variables()).into_iter(), &Interrupt::new());
     assert_scrubbed(&host.check(&["env"], None, 60).unwrap());
 }
 
 #[test]
-fn host_commands_over_ssh_get_no_pathspec_switches() {
+fn host_commands_over_ssh_get_no_pathspec_switches_and_no_other_repository() {
     // The fake ssh runs the command here, so env shows what ssh itself was started with.
-    let ssh = FakeSsh::new(&with_pathspec_switches());
+    let ssh = FakeSsh::new(&with_git_variables());
     assert_scrubbed(&ssh.host.check(&["env"], None, 60).unwrap());
 }
 

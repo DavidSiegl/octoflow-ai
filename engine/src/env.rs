@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::Read;
 
-use crate::constants::GIT_PATHSPEC_ENV;
+use crate::constants::{GIT_PATHSPEC_ENV, GIT_REPOSITORY_ENV};
 
 /// The variable, as (name, value), that has each git of the engine and of its agents read a commit as it was made,
 /// whatever `git replace` says of it in the clone: so what the engine judges, an agent reviews and a push sends are one
@@ -13,12 +13,13 @@ use crate::constants::GIT_PATHSPEC_ENV;
 /// environment, as over SSH or in a herdr pane, is given it there.
 pub(crate) const COMMITS_AS_MADE: (&str, &str) = ("GIT_NO_REPLACE_OBJECTS", "1");
 
-/// The environment for every process the orchestrator starts: its own, without GIT_PATHSPEC_ENV and with
-/// COMMITS_AS_MADE.
+/// The environment for every process the orchestrator starts: its own, without GIT_PATHSPEC_ENV and
+/// GIT_REPOSITORY_ENV, and with COMMITS_AS_MADE.
 ///
-/// So the git the orchestrator runs reads each pathspec in its default syntax, whatever switch the user exported. An
-/// agent does not inherit the switches either, but its pane's shell reads the user's startup files and takes any they
-/// set. Over SSH this is the local ssh process's environment; the remote git reads the remote shell's.
+/// So the git the orchestrator runs reads each pathspec in its default syntax, and the repository at the directory it
+/// runs in, whatever the user exported. An agent does not inherit those variables either, but in herdr its pane's shell
+/// reads the user's startup files and takes any they set. Over SSH this is the local ssh process's environment; the
+/// remote git reads the remote shell's.
 pub fn child_env() -> Vec<(OsString, OsString)> {
     child_env_of(std::env::vars_os())
 }
@@ -27,7 +28,7 @@ pub fn child_env() -> Vec<(OsString, OsString)> {
 /// COMMITS_AS_MADE.
 pub(crate) fn child_env_of(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
     let (name, value) = COMMITS_AS_MADE;
-    let kept = vars.filter(|(k, _)| k != name && !GIT_PATHSPEC_ENV.iter().any(|w| k == w));
+    let kept = vars.filter(|(k, _)| k != name && !GIT_PATHSPEC_ENV.iter().chain(&GIT_REPOSITORY_ENV).any(|w| k == w));
     kept.chain([(name.into(), value.into())]).collect()
 }
 

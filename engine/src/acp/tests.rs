@@ -8,7 +8,7 @@ use super::*;
 use crate::agents::Activity;
 use crate::harness::Adapter;
 use crate::host::fake::FakeHost;
-use crate::host::tests::{assert_scrubbed, environment, put, read, tool, with_pathspec_switches};
+use crate::host::tests::{assert_scrubbed, environment, put, read, tool, with_git_variables};
 use crate::test_support::{ended, eventually, TempDir};
 use crate::timestamp::iso_utc;
 
@@ -157,12 +157,12 @@ impl Fixture {
     }
 
     /// The run's agents, started in this process's environment with the bin directory first on PATH and every git
-    /// pathspec switch set, besides KEEP_ME (with_pathspec_switches).
+    /// pathspec switch set, besides KEEP_ME (with_git_variables).
     fn agents<'h>(&self, human: &'h dyn Human) -> AcpAgents<'h> {
         AcpAgents::in_environment(
             human,
             &self.interrupt,
-            environment(Some(&self.bin()), &with_pathspec_switches()).into_iter(),
+            environment(Some(&self.bin()), &with_git_variables()).into_iter(),
         )
     }
 
@@ -936,7 +936,7 @@ fn a_usage_without_input_or_output_tokens_is_not_recorded_and_one_without_cache_
 fn probed(f: &Fixture, kind: &str, timeout: Duration, stopping: &Interrupt) -> Result<SelfReport, OrchestratorError> {
     let data_home = f.tmp.join("data");
     let env =
-        environment(Some(&f.bin()), &[with_pathspec_switches().as_slice(), &[("XDG_DATA_HOME", &data_home)]].concat());
+        environment(Some(&f.bin()), &[with_git_variables().as_slice(), &[("XDG_DATA_HOME", &data_home)]].concat());
     probe(harness(kind).unwrap(), &env, &f.tmp.join("project"), timeout, stopping)
 }
 

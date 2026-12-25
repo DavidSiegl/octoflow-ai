@@ -453,3 +453,31 @@ fn a_worktree_run_whose_relative_origin_was_redirected_by_its_absolute_path_stop
     }
     assert_eq!(state.pr_url, None);
 }
+
+/// Were git's variables for the checkout handed on, the run's worktree would be read as the checkout, or its commit
+/// made of the checkout's files.
+#[test]
+fn a_worktree_run_commits_its_own_files_whatever_repository_git_s_variables_name() {
+    let (mut bench, _) = project();
+    let (git_dir, top) = (format!("{}/.git", bench.repo.path), bench.repo.path.clone());
+    let index = format!("{git_dir}/index");
+    let set = [("GIT_DIR", &*git_dir), ("GIT_WORK_TREE", &*top), ("GIT_INDEX_FILE", &*index)];
+    let vars = crate::host::tests::environment(None, &set);
+    bench.repo.host = ProcessHost::in_environment(vars.into_iter(), &Interrupt::new());
+    let repo = &bench.repo;
+    let work = move |cwd: &str| {
+        put(&format!("{cwd}/mine.txt"), "mine\n");
+        put(&format!("{top}/theirs.txt"), "the human's\n");
+    };
+    let script: Script =
+        vec![("spec", vec![speccing(|_| {})]), ("build", vec![building(work)]), ("review", vec![approving()])];
+    let mut state = new_run_in(repo, false);
+    state.worktree = Some(format!("{}/worktrees/{RUN_ID}", repo.path));
+
+    let (outcome, state) = run(repo, state, &DEFAULT_WORKFLOW, script);
+
+    assert_eq!(outcome, verdict(APPROVE));
+    let branch = state.branch.unwrap();
+    let files = repo.git(&["diff", "--name-only", &state.base.unwrap(), &format!("refs/remotes/origin/{branch}")]);
+    assert_eq!(files, "mine.txt\n");
+}

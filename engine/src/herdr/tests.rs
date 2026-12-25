@@ -11,7 +11,7 @@ use super::*;
 use crate::agents::{Activity, AgentLaunch, LimitStanding};
 use crate::harness::{harness, UsageLimit};
 use crate::host::fake::{FakeHost, BASE_COMMIT};
-use crate::host::tests::{assert_scrubbed, environment, tool, with_pathspec_switches};
+use crate::host::tests::{assert_scrubbed, environment, tool, with_git_variables};
 use crate::host::Host;
 use crate::state::{AgentRecord, RunState};
 use crate::test_support::{ended, hearing_sigint, raise_once_written, recorded_state, recordings, until_told, TempDir};
@@ -707,7 +707,7 @@ fn herdr_gets_no_pathspec_switches() {
     let d = TempDir::new();
     let env = d.join("env");
     tool(&d.path(), "herdr", &format!("#!/bin/sh\nenv > '{env}'\necho '{{\"result\": {{}}}}'\n"));
-    let vars = environment(Some(&d.path()), &with_pathspec_switches());
+    let vars = environment(Some(&d.path()), &with_git_variables());
     ProcessHerdr::in_environment(None, vars.into_iter(), &Interrupt::new()).focus("x").unwrap();
     assert_scrubbed(&std::fs::read_to_string(env).unwrap());
 }
