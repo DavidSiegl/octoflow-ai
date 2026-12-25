@@ -1,0 +1,113 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "octoflow-gate",
+          "semanticVersion": "<version>",
+          "informationUri": "https://github.com/DavidSiegl/octoflow-gate",
+          "rules": [
+            {
+              "id": "flaky test_x",
+              "shortDescription": {
+                "text": "flaky test_x"
+              },
+              "fullDescription": {
+                "text": "Found by `flaky`, one of the gate's checks."
+              },
+              "help": {
+                "text": "What `flaky` judges and why: https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#flaky"
+              },
+              "helpUri": "https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#flaky"
+            },
+            {
+              "id": "mutants budget",
+              "shortDescription": {
+                "text": "mutants budget"
+              },
+              "fullDescription": {
+                "text": "Found by `mutants`, one of the gate's checks."
+              },
+              "help": {
+                "text": "What `mutants` judges and why: https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#mutants"
+              },
+              "helpUri": "https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#mutants"
+            }
+          ]
+        }
+      },
+      "invocations": [
+        {
+          "executionSuccessful": true
+        }
+      ],
+      "originalUriBaseIds": {
+        "%SRCROOT%": {
+          "description": {
+            "text": "The top of the git working tree the gate judged."
+          }
+        }
+      },
+      "results": [
+        {
+          "ruleId": "flaky test_x",
+          "level": "warning",
+          "message": {
+            "text": "m"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "t.py",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 3
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "octoflowGateFingerprint/v1": "a8818ff423701954",
+            "primaryLocationLineHash": "a8818ff423701954:1"
+          }
+        },
+        {
+          "ruleId": "flaky test_x",
+          "level": "warning",
+          "message": {
+            "text": "m"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "t.py",
+                  "uriBaseId": "%SRCROOT%"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "octoflowGateFingerprint/v1": "a8818ff423701954",
+            "primaryLocationLineHash": "a8818ff423701954:2"
+          }
+        },
+        {
+          "ruleId": "mutants budget",
+          "level": "warning",
+          "message": {
+            "text": "m"
+          },
+          "partialFingerprints": {
+            "octoflowGateFingerprint/v1": "af488a3c8c2ab46d",
+            "primaryLocationLineHash": "af488a3c8c2ab46d:1"
+          }
+        }
+      ]
+    }
+  ]
+}

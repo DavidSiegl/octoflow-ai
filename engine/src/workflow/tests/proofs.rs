@@ -729,13 +729,13 @@ impl Host for Unscanned<'_> {
         _cwd: &str,
         _commit: &str,
         _base: &str,
-        _: Scanned,
+        _: Scanned<'_>,
         _report_path: &str,
     ) -> Result<(), PushError> {
         Ok(())
     }
 
-    fn check_gitleaks(&self, _: Scanned) -> Result<(), crate::error::OrchestratorError> {
+    fn check_gitleaks(&self, _: &str) -> Result<(), crate::error::OrchestratorError> {
         Ok(())
     }
 

@@ -40,9 +40,19 @@
       "message": "`test_two` is gone; this was line 5 at the base.",
       "fails": false,
       "fingerprint": "7633f520f61e8c9c"
+    },
+    {
+      "path": "tests/test_f.py",
+      "line": 5,
+      "severity": "warning",
+      "rule": "never-ran skipped",
+      "check": "never-ran",
+      "message": "No JUnit report lists `test_one`, which the skip on line 4 turns off, so it judged nothing.",
+      "fails": false,
+      "fingerprint": "2f6412d04294d8ca"
     }
   ],
-  "findings_total": 3,
+  "findings_total": 4,
   "failing_tests": [
     {
       "name": "tests.T.test_limit",
@@ -103,6 +113,15 @@
   },
   "timings": {
     "seconds": 0.0,
-    "steps": []
+    "steps": [],
+    "skipped": {
+      "checks": [
+        "flaky-tests",
+        "surviving-mutants",
+        "passes-at-base",
+        "misses-change"
+      ],
+      "reason": "the gate had already failed when their turn came, and what they find fails nothing. They run once nothing before them fails it."
+    }
   }
 }

@@ -1,0 +1,179 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "octoflow-gate",
+          "semanticVersion": "<version>",
+          "informationUri": "https://github.com/DavidSiegl/octoflow-gate",
+          "rules": [
+            {
+              "id": "never-ran skipped",
+              "shortDescription": {
+                "text": "never-ran skipped"
+              },
+              "fullDescription": {
+                "text": "Found by `never-ran`, one of the gate's checks."
+              },
+              "help": {
+                "text": "What `never-ran` judges and why: https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#never-ran"
+              },
+              "helpUri": "https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#never-ran"
+            },
+            {
+              "id": "ruff B023",
+              "shortDescription": {
+                "text": "ruff B023"
+              },
+              "fullDescription": {
+                "text": "Found by `ruff`, one of the gate's linters."
+              },
+              "help": {
+                "text": "What `ruff` judges and why: https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#the-linters"
+              },
+              "helpUri": "https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#the-linters"
+            },
+            {
+              "id": "test-integrity removed-test",
+              "shortDescription": {
+                "text": "test-integrity removed-test"
+              },
+              "fullDescription": {
+                "text": "Found by `test-integrity`, one of the gate's checks."
+              },
+              "help": {
+                "text": "What `test-integrity` judges and why: https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#test-integrity"
+              },
+              "helpUri": "https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#test-integrity"
+            },
+            {
+              "id": "test-integrity skip",
+              "shortDescription": {
+                "text": "test-integrity skip"
+              },
+              "fullDescription": {
+                "text": "Found by `test-integrity`, one of the gate's checks."
+              },
+              "help": {
+                "text": "What `test-integrity` judges and why: https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#test-integrity"
+              },
+              "helpUri": "https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#test-integrity"
+            }
+          ]
+        }
+      },
+      "invocations": [
+        {
+          "executionSuccessful": true
+        }
+      ],
+      "originalUriBaseIds": {
+        "%SRCROOT%": {
+          "description": {
+            "text": "The top of the git working tree the gate judged."
+          }
+        }
+      },
+      "results": [
+        {
+          "ruleId": "ruff B023",
+          "level": "error",
+          "message": {
+            "text": "Function definition does not bind loop variable `x`"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "f.py",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 4
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "octoflowGateFingerprint/v1": "54bd947dfb7aa9b3",
+            "primaryLocationLineHash": "54bd947dfb7aa9b3:1"
+          }
+        },
+        {
+          "ruleId": "test-integrity skip",
+          "level": "error",
+          "message": {
+            "text": "`pytest.mark.skip` added: it skips a test or expects it to fail."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "tests/test_f.py",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 4
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "octoflowGateFingerprint/v1": "f25a43cb5f933480",
+            "primaryLocationLineHash": "f25a43cb5f933480:1"
+          }
+        },
+        {
+          "ruleId": "test-integrity removed-test",
+          "level": "warning",
+          "message": {
+            "text": "`test_two` is gone; this was line 5 at the base."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "tests/test_f.py",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 5
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "octoflowGateFingerprint/v1": "7633f520f61e8c9c",
+            "primaryLocationLineHash": "7633f520f61e8c9c:1"
+          }
+        },
+        {
+          "ruleId": "never-ran skipped",
+          "level": "warning",
+          "message": {
+            "text": "No JUnit report lists `test_one`, which the skip on line 4 turns off, so it judged nothing."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "tests/test_f.py",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 5
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "octoflowGateFingerprint/v1": "2f6412d04294d8ca",
+            "primaryLocationLineHash": "2f6412d04294d8ca:1"
+          }
+        }
+      ]
+    }
+  ]
+}

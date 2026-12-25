@@ -236,6 +236,10 @@ impl FakeTools {
         if let Some(answer) = t.answer_with.as_ref().and_then(|with| with(target.as_deref(), &argv)) {
             return played(&answer);
         }
+        // The settings by which a failed git's words are shown (host::hiding_logins): none but the defaults.
+        if argv.ends_with(&["config", "--null", "--list"].map(String::from)) {
+            return ran(0, "", "");
+        }
         if argv == ["true"] {
             return ran(0, "", "");
         }

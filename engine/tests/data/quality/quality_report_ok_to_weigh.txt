@@ -2,7 +2,7 @@ GATE: OK
 
 `gate` judged the working tree at `<head>` against the base `<base>`, by the rules from `main`'s `pyproject.toml`.
 
-## Issues on changed lines
+## Issues
 
 None.
 

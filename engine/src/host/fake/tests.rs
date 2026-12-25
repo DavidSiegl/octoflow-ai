@@ -1,7 +1,12 @@
 //! FakeHost plays what the Workflow tests ask of it, with Host's own steps running on its git.
 
 use super::*;
-use crate::host::{git_status, GhError, PullRequest, PushError, UpstreamMerge};
+use crate::host::{git_status, GhError, PullRequest, PushError, UpstreamMerge, PUSH_SCANS};
+
+/// What host's origin has, at the URLs it has now.
+fn published(host: &FakeHost) -> Published {
+    host.published("/proj", "HEAD", &host.origin_urls("/proj").unwrap().unwrap()).unwrap()
+}
 
 fn proj(name: &str) -> String {
     format!("/proj/{name}")
@@ -100,12 +105,12 @@ fn a_conflicting_merge_is_aborted_on_the_fake_too() {
 fn pushes_scan_first_and_land_on_its_origin() {
     let host = FakeHost::default();
     host.state().branches.insert("orchestrator/x".to_string(), "c1".to_string());
-    let origin = host.origin_urls("/proj").unwrap().unwrap();
-    host.push_branch("/proj", "/proj", "orchestrator/x", "abc123", "/r/leaks.json", &origin).unwrap();
+    let published = published(&host);
+    host.push_branch("/proj", "/proj", "orchestrator/x", "abc123", "/r/leaks.json", &published).unwrap();
     let scan = Scan {
         commit: "c1".into(),
         base: "abc123".into(),
-        scanned: Scanned::Unpublished,
+        published: Some(published.clone()),
         report_path: "/r/leaks.json".into(),
     };
     assert_eq!(host.state().scans, [scan]);
@@ -118,17 +123,16 @@ fn pushes_scan_first_and_land_on_its_origin() {
         fingerprint: "c0ffee:limiter.py:github-pat:3".into(),
     }];
     host.state().branches.insert("b".to_string(), "c2".to_string());
-    let origin = host.origin_urls("/proj").unwrap().unwrap();
-    let Err(PushError::Leaks(found)) = host.push_branch("/proj", "/proj", "b", "abc123", "/r/leaks.json", &origin)
+    let Err(PushError::Leaks(found)) = host.push_branch("/proj", "/proj", "b", "abc123", "/r/leaks.json", &published)
     else {
         panic!("no leak")
     };
     assert_eq!(found.leaks[0].commit, "c2");
     assert!(host.read("/r/leaks.json").unwrap().unwrap().contains(FAKE_TOKEN));
     assert!(host.remote_branch_commit("/proj", "b").unwrap().is_none());
-    host.check_gitleaks(Scanned::Unpublished).unwrap();
+    host.check_gitleaks(PUSH_SCANS).unwrap();
     host.state().gitleaks_missing = true;
-    assert!(host.check_gitleaks(Scanned::Unpublished).unwrap_err().0.contains("install gitleaks"));
+    assert!(host.check_gitleaks(PUSH_SCANS).unwrap_err().0.contains("install gitleaks"));
 }
 
 #[test]
@@ -347,8 +351,8 @@ fn an_unplayed_git_command_fails_the_test() {
 #[test]
 fn push_branch_scans_and_lands_the_branch_s_commit() {
     let host = FakeHost::new(Some("abc123"), "orchestrator/x");
-    let origin = host.origin_urls("/proj").unwrap().unwrap();
-    host.push_branch("/proj", "/proj", "orchestrator/x", "base0", "/r/leaks.json", &origin).unwrap();
+    let published = published(&host);
+    host.push_branch("/proj", "/proj", "orchestrator/x", "base0", "/r/leaks.json", &published).unwrap();
     let s = host.state();
     assert_eq!(s.scans.iter().map(|scan| scan.commit.as_str()).collect::<Vec<_>>(), ["abc123"]);
     assert_eq!(s.remote.get("orchestrator/x").map(String::as_str), Some("abc123"));

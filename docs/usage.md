@@ -40,7 +40,11 @@ that started its first quality round, so updating octoflow updates the gate for 
 - For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.24+ and git 2.36+. Every
   push, every pull request's title and description, and every reply `--answer-reviews` posts, is first scanned for
   secrets with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a finding, or when gitleaks did not
-  read all of it. The commits are scanned as they were made: `git replace` and `.git/info/grafts` do not count. A git
+  read all of it. A push is scanned for the commits that are on no branch or tag of `origin`'s, which the run asks
+  `origin` for right before the scan; where it needs to know what is below a branch your clone does not have yet, it
+  fetches that branch's commits, and changes none of your refs. So a commit that only a since deleted or rewritten
+  branch of `origin`'s had is scanned again, and nothing is pushed while `origin` cannot be asked. The commits are
+  scanned as they were made: `git replace` and `.git/info/grafts` do not count. A git
   hook of yours that runs `git gc` during a run can delete history that only `.git/info/grafts` keeps. With gitleaks
   8.24, a scan of commits among which `.gitleaks.toml` allowlists one by its id stops the run with "it did not read
   all of it", since 8.24 leaves that commit out of what it says it read; gitleaks 8.25 or newer counts it. A
@@ -314,6 +318,23 @@ name. A login typed where git reads none cannot always be told from a host, and 
 `user:password/path` reads as ssh's `host:path`, and a password of digits alone in `https://user:12345/path` as a port.
 Paths and `file://` URLs, in which git reads no login, are always shown. A run that an earlier release started takes the
 URLs `origin` has when you first resume it.
+
+When git fails where one of these URLs has a password or an HTTP user name, or may have one, the error shows and saves
+only the words the run knows, such as `could not read Password` or `unable to access`, says that it leaves out the rest,
+and names the command to run by hand to see it. So does an error of the lookup of `origin`'s repository on GitHub by
+`gh`; `gh`'s other errors are shown as they are. The rest is left out too:
+
+- where a `url.<base>.insteadOf` or `pushInsteadOf` setting has a login, whichever URL it is for, or, in a partial
+  clone, the URL of another remote it fetches from;
+- for a fetch in a project that has a submodule, whose own URLs the run does not look at, or has had one in any commit of
+  the clone, and for a push there when `push.recurseSubmodules` or `submodule.recurse` is set. The same
+  holds in a project that never had one where the run cannot tell: in a clone that lacks trees, as one made with
+  `--filter=tree:0` does, or whose history is too long to search in a minute;
+- for any git command where git's settings cannot be read, as when the machine a run works on cannot be reached.
+
+An ssh user name without a password, as in `git@github.com`, leaves nothing out. Where git's settings can be read,
+neither does a command other than a fetch, an `ls-remote` or a push, unless the clone is a partial one,
+`transfer.credentialsInUrl` is set, or an `insteadOf` or `pushInsteadOf` setting has no value.
 
 ### Worktree runs
 
