@@ -585,14 +585,11 @@ impl<'a> Workflow<'a> {
     /// End the last fix round as end says (WatchFix::ended), record and log it as said, and leave the stage, which the
     /// next look sets again; close the agents (Agents::vacate) and leave the round's worktree (leave_worktree). One
     /// that stays, as one holding changes, may hold a resolution the human was sent to finish, and a later round's
-    /// open_fix_tree meets it. A round dropped whose worktree is gone moves the run's branch, if the run made it
-    /// (is_branch_of), back to the head it answered, so a commit it made and never pushed does not leave the branch
-    /// diverged from origin's. The log names the commit the branch was at, if another, when it is moved, when git
-    /// refuses to, and when it is left there; a review round that pushed already leaves the branch, as origin has its
-    /// commit. The round still counts toward max_watch_fixes. A review round that posted questions
-    /// (WatchFix::questions) notifies the human of them, "Builder asks in 2 review threads of <url>", however it ends,
-    /// once its end is saved. Errors: saving fails; the workflow has no editing step to name (fix_step); git cannot
-    /// tell where the branch is.
+    /// open_fix_tree meets it. The branch of a dropped round goes back to the head it answered (move_branch_back), but
+    /// for a review round that pushed already, whose commit origin has. The round still counts toward max_watch_fixes.
+    /// A review round that posted questions (WatchFix::questions) notifies the human of them, "Builder asks in 2 review
+    /// threads of <url>", however it ends, once its end is saved. Errors: saving fails; the workflow has no editing
+    /// step to name (fix_step); git cannot tell where the branch is.
     pub(super) fn end_fix_round(&mut self, end: FixEnd, said: &str) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
         let dropped = end == FixEnd::Dropped && self.state.watch_fixes[k - 1].pushed.is_none();
@@ -619,23 +616,33 @@ impl<'a> Workflow<'a> {
             return left;
         }
         let tree_gone = self.leave_worktree();
-        let s = &self.state;
-        if let (true, Some(branch)) = (dropped, s.branch.as_deref()) {
-            if let Some(at) = self.host.branch_commit(&s.cwd, branch)?.filter(|at| *at != head) {
-                let said = if !is_branch_of(branch, &s.run_id) {
-                    format!("{branch} stays at {at}, not moved back to {head}, as the run did not make it")
-                } else if tree_gone {
-                    match self.host.git(&s.cwd, &["branch", "--quiet", "--force", branch, &head]) {
-                        Ok(_) => format!("moved {branch} back from {at} to {head}"),
-                        Err(e) => format!("could not move {branch} back from {at} to {head}: {e}"),
-                    }
-                } else {
-                    format!("{branch} stays at {at}, not moved back to {head}, as the worktree stays")
-                };
-                self.human.log(&said);
-            }
+        if dropped {
+            self.move_branch_back(&head, tree_gone)?;
         }
         left
+    }
+
+    /// Have the run's branch back at head, the commit a dropped fix round answered, so that a commit the round made and
+    /// never pushed does not leave the branch diverged from origin's: only one the run made (is_branch_of), and only
+    /// with tree_gone, the round's worktree removed, as one that stays has the branch checked out. The log names the
+    /// commit the branch was at, if another, when it is moved, when git refuses to, and when it is left there. Nothing
+    /// is done for a run without a branch, or whose branch is gone. Errors: git cannot tell where the branch is.
+    fn move_branch_back(&self, head: &str, tree_gone: bool) -> Outcome<()> {
+        let s = &self.state;
+        let Some(branch) = s.branch.as_deref() else { return Ok(()) };
+        let Some(at) = self.host.branch_commit(&s.cwd, branch)?.filter(|at| at != head) else { return Ok(()) };
+        let said = if !is_branch_of(branch, &s.run_id) {
+            format!("{branch} stays at {at}, not moved back to {head}, as the run did not make it")
+        } else if tree_gone {
+            match self.host.git(&s.cwd, &["branch", "--quiet", "--force", branch, head]) {
+                Ok(_) => format!("moved {branch} back from {at} to {head}"),
+                Err(e) => format!("could not move {branch} back from {at} to {head}: {e}"),
+            }
+        } else {
+            format!("{branch} stays at {at}, not moved back to {head}, as the worktree stays")
+        };
+        self.human.log(&said);
+        Ok(())
     }
 
     /// Have a worktree of the run's branch, at origin's, for a fix round to work in, and the run's agents working

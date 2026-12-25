@@ -201,6 +201,17 @@ impl FakeHerdr {
         self.state().calls.push(call);
     }
 
+    /// Record call, which closes a pane or a workspace, and give the state to close it in. Errors: the test's
+    /// close_error.
+    fn closing(&self, call: Call) -> Result<RefMut<'_, FakeHerdrState>, HerdrError> {
+        self.record(call);
+        let s = self.state();
+        match s.close_error.clone() {
+            Some(e) => Err(e),
+            None => Ok(s),
+        }
+    }
+
     /// Record in reached that a call about workspace reached server, or the fake's own when None.
     fn reach(&self, workspace: &str, server: Option<&HerdrServer>) {
         let mut s = self.state();
@@ -355,12 +366,7 @@ impl Herdr for FakeHerdr {
     }
 
     fn close_pane(&self, pane: &str) -> Result<(), HerdrError> {
-        self.record(Call::ClosePane { pane: pane.to_string() });
-        let mut s = self.state();
-        if let Some(e) = s.close_error.clone() {
-            return Err(e);
-        }
-        s.end_panes(|p| p == pane);
+        self.closing(Call::ClosePane { pane: pane.to_string() })?.end_panes(|p| p == pane);
         Ok(())
     }
 
@@ -401,11 +407,7 @@ impl Workspaces for FakeHerdr {
 
     fn close_workspace(&self, workspace: &str, server: Option<&HerdrServer>) -> Result<(), HerdrError> {
         self.reach(workspace, server);
-        self.record(Call::Close { workspace: workspace.to_string() });
-        let mut s = self.state();
-        if let Some(e) = s.close_error.clone() {
-            return Err(e);
-        }
+        let mut s = self.closing(Call::Close { workspace: workspace.to_string() })?;
         match server.filter(|srv| !s.is_own(Some(srv))).cloned() {
             None => {
                 let of_it = format!("{workspace}:");
