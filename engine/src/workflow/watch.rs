@@ -599,16 +599,16 @@ impl<'a> Workflow<'a> {
     /// head. The agents are closed first, since they ran wherever the run worked before, and opened again in the tree,
     /// once it is set up (set_up_tree), which a tree made here is, and one still there only if an earlier orchestrator
     /// left its setup unfinished. Errors: the run saved a worktree that is not its own, which stays untouched
-    /// (check_works_in_own); the setup's; git's; origin cannot be reached; a tree left at another commit that holds
-    /// changes, which the error asks the human to discard; a tree not on the run's branch, as the human may have
-    /// switched it, which the error asks them to switch back.
+    /// (check_works_in_own); the setup's; git's; origin cannot be reached, or its URLs are no longer the run's
+    /// (reaching_origin); a tree left at another commit that holds changes, which the error asks the human to discard;
+    /// a tree not on the run's branch, as the human may have switched it, which the error asks them to switch back.
     pub(super) fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
         let s = &self.state;
         let cwd = s.cwd.clone();
         let branch =
             s.branch.clone().ok_or_else(|| OrchestratorError("a fix round before the run has a branch".into()))?;
         self.agents.close(&self.state, self.human);
-        check_works_in_own(self.host, &cwd, &self.state, head)?;
+        check_works_in_own(self.host, &cwd, &self.state, head, |branch| self.fetch(branch))?;
         let tree = self.state.own_worktree(&cwd);
         let there = self.host.is_worktree(&cwd, &tree)?;
         if !there || self.state.setup_owed.is_some() {

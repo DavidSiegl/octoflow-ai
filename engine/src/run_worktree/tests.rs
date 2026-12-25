@@ -66,7 +66,8 @@ fn a_run_works_only_in_the_worktree_at_its_own_place() {
     let check = |worktree: Option<&str>| {
         let mut state = RunState::new(RUN, "a task", cwd);
         state.worktree = worktree.map(String::from);
-        check_works_in_own(&repo.host, cwd, &state, repo.base()).map_err(|e| e.to_string())
+        check_works_in_own(&repo.host, cwd, &state, repo.base(), |branch| repo.host.fetch(cwd, branch))
+            .map_err(|e| e.to_string())
     };
     repo.git(&["worktree", "add", "--quiet", "--detach", &mine]);
 

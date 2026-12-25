@@ -465,6 +465,32 @@ fn a_refused_fix_round_given_up_later_leaves_the_worktree_and_the_branch_as_they
     });
 }
 
+#[test]
+fn a_fix_round_that_would_be_refused_fetches_no_head_from_an_origin_with_another_url() {
+    let p = Project::new();
+    let tree = p.made_by_hand();
+    let git = |args: &[&str]| p.repo.host.git(&tree, args).unwrap();
+    // The other repository has the head, which the project has not seen.
+    let other = format!("{}/other.git", p.repo.outside);
+    p.repo.git(&["clone", "--quiet", "--bare", &p.repo.path, &other]);
+    let clone = format!("{}/clone", p.repo.outside);
+    p.repo.git(&["clone", "--quiet", "--branch", BRANCH, &other, &clone]);
+    let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "--allow-empty", "-m", "since"];
+    p.repo.host.git(&clone, &commit).unwrap();
+    p.repo.host.git(&clone, &["push", "--quiet", "origin", BRANCH]).unwrap();
+    let head = p.repo.host.git_head(&clone).unwrap().unwrap();
+    git(&["commit", "--quiet", "--allow-empty", "-m", "mine"]);
+    p.run(&p.repo.path, &tree, |wf, _| {
+        answered(wf, build(), &head);
+        p.repo.git(&["remote", "set-url", "origin", &other]);
+
+        let error = failure(wf.fix_round(URL, &[]).map(|()| None));
+
+        assert!(error.contains("are not those the run was started with"), "{error}");
+        assert!(!p.repo.host.has_commit(&p.repo.path, &head).unwrap());
+    });
+}
+
 /// Has the workflow's fix round, in the worktree at the path given, stop midway and go on to its end. Gives the file of
 /// the project that the round then has pushed, holding "fixed".
 type StoppedRound = dyn Fn(&Project, &str, &mut Workflow) -> &'static str;

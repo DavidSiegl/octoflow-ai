@@ -62,13 +62,14 @@ pub(crate) fn run_worktree(host: &dyn Host, cwd: &str, state: &RunState) -> Resu
 /// is a symbolic link. So neither the path state saved nor the place leads to another worktree; that nothing is there
 /// yet is fine. head is the full commit id of the pull request's head, which the run is to work from. Errors: one of
 /// them does, the error naming that worktree and what the human does, in order, for a resume to give the run a
-/// worktree of its own at head; for that the run's branch is fetched if this clone lacks head, which fails when origin
-/// cannot be reached; git or the shell cannot tell.
+/// worktree of its own at head; for that the run's branch is fetched if this clone lacks head, by fetch, the way the
+/// run fetches a branch of origin's into this clone, whose error is passed on; git or the shell cannot tell.
 pub(crate) fn check_works_in_own(
     host: &dyn Host,
     cwd: &str,
     state: &RunState,
     head: &str,
+    fetch: impl Fn(&str) -> Result<String, OrchestratorError>,
 ) -> Result<(), OrchestratorError> {
     let own = state.own_worktree(cwd);
     let holding = host.physical_dir(&format!("{cwd}/{WORKTREES_DIR}"))?;
@@ -95,7 +96,7 @@ pub(crate) fn check_works_in_own(
             steps.push(format!("check something other than {branch} out there"));
         }
         // The run would take a commit made there for its own, and push it.
-        if holds_more_than(host, cwd, branch, head)? {
+        if holds_more_than(host, cwd, branch, head, fetch)? {
             steps.push(format!(
                 "if the commits on {branch} that {head}, the pull request's head, lacks are not the run's own, keep \
                  them on another branch and move {branch} back to {head}"
@@ -111,12 +112,19 @@ pub(crate) fn check_works_in_own(
 }
 
 /// Whether the local branch has a commit that head, a full commit id of origin's branch, does not hold; false when
-/// there is no local branch. The branch is fetched first if the clone at cwd lacks head; a head it still lacks, as one
-/// replaced at origin since, counts as holding none of the branch. Errors: git's, and the fetch's.
-fn holds_more_than(host: &dyn Host, cwd: &str, branch: &str, head: &str) -> Result<bool, OrchestratorError> {
+/// there is no local branch. The branch is fetched first, by fetch as check_works_in_own is given it, if the clone at
+/// cwd lacks head; a head it still lacks, as one replaced at origin since, counts as holding none of the branch.
+/// Errors: git's, and the fetch's.
+fn holds_more_than(
+    host: &dyn Host,
+    cwd: &str,
+    branch: &str,
+    head: &str,
+    fetch: impl Fn(&str) -> Result<String, OrchestratorError>,
+) -> Result<bool, OrchestratorError> {
     let Some(at) = host.branch_commit(cwd, branch)? else { return Ok(false) };
     if !host.has_commit(cwd, head)? {
-        host.fetch(cwd, branch)?;
+        fetch(branch)?;
         if !host.has_commit(cwd, head)? {
             return Ok(true);
         }
