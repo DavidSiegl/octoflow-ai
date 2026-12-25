@@ -156,8 +156,8 @@ impl Fixture {
         self.tmp.join("bin")
     }
 
-    /// The run's agents, started in this process's environment with the bin directory first on PATH and every git
-    /// pathspec switch set, besides KEEP_ME (with_git_variables).
+    /// The run's agents, started in this process's environment with the bin directory first on PATH and
+    /// with_git_variables set.
     fn agents<'h>(&self, human: &'h dyn Human) -> AcpAgents<'h> {
         AcpAgents::in_environment(
             human,

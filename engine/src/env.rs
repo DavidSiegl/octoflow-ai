@@ -13,8 +13,11 @@ use crate::constants::{GIT_PATHSPEC_ENV, GIT_REPOSITORY_ENV};
 /// environment, as over SSH or in a herdr pane, is given it there.
 pub(crate) const COMMITS_AS_MADE: (&str, &str) = ("GIT_NO_REPLACE_OBJECTS", "1");
 
-/// The environment for every process the orchestrator starts: its own, without GIT_PATHSPEC_ENV and
-/// GIT_REPOSITORY_ENV, and with COMMITS_AS_MADE.
+/// The environment for what the orchestrator runs on a project: its own, without GIT_PATHSPEC_ENV and
+/// GIT_REPOSITORY_ENV, and with COMMITS_AS_MADE. The commands of a ProcessHost get it, git, gh and scripts among them,
+/// herdr's CLI, and the agents the engine starts itself, over ACP, with their adapters' installs. The human's notify
+/// command, the desktop notification and the engine's own child runs get the engine's environment as it is; a child run
+/// makes this one of it for its own commands.
 ///
 /// So the git the orchestrator runs reads each pathspec in its default syntax, and the repository at the directory it
 /// runs in, whatever the user exported. An agent does not inherit those variables either, but in herdr its pane's shell

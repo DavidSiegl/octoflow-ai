@@ -154,8 +154,8 @@ pub const QUALITY_TIMEOUT: u64 = 1200;
 pub const GIT_PATHSPEC_ENV: [&str; 4] =
     ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"];
 /// git's variables that name another repository than the one at a command's directory, or part of one, or that change
-/// what a commit's history reads as, which no process the orchestrator starts inherits (crate::env::child_env): so its
-/// commands, a script's git and gh among them, and an agent's work on the same files, commits and refs. Those of `git
+/// what a commit's history reads as, left out of the environment that crate::env::child_env gives, which says who gets
+/// that: so the engine's git and an agent's work on the same files, commits and refs. Those of `git
 /// rev-parse --local-env-vars`, but for GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, settings that may say how to reach
 /// origin, and GIT_NO_REPLACE_OBJECTS, which crate::env::COMMITS_AS_MADE sets; and GIT_TEST_COMMIT_GRAPH, by which git
 /// reads the commit-graph though core.commitGraph is off. Left out rather than set to a file that is empty: a clone
