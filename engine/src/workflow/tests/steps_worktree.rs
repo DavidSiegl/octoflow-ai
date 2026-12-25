@@ -388,48 +388,60 @@ fn made_by_hand(bench: Bench, step: Step) -> Astray {
     a
 }
 
-#[test]
-fn a_worktree_made_as_told_is_set_up_once_before_a_role_starts_with_what_was_brought_over_as_it_was() {
+/// A run stopped in its build, or in its review, goes on in a worktree made as told that is set up once before a role
+/// starts, what was brought over left as it was: by a setup command when command says so, and by files the project's
+/// .worktreeinclude lists when listed does.
+fn sets_up_once(command: bool, listed: bool) {
     let (toml, include) = (setup(""), ".env\n.env.test\n");
     for step in [Step::Build, Step::Review] {
-        for (command, listed) in [(true, false), (false, true), (true, true)] {
-            let mut files = vec![];
-            files.extend(command.then_some(("octoflow.toml", toml.as_str())));
-            files.extend(listed.then_some((".worktreeinclude", include)));
-            let bench = project_with(&files);
-            for name in [".env", ".env.test"] {
-                put(&format!("{}/{name}", bench.repo.path), "the checkout's\n");
-            }
-            let a = made_by_hand(bench, step);
-            let found = seen();
-            let looks = |mut turn: Turn| -> Turn {
-                let found = Rc::clone(&found);
-                Box::new(move |prompt, state, host| {
-                    let holds = |name: &str| std::fs::read_to_string(format!("{}/{name}", state.work_dir()));
-                    let there = ["made", ".env", ".env.test"].map(|name| holds(name).unwrap_or_default());
-                    found.borrow_mut().push(there.concat());
-                    turn(prompt, state, host)
-                })
-            };
-            let script = rest(step).into_iter().map(|(role, turns)| (role, turns.into_iter().map(looks).collect()));
-
-            let (outcome, state) = run(&a.bench.repo, a.state.clone(), &DEFAULT_WORKFLOW, script.collect());
-
-            let case = format!("{step:?} {command} {listed}");
-            assert_eq!(outcome, verdict(APPROVE), "{case}");
-            let ran = if command { "ran\n" } else { "" };
-            let copied = if listed { "the checkout's\n" } else { "" };
-            let want = format!("{ran}by hand\n{copied}");
-            assert!(
-                !found.borrow().is_empty() && found.borrow().iter().all(|there| *there == want),
-                "{case} {found:?}"
-            );
-            assert!(!state.tree_by_hand && state.setup_owed.is_none() && state.brought_over.is_empty(), "{case}");
-            let pushed = a.bench.repo.host.remote_branch_commit(&a.bench.repo.path, &state.branch.unwrap()).unwrap();
-            let changed = a.bench.repo.git(&["diff", "--name-only", &state.base.unwrap(), &pushed.unwrap()]);
-            assert_eq!(changed, "mine.txt\n", "{case}");
+        let mut files = vec![];
+        files.extend(command.then_some(("octoflow.toml", toml.as_str())));
+        files.extend(listed.then_some((".worktreeinclude", include)));
+        let bench = project_with(&files);
+        for name in [".env", ".env.test"] {
+            put(&format!("{}/{name}", bench.repo.path), "the checkout's\n");
         }
+        let a = made_by_hand(bench, step);
+        let found = seen();
+        let looks = |mut turn: Turn| -> Turn {
+            let found = Rc::clone(&found);
+            Box::new(move |prompt, state, host| {
+                let holds = |name: &str| std::fs::read_to_string(format!("{}/{name}", state.work_dir()));
+                let there = ["made", ".env", ".env.test"].map(|name| holds(name).unwrap_or_default());
+                found.borrow_mut().push(there.concat());
+                turn(prompt, state, host)
+            })
+        };
+        let script = rest(step).into_iter().map(|(role, turns)| (role, turns.into_iter().map(looks).collect()));
+
+        let (outcome, state) = run(&a.bench.repo, a.state.clone(), &DEFAULT_WORKFLOW, script.collect());
+
+        let case = format!("{step:?} {command} {listed}");
+        assert_eq!(outcome, verdict(APPROVE), "{case}");
+        let ran = if command { "ran\n" } else { "" };
+        let copied = if listed { "the checkout's\n" } else { "" };
+        let want = format!("{ran}by hand\n{copied}");
+        assert!(!found.borrow().is_empty() && found.borrow().iter().all(|there| *there == want), "{case} {found:?}");
+        assert!(!state.tree_by_hand && state.setup_owed.is_none() && state.brought_over.is_empty(), "{case}");
+        let pushed = a.bench.repo.host.remote_branch_commit(&a.bench.repo.path, &state.branch.unwrap()).unwrap();
+        let changed = a.bench.repo.git(&["diff", "--name-only", &state.base.unwrap(), &pushed.unwrap()]);
+        assert_eq!(changed, "mine.txt\n", "{case}");
     }
+}
+
+#[test]
+fn a_worktree_made_as_told_is_set_up_by_its_command_once_before_a_role_starts() {
+    sets_up_once(true, false);
+}
+
+#[test]
+fn a_worktree_made_as_told_has_the_listed_files_before_a_role_starts_but_for_those_brought_over() {
+    sets_up_once(false, true);
+}
+
+#[test]
+fn a_worktree_made_as_told_is_set_up_by_its_command_and_with_the_listed_files_before_a_role_starts() {
+    sets_up_once(true, true);
 }
 
 #[test]
@@ -521,8 +533,9 @@ fn a_fix_round_s_second_try_at_the_setup_leaves_what_was_brought_over_as_it_was(
 
 // -- A run off its branch ----------------------------------------------------------------------------------------
 
-/// Resume a run that stopped at step, in a worktree or in the checkout, off its branch at a commit from start: it
-/// stops, and goes on to its pull request once the human did what the error says.
+/// Resume a run that stopped at step, in a worktree or in the checkout, off its branch at a commit on top of it, or
+/// beside its last one when beside says so: it stops, and goes on to its pull request once the human did what the
+/// error says.
 fn takes_over_commits_made_off_its_branch(step: Step, in_worktree: bool, beside: bool) {
     let (bench, _) = project();
     let repo = &bench.repo;
@@ -572,14 +585,27 @@ fn stopped_in_the_checkout(repo: &Repo, step: Step) -> RunState {
     stopped(repo, RunState::new(RUN_ID, TASK, &repo.path), step)
 }
 
-#[test]
-fn a_run_resumed_off_its_branch_goes_on_with_the_commits_taken_over_as_told() {
-    for step in [Step::Build, Step::Review, Step::Publish] {
-        for in_worktree in [true, false] {
-            takes_over_commits_made_off_its_branch(step, in_worktree, false);
-        }
-        takes_over_commits_made_off_its_branch(step, true, true);
+/// takes_over_commits_made_off_its_branch for each place a run that stopped at step can be off its branch.
+fn takes_over_commits_wherever_made(step: Step) {
+    for in_worktree in [true, false] {
+        takes_over_commits_made_off_its_branch(step, in_worktree, false);
     }
+    takes_over_commits_made_off_its_branch(step, true, true);
+}
+
+#[test]
+fn a_run_resumed_in_its_build_off_its_branch_goes_on_with_the_commits_taken_over_as_told() {
+    takes_over_commits_wherever_made(Step::Build);
+}
+
+#[test]
+fn a_run_resumed_in_its_review_off_its_branch_goes_on_with_the_commits_taken_over_as_told() {
+    takes_over_commits_wherever_made(Step::Review);
+}
+
+#[test]
+fn a_run_resumed_at_its_push_off_its_branch_goes_on_with_the_commits_taken_over_as_told() {
+    takes_over_commits_wherever_made(Step::Publish);
 }
 
 #[test]

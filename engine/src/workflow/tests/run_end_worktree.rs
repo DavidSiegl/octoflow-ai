@@ -201,17 +201,21 @@ fn a_fix_round_s_own_worktree_goes_at_its_end_unless_it_has_changes() {
 
 #[test]
 fn a_run_with_nothing_to_publish_leaves_a_worktree_that_is_not_its_own_and_the_branch_it_has_as_they_are() {
-    let p = Project::new();
-    let tree = p.made_by_hand();
-    p.run(&p.repo.path, &tree, |wf, told| {
-        wf.state.nothing_to_publish = true;
-        wf.publish().unwrap();
+    // As the run finds it has nothing to publish, and as a resume of one that saved so.
+    for saved in [false, true] {
+        let p = Project::new();
+        let tree = p.made_by_hand();
+        p.run(&p.repo.path, &tree, |wf, told| {
+            wf.state.nothing_to_publish = saved;
+            wf.publish().unwrap();
 
-        assert_eq!(p.checked_out(&tree), format!("refs/heads/{BRANCH}"));
-        assert_eq!(wf.state().branch.as_deref(), Some(BRANCH));
-        let said = format!("branch {BRANCH} kept, checked out in {tree}; {}", kept(&tree));
-        assert!(told.lines().iter().any(|line| line.ends_with(&said)), "{:?}", told.lines());
-    });
+            assert!(wf.state().nothing_to_publish);
+            assert_eq!(p.checked_out(&tree), format!("refs/heads/{BRANCH}"));
+            assert_eq!(wf.state().branch.as_deref(), Some(BRANCH));
+            let said = format!("branch {BRANCH} kept, checked out in {tree}; {}", kept(&tree));
+            assert!(told.lines().iter().any(|line| line.ends_with(&said)), "{:?}", told.lines());
+        });
+    }
 }
 
 #[test]
