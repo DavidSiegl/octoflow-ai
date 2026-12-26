@@ -127,7 +127,7 @@ impl<'a> Workflow<'a> {
             Judged::Fix { head, cause } => {
                 let quality_round_before = self.state.quality_round;
                 let branch = s.branch.as_deref().unwrap_or_default();
-                let known_off_branch = self.off_branch_before(&s.own_worktree(&s.cwd), branch)?;
+                let made_before = self.made_before(&s.own_worktree(&s.cwd), branch, &head)?;
                 let fix = WatchFix {
                     head,
                     cause,
@@ -139,7 +139,8 @@ impl<'a> Workflow<'a> {
                     reply_failures: 0,
                     questions: BTreeSet::new(),
                     left_out: None,
-                    known_off_branch,
+                    made_before,
+                    known_off_branch: BTreeSet::new(),
                     went_without: BTreeSet::new(),
                     unknown: Object::new(),
                 };

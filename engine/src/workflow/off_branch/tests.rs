@@ -53,7 +53,7 @@ fn a_branch_only_looked_at_was_left_at_a_commit_not_made_there() {
         MadeOffBranch {
             tips: set(&[&theirs]),
             commits: BTreeSet::new(),
-            run_branch_left_at: Some(main),
+            run_branch_left_at: vec![main],
             ..Default::default()
         }
     );
@@ -76,7 +76,7 @@ fn each_other_branch_and_detached_head_was_left_at_its_last_commit() {
 
     assert_eq!(made.tips, set(&[&second, &detached]));
     assert_eq!(made.commits, set(&[&on_run, &first, &detached, &second]));
-    assert_eq!(made.run_branch_left_at, Some(on_run));
+    assert_eq!(made.run_branch_left_at, [on_run]);
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn a_branch_renamed_while_checked_out_was_left_under_its_new_name_alone() {
     let first = commit(&repo, "first");
     repo.git(&["switch", "--quiet", "other"]);
     repo.git(&["switch", "--quiet", "run"]);
-    assert_eq!(made(&repo).run_branch_left_at, Some(first));
+    assert_eq!(made(&repo).run_branch_left_at, [first]);
     let second = commit(&repo, "second");
     repo.git(&["branch", "-m", "try"]);
     repo.git(&["switch", "--quiet", "--detach", "main"]);
@@ -94,7 +94,7 @@ fn a_branch_renamed_while_checked_out_was_left_under_its_new_name_alone() {
 
     let theirs = repo.git(&["rev-parse", "other"]).trim().to_string();
     assert_eq!(made.tips, set(&[&theirs, &second]));
-    assert_eq!(made.run_branch_left_at, None);
+    assert!(made.run_branch_left_at.is_empty(), "{made:?}");
 }
 
 /// repo with b.txt committed on other, which main lacks, and a first commit on run, that commit.
@@ -121,7 +121,7 @@ fn a_rebase_of_another_branch_leaves_the_one_checked_out() {
         let strategy = ["rebase", "--quiet", "-X", "ours"];
         repo.git(&[&strategy[..], args].concat());
 
-        assert_eq!(made(&repo).run_branch_left_at, Some(last), "{args:?}");
+        assert_eq!(made(&repo).run_branch_left_at.first(), Some(&last), "{args:?}");
     }
 }
 
@@ -140,7 +140,7 @@ fn a_rebase_of_a_branch_returns_to_it_and_one_given_up_half_way_does_not() {
     assert!(repo.host.git(&repo.path, &["rebase", "other"]).is_err(), "no conflict");
     repo.git(&["rebase", "--quit"]);
 
-    assert_eq!(made(&repo).run_branch_left_at, Some(last));
+    assert_eq!(made(&repo).run_branch_left_at, [last, first]);
 }
 
 #[test]

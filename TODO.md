@@ -309,14 +309,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   round came between, the terminal the resume was typed in goes before the last line, the verdict with the pull
   request's URL, is printed; the notification has told of the end by then. What would close it: the end leaving such a
   workspace open, as a fix round does (`Agents::vacate`).
-- **A commit taken over with a conflict resolved can be asked for again.** In a watch's fix round whose role commits
-  off the run's branch, the human may cherry-pick one of the commits, resolving a conflict, and leave another out. If
-  the turn taken again then commits on top of them, the round asks for all of them. Once the human has cherry-picked
-  the rest, the first still counts as left out: its pick is another change than the commit, and was made before the
-  round last stopped, where `Workflow::not_taken_over` (`engine/src/workflow/off_branch.rs`) does not look. So the
-  round's turn is taken once more than needed, and its report is replaced by that turn's. Nothing is missing from the
-  push. What would close it: `Workflow::settle_left_out` enters into `WatchFix::went_without` only the commits the
-  branch still lacks, and those taken over are asked for no more, with a test of the above.
+- **A commit taken over with a conflict resolved can be asked for again.** In a watch's fix round whose role commits off
+  the run's branch, the human may cherry-pick one of the commits, resolving a conflict, and leave another out, then or
+  at a later stop. If the turn taken again then commits on top of them, the round asks for all of them. Once the human
+  has cherry-picked the rest, the first still counts as left out: its pick is another change than the commit, and was
+  made before the round last stopped, where `Workflow::not_taken_over` (`engine/src/workflow/off_branch.rs`) does not
+  look. So the round's turn is taken once more than needed, and its report is replaced by that turn's. Nothing is
+  missing from the push. What would close it: `Workflow::settle_left_out` enters into `WatchFix::went_without` only the
+  commits the branch still lacks, and those taken over are asked for no more, with a test of the above.
 - **A pushed branch gone from origin is not recognised in a clone that fetches only some branches.** Found
   2026-12-24, by trying git 2.47.3: `Host::origin_upstream` (`engine/src/host.rs`) asks `for-each-ref` for the upstream,
   which prints none for a branch the clone's fetch refspec leaves out, as in a `--single-branch` clone, though its config
