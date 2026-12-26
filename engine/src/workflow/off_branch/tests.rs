@@ -47,7 +47,11 @@ fn a_branch_only_looked_at_was_left_at_a_commit_not_made_there() {
     ] {
         repo.git(args);
     }
-    assert_eq!(made(&repo), MadeOffBranch { tips: set(&[&theirs]), commits: BTreeSet::new() });
+    let main = repo.base().to_string();
+    assert_eq!(
+        made(&repo),
+        MadeOffBranch { tips: set(&[&theirs]), commits: BTreeSet::new(), run_branch_left_at: Some(main) }
+    );
 }
 
 #[test]
@@ -67,4 +71,23 @@ fn each_other_branch_and_detached_head_was_left_at_its_last_commit() {
 
     assert_eq!(made.tips, set(&[&second, &detached]));
     assert_eq!(made.commits, set(&[&on_run, &first, &detached, &second]));
+    assert_eq!(made.run_branch_left_at, Some(on_run));
+}
+
+#[test]
+fn a_branch_renamed_while_checked_out_was_left_under_its_new_name_alone() {
+    let repo = repo();
+    let first = commit(&repo, "first");
+    repo.git(&["switch", "--quiet", "other"]);
+    repo.git(&["switch", "--quiet", "run"]);
+    assert_eq!(made(&repo).run_branch_left_at, Some(first));
+    let second = commit(&repo, "second");
+    repo.git(&["branch", "-m", "try"]);
+    repo.git(&["switch", "--quiet", "--detach", "main"]);
+
+    let made = made(&repo);
+
+    let theirs = repo.git(&["rev-parse", "other"]).trim().to_string();
+    assert_eq!(made.tips, set(&[&theirs, &second]));
+    assert_eq!(made.run_branch_left_at, None);
 }

@@ -1,6 +1,6 @@
-//! A fix round whose role commits off the run's branch and is back on it when its turn ends, on real git: the round
-//! stops with nothing pushed or answered, and once resumed it pushes the commits the human took over, or has the turn
-//! taken again without those they left out.
+//! A fix round whose role commits off the run's branch and is back on it when its turn ends, or commits on that branch
+//! and ends its turn with it gone, on real git: the round stops with nothing pushed or answered, and once resumed it
+//! pushes the commits the human took over, or has the turn taken again without those they left out.
 //!
 //! Not here: a round whose role ends its turn on the other branch and whose commits the human takes over
 //! (run_end_worktree.rs); a worktree's HEAD log read (crate::workflow::off_branch's tests).
@@ -15,6 +15,7 @@ use crate::interrupt::Interrupt;
 use crate::state::{FixCause, FixEnd, LeftOut, WatchFix};
 use crate::workflow::Workflow;
 use std::cell::RefCell;
+use std::rc::Rc;
 
 const FIXED: &str = "## Thread 1\nAnswer: fixed\n\nDone.\n";
 const DECLINED: &str = "## Thread 1\nAnswer: declined\n\nNo.\n";
@@ -75,6 +76,13 @@ fn assert_nothing_said(p: &Project, wf: &Workflow, head: &str) {
     assert_eq!(p.branch_commits().1.as_deref(), Some(head));
     let fix = &wf.state.watch_fixes[0];
     assert_eq!((fix.ended.clone(), fix.pushed.clone(), fix.replies.len()), (None, None, 0));
+}
+
+/// Assert that the round ended with its thread answered as DECLINED does and nothing at origin but head.
+fn assert_nothing_pushed_but_answered(p: &Project, wf: &Workflow, head: &str) {
+    assert_eq!(p.branch_commits().1.as_deref(), Some(head));
+    assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::Answered));
+    assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), DECLINED);
 }
 
 /// The files of the commit the round pushed that head lacks.
@@ -657,5 +665,195 @@ fn a_turn_taken_again_that_only_looks_at_the_commits_left_out_does_not_stop_the_
         go_on(wf).unwrap();
 
         assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::Answered));
+    });
+}
+
+/// How a role that is on the run's branch ends its turn elsewhere with that branch gone: the git commands it runs.
+const GONE: [(&str, &[&[&str]]); 3] = [
+    ("deleted, HEAD detached", &[&["switch", "--quiet", "--detach", "main"], &["branch", "--quiet", "-D", BRANCH]]),
+    ("deleted, on another", &[&["switch", "--quiet", "other"], &["branch", "--quiet", "-D", BRANCH]]),
+    ("renamed from another", &[&["switch", "--quiet", "other"], &["branch", "-m", BRANCH, "try-fix"]]),
+];
+
+fn run_all(tree: &str, commands: &[&[&str]]) {
+    for command in commands {
+        git(tree, command);
+    }
+}
+
+/// The error of a round that answers head, with the run's branch gone: take_over is what it says between checking the
+/// branch out and resuming.
+fn gone(p: &Project, head: &str, take_over: &str) -> String {
+    format!(
+        "worktree {} is not on {BRANCH}, the run's branch; make {BRANCH}, which is gone, again by `git branch {BRANCH} \
+         {head}`, check {BRANCH} out there{take_over} and resume the run",
+        p.own()
+    )
+}
+
+/// What an error says of taking over the commits up to at, which has the run's branch as an ancestor.
+fn forward_to(at: &str) -> String {
+    format!(
+        ", take over the commits there that {BRANCH} lacks (`git log {BRANCH}..{at}`) if they are the fix round's, by \
+         `git merge --ff-only {at}`,"
+    )
+}
+
+/// Make the run's branch again at head and check it out, as the error of gone says.
+fn make_again(p: &Project, head: &str) {
+    git(&p.repo.path, &["branch", BRANCH, head]);
+    git(&p.own(), &["switch", "--quiet", BRANCH]);
+}
+
+/// Rounds for a review and for a checks round, each way of GONE, whose role commits one.txt and two.txt on the run's
+/// branch first: each stops naming the last commit. Call body with the round, that commit and the prompts of the
+/// second turn, which changes again.txt; a panic's message has the case.
+fn with_the_branch_gone(body: impl Fn(&Project, &mut Workflow, &str, &str, &RefCell<Vec<String>>)) {
+    for cause in [review(), build()] {
+        for (what, commands) in GONE {
+            println!("{cause:?}, {what}");
+            let made = Rc::new(RefCell::new(String::new()));
+            let last = Rc::clone(&made);
+            let work = move |tree: &str| {
+                commit(tree, "one.txt");
+                commit(tree, "two.txt");
+                *last.borrow_mut() = git(tree, &["rev-parse", "HEAD"]);
+                run_all(tree, commands);
+            };
+            let again = seen();
+            let second = recording(turn(FIXED, |tree| put(&format!("{tree}/again.txt"), "again\n")), &again);
+            in_round(cause.clone(), vec![turn(FIXED, work), second], |p, wf, head, _| {
+                let error = go_on(wf).unwrap_err();
+
+                let at = made.borrow().clone();
+                assert_eq!(error, gone(p, head, &forward_to(&at)));
+                assert_nothing_said(p, wf, head);
+                body(p, wf, head, &at, &again);
+            });
+        }
+    }
+}
+
+/// How many replies a round that ended posted, by its cause.
+fn replies_due(wf: &Workflow) -> usize {
+    usize::from(matches!(wf.state.watch_fixes[0].cause, FixCause::Review(_)))
+}
+
+#[test]
+fn commits_made_on_a_run_s_branch_that_is_gone_are_pushed_once_taken_over() {
+    with_the_branch_gone(|p, wf, head, at, again| {
+        make_again(p, head);
+        git(&p.own(), &["merge", "--quiet", "--ff-only", at]);
+
+        go_on(wf).unwrap();
+
+        assert_eq!(p.branch_commits().1.as_deref(), Some(at));
+        assert_eq!(pushed_files(p, wf, head), ["one.txt", "two.txt"]);
+        assert_eq!(wf.state.watch_fixes[0].replies.len(), replies_due(wf));
+        assert_eq!(again.borrow().len(), 0);
+    });
+}
+
+#[test]
+fn a_round_whose_branch_is_only_made_again_takes_its_turn_again_and_answers_by_that() {
+    with_the_branch_gone(|p, wf, head, at, again| {
+        // Resumed with nothing done, it stops in the same way.
+        assert_eq!(go_on(wf).unwrap_err(), gone(p, head, &forward_to(at)));
+        make_again(p, head);
+
+        go_on(wf).unwrap();
+
+        assert_eq!(again.borrow().len(), 1);
+        assert!(again.borrow()[0].contains(at), "{}", again.borrow()[0]);
+        assert_eq!(read(&format!("{}/watch-fix-1.left-out.md", wf.state.dir())), FIXED);
+        assert_eq!(pushed_files(p, wf, head), ["again.txt"]);
+        assert_eq!(wf.state.watch_fixes[0].replies.len(), replies_due(wf));
+    });
+}
+
+#[test]
+fn a_round_whose_branch_is_gone_with_no_commit_of_its_own_keeps_its_report() {
+    for (what, commands) in GONE {
+        let work = move |tree: &str| run_all(tree, commands);
+        in_round(review(), vec![turn(DECLINED, work)], |p, wf, head, _| {
+            assert_eq!(go_on(wf).unwrap_err(), gone(p, head, ""), "{what}");
+            assert_eq!(wf.state.watch_fixes[0].left_out, None, "{what}");
+            make_again(p, head);
+
+            go_on(wf).unwrap();
+
+            assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::Answered), "{what}");
+            assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), DECLINED, "{what}");
+        });
+    }
+}
+
+#[test]
+fn commits_that_another_branch_went_on_from_are_told_of_by_its_last_one() {
+    type Work = fn(&str);
+    let went_on: Work = |tree| {
+        commit(tree, "one.txt");
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        commit(tree, "two.txt");
+        git(tree, &["branch", "--quiet", "-D", BRANCH]);
+    };
+    // The run's branch was left at a commit before the role gave it another name.
+    let renamed: Work = |tree| {
+        commit(tree, "one.txt");
+        git(tree, &["switch", "--quiet", "other"]);
+        git(tree, &["switch", "--quiet", BRANCH]);
+        commit(tree, "two.txt");
+        git(tree, &["branch", "-m", "try-fix"]);
+    };
+    for (what, work) in [("went on", went_on), ("renamed", renamed)] {
+        in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+            let error = go_on(wf).unwrap_err();
+
+            let at = git(&p.repo.path, &["rev-parse", "try-fix"]);
+            assert_eq!(error, gone(p, head, &forward_to(&at)), "{what}");
+        });
+    }
+}
+
+#[test]
+fn a_commit_left_out_before_is_asked_for_again_once_it_was_on_the_run_s_branch_that_is_gone() {
+    let first = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        commit(tree, "one.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+    };
+    let second = |tree: &str| {
+        git(tree, &["merge", "--quiet", "--ff-only", "try-fix"]);
+        run_all(tree, GONE[1].1);
+    };
+    in_round(review(), vec![turn(FIXED, first), turn(FIXED, second), turn(DECLINED, |_| {})], |p, wf, head, _| {
+        go_on(wf).unwrap_err();
+        let at = git(&p.repo.path, &["rev-parse", "try-fix"]);
+
+        assert_eq!(go_on(wf).unwrap_err(), gone(p, head, &forward_to(&at)));
+
+        make_again(p, head);
+        go_on(wf).unwrap();
+        assert_nothing_pushed_but_answered(p, wf, head);
+    });
+}
+
+#[test]
+fn a_commit_taken_over_before_is_asked_for_again_once_the_run_s_branch_that_had_it_is_gone() {
+    in_round(review(), vec![], |p, wf, head, _| {
+        git(&p.own(), &["switch", "--quiet", "-c", "try-fix"]);
+        commit(&p.own(), "one.txt");
+        let at = git(&p.own(), &["rev-parse", "HEAD"]);
+        git(&p.own(), &["switch", "--quiet", BRANCH]);
+        wf.state.watch_fixes[0].left_out = told_of(p, &at);
+        git(&p.own(), &["merge", "--quiet", "--ff-only", "try-fix"]);
+        wf.settle_left_out(&p.own(), BRANCH).unwrap();
+        assert_eq!(wf.state.watch_fixes[0].known_off_branch, [at.clone()].into());
+        // As a turn that answers the gate may do.
+        run_all(&p.own(), GONE[1].1);
+
+        let error = wf.on_run_branch(&p.own(), BRANCH, head).unwrap_err().to_string();
+
+        assert_eq!(error, gone(p, head, &forward_to(&at)));
     });
 }
