@@ -2189,6 +2189,42 @@ fn a_commit_amended_to_take_back_the_one_beneath_it_says_nothing_of_its_work_bes
 }
 
 #[test]
+fn a_commit_amended_to_take_back_part_of_the_one_beneath_it_says_nothing_of_its_work_beside_another_place() {
+    let work = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        put(&format!("{tree}/one.txt"), "one.txt\n");
+        git(tree, &["add", "one.txt"]);
+        commit(tree, "beneath.txt");
+        commit(tree, "two.txt");
+        git(tree, &["switch", "--quiet", "-c", "better"]);
+        git(tree, &["rm", "--quiet", "one.txt", "two.txt"]);
+        git(tree, &["commit", "--quiet", "--amend", "-m", "undone"]);
+        commit(tree, "three.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+    };
+    in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+        let error = go_on(wf).unwrap_err();
+        for name in ["better", "try-fix"] {
+            assert!(error.contains(&git(&p.repo.path, &["rev-parse", name])), "{name}: {error}");
+        }
+        assert_nothing_said(p, wf, head);
+
+        git(&p.own(), &["cherry-pick", &format!("{BRANCH}..better"), "try-fix"]);
+        go_on(wf).unwrap();
+
+        assert_eq!(pushed_files(p, wf, head), ["beneath.txt", "three.txt", "two.txt"]);
+        assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED);
+    });
+
+    // With the one beneath on the run's branch already.
+    let picked = move |tree: &str| {
+        work(tree);
+        git(tree, &["cherry-pick", "try-fix~1"]);
+    };
+    names_both("picked", |_| {}, picked, "try-fix~1..better");
+}
+
+#[test]
 fn of_two_commits_and_a_squash_of_them_either_is_enough() {
     // Each branch has all of the other's work, so the error may name either.
     for (named, other) in [("try-fix", "better"), ("better", "try-fix")] {

@@ -447,10 +447,11 @@ impl Workflow<'_> {
 
     /// The works for whose sake at, a commit, need not be named beside other, another: each commit of made_there that
     /// at has and other lacks, or, where other has not its work (has_work), what it was amended to. None where other
-    /// has neither. Nor does an amended one count that, with all beneath it, brings the run's branch, at the commit
-    /// holds, nothing: it says nothing of the commit's own. That is asked by lacked, as has_work asks of its own change
-    /// alone: one that only takes back the commit beneath it would count where holds has a cherry-pick of that. Errors:
-    /// git's.
+    /// has neither. Nor does an amended one count that brings the run's branch, at the commit holds, nothing, as it
+    /// says nothing of the commit's own work. Two questions tell, each where the other does not: lacked, of all of its
+    /// line, where it takes back the commit beneath it, of which holds has a cherry-pick, so that its own change is one
+    /// there; has_work, of its own change alone, where it takes that back in part, so that the line still brings the
+    /// rest. Errors: git's.
     fn works_in(
         &self,
         tree: &str,
@@ -467,6 +468,7 @@ impl Workflow<'_> {
             let work = if self.has_work(tree, other, commit)? == Some(true) {
                 commit
             } else if !self.lacked(tree, holds, amended)?.is_empty()
+                && self.has_work(tree, holds, amended)? != Some(true)
                 && self.has_work(tree, other, amended)? == Some(true)
             {
                 amended
