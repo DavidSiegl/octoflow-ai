@@ -323,12 +323,14 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   once more, its report replaced by that turn's. Where the role made another commit on the first version, the human who
   cherry-picks that one alone pays the turn too. Nothing is missing from the push. The run does not judge whether the
   amended commit has all of the first one's work (`Workflow::left_off`, `engine/src/workflow/off_branch.rs`).
-- **A fix round's error may name two branches with the same work.** It names one of them alone only where each of the
-  round's commits on the other has a counterpart there whose own change has all of it, as `Workflow::counterparts`
-  (`engine/src/workflow/off_branch.rs`) finds by `git merge-tree --merge-base`. It names both where that cannot be told:
-  where a squash or a later commit changed the same lines again, where two commits have the work together, or with git
-  before 2.40. A human who takes over one of the two then pays a turn, the report replaced by that turn's. Nothing is
-  missing from the push.
+- **A fix round's error may name two branches with the same work.** It names one of them alone only where each commit
+  made in the round's worktree that the other has and it lacks has a counterpart in it: a commit whose own change has
+  all of that work, which the branch still has (`Workflow::counterparts`, `engine/src/workflow/off_branch.rs`). It names
+  both where there is none, or that cannot be told: where a squash or a later commit changed the same lines again, where
+  two commits have the work together, where the other branch has a commit that changes nothing, or one it took back
+  itself, where the role amended a merge, or with git before 2.40. A human who takes over one of the two then pays a
+  turn, the report replaced by that turn's. A resume may also stop a second time for the unnamed one, where a
+  counterpart came to the run's branch as another change than it was. Nothing is missing from the push.
 - **A pushed branch gone from origin is not recognised in a clone that fetches only some branches.** Found
   2026-12-24, by trying git 2.47.3: `Host::origin_upstream` (`engine/src/host.rs`) asks `for-each-ref` for the upstream,
   which prints none for a branch the clone's fetch refspec leaves out, as in a `--single-branch` clone, though its config

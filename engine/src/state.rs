@@ -466,9 +466,10 @@ pub struct LeftOut {
     /// as a newer base, from before the round, or settled before.
     #[serde(deserialize_with = "commits_off_branch")]
     pub made: BTreeSet<String>,
-    /// Each such place that an error left unnamed -> for each of the round's commits there that another place, named or
-    /// itself here, lacks, the commit by which that one has its work, whoever made that. Empty where the other place
-    /// has all of those commits themselves. By full id. Saved only when not empty.
+    /// Each such place that an error left unnamed -> for each commit made in the round's worktree, also before the
+    /// round, that it has and another place, named or itself here, lacks, the commit by which that one has its work,
+    /// whoever made that. Empty where the other place has all of those commits themselves. By full id. Saved only when
+    /// not empty.
     #[serde(default, deserialize_with = "commits_unnamed", skip_serializing_if = "BTreeMap::is_empty")]
     pub unnamed: BTreeMap<String, BTreeSet<String>>,
     /// The commit the run's branch was at when the human was first told, by full id: what it has beyond that came

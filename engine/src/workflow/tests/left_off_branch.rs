@@ -2026,3 +2026,105 @@ fn a_squash_on_a_newer_base_is_all_that_is_asked_for_beside_the_commits_it_has()
     };
     takes_over_only_the_round_s("from another base", another_base, from_another_base, "main..better", None, &files);
 }
+
+/// Play a round whose role leaves the same work on try-fix and on `better`, by work, and takes it back on `better`;
+/// main has moved on by moved_on. Assert that the error names both, and that once picks alone, of `better`, are taken
+/// over the turn is taken again.
+fn names_both(what: &str, moved_on: impl Fn(&Project), work: impl Fn(&str) + 'static, picks: &str) {
+    let work = move |tree: &str| {
+        work(tree);
+        git(tree, &["switch", "--quiet", BRANCH]);
+    };
+    in_round(review(), vec![turn(FIXED, work), turn(DECLINED, |_| {})], |p, wf, _, _| {
+        moved_on(p);
+        let head = &git(&p.own(), &["rev-parse", "HEAD"]);
+        wf.state.watch_fixes[0].head = head.clone();
+        let error = go_on(wf).unwrap_err();
+        for name in ["better", "try-fix"] {
+            assert!(error.contains(&git(&p.repo.path, &["rev-parse", name])), "{what}, {name}: {error}");
+        }
+        assert_nothing_said(p, wf, head);
+
+        git(&p.own(), &["cherry-pick", picks]);
+        go_on(wf).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        assert_eq!(read(&format!("{}/watch-fix-1.left-out.md", wf.state.dir())), FIXED, "{what}");
+        assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), DECLINED, "{what}");
+    });
+}
+
+/// Commit in tree that file is gone, with next.txt where asked.
+fn take_back(tree: &str, file: &str, with_next: bool) {
+    git(tree, &["rm", "--quiet", file]);
+    if with_next {
+        put(&format!("{tree}/next.txt"), "next.txt\n");
+        git(tree, &["add", "next.txt"]);
+    }
+    git(tree, &["commit", "--quiet", "-m", "taken back"]);
+}
+
+#[test]
+fn a_commit_whose_work_the_base_has_and_the_role_took_back_beside_it_is_told_of() {
+    names_both(
+        "a file",
+        |p| drop(p.repo.commit(&[("x.txt", "x.txt\n"), ("z.txt", "z\n")], "main moved on")),
+        |tree| {
+            git(tree, &["switch", "--quiet", "-c", "try-fix", "main~1"]);
+            commit(tree, "x.txt");
+            git(tree, &["switch", "--quiet", "-c", "better", "main"]);
+            take_back(tree, "x.txt", true);
+        },
+        "better",
+    );
+}
+
+#[test]
+fn a_line_the_base_changed_alike_and_the_role_took_back_beside_it_is_told_of() {
+    let moved_on = |p: &Project| {
+        p.repo.commit(&[("f.txt", &eight_lines("three", "eight"))], "f");
+        git(&p.own(), &["merge", "--quiet", "--no-edit", "main"]);
+        git(&p.own(), &["push", "--quiet", "origin", BRANCH]);
+        p.repo.commit(&[("f.txt", &eight_lines("THREE", "eight"))], "main moved on");
+    };
+    let work = |tree: &str| {
+        let change = |third: &str, said: &str| {
+            put(&format!("{tree}/f.txt"), &eight_lines(third, "eight"));
+            git(tree, &["commit", "--quiet", "-a", "-m", said]);
+        };
+        git(tree, &["switch", "--quiet", "-c", "try-fix", "main~1"]);
+        change("THREE", "the round's own");
+        git(tree, &["switch", "--quiet", "-c", "better", "main"]);
+        change("three", "taken back");
+        commit(tree, "next.txt");
+    };
+    names_both("a line", moved_on, work, "better");
+}
+
+#[test]
+fn a_commit_whose_work_another_branch_had_and_took_back_is_told_of() {
+    let work = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "better"]);
+        put(&format!("{tree}/one.txt"), "one.txt\n");
+        put(&format!("{tree}/two.txt"), "two\n");
+        git(tree, &["add", "one.txt", "two.txt"]);
+        git(tree, &["commit", "--quiet", "-m", "both"]);
+        take_back(tree, "one.txt", false);
+        git(tree, &["switch", "--quiet", "-c", "try-fix", BRANCH]);
+        commit(tree, "one.txt");
+    };
+    names_both("taken back", |_| {}, work, &format!("{BRANCH}..better"));
+}
+
+#[test]
+fn a_commit_whose_work_another_branch_took_back_and_has_again_is_not_asked_for_beside_that() {
+    let work = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        commit(tree, "one.txt");
+        git(tree, &["switch", "--quiet", "-c", "better", BRANCH]);
+        commit_alike(tree, "one.txt");
+        take_back(tree, "one.txt", true);
+        commit_alike(tree, "one.txt");
+    };
+    let picks = format!("{BRANCH}..better");
+    takes_over_only_the_round_s("has it again", |_| {}, work, &picks, None, &["next.txt", "one.txt"]);
+}
