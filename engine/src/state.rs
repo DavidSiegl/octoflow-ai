@@ -441,11 +441,11 @@ pub struct WatchFix {
     #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
     pub known_off_branch: BTreeSet<String>,
     /// The commits the round made off the run's branch, or had on it before it was gone, by full id, that the human was
-    /// told of when they left at least one of them out: all of those, also one they took over then or before (TODO.md,
-    /// "A commit taken over with a conflict resolved can be asked for again"). They do not stop the round by
-    /// themselves, but those the run's branch lacks are asked for again with a commit made on top of them, or where a
-    /// checkout or a rebase left the run's branch with them and it is gone (Workflow::left_off). Saved only when not
-    /// empty.
+    /// told of when they left at least one of them out, or that the error left unnamed then: all of those, also one
+    /// they took over then or before (TODO.md, "A commit taken over with a conflict resolved can be asked for again").
+    /// They do not stop the round by themselves, but those the run's branch lacks are asked for again with a commit
+    /// made on top of them, or where a checkout or a rebase left the run's branch with them and it is gone
+    /// (Workflow::left_off). Saved only when not empty.
     #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
     pub went_without: BTreeSet<String>,
     /// The fields of the record this engine does not know, as read, written after its own.
@@ -457,7 +457,8 @@ pub struct WatchFix {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOut {
     /// The commits that errors named since the last resume that settled them, by full id: the last one on each other
-    /// branch, or on none, and those the run's was left at, where it was gone; but not those of unnamed.
+    /// branch, or on none, and those the run's was left at, where it was gone; but not those that the error left
+    /// unnamed. One that a later error left unnamed is here and in unnamed.
     #[serde(deserialize_with = "commits_off_branch")]
     pub commits: BTreeSet<String>,
     /// Of the commits the run's branch then lacked, those the round made in its worktree, or had on the run's branch

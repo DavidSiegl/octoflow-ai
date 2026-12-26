@@ -1419,6 +1419,52 @@ fn a_commit_the_error_left_out_beside_its_amended_one_is_not_asked_for_once_that
 }
 
 #[test]
+fn a_commit_the_error_left_out_beside_its_amended_one_on_a_newer_base_is_not_asked_for_once_that_is_picked() {
+    let work = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix", "main"]);
+        commit(tree, "one.txt");
+        git(tree, &["switch", "--quiet", "-c", "better"]);
+        amend_one(tree);
+        git(tree, &["switch", "--quiet", BRANCH]);
+    };
+    in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+        p.repo.commit(&[("theirs.txt", "theirs\n")], "main moved on");
+        let error = go_on(wf).unwrap_err();
+        let at = git(&p.repo.path, &["rev-parse", "better"]);
+        assert!(error.contains(&format!("..{at}`")), "{error}");
+
+        // The round's commit alone, not the base's.
+        git(&p.own(), &["cherry-pick", &at]);
+        go_on(wf).unwrap();
+
+        assert_eq!(pushed_files(p, wf, head), ["one.txt"]);
+        assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED);
+    });
+}
+
+#[test]
+fn a_commit_the_error_left_out_beside_its_amended_one_is_not_asked_for_with_the_worktree_removed() {
+    let work = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        commit(tree, "one.txt");
+        git(tree, &["switch", "--quiet", "-c", "better"]);
+        amend_one(tree);
+        git(tree, &["switch", "--quiet", BRANCH]);
+    };
+    in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+        go_on(wf).unwrap_err();
+        git(&p.own(), &["merge", "--quiet", "--ff-only", "better"]);
+        // With it goes the log that tells which commit was amended.
+        p.repo.git(&["worktree", "remove", "--force", &p.own()]);
+
+        go_on(wf).unwrap();
+
+        assert_eq!(pushed_files(p, wf, head), ["one.txt"]);
+        assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED);
+    });
+}
+
+#[test]
 fn a_commit_the_error_left_out_beside_its_cherry_pick_is_not_asked_for_once_that_is_taken_over_by_resolving() {
     let work = |tree: &str| {
         git(tree, &["switch", "--quiet", "-c", "try-fix"]);

@@ -319,9 +319,10 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   commits the branch still lacks, and those taken over are asked for no more, with a test of the above.
 - **A commit that the run's branch has as amended is asked for as it was.** In a watch's fix round whose role commits on
   another branch, takes that commit to the run's branch and amends it there, the round stops and names the first
-  version, which the other branch still has. The human has nothing to take over, and a resume takes the round's turn once
-  more, its report replaced by that turn's. Nothing is missing from the push. The run does not judge whether the amended
-  commit has all of the first one's work (`Workflow::left_off`, `engine/src/workflow/off_branch.rs`).
+  version, which the other branch still has. The human has nothing to take over, and a resume takes the round's turn
+  once more, its report replaced by that turn's. Where the role made another commit on the first version, the human who
+  cherry-picks that one alone pays the turn too. Nothing is missing from the push. The run does not judge whether the
+  amended commit has all of the first one's work (`Workflow::left_off`, `engine/src/workflow/off_branch.rs`).
 - **A pushed branch gone from origin is not recognised in a clone that fetches only some branches.** Found
   2026-12-24, by trying git 2.47.3: `Host::origin_upstream` (`engine/src/host.rs`) asks `for-each-ref` for the upstream,
   which prints none for a branch the clone's fetch refspec leaves out, as in a `--single-branch` clone, though its config
