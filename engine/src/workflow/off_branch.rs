@@ -156,15 +156,18 @@ impl Workflow<'_> {
     }
 
     /// Check that branch, the run's, has what told's error left unnamed (LeftOut::unnamed), where it has all that the
-    /// error named: the work of each, or every commit it was left unnamed for, which the human may have passed over as
-    /// none of the round's. Errors: git's; saving fails; one of which branch has neither, which the error says how to
+    /// error named: the works saved for each place (has_work), of which the human may have passed some over as none of
+    /// the round's. Where git cannot tell, as where they resolved a conflict, the place's commits count
+    /// (not_taken_over). Errors: git's; saving fails; a place whose works branch lacks, which the error says how to
     /// take over as check_left_off_branch does, and which is then what the human was told of.
     fn check_unnamed(&mut self, k: usize, tree: &str, branch: &str, told: &LeftOut) -> Outcome<()> {
         let places = told.unnamed.keys().cloned().collect();
+        let still = self.not_taken_over(tree, branch, told, &places)?;
         let mut missed = BTreeSet::new();
-        for at in self.not_taken_over(tree, branch, told, &places)? {
-            for commit in &told.unnamed[&at] {
-                if !self.has_all(tree, branch, told, commit, &[commit.clone()].into())? {
+        for (at, works) in &told.unnamed {
+            for work in works {
+                let there = self.has_work(tree, &format!("refs/heads/{branch}"), work)?;
+                if !there.unwrap_or(!still.contains(at)) {
                     missed.insert(at.clone());
                 }
             }
@@ -219,8 +222,12 @@ impl Workflow<'_> {
             if self.has_all(tree, branch, told, tip, &told.made)? {
                 continue;
             }
-            let amended = self.amended_anew(tree, &log, tip, &told.branch_at)?;
-            if !matches!(amended, Some(amended) if self.lacked(tree, &ours, amended)?.is_empty()) {
+            // One amended to what branch had already, as to nothing, says nothing of the tip's work.
+            let amended = log.amended_to(tip);
+            if amended == tip
+                || self.lacked(tree, &told.branch_at, amended)?.is_empty()
+                || !self.lacked(tree, &ours, amended)?.is_empty()
+            {
                 still.push(tip.clone());
             }
         }
@@ -413,10 +420,9 @@ impl Workflow<'_> {
         Ok(tips)
     }
 
-    /// Take from left.commits each whose work another of them has, so that taking over the others is enough
-    /// (counterparts). Of two that have each other's, the one the run's branch was left at goes, as another branch may
-    /// still be there. left.unnamed gets them with those counterparts, and left.made keeps their commits. Errors:
-    /// git's.
+    /// Take from left.commits each whose work another of them has (works_in), so that taking over the others is enough.
+    /// Of two that have each other's, the one the run's branch was left at goes, as another branch may still be there.
+    /// left.unnamed gets them with those works, and left.made keeps their commits. Errors: git's.
     fn drop_held(
         &self,
         tree: &str,
@@ -429,7 +435,7 @@ impl Workflow<'_> {
         for at in places {
             let others: Vec<String> = left.commits.iter().filter(|other| **other != at).cloned().collect();
             for other in others {
-                if let Some(by) = self.counterparts(tree, log, made_there, &left.branch_at, &other, &at)? {
+                if let Some(by) = self.works_in(tree, log, made_there, &left.branch_at, &other, &at)? {
                     left.commits.remove(&at);
                     left.unnamed.insert(at, by);
                     break;
@@ -439,11 +445,11 @@ impl Workflow<'_> {
         Ok(())
     }
 
-    /// For each commit of made_there that at, a commit, has and other, another, lacks: a commit that other has and at
-    /// lacks, whoever made it, by which other has that commit's work, or that of what it was amended to (amended_anew,
-    /// counterpart). None where one of them has no such counterpart, as far as git can tell: where it cannot, naming at
-    /// too costs a turn, and leaving it out could lose work. holds is the commit the run's branch is at. Errors: git's.
-    fn counterparts(
+    /// The works for whose sake at, a commit, need not be named beside other, another: each commit of made_there that
+    /// at has and other lacks, or, where other has not its work (has_work), what it was amended to. None where other
+    /// has neither. Nor does an amended one count whose work the run's branch, at the commit holds, has already, as of
+    /// one amended to change nothing: it says nothing of the commit's own. Errors: git's.
+    fn works_in(
         &self,
         tree: &str,
         log: &MadeOffBranch,
@@ -453,87 +459,31 @@ impl Workflow<'_> {
         at: &str,
     ) -> Result<Option<BTreeSet<String>>, OrchestratorError> {
         let own = self.host.git(tree, &["rev-list", &format!("{other}..{at}")])?;
-        let line = self.host.git(tree, &["rev-list", "--no-merges", &format!("{at}..{other}")])?;
-        // The round's own first: the human takes those over, and may pass over the base's.
-        let (mut line, rest): (Vec<&str>, Vec<&str>) = line.lines().partition(|commit| made_there.contains(*commit));
-        line.extend(rest);
-        let mut found = BTreeSet::new();
+        let mut works = BTreeSet::new();
         for commit in own.lines().filter(|commit| made_there.contains(*commit)) {
-            let mut by = self.counterpart(tree, &line, other, commit)?;
-            if by.is_none() {
-                if let Some(amended) = self.amended_anew(tree, log, commit, holds)? {
-                    by = self.counterpart(tree, &line, other, amended)?;
-                }
-            }
-            let Some(by) = by else { return Ok(None) };
-            found.insert(by);
+            let amended = log.amended_to(commit);
+            let work = if self.has_work(tree, other, commit)? == Some(true) {
+                commit
+            } else if self.has_work(tree, holds, amended)? != Some(true)
+                && self.has_work(tree, other, amended)? == Some(true)
+            {
+                amended
+            } else {
+                return Ok(None);
+            };
+            works.insert(work.to_string());
         }
-        Ok(Some(found))
+        Ok(Some(works))
     }
 
-    /// The first of line, commits that other, a commit, has, whose own change has all of the change of work, another
-    /// (has_change). None where there is none, and where other has taken the work back since (has_work). Errors: git's.
-    fn counterpart(
-        &self,
-        tree: &str,
-        line: &[&str],
-        other: &str,
-        work: &str,
-    ) -> Result<Option<String>, OrchestratorError> {
-        if !self.has_work(tree, other, work)? {
-            return Ok(None);
-        }
-        for by in line {
-            if self.has_change(tree, by, work)? {
-                return Ok(Some(by.to_string()));
-            }
-        }
-        Ok(None)
-    }
-
-    /// Whether the change of by, a commit, has all of the change of work, another: made where work's was made already,
-    /// it leads to the same files as made without. So does one that takes work's back, hence by must have the work
-    /// itself (has_work). Not where work changes nothing, or git cannot tell: at a conflict, or before git 2.40.
-    /// Errors: git's.
-    fn has_change(&self, tree: &str, by: &str, work: &str) -> Result<bool, OrchestratorError> {
-        let (parent, before) = (format!("{by}^"), format!("{work}^"));
-        if self.host.git_run(tree, &["diff-tree", "--quiet", &before, work], DEFAULT_TIMEOUT)?.status != 1
-            || !self.has_work(tree, by, work)?
-        {
-            return Ok(false);
-        }
-        let without = self.merged(tree, &parent, &before, by)?;
-        Ok(by == work || without.is_some() && without == self.merged(tree, &parent, work, by)?)
-    }
-
-    /// Whether the files of at, a commit, have the change of work, another, by whichever commits: made on top of at, it
-    /// changes nothing. Not where git cannot tell, as has_change says. Errors: git's.
-    fn has_work(&self, tree: &str, at: &str, work: &str) -> Result<bool, OrchestratorError> {
+    /// Whether the files of at, a commit or a full ref, have the change of work, a commit, as at was left and by
+    /// whichever commits: made on top of at, it changes nothing. None where git cannot tell: at a conflict, as where at
+    /// has the same lines changed again; where this clone has work no more; or before git 2.40. Errors: git's.
+    fn has_work(&self, tree: &str, at: &str, work: &str) -> Result<Option<bool>, OrchestratorError> {
         let files = self.host.git(tree, &["rev-parse", "--verify", &format!("{at}^{{tree}}")])?;
-        Ok(self.merged(tree, &format!("{work}^"), at, work)?.as_deref() == Some(files.trim()))
-    }
-
-    /// The tree that ours has with what leads from base to theirs, all commits, by full id; None where git cannot tell,
-    /// as has_change says. Errors: git's.
-    fn merged(&self, tree: &str, base: &str, ours: &str, theirs: &str) -> Result<Option<String>, OrchestratorError> {
-        let base = format!("--merge-base={base}");
-        let args = ["merge-tree", "--write-tree", "--no-messages", &base, ours, theirs];
+        let args = ["merge-tree", "--write-tree", "--no-messages", &format!("--merge-base={work}^"), at, work];
         let merged = self.host.git_run(tree, &args, DEFAULT_TIMEOUT)?;
-        Ok((merged.status == 0).then(|| merged.stdout.trim().to_string()))
-    }
-
-    /// The commit that commit was amended to in tree, by its HEAD log, log; None where it was not. Nor where before, a
-    /// commit, had all of that one too, as of one amended to change nothing: that another place has it then says
-    /// nothing of commit's work. Errors: git's.
-    fn amended_anew<'a>(
-        &self,
-        tree: &str,
-        log: &'a MadeOffBranch,
-        commit: &'a str,
-        before: &str,
-    ) -> Result<Option<&'a str>, OrchestratorError> {
-        let amended = log.amended_to(commit);
-        Ok((amended != commit && !self.lacked(tree, before, amended)?.is_empty()).then_some(amended))
+        Ok((merged.status == 0).then(|| merged.stdout.trim() == files.trim()))
     }
 
     /// Those of commits among what tip has and ours lacks (lacked). Errors: git's.
