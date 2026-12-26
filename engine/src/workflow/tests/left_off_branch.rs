@@ -15,7 +15,7 @@ use crate::interrupt::Interrupt;
 use crate::state::{Blocked, FixCause, FixEnd, LeftOut, WatchFix};
 use crate::workflow::Workflow;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 const FIXED: &str = "## Thread 1\nAnswer: fixed\n\nDone.\n";
@@ -98,6 +98,7 @@ fn told_of(p: &Project, commit: &str) -> Option<LeftOut> {
     Some(LeftOut {
         commits: [commit.to_string()].into(),
         made: [commit.to_string()].into(),
+        unnamed: BTreeMap::new(),
         branch_at: p.branch_commits().0.unwrap(),
     })
 }
@@ -1443,53 +1444,146 @@ fn a_commit_the_error_left_out_beside_its_cherry_pick_is_not_asked_for_once_that
 }
 
 #[test]
-fn a_round_goes_on_whose_role_amended_a_commit_on_the_run_s_branch_that_another_has_as_it_was() {
-    // Taken to the run's branch as it is, and by a cherry-pick beside another commit.
-    for picked in [false, true] {
-        let work = move |tree: &str| {
-            git(tree, &["switch", "--quiet", "-c", "try-fix"]);
-            commit(tree, "one.txt");
-            if picked {
-                git(tree, &["switch", "--quiet", "-c", "better"]);
-                amend_one(tree);
-                git(tree, &["switch", "--quiet", BRANCH]);
-                commit(tree, "beside.txt");
-                git(tree, &["cherry-pick", "better"]);
-            } else {
-                git(tree, &["switch", "--quiet", BRANCH]);
-                git(tree, &["merge", "--quiet", "--ff-only", "try-fix"]);
-                amend_one(tree);
-            }
-        };
-        in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
-            go_on(wf).unwrap_or_else(|e| panic!("{picked}: {e}"));
+fn a_commit_that_the_run_s_branch_has_as_amended_is_told_of_as_it_was_and_costs_a_turn() {
+    // TODO.md, "A commit that the run's branch has as amended is asked for as it was".
+    let work = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        commit(tree, "one.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+        git(tree, &["merge", "--quiet", "--ff-only", "try-fix"]);
+        amend_one(tree);
+    };
+    in_round(review(), vec![turn(FIXED, work), turn(DECLINED, |_| {})], |p, wf, head, _| {
+        assert!(go_on(wf).unwrap_err().contains(&format!("..{}`", git(&p.repo.path, &["rev-parse", "try-fix"]))));
+        assert_nothing_said(p, wf, head);
 
-            let want: &[&str] = if picked { &["beside.txt", "one.txt"] } else { &["one.txt"] };
-            assert_eq!(pushed_files(p, wf, head), want, "{picked}");
-            assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED, "{picked}");
-        });
-    }
+        go_on(wf).unwrap();
+
+        assert_eq!(pushed_files(p, wf, head), ["one.txt"]);
+        assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), DECLINED);
+        assert_eq!(read(&format!("{}/watch-fix-1.left-out.md", wf.state.dir())), FIXED);
+    });
+}
+
+/// Assert that the round of work names the commit at, a revision, and that a resume without it takes the turn again.
+fn is_told_of(what: &str, at: &'static str, work: impl Fn(&str) + 'static) {
+    let told: Rc<RefCell<String>> = Rc::default();
+    let saw = told.clone();
+    let work = move |tree: &str| {
+        work(tree);
+        *saw.borrow_mut() = git(tree, &["rev-parse", at]);
+    };
+    in_round(review(), vec![turn(FIXED, work), turn(DECLINED, |_| {})], |p, wf, head, _| {
+        let error = go_on(wf).err().unwrap_or_else(|| panic!("{what}: did not stop"));
+        assert!(error.contains(told.borrow().as_str()), "{what}: {error}");
+        assert_nothing_said(p, wf, head);
+
+        if p.branch_commits().0.is_none() {
+            make_again(p, head);
+        }
+        go_on(wf).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        assert_eq!(read(&format!("{}/watch-fix-1.left-out.md", wf.state.dir())), FIXED, "{what}");
+    });
 }
 
 #[test]
-fn a_commit_made_on_one_the_run_s_branch_has_amended_is_told_of_and_taken_over_by_itself() {
-    let work = |tree: &str| {
-        commit(tree, "one.txt");
+fn a_commit_amended_to_what_the_head_has_already_is_told_of() {
+    /// Amend the commit HEAD is at to have one.txt too.
+    fn with_one(tree: &str) {
+        put(&format!("{tree}/one.txt"), "one\n");
+        git(tree, &["add", "one.txt"]);
+        git(tree, &["commit", "--quiet", "--amend", "-m", "with one"]);
+    }
+    /// Amend the commit HEAD is at, without a branch, to what the pull request's head has.
+    fn back(tree: &str) {
+        git(tree, &["switch", "--quiet", "--detach"]);
+        git(tree, &["read-tree", "-u", "--reset", &format!("origin/{BRANCH}")]);
+        git(tree, &["commit", "--quiet", "--amend", "-m", "back"]);
+    }
+    is_told_of("the head amended on another branch", "try-fix", |tree| {
         git(tree, &["switch", "--quiet", "-c", "try-fix"]);
-        commit(tree, "two.txt");
+        with_one(tree);
+        back(tree);
         git(tree, &["switch", "--quiet", BRANCH]);
-        amend_one(tree);
-    };
-    in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
-        go_on(wf).unwrap_err();
-        assert_nothing_said(p, wf, head);
-
-        git(&p.own(), &["cherry-pick", "try-fix"]);
-        go_on(wf).unwrap();
-
-        assert_eq!(pushed_files(p, wf, head), ["one.txt", "two.txt"]);
-        assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED);
     });
+    is_told_of("the head amended on the run's branch, now gone", "HEAD@{2}", |tree| {
+        with_one(tree);
+        back(tree);
+        git(tree, &["branch", "--quiet", "-D", BRANCH]);
+    });
+    is_told_of("another commit on the head's parent", "try-fix", |tree| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix", &format!("{BRANCH}~1")]);
+        commit(tree, "one.txt");
+        back(tree);
+        git(tree, &["switch", "--quiet", BRANCH]);
+    });
+}
+
+#[test]
+fn a_commit_amended_on_the_run_s_branch_to_undo_the_one_before_it_is_told_of() {
+    is_told_of("undone", "try-fix", |tree| {
+        commit(tree, "one.txt");
+        commit(tree, "two.txt");
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        git(tree, &["switch", "--quiet", BRANCH]);
+        git(tree, &["rm", "--quiet", "one.txt", "two.txt"]);
+        git(tree, &["commit", "--quiet", "--amend", "-m", "undone"]);
+    });
+}
+
+#[test]
+fn a_commit_the_error_left_out_beside_one_from_before_the_round_is_told_of_where_that_is_not_taken_over() {
+    // Made on another branch; on the run's, now gone; and there with the worktree removed before the resume.
+    for (gone_too, removed) in [(false, false), (true, false), (true, true)] {
+        let case = format!("{gone_too} {removed}");
+        let work = move |tree: &str| {
+            if !gone_too {
+                git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+            }
+            put(&format!("{tree}/early.txt"), "early.txt\n");
+            git(tree, &["add", "early.txt"]);
+            git(tree, &["commit", "--quiet", "-m", "the round's own"]);
+            git(tree, &["tag", "own"]);
+            git(tree, &["switch", "--quiet", "earlier"]);
+            commit(tree, "next.txt");
+            if gone_too {
+                git(tree, &["branch", "--quiet", "-D", BRANCH]);
+            } else {
+                git(tree, &["switch", "--quiet", BRANCH]);
+                commit(tree, "beside.txt");
+            }
+        };
+        in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+            git(&p.own(), &["switch", "--quiet", "-c", "earlier"]);
+            commit(&p.own(), "early.txt");
+            git(&p.own(), &["switch", "--quiet", BRANCH]);
+            wf.state.watch_fixes[0].made_before = None;
+            let error = go_on(wf).unwrap_err();
+            let own = git(&p.repo.path, &["rev-parse", "own"]);
+            assert!(!error.contains(&own), "{case}: {error}");
+
+            // The round's commit there alone, as the error says.
+            if gone_too {
+                make_again(p, head);
+            }
+            git(&p.own(), &["cherry-pick", "earlier"]);
+            if removed {
+                p.repo.git(&["worktree", "remove", "--force", &p.own()]);
+            }
+            let error = go_on(wf).err().unwrap_or_else(|| panic!("{case}: did not stop"));
+            assert!(error.contains("fix round 1 made commits") && error.contains(&own), "{case}: {error}");
+            assert_nothing_said(p, wf, head);
+
+            git(&p.own(), &["cherry-pick", &own]);
+            go_on(wf).unwrap_or_else(|e| panic!("{case}: {e}"));
+
+            let want: &[&str] =
+                if gone_too { &["early.txt", "next.txt"] } else { &["beside.txt", "early.txt", "next.txt"] };
+            assert_eq!(pushed_files(p, wf, head), want, "{case}");
+            assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED, "{case}");
+        });
+    }
 }
 
 #[test]

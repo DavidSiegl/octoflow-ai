@@ -630,7 +630,7 @@ exactly the placeholders of the text it replaces.
 | `QUALITY_FOLLOWS_NOTE.md`, `QUALITY_FOLLOWS_NO_LIMIT_NOTE.md` | at the end of every prompt of the quality-gated step in a run with the gate, saying the gate follows: the first, with the turn's `--timeout`, for a turn with a time limit, the second for one without (a human-paced step, or any under `--timeout 0`) |
 | `QUALITY_PASSED_NOTE.md`, `QUALITY_UNRESOLVED_NOTE.md`, `QUALITY_STUCK_NOTE.md`, `QUALITY_OFF_NOTE.md` | at the end of the verdict step's prompt, on how the quality gate ended |
 | `LOCKED_NOTE.md`, `PROOFS_NOTE.md`, `CARRIED_PROOFS_NOTE.md` | on restored locked files, and on the Reviewer's failing proofs |
-| `LEFT_OUT_NOTE.md` | at the end of the Builder's prompt in a fix round of the watch, on commits made in its worktree, off the run's branch or on it before it was gone, that are no part of the round |
+| `LEFT_OUT_NOTE.md` | at the end of the Builder's prompt in a fix round of the watch, on commits made in its worktree, off the run's branch or on it before it was gone: from before the round, or told of and then left out or taken over |
 | `BLOCKED_NOTE.md`, `BLOCKED_PROMPT.md` | at the end of every prompt of a step that can block, and once its report asked the human |
 | `WAITING_NOTE.md` | after `BLOCKED_NOTE`, on how the agent reports a wait on something outside the run (`{waiting_path}`); a file replaces its text, but the paragraph is always sent |
 | `CONTINUE_PROMPT.md`, `RETRY_VERDICT_PROMPT.md` | to a session restarted mid-turn, and after a review without a verdict line |

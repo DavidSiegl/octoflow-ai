@@ -432,19 +432,20 @@ pub struct WatchFix {
         skip_serializing_if = "is_none_made_before"
     )]
     pub made_before: Option<BTreeSet<String>>,
-    /// The commits off the run's branch in the round's worktree, by full id, that the human was told of and took over:
-    /// the last ones of its other branches, and what the round made there, also what the error left unnamed beside
-    /// another commit with its work, where nothing was left out. They do not stop the round, nor does what they hold,
-    /// but where the run's branch is gone with what was taken over. Once the human leaves a commit out, those of the
-    /// stops before that one go to went_without, with what they hold. A release that did not save made_before has those
-    /// from before the round here too. Saved only when not empty.
+    /// The commits, by full id, that errors told the human how to take over and that they took over: each the last one
+    /// of a branch or a detached HEAD in the round's worktree, or of the run's branch before it was gone; and what such
+    /// an error left unnamed (LeftOut::unnamed). They do not stop the round, nor does what they hold, but where a
+    /// checkout or a rebase left the run's branch with what was taken over and it is gone. Once the human leaves a
+    /// commit out, those of the stops before that one go to went_without, with what they hold. A release that did not
+    /// save made_before has those from before the round here too. Saved only when not empty.
     #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
     pub known_off_branch: BTreeSet<String>,
     /// The commits the round made off the run's branch, or had on it before it was gone, by full id, that the human was
     /// told of when they left at least one of them out: all of those, also one they took over then or before (TODO.md,
     /// "A commit taken over with a conflict resolved can be asked for again"). They do not stop the round by
-    /// themselves, but those the run's branch lacks are asked for again with a commit made on top of them, or where
-    /// the run's branch had them and is gone (Workflow::left_off). Saved only when not empty.
+    /// themselves, but those the run's branch lacks are asked for again with a commit made on top of them, or where a
+    /// checkout or a rebase left the run's branch with them and it is gone (Workflow::left_off). Saved only when not
+    /// empty.
     #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
     pub went_without: BTreeSet<String>,
     /// The fields of the record this engine does not know, as read, written after its own.
@@ -455,14 +456,19 @@ pub struct WatchFix {
 /// What a fix round told the human it left off the run's branch (WatchFix::left_out).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOut {
-    /// The commits the error named, by full id: the last one on each other branch, or on none, and those the run's was
-    /// left at, where it was gone; but none whose work another of them has, itself or as amended.
+    /// The commits that errors named since the last resume that settled them, by full id: the last one on each other
+    /// branch, or on none, and those the run's was left at, where it was gone; but not those of unnamed.
     #[serde(deserialize_with = "commits_off_branch")]
     pub commits: BTreeSet<String>,
     /// Of the commits the run's branch then lacked, those the round made in its worktree, or had on the run's branch
-    /// when that went, by full id: the others are of what it started the other branch from, such as a newer base.
+    /// when that went, by full id. The others that these places have are of what the round started a branch from, such
+    /// as a newer base, from before the round, or settled before.
     #[serde(deserialize_with = "commits_off_branch")]
     pub made: BTreeSet<String>,
+    /// Each such place that an error left unnamed -> the one, named or itself here, for whose sake: that has the
+    /// place's commits of made, or what the place's commit was amended to. By full id. Saved only when not empty.
+    #[serde(default, deserialize_with = "commits_unnamed", skip_serializing_if = "BTreeMap::is_empty")]
+    pub unnamed: BTreeMap<String, String>,
     /// The commit the run's branch was at when the human was first told, by full id: what it has beyond that came
     /// since.
     #[serde(deserialize_with = "branch_told_at")]
@@ -794,6 +800,13 @@ fn commits_off_branch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet
 /// Reads WatchFix::made_before, null as None, each commit refused as commits_off_branch refuses one.
 fn commits_made_before<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<BTreeSet<String>>, D::Error> {
     Option::deserialize(d)?.map(all_commit_ids).transpose()
+}
+
+/// Reads LeftOut::unnamed, each commit refused as commits_off_branch refuses one.
+fn commits_unnamed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    let unnamed: BTreeMap<String, String> = BTreeMap::deserialize(d)?;
+    all_commit_ids(unnamed.iter().flat_map(|(at, other)| [at.clone(), other.clone()]).collect())?;
+    Ok(unnamed)
 }
 
 /// commits, unless one is no full commit id.
