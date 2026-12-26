@@ -2172,6 +2172,23 @@ fn a_commit_whose_work_another_branch_has_again_by_another_worktree_s_commit_is_
 }
 
 #[test]
+fn a_commit_amended_to_take_back_the_one_beneath_it_says_nothing_of_its_work_beside_another_place() {
+    let work = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        commit(tree, "one.txt");
+        commit(tree, "two.txt");
+        git(tree, &["switch", "--quiet", "-c", "better"]);
+        git(tree, &["rm", "--quiet", "one.txt", "two.txt"]);
+        git(tree, &["commit", "--quiet", "--amend", "-m", "undone"]);
+        commit(tree, "three.txt");
+        // The run's branch has the one beneath by another commit, so undoing it is a change there.
+        git(tree, &["switch", "--quiet", BRANCH]);
+        git(tree, &["cherry-pick", "try-fix~1"]);
+    };
+    names_both("undone", |_| {}, work, "try-fix~1..better");
+}
+
+#[test]
 fn of_two_commits_and_a_squash_of_them_either_is_enough() {
     // Each branch has all of the other's work, so the error may name either.
     for (named, other) in [("try-fix", "better"), ("better", "try-fix")] {

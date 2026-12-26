@@ -329,7 +329,8 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   does not, or git cannot tell: where a squash or a later commit changed the same lines again, where one of the branches
   took work back, or with git before 2.40. A human who takes over one of the two then pays a turn, the report replaced
   by that turn's. A resume may also stop a second time for the unnamed one, where the run's branch has the same lines
-  changed again, or took the work back on purpose. Nothing is missing from the push.
+  changed again, took the work back on purpose, or lacks a part of it that the named one has from the base. Nothing is
+  missing from the push.
 - **A pushed branch gone from origin is not recognised in a clone that fetches only some branches.** Found
   2026-12-24, by trying git 2.47.3: `Host::origin_upstream` (`engine/src/host.rs`) asks `for-each-ref` for the upstream,
   which prints none for a branch the clone's fetch refspec leaves out, as in a `--single-branch` clone, though its config
