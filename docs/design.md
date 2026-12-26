@@ -645,7 +645,7 @@ in another worktree. One too many costs a turn, and one too few leaves a report 
 other branches do not tell, as other runs and the human commit on them meanwhile. A resume first settles what became of
 the commits, also where the worktree was removed. Where one branch has the work of another, the error names the first
 alone, and once all that was named is taken over, the resume tells of the other if the run's branch has neither its work
-nor all that was committed in the worktree of what the first has. Taken over, the round's report stands and no second
+nor the very commits by which the first has it, whoever made those. Taken over, the round's report stands and no second
 turn is taken, but the gate judges the change again before the push. A cherry-pick whose conflict was resolved is
 another change than the commit's, so one made since the stop counts by its author, date and subject, which git keeps.
 Left out, the round's reports speak of work that is not there, so they are moved to `watch-fix-<k>*.left-out.md` and the

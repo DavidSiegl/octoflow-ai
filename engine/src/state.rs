@@ -458,7 +458,7 @@ pub struct WatchFix {
 pub struct LeftOut {
     /// The commits that errors named since the last resume that settled them, by full id: the last one on each other
     /// branch, or on none, and those the run's was left at, where it was gone; but not those that the error left
-    /// unnamed. One that a later error left unnamed is here and in unnamed.
+    /// unnamed. One that one error named and another left unnamed is here and in unnamed.
     #[serde(deserialize_with = "commits_off_branch")]
     pub commits: BTreeSet<String>,
     /// Of the commits the run's branch then lacked, those the round made in its worktree, or had on the run's branch
@@ -466,10 +466,12 @@ pub struct LeftOut {
     /// as a newer base, from before the round, or settled before.
     #[serde(deserialize_with = "commits_off_branch")]
     pub made: BTreeSet<String>,
-    /// Each such place that an error left unnamed -> the one, named or itself here, for whose sake: that has the
-    /// place's commits of made, or what the place's commit was amended to. By full id. Saved only when not empty.
+    /// Each such place that an error left unnamed -> the commits by which another place, named or itself here, has its
+    /// work, whoever made them: those of the same changes, or what it was amended to, or, where those cannot be told,
+    /// those that change the same files. Not those that are the place's own too, which made has. By full id. Saved only
+    /// when not empty.
     #[serde(default, deserialize_with = "commits_unnamed", skip_serializing_if = "BTreeMap::is_empty")]
-    pub unnamed: BTreeMap<String, String>,
+    pub unnamed: BTreeMap<String, BTreeSet<String>>,
     /// The commit the run's branch was at when the human was first told, by full id: what it has beyond that came
     /// since.
     #[serde(deserialize_with = "branch_told_at")]
@@ -804,9 +806,9 @@ fn commits_made_before<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<
 }
 
 /// Reads LeftOut::unnamed, each commit refused as commits_off_branch refuses one.
-fn commits_unnamed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
-    let unnamed: BTreeMap<String, String> = BTreeMap::deserialize(d)?;
-    all_commit_ids(unnamed.iter().flat_map(|(at, other)| [at.clone(), other.clone()]).collect())?;
+fn commits_unnamed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, BTreeSet<String>>, D::Error> {
+    let unnamed: BTreeMap<String, BTreeSet<String>> = BTreeMap::deserialize(d)?;
+    all_commit_ids(unnamed.iter().flat_map(|(at, by)| [at].into_iter().chain(by)).cloned().collect())?;
     Ok(unnamed)
 }
 

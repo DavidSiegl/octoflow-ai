@@ -764,7 +764,8 @@ fn a_fix_rounds_commits_off_the_branch_read_only_as_full_commit_ids() {
     let read = |[known, without, told, made, at, before, unnamed, other]: [&str; 8]| {
         let round = format!(
             r#"[{{"head":"{BASE_COMMIT}","cause":{{"checks":["build"]}},"quality_round_before":0,"ended":null,
-                "left_out":{{"commits":["{told}"],"made":["{made}"],"branch_at":"{at}","unnamed":{{"{unnamed}":"{other}"}}}},
+                "left_out":{{"commits":["{told}"],"made":["{made}"],"branch_at":"{at}",
+                "unnamed":{{"{unnamed}":["{other}"]}}}},
                 "known_off_branch":["{known}"],"went_without":["{without}"],"made_before":["{before}"]}}]"#
         );
         RunState::from_text(&saved_with(&[("watch_fixes", Some(&round))]))
@@ -775,7 +776,7 @@ fn a_fix_rounds_commits_off_the_branch_read_only_as_full_commit_ids() {
         (&fix.known_off_branch, &fix.went_without, fix.made_before.as_ref()),
         (&commits, &commits, Some(&commits))
     );
-    let unnamed = [(BASE_COMMIT.to_string(), BASE_COMMIT.to_string())].into();
+    let unnamed = [(BASE_COMMIT.to_string(), commits.clone())].into();
     let told = LeftOut { commits: commits.clone(), made: commits, unnamed, branch_at: BASE_COMMIT.into() };
     assert_eq!(fix.left_out, Some(told));
     for text in ["--output=x", "main", ""] {

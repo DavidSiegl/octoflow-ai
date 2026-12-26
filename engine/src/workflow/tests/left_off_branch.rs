@@ -803,20 +803,23 @@ fn a_round_whose_branch_is_gone_with_no_commit_of_its_own_keeps_its_report() {
 }
 
 #[test]
-fn a_checks_round_whose_branch_was_renamed_while_on_it_takes_its_turn_again() {
-    let work = |tree: &str| {
-        commit(tree, "one.txt");
-        git(tree, &["branch", "-m", "try-fix"]);
-    };
-    let second = turn(FIXED, |tree| put(&format!("{tree}/again.txt"), "again\n"));
-    in_round(build(), vec![turn(FIXED, work), second], |p, wf, head, _| {
-        go_on(wf).unwrap_err();
-        make_again(p, head);
+fn a_round_whose_branch_was_renamed_while_on_it_takes_its_turn_again() {
+    for cause in [review(), build()] {
+        let work = |tree: &str| {
+            commit(tree, "one.txt");
+            git(tree, &["branch", "-m", "try-fix"]);
+        };
+        let second = turn(FIXED, |tree| put(&format!("{tree}/again.txt"), "again\n"));
+        in_round(cause, vec![turn(FIXED, work), second], |p, wf, head, _| {
+            go_on(wf).unwrap_err();
+            assert_nothing_said(p, wf, head);
+            make_again(p, head);
 
-        go_on(wf).unwrap();
+            go_on(wf).unwrap();
 
-        assert_eq!(pushed_files(p, wf, head), ["again.txt"]);
-    });
+            assert_eq!(pushed_files(p, wf, head), ["again.txt"]);
+        });
+    }
 }
 
 #[test]
@@ -1685,6 +1688,172 @@ fn a_commit_amended_to_undo_the_one_before_it_is_not_taken_over_by_that() {
 
             // The report spoke of what is not there.
             assert_eq!(read(&format!("{}/watch-fix-1.left-out.md", wf.state.dir())), FIXED, "{kept}");
+        });
+    }
+}
+
+/// Commit file as another commit of the same change as one elsewhere.
+fn commit_alike(dir: &str, file: &str) {
+    put(&format!("{dir}/{file}"), &format!("{file}\n"));
+    git(dir, &["add", file]);
+    git(dir, &["commit", "--quiet", "-m", "the round's own"]);
+}
+
+/// Play a round whose role leaves commits on try-fix by work, whose changes `next` has by commits made elsewhere, with
+/// next.txt the round's one commit there. begin prepares the repository. Assert that the error names `next` alone, that
+/// once next.txt alone is taken over the resume stops for try-fix, and that all is pushed once that is taken over too.
+fn is_told_of_beside_one_made_elsewhere(
+    what: &str,
+    begin: impl Fn(&Project, &mut Workflow),
+    work: impl Fn(&str) + 'static,
+    files: &[&str],
+) {
+    let work = move |tree: &str| {
+        work(tree);
+        commit(tree, "next.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+        commit(tree, "beside.txt");
+    };
+    in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+        begin(p, wf);
+        let error = go_on(wf).unwrap_err();
+        let at = |name: &str| git(&p.repo.path, &["rev-parse", name]);
+        assert!(error.contains(&format!("..{}`", at("next"))), "{what}: {error}");
+
+        git(&p.own(), &["cherry-pick", "next"]);
+        let error = go_on(wf).err().unwrap_or_else(|| panic!("{what}: did not stop"));
+        assert!(error.contains(&at("try-fix")), "{what}: {error}");
+        assert_nothing_said(p, wf, head);
+
+        let base = git(&p.own(), &["merge-base", "try-fix", BRANCH]);
+        git(&p.own(), &["cherry-pick", &format!("{base}..try-fix")]);
+        go_on(wf).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        assert_eq!(pushed_files(p, wf, head), files, "{what}");
+        assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED, "{what}");
+    });
+}
+
+#[test]
+fn a_commit_the_error_left_out_beside_the_base_s_is_told_of_where_that_is_not_taken_over() {
+    let moved_on = |p: &Project| p.repo.commit(&[("theirs.txt", "theirs\n")], "main moved on");
+    // By another committer: picked on the same parent in the second it was made in, it would be the base's very
+    // commit.
+    let pick = |tree: &str| drop(git(tree, &["-c", "user.name=role", "cherry-pick", "main"]));
+    let files = ["beside.txt", "next.txt", "theirs.txt"];
+    is_told_of_beside_one_made_elsewhere(
+        "picked on an older base",
+        move |p, _| drop(moved_on(p)),
+        move |tree| {
+            git(tree, &["switch", "--quiet", "-c", "try-fix", "main~1"]);
+            pick(tree);
+            git(tree, &["switch", "--quiet", "-c", "next", "main"]);
+        },
+        &files,
+    );
+    is_told_of_beside_one_made_elsewhere(
+        "picked in a worktree made anew",
+        move |p, _| {
+            moved_on(p);
+            p.repo.git(&["worktree", "remove", "--force", &p.own()]);
+        },
+        move |tree| {
+            git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+            pick(tree);
+            git(tree, &["switch", "--quiet", "-c", "next", "main"]);
+        },
+        &files,
+    );
+}
+
+#[test]
+fn commits_the_error_left_out_beside_one_of_the_base_with_all_their_changes_are_told_of() {
+    is_told_of_beside_one_made_elsewhere(
+        "squashed",
+        |p, _| drop(p.repo.commit(&[("a1.txt", "a1.txt\n"), ("a2.txt", "a2.txt\n")], "main moved on")),
+        |tree| {
+            git(tree, &["switch", "--quiet", "-c", "try-fix", "main~1"]);
+            commit_alike(tree, "a1.txt");
+            commit_alike(tree, "a2.txt");
+            git(tree, &["switch", "--quiet", "-c", "next", "main"]);
+        },
+        &["a1.txt", "a2.txt", "beside.txt", "next.txt"],
+    );
+}
+
+#[test]
+fn a_commit_the_error_left_out_beside_one_of_another_worktree_is_told_of_where_that_is_not_taken_over() {
+    is_told_of_beside_one_made_elsewhere(
+        "another worktree",
+        |_, _| {},
+        |tree| {
+            let side = format!("{tree}-side");
+            git(tree, &["worktree", "add", "--quiet", "-b", "next", &side]);
+            commit(&side, "early.txt");
+            git(tree, &["worktree", "remove", &side]);
+            git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+            commit_alike(tree, "early.txt");
+            git(tree, &["switch", "--quiet", "next"]);
+        },
+        &["beside.txt", "early.txt", "next.txt"],
+    );
+}
+
+#[test]
+fn a_commit_the_error_left_out_beside_one_from_before_a_round_that_did_not_save_those_is_told_of() {
+    is_told_of_beside_one_made_elsewhere(
+        "an earlier release's round",
+        |p, wf| {
+            git(&p.own(), &["switch", "--quiet", "-c", "next"]);
+            commit(&p.own(), "early.txt");
+            let fix = &mut wf.state.watch_fixes[0];
+            fix.known_off_branch = [git(&p.own(), &["rev-parse", "HEAD"])].into();
+            fix.made_before = Some(BTreeSet::new());
+            git(&p.own(), &["switch", "--quiet", BRANCH]);
+        },
+        |tree| {
+            git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+            commit_alike(tree, "early.txt");
+            git(tree, &["switch", "--quiet", "next"]);
+        },
+        &["beside.txt", "early.txt", "next.txt"],
+    );
+}
+
+#[test]
+fn a_commit_the_error_left_out_beside_a_later_one_on_a_newer_base_is_not_asked_for_once_that_is_picked() {
+    // The later one amends it by another file, or squashes it with a second one.
+    for squashed in [false, true] {
+        let work = move |tree: &str| {
+            git(tree, &["switch", "--quiet", "-c", "try-fix", "main"]);
+            commit(tree, "one.txt");
+            if squashed {
+                commit(tree, "two.txt");
+                git(tree, &["switch", "--quiet", "-c", "better", "main"]);
+                git(tree, &["merge", "--quiet", "--squash", "try-fix"]);
+                git(tree, &["commit", "--quiet", "-m", "both"]);
+            } else {
+                git(tree, &["switch", "--quiet", "-c", "better"]);
+                put(&format!("{tree}/two.txt"), "two\n");
+                git(tree, &["add", "two.txt"]);
+                git(tree, &["commit", "--quiet", "--amend", "-m", "both"]);
+            }
+            commit(tree, "three.txt");
+            git(tree, &["switch", "--quiet", BRANCH]);
+        };
+        in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+            p.repo.commit(&[("theirs.txt", "theirs\n")], "main moved on");
+            let error = go_on(wf).unwrap_err();
+            let at = |name: &str| git(&p.repo.path, &["rev-parse", name]);
+            assert!(error.contains(&format!("..{}`", at("better"))), "{squashed}: {error}");
+            assert!(!error.contains(&at("try-fix")), "{squashed}: {error}");
+
+            // The round's commits alone, not the base's.
+            git(&p.own(), &["cherry-pick", "main..better"]);
+            go_on(wf).unwrap_or_else(|e| panic!("{squashed}: {e}"));
+
+            assert_eq!(pushed_files(p, wf, head), ["one.txt", "three.txt", "two.txt"], "{squashed}");
+            assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED, "{squashed}");
         });
     }
 }
