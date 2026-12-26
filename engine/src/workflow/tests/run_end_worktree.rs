@@ -591,6 +591,7 @@ fn a_review_round_whose_role_committed_off_the_run_s_branch_answers_fixed_only_o
     let review = FixCause::Review(vec!["T1".into()]);
     an_off_branch_round(&review, Commits::OnABranchOfTheRuns);
     an_off_branch_round(&review, Commits::BesideTheRuns);
+    an_off_branch_round(&review, Commits::OnTheRunsRenamed);
 }
 
 #[test]

@@ -122,6 +122,8 @@ impl Workflow<'_> {
         let fix = &mut self.state.watch_fixes[k - 1];
         fix.left_out = None;
         if !still.is_empty() {
+            // One taken over earlier may have gone with the run's branch, and be left out now.
+            fix.known_off_branch.retain(|tip| !told.made.contains(tip));
             fix.went_without.extend(told.made);
         }
         fix.known_off_branch.extend(told.commits.into_iter().filter(|tip| !still.contains(tip)));
@@ -236,23 +238,22 @@ impl Workflow<'_> {
     /// where it is gone: each other branch, or a detached HEAD, that has a commit made in tree, the round's worktree,
     /// which branch lacks. A branch that was only looked at has commits branch lacks too, but none made there. Not what
     /// WatchFix::known_off_branch names or holds, and what WatchFix::went_without names only with a commit that is new
-    /// since, whose work may rest on it. Where branch is gone, also the commit it was left at, if commits made in tree
-    /// would be lost with it: those two fields leave nothing out there, as branch had it. None where nothing is left.
-    /// Errors: git's.
+    /// since, whose work may rest on it. Where branch is gone, also what went with it (add_gone_with), whatever those
+    /// two fields name, as branch had it: but not before the round's turn began, as it is an earlier round's then. None
+    /// where nothing is left. Errors: git's; a file cannot be read.
     fn left_off(&self, tree: &str, branch: &str, holds: &str) -> Result<Option<LeftOut>, OrchestratorError> {
         let Some(fix) = self.state.watch_fixes.last() else { return Ok(None) };
         let (known, without) = (&fix.known_off_branch, &fix.went_without);
         let log = self.made_off_branch(tree, branch)?;
-        let mut tips = log.tips;
         // Where HEAD is now, the log has not left yet.
-        tips.insert(self.head_commit(tree)?);
+        let tips = &log.tips | &[self.head_commit(tree)?].into();
         let mut left = LeftOut { commits: BTreeSet::new(), made: BTreeSet::new(), branch_at: holds.to_string() };
         // The log of a worktree made anew does not have those the round went without.
         let by_the_round: BTreeSet<String> = log.commits.union(without).cloned().collect();
         for tip in tips.difference(known) {
             let mut made = vec![];
-            for commit in self.lacked(tree, holds, tip)? {
-                if by_the_round.contains(&commit) && !self.held_by_any(tree, &commit, known)? {
+            for commit in self.lacked_of(&by_the_round, tree, holds, tip)? {
+                if !self.held_by_any(tree, &commit, known)? {
                     made.push(commit);
                 }
             }
@@ -261,16 +262,56 @@ impl Workflow<'_> {
                 left.made.extend(made);
             }
         }
-        // What was on a branch that is gone, unless a branch named above went on from it.
-        if let (Some(at), None) = (log.run_branch_left_at, self.host.branch_commit(tree, branch)?) {
-            let mut made = self.lacked(tree, holds, &at)?;
-            made.retain(|commit| by_the_round.contains(commit));
-            if !made.is_empty() && !self.held_by_any(tree, &at, &left.commits)? {
-                left.commits.insert(at);
-            }
-            left.made.extend(made);
+        if self.host.branch_commit(tree, branch)?.is_none() && self.turn_begun()? {
+            self.add_gone_with(tree, &log, &by_the_round, &mut left)?;
         }
         Ok((!left.commits.is_empty()).then_some(left))
+    }
+
+    /// Add to left what went with the run's branch, which is gone from tree and which log is read for: the commits of
+    /// by_the_round it was left with that left.branch_at lacks, and the last of them as one to take over, unless one of
+    /// left.commits has their changes, or those of the commit it was amended to. Errors: git's.
+    fn add_gone_with(
+        &self,
+        tree: &str,
+        log: &MadeOffBranch,
+        by_the_round: &BTreeSet<String>,
+        left: &mut LeftOut,
+    ) -> Result<(), OrchestratorError> {
+        let Some(at) = &log.run_branch_left_at else { return Ok(()) };
+        let made = self.lacked_of(by_the_round, tree, &left.branch_at, at)?;
+        let mut held = made.is_empty();
+        for tip in &left.commits {
+            for commit in [at, log.amended_to(at)] {
+                held = held || self.lacked_of(by_the_round, tree, tip, commit)?.is_empty();
+            }
+        }
+        if !held {
+            left.commits.insert(at.clone());
+        }
+        left.made.extend(made);
+        Ok(())
+    }
+
+    /// Whether the role was prompted for the first turn of the fix round under way, which its report outlasts. Errors:
+    /// the report cannot be read.
+    fn turn_begun(&self) -> Result<bool, OrchestratorError> {
+        let report = format!("watch-fix-{}.md", self.state.watch_fixes.len());
+        Ok(self.state.prompted.as_ref() == Some(&report)
+            || self.host.read(&format!("{}/{report}", self.state.dir()))?.is_some())
+    }
+
+    /// Those of commits among what tip has and ours lacks (lacked). Errors: git's.
+    fn lacked_of(
+        &self,
+        commits: &BTreeSet<String>,
+        tree: &str,
+        ours: &str,
+        tip: &str,
+    ) -> Result<Vec<String>, OrchestratorError> {
+        let mut lacked = self.lacked(tree, ours, tip)?;
+        lacked.retain(|commit| commits.contains(commit));
+        Ok(lacked)
     }
 
     /// Whether one of tips, those this clone still has, is commit or has it as an ancestor. Errors: git's.
@@ -364,6 +405,8 @@ struct MadeOffBranch {
     /// The commit the run's branch was last left at for another or a detached HEAD, which it may have moved from since;
     /// None if it never was, or was given another name while checked out, whose place tips then has.
     run_branch_left_at: Option<String>,
+    /// Each commit amended there -> the one that replaced it.
+    amended: BTreeMap<String, String>,
 }
 
 impl MadeOffBranch {
@@ -372,26 +415,90 @@ impl MadeOffBranch {
     fn of(log: &str, branch: &str) -> MadeOffBranch {
         // By where HEAD was: a branch's name, or a commit id while detached.
         let mut left: BTreeMap<&str, &str> = BTreeMap::new();
-        let mut commits = BTreeSet::new();
+        let (mut commits, mut amended) = (BTreeSet::new(), BTreeMap::new());
         let mut before = None;
+        // Where HEAD is, as far as the entries tell: a checkout's names the branch or commit it was asked for.
+        let mut on = branch;
         for line in log.lines().rev() {
             let (commit, what) = line.split_once(' ').unwrap_or((line, ""));
-            if let Some((from, _)) = what.strip_prefix("checkout: moving from ").and_then(|w| w.split_once(" to ")) {
-                if let Some(at) = before {
-                    left.insert(from, at);
+            match Move::of(what) {
+                Some(Move::Checkout { from, to }) => {
+                    left.extend(before.map(|at| (from, at)));
+                    on = to;
                 }
-            } else if let Some((from, _)) =
-                what.strip_prefix("Branch: renamed refs/heads/").and_then(|w| w.split_once(" to "))
-            {
-                // It goes on under its new name, and is left by that.
-                left.remove(from);
-            } else if !only_moves(what) {
-                commits.insert(commit.to_string());
+                Some(Move::RebaseStart { to }) => {
+                    left.extend(before.map(|at| (on, at)));
+                    on = to.unwrap_or(commit);
+                }
+                Some(Move::RebaseEnd { to }) => {
+                    left.remove(to);
+                    on = to;
+                }
+                Some(Move::Rename { from, to }) => {
+                    // It goes on under its new name, and is left by that.
+                    left.remove(from);
+                    on = to;
+                }
+                None if only_moves(what) => {}
+                None => {
+                    commits.insert(commit.to_string());
+                    if let Some(at) = before.filter(|at| what.starts_with("commit (amend): ") && *at != commit) {
+                        amended.insert(at.to_string(), commit.to_string());
+                    }
+                }
             }
             before = Some(commit);
         }
         let run_branch_left_at = left.remove(branch).map(str::to_string);
-        MadeOffBranch { tips: left.into_values().map(str::to_string).collect(), commits, run_branch_left_at }
+        let tips = left.into_values().map(str::to_string).collect();
+        MadeOffBranch { tips, commits, run_branch_left_at, amended }
+    }
+
+    /// The last of the commits that commit was amended to, one after the other; commit itself if it was not. One of
+    /// them where they lead back to an earlier one.
+    fn amended_to<'a>(&'a self, commit: &'a str) -> &'a str {
+        let mut last = commit;
+        for _ in 0..self.amended.len() {
+            last = self.amended.get(last).map_or(last, String::as_str);
+        }
+        last
+    }
+}
+
+/// What a HEAD log entry says of HEAD going from one branch, or none, to another.
+enum Move<'a> {
+    /// A checkout, from and to a branch's name or a commit, to as it was asked for.
+    Checkout { from: &'a str, to: &'a str },
+    /// A rebase left where HEAD was, whose name it does not say: for the branch to, or for no branch.
+    RebaseStart { to: Option<&'a str> },
+    /// A rebase, finished or aborted, is back on the branch to.
+    RebaseEnd { to: &'a str },
+    /// The branch checked out, from, was given the name to.
+    Rename { from: &'a str, to: &'a str },
+}
+
+impl<'a> Move<'a> {
+    /// what, an entry's text, read; None for one that leaves HEAD where it is, or detached as it was.
+    fn of(what: &'a str) -> Option<Move<'a>> {
+        let (action, how) = what.split_once(": ")?;
+        if action == "checkout" {
+            let (from, to) = how.strip_prefix("moving from ")?.split_once(" to ")?;
+            return Some(Move::Checkout { from, to });
+        }
+        if action == "Branch" {
+            let (from, to) = how.strip_prefix("renamed refs/heads/")?.split_once(" to refs/heads/")?;
+            return Some(Move::Rename { from, to });
+        }
+        // A pull that rebases writes its own command before the step: "pull --rebase origin main (start)".
+        if action.ends_with(" (start)") {
+            return Some(Move::RebaseStart { to: None });
+        }
+        if action == "rebase" {
+            return Some(Move::RebaseStart { to: Some(how.strip_prefix("checkout ")?) });
+        }
+        let ended = action.ends_with(" (finish)") || action.ends_with(" (abort)");
+        let to = how.strip_prefix("returning to refs/heads/").filter(|_| ended)?;
+        Some(Move::RebaseEnd { to })
     }
 }
 
