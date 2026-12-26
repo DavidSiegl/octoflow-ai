@@ -432,14 +432,15 @@ pub struct WatchFix {
         skip_serializing_if = "is_none_made_before"
     )]
     pub made_before: Option<BTreeSet<String>>,
-    /// The last commits, by full id, of branches off the run's in the round's worktree that the human was told of and
-    /// took over. They do not stop the round, nor does what they hold, but where the run's branch is gone with what was
-    /// taken over. Once the human leaves a commit out, those of the stops before that one go to went_without, with what
-    /// they hold. A release that did not save made_before has those from before the round here too. Saved only when not
-    /// empty.
+    /// The commits off the run's branch in the round's worktree, by full id, that the human was told of and took over:
+    /// the last ones of its other branches, and what the round made there, also what the error left unnamed beside
+    /// another commit with its work, where nothing was left out. They do not stop the round, nor does what they hold,
+    /// but where the run's branch is gone with what was taken over. Once the human leaves a commit out, those of the
+    /// stops before that one go to went_without, with what they hold. A release that did not save made_before has those
+    /// from before the round here too. Saved only when not empty.
     #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
     pub known_off_branch: BTreeSet<String>,
-    /// The commits the round made off the run's branch, or on it before it was gone, by full id, that the human was
+    /// The commits the round made off the run's branch, or had on it before it was gone, by full id, that the human was
     /// told of when they left at least one of them out: all of those, also one they took over then or before (TODO.md,
     /// "A commit taken over with a conflict resolved can be asked for again"). They do not stop the round by
     /// themselves, but those the run's branch lacks are asked for again with a commit made on top of them, or where
@@ -454,8 +455,8 @@ pub struct WatchFix {
 /// What a fix round told the human it left off the run's branch (WatchFix::left_out).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOut {
-    /// The last commit on each other branch, or on none, by full id; and those the run's was left at, where it was gone
-    /// and none of the others had their changes, or those of the commit they were amended to.
+    /// The commits the error named, by full id: the last one on each other branch, or on none, and those the run's was
+    /// left at, where it was gone; but none whose work another of them has, itself or as amended.
     #[serde(deserialize_with = "commits_off_branch")]
     pub commits: BTreeSet<String>,
     /// Of the commits the run's branch then lacked, those the round made in its worktree, or had on the run's branch

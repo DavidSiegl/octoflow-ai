@@ -637,21 +637,24 @@ cherry-pick, and for a branch that is gone, as when the role deleted or renamed 
 the round made on that branch before are then among those to take over. A role may also switch back itself, so before
 the push the round looks for such commits too, and stops with the same advice. The worktree's own HEAD log tells which
 were made there, and a round starts that log where git is set to keep none. Once the worktree is at the pull request's
-head, before the first turn, the run saves which commits were made there that the run's branch lacks (`made_before`).
-Every other one counts as the round's, and so does any that the run's branch was left at in the round before it went:
-one too many costs a turn, and one too few leaves a report of work that was not pushed. The clone's other branches do
-not tell, as other runs and the human commit on them meanwhile. A resume first settles what became of the commits, also
-where the worktree was removed. Taken over, the round's report stands and no second turn is taken, but the gate judges
-the change again before the push. A cherry-pick whose conflict was resolved is another change than the commit's, so one
-made since the stop counts by its author, date and subject, which git keeps. Left out, the round's reports speak of work
-that is not there, so they are moved to `watch-fix-<k>*.left-out.md` and the turn is taken again, its prompt naming the
-commits (`LEFT_OUT_NOTE`), and the gate judges it anew; a conflict round's turn is then taken on the merge committed
-already. A commit left out is asked for again only once the round commits on top of it, or had it on the run's branch
-when that went. The steps' error for a run off its branch gives the same advice. A marker line is one that none of the
-commits the round could take it from has at that place: the round's head, the base's commit, a merge in progress's other
-side, and what each merge the round committed brought in, its parents but the first, which is the round's own. A secret
-found stops it there too, the error saying to amend the round's one commit, as a reset, publish's advice, would undo a
-conflict round's merge. The fix turns are the run's turns, in its summary and metrics.
+head, before the first turn, the run saves which commits were made there that the run's branch lacks (`made_before`),
+and writes to the log that HEAD is on that branch. Every other one counts as the round's, and so do the ones made there
+that the run's branch had when a checkout or a rebase left it in the round, before it went; not what it had when it was
+renamed while checked out, nor commits made in another worktree. A commit whose amended version the branch has is not
+asked for, unless that version changes nothing. One too many costs a turn, and one too few leaves a report of work that
+was not pushed. The clone's other branches do not tell, as other runs and the human commit on them meanwhile. A resume
+first settles what became of the commits, also where the worktree was removed. Taken over, the round's report stands and
+no second turn is taken, but the gate judges the change again before the push. A cherry-pick whose conflict was resolved
+is another change than the commit's, so one made since the stop counts by its author, date and subject, which git keeps.
+Left out, the round's reports speak of work that is not there, so they are moved to `watch-fix-<k>*.left-out.md` and the
+turn is taken again, its prompt naming the commits (`LEFT_OUT_NOTE`), and the gate judges it anew; a conflict round's
+turn is then taken on the merge committed already. A commit left out is asked for again only once the round commits on
+top of it, or had it on the run's branch when that went. The steps' error for a run off its branch gives the same
+advice. A marker line is one that none of the commits the round could take it from has at that place: the round's head,
+the base's commit, a merge in progress's other side, and what each merge the round committed brought in, its parents but
+the first, which is the round's own. A secret found stops it there too, the error saying to amend the round's one
+commit, as a reset, publish's advice, would undo a conflict round's merge. The fix turns are the run's turns, in its
+summary and metrics.
 
 `state.json` records each round as it starts (`watch_fixes`: the head it answers, its cause, and once it ends how: the
 commit it pushed, changed nothing, or dropped), so a resume finishes a round under way while the pull request is still

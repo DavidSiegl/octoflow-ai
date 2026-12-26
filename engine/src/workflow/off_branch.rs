@@ -132,12 +132,15 @@ impl Workflow<'_> {
             fix.known_off_branch.clear();
             fix.went_without.extend(taken_before);
             fix.went_without.extend(told.made);
+        } else {
+            // Also those that the error left unnamed beside one with their work (drop_held).
+            fix.known_off_branch.extend(told.made);
         }
         fix.known_off_branch.extend(told.commits.into_iter().filter(|tip| !still.contains(tip)));
         self.save()
     }
 
-    /// known, last commits that the human took over before told, with each commit made in tree that they hold and that
+    /// known, commits that the human took over before told, with each commit made in tree that they hold and that
     /// branch, the run's, did not have when told was. Errors: git's.
     fn covered(
         &self,
@@ -157,8 +160,7 @@ impl Workflow<'_> {
 
     /// Those of told.commits with a commit of told.made that branch still lacks. It has one also where a commit made on
     /// it since the human was told has the same author, date and subject, as `git cherry-pick` keeps them: a conflict
-    /// resolved makes it another change; and where it has since got what that one was amended to in tree. One of
-    /// told.commits this clone no longer has counts as lacked. Errors: git's.
+    /// resolved makes it another change. One of told.commits this clone no longer has counts as lacked. Errors: git's.
     fn not_taken_over(&self, tree: &str, branch: &str, told: &LeftOut) -> Result<Vec<String>, OrchestratorError> {
         let since = self.authored(tree, &[&format!("{}..refs/heads/{branch}", told.branch_at)])?;
         let ours = format!("refs/heads/{branch}");
@@ -166,12 +168,10 @@ impl Workflow<'_> {
         let mut still = vec![];
         for tip in &told.commits {
             let taken = self.host.has_commit(tree, tip)? && {
-                let lacked = self.lacked(tree, &ours, tip)?;
-                let ids: Vec<&str> = lacked.iter().filter(|c| told.made.contains(*c)).map(String::as_str).collect();
+                let lacked = self.lacked_of(&told.made, tree, &log, &ours, tip)?;
+                let ids: Vec<&str> = lacked.iter().map(String::as_str).collect();
                 // Without a commit named, git log would list HEAD's.
-                ids.is_empty()
-                    || self.has_amended(tree, &log, tip, &told.branch_at, &ours)?
-                    || self.authored(tree, &[&["--no-walk"], &ids[..]].concat())?.is_subset(&since)
+                ids.is_empty() || self.authored(tree, &[&["--no-walk"], &ids[..]].concat())?.is_subset(&since)
             };
             if !taken {
                 still.push(tip.clone());
@@ -273,13 +273,16 @@ impl Workflow<'_> {
 
     /// What the fix round under way left off branch, the run's, which is at the commit holds, or is to be made there
     /// where it is gone: each other branch, or a detached HEAD, that has a commit made in tree, the round's worktree,
-    /// which branch lacks. A branch that was only looked at has commits branch lacks too, but none made there. Not what
-    /// WatchFix::known_off_branch names or holds, and what WatchFix::went_without names only with a commit that is new
-    /// since, whose work may rest on it. Every commit made in tree counts but those of WatchFix::made_before: one too
-    /// many costs the round a turn, one too few leaves its report speaking of work that is nowhere.
+    /// which branch lacks (lacked_of), but those whose work another one named has (drop_held). A branch that was only
+    /// looked at has commits branch lacks too, but none made there. Not what WatchFix::known_off_branch names or holds,
+    /// and what WatchFix::went_without names only with a commit that is new since, whose work may rest on it. Every
+    /// commit made in tree counts but those of WatchFix::made_before: one too many costs the round a turn, one too few
+    /// leaves its report speaking of work that is nowhere.
     ///
-    /// Where branch is gone, also where it was left, whatever those three fields name: branch had none of made_before
-    /// as the round began, so the round put there what it was left with.
+    /// Where branch is gone, also where a checkout or a rebase left it, for the commits made in tree that it had there,
+    /// whatever those three fields name: branch had none of made_before as the round began, so what it had of those
+    /// was put there by the round. Not where branch was renamed while on it, which goes on under its new name, nor for
+    /// commits made in another worktree, which this one's log does not have.
     ///
     /// None where nothing is left, and before the round began (begin_fix_round). Errors: git's.
     fn left_off(&self, tree: &str, branch: &str, holds: &str) -> Result<Option<LeftOut>, OrchestratorError> {
@@ -292,7 +295,7 @@ impl Workflow<'_> {
         let by_the_round = &(&log.commits - made_before) | without;
         let mut left = LeftOut { commits: BTreeSet::new(), made: BTreeSet::new(), branch_at: holds.to_string() };
         for tip in self.tips(tree, &log)?.difference(known) {
-            let lacked = self.lacked_of(&by_the_round, tree, holds, tip)?.into_iter().collect();
+            let lacked = self.lacked_of(&by_the_round, tree, &log, holds, tip)?;
             let made = self.held_by_none(tree, &lacked, known)?;
             if !made.is_subset(without) {
                 left.commits.insert(tip.clone());
@@ -301,7 +304,7 @@ impl Workflow<'_> {
         }
         if self.host.branch_commit(tree, branch)?.is_none() {
             for at in &log.run_branch_left_at {
-                let made = self.lacked_of(&made_there, tree, holds, at)?;
+                let made = self.lacked_of(&made_there, tree, &log, holds, at)?;
                 if !made.is_empty() {
                     left.commits.insert(at.clone());
                     left.made.extend(made);
@@ -318,7 +321,7 @@ impl Workflow<'_> {
     fn tips(&self, tree: &str, log: &MadeOffBranch) -> Result<BTreeSet<String>, OrchestratorError> {
         let mut tips = &log.tips | &[self.head_commit(tree)?].into();
         for (at, onto) in &log.replayed {
-            let ids = self.lacked_of(&log.commits, tree, onto, at)?;
+            let ids = self.lacked_of(&log.commits, tree, log, onto, at)?;
             let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
             // Without a commit named, git log would list HEAD's.
             if ids.is_empty() {
@@ -333,8 +336,8 @@ impl Workflow<'_> {
     }
 
     /// Take from left.commits each whose work another of them has, so that taking over the others is enough: its
-    /// commits of made_there, or what it was amended to (has_amended). Of two that have each other's, the one the run's
-    /// branch was left at goes, as another branch may still be there. left.made keeps them. Errors: git's.
+    /// commits of made_there (lacked_of). Of two that have each other's, the one the run's branch was left at goes, as
+    /// another branch may still be there. left.made keeps them. Errors: git's.
     fn drop_held(
         &self,
         tree: &str,
@@ -347,9 +350,7 @@ impl Workflow<'_> {
         for at in places {
             let mut held = false;
             for other in left.commits.iter().filter(|other| **other != at) {
-                held = held
-                    || self.lacked_of(made_there, tree, other, &at)?.is_empty()
-                    || self.has_amended(tree, log, &at, &left.branch_at, other)?;
+                held = held || self.lacked_of(made_there, tree, log, other, &at)?.is_empty();
             }
             if held {
                 left.commits.remove(&at);
@@ -358,34 +359,42 @@ impl Workflow<'_> {
         Ok(())
     }
 
-    /// Whether commit was amended in tree, by its HEAD log, log, to one that ours, a commit or a full ref, has all of.
-    /// Not where before, a commit, had all of that too, as of one amended to change nothing: that ours has it then says
-    /// nothing of commit's work. Errors: git's.
-    fn has_amended(
-        &self,
-        tree: &str,
-        log: &MadeOffBranch,
-        commit: &str,
-        before: &str,
-        ours: &str,
-    ) -> Result<bool, OrchestratorError> {
-        let amended = log.amended_to(commit);
-        Ok(amended != commit
-            && !self.lacked(tree, before, amended)?.is_empty()
-            && self.lacked(tree, ours, amended)?.is_empty())
-    }
-
-    /// Those of commits among what tip has and ours lacks (lacked). Errors: git's.
+    /// Those of commits among what tip has and ours, a commit or a full ref, lacks (lacked), but those that ours has as
+    /// amended in tree by log, its HEAD log (has_amended). Errors: git's.
     fn lacked_of(
         &self,
         commits: &BTreeSet<String>,
         tree: &str,
+        log: &MadeOffBranch,
         ours: &str,
         tip: &str,
-    ) -> Result<Vec<String>, OrchestratorError> {
-        let mut lacked = self.lacked(tree, ours, tip)?;
-        lacked.retain(|commit| commits.contains(commit));
+    ) -> Result<BTreeSet<String>, OrchestratorError> {
+        let mut lacked = BTreeSet::new();
+        for commit in self.lacked(tree, ours, tip)? {
+            if commits.contains(&commit) && !self.has_amended(tree, log, ours, &commit)? {
+                lacked.insert(commit);
+            }
+        }
         Ok(lacked)
+    }
+
+    /// Whether ours, a commit or a full ref, has what commit was last amended to in tree by log, its HEAD log: that
+    /// very commit, or one of the same change. Not where that one changes nothing against its parent, as the work was
+    /// then taken out, and not replaced. Errors: git's.
+    fn has_amended(
+        &self,
+        tree: &str,
+        log: &MadeOffBranch,
+        ours: &str,
+        commit: &str,
+    ) -> Result<bool, OrchestratorError> {
+        let amended = log.amended_to(commit);
+        if amended == commit || self.unpicked(tree, ours, amended)?.iter().any(|lacked| lacked == amended) {
+            return Ok(false);
+        }
+        // 1 is a difference. Any other status is none, or no parent to compare with: the commit is then asked about.
+        let args = ["diff-tree", "--quiet", &format!("{amended}^"), amended];
+        Ok(self.host.git_run(tree, &args, DEFAULT_TIMEOUT)?.status == 1)
     }
 
     /// Those of commits that none of tips, as far as this clone still has them, is or has as an ancestor. Errors:
@@ -437,8 +446,6 @@ impl Workflow<'_> {
         if self.host.is_ancestor(tree, tip, ours)? {
             return Ok(vec![]);
         }
-        let range = format!("{ours}...{tip}");
-        let listed = self.host.git(tree, &["rev-list", "--cherry-pick", "--right-only", &range])?;
         // Squashed ones have no commit of the same change; merging them then changes nothing. A git too old to tell
         // (before 2.38), or a merge that conflicts, leaves them lacked.
         let args = ["merge-tree", "--write-tree", "--no-messages", ours, tip];
@@ -449,6 +456,13 @@ impl Workflow<'_> {
                 return Ok(vec![]);
             }
         }
+        self.unpicked(tree, ours, tip)
+    }
+
+    /// As lacked, but None only for what ours has by a commit of the same change each, not for what it has squashed.
+    fn unpicked(&self, tree: &str, ours: &str, tip: &str) -> Result<Vec<String>, OrchestratorError> {
+        let range = format!("{ours}...{tip}");
+        let listed = self.host.git(tree, &["rev-list", "--cherry-pick", "--right-only", &range])?;
         Ok(listed.lines().map(str::to_string).collect())
     }
 
@@ -494,11 +508,13 @@ struct MadeOffBranch {
     tips: BTreeSet<String>,
     /// Every commit made there, on whichever branch: not one that HEAD only moved to.
     commits: BTreeSet<String>,
-    /// Each commit the run's branch was or may have been left at since the log last told where it is: one, unless a
-    /// rebase left HEAD at another after a checkout of the branch's name, which may have detached HEAD.
+    /// Each commit the run's branch was or may have been left at since the log last told where it is: none where it was
+    /// not left, or was renamed while on it; else one, unless a rebase left HEAD at another after a checkout of the
+    /// branch's name, which may have detached HEAD.
     run_branch_left_at: Vec<String>,
-    /// Each commit that HEAD was at when a rebase left it, and the one that a rebase returned to the same branch with:
-    /// the first is the branch's from before, replayed, or one of a HEAD detached by the branch's name.
+    /// Each commit that a rebase left HEAD at after a checkout of a branch's name, and the one that a rebase returned
+    /// to that branch with: the first is the branch's from before, replayed, or one of a HEAD detached by the branch's
+    /// name.
     replayed: BTreeSet<(String, String)>,
     /// Each commit amended there -> the one that replaced it.
     amended: BTreeMap<String, String>,

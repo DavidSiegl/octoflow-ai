@@ -1371,3 +1371,180 @@ fn a_commit_the_role_undid_before_it_left_the_run_s_branch_is_not_told_of() {
         assert_nothing_pushed_but_answered(p, wf, head);
     });
 }
+
+/// Have the commit HEAD is at replaced by one that has "better" in one.txt.
+fn amend_one(tree: &str) {
+    put(&format!("{tree}/one.txt"), "better\n");
+    git(tree, &["commit", "--quiet", "--all", "--amend", "-m", "better"]);
+}
+
+#[test]
+fn a_commit_the_error_left_out_beside_its_amended_one_is_not_asked_for_once_that_is_taken_over() {
+    // Made on another branch, and on the run's, which is then deleted.
+    for gone_too in [false, true] {
+        let work = move |tree: &str| {
+            if gone_too {
+                commit(tree, "one.txt");
+                git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+            } else {
+                git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+                commit(tree, "one.txt");
+            }
+            git(tree, &["switch", "--quiet", "-c", "better"]);
+            amend_one(tree);
+            if gone_too {
+                git(tree, &["branch", "--quiet", "-D", BRANCH]);
+            } else {
+                git(tree, &["switch", "--quiet", BRANCH]);
+            }
+        };
+        // A second turn would find no one to take it.
+        in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+            let error = go_on(wf).unwrap_err();
+            let at = git(&p.repo.path, &["rev-parse", "better"]);
+            assert!(error.contains(&forward_to(&at)), "{gone_too}: {error}");
+            assert_nothing_said(p, wf, head);
+
+            if gone_too {
+                make_again(p, head);
+            }
+            git(&p.own(), &["merge", "--quiet", "--ff-only", &at]);
+            go_on(wf).unwrap_or_else(|e| panic!("{gone_too}: {e}"));
+
+            assert_eq!(pushed_files(p, wf, head), ["one.txt"], "{gone_too}");
+            assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED, "{gone_too}");
+        });
+    }
+}
+
+#[test]
+fn a_commit_the_error_left_out_beside_its_cherry_pick_is_not_asked_for_once_that_is_taken_over_by_resolving() {
+    let work = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        change(tree, "one");
+        git(tree, &["switch", "--quiet", "-c", "second", "try-fix~1"]);
+        commit(tree, "between.txt");
+        git(tree, &["cherry-pick", "try-fix"]);
+        git(tree, &["switch", "--quiet", BRANCH]);
+        change(tree, "beside");
+    };
+    in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+        let error = go_on(wf).unwrap_err();
+        let at = git(&p.repo.path, &["rev-parse", "second"]);
+        assert!(error.contains(&format!("..{at}`")), "{error}");
+
+        git(&p.own(), &["cherry-pick", "second~1"]);
+        pick_resolving(&p.own(), "second", "beside and one");
+        go_on(wf).unwrap();
+
+        assert_eq!(pushed_files(p, wf, head), ["a.txt", "between.txt"]);
+        assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED);
+    });
+}
+
+#[test]
+fn a_round_goes_on_whose_role_amended_a_commit_on_the_run_s_branch_that_another_has_as_it_was() {
+    // Taken to the run's branch as it is, and by a cherry-pick beside another commit.
+    for picked in [false, true] {
+        let work = move |tree: &str| {
+            git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+            commit(tree, "one.txt");
+            if picked {
+                git(tree, &["switch", "--quiet", "-c", "better"]);
+                amend_one(tree);
+                git(tree, &["switch", "--quiet", BRANCH]);
+                commit(tree, "beside.txt");
+                git(tree, &["cherry-pick", "better"]);
+            } else {
+                git(tree, &["switch", "--quiet", BRANCH]);
+                git(tree, &["merge", "--quiet", "--ff-only", "try-fix"]);
+                amend_one(tree);
+            }
+        };
+        in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+            go_on(wf).unwrap_or_else(|e| panic!("{picked}: {e}"));
+
+            let want: &[&str] = if picked { &["beside.txt", "one.txt"] } else { &["one.txt"] };
+            assert_eq!(pushed_files(p, wf, head), want, "{picked}");
+            assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED, "{picked}");
+        });
+    }
+}
+
+#[test]
+fn a_commit_made_on_one_the_run_s_branch_has_amended_is_told_of_and_taken_over_by_itself() {
+    let work = |tree: &str| {
+        commit(tree, "one.txt");
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        commit(tree, "two.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+        amend_one(tree);
+    };
+    in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+        go_on(wf).unwrap_err();
+        assert_nothing_said(p, wf, head);
+
+        git(&p.own(), &["cherry-pick", "try-fix"]);
+        go_on(wf).unwrap();
+
+        assert_eq!(pushed_files(p, wf, head), ["one.txt", "two.txt"]);
+        assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED);
+    });
+}
+
+#[test]
+fn a_commit_amended_to_nothing_on_the_run_s_branch_is_told_of() {
+    let work = |tree: &str| {
+        commit(tree, "beside.txt");
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        commit(tree, "one.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+        git(tree, &["merge", "--quiet", "--ff-only", "try-fix"]);
+        git(tree, &["rm", "--quiet", "one.txt"]);
+        git(tree, &["commit", "--quiet", "--amend", "--allow-empty", "-m", "nothing"]);
+    };
+    in_round(review(), vec![turn(FIXED, work)], |p, wf, head, _| {
+        let error = go_on(wf).unwrap_err();
+
+        let at = git(&p.repo.path, &["rev-parse", "try-fix"]);
+        assert!(error.contains(&format!("..{at}`")), "{error}");
+        assert_nothing_said(p, wf, head);
+    });
+}
+
+#[test]
+fn a_commit_amended_to_undo_the_one_before_it_is_not_taken_over_by_that() {
+    // With the run's branch gone, or kept with a cherry-pick of the one undone.
+    for kept in [false, true] {
+        let work = move |tree: &str| {
+            if kept {
+                commit(tree, "beside.txt");
+                git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+            }
+            commit(tree, "one.txt");
+            commit(tree, "two.txt");
+            git(tree, &["switch", "--quiet", "--detach"]);
+            git(tree, &["rm", "--quiet", "one.txt", "two.txt"]);
+            git(tree, &["commit", "--quiet", "--amend", "-m", "undone"]);
+            if kept {
+                git(tree, &["switch", "--quiet", BRANCH]);
+                git(tree, &["cherry-pick", "try-fix~1"]);
+            } else {
+                git(tree, &["branch", "--quiet", "-D", BRANCH]);
+            }
+        };
+        in_round(review(), vec![turn(FIXED, work), turn(DECLINED, |_| {})], |p, wf, head, _| {
+            let error = go_on(wf).unwrap_err();
+            assert!(error.contains("take over the commits there"), "{kept} {error}");
+            assert_nothing_said(p, wf, head);
+
+            if !kept {
+                make_again(p, head);
+            }
+            go_on(wf).unwrap();
+
+            // The report spoke of what is not there.
+            assert_eq!(read(&format!("{}/watch-fix-1.left-out.md", wf.state.dir())), FIXED, "{kept}");
+        });
+    }
+}
