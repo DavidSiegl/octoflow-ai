@@ -41,6 +41,12 @@ fn commit(dir: &str, name: &str) {
     git(dir, &["commit", "--quiet", "-m", name]);
 }
 
+/// Cherry-pick commits, as git takes them, in dir by another committer: picked on its own parent in the second it was
+/// made in, a commit would else be made again as the very same one.
+fn pick_anew(dir: &str, commits: &str) {
+    git(dir, &["-c", "user.name=role", "cherry-pick", commits]);
+}
+
 /// The turn of fix round 1 that does work in the round's worktree and then writes report.
 fn turn(report: &'static str, work: impl Fn(&str) + 'static) -> Turn {
     Box::new(move |_, state, _| {
@@ -1671,7 +1677,7 @@ fn a_commit_amended_to_undo_the_one_before_it_is_not_taken_over_by_that() {
             git(tree, &["commit", "--quiet", "--amend", "-m", "undone"]);
             if kept {
                 git(tree, &["switch", "--quiet", BRANCH]);
-                git(tree, &["cherry-pick", "try-fix~1"]);
+                pick_anew(tree, "try-fix~1");
             } else {
                 git(tree, &["branch", "--quiet", "-D", BRANCH]);
             }
@@ -2032,7 +2038,7 @@ fn a_squash_on_a_newer_base_is_all_that_is_asked_for_beside_the_commits_it_has()
 /// Play a round whose role leaves the same work on try-fix and on `better`, by work, and takes it back on `better`;
 /// main has moved on by moved_on. Assert that the error names both, and that once picks alone, of `better`, are taken
 /// over the turn is taken again.
-fn names_both(what: &str, moved_on: impl Fn(&Project), work: impl Fn(&str) + 'static, picks: &str) {
+fn names_both(what: &str, moved_on: impl Fn(&Project), work: impl Fn(&str) + 'static, picks: &[&str]) {
     let work = move |tree: &str| {
         work(tree);
         git(tree, &["switch", "--quiet", BRANCH]);
@@ -2047,7 +2053,7 @@ fn names_both(what: &str, moved_on: impl Fn(&Project), work: impl Fn(&str) + 'st
         }
         assert_nothing_said(p, wf, head);
 
-        git(&p.own(), &["cherry-pick", picks]);
+        git(&p.own(), &[&["cherry-pick"], picks].concat());
         go_on(wf).unwrap_or_else(|e| panic!("{what}: {e}"));
 
         assert_eq!(read(&format!("{}/watch-fix-1.left-out.md", wf.state.dir())), FIXED, "{what}");
@@ -2076,7 +2082,7 @@ fn a_commit_whose_work_the_base_has_and_the_role_took_back_beside_it_is_told_of(
             git(tree, &["switch", "--quiet", "-c", "better", "main"]);
             take_back(tree, "x.txt", true);
         },
-        "better",
+        &["better"],
     );
 }
 
@@ -2099,7 +2105,7 @@ fn a_line_the_base_changed_alike_and_the_role_took_back_beside_it_is_told_of() {
         change("three", "taken back");
         commit(tree, "next.txt");
     };
-    names_both("a line", moved_on, work, "better");
+    names_both("a line", moved_on, work, &["better"]);
 }
 
 #[test]
@@ -2114,7 +2120,7 @@ fn a_commit_whose_work_another_branch_had_and_took_back_is_told_of() {
         git(tree, &["switch", "--quiet", "-c", "try-fix", BRANCH]);
         commit(tree, "one.txt");
     };
-    names_both("taken back", |_| {}, work, &format!("{BRANCH}..better"));
+    names_both("taken back", |_| {}, work, &[&format!("{BRANCH}..better")]);
 }
 
 #[test]
@@ -2183,9 +2189,9 @@ fn a_commit_amended_to_take_back_the_one_beneath_it_says_nothing_of_its_work_bes
         commit(tree, "three.txt");
         // The run's branch has the one beneath by another commit, so undoing it is a change there.
         git(tree, &["switch", "--quiet", BRANCH]);
-        git(tree, &["cherry-pick", "try-fix~1"]);
+        pick_anew(tree, "try-fix~1");
     };
-    names_both("undone", |_| {}, work, "try-fix~1..better");
+    names_both("undone", |_| {}, work, &["try-fix~1..better"]);
 }
 
 #[test]
@@ -2216,12 +2222,51 @@ fn a_commit_amended_to_take_back_part_of_the_one_beneath_it_says_nothing_of_its_
         assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED);
     });
 
-    // With the one beneath on the run's branch already.
+    names_both("only the amended one's place", |_| {}, work, &[&format!("{BRANCH}..better")]);
+
+    // With what is taken back on the run's branch already: all beneath, or that alone.
     let picked = move |tree: &str| {
         work(tree);
-        git(tree, &["cherry-pick", "try-fix~1"]);
+        pick_anew(tree, "try-fix~1");
     };
-    names_both("picked", |_| {}, picked, "try-fix~1..better");
+    let alone = move |tree: &str| {
+        work(tree);
+        commit(tree, "one.txt");
+    };
+    names_both("alone", |_| {}, alone, &[&format!("{BRANCH}..better")]);
+    names_both("picked", |_| {}, picked, &["try-fix~1..better"]);
+}
+
+#[test]
+fn a_commit_amended_to_take_back_one_the_run_s_branch_has_says_nothing_of_its_work_whatever_else_is_on_its_line() {
+    /// Commit files on try-fix, and on `better`, from there, have the last commit amended to only take back one.txt, as
+    /// well as its own file, and three.txt committed on it.
+    fn undone(tree: &str, files: &[&str]) {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        for file in files {
+            commit(tree, file);
+        }
+        git(tree, &["switch", "--quiet", "-c", "better"]);
+        git(tree, &["rm", "--quiet", "one.txt", files[files.len() - 1]]);
+        git(tree, &["commit", "--quiet", "--amend", "-m", "undone"]);
+        commit(tree, "three.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+    }
+    let beneath = |tree: &str| {
+        undone(tree, &["zero.txt", "one.txt", "two.txt"]);
+        pick_anew(tree, "try-fix~1");
+    };
+    names_both("another beneath", |_| {}, beneath, &["better~3", "better~1", "better"]);
+    let between = |tree: &str| {
+        undone(tree, &["one.txt", "zero.txt", "two.txt"]);
+        pick_anew(tree, "try-fix~2");
+    };
+    names_both("another between", |_| {}, between, &["try-fix~2..better"]);
+    let forwarded = |tree: &str| {
+        undone(tree, &["one.txt", "two.txt"]);
+        git(tree, &["merge", "--quiet", "--ff-only", "try-fix~1"]);
+    };
+    names_both("the very commit", |_| {}, forwarded, &["try-fix~1..better"]);
 }
 
 #[test]

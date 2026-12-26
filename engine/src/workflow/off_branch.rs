@@ -207,7 +207,8 @@ impl Workflow<'_> {
     }
 
     /// Those of tips, last commits told's error was about, with a commit of told.made that branch still lacks
-    /// (has_all). It has them also where it has since got what the tip was amended to in tree. Errors: git's.
+    /// (has_all). It has them also where it has what the tip was amended to in tree, if that stands for it
+    /// (stands_for_amended). Errors: git's.
     fn not_taken_over(
         &self,
         tree: &str,
@@ -222,10 +223,9 @@ impl Workflow<'_> {
             if self.has_all(tree, branch, told, tip, &told.made)? {
                 continue;
             }
-            // One amended to what branch had already, as to nothing, says nothing of the tip's work.
             let amended = log.amended_to(tip);
             if amended == tip
-                || self.lacked(tree, &told.branch_at, amended)?.is_empty()
+                || !self.stands_for_amended(tree, &told.branch_at, amended)?
                 || !self.lacked(tree, &ours, amended)?.is_empty()
             {
                 still.push(tip.clone());
@@ -446,12 +446,9 @@ impl Workflow<'_> {
     }
 
     /// The works for whose sake at, a commit, need not be named beside other, another: each commit of made_there that
-    /// at has and other lacks, or, where other has not its work (has_work), what it was amended to. None where other
-    /// has neither. Nor does an amended one count that brings the run's branch, at the commit holds, nothing, as it
-    /// says nothing of the commit's own work. Two questions tell, each where the other does not: lacked, of all of its
-    /// line, where it takes back the commit beneath it, of which holds has a cherry-pick, so that its own change is one
-    /// there; has_work, of its own change alone, where it takes that back in part, so that the line still brings the
-    /// rest. Errors: git's.
+    /// at has and other lacks, or, where other has not its work (has_work), what it was amended to, if that stands for
+    /// it (stands_for_amended, with the commit the run's branch is at, holds). None where other has neither. Errors:
+    /// git's.
     fn works_in(
         &self,
         tree: &str,
@@ -467,8 +464,7 @@ impl Workflow<'_> {
             let amended = log.amended_to(commit);
             let work = if self.has_work(tree, other, commit)? == Some(true) {
                 commit
-            } else if !self.lacked(tree, holds, amended)?.is_empty()
-                && self.has_work(tree, holds, amended)? != Some(true)
+            } else if self.stands_for_amended(tree, holds, amended)?
                 && self.has_work(tree, other, amended)? == Some(true)
             {
                 amended
@@ -478,6 +474,19 @@ impl Workflow<'_> {
             works.insert(work.to_string());
         }
         Ok(Some(works))
+    }
+
+    /// Whether amended, a commit that replaced another, stands for that one's work: whether its own change is one on
+    /// the files of the pull request's head, which the round began from. Where it is none there, amended only takes
+    /// back what was committed beneath it since, wholly or in part, or changes nothing. The run's branch would not
+    /// tell, as it may have got what is taken back. Where git cannot tell (has_work), it stands.
+    ///
+    /// Nor does it stand where the run's branch, at the commit holds as the human is told, had amended already, by
+    /// whichever commits: they then have nothing to take over by it, so the branch having it does not say that they did
+    /// (TODO.md, "A commit that the run's branch has as amended is asked for as it was"). Errors: git's.
+    fn stands_for_amended(&self, tree: &str, holds: &str, amended: &str) -> Result<bool, OrchestratorError> {
+        let Some(fix) = self.state.watch_fixes.last() else { return Ok(true) };
+        Ok(self.has_work(tree, &fix.head, amended)? != Some(true) && !self.lacked(tree, holds, amended)?.is_empty())
     }
 
     /// Whether the files of at, a commit or a full ref, have the change of work, a commit, as at was left and by
