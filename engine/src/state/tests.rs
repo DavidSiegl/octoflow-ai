@@ -232,7 +232,7 @@ fn answering_reviews_and_a_review_rounds_fields_are_saved_only_when_set() {
         reply_failures: 0,
         questions: BTreeSet::new(),
         left_out: None,
-        made_before: BTreeSet::new(),
+        made_before: Some(BTreeSet::new()),
         known_off_branch: BTreeSet::new(),
         went_without: BTreeSet::new(),
         unknown: Object::new(),
@@ -352,7 +352,7 @@ fn a_review_round_is_worded_by_its_threads() {
         reply_failures: 0,
         questions: BTreeSet::new(),
         left_out: None,
-        made_before: BTreeSet::new(),
+        made_before: Some(BTreeSet::new()),
         known_off_branch: BTreeSet::new(),
         went_without: BTreeSet::new(),
         unknown: Object::new(),
@@ -397,7 +397,7 @@ fn a_fix_round_is_worded_with_its_cause_and_number_past_a_lowered_limit_too() {
         reply_failures: 0,
         questions: BTreeSet::new(),
         left_out: None,
-        made_before: BTreeSet::new(),
+        made_before: Some(BTreeSet::new()),
         known_off_branch: BTreeSet::new(),
         went_without: BTreeSet::new(),
         unknown: Object::new(),
@@ -771,7 +771,10 @@ fn a_fix_rounds_commits_off_the_branch_read_only_as_full_commit_ids() {
     };
     let fix = read([BASE_COMMIT; 6]).unwrap().watch_fixes.remove(0);
     let commits = BTreeSet::from([BASE_COMMIT.to_string()]);
-    assert_eq!((&fix.known_off_branch, &fix.went_without, &fix.made_before), (&commits, &commits, &commits));
+    assert_eq!(
+        (&fix.known_off_branch, &fix.went_without, fix.made_before.as_ref()),
+        (&commits, &commits, Some(&commits))
+    );
     assert_eq!(fix.left_out, Some(LeftOut { commits: commits.clone(), made: commits, branch_at: BASE_COMMIT.into() }));
     for text in ["--output=x", "main", ""] {
         for field in 0..6 {

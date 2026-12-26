@@ -604,6 +604,11 @@ impl FakeState {
                 let branch = self.worktrees.get(cwd)?;
                 Some(if branch == "HEAD" { status(1) } else { ok(&format!("refs/heads/{branch}\n")) })
             }
+            // Points HEAD at the branch it is on, for the log's sake.
+            ["-c", _, "symbolic-ref", "-m", _, "HEAD", at] => {
+                let branch = self.worktrees.get(cwd)?;
+                (at.strip_prefix("refs/heads/") == Some(branch)).then(|| ok(""))
+            }
             ["switch", "-c", name, _] => {
                 self.worktrees.insert(cwd.to_string(), name.to_string());
                 Some(ok(""))

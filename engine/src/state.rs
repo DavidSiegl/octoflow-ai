@@ -84,9 +84,9 @@ pub struct RunState {
     pub machine: Option<String>,
     /// The herdr server of this machine the run's workspace and agents are in: the one the engine that started the run
     /// reached, saved with the run's first state before its workspace opens, which a resume from another server
-    /// replaces once it opens a new workspace there (Agents::open). serve reaches the agents there, from whatever
-    /// environment it runs in. None for a run on a machine, whose herdr serves it, and for one whose server could not
-    /// be told (HerdrServer::of_environment): serve then reaches the server its own environment picks.
+    /// replaces once it opens a new workspace there (Agents::open). serve reaches the agents there, from whatever environment it runs in. None for a
+    /// run on a machine, whose herdr serves it, and for one whose server could not be told
+    /// (HerdrServer::of_environment): serve then reaches the server its own environment picks.
     pub herdr_server: Option<HerdrServer>,
     /// The current step's id, or quality, publish or done. main starts a run at its workflow's first step.
     pub phase: String,
@@ -191,8 +191,7 @@ pub struct RunState {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub open_questions: u32,
     /// How many fix rounds the watch may take (--max-watch-fixes), review rounds among them: a failing check, a
-    /// conflict or a review thread to answer it finds once that many have ended fails the run. Saved only when not
-    /// DEFAULT_MAX_WATCH_FIXES, which a state without it reads as.
+    /// conflict or a review thread to answer it finds once that many have ended fails the run. Saved only when not DEFAULT_MAX_WATCH_FIXES, which a state without it reads as.
     #[serde(default = "default_max_watch_fixes", skip_serializing_if = "is_default_max_watch_fixes")]
     pub max_watch_fixes: u32,
     /// The watch's fix rounds, in order, the kth one's files watch-fix-<k>*; the last one under way while its ended
@@ -423,15 +422,21 @@ pub struct WatchFix {
     /// that finds whether they did (Workflow::settle_left_out). Saved only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<LeftOut>,
-    /// The commits made in the round's worktree before the round that the run's branch did not have, by full id: the
-    /// round did not make them. Every other one made there counts as the round's, so all do in a round of a release
-    /// that did not save this. Saved only when not empty.
-    #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
-    pub made_before: BTreeSet<String>,
+    /// The commits made in the round's worktree before the round that the run's branch did not have as it began, by
+    /// full id: the round did not make them. Every other one made there counts as the round's, so all do in a round of
+    /// a release that did not save this, which reads as none. None, saved as null, until the round began, its worktree
+    /// ready for the first turn (Workflow::begin_fix_round). Saved only when None or not empty.
+    #[serde(
+        default = "none_made_before",
+        deserialize_with = "commits_made_before",
+        skip_serializing_if = "is_none_made_before"
+    )]
+    pub made_before: Option<BTreeSet<String>>,
     /// The last commits, by full id, of branches off the run's in the round's worktree that the human was told of and
     /// took over. They do not stop the round, nor does what they hold, but where the run's branch is gone with what was
-    /// taken over; once the human leaves any commit out they go to went_without. A release that did not save
-    /// made_before has those from before the round here too. Saved only when not empty.
+    /// taken over. Once the human leaves a commit out, those of the stops before that one go to went_without, with what
+    /// they hold. A release that did not save made_before has those from before the round here too. Saved only when not
+    /// empty.
     #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
     pub known_off_branch: BTreeSet<String>,
     /// The commits the round made off the run's branch, or on it before it was gone, by full id, that the human was
@@ -453,8 +458,8 @@ pub struct LeftOut {
     /// and none of the others had their changes, or those of the commit they were amended to.
     #[serde(deserialize_with = "commits_off_branch")]
     pub commits: BTreeSet<String>,
-    /// Of the commits the run's branch then lacked, those the round made in its worktree, by full id: the others are of
-    /// what it started the other branch from, such as a newer base.
+    /// Of the commits the run's branch then lacked, those the round made in its worktree, or had on the run's branch
+    /// when that went, by full id: the others are of what it started the other branch from, such as a newer base.
     #[serde(deserialize_with = "commits_off_branch")]
     pub made: BTreeSet<String>,
     /// The commit the run's branch was at when the human was first told, by full id: what it has beyond that came
@@ -782,9 +787,28 @@ fn fix_round_head<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::E
 
 /// Reads commits a fix round saved as off the run's branch, each refused as fix_round_head refuses one.
 fn commits_off_branch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<String>, D::Error> {
-    let commits = BTreeSet::<String>::deserialize(d)?;
-    let held: Result<_, D::Error> = commits.into_iter().map(|c| held_to(c, is_commit_id, COMMIT_ID)).collect();
-    held.map_err(|e| serde::de::Error::custom(format!("commits off the branch: {e}")))
+    all_commit_ids(BTreeSet::deserialize(d)?)
+}
+
+/// Reads WatchFix::made_before, null as None, each commit refused as commits_off_branch refuses one.
+fn commits_made_before<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<BTreeSet<String>>, D::Error> {
+    Option::deserialize(d)?.map(all_commit_ids).transpose()
+}
+
+/// commits, unless one is no full commit id.
+fn all_commit_ids<E: serde::de::Error>(commits: BTreeSet<String>) -> Result<BTreeSet<String>, E> {
+    let held: Result<_, E> = commits.into_iter().map(|c| held_to(c, is_commit_id, COMMIT_ID)).collect();
+    held.map_err(|e| E::custom(format!("commits off the branch: {e}")))
+}
+
+/// WatchFix::made_before of a round saved without it.
+fn none_made_before() -> Option<BTreeSet<String>> {
+    Some(BTreeSet::new())
+}
+
+/// Whether WatchFix::made_before reads the same when it is not saved.
+fn is_none_made_before(commits: &Option<BTreeSet<String>>) -> bool {
+    *commits == none_made_before()
 }
 
 /// Reads LeftOut::branch_at, refused as fix_round_head refuses a commit.
@@ -1104,9 +1128,9 @@ impl Backend {
 /// agents in herdr.
 pub const ACP_STATE_FORMAT: u64 = 3;
 
-/// The format of state.json this engine reads and writes for a herdr run, which its "format" field holds. A state.json
-/// written by a release before STATE_FORMAT_SINCE has no format, and is refused rather than read
-/// (RunState::from_saved): it was written in an earlier format no release reads any more.
+/// The format of state.json this engine reads and writes for a herdr run, which its "format" field holds. A state.json written by a
+/// release before STATE_FORMAT_SINCE has no format, and is refused rather than read (RunState::from_saved): it was
+/// written in an earlier format no release reads any more.
 pub const STATE_FORMAT: u64 = 2;
 
 /// The release that first wrote STATE_FORMAT.

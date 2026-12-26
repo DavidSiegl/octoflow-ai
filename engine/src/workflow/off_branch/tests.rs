@@ -121,7 +121,7 @@ fn a_rebase_of_another_branch_leaves_the_one_checked_out() {
         let strategy = ["rebase", "--quiet", "-X", "ours"];
         repo.git(&[&strategy[..], args].concat());
 
-        assert_eq!(made(&repo).run_branch_left_at.first(), Some(&last), "{args:?}");
+        assert_eq!(made(&repo).run_branch_left_at.last(), Some(&last), "{args:?}");
     }
 }
 
@@ -140,7 +140,7 @@ fn a_rebase_of_a_branch_returns_to_it_and_one_given_up_half_way_does_not() {
     assert!(repo.host.git(&repo.path, &["rebase", "other"]).is_err(), "no conflict");
     repo.git(&["rebase", "--quit"]);
 
-    assert_eq!(made(&repo).run_branch_left_at, [last, first]);
+    assert_eq!(made(&repo).run_branch_left_at, [first, last]);
 }
 
 #[test]

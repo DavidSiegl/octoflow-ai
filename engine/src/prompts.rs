@@ -282,8 +282,9 @@ pub const LOCKED_NOTE: &str = concat!(
     "If a report says a locked file is wrong, weigh that claim against the diff.",
 );
 
-/// Appended to the prompt of a fix round's turn when commits made in the round's worktree off the run's branch are no
-/// part of the round, as when an earlier turn of the round made them and the human left them out.
+/// Appended to the prompt of a fix round's turn when commits made in the round's worktree, off the run's branch or on
+/// it before it was gone, are no part of the round, as when an earlier turn of the round made them and the human left
+/// them out.
 pub const LEFT_OUT_NOTE: &str = concat!(
     "Commits were made in this working tree off the branch it has checked out: {commits}. What they did is part of ",
     "the change only where this working tree holds it too, whatever an earlier report of yours says, so go by the ",
