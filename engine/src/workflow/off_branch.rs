@@ -216,9 +216,11 @@ impl Workflow<'_> {
         let log = self.made_off_branch(tree, branch)?;
         let mut still = vec![];
         for tip in tips {
-            if !self.has_all(tree, branch, told, tip, &told.made)?
-                && !self.has_amended(tree, &log, tip, &told.branch_at, &ours)?
-            {
+            if self.has_all(tree, branch, told, tip, &told.made)? {
+                continue;
+            }
+            let amended = self.amended_anew(tree, &log, tip, &told.branch_at)?;
+            if !matches!(amended, Some(amended) if self.lacked(tree, &ours, amended)?.is_empty()) {
                 still.push(tip.clone());
             }
         }
@@ -412,8 +414,8 @@ impl Workflow<'_> {
     }
 
     /// Take from left.commits each whose work another of them has, so that taking over the others is enough
-    /// (has_work_by). Of two that have each other's, the one the run's branch was left at goes, as another branch may
-    /// still be there. left.unnamed gets them with the commits that have it, and left.made keeps their commits. Errors:
+    /// (counterparts). Of two that have each other's, the one the run's branch was left at goes, as another branch may
+    /// still be there. left.unnamed gets them with those counterparts, and left.made keeps their commits. Errors:
     /// git's.
     fn drop_held(
         &self,
@@ -427,7 +429,7 @@ impl Workflow<'_> {
         for at in places {
             let others: Vec<String> = left.commits.iter().filter(|other| **other != at).cloned().collect();
             for other in others {
-                if let Some(by) = self.has_work_by(tree, log, made_there, &left.branch_at, &other, &at)? {
+                if let Some(by) = self.counterparts(tree, log, made_there, &left.branch_at, &other, &at)? {
                     left.commits.remove(&at);
                     left.unnamed.insert(at, by);
                     break;
@@ -437,12 +439,12 @@ impl Workflow<'_> {
         Ok(())
     }
 
-    /// The commits by which other, a commit, has the work of at, another, whoever made them: those of the same change
-    /// as one of at's, and what at was amended to; or, where a squash hides which they are, those that change a file
-    /// that at's change too. Not those that at has too, so an empty set where other is made on top of at. None where
-    /// other lacks the work of a commit of made_there that at has, and was not made from what at was amended to. holds
-    /// is the commit the run's branch is at. Errors: git's.
-    fn has_work_by(
+    /// For each commit of made_there that at, a commit, has and other, another, lacks: a commit that other has and at
+    /// lacks, whoever made it, whose own change has all of that commit's, or of what that commit was amended to
+    /// (amended_anew). None where one of them has no such counterpart, as far as git can tell: where it cannot, naming
+    /// at too costs a turn, and leaving it out could lose work. holds is the commit the run's branch is at. Errors:
+    /// git's.
+    fn counterparts(
         &self,
         tree: &str,
         log: &MadeOffBranch,
@@ -451,65 +453,61 @@ impl Workflow<'_> {
         other: &str,
         at: &str,
     ) -> Result<Option<BTreeSet<String>>, OrchestratorError> {
-        let amended = self.has_amended(tree, log, at, holds, other)?;
-        if !amended && !self.lacked_of(made_there, tree, other, at)?.is_empty() {
-            return Ok(None);
-        }
-        let args = ["rev-list", "--cherry-mark", "--left-only", &format!("{other}...{at}")];
-        let marked = self.host.git(tree, &args)?;
-        let mut by: BTreeSet<String> =
-            marked.lines().filter_map(|line| line.strip_prefix('=')).map(str::to_string).collect();
-        if amended {
-            by.insert(log.amended_to(at).to_string());
-            return Ok(Some(by));
-        }
-        let mut squashed = self.unpicked(tree, other, at)?;
-        squashed.retain(|commit| made_there.contains(commit));
-        if !squashed.is_empty() {
-            let mut own = self.files_changed(tree, &format!("{other}..{at}"))?;
-            own.retain(|commit, _| squashed.contains(commit));
-            let files: BTreeSet<String> = own.into_values().flatten().collect();
-            let mut others = self.files_changed(tree, &format!("{holds}..{other}"))?;
-            others.retain(|_, changed| !changed.is_disjoint(&files));
-            by.extend(others.into_keys());
-        }
-        Ok(Some(by))
-    }
-
-    /// Each commit of range, by full id -> the paths it changes, as git quotes them; a merge's against its first
-    /// parent. Errors: git's.
-    fn files_changed(&self, tree: &str, range: &str) -> Result<BTreeMap<String, BTreeSet<String>>, OrchestratorError> {
-        // A path with a tab is quoted, so only the commits' own lines start with one.
-        let show = ["--format=%x09%H", "--name-only", "--no-renames", "--diff-merges=first-parent", range, "--"];
-        let listed = self.host.git_verbatim(tree, &[&LOG[..], &show].concat())?;
-        let mut changed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let mut commit = String::new();
-        for line in String::from_utf8_lossy(&listed).lines().filter(|line| !line.is_empty()) {
-            if let Some(id) = line.strip_prefix('\t') {
-                commit = id.to_string();
-                changed.insert(commit.clone(), BTreeSet::new());
-            } else if let Some(files) = changed.get_mut(&commit) {
-                files.insert(line.to_string());
+        let own = self.host.git(tree, &["rev-list", &format!("{other}..{at}")])?;
+        let line = self.host.git(tree, &["rev-list", "--no-merges", &format!("{at}..{other}")])?;
+        let (made, rest): (Vec<&str>, Vec<&str>) = line.lines().partition(|commit| made_there.contains(*commit));
+        let held = self.host.git(tree, &["rev-parse", "--verify", &format!("{other}^{{tree}}")])?;
+        let mut found = BTreeSet::new();
+        for commit in own.lines().filter(|commit| made_there.contains(*commit)) {
+            let mut counterpart = None;
+            for work in [Some(commit), self.amended_anew(tree, log, commit, holds)?].into_iter().flatten() {
+                // The base may have come far, so its commits are gone through only where one of them can have it.
+                let anywhere = self.merged(tree, &format!("{work}^"), other, work)?.as_deref() == Some(held.trim());
+                for by in made.iter().chain(rest.iter().filter(|_| anywhere)) {
+                    if counterpart.is_none() && self.has_change(tree, by, work)? {
+                        counterpart = Some(by.to_string());
+                    }
+                }
             }
+            let Some(counterpart) = counterpart else { return Ok(None) };
+            found.insert(counterpart);
         }
-        Ok(changed)
+        Ok(Some(found))
     }
 
-    /// Whether commit was amended in tree, by its HEAD log, log, to one that ours, a commit or a full ref, has all of.
-    /// Not where before, a commit, had all of that too, as of one amended to change nothing: that ours has it then says
+    /// Whether the change of by, a commit, has all of the change of work, another: made where work's was made already,
+    /// it leads to the same files as made without. Not where work changes nothing, or git cannot tell: at a conflict,
+    /// or before git 2.40. Errors: git's.
+    fn has_change(&self, tree: &str, by: &str, work: &str) -> Result<bool, OrchestratorError> {
+        let (parent, before) = (format!("{by}^"), format!("{work}^"));
+        if self.host.git_run(tree, &["diff-tree", "--quiet", &before, work], DEFAULT_TIMEOUT)?.status != 1 {
+            return Ok(false);
+        }
+        let without = self.merged(tree, &parent, &before, by)?;
+        Ok(by == work || without.is_some() && without == self.merged(tree, &parent, work, by)?)
+    }
+
+    /// The tree that ours has with what leads from base to theirs, all commits, by full id; None where git cannot tell,
+    /// as has_change says. Errors: git's.
+    fn merged(&self, tree: &str, base: &str, ours: &str, theirs: &str) -> Result<Option<String>, OrchestratorError> {
+        let base = format!("--merge-base={base}");
+        let args = ["merge-tree", "--write-tree", "--no-messages", &base, ours, theirs];
+        let merged = self.host.git_run(tree, &args, DEFAULT_TIMEOUT)?;
+        Ok((merged.status == 0).then(|| merged.stdout.trim().to_string()))
+    }
+
+    /// The commit that commit was amended to in tree, by its HEAD log, log; None where it was not. Nor where before, a
+    /// commit, had all of that one too, as of one amended to change nothing: that another place has it then says
     /// nothing of commit's work. Errors: git's.
-    fn has_amended(
+    fn amended_anew<'a>(
         &self,
         tree: &str,
-        log: &MadeOffBranch,
-        commit: &str,
+        log: &'a MadeOffBranch,
+        commit: &'a str,
         before: &str,
-        ours: &str,
-    ) -> Result<bool, OrchestratorError> {
+    ) -> Result<Option<&'a str>, OrchestratorError> {
         let amended = log.amended_to(commit);
-        Ok(amended != commit
-            && !self.lacked(tree, before, amended)?.is_empty()
-            && self.lacked(tree, ours, amended)?.is_empty())
+        Ok((amended != commit && !self.lacked(tree, before, amended)?.is_empty()).then_some(amended))
     }
 
     /// Those of commits among what tip has and ours lacks (lacked). Errors: git's.
@@ -584,11 +582,6 @@ impl Workflow<'_> {
                 return Ok(vec![]);
             }
         }
-        self.unpicked(tree, ours, tip)
-    }
-
-    /// As lacked, but None only for what ours has by a commit of the same change each, not for what it has squashed.
-    fn unpicked(&self, tree: &str, ours: &str, tip: &str) -> Result<Vec<String>, OrchestratorError> {
         let range = format!("{ours}...{tip}");
         let listed = self.host.git(tree, &["rev-list", "--cherry-pick", "--right-only", &range])?;
         Ok(listed.lines().map(str::to_string).collect())

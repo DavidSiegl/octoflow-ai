@@ -1857,3 +1857,172 @@ fn a_commit_the_error_left_out_beside_a_later_one_on_a_newer_base_is_not_asked_f
         });
     }
 }
+
+/// Play a round whose role leaves commits on try-fix and, with all of their work, on `better`, by work; main has moved
+/// on by moved_on. Assert that the error names `better` alone. The human picks each of picks there, the round's own.
+/// With passed_over, a commit of try-fix whose work `better` has by one of the base's, the resume must then stop for
+/// try-fix, and the human picks that. Either way the round ends in the next resume, with its report and all of files.
+fn takes_over_only_the_round_s(
+    what: &str,
+    moved_on: impl Fn(&Project),
+    work: impl Fn(&str) + 'static,
+    picks: &str,
+    passed_over: Option<&str>,
+    files: &[&str],
+) {
+    let work = move |tree: &str| {
+        work(tree);
+        git(tree, &["switch", "--quiet", BRANCH]);
+    };
+    in_round(review(), vec![turn(FIXED, work)], |p, wf, _, _| {
+        moved_on(p);
+        let head = &git(&p.own(), &["rev-parse", "HEAD"]);
+        wf.state.watch_fixes[0].head = head.clone();
+        let error = go_on(wf).unwrap_err();
+        let at = |name: &str| git(&p.repo.path, &["rev-parse", name]);
+        assert!(error.contains(&format!("..{}`", at("better"))), "{what}: {error}");
+        assert!(!error.contains(&at("try-fix")), "{what}: {error}");
+
+        git(&p.own(), &["cherry-pick", picks]);
+        if let Some(commit) = passed_over {
+            let error = go_on(wf).err().unwrap_or_else(|| panic!("{what}: did not stop"));
+            assert!(error.contains(&at("try-fix")), "{what}: {error}");
+            assert_nothing_said(p, wf, head);
+            git(&p.own(), &["cherry-pick", commit]);
+        }
+        go_on(wf).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        assert_eq!(pushed_files(p, wf, head), files, "{what}");
+        assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED, "{what}");
+    });
+}
+
+/// A file of eight lines, the third and the last as given.
+fn eight_lines(third: &str, last: &str) -> String {
+    format!("one\ntwo\n{third}\nfour\nfive\nsix\nseven\n{last}\n")
+}
+
+/// Amend the commit HEAD is at to have two.txt too.
+fn amend_by_two(tree: &str) {
+    put(&format!("{tree}/two.txt"), "two\n");
+    git(tree, &["add", "two.txt"]);
+    git(tree, &["commit", "--quiet", "--amend", "-m", "with two"]);
+}
+
+#[test]
+fn a_commit_beneath_an_amended_one_that_the_base_has_in_a_larger_one_is_told_of() {
+    let moved_on = |p: &Project| drop(p.repo.commit(&[("x.txt", "x.txt\n"), ("z.txt", "z\n")], "main moved on"));
+    let start = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix", "main~1"]);
+        commit(tree, "x.txt");
+        commit(tree, "one.txt");
+        git(tree, &["switch", "--quiet", "-c", "better"]);
+        amend_by_two(tree);
+    };
+    let files = ["one.txt", "two.txt", "x.txt"];
+    takes_over_only_the_round_s(
+        "rebased onto the base",
+        moved_on,
+        move |tree| {
+            start(tree);
+            git(tree, &["rebase", "--quiet", "main"]);
+        },
+        "main..better",
+        Some("try-fix~1"),
+        &files,
+    );
+    takes_over_only_the_round_s(
+        "picked on the base",
+        moved_on,
+        move |tree| {
+            start(tree);
+            let amended = git(tree, &["rev-parse", "HEAD"]);
+            git(tree, &["reset", "--quiet", "--hard", "main"]);
+            git(tree, &["cherry-pick", &amended]);
+        },
+        "main..better",
+        Some("try-fix~1"),
+        &files,
+    );
+}
+
+#[test]
+fn a_commit_whose_change_the_base_has_in_a_file_it_renamed_is_told_of() {
+    let moved_on = move |p: &Project| {
+        p.repo.commit(&[("old.txt", &eight_lines("three", "eight"))], "old");
+        p.repo.git(&["mv", "old.txt", "new.txt"]);
+        p.repo.git(&["commit", "--quiet", "-m", "renamed"]);
+        // The pull request has the rename too, by another commit than the one that changes a line.
+        git(&p.own(), &["merge", "--quiet", "--no-edit", "main"]);
+        git(&p.own(), &["push", "--quiet", "origin", BRANCH]);
+        p.repo.commit(&[("new.txt", &eight_lines("THREE", "eight"))], "main moved on");
+    };
+    let work = move |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix", "main~2"]);
+        put(&format!("{tree}/old.txt"), &eight_lines("THREE", "eight"));
+        git(tree, &["commit", "--quiet", "-a", "-m", "the round's own"]);
+        git(tree, &["switch", "--quiet", "-c", "better", "main"]);
+        commit(tree, "next.txt");
+    };
+    let files = ["new.txt", "next.txt"];
+    takes_over_only_the_round_s("renamed", moved_on, work, "main..better", Some("try-fix"), &files);
+}
+
+#[test]
+fn a_squash_on_a_newer_base_is_all_that_is_asked_for_beside_the_commits_it_has() {
+    let changed = |p: &Project| drop(p.repo.commit(&[("f.txt", "theirs\n")], "main moved on"));
+    let on_a_file_of_the_base = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix", "main"]);
+        commit(tree, "one.txt");
+        put(&format!("{tree}/f.txt"), &eight_lines("theirs", "ours"));
+        git(tree, &["commit", "--quiet", "-a", "-m", "f"]);
+        git(tree, &["switch", "--quiet", "-c", "better", "main"]);
+        git(tree, &["merge", "--quiet", "--squash", "try-fix"]);
+        git(tree, &["commit", "--quiet", "-m", "both"]);
+        commit(tree, "three.txt");
+    };
+    let on_a_file_of_both = |p: &Project| {
+        p.repo.commit(&[("f.txt", &eight_lines("three", "eight"))], "f");
+        git(&p.own(), &["merge", "--quiet", "--no-edit", "main"]);
+        git(&p.own(), &["push", "--quiet", "origin", BRANCH]);
+        p.repo.commit(&[("f.txt", &eight_lines("theirs", "eight"))], "main moved on");
+    };
+    let files = ["f.txt", "one.txt", "three.txt"];
+    takes_over_only_the_round_s(
+        "the base's file",
+        on_a_file_of_both,
+        on_a_file_of_the_base,
+        "main..better",
+        None,
+        &files,
+    );
+
+    let amended_first = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix", "main"]);
+        commit(tree, "one.txt");
+        git(tree, &["switch", "--quiet", "-c", "better"]);
+        amend_one(tree);
+        commit(tree, "two.txt");
+        git(tree, &["reset", "--quiet", "--soft", "main"]);
+        git(tree, &["commit", "--quiet", "-m", "both"]);
+    };
+    let files = ["one.txt", "two.txt"];
+    takes_over_only_the_round_s("amended first", changed, amended_first, "main..better", None, &files);
+
+    let another_base = |p: &Project| {
+        changed(p);
+        let side = format!("{}-side", p.own());
+        p.repo.git(&["worktree", "add", "--quiet", "-b", "release", &side, "main~1"]);
+        git(&side, &["-c", "user.name=role", "cherry-pick", "main"]);
+        p.repo.git(&["worktree", "remove", &side]);
+    };
+    let from_another_base = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix", "release"]);
+        commit(tree, "one.txt");
+        commit(tree, "two.txt");
+        git(tree, &["switch", "--quiet", "-c", "better", "main"]);
+        git(tree, &["cherry-pick", "--no-commit", "release..try-fix"]);
+        git(tree, &["commit", "--quiet", "-m", "both"]);
+    };
+    takes_over_only_the_round_s("from another base", another_base, from_another_base, "main..better", None, &files);
+}
