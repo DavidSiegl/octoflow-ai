@@ -2269,6 +2269,175 @@ fn a_commit_amended_to_take_back_one_the_run_s_branch_has_says_nothing_of_its_wo
     names_both("the very commit", |_| {}, forwarded, &["try-fix~1..better"]);
 }
 
+/// Commit in tree that file has text.
+fn commit_text(tree: &str, file: &str, text: &str) {
+    put(&format!("{tree}/{file}"), text);
+    git(tree, &["add", file]);
+    git(tree, &["commit", "--quiet", "-m", text.trim()]);
+}
+
+/// From where tree is, commit beneath and then two.txt on try-fix, and on `better`, from there, have the last commit
+/// amended by change, which leaves tree as that one is to be. Leaves tree on `better`.
+fn amended_beside(tree: &str, beneath: impl Fn(&str), change: impl Fn(&str)) {
+    git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+    beneath(tree);
+    commit(tree, "two.txt");
+    git(tree, &["switch", "--quiet", "-c", "better"]);
+    change(tree);
+    git(tree, &["add", "--all"]);
+    git(tree, &["commit", "--quiet", "--amend", "-m", "amended"]);
+}
+
+/// Have beside.txt in tree in place of two.txt.
+fn swap_two(tree: &str) {
+    git(tree, &["rm", "--quiet", "two.txt"]);
+    put(&format!("{tree}/beside.txt"), "beside.txt\n");
+}
+
+#[test]
+fn a_commit_whose_amended_one_the_run_s_branch_has_already_is_told_of_whatever_else_is_on_that_one_s_line() {
+    let one = |tree: &str| commit(tree, "one.txt");
+    let picked = move |tree: &str| {
+        amended_beside(tree, one, swap_two);
+        git(tree, &["switch", "--quiet", BRANCH]);
+        pick_anew(tree, "better");
+    };
+    names_both("picked", |_| {}, picked, &["better~1"]);
+}
+
+#[test]
+fn a_commit_whose_amended_one_the_run_s_branch_has_already_is_told_of_also_with_another_made_on_that() {
+    let went_on = |tree: &str| {
+        amended_beside(tree, |tree| commit(tree, "one.txt"), swap_two);
+        commit(tree, "three.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+        pick_anew(tree, "better~1");
+    };
+    names_both("went on", |_| {}, went_on, &["better~2", "better"]);
+}
+
+#[test]
+fn a_commit_whose_amended_one_s_change_the_run_s_branch_has_by_a_commit_of_its_own_is_told_of() {
+    let alike = |tree: &str| {
+        amended_beside(tree, |tree| commit(tree, "one.txt"), swap_two);
+        git(tree, &["switch", "--quiet", BRANCH]);
+        commit(tree, "beside.txt");
+    };
+    names_both("alike", |_| {}, alike, &["better~1"]);
+}
+
+#[test]
+fn a_commit_amended_to_drop_or_rename_its_file_is_told_of_beside_the_amended_one() {
+    let one = |tree: &str| commit(tree, "one.txt");
+    let picks = [&format!("{BRANCH}..better")[..]];
+    names_both("dropped for another", |_| {}, move |tree| amended_beside(tree, one, swap_two), &picks);
+    let rename = |tree: &str| drop(git(tree, &["mv", "two.txt", "moved.txt"]));
+    names_both("renamed", |_| {}, move |tree| amended_beside(tree, one, rename), &picks);
+}
+
+#[test]
+fn a_commit_amended_to_drop_its_file_and_a_part_of_the_one_beneath_is_told_of_beside_the_amended_one() {
+    let part = |tree: &str| {
+        amended_beside(
+            tree,
+            |tree| commit_text(tree, "one.txt", "a\nb\n"),
+            |tree| {
+                git(tree, &["rm", "--quiet", "two.txt"]);
+                put(&format!("{tree}/one.txt"), "a\n");
+            },
+        );
+        commit(tree, "three.txt");
+    };
+    names_both("in part", |_| {}, part, &[&format!("{BRANCH}..better")]);
+}
+
+#[test]
+fn a_commit_amended_to_set_its_file_back_to_what_it_was_earlier_on_the_line_is_told_of() {
+    // First made by the round, or by the base that the round merged.
+    for merged in [false, true] {
+        let moved_on = |p: &Project| drop(p.repo.commit(&[("base.txt", "first\n")], "main moved on"));
+        let work = move |tree: &str| {
+            if merged {
+                git(tree, &["merge", "--quiet", "--no-edit", "main"]);
+            }
+            git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+            if !merged {
+                commit_text(tree, "base.txt", "first\n");
+            }
+            commit_text(tree, "base.txt", "second\n");
+            commit_text(tree, "base.txt", "third\n");
+            git(tree, &["switch", "--quiet", "-c", "better"]);
+            put(&format!("{tree}/base.txt"), "first\n");
+            git(tree, &["commit", "--quiet", "--all", "--amend", "-m", "back"]);
+            commit(tree, "three.txt");
+        };
+        names_both(&format!("{merged}"), moved_on, work, &[&format!("{BRANCH}..better")]);
+    }
+}
+
+/// Have the run's branch and main each change a.txt, the first one's change pushed.
+fn a_changed_on_both(p: &Project) {
+    change(&p.repo.path, "theirs");
+    change(&p.own(), "ours");
+    git(&p.own(), &["push", "--quiet", "origin", BRANCH]);
+}
+
+/// Merge main into the branch tree is on, where both changed a.txt, resolved to "both", and commit work on that:
+/// zero.txt, a.txt as "more" and two.txt on try-fix, and on `better` the last amended to only take a.txt back to
+/// "both", with three.txt on it.
+fn taken_back_on_a_merge(tree: &str) {
+    assert!(ProcessHost::local(&Interrupt::new()).git(tree, &["merge", "--quiet", "main"]).is_err(), "no conflict");
+    commit_text(tree, "a.txt", "both\n");
+    amended_beside(
+        tree,
+        |tree| {
+            commit(tree, "zero.txt");
+            commit_text(tree, "a.txt", "more\n");
+        },
+        |tree| {
+            git(tree, &["rm", "--quiet", "two.txt"]);
+            put(&format!("{tree}/a.txt"), "both\n");
+        },
+    );
+    commit(tree, "three.txt");
+}
+
+#[test]
+fn a_commit_amended_to_take_back_the_one_beneath_it_on_a_merge_with_a_conflict_is_told_of() {
+    names_both("on a merge", a_changed_on_both, taken_back_on_a_merge, &[&format!("{BRANCH}..better")]);
+}
+
+#[test]
+fn a_commit_amended_to_take_back_the_one_beneath_it_on_a_merge_is_told_of_where_the_run_s_branch_has_that() {
+    let picked = |tree: &str| {
+        taken_back_on_a_merge(tree);
+        git(tree, &["switch", "--quiet", BRANCH]);
+        pick_anew(tree, "try-fix~1");
+    };
+    names_both("picked on a merge", a_changed_on_both, picked, &["better~3", "better~1", "better"]);
+}
+
+#[test]
+fn a_commit_amended_to_take_back_a_change_of_the_base_s_file_on_a_merge_is_told_of() {
+    let moved_on = |p: &Project| drop(p.repo.commit(&[("base.txt", "base\n")], "main moved on"));
+    let work = |tree: &str| {
+        git(tree, &["merge", "--quiet", "--no-edit", "main"]);
+        amended_beside(
+            tree,
+            |tree| {
+                commit(tree, "zero.txt");
+                commit_text(tree, "base.txt", "more\n");
+            },
+            |tree| {
+                git(tree, &["rm", "--quiet", "two.txt"]);
+                put(&format!("{tree}/base.txt"), "base\n");
+            },
+        );
+        commit(tree, "three.txt");
+    };
+    names_both("the base's file", moved_on, work, &[&format!("{BRANCH}..better")]);
+}
+
 #[test]
 fn of_two_commits_and_a_squash_of_them_either_is_enough() {
     // Each branch has all of the other's work, so the error may name either.

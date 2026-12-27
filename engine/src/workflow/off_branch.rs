@@ -208,7 +208,7 @@ impl Workflow<'_> {
 
     /// Those of tips, last commits told's error was about, with a commit of told.made that branch still lacks
     /// (has_all). It has them also where it has what the tip was amended to in tree, if that stands for it
-    /// (stands_for_amended). Errors: git's.
+    /// (stands_for). Errors: git's.
     fn not_taken_over(
         &self,
         tree: &str,
@@ -225,7 +225,7 @@ impl Workflow<'_> {
             }
             let amended = log.amended_to(tip);
             if amended == tip
-                || !self.stands_for_amended(tree, &told.branch_at, amended)?
+                || !self.stands_for(tree, &told.branch_at, amended, tip)?
                 || !self.lacked(tree, &ours, amended)?.is_empty()
             {
                 still.push(tip.clone());
@@ -447,7 +447,7 @@ impl Workflow<'_> {
 
     /// The works for whose sake at, a commit, need not be named beside other, another: each commit of made_there that
     /// at has and other lacks, or, where other has not its work (has_work), what it was amended to, if that stands for
-    /// it (stands_for_amended, with the commit the run's branch is at, holds). None where other has neither. Errors:
+    /// it (stands_for, with the commit the run's branch is at, holds). None where other has neither. Errors:
     /// git's.
     fn works_in(
         &self,
@@ -464,7 +464,7 @@ impl Workflow<'_> {
             let amended = log.amended_to(commit);
             let work = if self.has_work(tree, other, commit)? == Some(true) {
                 commit
-            } else if self.stands_for_amended(tree, holds, amended)?
+            } else if self.stands_for(tree, holds, amended, commit)?
                 && self.has_work(tree, other, amended)? == Some(true)
             {
                 amended
@@ -476,17 +476,39 @@ impl Workflow<'_> {
         Ok(Some(works))
     }
 
-    /// Whether amended, a commit that replaced another, stands for that one's work: whether its own change is one on
-    /// the files of the pull request's head, which the round began from. Where it is none there, amended only takes
-    /// back what was committed beneath it since, wholly or in part, or changes nothing. The run's branch would not
-    /// tell, as it may have got what is taken back. Where git cannot tell (has_work), it stands.
+    /// Whether amended, a commit that commit was amended to, stands for commit's work: whether it leaves every file
+    /// that commit changed otherwise than it was in any commit beneath amended, back to the pull request's head, that
+    /// included. It then has the role's last version of each, whatever that left out. One dropped, renamed, or set back
+    /// to what it was earlier on that line is work of commit's that amended does not have. The files tell this where
+    /// the changes would not: other work of amended's, or of a commit beneath it, says nothing of commit's.
     ///
-    /// Nor does it stand where the run's branch, at the commit holds as the human is told, had amended already, by
-    /// whichever commits: they then have nothing to take over by it, so the branch having it does not say that they did
-    /// (TODO.md, "A commit that the run's branch has as amended is asked for as it was"). Errors: git's.
-    fn stands_for_amended(&self, tree: &str, holds: &str, amended: &str) -> Result<bool, OrchestratorError> {
-        let Some(fix) = self.state.watch_fixes.last() else { return Ok(true) };
-        Ok(self.has_work(tree, &fix.head, amended)? != Some(true) && !self.lacked(tree, holds, amended)?.is_empty())
+    /// Nor does it stand where the run's branch, at the commit holds as the human is told, has amended's own change
+    /// already, by whichever commit (has_work): they then have nothing to take over by it, so the branch having it does
+    /// not say that they did (TODO.md, "A commit that the run's branch has as amended is asked for as it was"). Errors:
+    /// git's.
+    fn stands_for(&self, tree: &str, holds: &str, amended: &str, commit: &str) -> Result<bool, OrchestratorError> {
+        if self.has_work(tree, holds, amended)? == Some(true) {
+            return Ok(false);
+        }
+        let Some(fix) = self.state.watch_fixes.last() else { return Ok(false) };
+        let changed = self.changed_files(tree, &["--root", "--diff-merges=first-parent", commit])?;
+        // With what the line began from, which is not the pull request's head where the role started from another one.
+        let line = self.host.git(tree, &["rev-list", "--boundary", amended, &format!("^{}", fix.head)])?;
+        let beneath = line.lines().map(|at| at.trim_start_matches('-')).filter(|at| *at != amended);
+        for at in beneath.chain([fix.head.as_str()]) {
+            if !changed.is_subset(&self.changed_files(tree, &[at, amended])?) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The paths of the files that `git diff-tree` tells of in tree for commits, its arguments: one, for what it
+    /// changed, or two, for what they have differently. A renamed file is there by both its names. Errors: git's.
+    fn changed_files(&self, tree: &str, commits: &[&str]) -> Result<BTreeSet<Vec<u8>>, OrchestratorError> {
+        let args = [&["diff-tree", "--no-commit-id", "-r", "-z", "--name-only", "--no-renames"], commits].concat();
+        let listed = self.host.git_verbatim(tree, &args)?;
+        Ok(listed.split(|&byte| byte == 0).filter(|path| !path.is_empty()).map(<[u8]>::to_vec).collect())
     }
 
     /// Whether the files of at, a commit or a full ref, have the change of work, a commit, as at was left and by

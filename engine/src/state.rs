@@ -468,8 +468,8 @@ pub struct LeftOut {
     pub made: BTreeSet<String>,
     /// Each such place that an error left unnamed -> the works by which it was: each commit made in the round's
     /// worktree, also before the round, that it has and another place, named or itself here, lacks, or what that commit
-    /// was amended to, whichever has its work in the files of the other place. Empty where that has all of those
-    /// commits themselves. By full id. Saved only when not empty.
+    /// was amended to, where that stands for it (Workflow::stands_for); whichever has its work in the files of the
+    /// other place. Empty where that has all of those commits themselves. By full id. Saved only when not empty.
     #[serde(default, deserialize_with = "commits_unnamed", skip_serializing_if = "BTreeMap::is_empty")]
     pub unnamed: BTreeMap<String, BTreeSet<String>>,
     /// The commit the run's branch was at when the human was first told, by full id: what it has beyond that came
