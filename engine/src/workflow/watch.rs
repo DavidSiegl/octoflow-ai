@@ -234,7 +234,7 @@ impl<'a> Workflow<'a> {
     /// before a resume; post_replies'; saving fails.
     pub(super) fn fix_round(&mut self, url: &str, threads: &[ReviewThread]) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
-        let mut fix = self.state.watch_fixes[k - 1].clone();
+        let fix = self.state.watch_fixes[k - 1].clone();
         if fix.pushed.is_some() {
             return self.post_replies(url);
         }
@@ -248,37 +248,7 @@ impl<'a> Workflow<'a> {
             local_gate::preflight(self.host)?;
         }
         self.open_fix_tree(&fix.head)?;
-        let report_path = format!("{}/watch-fix-{k}.md", self.state.dir());
-        let at = loop {
-            // open_fix_tree and asks_again change the record.
-            fix = self.state.watch_fixes[k - 1].clone();
-            let text = match &fix.cause {
-                FixCause::Conflict(files) => self.conflict_prompt(&fix.head, files, &report_path)?,
-                FixCause::Checks(_) => match self.checks_prompt(url, k, &fix.head, &report_path)? {
-                    Some(text) => Some(text),
-                    None => {
-                        let said =
-                            format!("fix round {k} ended: GitHub lists no failed check of {} any more", fix.head);
-                        return self.end_fix_round(FixEnd::Dropped, &said);
-                    }
-                },
-                FixCause::Review(ids) => match self.review_prompt(k, &fix.head, ids, threads, &report_path)? {
-                    Some(text) => Some(text),
-                    None => {
-                        let said = format!("fix round {k} ended: a review thread it answers is no longer unresolved");
-                        return self.end_fix_round(FixEnd::Dropped, &said);
-                    }
-                },
-            };
-            if let Some(text) = text {
-                let text = text + &self.left_out_note(k)?;
-                self.answer_round(k, &fix, &report_path, text)?;
-            }
-            let at = self.commit_fix(k, &fix)?;
-            if !self.asks_again(k, &fix, &at, &report_path)? {
-                break at;
-            }
-        };
+        let Some(at) = self.take_fix_turns(url, k, threads)? else { return Ok(()) };
         if at != fix.head {
             let (wd, leaks) = (self.state.work_dir().to_string(), self.state.leaks_path(&format!("watch-fix-{k}")));
             self.push_branch(&wd, &fix.head, &leaks)?;
@@ -295,12 +265,55 @@ impl<'a> Workflow<'a> {
         self.end_fix_round(FixEnd::Pushed(at), &said)
     }
 
+    /// Have the role take fix round k, for the pull request at url, in the round's worktree, already open, until there
+    /// is a commit to push: prompt it for what the round answers (threads as fix_round's), have it take its turns
+    /// (answer_round) and commit what they changed (commit_fix), once more where asks_again says so. Returns the
+    /// branch's commit, the pull request's head where the round made none; None once the round is ended, dropped, as
+    /// what it answers is gone: no failed check is listed any more, or a thread was resolved since. Errors: the
+    /// prompts', answer_round's, commit_fix's, asks_again's and end_fix_round's.
+    fn take_fix_turns(&mut self, url: &str, k: usize, threads: &[ReviewThread]) -> Outcome<Option<String>> {
+        let report_path = format!("{}/watch-fix-{k}.md", self.state.dir());
+        loop {
+            // Read each time: asks_again changes where the round's quality rounds start.
+            let fix = self.state.watch_fixes[k - 1].clone();
+            let text = match &fix.cause {
+                FixCause::Conflict(files) => self.conflict_prompt(&fix.head, files, &report_path)?,
+                FixCause::Checks(_) => match self.checks_prompt(url, k, &fix.head, &report_path)? {
+                    Some(text) => Some(text),
+                    None => {
+                        let said =
+                            format!("fix round {k} ended: GitHub lists no failed check of {} any more", fix.head);
+                        self.end_fix_round(FixEnd::Dropped, &said)?;
+                        return Ok(None);
+                    }
+                },
+                FixCause::Review(ids) => match self.review_prompt(k, &fix.head, ids, threads, &report_path)? {
+                    Some(text) => Some(text),
+                    None => {
+                        let said = format!("fix round {k} ended: a review thread it answers is no longer unresolved");
+                        self.end_fix_round(FixEnd::Dropped, &said)?;
+                        return Ok(None);
+                    }
+                },
+            };
+            if let Some(text) = text {
+                let text = text + &self.left_out_note(k)?;
+                self.answer_round(k, &fix, &report_path, text)?;
+            }
+            let at = self.commit_fix(k, &fix)?;
+            if !self.asks_again(k, &fix, &at, &report_path)? {
+                return Ok(Some(at));
+            }
+        }
+    }
+
     /// Whether the role of fix round k, fix, is to take its turn once more before anything is pushed or posted: a
     /// review round's report at report_path answers a thread `fixed`, but the files of at, the commit the round is
     /// about to push, are those of the pull request's head, whatever became of the change. The round's reports are
     /// then moved aside (unchanged_path), so that review_prompt asks for the threads again and the gate judges the
-    /// round anew; the report's one retry (RunState::retried) counts as used. False once the role was asked so: what it then reports counts as written, as a change pushed before
-    /// the round is rightly `fixed`. Errors: git's; a file cannot be read or moved; saving fails.
+    /// round anew; the report's one retry (RunState::retried) counts as used. False once the role was asked so: what it
+    /// then reports counts as written, as a change pushed before the round is rightly `fixed`. Errors: git's; a file
+    /// cannot be read or moved; saving fails.
     fn asks_again(&mut self, k: usize, fix: &WatchFix, at: &str, report_path: &str) -> Outcome<bool> {
         let FixCause::Review(ids) = &fix.cause else { return Ok(false) };
         if self.asked_again(report_path)? {

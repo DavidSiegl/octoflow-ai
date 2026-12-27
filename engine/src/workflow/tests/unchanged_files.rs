@@ -1,5 +1,5 @@
-//! A review round whose report says `fixed` but which would leave the pull request's files as they are: its role is asked
-//! once more before anything is pushed or posted, and what it then reports is posted as written.
+//! A review round whose report says `fixed` but which would leave the pull request's files as they are: its role is
+//! asked once more before anything is pushed or posted, and what it then reports is posted as written.
 //!
 //! Not here: commits left off the run's branch, which stop the round first (left_off_branch.rs).
 
