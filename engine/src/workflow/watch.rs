@@ -299,7 +299,7 @@ impl<'a> Workflow<'a> {
     /// review round's report at report_path answers a thread `fixed`, but the files of at, the commit the round is
     /// about to push, are those of the pull request's head, whatever became of the change. The round's reports are
     /// then moved aside (unchanged_path), so that review_prompt asks for the threads again and the gate judges the
-    /// round anew. False once the role was asked so: what it then reports counts as written, as a change pushed before
+    /// round anew; the report's one retry (RunState::retried) counts as used. False once the role was asked so: what it then reports counts as written, as a change pushed before
     /// the round is rightly `fixed`. Errors: git's; a file cannot be read or moved; saving fails.
     fn asks_again(&mut self, k: usize, fix: &WatchFix, at: &str, report_path: &str) -> Outcome<bool> {
         let FixCause::Review(ids) = &fix.cause else { return Ok(false) };
@@ -314,6 +314,11 @@ impl<'a> Workflow<'a> {
             || (at != fix.head && !self.changed_files(self.state.work_dir(), &[&fix.head, at])?.is_empty())
         {
             return Ok(false);
+        }
+        let file = file_name(report_path).to_string();
+        if !self.state.retried.contains(&file) {
+            // Saved by set_reports_aside before the report is moved, so that no resume retries what comes next.
+            self.state.retried.push(file);
         }
         self.set_reports_aside(k, unchanged_path)?;
         self.human.log(&format!(
@@ -479,7 +484,7 @@ impl<'a> Workflow<'a> {
 
     /// The turn of review round k that writes its report at report_path, prompted with text, answering n threads
     /// (answers reads it). A report that leaves a thread without an answer is set aside and asked for once more
-    /// (set_aside, RETRY_REVIEW_PROMPT), but not one the role was asked for again (asks_again); a thread still
+    /// (set_aside, RETRY_REVIEW_PROMPT), unless its retry was used, as asks_again uses it too; a thread still
     /// unanswered then gets Answer::fallback when the replies are posted. Errors: the turns'; the retry prompt cannot
     /// be filled; saving fails.
     fn review_turn(&mut self, k: usize, report_path: &str, text: String, n: usize) -> Outcome<()> {
@@ -505,7 +510,7 @@ impl<'a> Workflow<'a> {
         loop {
             let out = self.fix_turn(report_path, text)?;
             let missing = unanswered(&answers(&out, n));
-            if missing.is_empty() || self.state.retried.contains(&file) || self.asked_again(report_path)? {
+            if missing.is_empty() || self.state.retried.contains(&file) {
                 break;
             }
             let role = self.fix_role()?;

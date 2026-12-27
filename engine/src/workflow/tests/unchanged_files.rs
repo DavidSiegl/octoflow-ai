@@ -39,7 +39,7 @@ fn makes_the_change(prompts: &Rc<RefCell<Vec<String>>>) -> Turn {
 fn assert_asked_once_more(wf: &Workflow, prompts: &Rc<RefCell<Vec<String>>>) {
     let report = format!("{}/watch-fix-1.md", wf.state.dir());
     assert_eq!(read(&report), FIXED_NOW);
-    assert_eq!(wf.state.watch_fixes[0].replies.len(), 1);
+    assert_eq!(wf.state.watch_fixes[0].replies, BTreeMap::from([("T1".into(), "Made it this time.".into())]));
     let aside = report.replace(".md", ".unchanged.md");
     assert_eq!(read(&aside), FIXED_FIRST);
     let prompts = prompts.borrow();
@@ -58,7 +58,8 @@ fn a_round_whose_rebased_branch_was_reset_at_the_resume_is_asked_once_more() {
         git(&p.repo.path, &["switch", "--quiet", "other"]);
         commit(&p.repo.path, "newer.txt");
 
-        go_on(wf).unwrap_err();
+        let refused = go_on(wf).unwrap_err();
+        assert!(refused.contains("non-fast-forward"), "{refused}");
         assert_nothing_said(p, wf, head);
         go_on(wf).unwrap();
 
@@ -85,7 +86,8 @@ fn a_round_whose_branch_its_role_put_back_at_the_head_is_asked_once_more() {
             }
         };
         in_round(review(), vec![turn(FIXED_FIRST, &prompts, work), makes_the_change(&prompts)], |p, wf, head, _| {
-            go_on(wf).unwrap_err();
+            let elsewhere = go_on(wf).unwrap_err();
+            assert!(elsewhere.contains(&format!("is not on {BRANCH}, the run's branch")), "{elsewhere}");
             assert_nothing_said(p, wf, head);
             assert_eq!(p.branch_commits().0.as_deref(), Some(head));
 
@@ -132,6 +134,34 @@ fn a_round_that_pushes_a_change_or_says_fixed_of_none_takes_no_second_turn() {
     }
 }
 
+#[test]
+fn a_turn_taken_again_after_the_second_one_s_commits_were_left_out_has_a_retry() {
+    let prompts = seen();
+    let elsewhere = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        commit(tree, "fixed.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+    };
+    let turns = vec![
+        turn(FIXED_FIRST, &prompts, |_| ()),
+        turn(FIXED_NOW, &prompts, elsewhere),
+        turn("I looked.\n", &prompts, |_| ()),
+        turn(DECLINED, &prompts, |_| ()),
+    ];
+    in_round(review(), turns, |p, wf, head, _| {
+        let left_off = go_on(wf).unwrap_err();
+        assert!(left_off.contains("made commits"), "{left_off}");
+        assert_nothing_said(p, wf, head);
+
+        go_on(wf).unwrap();
+
+        let prompts = prompts.borrow();
+        assert_eq!(prompts.len(), 4, "{prompts:?}");
+        assert!(prompts[3].contains("gives no answer to thread 1 of"), "{prompts:?}");
+        assert_eq!(wf.state.watch_fixes[0].replies, BTreeMap::from([("T1".into(), "No.".into())]));
+    });
+}
+
 /// A run interrupted in a review round of threads T1 and, with two, T2, whose looks find the pull request at PUBLISHED
 /// and then merged; its Builder, prompted for the round's report, has not written it. With asked_again, its first
 /// report was moved aside.
@@ -149,6 +179,7 @@ fn interrupted(two: bool, asked_again: bool) -> Fixture {
     f.host.state().review_threads = VecDeque::from([Ok(before), Ok(after)]);
     if asked_again {
         f.put(&format!("{}/watch-fix-1.unchanged.md", f.state.dir()), FIXED_FIRST);
+        f.state.retried = vec!["watch-fix-1.md".into()];
     }
     f
 }
