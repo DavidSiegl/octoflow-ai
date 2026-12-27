@@ -472,6 +472,11 @@ pub struct LeftOut {
     /// other place. Empty where that has all of those commits themselves. By full id. Saved only when not empty.
     #[serde(default, deserialize_with = "commits_unnamed", skip_serializing_if = "BTreeMap::is_empty")]
     pub unnamed: BTreeMap<String, BTreeSet<String>>,
+    /// Each commit made in the round's worktree by the time the human was first told whose author, date and subject
+    /// another made there has too, with another change, by full id: a cherry-pick with a conflict resolved, which is
+    /// known by these three, does not tell which of them it is of. Saved only when not empty.
+    #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
+    pub alike: BTreeSet<String>,
     /// The commit the run's branch was at when the human was first told, by full id: what it has beyond that came
     /// since.
     #[serde(deserialize_with = "branch_told_at")]

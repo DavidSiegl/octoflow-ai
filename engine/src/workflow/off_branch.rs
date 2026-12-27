@@ -177,7 +177,8 @@ impl Workflow<'_> {
         }
         let holds = self.head_commit(tree)?;
         let made = &told.made - &self.held_by_none(tree, &told.made, &missed)?;
-        let left = LeftOut { commits: missed.clone(), made, unnamed: BTreeMap::new(), branch_at: holds.clone() };
+        let (unnamed, alike, branch_at) = (BTreeMap::new(), told.alike.clone(), holds.clone());
+        let left = LeftOut { commits: missed.clone(), made, unnamed, alike, branch_at };
         if let Some(fix) = self.state.watch_fixes.last_mut() {
             fix.known_off_branch.extend(told.commits.iter().cloned());
             fix.known_off_branch.extend(&places - &missed);
@@ -239,10 +240,9 @@ impl Workflow<'_> {
     }
 
     /// Whether ours, the full ref of the run's branch, lacks none of told.made that tip has. It has one also where a
-    /// commit made on it since told's error is that one with a conflict resolved: one with the same author, date and
-    /// subject (resolved_since). An amended commit may have those of the one it replaced, so there have to be as many
-    /// as those commits of the places the error named have them that ours has no other way (own_commits). A tip this
-    /// clone no longer has counts as lacked. Errors: git's.
+    /// commit made on it since told's error has the same author, date and subject, as `git cherry-pick` keeps them: a
+    /// conflict resolved makes it another change. Not one of told.alike, of which these say nothing. A tip this clone
+    /// no longer has counts as lacked. Errors: git's.
     fn has_all(&self, tree: &str, ours: &str, told: &LeftOut, tip: &str) -> Result<bool, OrchestratorError> {
         if !self.host.has_commit(tree, tip)? {
             return Ok(false);
@@ -252,40 +252,37 @@ impl Workflow<'_> {
         if lacked.is_empty() {
             return Ok(true);
         }
-        let mut named = BTreeSet::new();
-        for at in &told.commits {
-            if self.host.has_commit(tree, at)? {
-                named.extend(self.own_commits(tree, ours, at)?);
-            }
-        }
-        named.retain(|commit| told.made.contains(commit));
-        let ids: Vec<&str> = lacked.iter().chain(&named).map(String::as_str).collect();
-        let authored = self.authored(tree, &[&["--no-walk"], &ids[..]].concat())?;
-        let resolved = self.resolved_since(tree, ours, told)?;
-        Ok(lacked.iter().all(|commit| {
-            let alike = |other: &&String| authored.get(*other) == authored.get(commit);
-            let picks = resolved.iter().filter(|by| Some(*by) == authored.get(commit)).count();
-            picks >= named.iter().filter(alike).count().max(1)
-        }))
+        let ids: Vec<&str> = lacked.iter().map(String::as_str).collect();
+        let since = self.authored(tree, &[&format!("{}..{ours}", told.branch_at)])?;
+        let lacked = self.authored(tree, &[&["--no-walk"], &ids[..]].concat())?;
+        Ok(lacked.iter().all(|(commit, by)| !told.alike.contains(commit) && since.values().any(|its| its == by)))
     }
 
-    /// What authored tells of each commit that ours, the full ref of the run's branch, has since told's error and that
-    /// may be a cherry-pick with a conflict resolved: one whose change no place that the error named has. One that such
-    /// a place has, itself or by a pick, is that commit and no other, as where the human made the run's branch again
-    /// with what it had. Nor one that may be a second pick of a commit there that the branch had a pick of when told
-    /// was. Errors: git's.
-    fn resolved_since(&self, tree: &str, ours: &str, told: &LeftOut) -> Result<Vec<Vec<u8>>, OrchestratorError> {
-        let mut since = self.authored(tree, &[&format!("{}..{ours}", told.branch_at)])?;
-        for at in &told.commits {
-            if self.host.has_commit(tree, at)? {
-                let own = self.own_commits(tree, at, ours)?;
-                let lacked = self.own_commits(tree, &told.branch_at, at)?;
-                let mut had = self.authored(tree, &[&format!("{}..{at}", told.branch_at)])?;
-                had.retain(|commit, _| !lacked.contains(commit));
-                since.retain(|commit, by| own.contains(commit) && !had.values().any(|other| other == by));
+    /// Those of commits, one at least, that have the author, date and subject of another of them with another change
+    /// (LeftOut::alike), as `git commit --amend --no-edit` leaves them. One that this clone no longer has is passed
+    /// over. Errors: git's.
+    fn alike(&self, tree: &str, commits: &BTreeSet<String>) -> Result<BTreeSet<String>, OrchestratorError> {
+        let ids: Vec<&str> = commits.iter().map(String::as_str).collect();
+        let authored = self.authored(tree, &[&["--no-walk", "--ignore-missing"], &ids[..]].concat())?;
+        let mut alike = BTreeSet::new();
+        for (commit, by) in &authored {
+            for (other, _) in authored.iter().filter(|(other, its)| *other != commit && *its == by) {
+                if !self.same_change(tree, commit, other)? {
+                    alike.insert(commit.clone());
+                }
             }
         }
-        Ok(since.into_values().collect())
+        Ok(alike)
+    }
+
+    /// Whether the commits one and other make the same change, as after a cherry-pick without a conflict. Not where git
+    /// does not compare them: a merge, or one beneath the other. Errors: git's.
+    fn same_change(&self, tree: &str, one: &str, other: &str) -> Result<bool, OrchestratorError> {
+        let range = format!("{one}...{other}");
+        // Of the range, these two alone.
+        let parents = [format!("{one}^@"), format!("{other}^@")];
+        let args = ["rev-list", "--cherry-mark", &range, "--not", &parents[0], &parents[1]];
+        Ok(self.host.git(tree, &args)?.lines().any(|line| line.strip_prefix('=') == Some(one)))
     }
 
     /// Each commit that `git log` lists in tree for commits, its arguments, by full id -> its author, author's date and
@@ -376,6 +373,7 @@ impl Workflow<'_> {
         let Some(fix) = self.state.watch_fixes.last_mut() else { return Ok(()) };
         match &mut fix.left_out {
             Some(told) => {
+                // Not left.alike: what was made since the first error is the human's, their picks among it.
                 told.commits.extend(left.commits);
                 told.made.extend(left.made);
                 told.unnamed.extend(left.unnamed);
@@ -411,6 +409,7 @@ impl Workflow<'_> {
             commits: BTreeSet::new(),
             made: BTreeSet::new(),
             unnamed: BTreeMap::new(),
+            alike: BTreeSet::new(),
             branch_at: holds.to_string(),
         };
         for tip in self.tips(tree, &log)?.difference(known) {
@@ -430,13 +429,17 @@ impl Workflow<'_> {
                 }
             }
         }
+        if left.commits.is_empty() {
+            return Ok(None);
+        }
         self.drop_held(tree, &log, &made_there, &mut left)?;
-        Ok((!left.commits.is_empty()).then_some(left))
+        left.alike = self.alike(tree, &made_there)?;
+        Ok(Some(left))
     }
 
     /// Where a branch other than the run's, or a detached HEAD, was left in tree by log, its HEAD log, with where HEAD
-    /// is now, which it has not left yet; and each place of MadeOffBranch::replayed that the rebase did not replay.
-    /// Errors: git's.
+    /// is now, which it has not left yet; and each place of MadeOffBranch::replayed that the rebase did not replay, or
+    /// that has an amended commit whose replay may be of the one it replaced, as the two are alike. Errors: git's.
     fn tips(&self, tree: &str, log: &MadeOffBranch) -> Result<BTreeSet<String>, OrchestratorError> {
         let mut tips = &log.tips | &[self.head_commit(tree)?].into();
         for (at, onto) in &log.replayed {
@@ -645,13 +648,7 @@ impl Workflow<'_> {
                 return Ok(vec![]);
             }
         }
-        self.own_commits(tree, ours, tip)
-    }
-
-    /// The commits that tip, a commit or a full ref, has and other, another, lacks, by full id, newest first: not one
-    /// whose very change other has by a commit of its own, as after a cherry-pick without a conflict. Errors: git's.
-    fn own_commits(&self, tree: &str, other: &str, tip: &str) -> Result<Vec<String>, OrchestratorError> {
-        let range = format!("{other}...{tip}");
+        let range = format!("{ours}...{tip}");
         let listed = self.host.git(tree, &["rev-list", "--cherry-pick", "--right-only", &range])?;
         Ok(listed.lines().map(str::to_string).collect())
     }

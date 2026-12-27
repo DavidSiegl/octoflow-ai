@@ -333,10 +333,13 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   first version left there, whatever became of the work in it, or with git before 2.40. A human who takes over one of
   the two then pays a turn, the report replaced by that turn's. So does one who takes over what a named commit was
   amended to where git cannot tell that the run's branch has its work in the end, as where the same lines changed again
-  there, or with git before 2.40, and one who resolves a conflict in one of two named commits that an amend left with
-  the same author, date and subject, or in both where the run's branch had a pick of one before. A resume may also stop
-  a second time for the unnamed one, where the run's branch has the same lines changed again, took the work back on
-  purpose, or lacks a part of it that the named one has from the base. Nothing is missing from the push.
+  there, or with git before 2.40, and one who resolves a conflict in a commit whose author, date and subject another one
+  made in the worktree has with another change: what it was amended to or replaced, or a copy of it that a rebase or a
+  pick of the role's left with a conflict resolved, wherever that one is now (`LeftOut::alike`). A commit amended with
+  its subject kept on a branch that is then rebased with a conflict resolved is named beside the rebased one, and the
+  human who takes over that one alone pays the turn too. A resume may also stop a second time for the unnamed one, where
+  the run's branch has the same lines changed again, took the work back on purpose, or lacks a part of it that the named
+  one has from the base. Nothing is missing from the push.
 - **A pushed branch gone from origin is not recognised in a clone that fetches only some branches.** Found
   2026-12-24, by trying git 2.47.3: `Host::origin_upstream` (`engine/src/host.rs`) asks `for-each-ref` for the upstream,
   which prints none for a branch the clone's fetch refspec leaves out, as in a `--single-branch` clone, though its config
