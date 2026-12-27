@@ -12,7 +12,7 @@ use crate::cli::{exit_code, herdrless_command, parse_args, Local};
 use crate::constants::{GITLEAKS_NEW_FLAG, HARNESS_NAMES};
 use crate::env::ConfigDir;
 use crate::harness::Adapter;
-use crate::host::ProcessError;
+use crate::host::{ProcessError, SUBMODULES_CHECKED_OUT};
 use crate::interrupt::Interrupt;
 use crate::test_support::TempDir;
 
@@ -236,8 +236,10 @@ impl FakeTools {
         if let Some(answer) = t.answer_with.as_ref().and_then(|with| with(target.as_deref(), &argv)) {
             return played(&answer);
         }
-        // The settings by which a failed git's words are shown (host::hiding_logins): none but the defaults.
-        if argv.ends_with(&["config", "--null", "--list"].map(String::from)) {
+        // What a failed git's words are shown by (host::hiding_logins): no settings but the defaults, and no submodule.
+        if argv.ends_with(&["config", "--null", "--list"].map(String::from))
+            || argv[0] == "sh" && argv[2] == SUBMODULES_CHECKED_OUT
+        {
             return ran(0, "", "");
         }
         if argv == ["true"] {
