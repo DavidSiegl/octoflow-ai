@@ -292,10 +292,10 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 - **A watch's fix round takes local commits the pull request lacks for its own.** Review 601 (F2), 2026-12-24, by
   reading: with the run's branch at C, ahead of the pull request's head A, `Host::add_branch_worktree` keeps C. "In a
   conflict round `conflict_prompt` (`engine/src/workflow/watch.rs`) takes any HEAD other than A for the round's own
-  merge and returns None, so nothing is merged; `push_fix` pushes C and logs 'fix round k pushed C' with the
+  merge and returns None, so nothing is merged; `fix_round` pushes C and logs 'fix round k pushed C' with the
   conflict still there, a round of `max_watch_fixes` spent. In a round that is dropped, `end_fix_round` runs `git
   branch --force <branch> A`, which takes C off the branch, leaving it to the reflog" (the log names it). C is a commit
-  made after the push, or during it, which the push logs. Likewise `push_fix` reads HEAD before `push_branch` reads the
+  made after the push, or during it, which the push logs. Likewise `commit_fix` reads HEAD before `push_branch` reads the
   branch, so a commit landing between the two is pushed while the round records the earlier one. What would close it: a
   round that starts only from A, or tells C apart from its own commit, and records the commit `Host::push_branch`
   returns.

@@ -239,9 +239,10 @@ pub struct RunState {
     pub pull_request: bool,
     /// Basename of the handoff file whose prompt was delivered, so a resume does not prompt for it again.
     pub prompted: Option<String>,
-    /// Basenames of the verdict files and review rounds' reports whose one retry was used, and the one whose retry turn
-    /// is under way, so a
-    /// resume neither grants a second retry nor sends the step's own prompt in place of the retry prompt.
+    /// Basenames of the verdict files and review rounds' reports whose one retry was used, a report asked for again as
+    /// the pull request lacked what it reported (Workflow::asks_again) among them, and the one whose retry turn is
+    /// under way, so a resume neither grants a second retry nor sends the step's own prompt in place of the retry
+    /// prompt.
     pub retried: Vec<String>,
     pub retrying: Option<String>,
     /// The orchestrator process driving the run; None while none does.

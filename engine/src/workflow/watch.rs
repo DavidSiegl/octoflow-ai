@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::turn::{left_out_path, rejected_path};
+use super::turn::{left_out_path, rejected_path, unchanged_path};
 use super::{turn, Outcome, Stopped, Workflow};
 use crate::constants::REMOTE;
 use crate::error::OrchestratorError;
@@ -210,10 +210,11 @@ impl<'a> Workflow<'a> {
     /// answer the review threads (review_turn), writing watch-fix-<k>.md; with the quality gate, judge the result
     /// as a quality round (numbered on from WatchFix::quality_round_before) and have the role answer each one it
     /// fails, writing watch-fix-<k>-<a>.md for answer a, up to max_quality_rounds analyses or until it is stuck, as
-    /// in the steps; then commit what changed on top, scan it for secrets and push it, never forced, and end the
-    /// round (end_fix_round) as FixEnd::Pushed, or FixEnd::ChangedNothing for a round that changed nothing. A review
-    /// round records what it pushed (WatchFix::pushed) instead and goes on to post its replies (post_replies), which
-    /// end it.
+    /// in the steps; then commit what changed on top (commit_fix). All of this is done once more where a review round's
+    /// report says `fixed` but the pull request's files would stay as they are (asks_again). Then scan the commits for
+    /// secrets and push them, never forced, and end the round (end_fix_round) as FixEnd::Pushed, or
+    /// FixEnd::ChangedNothing for a round that changed nothing. A review round records what it pushed
+    /// (WatchFix::pushed) instead and goes on to post its replies (post_replies), which end it.
     ///
     /// Every part is taken again only if not done yet, by the files it left and the branch's state, so a resume
     /// finishes the round: a merge in progress is the round's, its turn owed until its report is written; a merge
@@ -233,7 +234,7 @@ impl<'a> Workflow<'a> {
     /// before a resume; post_replies'; saving fails.
     pub(super) fn fix_round(&mut self, url: &str, threads: &[ReviewThread]) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
-        let mut fix = self.state.watch_fixes[k - 1].clone();
+        let fix = self.state.watch_fixes[k - 1].clone();
         if fix.pushed.is_some() {
             return self.post_replies(url);
         }
@@ -247,40 +248,106 @@ impl<'a> Workflow<'a> {
             local_gate::preflight(self.host)?;
         }
         self.open_fix_tree(&fix.head)?;
-        fix = self.state.watch_fixes[k - 1].clone();
-        let report_path = format!("{}/watch-fix-{k}.md", self.state.dir());
-        let text = match &fix.cause {
-            FixCause::Conflict(files) => self.conflict_prompt(&fix.head, files, &report_path)?,
-            FixCause::Checks(_) => match self.checks_prompt(url, k, &fix.head, &report_path)? {
-                Some(text) => Some(text),
-                None => {
-                    let said = format!("fix round {k} ended: GitHub lists no failed check of {} any more", fix.head);
-                    return self.end_fix_round(FixEnd::Dropped, &said);
-                }
-            },
-            FixCause::Review(ids) => match self.review_prompt(k, &fix.head, ids, threads, &report_path)? {
-                Some(text) => Some(text),
-                None => {
-                    let said = format!("fix round {k} ended: a review thread it answers is no longer unresolved");
-                    return self.end_fix_round(FixEnd::Dropped, &said);
-                }
-            },
-        };
-        if let Some(text) = text {
-            let text = text + &self.left_out_note(k)?;
-            self.answer_round(k, &fix, &report_path, text)?;
+        let Some(at) = self.take_fix_turns(url, k, threads)? else { return Ok(()) };
+        if at != fix.head {
+            let (wd, leaks) = (self.state.work_dir().to_string(), self.state.leaks_path(&format!("watch-fix-{k}")));
+            self.push_branch(&wd, &fix.head, &leaks)?;
         }
-        let pushed = self.push_fix(k, &fix)?;
         if let FixCause::Review(_) = fix.cause {
-            self.state.watch_fixes[k - 1].pushed = Some(pushed);
+            self.state.watch_fixes[k - 1].pushed = Some(at);
             self.save()?;
             return self.post_replies(url);
         }
-        if pushed == fix.head {
+        if at == fix.head {
             return self.end_fix_round(FixEnd::ChangedNothing, &format!("fix round {k} changed nothing"));
         }
-        let said = format!("fix round {k} pushed {pushed} to {url}");
-        self.end_fix_round(FixEnd::Pushed(pushed), &said)
+        let said = format!("fix round {k} pushed {at} to {url}");
+        self.end_fix_round(FixEnd::Pushed(at), &said)
+    }
+
+    /// Have the role take fix round k, for the pull request at url, in the round's worktree, already open, until there
+    /// is a commit to push: prompt it for what the round answers (threads as fix_round's), have it take its turns
+    /// (answer_round) and commit what they changed (commit_fix), once more where asks_again says so. Returns the
+    /// branch's commit, the pull request's head where the round made none; None once the round is ended, dropped, as
+    /// what it answers is gone: no failed check is listed any more, or a thread was resolved since. Errors: the
+    /// prompts', answer_round's, commit_fix's, asks_again's and end_fix_round's.
+    fn take_fix_turns(&mut self, url: &str, k: usize, threads: &[ReviewThread]) -> Outcome<Option<String>> {
+        let report_path = format!("{}/watch-fix-{k}.md", self.state.dir());
+        loop {
+            // Read each time: asks_again changes where the round's quality rounds start.
+            let fix = self.state.watch_fixes[k - 1].clone();
+            let text = match &fix.cause {
+                FixCause::Conflict(files) => self.conflict_prompt(&fix.head, files, &report_path)?,
+                FixCause::Checks(_) => match self.checks_prompt(url, k, &fix.head, &report_path)? {
+                    Some(text) => Some(text),
+                    None => {
+                        let said =
+                            format!("fix round {k} ended: GitHub lists no failed check of {} any more", fix.head);
+                        self.end_fix_round(FixEnd::Dropped, &said)?;
+                        return Ok(None);
+                    }
+                },
+                FixCause::Review(ids) => match self.review_prompt(k, &fix.head, ids, threads, &report_path)? {
+                    Some(text) => Some(text),
+                    None => {
+                        let said = format!("fix round {k} ended: a review thread it answers is no longer unresolved");
+                        self.end_fix_round(FixEnd::Dropped, &said)?;
+                        return Ok(None);
+                    }
+                },
+            };
+            if let Some(text) = text {
+                let text = text + &self.left_out_note(k)?;
+                self.answer_round(k, &fix, &report_path, text)?;
+            }
+            let at = self.commit_fix(k, &fix)?;
+            if !self.asks_again(k, &fix, &at, &report_path)? {
+                return Ok(Some(at));
+            }
+        }
+    }
+
+    /// Whether the role of fix round k, fix, is to take its turn once more before anything is pushed or posted: a
+    /// review round's report at report_path answers a thread `fixed`, but the files of at, the commit the round is
+    /// about to push, are those of the pull request's head, whatever became of the change. The round's reports are
+    /// then moved aside (unchanged_path), so that review_prompt asks for the threads again and the gate judges the
+    /// round anew; the report's one retry (RunState::retried) counts as used. False once the role was asked so: what it
+    /// then reports counts as written, as a change pushed before the round is rightly `fixed`. Errors: git's; a file
+    /// cannot be read or moved; saving fails.
+    fn asks_again(&mut self, k: usize, fix: &WatchFix, at: &str, report_path: &str) -> Outcome<bool> {
+        let FixCause::Review(ids) = &fix.cause else { return Ok(false) };
+        if self.asked_again(report_path)? {
+            return Ok(false);
+        }
+        let report = self.host.read(report_path)?.unwrap_or_default();
+        let given = answers(&report, ids.len()).into_iter().zip(1..);
+        let fixed: Vec<usize> =
+            given.filter(|(a, _)| a.as_ref().is_some_and(|a| a.word == AnswerWord::Fixed)).map(|(_, i)| i).collect();
+        if fixed.is_empty()
+            || (at != fix.head && !self.changed_files(self.state.work_dir(), &[&fix.head, at])?.is_empty())
+        {
+            return Ok(false);
+        }
+        let file = file_name(report_path).to_string();
+        if !self.state.retried.contains(&file) {
+            // Saved by set_reports_aside before the report is moved, so that no resume retries what comes next.
+            self.state.retried.push(file);
+        }
+        self.set_reports_aside(k, unchanged_path)?;
+        self.human.log(&format!(
+            "[{}] {} answers {} fixed, but the pull request's files are unchanged; moved it to {}, prompting once more",
+            self.fix_role()?,
+            file_name(report_path),
+            threads_words(&fixed),
+            file_name(&unchanged_path(report_path))
+        ));
+        Ok(true)
+    }
+
+    /// Whether asks_again had the role of the review round whose report goes to report_path take its turn once more:
+    /// the report moved aside then stays, and tells. Errors: it cannot be read.
+    fn asked_again(&self, report_path: &str) -> Result<bool, OrchestratorError> {
+        Ok(self.host.read(&unchanged_path(report_path))?.is_some())
     }
 
     /// Have the role take fix round k, for fix, on its prompt text, its report to go to report_path: a review round's
@@ -396,9 +463,10 @@ impl<'a> Workflow<'a> {
 
     /// The prompt of review round k answering head, its report to go to report_path: it points the role at
     /// watch-fix-<k>-threads.md, written here with the threads ids names, as threads gives them (threads_file),
-    /// unless a resumed round wrote it already. None when one of ids is not among threads, as it was resolved since.
-    /// With the gate, moves the run's base as a checks round does. Errors: git's, a fetch's or a write's; the prompt
-    /// cannot be filled; saving fails.
+    /// unless the round wrote it already. Once the round's report was moved aside for it (asks_again), it says that the
+    /// pull request does not have the change reported. None when one of ids is not among threads, as it was resolved
+    /// since. With the gate, moves the run's base as a checks round does. Errors: git's, a fetch's or a write's; the
+    /// prompt cannot be filled; saving fails.
     fn review_prompt(
         &mut self,
         k: usize,
@@ -418,14 +486,20 @@ impl<'a> Workflow<'a> {
             self.state.watch_fixes[k - 1].asked = newest;
             self.save()?;
         }
-        let values = [("threads_path", threads_path.as_str()), ("report_path", report_path)];
-        Ok(Some(self.prompts.fill(Prompt::ReviewFixPrompt, &values)?))
+        let mut values = vec![("threads_path", threads_path.as_str()), ("report_path", report_path)];
+        if !self.asked_again(report_path)? {
+            return Ok(Some(self.prompts.fill(Prompt::ReviewFixPrompt, &values)?));
+        }
+        let unchanged = unchanged_path(report_path);
+        values.push(("unchanged_path", &unchanged));
+        Ok(Some(self.prompts.fill(Prompt::UnchangedReviewPrompt, &values)?))
     }
 
     /// The turn of review round k that writes its report at report_path, prompted with text, answering n threads
     /// (answers reads it). A report that leaves a thread without an answer is set aside and asked for once more
-    /// (set_aside, RETRY_REVIEW_PROMPT); a thread the retry leaves unanswered too gets Answer::fallback when the
-    /// replies are posted. Errors: the turns'; the retry prompt cannot be filled; saving fails.
+    /// (set_aside, RETRY_REVIEW_PROMPT), unless its retry was used, as asks_again uses it too; a thread still
+    /// unanswered then gets Answer::fallback when the replies are posted. Errors: the turns'; the retry prompt cannot
+    /// be filled; saving fails.
     fn review_turn(&mut self, k: usize, report_path: &str, text: String, n: usize) -> Outcome<()> {
         let file = file_name(report_path).to_string();
         let retry_text = |w: &Self, missing: &[usize]| {
@@ -493,9 +567,9 @@ impl<'a> Workflow<'a> {
     /// at url: each thread's answer from its report (review_turn), worded by reply_body, posted to each thread with no
     /// reply recorded in WatchFix::replies yet, which records each as gh posts it, and a question among them in
     /// WatchFix::questions. Each reply is scanned for secrets first with the run's base's rules (Host::scan_text), as a
-    /// fix round's commit is before its push (push_fix): a reply gitleaks finds one in is not posted, and the run fails
-    /// with the round under way, the replies before it posted, for the human to take the secret out of the report and
-    /// resume. Then the round ends (end_fix_round): FixEnd::Pushed with the commit it pushed, or
+    /// fix round's commit is before its push (push_branch): a reply gitleaks finds one in is not posted, and the run
+    /// fails with the round under way, the replies before it posted, for the human to take the secret out of the report
+    /// and resume. Then the round ends (end_fix_round): FixEnd::Pushed with the commit it pushed, or
     /// FixEnd::Answered when it pushed nothing. A reply gh fails to post is logged, the others still tried, and leaves
     /// the round under way, for the next look to post the rest; a look that fails to post one counts toward
     /// MAX_REPLY_TRIES (WatchFix::reply_failures), at which the round ends with them unposted, so a post GitHub always
@@ -796,8 +870,7 @@ impl<'a> Workflow<'a> {
     /// (RunState::base); MERGE_HEAD, while a merge is in progress; and what each merge committed on the branch's own
     /// line since fix.head brought in, its parents but the first (first parents only, so not the base's own merges
     /// it brought in). A merge's first parent is fix.head or a commit of the round's own, whose markers are not to be
-    /// trusted. However the turn merged, reset, committed or renamed, what is judged is what push_fix would commit
-    /// and push.
+    /// trusted. However the turn merged, reset, committed or renamed, what is judged is what commit_fix would commit.
     /// Errors: git's.
     fn left_markers(&self, wd: &str, fix: &WatchFix) -> Outcome<Vec<String>> {
         let mut sides = BTreeSet::from([fix.head.clone()]);
@@ -814,12 +887,11 @@ impl<'a> Workflow<'a> {
     }
 
     /// Commit what fix round k, fix, changed in the fix tree on top of its branch, a merge in progress concluded with
-    /// it, and push the branch, scanned for secrets first as publish does (rewrite_on_leak); returns the branch's
-    /// commit, fix.head when nothing changed. Errors: git's; the tree no longer on the run's branch (on_run_branch);
-    /// commits of the round's left off it (check_left_off_branch), what is on it committed but not pushed;
-    /// conflict markers the round's turn left (left_markers), for the human to resolve, the round's changes left
-    /// staged; a secret found, which leaves the commit unpushed.
-    fn push_fix(&mut self, k: usize, fix: &WatchFix) -> Outcome<String> {
+    /// it, for the caller to push; returns the branch's commit, fix.head when the round made none. Errors: git's; the
+    /// tree no longer on the run's branch (on_run_branch); commits of the round's left off it (check_left_off_branch),
+    /// what is on it committed; conflict markers the round's turn left (left_markers), for the human to resolve, the
+    /// round's changes left staged.
+    fn commit_fix(&mut self, k: usize, fix: &WatchFix) -> Outcome<String> {
         let wd = self.state.work_dir().to_string();
         let branch = self.state.branch.clone().unwrap_or_default();
         // The role may have broken its prompt's rules in its turn: switched branches, or merged and committed.
@@ -847,12 +919,7 @@ impl<'a> Workflow<'a> {
         }
         // Once what the turn left is committed, so that a branch squashed into the tree counts as taken in.
         self.check_left_off_branch(k, &wd, &branch)?;
-        let head = self.host.git_head(&wd)?.unwrap_or_default();
-        if head != fix.head {
-            let leaks = self.state.leaks_path(&format!("watch-fix-{k}"));
-            self.push_branch(&wd, &fix.head, &leaks)?;
-        }
-        Ok(head)
+        Ok(self.host.git_head(&wd)?.unwrap_or_default())
     }
 }
 
