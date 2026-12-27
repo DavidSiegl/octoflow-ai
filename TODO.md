@@ -326,7 +326,7 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 - **A fix round's error may name two branches with the same work.** It names one of them alone only where that one's
   files, as it was left, have the work of each commit made in the round's worktree that the other has beside it, or of
   what that commit was amended to, if that one has each file the commit changed as the commit left it, or in a state it
-  was in nowhere beneath it, and the run's branch never had that one already (`Workflow::works_in`,
+  was in nowhere beneath it, and the run's branch never had that one itself, taken back or not (`Workflow::works_in`,
   `engine/src/workflow/off_branch.rs`). It names both where it does not, or git cannot tell whether that one's files
   have the work: where a squash or a later commit changed the same lines again, where one of the branches took work
   back, where an amended commit deleted or renamed a file that the first version left there, whatever became of the work

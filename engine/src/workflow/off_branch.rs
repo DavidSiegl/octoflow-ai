@@ -485,11 +485,13 @@ impl Workflow<'_> {
     ///
     /// Nor does it stand where the run's branch, at the commit holds as the human is told, had amended already: its
     /// change in the files, by whichever commit (has_work; a conflict there says that it had not), or the commit or a
-    /// pick of it in the history, also where taken back since (lacked). They then have nothing to take over by it, so
-    /// the branch having it does not say that they did (TODO.md, "A commit that the run's branch has as amended is
-    /// asked for as it was"). Errors: git's.
+    /// pick of it in the history, also where taken back since (lacked), and whatever that branch lacks beneath it. They
+    /// then have nothing to take over by it, so the branch having it does not say that they did (TODO.md, "A commit
+    /// that the run's branch has as amended is asked for as it was"). Errors: git's.
     fn stands_for(&self, tree: &str, holds: &str, amended: &str, commit: &str) -> Result<bool, OrchestratorError> {
-        if self.has_work(tree, holds, amended)? == Some(true) || self.lacked(tree, holds, amended)?.is_empty() {
+        let had = self.has_work(tree, holds, amended)? == Some(true)
+            || !self.lacked(tree, holds, amended)?.iter().any(|at| at == amended);
+        if had {
             return Ok(false);
         }
         let Some(fix) = self.state.watch_fixes.last() else { return Ok(false) };

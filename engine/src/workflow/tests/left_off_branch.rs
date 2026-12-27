@@ -2492,8 +2492,70 @@ fn a_commit_whose_amended_one_the_run_s_branch_had_and_took_back_is_told_of_unti
     names_both("another made on the amended one", |_| {}, went_on, &["better"]);
 }
 
+/// Commit beneath, where asked, and then one.txt on try-fix, started at from, and on `better`, from there, amend that
+/// last one. Then have the run's branch pick the amended one and revert that. Leaves tree on the run's branch.
+fn amended_taken_back(tree: &str, from: &str, beneath: Option<&str>) {
+    git(tree, &["switch", "--quiet", "-c", "try-fix", from]);
+    if let Some(file) = beneath {
+        commit(tree, file);
+    }
+    commit_text(tree, "one.txt", "v1\n");
+    git(tree, &["switch", "--quiet", "-c", "better"]);
+    amend_one(tree);
+    git(tree, &["switch", "--quiet", BRANCH]);
+    pick_anew(tree, "better");
+    git(tree, &["revert", "--no-edit", "HEAD"]);
+}
+
+/// Commit base.txt on main.
+fn main_moves_on(p: &Project) {
+    p.repo.commit(&[("base.txt", "base\n")], "main moved on");
+}
+
+#[test]
+fn a_commit_whose_amended_one_the_run_s_branch_took_back_is_told_of_also_where_that_lacks_one_beneath() {
+    // What the human takes over is all that the run's branch lacks beneath the amended one: a commit of the round's, or
+    // the base's.
+    for (what, from, beneath, take_over) in [
+        ("one of the round's", BRANCH, Some("zero.txt"), &["cherry-pick", "try-fix~1"][..]),
+        ("one of the base's", "main", None, &["merge", "--quiet", "--no-edit", "main"]),
+    ] {
+        let work = move |tree: &str| {
+            amended_taken_back(tree, from, beneath);
+            // The amended one is on no branch then.
+            git(tree, &["switch", "--quiet", "better"]);
+            git(tree, &["reset", "--quiet", "--hard", "try-fix"]);
+            git(tree, &["switch", "--quiet", BRANCH]);
+        };
+        in_round(review(), vec![turn(FIXED, work), turn(DECLINED, |_| {})], |p, wf, head, _| {
+            main_moves_on(p);
+            let error = go_on(wf).unwrap_err();
+            assert!(error.contains(&git(&p.repo.path, &["rev-parse", "try-fix"])), "{what}: {error}");
+            assert_nothing_said(p, wf, head);
+
+            git(&p.own(), take_over);
+            go_on(wf).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+            assert_eq!(read(&format!("{}/watch-fix-1.left-out.md", wf.state.dir())), FIXED, "{what}");
+            assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), DECLINED, "{what}");
+        });
+    }
+}
+
+#[test]
+fn a_commit_is_told_of_at_once_beside_its_amended_one_that_the_run_s_branch_took_back() {
+    let round_s = |tree: &str| amended_taken_back(tree, BRANCH, Some("zero.txt"));
+    names_both("one of the round's beneath", |_| {}, round_s, &["better~1"]);
+    let base_s = |tree: &str| {
+        amended_taken_back(tree, "main", None);
+        git(tree, &["switch", "--quiet", "better"]);
+        commit(tree, "three.txt");
+    };
+    names_both("one of the base's beneath", main_moves_on, base_s, &["better"]);
+}
+
 /// Commit zero.txt and then a fix in a.txt, which the pull request's head has, on try-fix, and on `better` have that
-/// one amended by change, which leaves tree as it is to be. Leaves tree on `better`.
+/// one amended by change_to, which leaves tree as it is to be. Leaves tree on `better`.
 fn fix_amended(tree: &str, change_to: impl Fn(&str)) {
     git(tree, &["switch", "--quiet", "-c", "try-fix"]);
     commit(tree, "zero.txt");
