@@ -4070,6 +4070,64 @@ fn a_tree_is_restored_over_more_paths_than_an_argv_holds() {
     assert_eq!(r.host.git(&r.path, &["status", "--porcelain"]).unwrap(), "");
 }
 
+/// A host that notes each `rm` over a list of paths that Host::restore runs on it, and can fail one of them.
+struct NotingDeletes<'a> {
+    host: &'a ProcessHost,
+    /// How many paths each `rm` was given and its timeout in seconds, in the order they ran, the failed one included.
+    deletes: std::cell::RefCell<Vec<(usize, u64)>>,
+    /// Which `rm` exits 1 having deleted nothing, counted from 1; None for none.
+    fails: Option<usize>,
+}
+
+impl Host for NotingDeletes<'_> {
+    fn ssh_target(&self) -> Option<&str> {
+        None
+    }
+
+    fn exec(&self, argv: &[&str], stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError> {
+        if !argv.iter().any(|a| a.contains("xargs -0 rm ")) {
+            return self.host.exec(argv, stdin, timeout);
+        }
+        let paths = stdin.expect("the paths").iter().filter(|&&b| b == 0).count();
+        self.deletes.borrow_mut().push((paths, timeout));
+        let failed = self.fails == Some(self.deletes.borrow().len());
+        self.host.exec(if failed { &["false"] } else { argv }, stdin, timeout)
+    }
+}
+
+/// A repository with the file kept.py edited, and two batches of files and one more added, since the tree returned.
+fn two_batches_and_one_added() -> (Repo, String) {
+    let r = Repo::new(&[("kept.py", "before\n")]);
+    let tree = r.host.tree_snapshot(&r.path).unwrap().unwrap();
+    r.put("kept.py", "after\n");
+    for i in 0..2 * DELETE_BATCH + 1 {
+        r.put(&format!("new/{i}"), "added\n");
+    }
+    (r, tree)
+}
+
+#[test]
+fn a_restore_deletes_in_batches_each_with_a_timeout_of_its_own() {
+    let (r, tree) = two_batches_and_one_added();
+    let host = NotingDeletes { host: &r.host, deletes: Default::default(), fails: None };
+    host.restore_tree(&r.path, &tree).unwrap();
+    let batches = [DELETE_BATCH, DELETE_BATCH, 1].map(|paths| (paths, DEFAULT_TIMEOUT));
+    assert_eq!(*host.deletes.borrow(), batches);
+    assert_eq!(r.host.git(&r.path, &["status", "--porcelain"]).unwrap(), "");
+}
+
+#[test]
+fn a_batch_that_cannot_be_deleted_ends_the_restore() {
+    let (r, tree) = two_batches_and_one_added();
+    let host = NotingDeletes { host: &r.host, deletes: Default::default(), fails: Some(2) };
+    let Err(RestoreError { cause, .. }) = host.restore_tree(&r.path, &tree) else { panic!("it restored") };
+    assert!(cause.0.contains("xargs -0 rm -f"), "{cause}");
+    // The third batch is not tried, nor kept.py written.
+    assert_eq!(host.deletes.borrow().len(), 2);
+    let left = std::fs::read_dir(format!("{}/new", r.path)).unwrap().count();
+    assert_eq!((left, text(&r.path, "kept.py")), (DELETE_BATCH + 1, Some("after\n".into())));
+}
+
 // -- Snapshots -------------------------------------------------------------------------------------------------------
 
 #[test]
