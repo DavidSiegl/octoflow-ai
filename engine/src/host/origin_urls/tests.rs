@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::host::tests::{environment, host_refused_by_ssh, host_with_tools, put, refusing_server, tool, Repo};
-use crate::host::{git_status, holds_nothing, sh_over_paths, ProcessHost, Scanned};
+use crate::host::{git_diff, git_status, holds_nothing, sh_over_paths, working_tree, ProcessHost, Scanned};
 use crate::interrupt::Interrupt;
 use crate::origin_failure::origin_unreachable;
 use crate::test_support::TempDir;
@@ -598,8 +598,9 @@ fn a_git_that_goes_on_to_no_submodule_says_why_it_was_refused() {
 }
 
 /// Make a clone at path in repo, without its files' contents, of a repository whose latest commit removes a file, and
-/// stage it as a submodule. A `git status` in it, for which it is left as a soft reset and a new file leave it, needs the
-/// removed file, so it fetches from origin, which is at url then.
+/// stage it as a submodule at the commit its HEAD is at, so that any git which asks whether it changed runs a status in
+/// it. That status, for which it is left as a soft reset and a new file leave it, needs the removed file, so it fetches
+/// from origin, which is at url then.
 fn add_partial_submodule(repo: &Repo, path: &str, url: &str) {
     let library = Repo::new(&[("l.txt", "l\n"), ("old.txt", "old\n")]);
     library.git(&["rm", "--quiet", "old.txt"]);
@@ -651,18 +652,87 @@ fn a_status_is_judged_by_the_settings_of_a_submodules_submodule() {
     }
 }
 
+/// The errors of the engine's other commands that have git run a status in a submodule, and of its script that does, in
+/// repo, each with what it was doing.
+fn errors_of_asking_whether_a_submodule_changed(repo: &Repo) -> Vec<(&'static str, String)> {
+    let (host, cwd) = (&repo.host, &repo.path);
+    let commit = ["commit", "--quiet", "-m", "a submodule"];
+    vec![
+        ("add", host.git(cwd, &["add", "--all"]).unwrap_err().0),
+        ("switch", host.git(cwd, &["switch", "-c", "other", "HEAD"]).unwrap_err().0),
+        ("diff", git_diff(host, cwd, &["--name-only", "-z", "--diff-filter=U"]).unwrap_err().0),
+        ("a script", working_tree(host, cwd).unwrap_err().0),
+        // The first has the submodule to commit; git asks whether it changed once there is nothing else to.
+        ("commit", host.git(cwd, &commit).and_then(|_| host.git(cwd, &commit)).unwrap_err().0),
+    ]
+}
+
+#[test]
+fn every_command_that_asks_whether_a_submodule_changed_is_judged_by_its_settings() {
+    let server = refusing_server();
+    let (_bin, repo) = refused("/nowhere");
+    add_partial_submodule(&repo, "lib", &format!("http://t0-ken@{server}/lib.git"));
+    for (doing, e) in errors_of_asking_whether_a_submodule_changed(&repo) {
+        assert_without_a_login(&e, "could not read Password", doing);
+    }
+
+    let (_bin, repo) = refused("/nowhere");
+    add_partial_submodule(&repo, "lib", &format!("http://{server}/lib.git"));
+    for (doing, e) in errors_of_asking_whether_a_submodule_changed(&repo) {
+        assert!(e.contains("failed in submodule lib") && !e.contains("left out"), "{doing}: {e}");
+    }
+}
+
+/// As `git submodule` leaves one: its repository is in the project's, whose settings of it name its working tree.
+#[test]
+fn a_submodule_whose_repository_is_in_the_projects_is_judged_by_its_settings() {
+    let server = refusing_server();
+    for (login, said) in [("t0-ken@", "is left out"), ("", "failed in submodule lib")] {
+        let (_bin, repo) = refused("/nowhere");
+        add_partial_submodule(&repo, "lib", &format!("http://{login}{server}/lib.git"));
+        put(&format!("{}/.gitmodules", repo.path), "[submodule \"lib\"]\n\tpath = lib\n\turl = /nowhere\n");
+        repo.git(&["submodule", "--quiet", "absorbgitdirs"]);
+        assert!(std::fs::metadata(format!("{}/lib/.git", repo.path)).unwrap().is_file());
+        for e in errors_of_status(&repo, &repo.path) {
+            assert!(e.contains(said) && !e.contains("t0-ken"), "{e}");
+            assert_eq!(e.contains("left out"), !login.is_empty(), "{e}");
+        }
+    }
+}
+
+/// A login may end in `git`, before a host that is github.com.
+#[test]
+fn a_projects_own_reason_to_leave_words_out_tells_nothing_of_a_submodules_origin() {
+    let ssh_says =
+        "#!/bin/sh\n[ \"$1\" = -G ] && exit 1\necho 't0-kengit@github.com: Permission denied' >&2\nexit 255\n";
+    let bin = TempDir::new();
+    let repo = Repo::with_host(&[("a.txt", "a\n")], host_refused_by_ssh(&bin.path()));
+    tool(&bin.path(), "ssh", ssh_says);
+    repo.git(&["remote", "add", "origin", "/nowhere"]);
+    add_partial_submodule(&repo, "lib", "ssh://user:t0-kengit@github.com/lib.git");
+    repo.git(&["config", "remote.origin.promisor", "true"]);
+    repo.git(&["config", "url.https://u:s3-cret@h.example/.insteadOf", "short:"]);
+    for e in errors_of_status(&repo, &repo.path) {
+        assert_without_a_login(&e, "Permission denied", "a project with a reason of its own");
+        assert!(!e.contains("git@github.com"), "{e}");
+    }
+}
+
 /// One whose top level git gives as another directory: which submodules there are in it is not looked for.
 #[test]
 fn a_status_whose_submodule_cannot_be_looked_at_gives_that_as_the_reason() {
-    let refusing = format!("http://t0-ken@{}/lib.git", refusing_server());
-    let (_bin, repo) = refused("/nowhere");
-    add_partial_submodule(&repo, "lib", &refusing);
-    let elsewhere = format!("{}/elsewhere", repo.outside);
-    std::fs::create_dir(&elsewhere).unwrap();
-    put(&format!("{elsewhere}/new.txt"), "new\n");
-    repo.git(&["-C", "lib", "config", "core.worktree", &elsewhere]);
-    for e in errors_of_status(&repo, &repo.path) {
-        assert_without_a_login(&e, SUBMODULES_UNREAD, "a working tree elsewhere");
+    let server = refusing_server();
+    for login in ["t0-ken@", ""] {
+        let (_bin, repo) = refused("/nowhere");
+        add_partial_submodule(&repo, "lib", &format!("http://{login}{server}/lib.git"));
+        let elsewhere = format!("{}/elsewhere", repo.outside);
+        std::fs::create_dir(&elsewhere).unwrap();
+        put(&format!("{elsewhere}/new.txt"), "new\n");
+        repo.git(&["-C", "lib", "config", "core.worktree", &elsewhere]);
+        for e in errors_of_status(&repo, &repo.path) {
+            assert_without_a_login(&e, SUBMODULES_UNREAD, &format!("a working tree elsewhere, login {login:?}"));
+            assert!(e.contains("To see it, run by hand: git -C "), "{e}");
+        }
     }
 }
 

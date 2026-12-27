@@ -330,13 +330,14 @@ and names the command to run by hand to see it. So does an error of the lookup o
   the clone, and for a push there when `push.recurseSubmodules` or `submodule.recurse` is set. The same
   holds in a project that never had one where the run cannot tell: in a clone that lacks trees, as one made with
   `--filter=tree:0` does, or whose history is too long to search in a minute;
-- for a `git status`, which goes into each submodule that is checked out, where a submodule that is a partial clone has a
-  login in one of its own URLs or settings, or where the run cannot look at a submodule;
+- for any git command but a fetch, an `ls-remote` or a push, as git may run a `git status` in each submodule that is
+  checked out: where a submodule that is a partial clone has a login in one of its own URLs or settings, or where the
+  run cannot look at a submodule;
 - for any git command where git's settings cannot be read, as when the machine a run works on cannot be reached.
 
 An ssh user name without a password, as in `git@github.com`, leaves nothing out. Where git's settings can be read,
-neither does a command other than a fetch, an `ls-remote` or a push, unless the clone, or for a `git status` a submodule
-of it, is a partial one, `transfer.credentialsInUrl` is set, or an `insteadOf` or `pushInsteadOf` setting has no value.
+neither does a command other than a fetch, an `ls-remote` or a push, unless the clone or a submodule of it is a partial
+one, `transfer.credentialsInUrl` is set, or an `insteadOf` or `pushInsteadOf` setting has no value.
 
 ### Worktree runs
 

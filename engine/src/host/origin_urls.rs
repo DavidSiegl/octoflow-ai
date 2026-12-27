@@ -13,7 +13,7 @@ const NO_SUCH_REMOTE: i32 = 2;
 /// What git exits with where it opens no repository, as at any other fatal error.
 const NO_REPOSITORY: i32 = 128;
 
-/// The git commands that reach a remote in any clone.
+/// The git commands that reach a remote in any clone; none of them asks whether a submodule changed.
 const REACHING: [&str; 3] = ["fetch", "ls-remote", "push"];
 
 /// Why a failed command's words are not shown whole: what follows "it may show a login: ".
@@ -86,29 +86,41 @@ fn with_known_words<H: Host + ?Sized, T>(host: &H, argv: &[&str], proc: Complete
     Completed { stderr, ..proc }
 }
 
-/// What not to show of a failed git, run in cwd with args; None when its words can show no login.
+/// What not to show of a failed git, run in cwd with args; None when its words can show no login. Of a script, args is
+/// empty, and any git may have been in it.
 fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden> {
     let pairs = args.as_chunks::<2>().0.iter().take_while(|pair| pair[0] == "-c").count();
-    let (given, command_args) = args.split_at(2 * pairs);
-    hidden_by_repository(host, cwd, given, command_args).or_else(|| match command_args {
-        ["status", ..] => hidden_by_submodules(host, cwd, args),
-        _ => None,
-    })
+    let (given, args) = args.split_at(2 * pairs);
+    let by_repository = hidden_by_repository(host, cwd, given, args);
+    // Such a one asks no submodule whether it changed; hidden_by_repository looks for those it goes on to.
+    if args.first().is_some_and(|command| REACHING.contains(command)) {
+        return by_repository;
+    }
+    match by_repository {
+        // The words may be a submodule's, of whose origin the project's URLs tell nothing.
+        Some(found) if found.origin_shown => {
+            Some(Hidden { origin_shown: hidden_by_submodules(host, cwd, given).is_none(), ..found })
+        }
+        None => hidden_by_submodules(host, cwd, given),
+        found => found,
+    }
 }
 
-/// hidden for a failed `git status`, run in cwd with args, by the submodules of the checkout alone: git runs a status of
-/// its own in each, which reads the URLs in the submodule's settings, and shows its words among its own.
-fn hidden_by_submodules<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden> {
+/// hidden for a failed git, run in cwd with the `-c <name>=<value>` pairs given, by the submodules of the checkout
+/// alone. Whatever git asks whether a submodule changed, as `add`, `commit`, `diff`, `status` and `switch` do, runs a
+/// `git status` in it, which reads the URLs in the submodule's settings, and shows that one's words among its own.
+fn hidden_by_submodules<H: Host + ?Sized>(host: &H, cwd: &str, given: &[&str]) -> Option<Hidden> {
     let Ok(submodules) = submodules_checked_out(host, cwd) else {
         return Some(Hidden { why: SUBMODULES_UNREAD, origin_shown: false });
     };
-    let found = submodules.iter().find_map(|submodule| hidden(host, submodule, args))?;
+    let status = [given, &["status"]].concat();
+    let found = submodules.iter().find_map(|submodule| hidden(host, submodule, &status))?;
     // The words may be another submodule's, whose origin was not looked at.
     Some(Hidden { origin_shown: false, ..found })
 }
 
 /// hidden for a failed git, run in cwd with the `-c <name>=<value>` pairs given and then args, by the settings of the
-/// repository cwd is in; not by the submodules a status goes into.
+/// repository cwd is in; not by the submodules that git may run a status in.
 fn hidden_by_repository<H: Host + ?Sized>(host: &H, cwd: &str, given: &[&str], args: &[&str]) -> Option<Hidden> {
     let command = args.first().copied().unwrap_or_default();
     let reaching = REACHING.contains(&command);
@@ -200,14 +212,14 @@ fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str, sent: &[&str]) -> Resul
 /// It fails when it cannot tell, and where git gives another top level for a submodule than its directory, or opens it
 /// only when told where its repository is, as `git status` tells it: what git then says there of its settings may not be
 /// what the status went by. So each one printed is a directory below $1's top level.
-pub(super) const SUBMODULES_CHECKED_OUT: &str = r#"top=$(git -C "$1" rev-parse --show-toplevel) ||
+pub(crate) const SUBMODULES_CHECKED_OUT: &str = r#"top=$(git -C "$1" rev-parse --show-toplevel) ||
   { [ $? -eq 128 ]; exit; }
 cd -- "$top" || exit 1
 { git ls-files --stage -z || [ $? -eq 128 ] || printf 'failed\0'; } | xargs -0 sh -c 'top=$1; shift
 for entry; do
   case $entry in "160000 "*) ;; failed) exit 1 ;; *) continue ;; esac
   path=${entry#*"$(printf "\t")"}
-  GIT_DIR=.git git -C "$path" rev-parse --git-dir > /dev/null 2>&1 || continue
+  GIT_DIR=.git git -C "$path" rev-parse --git-dir > /dev/null 2>&1 || { [ $? -eq 128 ] && continue; exit 1; }
   [ "$(git -C "$path" rev-parse --show-toplevel)" = "$top/$path" ] || exit 1
   printf "%s\0" "$top/$path"
 done' _ "$top""#;

@@ -26,6 +26,8 @@ mod saved_runs;
 mod scan;
 
 pub(crate) use origin_urls::hiding_logins;
+#[cfg(test)]
+pub(crate) use origin_urls::SUBMODULES_CHECKED_OUT;
 use origin_urls::{hiding_logins_of, read_origin_urls, worktree_push_setting};
 pub use process::ProcessHost;
 pub(crate) use process::{
