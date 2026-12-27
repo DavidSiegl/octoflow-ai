@@ -248,8 +248,9 @@ runs on the machine the run does, not here ([The local gate](#the-local-gate)).
   runs `cargo check` under the same lock, since the Test stage's build of the dependencies is not the check clippy
   needs: with them checked, the Gate stage's clippy checks only the workspace's own crates, in about 2 s for the shell
   alone, against 77 s for a clean one on the development host's 6 CPUs. The gate release is one program, built.
-  Package bundles the `.deb` with `dpkg-deb`, and the `.AppImage` with `linuxdeploy`, which `tauri build` downloads
-  from GitHub each build.
+  Package bundles the `.deb` with `dpkg-deb`, and the `.AppImage` with `linuxdeploy`, which `tauri bundle` downloads
+  from GitHub each build. A failed download does not fail the build at once: `packaging/build-desktop.sh` tries the
+  AppImage's bundling up to three times, and the log holds `linuxdeploy`'s own error for each failure.
 - **`gh` on the agent, and a GitHub token** for the Release stage: a Secret text credential with the ID
   `GitHub-Agents`, holding a token with *Contents: read and write* on this repository. It is the agents' own
   `gh` token, so when that is rotated the credential must be too, or every build of `main` fails at Release.

@@ -46,6 +46,9 @@ pub(crate) mod fake;
 
 /// How long a command may take when its caller names no other time, in seconds.
 pub const DEFAULT_TIMEOUT: u64 = 60;
+/// How many paths Host::restore deletes with one command, each of which has DEFAULT_TIMEOUT: few enough that a heavily
+/// loaded machine, on which one `rm` of 5000 ran past that, deletes them well within it.
+const DELETE_BATCH: usize = 500;
 /// The status the scripts of read, read_inside and session_log exit with when the file they read is not there, and
 /// those of resolve_dir and saved_runs::run_dir_resolved when the directory is not.
 pub const MISSING_FILE_STATUS: i32 = 3;
@@ -997,22 +1000,25 @@ pub trait Host {
         let top = &top_level(self, cwd)?;
         // Deleted first: where ref has a directory and the tree a file in its place, the checkout below makes the
         // directory again, and the file's path then names it.
-        if !gone.is_empty() {
+        let mut gone_dirs: Vec<&String> = vec![];
+        for batch in gone.chunks(DELETE_BATCH) {
             let printed = sh_over_paths(
                 self,
                 top,
                 r#"cd -- "$1" && xargs -0 sh -c 'for p; do
                 if [ -d "$p" ] && [ ! -L "$p" ]; then printf "%s\0" "$p"; fi
             done' _"#,
-                &gone,
+                batch,
             )?;
             let dirs: HashSet<String> = nul_separated(&printed).into_iter().collect();
-            let (dirs, files): (Vec<&String>, Vec<&String>) = gone.into_iter().partition(|p| dirs.contains(*p));
+            let (dirs, files): (Vec<&String>, Vec<&String>) = batch.iter().copied().partition(|p| dirs.contains(*p));
             if !files.is_empty() {
                 sh_over_paths(self, top, r#"cd -- "$1" && xargs -0 rm -f --"#, &files)?;
             }
-            clean_directories(self, top, &dirs, &held)?;
+            gone_dirs.extend(dirs);
         }
+        // Once every batch's files are gone: a `.gitignore` among them would keep what it ignores in a directory.
+        clean_directories(self, top, &gone_dirs, &held)?;
         // Written from an index of ref's own, in a directory of its own that goes whole on exit, as working_tree's
         // copy does. Not `git restore --source=<ref> --pathspec-from-file`, which matches every pathspec against
         // every path ref holds: restoring 16000 paths took it over two minutes, past DEFAULT_TIMEOUT, where
