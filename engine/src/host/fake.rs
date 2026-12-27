@@ -746,6 +746,8 @@ impl FakeState {
                 }
                 return ok(&self.merges.iter().map(|m| format!("{m}\n")).collect::<String>());
             }
+            // Two commits differ in one file, and one from itself in none.
+            ["diff-tree", .., one, other] => return ok(if one == other { "" } else { "fixed.py\0" }),
             ["rev-list", "--count", commits] => {
                 let (start, branch) = commits.split_once("..refs/heads/").unwrap_or_default();
                 let at_start = (self.branch_commit(branch) == Some(start)).then_some(&0);

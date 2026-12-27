@@ -626,7 +626,7 @@ exactly the placeholders of the text it replaces.
 | `REBUILD_NOTE.md`, `REREVIEW_NOTE.md` | to a fresh Builder or Reviewer session in a later round |
 | `QUALITY_FIX_PROMPT.md` | to the quality-gated step when the gate did not pass |
 | `CI_FIX_PROMPT.md`, `CONFLICT_FIX_PROMPT.md` | to the Builder in a fix round of the watch, for failed checks of the pull request or its conflict with the base |
-| `REVIEW_FIX_PROMPT.md`, `RETRY_REVIEW_PROMPT.md` | to the Builder in a review round of the watch (`--answer-reviews`), and after a report of one that left a thread without an answer |
+| `REVIEW_FIX_PROMPT.md`, `RETRY_REVIEW_PROMPT.md`, `UNCHANGED_REVIEW_PROMPT.md` | to the Builder in a review round of the watch (`--answer-reviews`), after a report of one that left a thread without an answer, and after one that answered `fixed` with the pull request's files unchanged |
 | `QUALITY_FOLLOWS_NOTE.md`, `QUALITY_FOLLOWS_NO_LIMIT_NOTE.md` | at the end of every prompt of the quality-gated step in a run with the gate, saying the gate follows: the first, with the turn's `--timeout`, for a turn with a time limit, the second for one without (a human-paced step, or any under `--timeout 0`) |
 | `QUALITY_PASSED_NOTE.md`, `QUALITY_UNRESOLVED_NOTE.md`, `QUALITY_STUCK_NOTE.md`, `QUALITY_OFF_NOTE.md` | at the end of the verdict step's prompt, on how the quality gate ended |
 | `LOCKED_NOTE.md`, `PROOFS_NOTE.md`, `CARRIED_PROOFS_NOTE.md` | on restored locked files, and on the Reviewer's failing proofs |

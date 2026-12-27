@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const URL: &str = "https://github.com/o/r/pull/7";
 const MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
 /// The pull request's head as publish pushed it: the fake's HEAD after the run's one commit.
-const PUBLISHED: &str = "abc1230000000000000000000000000000000001";
+pub(super) const PUBLISHED: &str = "abc1230000000000000000000000000000000001";
 
 fn check(name: &str, outcome: CheckOutcome) -> Check {
     Check { name: name.into(), outcome, url: Some(format!("https://ci/{name}")) }
@@ -37,7 +37,7 @@ pub(super) fn open(outcome: CheckOutcome) -> WatchedPr {
 }
 
 /// Open at head, its one check build at outcome.
-fn open_at(head: &str, outcome: CheckOutcome) -> WatchedPr {
+pub(super) fn open_at(head: &str, outcome: CheckOutcome) -> WatchedPr {
     WatchedPr::Open { head: head.into(), conflicting: None, checks: vec![check("build", outcome)] }
 }
 
@@ -1031,7 +1031,7 @@ fn a_merge_commit_with_no_check_is_waited_on_for_the_grace_alone() {
 
 /// An unresolved review thread id on src/lib.rs, line 3, of comments (id, author), oldest first, each by a writer as
 /// writer says.
-fn thread(id: &str, comments: &[(&str, &str)], writer: bool) -> ReviewThread {
+pub(super) fn thread(id: &str, comments: &[(&str, &str)], writer: bool) -> ReviewThread {
     ReviewThread {
         id: id.into(),
         path: "src/lib.rs".into(),
@@ -1055,12 +1055,12 @@ pub(super) fn asked() -> ReviewThread {
 }
 
 /// T1 once the run's first reply, reply-1, answered it.
-fn answered() -> ReviewThread {
+pub(super) fn answered() -> ReviewThread {
     thread("T1", &[("c1", "owner"), ("reply-1", "owner")], true)
 }
 
 /// watching, for a run that answers reviews, whose review threads read as threads says in turn, the last from then on.
-fn answering(answers: Vec<Result<WatchedPr, GhError>>, threads: Vec<Vec<ReviewThread>>) -> Fixture {
+pub(super) fn answering(answers: Vec<Result<WatchedPr, GhError>>, threads: Vec<Vec<ReviewThread>>) -> Fixture {
     let mut f = watching(answers);
     f.state.answer_reviews = true;
     f.host.state().review_threads = threads.into_iter().map(Ok).collect();
@@ -1069,7 +1069,7 @@ fn answering(answers: Vec<Result<WatchedPr, GhError>>, threads: Vec<Vec<ReviewTh
 
 /// The Builder's turn of review round k: it writes report as watch-fix-<k>.md, having changed fixed.py when change
 /// says so.
-fn review_turn(f: &Fixture, k: usize, report: &str, change: bool) -> Turn {
+pub(super) fn review_turn(f: &Fixture, k: usize, report: &str, change: bool) -> Turn {
     let (tree, dir, report) = (fix_tree(f), f.state.dir(), report.to_string());
     Box::new(move |_, _, host| {
         if change {

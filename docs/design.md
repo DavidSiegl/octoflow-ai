@@ -741,8 +741,13 @@ anyone else is named and its text left out. Its report, `watch-fix-<k>.md`, answ
 `## Thread <n>`, `Answer: fixed`, `declined` or `question` first and then the reply, which may quote a heading inside a
 fenced block. A report that leaves a thread out, or gives it no answer word or no reply, is moved aside and asked for
 once more (`RETRY_REVIEW_PROMPT`), as a verdict without its line is; a thread the second report leaves out too is
-answered `question`, "The Builder gave no answer.", so the run posts nothing the role did not write but that. With the
-gate, the change is judged as in a checks round. Then the round commits ("Answer 3 review threads") and pushes as any
+answered `question`, "The Builder gave no answer.", so the run posts nothing the role did not write but that. A report
+that answers a thread `fixed` where the round would leave the pull request's files as they are, whether it committed
+nothing, or only commits that undo each other, or its work is gone from the branch at a resume, is moved aside too, to
+`watch-fix-<k>.unchanged.md`, before anything is pushed or posted, and the role is asked once more
+(`UNCHANGED_REVIEW_PROMPT`): it makes the change, or says what is so. That report counts as it is written, `fixed` too,
+as the pull request may have had the change before the round, and a thread it leaves out gets the answer above. With the
+gate, the change is judged as in a checks round, and anew after such a turn. Then the round commits ("Answer 3 review threads") and pushes as any
 round, records the head it reached as `pushed`, and posts one reply per thread with the
 `addPullRequestReviewThreadReply` mutation, each ending with the run's id, the round and the answer word. It never
 resolves a thread; that stays the reviewer's. No verdict step runs in a fix round of any kind. Each reply is scanned
