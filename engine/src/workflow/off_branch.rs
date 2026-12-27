@@ -476,38 +476,46 @@ impl Workflow<'_> {
         Ok(Some(works))
     }
 
-    /// Whether amended, a commit that commit was amended to, stands for commit's work: whether it leaves every file
-    /// that commit changed otherwise than it was in any commit beneath amended, back to the pull request's head, that
-    /// included. It then has the role's last version of each, whatever that left out. One dropped, renamed, or set back
-    /// to what it was earlier on that line is work of commit's that amended does not have. The files tell this where
-    /// the changes would not: other work of amended's, or of a commit beneath it, says nothing of commit's.
+    /// Whether amended, a commit that commit was amended to, stands for commit's work: whether each file that commit
+    /// changed is in amended as commit left it, or in a state that it was in at no commit beneath amended, back to the
+    /// pull request's head, that included. It then has the role's last version of each, whatever that left out. One
+    /// dropped, renamed, or set back to what it was earlier on that line is work of commit's that amended does not
+    /// have. The files tell this where the changes would not: other work of amended's, or of a commit beneath it, says
+    /// nothing of commit's.
     ///
-    /// Nor does it stand where the run's branch, at the commit holds as the human is told, has amended's own change
-    /// already, by whichever commit (has_work): they then have nothing to take over by it, so the branch having it does
-    /// not say that they did (TODO.md, "A commit that the run's branch has as amended is asked for as it was"). Errors:
-    /// git's.
+    /// Nor does it stand where the run's branch, at the commit holds as the human is told, had amended already: its
+    /// change in the files, by whichever commit (has_work; a conflict there says that it had not), or the commit or a
+    /// pick of it in the history, also where taken back since (lacked). They then have nothing to take over by it, so
+    /// the branch having it does not say that they did (TODO.md, "A commit that the run's branch has as amended is
+    /// asked for as it was"). Errors: git's.
     fn stands_for(&self, tree: &str, holds: &str, amended: &str, commit: &str) -> Result<bool, OrchestratorError> {
-        if self.has_work(tree, holds, amended)? == Some(true) {
+        if self.has_work(tree, holds, amended)? == Some(true) || self.lacked(tree, holds, amended)?.is_empty() {
             return Ok(false);
         }
         let Some(fix) = self.state.watch_fixes.last() else { return Ok(false) };
         let changed = self.changed_files(tree, &["--root", "--diff-merges=first-parent", commit])?;
+        let gone = self.changed_files(tree, &["--diff-filter=D", commit, amended])?;
+        if !changed.is_disjoint(&gone) {
+            return Ok(false);
+        }
+        let changed_again = &changed & &self.changed_files(tree, &[commit, amended])?;
         // With what the line began from, which is not the pull request's head where the role started from another one.
         let line = self.host.git(tree, &["rev-list", "--boundary", amended, &format!("^{}", fix.head)])?;
         let beneath = line.lines().map(|at| at.trim_start_matches('-')).filter(|at| *at != amended);
         for at in beneath.chain([fix.head.as_str()]) {
-            if !changed.is_subset(&self.changed_files(tree, &[at, amended])?) {
+            if !changed_again.is_subset(&self.changed_files(tree, &[at, amended])?) {
                 return Ok(false);
             }
         }
         Ok(true)
     }
 
-    /// The paths of the files that `git diff-tree` tells of in tree for commits, its arguments: one, for what it
-    /// changed, or two, for what they have differently. A renamed file is there by both its names. Errors: git's.
-    fn changed_files(&self, tree: &str, commits: &[&str]) -> Result<BTreeSet<Vec<u8>>, OrchestratorError> {
-        let args = [&["diff-tree", "--no-commit-id", "-r", "-z", "--name-only", "--no-renames"], commits].concat();
-        let listed = self.host.git_verbatim(tree, &args)?;
+    /// The paths of the files that `git diff-tree` tells of in tree for args, its options and commits: one commit, for
+    /// what it changed, or two, for what they have differently. A renamed file is there by both its names, and a
+    /// submodule whatever `.gitmodules`, which the role may have written, says to ignore. Errors: git's.
+    fn changed_files(&self, tree: &str, args: &[&str]) -> Result<BTreeSet<Vec<u8>>, OrchestratorError> {
+        let options = ["--no-commit-id", "-r", "-z", "--name-only", "--no-renames", "--ignore-submodules=none"];
+        let listed = self.host.git_verbatim(tree, &[&["diff-tree"], &options[..], args].concat())?;
         Ok(listed.split(|&byte| byte == 0).filter(|path| !path.is_empty()).map(<[u8]>::to_vec).collect())
     }
 

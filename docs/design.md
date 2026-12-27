@@ -645,8 +645,8 @@ in another worktree. One too many costs a turn, and one too few leaves a report 
 other branches do not tell, as other runs and the human commit on them meanwhile. A resume first settles what became of
 the commits, also where the worktree was removed. Where the files of one branch, as it was left, have the work of each
 commit made in the worktree that another has beside it, also before the round, or of what that commit was amended to,
-where that one leaves every file the commit changed otherwise than it was anywhere beneath it, back to the pull
-request's head, and the run's branch did not have that one's change already, the error names the first branch alone, and
+where that one has each file the commit changed as the commit left it, or in a state it was in nowhere beneath it, back
+to the pull request's head, and the run's branch never had that one already, the error names the first branch alone, and
 the run saves those works. Once all that was named is taken over, the resume tells of the other branch if the files of
 the run's branch lack one of them, by whichever commits it came; where git cannot tell, as at a conflict, it goes by the
 other branch's commits. Taken over, the round's report stands and no second turn is taken, but the gate judges the

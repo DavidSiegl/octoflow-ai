@@ -1865,14 +1865,15 @@ fn a_commit_the_error_left_out_beside_a_later_one_on_a_newer_base_is_not_asked_f
 }
 
 /// Play a round whose role leaves commits on try-fix and, with all of their work, on `better`, by work; main has moved
-/// on by moved_on. Assert that the error names `better` alone. The human picks each of picks there, the round's own.
-/// With passed_over, a commit of try-fix whose work `better` has by one of the base's, the resume must then stop for
-/// try-fix, and the human picks that. Either way the round ends in the next resume, with its report and all of files.
-fn takes_over_only_the_round_s(
+/// on by moved_on. Assert that the error names `better` alone. The human takes over the round's own there by the git
+/// command take_over. With passed_over, a commit of try-fix whose work `better` has by one of the base's, the resume
+/// must then stop for try-fix, and the human picks that. Either way the round ends in the next resume, with its report
+/// and all of files.
+fn takes_over_only(
     what: &str,
     moved_on: impl Fn(&Project),
     work: impl Fn(&str) + 'static,
-    picks: &str,
+    take_over: &[&str],
     passed_over: Option<&str>,
     files: &[&str],
 ) {
@@ -1889,7 +1890,7 @@ fn takes_over_only_the_round_s(
         assert!(error.contains(&format!("..{}`", at("better"))), "{what}: {error}");
         assert!(!error.contains(&at("try-fix")), "{what}: {error}");
 
-        git(&p.own(), &["cherry-pick", picks]);
+        git(&p.own(), take_over);
         if let Some(commit) = passed_over {
             let error = go_on(wf).err().unwrap_or_else(|| panic!("{what}: did not stop"));
             assert!(error.contains(&at("try-fix")), "{what}: {error}");
@@ -1901,6 +1902,18 @@ fn takes_over_only_the_round_s(
         assert_eq!(pushed_files(p, wf, head), files, "{what}");
         assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED, "{what}");
     });
+}
+
+/// As takes_over_only, the human picking picks.
+fn takes_over_only_the_round_s(
+    what: &str,
+    moved_on: impl Fn(&Project),
+    work: impl Fn(&str) + 'static,
+    picks: &str,
+    passed_over: Option<&str>,
+    files: &[&str],
+) {
+    takes_over_only(what, moved_on, work, &["cherry-pick", picks], passed_over, files);
 }
 
 /// A file of eight lines, the third and the last as given.
@@ -2035,9 +2048,9 @@ fn a_squash_on_a_newer_base_is_all_that_is_asked_for_beside_the_commits_it_has()
     takes_over_only_the_round_s("from another base", another_base, from_another_base, "main..better", None, &files);
 }
 
-/// Play a round whose role leaves the same work on try-fix and on `better`, by work, and takes it back on `better`;
-/// main has moved on by moved_on. Assert that the error names both, and that once picks alone, of `better`, are taken
-/// over the turn is taken again.
+/// Play a round whose role leaves work on try-fix, and on `better` the same without a part of it, or with that only by
+/// the run's branch, by work; main and the run's branch have moved on by moved_on. Assert that the error names both,
+/// and that once picks alone, of `better`, are taken over the turn is taken again.
 fn names_both(what: &str, moved_on: impl Fn(&Project), work: impl Fn(&str) + 'static, picks: &[&str]) {
     let work = move |tree: &str| {
         work(tree);
@@ -2436,6 +2449,157 @@ fn a_commit_amended_to_take_back_a_change_of_the_base_s_file_on_a_merge_is_told_
         commit(tree, "three.txt");
     };
     names_both("the base's file", moved_on, work, &[&format!("{BRANCH}..better")]);
+}
+
+#[test]
+fn a_commit_whose_amended_one_the_run_s_branch_had_and_took_back_is_told_of_until_it_is_taken_over() {
+    let revert = |tree: &str| drop(git(tree, &["revert", "--no-edit", "HEAD"]));
+    let first = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        commit_text(tree, "one.txt", "v1\n");
+    };
+    is_told_of("amended on the run's branch", "try-fix", move |tree| {
+        first(tree);
+        git(tree, &["switch", "--quiet", BRANCH]);
+        git(tree, &["merge", "--quiet", "--ff-only", "try-fix"]);
+        amend_one(tree);
+        revert(tree);
+    });
+    let on_better = move |tree: &str| {
+        first(tree);
+        git(tree, &["switch", "--quiet", "-c", "better"]);
+        amend_one(tree);
+    };
+    is_told_of("forwarded to the amended one", "try-fix", move |tree| {
+        on_better(tree);
+        git(tree, &["switch", "--quiet", BRANCH]);
+        git(tree, &["merge", "--quiet", "--ff-only", "better"]);
+        revert(tree);
+    });
+    is_told_of("with a pick of the amended one", "try-fix", move |tree| {
+        on_better(tree);
+        git(tree, &["switch", "--quiet", BRANCH]);
+        pick_anew(tree, "better");
+        revert(tree);
+    });
+    let went_on = move |tree: &str| {
+        on_better(tree);
+        commit(tree, "three.txt");
+        git(tree, &["switch", "--quiet", BRANCH]);
+        git(tree, &["merge", "--quiet", "--ff-only", "better~1"]);
+        revert(tree);
+    };
+    names_both("another made on the amended one", |_| {}, went_on, &["better"]);
+}
+
+/// Commit zero.txt and then a fix in a.txt, which the pull request's head has, on try-fix, and on `better` have that
+/// one amended by change, which leaves tree as it is to be. Leaves tree on `better`.
+fn fix_amended(tree: &str, change_to: impl Fn(&str)) {
+    git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+    commit(tree, "zero.txt");
+    change(tree, "fixed");
+    git(tree, &["switch", "--quiet", "-c", "better"]);
+    change_to(tree);
+    git(tree, &["add", "--all"]);
+    git(tree, &["commit", "--quiet", "--amend", "-m", "amended"]);
+}
+
+#[test]
+fn a_commit_amended_to_rename_or_delete_a_file_of_the_head_s_is_told_of_beside_the_amended_one() {
+    let picks = [&format!("{BRANCH}..better")[..]];
+    let rename = |tree: &str| {
+        git(tree, &["checkout", "--quiet", "HEAD~1", "--", "a.txt"]);
+        git(tree, &["mv", "a.txt", "moved.txt"]);
+    };
+    names_both("the head's renamed", |_| {}, move |tree| fix_amended(tree, rename), &picks);
+    let went_on = move |tree: &str| {
+        fix_amended(tree, rename);
+        commit(tree, "three.txt");
+    };
+    names_both("the head's renamed, and another made on that", |_| {}, went_on, &picks);
+    let delete = |tree: &str| {
+        git(tree, &["rm", "--quiet", "a.txt"]);
+        put(&format!("{tree}/beside.txt"), "beside.txt\n");
+    };
+    names_both("the head's deleted", |_| {}, move |tree| fix_amended(tree, delete), &picks);
+}
+
+/// Stage in tree a submodule at s, at the commit whose id is digit throughout, which is nowhere.
+fn put_submodule(tree: &str, digit: &str) {
+    std::fs::create_dir_all(format!("{tree}/s")).unwrap();
+    let entry = format!("160000,{},s", digit.repeat(40));
+    git(tree, &["update-index", "--add", "--cacheinfo", &entry]);
+}
+
+/// Stage in tree a `.gitmodules` that has git ignore what changes in the submodule at s.
+fn ignore_submodule(tree: &str) {
+    put(&format!("{tree}/.gitmodules"), "[submodule \"s\"]\n\tpath = s\n\turl = ../s\n\tignore = all\n");
+    git(tree, &["add", ".gitmodules"]);
+}
+
+#[test]
+fn a_commit_amended_to_drop_what_it_did_to_a_submodule_that_git_is_to_ignore_is_told_of() {
+    // The setting is on the run's branch as the round starts, or comes with the round's own line.
+    for before in [true, false] {
+        let moved_on = move |p: &Project| {
+            put_submodule(&p.own(), "1");
+            if before {
+                ignore_submodule(&p.own());
+            }
+            git(&p.own(), &["commit", "--quiet", "-m", "a submodule"]);
+            git(&p.own(), &["push", "--quiet", "origin", BRANCH]);
+        };
+        let work = move |tree: &str| {
+            git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+            if !before {
+                ignore_submodule(tree);
+                git(tree, &["commit", "--quiet", "-m", "ignored"]);
+            }
+            put_submodule(tree, "2");
+            commit_text(tree, "a.txt", "fixed\n");
+            git(tree, &["switch", "--quiet", "-c", "better"]);
+            put_submodule(tree, "1");
+            put(&format!("{tree}/a.txt"), "fixed otherwise\n");
+            git(tree, &["add", "a.txt"]);
+            git(tree, &["commit", "--quiet", "--amend", "-m", "amended"]);
+        };
+        names_both(&format!("ignored before: {before}"), moved_on, work, &[&format!("{BRANCH}..better")]);
+    }
+}
+
+#[test]
+fn a_merge_amended_to_resolve_its_conflict_better_is_all_that_is_asked_for() {
+    let moved_on = |p: &Project| {
+        a_changed_on_both(p);
+        p.repo.commit(&[("base.txt", "base\n")], "main moved on");
+    };
+    let work = |tree: &str| {
+        git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+        assert!(ProcessHost::local(&Interrupt::new()).git(tree, &["merge", "--quiet", "main"]).is_err(), "no conflict");
+        commit_text(tree, "a.txt", "both\n");
+        git(tree, &["switch", "--quiet", "-c", "better"]);
+        put(&format!("{tree}/a.txt"), "both, better\n");
+        git(tree, &["commit", "--quiet", "--all", "--amend", "-m", "better"]);
+    };
+    let merge = ["merge", "--quiet", "--ff-only", "better"];
+    takes_over_only("a merge", moved_on, work, &merge, None, &["a.txt", "base.txt"]);
+}
+
+#[test]
+fn a_commit_amended_that_deletes_a_file_as_before_is_not_asked_for_beside_the_amended_one() {
+    // A file made beneath it, or one the pull request's head has.
+    for (file, files) in [("one.txt", &["two.txt"][..]), ("change.txt", &["change.txt", "one.txt", "two.txt"])] {
+        let work = move |tree: &str| {
+            git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+            commit(tree, "one.txt");
+            git(tree, &["rm", "--quiet", file]);
+            commit_text(tree, "two.txt", "v1\n");
+            git(tree, &["switch", "--quiet", "-c", "better"]);
+            put(&format!("{tree}/two.txt"), "v2\n");
+            git(tree, &["commit", "--quiet", "--all", "--amend", "-m", "v2"]);
+        };
+        takes_over_only_the_round_s(file, |_| {}, work, &format!("{BRANCH}..better"), None, files);
+    }
 }
 
 #[test]

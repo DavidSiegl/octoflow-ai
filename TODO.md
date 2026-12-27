@@ -325,14 +325,15 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   amended commit has all of the first one's work (`Workflow::left_off`, `engine/src/workflow/off_branch.rs`).
 - **A fix round's error may name two branches with the same work.** It names one of them alone only where that one's
   files, as it was left, have the work of each commit made in the round's worktree that the other has beside it, or of
-  what that commit was amended to, if that one changed all of the commit's files again, each to a state it was not in
-  beneath it, and the run's branch did not have its change already (`Workflow::works_in`,
-  `engine/src/workflow/off_branch.rs`). It names both where it does not, or git cannot tell: where a squash or a later
-  commit changed the same lines again, where one of the branches took work back, where an amended commit dropped or
-  renamed a file of the first version, whatever became of the work in it, or with git before 2.40. A human who takes
-  over one of the two then pays a turn, the report replaced by that turn's. A resume may also stop a second time for the
-  unnamed one, where the run's branch has the same lines changed again, took the work back on purpose, or lacks a part
-  of it that the named one has from the base. Nothing is missing from the push.
+  what that commit was amended to, if that one has each file the commit changed as the commit left it, or in a state it
+  was in nowhere beneath it, and the run's branch never had that one already (`Workflow::works_in`,
+  `engine/src/workflow/off_branch.rs`). It names both where it does not, or git cannot tell whether that one's files
+  have the work: where a squash or a later commit changed the same lines again, where one of the branches took work
+  back, where an amended commit deleted or renamed a file that the first version left there, whatever became of the work
+  in it, or with git before 2.40. A human who takes over one of the two then pays a turn, the report replaced by that
+  turn's. A resume may also stop a second time for the unnamed one, where the run's branch has the same lines changed
+  again, took the work back on purpose, or lacks a part of it that the named one has from the base. Nothing is missing
+  from the push.
 - **A pushed branch gone from origin is not recognised in a clone that fetches only some branches.** Found
   2026-12-24, by trying git 2.47.3: `Host::origin_upstream` (`engine/src/host.rs`) asks `for-each-ref` for the upstream,
   which prints none for a branch the clone's fetch refspec leaves out, as in a `--single-branch` clone, though its config
