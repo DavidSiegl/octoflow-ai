@@ -817,7 +817,10 @@ impl<'a> Workflow<'a> {
     /// (holds_what_origin_took_off), it is reset to head, and the log names the commit it was at. Errors: git's or a
     /// fetch's; one to be reset holds changes, which the error asks the human to discard.
     fn bring_to_head(&self, tree: &str, branch: &str, head: &str) -> Outcome<()> {
-        let Some(at) = self.host.git_head(tree)?.filter(|at| at != head) else { return Ok(()) };
+        let at = self.head_commit(tree)?;
+        if at == head {
+            return Ok(());
+        }
         // Fetched first: head may be a push this clone has not seen.
         self.fetch(branch)?;
         let past_head = self.host.is_ancestor(tree, head, &at)?;
@@ -966,7 +969,7 @@ impl<'a> Workflow<'a> {
         }
         // Once what the turn left is committed, so that a branch squashed into the tree counts as taken in.
         self.check_left_off_branch(k, &wd, &branch)?;
-        Ok(self.host.git_head(&wd)?.unwrap_or_default())
+        Ok(self.head_commit(&wd)?)
     }
 }
 

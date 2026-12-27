@@ -661,6 +661,50 @@ fn a_worktree_an_earlier_round_left_at_another_commit_is_reset_to_the_head_answe
     assert_eq!(f.saved()["watch_fixes"][0]["ended"], serde_json::json!({"pushed": FIXED}));
 }
 
+/// Have f's host fail to read HEAD's commit, as over a lost connection, from the first git command on that comes after
+/// one that starts with after.
+fn loses_head(f: &Fixture, after: &'static [&str]) {
+    let (host, mut lost) = (Rc::clone(&f.host), false);
+    f.host.state().before_git = Some(Box::new(move |_, args| {
+        if lost {
+            host.state().head = None;
+        }
+        lost |= args.starts_with(after);
+    }));
+}
+
+#[test]
+fn a_round_whose_commit_cannot_be_read_pushes_nothing_and_a_resume_finishes_it() {
+    use CheckOutcome::{Failed, Passed};
+    let answers = vec![Ok(open(Failed)), Ok(open(Failed)), Ok(merged(0, Some(Passed)))];
+    let mut f = mid_fix(FixCause::Checks(vec!["build".into()]), answers, true);
+    f.play("build", vec![fix_turn(&f, 1)]);
+    // Once the look at what was left off the branch, which reads HEAD's commit too, has read it.
+    loses_head(&f, &["-c", "log.showSignature=false"]);
+
+    let error = failure(f.workflow(f.as_saved()).run());
+
+    assert_eq!(error, format!("{} is not a git repository with a commit", fix_tree(&f)));
+    assert!(pushes(&f).is_empty());
+    assert_eq!(f.saved()["watch_fixes"][0]["ended"], Value::Null);
+
+    f.host.state().before_git = None;
+    f.host.state().head = Some(FIXED.into());
+    f.state = RunState::from_saved(&f.saved()).unwrap();
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
+    assert_eq!(f.saved()["watch_fixes"][0]["ended"], serde_json::json!({"pushed": FIXED}));
+}
+
+#[test]
+fn a_worktree_whose_commit_cannot_be_read_is_not_worked_in() {
+    let f = mid_fix(FixCause::Checks(vec!["build".into()]), vec![Ok(open(CheckOutcome::Failed))], true);
+    f.host.state().head = Some("stale".into());
+    loses_head(&f, &["symbolic-ref", "--quiet", "HEAD"]);
+    // No turn is played: one would fail the run otherwise.
+    let error = failure(f.workflow(f.as_saved()).run());
+    assert_eq!(error, format!("{} is not a git repository with a commit", fix_tree(&f)));
+}
+
 #[test]
 fn a_worktree_left_at_another_commit_with_changes_stops_the_run_for_the_human() {
     let f = mid_fix(FixCause::Checks(vec!["build".into()]), vec![Ok(open(CheckOutcome::Failed))], true);

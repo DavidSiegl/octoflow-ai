@@ -299,6 +299,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   branch, so a commit landing between the two is pushed while the round records the earlier one. What would close it: a
   round that starts only from A, or tells C apart from its own commit, and records the commit `Host::push_branch`
   returns.
+- **A conflict round can skip its merge where HEAD's commit cannot be read.** By reading, 2026-12-28 (review 621, F2):
+  `Host::git_head` (`engine/src/host.rs`) answers None for any failure of git's, a lost SSH connection included, and
+  `conflict_prompt` (`engine/src/workflow/watch.rs`) takes None, being other than the pull request's head, for the
+  round's merge committed already. With no report written it asks for no turn, so the round ends as one that changed
+  nothing. What would close it: reading it by `Workflow::head_commit`, which fails there, with a test.
 - **A run that ends after a fix round logs that it could not close its workspace.** Seen on herdr 0.9.1, 2026-12-25
   (todo/218): `Workflow::end_fix_round` (`engine/src/workflow/watch.rs`) closes the round's workspace and leaves its id
   in the state, so `end_done_run` (`engine/src/workflow.rs`) closes it again, and the log says "could not close herdr
