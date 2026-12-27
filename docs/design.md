@@ -646,23 +646,24 @@ other branches do not tell, as other runs and the human commit on them meanwhile
 the commits, also where the worktree was removed. Where the files of one branch, as it was left, have the work of each
 commit made in the worktree that another has beside it, also before the round, or of what that commit was amended to,
 where that one has each file the commit changed as the commit left it, or in a state it was in nowhere beneath it, back
-to the pull request's head, and the run's branch never had that one itself, also where it took it back, whatever it
-lacks beneath it, the error names the first branch alone, and the run saves those works. Once all that was named is
-taken over, the resume tells of the other branch if the files of the run's branch lack one of them, by whichever commits
-it came; where git cannot tell, as at a conflict, it goes by the other branch's commits. Taken over, the round's report
-stands and no second turn is taken, but the gate judges the change again before the push. A cherry-pick whose conflict
-was resolved is another change than the commit's, so one made since the stop counts by its author, date and subject,
-which git keeps. Left out, the round's reports speak of work that is not there, so they are moved to
-`watch-fix-<k>*.left-out.md` and the turn is taken again, its prompt naming the commits (`LEFT_OUT_NOTE`), and the gate
-judges it anew; a conflict round's turn is then taken on the merge committed already. The commits decide what is left
-out, so where the run's branch had a place's own commits and took them back, the error names the place, but a further
-resume with nothing done keeps the reports; not where it had only what they were amended to. A commit left out is asked
-for again only once the round commits on top of it, or had it on the run's branch when that went. The steps' error for a
-run off its branch gives the same advice. A marker line is one that none of the commits the round could take it from has
-at that place: the round's head, the base's commit, a merge in progress's other side, and what each merge the round
-committed brought in, its parents but the first, which is the round's own. A secret found stops it there too, the error
-saying to amend the round's one commit, as a reset, publish's advice, would undo a conflict round's merge. The fix turns
-are the run's turns, in its summary and metrics.
+to the pull request's head, and the run's branch, where the human is told, neither has that one's change nor ever had
+that one itself, taken back or not, the error names the first branch alone, and the run saves those works. Once all that
+was named is taken over, the resume tells of the other branch if the files of the run's branch lack one of them, by
+whichever commits it came; where git cannot tell, as at a conflict, it goes by the other branch's commits. What a named
+commit was amended to counts for it by the same rule, and only where the files of the run's branch have its work by
+then. Taken over, the round's report stands and no second turn is taken, but the gate judges the change again before the
+push. A cherry-pick whose conflict was resolved is another change than the commit's, so one made since the stop counts
+by its author, date and subject, which git keeps. Left out, the round's reports speak of work that is not there, so they
+are moved to `watch-fix-<k>*.left-out.md` and the turn is taken again, its prompt naming the commits (`LEFT_OUT_NOTE`),
+and the gate judges it anew; a conflict round's turn is then taken on the merge committed already. The commits decide
+what is left out, so where the run's branch had a place's own commits and took them back, the error names the place, but
+a further resume with nothing done keeps the reports; not where it had only what they were amended to. A commit left out
+is asked for again only once the round commits on top of it, or had it on the run's branch when that went. The steps'
+error for a run off its branch gives the same advice. A marker line is one that none of the commits the round could take
+it from has at that place: the round's head, the base's commit, a merge in progress's other side, and what each merge
+the round committed brought in, its parents but the first, which is the round's own. A secret found stops it there too,
+the error saying to amend the round's one commit, as a reset, publish's advice, would undo a conflict round's merge. The
+fix turns are the run's turns, in its summary and metrics.
 
 `state.json` records each round as it starts (`watch_fixes`: the head it answers, its cause, and once it ends how: the
 commit it pushed, changed nothing, or dropped), so a resume finishes a round under way while the pull request is still

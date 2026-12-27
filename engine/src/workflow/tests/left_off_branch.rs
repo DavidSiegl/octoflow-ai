@@ -2554,6 +2554,60 @@ fn a_commit_is_told_of_at_once_beside_its_amended_one_that_the_run_s_branch_took
     names_both("one of the base's beneath", main_moves_on, base_s, &["better"]);
 }
 
+#[test]
+fn a_commit_whose_amended_one_went_with_the_run_s_branch_that_had_taken_it_back_is_told_of_until_it_is_taken_over() {
+    /// Commit one.txt on try-fix, with zero.txt beneath where asked, and have the run's branch get what that is amended
+    /// to, by the amend itself or by a pick, revert it and commit three.txt. Then leave it, and delete it. What it was
+    /// left at.
+    fn amended_and_gone(tree: &str, beneath: bool, on_run: bool) -> String {
+        if on_run {
+            git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+            if beneath {
+                commit(tree, "zero.txt");
+            }
+            commit_text(tree, "one.txt", "v1\n");
+            git(tree, &["switch", "--quiet", BRANCH]);
+            git(tree, &["merge", "--quiet", "--ff-only", "try-fix"]);
+            amend_one(tree);
+            git(tree, &["revert", "--no-edit", "HEAD"]);
+        } else {
+            amended_taken_back(tree, BRANCH, beneath.then_some("zero.txt"));
+            git(tree, &["switch", "--quiet", "better"]);
+            git(tree, &["reset", "--quiet", "--hard", "try-fix"]);
+            git(tree, &["switch", "--quiet", BRANCH]);
+        }
+        commit(tree, "three.txt");
+        let at = git(tree, &["rev-parse", "HEAD"]);
+        run_all(tree, &[&["switch", "--quiet", "try-fix"], &["branch", "--quiet", "-D", BRANCH]]);
+        at
+    }
+    for (beneath, on_run) in [(false, false), (false, true), (true, false), (true, true)] {
+        for whole in [true, false] {
+            let what =
+                format!("one beneath: {beneath}, amended on the run's branch: {on_run}, made again whole: {whole}");
+            let left_at: Rc<RefCell<String>> = Rc::default();
+            let saw = left_at.clone();
+            let work = move |tree: &str| *saw.borrow_mut() = amended_and_gone(tree, beneath, on_run);
+            in_round(review(), vec![turn(FIXED, work), turn(DECLINED, |_| {})], |p, wf, head, _| {
+                let error = go_on(wf).unwrap_err();
+                assert!(error.contains(&git(&p.repo.path, &["rev-parse", "try-fix"])), "{what}: {error}");
+                assert_nothing_said(p, wf, head);
+
+                // The human takes over what the run's branch had, by itself or by a pick of each, but not try-fix.
+                let at = left_at.borrow().clone();
+                make_again(p, if whole { &at } else { head });
+                if !whole {
+                    pick_anew(&p.own(), &format!("{head}..{at}"));
+                }
+                go_on(wf).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+                assert_eq!(read(&format!("{}/watch-fix-1.left-out.md", wf.state.dir())), FIXED, "{what}");
+                assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), DECLINED, "{what}");
+            });
+        }
+    }
+}
+
 /// Commit zero.txt and then a fix in a.txt, which the pull request's head has, on try-fix, and on `better` have that
 /// one amended by change_to, which leaves tree as it is to be. Leaves tree on `better`.
 fn fix_amended(tree: &str, change_to: impl Fn(&str)) {

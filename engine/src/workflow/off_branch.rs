@@ -207,8 +207,10 @@ impl Workflow<'_> {
     }
 
     /// Those of tips, last commits told's error was about, with a commit of told.made that branch still lacks
-    /// (has_all). It has them also where it has what the tip was amended to in tree, if that stands for it
-    /// (stands_for). Errors: git's.
+    /// (has_all). It has them also where it has what the tip was amended to in tree, if that stands for it (stands_for)
+    /// and its files have that one's change: in the history alone it may have been taken back, as where the human made
+    /// branch again with what it had before it was gone. Where git cannot tell (has_work), the history counts. Errors:
+    /// git's.
     fn not_taken_over(
         &self,
         tree: &str,
@@ -227,6 +229,7 @@ impl Workflow<'_> {
             if amended == tip
                 || !self.stands_for(tree, &told.branch_at, amended, tip)?
                 || !self.lacked(tree, &ours, amended)?.is_empty()
+                || self.has_work(tree, &ours, amended)? == Some(false)
             {
                 still.push(tip.clone());
             }
