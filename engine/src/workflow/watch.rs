@@ -707,8 +707,8 @@ impl<'a> Workflow<'a> {
         let said = if !is_branch_of(branch, &s.run_id) {
             format!("{branch} stays at {at}, not moved back to {head}, as the run did not make it")
         } else if tree_gone {
-            match self.host.git(&s.cwd, &["branch", "--quiet", "--force", branch, head]) {
-                Ok(_) => format!("moved {branch} back from {at} to {head}"),
+            match self.host.move_branch(&s.cwd, branch, head) {
+                Ok(()) => format!("moved {branch} back from {at} to {head}"),
                 Err(e) => format!("could not move {branch} back from {at} to {head}: {e}"),
             }
         } else {
@@ -806,7 +806,7 @@ impl<'a> Workflow<'a> {
         let cwd = &self.state.cwd;
         let Some(at) = self.host.branch_commit(cwd, branch)?.filter(|at| at != now) else { return Ok(()) };
         if self.holds_what_origin_took_off(cwd, &at, now)? {
-            self.host.git(cwd, &["branch", "--quiet", "--force", branch, now])?;
+            self.host.move_branch(cwd, branch, now)?;
             self.human.log(&format!("moved {branch} from {at} to {now}, as {REMOTE}'s was rewritten"));
         }
         Ok(())

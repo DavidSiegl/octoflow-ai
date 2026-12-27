@@ -607,7 +607,8 @@ fn a_resume_mid_fix_of_a_pull_request_merged_since_gives_the_round_up() {
     let (tree, calls) = (fix_tree(&f), git_calls(&f));
     assert!(calls.contains(&strings(&["worktree", "remove", &tree])), "{calls:?}");
     // It is not left on the branch, and the log says where it is.
-    assert!(calls.contains(&strings(&["branch", "--quiet", "--force", BRANCH, PUBLISHED])), "{calls:?}");
+    let back = format!("{PUBLISHED}^{{commit}}");
+    assert!(calls.contains(&strings(&["branch", "--quiet", "--force", BRANCH, &back])), "{calls:?}");
     let moved = format!("moved {BRANCH} back from {FIXED} to {PUBLISHED}");
     assert!(f.told.lines().contains(&moved), "{:?}", f.told.lines());
     assert!(f.told.lines().contains(&format!("gave up fix round 1: {URL} is no longer open at {PUBLISHED}")));

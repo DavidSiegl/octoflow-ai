@@ -1337,6 +1337,13 @@ pub trait Host {
         }
     }
 
+    /// Have the local branch at commit, a full commit id, wherever it was, or make it there. Errors: git refuses, as
+    /// for a branch that a worktree has checked out.
+    fn move_branch(&self, cwd: &str, branch: &str, commit: &str) -> Result<(), OrchestratorError> {
+        // `^{commit}` as in push_branch: git takes a bare id for the name of a ref first.
+        self.git(cwd, &["branch", "--quiet", "--force", branch, &format!("{commit}^{{commit}}")]).map(drop)
+    }
+
     /// Delete the local branch, whether or not it is merged.
     fn delete_branch(&self, cwd: &str, branch: &str) -> Result<(), OrchestratorError> {
         // -D: -d checks the branch against HEAD or its upstream, not its pull request, so it refuses a squash merge.
@@ -1361,7 +1368,7 @@ pub trait Host {
                         "{branch} and {REMOTE}/{branch} have diverged in {cwd}; reconcile them first"
                     )));
                 }
-                self.git(cwd, &["branch", "--quiet", "--force", branch, &upstream])?;
+                self.move_branch(cwd, branch, &upstream)?;
             }
         } else {
             // From the ref, which git sets as the new branch's upstream.

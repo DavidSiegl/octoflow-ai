@@ -756,6 +756,7 @@ impl FakeState {
                 return ok(&format!("{n}\n"));
             }
             ["branch", "--quiet", "--force", b, commit] | ["branch", "--quiet", "--track", b, commit] => {
+                let commit = commit.strip_suffix("^{commit}").unwrap_or(commit);
                 self.branches.insert(b.to_string(), commit.to_string());
             }
             ["for-each-ref", "--format=%(upstream:remotename) %(upstream:remoteref)", git_ref] => {
