@@ -631,18 +631,39 @@ publish may have merged in. With the gate, the round's result is judged as furth
 round and answered with `QUALITY_FIX_PROMPT`, up to `--max-quality-rounds`, as in the steps. Then what changed is
 committed on top, scanned for secrets from the head the round started from, and pushed, never forced. Before the commit,
 the round checks what its turns left, as a role may break its prompt's rules: a tree no longer on the run's branch, or
-files staged for the push holding conflict markers stops the run in phase `watch` for the human to put right. For a
-tree off the branch the error also says how to take over commits made there that the branch lacks, by a fast-forward or
-a cherry-pick, and for a branch that is gone, as when the role renamed it, how to make it again. A role may also switch
-back itself, so before the push the round looks for such commits too, and stops with the same advice. The worktree's own
-HEAD log tells which were made there, and a round starts that log where git is set to keep none; the clone's other
-branches do not tell, as other runs and the human commit on them meanwhile. A resume first settles what became of the
-commits, also where the worktree was removed. Taken over, the round's report stands and no second turn is taken, but the
-gate judges the change again before the push. A cherry-pick whose conflict was resolved is another change than the
-commit's, so one made since the stop counts by its author, date and subject, which git keeps. Left out, the round's
-reports speak of work that is not there, so they are moved to `watch-fix-<k>*.left-out.md` and the turn is taken again,
-its prompt naming the commits (`LEFT_OUT_NOTE`), and the gate judges it anew; a conflict round's turn is then taken on
-the merge committed already. A commit left out is asked for again only once the round commits on top of it. The steps'
+files staged for the push holding conflict markers stops the run in phase `watch` for the human to put right. For a tree
+off the branch the error also says how to take over commits made there that the branch lacks, by a fast-forward or a
+cherry-pick, and for a branch that is gone, as when the role deleted or renamed it, how to make it again; the commits
+the round made on that branch before are then among those to take over. A role may also switch back itself, so before
+the push the round looks for such commits too, and stops with the same advice. The worktree's own HEAD log tells which
+were made there, and a round starts that log where git is set to keep none. Once the worktree is at the pull request's
+head, before the first turn, the run saves which commits were made there that the run's branch lacks (`made_before`),
+and writes to the log that HEAD is on that branch. Every other one counts as the round's, and so do the ones made there
+that the run's branch had when a checkout or a rebase left it in the round, before it went. A branch renamed while
+checked out goes on under its new name, so commits from before the round that it had then do not count; nor do any made
+in another worktree. One too many costs a turn, and one too few leaves a report of work that was not pushed. The clone's
+other branches do not tell, as other runs and the human commit on them meanwhile. A resume first settles what became of
+the commits, also where the worktree was removed. Where the files of one branch, as it was left, have the work of each
+commit made in the worktree that another has beside it, also before the round, or of what that commit was amended to,
+where that one has each file the commit changed as the commit left it, or in a state it was in nowhere beneath it, back
+to the pull request's head, and the run's branch, where the human is told, neither has that one's change nor ever had
+that one itself, taken back or not, the error names the first branch alone, and the run saves those works. Once all that
+was named is taken over, the resume tells of the other branch if the files of the run's branch lack one of them, by
+whichever commits it came; where git cannot tell, as at a conflict, it goes by the other branch's commits. What a named
+commit was amended to counts for it by the same rule, and only where git tells that the files of the run's branch have
+its work by then, and the branch has the commits beneath it. Taken over, the round's report stands and no second turn is
+taken, but the gate judges the change again before the push. A cherry-pick whose conflict was resolved is another change
+than the commit's, so one made since the stop counts by its author, date and subject, which git keeps. An amend may keep
+them too: where, as the run stops, there is another commit with the same three, made in the worktree or one that git has
+by any ref or the log of any worktree, that makes another change or that git does not compare with it (a merge, or one
+beneath the other), or git cannot list what it has, they tell nothing, and only the commit's own change counts, or what
+it was amended to. At a second stop before the round goes on, what the run's branch has or had is no such other commit,
+since the human's own picks are there. Left out, the round's reports speak of work that is not there, so they are moved
+to `watch-fix-<k>*.left-out.md` and the turn is taken again, its prompt naming the commits (`LEFT_OUT_NOTE`), and the
+gate judges it anew; a conflict round's turn is then taken on the merge committed already. The commits decide what is
+left out, so where the run's branch had a place's own commits and took them back, the error names the place, but a
+further resume with nothing done keeps the reports; not where it had only what they were amended to. A commit left out
+is asked for again only once the round commits on top of it, or had it on the run's branch when that went. The steps'
 error for a run off its branch gives the same advice. A marker line is one that none of the commits the round could take
 it from has at that place: the round's head, the base's commit, a merge in progress's other side, and what each merge
 the round committed brought in, its parents but the first, which is the round's own. A secret found stops it there too,
@@ -1090,9 +1111,9 @@ conflicts (`.github/workflows/automerge.yml` says which wait).
   show the Reviewer an empty diff. It, `start_commit`, `head_before_turns`, `merged_base` and `setup_owed` must be full
   commit ids: a `state.json` with other text in one does not read, as the engine gives them to git as revisions, where
   text such as `--output=<path>` would be an option. The `head` of a fix round and the commits off the run's branch it
-  saves (`left_out`, `known_off_branch`, `went_without`) are held to one too, `base_branch` and `branch` to a name git
-  takes for a branch, and `cwd` and `worktree` to an absolute path. The branch names GitHub gives for a conflicting pull
-  request must be such names too, before either is fetched.
+  saves (`left_out`, `made_before`, `known_off_branch`, `went_without`) are held to one too, `base_branch` and `branch`
+  to a name git takes for a branch, and `cwd` and `worktree` to an absolute path. The branch names GitHub gives for a
+  conflicting pull request must be such names too, before either is fetched.
 - **A resumed turn gets a fresh timeout.** The downtime is not the role's fault, and a saved deadline would
   often expire at once.
 - **A block is saved before its report is moved, and the move is finished on resume.** Saving after the move,

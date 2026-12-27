@@ -309,14 +309,40 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   round came between, the terminal the resume was typed in goes before the last line, the verdict with the pull
   request's URL, is printed; the notification has told of the end by then. What would close it: the end leaving such a
   workspace open, as a fix round does (`Agents::vacate`).
-- **A commit taken over with a conflict resolved can be asked for again.** In a watch's fix round whose role commits
-  off the run's branch, the human may cherry-pick one of the commits, resolving a conflict, and leave another out. If
-  the turn taken again then commits on top of them, the round asks for all of them. Once the human has cherry-picked
-  the rest, the first still counts as left out: its pick is another change than the commit, and was made before the
-  round last stopped, where `Workflow::not_taken_over` (`engine/src/workflow/off_branch.rs`) does not look. So the
-  round's turn is taken once more than needed, and its report is replaced by that turn's. Nothing is missing from the
-  push. What would close it: `Workflow::settle_left_out` enters into `WatchFix::went_without` only the commits the
-  branch still lacks, and those taken over are asked for no more, with a test of the above.
+- **A commit taken over with a conflict resolved can be asked for again.** In a watch's fix round whose role commits off
+  the run's branch, the human may cherry-pick one of the commits, resolving a conflict, and leave another out, then or
+  at a later stop. If the turn taken again then commits on top of them, the round asks for all of them. Once the human
+  has cherry-picked the rest, the first still counts as left out: its pick is another change than the commit, and was
+  made before the round last stopped, where `Workflow::not_taken_over` (`engine/src/workflow/off_branch.rs`) does not
+  look. So the round's turn is taken once more than needed, and its report is replaced by that turn's. Nothing is
+  missing from the push. What would close it: `Workflow::settle_left_out` enters into `WatchFix::went_without` only the
+  commits the branch still lacks, and those taken over are asked for no more, with a test of the above.
+- **A commit that the run's branch has as amended is asked for as it was.** In a watch's fix round whose role commits on
+  another branch, takes that commit to the run's branch and amends it there, the round stops and names the first
+  version, which the other branch still has. The human has nothing to take over, and a resume takes the round's turn
+  once more, its report replaced by that turn's. Where the role made another commit on the first version, the human who
+  cherry-picks that one alone pays the turn too. Nothing is missing from the push. The run does not judge whether the
+  amended commit has all of the first one's work (`Workflow::left_off`, `engine/src/workflow/off_branch.rs`).
+- **A fix round's error may name two branches with the same work.** It names one of them alone only where that one's
+  files, as it was left, have the work of each commit made in the round's worktree that the other has beside it, or of
+  what that commit was amended to, if that one has each file the commit changed as the commit left it, or in a state it
+  was in nowhere beneath it, and the run's branch, where the human is told, neither has that one's change nor ever had
+  that one itself, taken back or not (`Workflow::works_in`, `engine/src/workflow/off_branch.rs`). It names both where it
+  does not, or git cannot tell whether that one's files have the work: where a squash or a later commit changed the same
+  lines again, where one of the branches took work back, where an amended commit deleted or renamed a file that the
+  first version left there, whatever became of the work in it, or with git before 2.40. A human who takes over one of
+  the two then pays a turn, the report replaced by that turn's. So does one who takes over what a named commit was
+  amended to where git cannot tell that the run's branch has its work in the end, as where the same lines changed again
+  there, or with git before 2.40, and one who resolves a conflict in a commit whose author, date and subject another one
+  shares, made in the worktree or one that git still has by any ref or log, where that makes another change, or is a
+  merge or beneath the other, which git does not compare (`LeftOut::alike`): what it was amended to or replaced, a copy
+  that a rebase or a pick left with a conflict resolved, on whichever branch, or the human's own pick from before a turn
+  taken again, tried or kept, where that turn commits on top of the commit they picked. So does any conflict resolved
+  where git could not list what it has as the run stopped, as with an object missing beneath a branch, or a history that
+  takes it over a minute. A commit amended with its subject kept on a branch that is then rebased with a conflict
+  resolved is named beside the rebased one, and the human who takes over that one alone pays the turn too. A resume may
+  also stop a second time for the unnamed one, where the run's branch has the same lines changed again, took the work
+  back on purpose, or lacks a part of it that the named one has from the base. Nothing is missing from the push.
 - **A pushed branch gone from origin is not recognised in a clone that fetches only some branches.** Found
   2026-12-24, by trying git 2.47.3: `Host::origin_upstream` (`engine/src/host.rs`) asks `for-each-ref` for the upstream,
   which prints none for a branch the clone's fetch refspec leaves out, as in a `--single-branch` clone, though its config
