@@ -47,6 +47,7 @@ mod quality_gate;
 mod quality_resume;
 mod resume;
 mod resume_pull_request;
+mod rewritten_branch;
 mod round_refs;
 mod run_end_worktree;
 mod secret_scan;

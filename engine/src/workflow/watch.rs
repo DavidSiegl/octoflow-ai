@@ -707,8 +707,8 @@ impl<'a> Workflow<'a> {
         let said = if !is_branch_of(branch, &s.run_id) {
             format!("{branch} stays at {at}, not moved back to {head}, as the run did not make it")
         } else if tree_gone {
-            match self.host.git(&s.cwd, &["branch", "--quiet", "--force", branch, head]) {
-                Ok(_) => format!("moved {branch} back from {at} to {head}"),
+            match self.host.move_branch(&s.cwd, branch, head) {
+                Ok(()) => format!("moved {branch} back from {at} to {head}"),
                 Err(e) => format!("could not move {branch} back from {at} to {head}: {e}"),
             }
         } else {
@@ -723,9 +723,11 @@ impl<'a> Workflow<'a> {
     /// that the run's git steps, gate snapshots and agents all go there and the checkout stays the human's. One still
     /// there is taken as it is while its HEAD is head, the pull request's head the round answers, or holds it, as the
     /// round's own work an earlier orchestrator left; at any other commit, as an earlier round left it, it is reset to
-    /// head. The agents are closed first (Agents::vacate), since they ran wherever the run worked before, and opened
-    /// again in the tree, once it is set up (set_up_tree), which a tree made here is, and one still there only if an
-    /// earlier orchestrator left its setup unfinished. Errors: the run saved a worktree that is not its own, which
+    /// head. Where origin's branch was rewritten since an earlier round, one that has not begun starts without what the
+    /// rewrite took off, in a worktree there or made anew (holds_what_origin_took_off). The agents are closed first
+    /// (Agents::vacate), since they ran wherever the run worked before, and opened again in the tree, once it is set up
+    /// (set_up_tree), which a tree made here is, and one still there only if an earlier orchestrator left its setup
+    /// unfinished. Errors: the run saved a worktree that is not its own, which
     /// stays untouched (own_worktree_for); Agents::vacate's; the setup's; git's; origin cannot be reached, or its URLs
     /// are no longer the run's (reaching_origin); a tree left at another commit that holds changes, which the error
     /// asks the human to discard; a tree not on the run's branch, as the human may have switched it, which the error
@@ -747,6 +749,9 @@ impl<'a> Workflow<'a> {
             // commit there that was never merged, and a correction of octoflow.toml that was merged since reaches a
             // round once the pull request's branch has it.
             let pushed = self.fetch(&branch)?;
+            if !there {
+                self.follow_rewrite(&branch, &pushed)?;
+            }
             let base = self.merge_base_with_origin(&cwd, &pushed)?;
             let brought_over = if there { self.state.brought_over.clone() } else { vec![] };
             self.owe_setup(&base, brought_over)?;
@@ -771,21 +776,66 @@ impl<'a> Workflow<'a> {
         self.prepare()
     }
 
+    /// Whether at, the commit of the run's branch in the repository at dir, still holds what origin's branch, now at
+    /// now, was rewritten to be without: a commit that was the pull request's head by a fix round of the run
+    /// (WatchFix::pull_request_heads). False once the round under way has begun, as what the branch has then is the
+    /// round's own. Errors: git's.
+    fn holds_what_origin_took_off(&self, dir: &str, at: &str, now: &str) -> Outcome<bool> {
+        let fixes = &self.state.watch_fixes;
+        if fixes.last().is_none_or(|fix| fix.made_before.is_some()) {
+            return Ok(false);
+        }
+        let heads: BTreeSet<&str> = fixes.iter().flat_map(WatchFix::pull_request_heads).collect();
+        for head in heads {
+            // One pushed from elsewhere may never have been fetched, and is then not in at either.
+            if self.host.has_commit(dir, head)?
+                && self.host.is_ancestor(dir, head, at)?
+                && !self.host.is_ancestor(dir, head, now)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Move branch, the run's, checked out nowhere, to now, the commit of origin's, if that was rewritten and branch
+    /// still holds what it took off (holds_what_origin_took_off): a round's push would bring that back, or be refused as
+    /// no fast-forward. The log names the commit branch was at, which may hold commits of the human's too. Errors:
+    /// git's, as where branch is checked out after all.
+    fn follow_rewrite(&self, branch: &str, now: &str) -> Outcome<()> {
+        let cwd = &self.state.cwd;
+        let Some(at) = self.host.branch_commit(cwd, branch)?.filter(|at| at != now) else { return Ok(()) };
+        if self.holds_what_origin_took_off(cwd, &at, now)? {
+            self.host.move_branch(cwd, branch, now)?;
+            self.human.log(&format!("moved {branch} from {at} to {now}, as {REMOTE}'s was rewritten"));
+        }
+        Ok(())
+    }
+
     /// Have tree, a fix tree on branch that was there already, at head, the pull request's head, or past it: at any other
-    /// commit, as an earlier round left it, it is reset to head. Errors: git's or a fetch's; one to be reset holds
-    /// changes, which the error asks the human to discard.
+    /// commit, as an earlier round left it, or one that holds what origin's branch was rewritten to be without
+    /// (holds_what_origin_took_off), it is reset to head, and the log names the commit it was at. Errors: git's or a
+    /// fetch's; one to be reset holds changes, which the error asks the human to discard.
     fn bring_to_head(&self, tree: &str, branch: &str, head: &str) -> Outcome<()> {
-        let Some(at) = self.host.git_head(tree)?.filter(|at| at != head) else { return Ok(()) };
+        let at = self.head_commit(tree)?;
+        if at == head {
+            return Ok(());
+        }
         // Fetched first: head may be a push this clone has not seen.
         self.fetch(branch)?;
-        if self.host.is_ancestor(tree, head, &at)? {
+        let past_head = self.host.is_ancestor(tree, head, &at)?;
+        if past_head && !self.holds_what_origin_took_off(tree, &at, head)? {
             return Ok(());
         }
         if self.host.merging(tree)? || !git_status(self.host, tree)?.trim().is_empty() {
+            let why = if past_head {
+                format!("which has commits that were taken off the pull request, whose head is {head}")
+            } else {
+                format!("which is not on {head}, the pull request's head")
+            };
             return Err(Stopped::Failed(OrchestratorError(format!(
-                "worktree {tree} holds changes an earlier fix round left on {at}, which is not on {head}, the pull \
-                 request's head; discard them there (git reset --hard and git clean -fd) and resume the run: it then \
-                 fixes {head}"
+                "worktree {tree} holds changes an earlier fix round left on {at}, {why}; discard \
+                 them there (git reset --hard and git clean -fd) and resume the run: it then fixes {head}"
             ))));
         }
         self.host.git(tree, &["reset", "--quiet", "--hard", head])?;
@@ -919,7 +969,7 @@ impl<'a> Workflow<'a> {
         }
         // Once what the turn left is committed, so that a branch squashed into the tree counts as taken in.
         self.check_left_off_branch(k, &wd, &branch)?;
-        Ok(self.host.git_head(&wd)?.unwrap_or_default())
+        Ok(self.head_commit(&wd)?)
     }
 }
 
