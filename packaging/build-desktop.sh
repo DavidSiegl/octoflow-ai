@@ -142,8 +142,8 @@ if [ "$os" = linux ]; then
     # From the program just built, so that a try costs no build. Its tools come from GitHub, some fetched by
     # linuxdeploy itself, and a connection that fails now works a little later. --verbose: Tauri drops what linuxdeploy
     # says without it. Only the AppImage is tried again, never the .deb: a failed try leaves the program marked as an
-    # AppImage's, which the updater in a .deb bundled from it would go by. The next try finds that mark there and warns
-    # that it failed to add the bundler type, which does no harm.
+    # AppImage's, and a .deb bundled from it would carry that mark. The next try finds the mark there and warns that it
+    # failed to add the bundler type, which does no harm.
     max_tries=3
     try=1
     until tauri bundle --bundles appimage --verbose; do
@@ -164,7 +164,7 @@ remove_temporaries
 publish() {
     ext=$1
     shift
-    [ $# -eq 1 ] && [ -f "$1" ] || { echo "build-desktop.sh: tauri build made no single $*" >&2; exit 1; }
+    [ $# -eq 1 ] && [ -f "$1" ] || { echo "build-desktop.sh: the Tauri CLI made no single $*" >&2; exit 1; }
     name="octoflow-desktop-$os-$arch.$ext"
     cp "$1" "dist/$name"
     if command -v sha256sum >/dev/null 2>&1; then
@@ -299,7 +299,7 @@ smoke_dmg() {
     echo "smoke-tested dist/$(basename "$1") as the CLI, by symlink"
 }
 
-# The Cargo workspace's target directory (Cargo.toml at the top), where tauri build writes the shell's bundles.
+# The Cargo workspace's target directory (Cargo.toml at the top), where the Tauri CLI writes the shell's bundles.
 out="target/release/bundle"
 # Each bundle's executable must be octoflow (mainBinaryName in ui/src-tauri/tauri.conf.json): docs/desktop-app.md gives the
 # .deb's /usr/bin/octoflow and the .app's Contents/MacOS/octoflow as the CLI.
