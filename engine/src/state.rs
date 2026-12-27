@@ -475,9 +475,9 @@ pub struct LeftOut {
     /// Each commit made in the round's worktree whose author, date and subject another commit has too that makes
     /// another change, or that git does not compare with it (a merge, or one beneath the other), by full id: a
     /// cherry-pick with a conflict resolved, which is known by these three, does not tell which of them it is of. The
-    /// other one is any that git had, by a ref or a log of any worktree, as an error was raised; at an error after the
-    /// first since a resume settled one, none that the run's branch has or had, where the human's own picks are. Saved
-    /// only when not empty.
+    /// other one is another commit made there, or any that git had, by a ref or a log of any worktree, as an error was
+    /// raised; at an error after the first since a resume settled one, none that the run's branch has or had, where the
+    /// human's own picks are. All that were made there where git could not list what it had. Saved only when not empty.
     #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
     pub alike: BTreeSet<String>,
     /// The commit the run's branch was at when the human was first told, by full id: what it has beyond that came

@@ -177,7 +177,7 @@ impl Workflow<'_> {
         }
         let holds = self.head_commit(tree)?;
         let made = &told.made - &self.held_by_none(tree, &told.made, &missed)?;
-        let alike = self.alike(tree, branch, &self.made_off_branch(tree, branch)?, &made)?;
+        let alike = self.alike(tree, branch, &made)?;
         let (unnamed, branch_at) = (BTreeMap::new(), holds.clone());
         let left = LeftOut { commits: missed.clone(), made, unnamed, alike, branch_at };
         if let Some(fix) = self.state.watch_fixes.last_mut() {
@@ -261,35 +261,37 @@ impl Workflow<'_> {
 
     /// What LeftOut::alike is to hold as the human is told, or told again, of what the fix round under way left off
     /// branch, the run's: what it held, and those of commits, one at least, and of what they were told of before, that
-    /// share their author, date and subject with a commit of another change (same_change) that git still has by a ref
-    /// or a log of any worktree. log is that of the round's worktree, tree. Once they were told, what branch has or had
-    /// is no such other one, as their own picks are there, tried or kept. One that this clone no longer has is passed
-    /// over. Errors: git's.
+    /// share their author, date and subject with a commit of another change (same_change): another of them, or any that
+    /// git still has by a ref or a log of any worktree. Once they were told, what branch has or had is no such other
+    /// one, as their own picks are there, tried or kept. One that this clone no longer has is passed over. All of them
+    /// where git cannot list what it has, as with an object missing beneath a branch: the human is to be told of the
+    /// commits all the same, and a doubt costs a turn. Errors: git's, but for that listing.
     fn alike(
         &self,
         tree: &str,
         branch: &str,
-        log: &MadeOffBranch,
         commits: &BTreeSet<String>,
     ) -> Result<BTreeSet<String>, OrchestratorError> {
         let told = self.state.watch_fixes.last().and_then(|fix| fix.left_out.as_ref());
         let commits = told.map_or_else(|| commits.clone(), |told| commits | &told.made);
         let ids: Vec<&str> = commits.iter().map(String::as_str).collect();
-        let listed = self.authored(tree, &[&["--ignore-missing", "--all", "--reflog"], &ids[..]].concat())?;
+        let Ok(listed) = self.authored(tree, &[&["--ignore-missing", "--all", "--reflog"], &ids[..]].concat()) else {
+            return Ok(told.map_or_else(|| commits.clone(), |told| &commits | &told.alike));
+        };
         let mut by_author = BTreeMap::<&[u8], BTreeSet<String>>::new();
         for (commit, by) in &listed {
             by_author.entry(by).or_default().insert(commit.clone());
         }
-        let (mut alike, picked) = match told {
-            Some(told) => (told.alike.clone(), self.run_branch_was_at(tree, branch, log)?),
+        let (mut alike, run_branch_had) = match told {
+            Some(told) => (told.alike.clone(), self.run_branch_was_at(tree, branch)?),
             None => (BTreeSet::new(), BTreeSet::new()),
         };
         for same in by_author.values().filter(|same| same.len() > 1 && !same.is_disjoint(&commits)) {
-            let others = self.held_by_none(tree, same, &picked)?;
+            let known = self.held_by_none(tree, same, &run_branch_had)?;
             for commit in same & &commits {
-                let same_changes = others.iter().filter(|other| **other != commit);
-                let same_changes = same_changes.map(|other| self.same_change(tree, &commit, other));
-                if same_changes.collect::<Result<Vec<bool>, _>>()?.contains(&false) {
+                let others = known.iter().filter(|other| **other != commit);
+                let compared = others.map(|other| self.same_change(tree, &commit, other));
+                if compared.collect::<Result<Vec<bool>, _>>()?.contains(&false) {
                     alike.insert(commit);
                 }
             }
@@ -297,23 +299,15 @@ impl Workflow<'_> {
         Ok(alike)
     }
 
-    /// Each commit that branch, the run's, is at or was at, as far as its own log and log, tree's HEAD log, tell.
-    /// Errors: git's.
-    fn run_branch_was_at(
-        &self,
-        tree: &str,
-        branch: &str,
-        log: &MadeOffBranch,
-    ) -> Result<BTreeSet<String>, OrchestratorError> {
-        let mut at = log.on_run_branch.clone();
-        // One that is gone has no log either.
-        if let Some(now) = self.host.branch_commit(tree, branch)? {
-            let ours = format!("refs/heads/{branch}");
-            let args = [&LOG[..], &["--walk-reflogs", "--format=%H", &ours, "--"]].concat();
-            at.extend(self.host.git(tree, &args)?.lines().map(str::to_string));
-            at.insert(now);
-        }
-        Ok(at)
+    /// Each commit that branch, the run's, is at or was at, by its own log; none where it is gone, and its log with it.
+    /// Not by tree's HEAD log, where a checkout of its name may have detached HEAD: what was committed then never was
+    /// on it. Errors: git's.
+    fn run_branch_was_at(&self, tree: &str, branch: &str) -> Result<BTreeSet<String>, OrchestratorError> {
+        let Some(now) = self.host.branch_commit(tree, branch)? else { return Ok(BTreeSet::new()) };
+        let ours = format!("refs/heads/{branch}");
+        let args = [&LOG[..], &["--walk-reflogs", "--format=%H", &ours, "--"]].concat();
+        // Git may be set to keep no log.
+        Ok(self.host.git(tree, &args)?.lines().map(str::to_string).chain([now]).collect())
     }
 
     /// Whether the commits one and other make the same change, as after a cherry-pick without a conflict. Not where git
@@ -475,7 +469,7 @@ impl Workflow<'_> {
         }
         self.drop_held(tree, &log, &made_there, &mut left)?;
         // Of all that was made there: what the run's branch has now may go with it before the human is told again.
-        left.alike = self.alike(tree, branch, &log, &made_there)?;
+        left.alike = self.alike(tree, branch, &made_there)?;
         Ok(Some(left))
     }
 
@@ -741,8 +735,6 @@ struct MadeOffBranch {
     /// not left, or was renamed while on it; else one, unless a rebase left HEAD at another after a checkout of the
     /// branch's name, which may have detached HEAD.
     run_branch_left_at: Vec<String>,
-    /// Each commit that HEAD was at while on the run's branch, or detached by its name.
-    on_run_branch: BTreeSet<String>,
     /// Each commit that a rebase left HEAD at after a checkout of a branch's name, and the one that a rebase returned
     /// to that branch with: the first is the branch's from before, replayed, or one of a HEAD detached by the branch's
     /// name.
@@ -755,7 +747,7 @@ impl MadeOffBranch {
     /// log, one entry a line, the newest first, each the commit HEAD was then at and what moved it there, read for
     /// branch, the run's.
     fn of(log: &str, branch: &str) -> MadeOffBranch {
-        let (mut commits, mut amended, mut on_run_branch) = (BTreeSet::new(), BTreeMap::new(), BTreeSet::new());
+        let (mut commits, mut amended) = (BTreeSet::new(), BTreeMap::new());
         let mut head = Whereabouts::on(branch);
         let mut before = None;
         for line in log.lines().rev() {
@@ -768,9 +760,6 @@ impl MadeOffBranch {
                     amended.insert(at.to_string(), commit.to_string());
                 }
             }
-            if head.on == branch {
-                on_run_branch.insert(commit.to_string());
-            }
             before = Some(commit);
         }
         let run = head.places.remove(branch).unwrap_or_default();
@@ -779,7 +768,7 @@ impl MadeOffBranch {
         let tips = tips.chain(head.detached).map(str::to_string).collect();
         let run_branch_left_at = [run.told, run.maybe].into_iter().flatten().map(str::to_string).collect();
         let replayed = head.replayed.into_iter().map(|(at, onto)| (at.to_string(), onto.to_string())).collect();
-        MadeOffBranch { tips, commits, run_branch_left_at, on_run_branch, replayed, amended }
+        MadeOffBranch { tips, commits, run_branch_left_at, replayed, amended }
     }
 
     /// The last of the commits that commit was amended to, one after the other; commit itself if it was not. One of

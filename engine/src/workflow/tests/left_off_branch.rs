@@ -3239,3 +3239,81 @@ fn a_try_at_a_pick_in_another_worktree_does_not_make_the_next_one_doubtful() {
         assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), FIXED);
     });
 }
+
+#[test]
+fn a_commit_the_human_made_off_the_run_s_branch_by_its_name_is_not_taken_for_the_first_one() {
+    for amended in [true, false] {
+        for gone in [false, true] {
+            let what = format!("amended: {amended}, the run's branch gone: {gone}");
+            let work = move |tree: &str| {
+                if amended {
+                    git(tree, &["checkout", "--quiet", "--detach", BRANCH]);
+                } else {
+                    git(tree, &["switch", "--quiet", "-c", "try-fix"]);
+                }
+                put(&format!("{tree}/two.txt"), "two\n");
+                git(tree, &["add", "two.txt"]);
+                commit(tree, "one.txt");
+                git(tree, &["tag", "first"]);
+                if gone {
+                    git(tree, &["branch", "--quiet", "-D", BRANCH]);
+                }
+            };
+            in_round(review(), vec![turn(FIXED, work), turn(DECLINED, |_| {})], |p, wf, head, _| {
+                go_on(wf).unwrap_err();
+                if gone {
+                    git(&p.repo.path, &["branch", BRANCH, head]);
+                }
+                if amended {
+                    drop_two(&p.own());
+                } else {
+                    run_all(
+                        &p.own(),
+                        &[
+                            &["checkout", "--quiet", "--detach", BRANCH],
+                            &["cherry-pick", "--no-commit", "first"],
+                            &["rm", "--quiet", "--force", "two.txt"],
+                            &["commit", "--quiet", "-C", "first"],
+                        ],
+                    );
+                }
+                git(&p.own(), &["tag", "second"]);
+                let error = go_on(wf).unwrap_err();
+                // The first one has all the work of one made anew.
+                let named = git(&p.repo.path, &["rev-parse", if amended { "second" } else { "first" }]);
+                assert!(error.contains(&named), "{what}: {error}");
+                git(&p.own(), &["switch", "--quiet", BRANCH]);
+                git(&p.own(), &["merge", "--quiet", "--ff-only", "second"]);
+
+                go_on(wf).unwrap_or_else(|e| panic!("{what}: {e}"));
+
+                assert_eq!(pushed_files(p, wf, head), ["one.txt"], "{what}");
+                assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), DECLINED, "{what}");
+            });
+        }
+    }
+}
+
+#[test]
+fn commits_are_told_of_where_git_cannot_list_what_it_has_and_a_conflict_resolved_is_then_doubtful() {
+    in_round(review(), vec![turn(FIXED, two_places), turn(DECLINED, |_| {})], |p, wf, _, _| {
+        let repo = &p.repo.path;
+        let gone = git(repo, &["commit-tree", "-m", "gone", "HEAD^{tree}"]);
+        let broken = git(repo, &["commit-tree", "-m", "broken", "-p", &gone, "HEAD^{tree}"]);
+        git(repo, &["update-ref", "refs/heads/broken", &broken]);
+        std::fs::remove_file(format!("{repo}/.git/objects/{}/{}", &gone[..2], &gone[2..])).unwrap();
+        let error = go_on(wf).unwrap_err();
+        // Git's own error would have their ids too.
+        assert!(error.contains("take over the commits there"), "{error}");
+        for at in ["try-fix", "second"] {
+            assert!(error.contains(&git(repo, &["rev-parse", at])), "{at}: {error}");
+        }
+        git(repo, &["update-ref", "-d", "refs/heads/broken"]);
+        pick_resolving(&p.own(), "try-fix", "beside and one");
+        pick_resolving(&p.own(), "second", "beside, one and two");
+
+        go_on(wf).unwrap();
+
+        assert_eq!(read(&format!("{}/watch-fix-1.md", wf.state.dir())), DECLINED);
+    });
+}
