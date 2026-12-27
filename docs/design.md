@@ -1120,10 +1120,10 @@ conflicts (`.github/workflows/automerge.yml` says which wait).
   the pull request's branch then holds. Recomputing it from today's HEAD, if you had committed the Builder's work, would
   show the Reviewer an empty diff. It, `start_commit`, `head_before_turns`, `merged_base` and `setup_owed` must be full
   commit ids: a `state.json` with other text in one does not read, as the engine gives them to git as revisions, where
-  text such as `--output=<path>` would be an option. The `head` of a fix round and the commits off the run's branch it
-  saves (`left_out`, `made_before`, `known_off_branch`, `went_without`) are held to one too, `base_branch` and `branch`
-  to a name git takes for a branch, and `cwd` and `worktree` to an absolute path. The branch names GitHub gives for a
-  conflicting pull request must be such names too, before either is fetched.
+  text such as `--output=<path>` would be an option. The `head` of a fix round, the commit it pushed (`pushed`, `ended`)
+  and the commits off the run's branch it saves (`left_out`, `made_before`, `known_off_branch`, `went_without`) are held
+  to one too, `base_branch` and `branch` to a name git takes for a branch, and `cwd` and `worktree` to an absolute path.
+  The branch names GitHub gives for a conflicting pull request must be such names too, before either is fetched.
 - **A resumed turn gets a fresh timeout.** The downtime is not the role's fault, and a saved deadline would
   often expire at once.
 - **A block is saved before its report is moved, and the move is finished on resume.** Saving after the move,

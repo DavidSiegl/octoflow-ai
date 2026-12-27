@@ -398,8 +398,9 @@ pub struct WatchFix {
     pub ended: Option<FixEnd>,
     /// For a review round, the pull request's head once the round's push went through, or head when it had nothing to
     /// push: from then on the round only posts its replies, and a look finding the pull request at either commit
-    /// lets it go on. None before that, and for every other round. Saved only when set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// lets it go on. None before that, and for every other round. A full commit id, held to one as head is. Saved only
+    /// when set.
+    #[serde(default, deserialize_with = "fix_round_push", skip_serializing_if = "Option::is_none")]
     pub pushed: Option<String>,
     /// For a review round, the reply it posted to each thread: the thread's GraphQL node id -> the reply comment's,
     /// each entered as soon as gh says it was posted, so that no reply is posted twice. A reply answers the comments
@@ -503,8 +504,8 @@ pub struct LeftOut {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FixEnd {
-    /// It pushed this commit, full id, on top of head.
-    Pushed(String),
+    /// It pushed this commit, full id, held to one as WatchFix::head is, on top of head.
+    Pushed(#[serde(deserialize_with = "fix_round_pushed_at_end")] String),
     /// Its turns changed nothing, so head still fails as it did.
     ChangedNothing,
     /// A review round whose turns changed nothing, as every thread was declined or asked about: it posted its replies
@@ -807,12 +808,27 @@ fn optional_commit_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<S
     optional_held_to(d, is_commit_id, COMMIT_ID)
 }
 
-/// Reads WatchFix::head, refused as optional_commit_id refuses a commit. The error names the field: from_saved's names
-/// only the state's own, watch_fixes.
-fn fix_round_head<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+/// Reads a commit of a fix round's that is never null, refused as optional_commit_id refuses one. The error names field:
+/// from_saved's names only the state's own, watch_fixes.
+fn fix_round_commit<'de, D: serde::Deserializer<'de>>(d: D, field: &str) -> Result<String, D::Error> {
     String::deserialize(d)
         .and_then(|commit| held_to(commit, is_commit_id, COMMIT_ID))
-        .map_err(|e| serde::de::Error::custom(format!("head: {e}")))
+        .map_err(|e| serde::de::Error::custom(format!("{field}: {e}")))
+}
+
+/// Reads WatchFix::head (fix_round_commit).
+fn fix_round_head<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    fix_round_commit(d, "head")
+}
+
+/// Reads WatchFix::pushed, null as None, refused and named as fix_round_commit does.
+fn fix_round_push<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    optional_commit_id(d).map_err(|e| serde::de::Error::custom(format!("pushed: {e}")))
+}
+
+/// Reads the commit of FixEnd::Pushed (fix_round_commit).
+fn fix_round_pushed_at_end<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    fix_round_commit(d, "ended: pushed")
 }
 
 /// Reads commits a fix round saved as off the run's branch, each refused as fix_round_head refuses one.
@@ -848,11 +864,9 @@ fn is_none_made_before(commits: &Option<BTreeSet<String>>) -> bool {
     *commits == none_made_before()
 }
 
-/// Reads LeftOut::branch_at, refused as fix_round_head refuses a commit.
+/// Reads LeftOut::branch_at (fix_round_commit).
 fn branch_told_at<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    String::deserialize(d)
-        .and_then(|commit| held_to(commit, is_commit_id, COMMIT_ID))
-        .map_err(|e| serde::de::Error::custom(format!("branch_at: {e}")))
+    fix_round_commit(d, "branch_at")
 }
 
 /// Reads a branch a run saved, or null for none, refusing text git takes for no branch's name: the branch goes to git

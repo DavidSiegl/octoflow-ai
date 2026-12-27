@@ -758,6 +758,25 @@ fn fix_rounds_whose_heads_are_full_commit_ids_read() {
     }
 }
 
+/// What a fix round pushed goes to git as a revision, as its head does.
+#[test]
+fn what_a_fix_round_pushed_reads_only_as_a_full_commit_id() {
+    let read = |pushed: &str, ended: &str| {
+        let round = format!(
+            r#"[{{"head":"{BASE_COMMIT}","cause":{{"review":["T1"]}},"quality_round_before":0,
+                "ended":{{"pushed":"{ended}"}},"pushed":"{pushed}"}}]"#
+        );
+        read_saved(0, &saved_object(&[("watch_fixes", Some(&round))]))
+    };
+    assert_eq!(read(BASE_COMMIT, BASE_COMMIT).problem(), None);
+    for text in ["--delete", "abc123", "main", ""] {
+        let problem =
+            |field: &str| format!("run state r1 is invalid: watch_fixes: {field}: {text:?} is not a full commit id");
+        assert_eq!(read(text, BASE_COMMIT).problem(), Some(problem("pushed").as_str()));
+        assert_eq!(read(BASE_COMMIT, text).problem(), Some(problem("ended: pushed").as_str()));
+    }
+}
+
 /// A fix round's commits off the run's branch go to git as revisions, as its head does.
 #[test]
 fn a_fix_rounds_commits_off_the_branch_read_only_as_full_commit_ids() {
