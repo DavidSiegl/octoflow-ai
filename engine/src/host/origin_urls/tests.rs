@@ -67,18 +67,18 @@ fn a_change_of_where_a_worktree_pushes_alone_is_told() {
 
 #[test]
 fn a_change_is_told_by_the_urls_that_differ_without_a_login() {
-    let repo = with_origin("https://user:s3cret@h.example/o/r.git");
+    let repo = with_origin("https://user:s3-cret@h.example/o/r.git");
     let saved = urls(&repo);
     let told = |repo: &Repo| {
         let now = repo.host.origin_urls(&repo.path).unwrap();
         saved.changed_to(now.as_ref(), &repo.path).expect("a change").0
     };
-    repo.git(&["remote", "set-url", "--push", "origin", "https://user:s3cret@p.example/o/r.git"]);
+    repo.git(&["remote", "set-url", "--push", "origin", "https://user:s3-cret@p.example/o/r.git"]);
     let message = told(&repo);
     let push = "\npush URL: https://p.example/o/r.git; when the run started: https://h.example/o/r.git\n";
     assert!(message.contains(push) && !message.contains("\nfetch URL"), "{message}");
     assert!(message.contains(&repo.path) && message.contains("resume the run"), "{message}");
-    assert!(!message.contains("s3cret") && !message.contains("user:"), "{message}");
+    assert!(!message.contains("s3-cret") && !message.contains("user:"), "{message}");
 
     repo.git(&["remote", "remove", "origin"]);
     let message = told(&repo);
@@ -94,7 +94,11 @@ fn a_repository_without_an_origin_has_no_urls_and_a_directory_without_one_is_an_
 
 /// What no error may hold: logins and pieces of them. The end of `p@ss`, which git takes for part of the host, and
 /// localhost, which stands in with_logins for the start of a login that git, curl or ssh takes for the host.
-const SECRETS: [&str; 6] = ["t0ken", "s3cret", "ss@", "localhost", "cret@", "aaaaaaaa"];
+///
+/// An error names its command, with a commit's id and a temporary path, which are other ones in every run. So whatever a
+/// test here says an error lacks must be a text that neither can hold: not hexadecimal alone, nor up to six letters and
+/// digits, as a TempDir's name ends in six random ones.
+const SECRETS: [&str; 6] = ["t0-ken", "s3-cret", "ss@", "localhost", "cret@", "zzzzzzzz"];
 
 /// Assert that e, the error of case, says why, said, and holds none of SECRETS.
 fn assert_without_a_login(e: &str, said: &str, case: &str) {
@@ -137,23 +141,23 @@ fn with_logins() -> Vec<(String, &'static str)> {
     let (no_password, no_user, failed) = ("could not read Password", "could not read Username", "unable to access");
     let denied = "Permission denied; the rest";
     let mut cases = vec![
-        (format!("http://t0ken@{server}/o/r.git"), no_password),
+        (format!("http://t0-ken@{server}/o/r.git"), no_password),
         (format!("http://u:p@ss@{server}/r.git"), failed),
         (format!("http://localhost:{port}/cret@h/r.git"), no_user),
     ];
     cases.extend(
         [
-            ("https://user:s3cret/r.git", failed),
-            ("https://user:s3cret/r@x.git", failed),
-            ("https://user:s3cret/x@127.0.0.1/r.git", failed),
-            ("http://localhost:1?t0ken@127.0.0.1/r.git", failed),
-            ("http://localhost:1#t0ken@127.0.0.1/r.git", failed),
+            ("https://user:s3-cret/r.git", failed),
+            ("https://user:s3-cret/r@x.git", failed),
+            ("https://user:s3-cret/x@127.0.0.1/r.git", failed),
+            ("http://localhost:1?t0-ken@127.0.0.1/r.git", failed),
+            ("http://localhost:1#t0-ken@127.0.0.1/r.git", failed),
             ("http://localhost:1/cret@h.example/r.git\r", failed),
-            ("ssh://user:s3cret@h.example/r.git", denied),
+            ("ssh://user:s3-cret@h.example/r.git", denied),
             ("ssh://user:p@ss@h.example/r.git", denied),
-            ("ssh://user:s3cret/r.git", denied),
+            ("ssh://user:s3-cret/r.git", denied),
             ("ssh://localhost/cret@h.example/r.git", denied),
-            ("git://user:s3cret@127.0.0.1:1/r.git", "what it said"),
+            ("git://user:s3-cret@127.0.0.1:1/r.git", "what it said"),
             ("git://localhost:1/cret@h.example/r.git", "Connection refused"),
         ]
         .map(|(url, said)| (url.to_string(), said)),
@@ -195,7 +199,7 @@ fn no_error_of_a_push_holds_a_login_of_where_it_goes() {
 /// The start and the rest of a login may stand on either side of what a `url.<base>` setting puts together.
 #[test]
 fn no_error_holds_a_login_that_a_setting_and_the_url_make_together() {
-    let (_bin, repo) = refused("short:s3cret@h.example/r.git");
+    let (_bin, repo) = refused("short:s3-cret@h.example/r.git");
     repo.git(&["config", "url.ssh://user:.insteadOf", "short:"]);
     assert_refused_without_a_login(&repo, "Permission denied", "ssh");
 }
@@ -203,7 +207,7 @@ fn no_error_holds_a_login_that_a_setting_and_the_url_make_together() {
 /// OpenSSH cuts a long host name short and writes a byte outside ASCII in octal; the ssh here does as it does.
 #[test]
 fn no_error_holds_a_login_that_ssh_writes_in_a_form_of_its_own() {
-    let long = format!("ssh://user:{}/r.git", "a".repeat(180));
+    let long = format!("ssh://user:{}/r.git", "z".repeat(180));
     let ssh = "#!/bin/sh\n[ \"$1\" = -G ] && exit 1\nwhile [ $# -gt 2 ]; do shift; done\n\
                host=$(printf %.95s \"$1\" | LC_ALL=C sed 's/\\xe4/\\\\344/g')\n\
                printf 'ssh: Could not resolve hostname %s: Name or service not known\\n' \"$host\" >&2\nexit 255\n";
@@ -216,7 +220,7 @@ fn no_error_holds_a_login_that_ssh_writes_in_a_form_of_its_own() {
         std::fs::write(&config, settings).unwrap();
         for (doing, e) in errors_of_reaching_origin(&repo) {
             assert_without_a_login(&e, "Could not resolve host; the rest", doing);
-            assert!(!e.contains("344"), "{doing}: {e}");
+            assert!(!e.contains("\\344"), "{doing}: {e}");
         }
     }
 }
@@ -225,7 +229,7 @@ fn no_error_holds_a_login_that_ssh_writes_in_a_form_of_its_own() {
 #[test]
 fn no_error_of_a_push_from_a_worktree_holds_a_login() {
     let (_bin, repo) = refused("../x.git");
-    let url = format!("http://t0ken@{}/x.git", refusing_server());
+    let url = format!("http://t0-ken@{}/x.git", refusing_server());
     repo.git(&["config", &format!("url.{url}.insteadOf"), &format!("{}/../x.git", repo.path)]);
     let worktree = format!("{}/worktree", repo.outside);
     repo.git(&["worktree", "add", "--quiet", "--detach", &worktree]);
@@ -239,7 +243,7 @@ fn no_error_of_a_push_from_a_worktree_holds_a_login() {
 /// Settings with which git names a URL in words of its own, or none of its commands runs.
 #[test]
 fn no_error_holds_a_login_that_git_complains_of() {
-    let url = format!("http://t0ken:s3cret@{}/r.git", refusing_server());
+    let url = format!("http://t0-ken:s3-cret@{}/r.git", refusing_server());
     for (judged, said) in [("warn", "uses plaintext credentials"), ("die", "uses plaintext credentials")] {
         let (_bin, repo) = refused(&url);
         repo.git(&["config", "transfer.credentialsInUrl", judged]);
@@ -249,7 +253,7 @@ fn no_error_holds_a_login_that_git_complains_of() {
         }
     }
     let (_bin, repo) = refused("/nowhere");
-    put(&format!("{}/.git/config", repo.path), "[url \"https://t0ken@h.example/\"]\n\tinsteadOf\n");
+    put(&format!("{}/.git/config", repo.path), "[url \"https://t0-ken@h.example/\"]\n\tinsteadOf\n");
     assert_refused_without_a_login(&repo, "missing value for", "no value");
     let e = repo.host.origin_urls(&repo.path).unwrap_err();
     assert_without_a_login(&e.0, "missing value for", "reading the URLs");
@@ -265,7 +269,7 @@ fn partial_clone(repo: &Repo) -> (String, String) {
     let url = format!("file://{}", source.path);
     let args = ["clone", "--quiet", "--no-checkout", "--filter=blob:none", &url, &clone];
     repo.host.git(&repo.outside, &args).unwrap();
-    let origin = format!("http://t0ken@{}/r.git", refusing_server());
+    let origin = format!("http://t0-ken@{}/r.git", refusing_server());
     for args in [
         &["sparse-checkout", "set", "--no-cone", "/a.txt"][..],
         &["checkout", "--quiet"],
@@ -313,21 +317,21 @@ fn host_whose_git_says(said: &str, settings_read: bool) -> (TempDir, ProcessHost
 
 #[test]
 fn nothing_of_words_nobody_knows_is_shown_where_a_url_has_a_login() {
-    let repo = with_origin("https://user:s3cret@h.example/r.git");
-    let (_bin, host) = host_whose_git_says("quux terc3s plugh 73:33:63", true);
+    let repo = with_origin("https://user:s3-cret@h.example/r.git");
+    let (_bin, host) = host_whose_git_says("frobnicate terc-3s flummox 73:33:2d:63", true);
     let e = host.fetch(&repo.path, "main").unwrap_err().0;
     let shown = "failed: what it said is left out, as it may show a login: git has a URL that holds one, or \
                  may. To see it, run by hand: git -C ";
     assert!(e.contains(shown), "{e}");
-    assert!(["quux", "terc3s", "plugh", "73:33:63"].iter().all(|word| !e.contains(word)), "{e}");
+    assert!(["frobnicate", "terc-3s", "flummox", "73:33:2d:63"].iter().all(|word| !e.contains(word)), "{e}");
 }
 
 #[test]
 fn an_outage_is_told_where_the_urls_cannot_be_read() {
-    let repo = with_origin("https://user:s3cret@h.example/r.git");
+    let repo = with_origin("https://user:s3-cret@h.example/r.git");
     for (said, outage) in [
-        ("fatal: unable to access s3cret: Could not resolve host: s3cret", true),
-        ("fatal: unable to access s3cret: The requested URL returned error: 403", false),
+        ("fatal: unable to access s3-cret: Could not resolve host: s3-cret", true),
+        ("fatal: unable to access s3-cret: The requested URL returned error: 403", false),
     ] {
         let (_bin, host) = host_whose_git_says(said, false);
         let e = host.fetch(&repo.path, "main").unwrap_err();
@@ -340,7 +344,7 @@ fn an_outage_is_told_where_the_urls_cannot_be_read() {
 #[test]
 fn no_error_of_a_connection_that_drops_holds_a_login() {
     let bin = TempDir::new();
-    tool(&bin.path(), "ssh", "#!/bin/sh\necho 'fatal: unable to access http://t0ken@h/' >&2\nexit 255\n");
+    tool(&bin.path(), "ssh", "#!/bin/sh\necho 'fatal: unable to access http://t0-ken@h/' >&2\nexit 255\n");
     let host = host_with_tools(&bin.path()).over_ssh("remote-host");
     let e = host.git(&bin.path(), &["fetch", REMOTE]).unwrap_err();
     assert_without_a_login(&e.0, "unable to access", "fetch");
@@ -381,7 +385,7 @@ impl WithSubmodule {
         let clone = format!("{}/clone", repo.outside);
         let args = [&LOCAL[..], &["clone", "--quiet", "--recurse-submodules", &source.path, &clone]].concat();
         repo.host.git(&repo.outside, &args).unwrap();
-        let origin = format!("http://t0ken@{}/lib.git", refusing_server());
+        let origin = format!("http://t0-ken@{}/lib.git", refusing_server());
         repo.host.git(&format!("{clone}/lib"), &["remote", "set-url", "origin", &origin]).unwrap();
         WithSubmodule { library, source, repo, clone, _bin: bin }
     }
@@ -430,7 +434,7 @@ fn no_error_of_a_fetch_that_goes_on_to_a_clone_in_the_checkout_holds_a_login() {
         .host
         .git(&project.clone, &[&LOCAL[..], &["clone", "--quiet", &project.library.path, "lib"]].concat())
         .unwrap();
-    let origin = format!("http://t0ken@{}/lib.git", refusing_server());
+    let origin = format!("http://t0-ken@{}/lib.git", refusing_server());
     project.repo.host.git(&lib, &["remote", "set-url", "origin", &origin]).unwrap();
     put(&format!("{}/.gitmodules", project.clone), "[submodule \"lib\"]\n\tpath = lib\n\turl = /nowhere\n");
     assert_without_a_login(&project.fetch_a_change("m\n"), "could not read Password", "a clone in the checkout");
@@ -462,7 +466,7 @@ fn with_a_clone_at_lib() -> (TempDir, Repo) {
     let library = Repo::new(&[("l.txt", "l\n")]);
     repo.git(&["clone", "--quiet", &library.path, "lib"]);
     let lib = format!("{}/lib", repo.path);
-    let refusing = format!("http://t0ken@{}/lib.git", refusing_server());
+    let refusing = format!("http://t0-ken@{}/lib.git", refusing_server());
     for args in
         [&["remote", "set-url", "origin", &refusing][..], &["config", "user.name", "t"], &["config", "user.email", "t"]]
     {
@@ -586,7 +590,7 @@ fn a_git_that_goes_on_to_no_submodule_says_why_it_was_refused() {
     assert!(e.contains("GH006: Protected branch update failed") && !e.contains("left out"), "{e}");
     project.git(&["config", "push.recurseSubmodules", "on-demand"]);
     let e = push();
-    assert!(e.contains("remote rejected") && e.contains(HAS_SUBMODULES) && !e.contains("GH006"), "{e}");
+    assert!(e.contains("remote rejected") && e.contains(HAS_SUBMODULES) && !e.contains("GH006:"), "{e}");
 
     project.git(&["remote", "set-url", "origin", "/nowhere"]);
     let e = host.remote_branch_commit(clone, "main").unwrap_err().0;
@@ -632,7 +636,10 @@ fn no_error_holds_a_login_of_a_url_that_is_in_no_setting() {
     for push_url in [None, Some("/nowhere")] {
         let (_bin, repo) = refused("/nowhere");
         repo.git(&["remote", "remove", "origin"]);
-        put(&format!("{}/.git/remotes/origin", repo.path), &format!("URL: http://t0ken@{}/r.git\n", refusing_server()));
+        put(
+            &format!("{}/.git/remotes/origin", repo.path),
+            &format!("URL: http://t0-ken@{}/r.git\n", refusing_server()),
+        );
         if let Some(url) = push_url {
             repo.git(&["config", "remote.origin.pushurl", url]);
         }
@@ -642,7 +649,7 @@ fn no_error_holds_a_login_of_a_url_that_is_in_no_setting() {
     // A git that reaches no origin names it too, for the branch's upstream.
     let (_bin, repo) = refused("/nowhere");
     repo.git(&["remote", "remove", "origin"]);
-    put(&format!("{}/.git/remotes/origin", repo.path), "URL: http://t0ken:pass@127.0.0.1:1/r.git\n");
+    put(&format!("{}/.git/remotes/origin", repo.path), "URL: http://t0-ken:pass@127.0.0.1:1/r.git\n");
     for (name, value) in
         [("transfer.credentialsInUrl", "die"), ("branch.main.remote", REMOTE), ("branch.main.merge", "refs/heads/main")]
     {
@@ -669,7 +676,7 @@ fn an_error_where_no_url_has_a_login_is_gits_own() {
 
 #[test]
 fn an_error_of_a_git_that_names_no_url_is_gits_own() {
-    let (_bin, repo) = refused("https://user:s3cret@h.example/r.git");
+    let (_bin, repo) = refused("https://user:s3-cret@h.example/r.git");
     let e = repo.host.git(&repo.path, &["rev-parse", "--verify", "gone"]).unwrap_err();
     assert!(e.0.ends_with("fatal: Needed a single revision"), "{e}");
 }

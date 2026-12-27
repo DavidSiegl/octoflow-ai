@@ -8,15 +8,16 @@
 # ui/scripts/npm-licenses.js writes here to dist/octoflow-desktop-npm-licenses.html, the release's copy. The app's
 # version is the release's, as ci/release-version.sh reads it. The .deb also installs octoflow's Tab completion for
 # bash, zsh and fish, packaging/completions' scripts, and recommends bash-completion, whose loader bash's script
-# needs; the build fails on a .deb without the scripts, the licenses or that recommend. Run build-binary.sh first.
+# needs; the build fails on a .deb without the scripts, the licenses or that recommend. The AppImage's bundling, which
+# downloads its tools, is tried up to three times before it fails the build. Run build-binary.sh first.
 # Jenkins's Package stage builds the Linux app with it, and .github/workflows/macos-binary.yml the macOS one.
 set -eu
 
 cd "$(dirname "$0")/.."
 
 case "$(uname -s)" in
-    Linux) os=linux bundles=deb,appimage ;;
-    Darwin) os=macos bundles=app,dmg ;;
+    Linux) os=linux build_bundles=deb ;; # The AppImage has a step of its own, below.
+    Darwin) os=macos build_bundles=app,dmg ;;
     *) echo "build-desktop.sh: no desktop app is built for $(uname -s)" >&2; exit 1 ;;
 esac
 case "$(uname -m)" in
@@ -71,7 +72,7 @@ EOF
 export APPIMAGE_EXTRACT_AND_RUN=1
 # Extracted so, an AppImage leaves $TMPDIR/appimage_extracted_<hash> behind, never removed by its runtime: linuxdeploy
 # and appimagetool one each a build, and the desktop AppImage one each smoke test. So each of them runs with a TMPDIR
-# of its own, build_tmp for tauri build and smoke_dir for the smoke test, removed when done and, should the
+# of its own, build_tmp for the Tauri CLI and smoke_dir for the smoke test, removed when done and, should the
 # script stop first, on its exit, a failure, Ctrl-C, SIGHUP or SIGTERM. One a kill -9 leaves in build_tmp is removed
 # by the next build. macOS builds no AppImage, and its build's temporary files go the same way, as does the .dmg smoke
 # test's smoke_dir, the .dmg detached first.
@@ -119,6 +120,13 @@ trap clean_up EXIT
 trap 'clean_up; trap - EXIT HUP; kill -HUP $$' HUP
 trap 'clean_up; trap - EXIT INT; kill -INT $$' INT
 trap 'clean_up; trap - EXIT TERM; kill -TERM $$' TERM
+# tauri SUBCOMMAND ARGUMENT...: run the Tauri CLI's build or bundle for the release, in ui/ and with the config above.
+tauri() {
+    subcommand=$1
+    shift
+    (cd ui && TMPDIR="$build_tmp" npm run tauri -- "$subcommand" --ci --config "$config" "$@")
+}
+
 remove_temporaries
 mkdir "$build_tmp"
 (
@@ -128,8 +136,26 @@ mkdir "$build_tmp"
     rm -f "../$npm_notices"
     node scripts/npm-licenses.js "../$npm_notices"
     cp "../$npm_notices" src-tauri/THIRD-PARTY-LICENSES-NPM.html
-    TMPDIR="$build_tmp" npm run tauri -- build --ci --config "$config" --bundles "$bundles"
 )
+tauri build --bundles "$build_bundles"
+if [ "$os" = linux ]; then
+    # From the program just built, so that a try costs no build. Its tools come from GitHub, some fetched by
+    # linuxdeploy itself, and a connection that fails now works a little later. --verbose: Tauri drops what linuxdeploy
+    # says without it. Only the AppImage is tried again, never the .deb: a failed try leaves the program marked as an
+    # AppImage's, and a .deb bundled from it would carry that mark. The next try finds the mark there and warns that it
+    # failed to add the bundler type, which does no harm.
+    max_tries=3
+    try=1
+    until tauri bundle --bundles appimage --verbose; do
+        if [ "$try" -ge "$max_tries" ]; then
+            echo "build-desktop.sh: could not bundle the AppImage in $max_tries tries" >&2
+            exit 1
+        fi
+        echo "build-desktop.sh: try $try of $max_tries to bundle the AppImage failed; the next is in 30 s" >&2
+        try=$((try + 1))
+        sleep 30
+    done
+fi
 remove_temporaries
 
 # publish EXT FILE: copy FILE, the one bundle of this version Tauri made of a kind, to the name the release gives
@@ -138,7 +164,7 @@ remove_temporaries
 publish() {
     ext=$1
     shift
-    [ $# -eq 1 ] && [ -f "$1" ] || { echo "build-desktop.sh: tauri build made no single $*" >&2; exit 1; }
+    [ $# -eq 1 ] && [ -f "$1" ] || { echo "build-desktop.sh: the Tauri CLI made no single $*" >&2; exit 1; }
     name="octoflow-desktop-$os-$arch.$ext"
     cp "$1" "dist/$name"
     if command -v sha256sum >/dev/null 2>&1; then
@@ -273,7 +299,7 @@ smoke_dmg() {
     echo "smoke-tested dist/$(basename "$1") as the CLI, by symlink"
 }
 
-# The Cargo workspace's target directory (Cargo.toml at the top), where tauri build writes the shell's bundles.
+# The Cargo workspace's target directory (Cargo.toml at the top), where the Tauri CLI writes the shell's bundles.
 out="target/release/bundle"
 # Each bundle's executable must be octoflow (mainBinaryName in ui/src-tauri/tauri.conf.json): docs/desktop-app.md gives the
 # .deb's /usr/bin/octoflow and the .app's Contents/MacOS/octoflow as the CLI.

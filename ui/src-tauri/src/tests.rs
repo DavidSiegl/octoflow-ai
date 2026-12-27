@@ -1551,7 +1551,8 @@ fn a_check_whose_server_stops_answering_fails_once_it_stalls() {
     let checked = tauri::async_runtime::block_on(updater(app.handle(), stall).expect("the updater").check());
     assert!(checked.is_err(), "the check did not fail");
     let waited = started.elapsed();
-    assert!(waited >= stall && waited < stall * 2, "failed after {waited:?}");
+    // Half of UPDATE_STALL tells the stall given from the app's own, and leaves a loaded machine seconds to spare.
+    assert!(waited >= stall && waited < UPDATE_STALL / 2, "failed after {waited:?}");
 }
 
 #[test]
